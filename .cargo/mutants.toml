@@ -49,6 +49,14 @@ exclude_re = [
     "replace > with >= in Decoder<'s>::(collection|map)",
     "replace > with >= in StreamerInfo::decode",
     "replace > with >= in decode_list",
+    # Differs only for a TList of version 4 or less, or a TObjArray past
+    # version 3: none exists.
+    "replace && with \\|\\| in Decoder<'s>::collection",
+    # `WriteWithNbits` clears the mantissa's bit `nbits`: whether the mask
+    # keeps it changes nothing on data ROOT wrote.
+    "decode\\.rs:\\d+:42: replace \\+ with \\* in read_packed",
+    # The readv element's header has 16 bytes: its length always reads.
+    "delete - in split_readv",
     # ROOT writes members in a TObjArray, and only descriptions and schema
     # rules in the list; a rule read as a description fails and is skipped.
     "replace match guard class == \"TObjArray\" with true in StreamerInfo::decode",

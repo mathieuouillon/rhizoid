@@ -318,12 +318,11 @@ pub(crate) fn compress(setting: Compression, data: &[u8]) -> Result<Option<Vec<u
 /// Compresses a basket's data: as [`compress`], but whatever its size, as
 /// `TBasket::WriteBuffer` does.
 pub(crate) fn compress_basket(setting: Compression, data: &[u8]) -> Result<Option<Vec<u8>>> {
+    // A setting with an algorithm has a level of 1 to 9; empty data,
+    // which nothing shrinks, is stored raw by the size check below.
     let Some(algorithm) = setting.algorithm else {
         return Ok(None);
     };
-    if setting.level == 0 || data.is_empty() {
-        return Ok(None);
-    }
     let mut out = Vec::with_capacity(data.len() / 2);
     for block in data.chunks(MAX_BLOCK) {
         let (tag, method, body) = match algorithm {

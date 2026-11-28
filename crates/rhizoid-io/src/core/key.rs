@@ -288,6 +288,7 @@ mod tests {
                 "TH1D", &name, &title, obj_len, data_len, cycle, Datime::now(),
             ).expect("build");
             prop_assert_eq!(h.is_large(), seek > 2_000_000_000);
+            prop_assert_eq!(h.version, if h.is_large() { 1004 } else { 4 });
             prop_assert_eq!(h.nbytes, u32::from(h.key_len) + data_len);
             prop_assert_eq!(round_trip(&h), h);
         }

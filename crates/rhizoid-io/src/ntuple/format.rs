@@ -775,6 +775,63 @@ mod tests {
         );
     }
 
+    /// A footer's cluster group: its entry span without the flags byte.
+    #[test]
+    fn cluster_groups_drop_their_flags() {
+        let mut body = 0_u64.to_le_bytes().to_vec(); // feature flags
+        body.extend_from_slice(&0xABCD_u64.to_le_bytes());
+        // The schema extension: four empty lists.
+        body.extend_from_slice(&56_i64.to_le_bytes());
+        for _ in 0..4 {
+            body.extend_from_slice(&(-12_i64).to_le_bytes());
+            body.extend_from_slice(&0_u32.to_le_bytes());
+        }
+        body.extend_from_slice(&(-60_i64).to_le_bytes());
+        body.extend_from_slice(&1_u32.to_le_bytes());
+        body.extend_from_slice(&48_i64.to_le_bytes());
+        body.extend_from_slice(&10_u64.to_le_bytes());
+        body.extend_from_slice(&(0x0100_0000_0000_0000_u64 | 0x19).to_le_bytes());
+        body.extend_from_slice(&3_u32.to_le_bytes());
+        body.extend_from_slice(&64_u64.to_le_bytes()); // page list length
+        body.extend_from_slice(&40_i32.to_le_bytes());
+        body.extend_from_slice(&1000_u64.to_le_bytes());
+        let footer = Footer::decode(&seal(FOOTER, &body), 0xABCD).expect("footer");
+        let [g] = footer.groups[..] else {
+            unreachable!("{:?}", footer.groups)
+        };
+        assert_eq!((g.first_entry, g.entries, g.num_clusters), (10, 25, 3));
+        assert_eq!(g.page_list.len, 64);
+    }
+
+    /// Pages: a negative element count means a checksum follows.
+    #[test]
+    fn pages_are_checksummed_when_their_count_is_negative() {
+        let mut body = 0xABCD_u64.to_le_bytes().to_vec();
+        body.extend_from_slice(&(-(12_i64 + 24)).to_le_bytes());
+        body.extend_from_slice(&1_u32.to_le_bytes());
+        body.extend_from_slice(&24_i64.to_le_bytes());
+        body.extend_from_slice(&0_u64.to_le_bytes());
+        body.extend_from_slice(&3_u64.to_le_bytes());
+        // One cluster of one column of two pages, then its tail.
+        body.extend_from_slice(&(-80_i64).to_le_bytes());
+        body.extend_from_slice(&1_u32.to_le_bytes());
+        body.extend_from_slice(&(-68_i64).to_le_bytes());
+        body.extend_from_slice(&1_u32.to_le_bytes());
+        body.extend_from_slice(&(-56_i64).to_le_bytes());
+        body.extend_from_slice(&2_u32.to_le_bytes());
+        for n in [0_i32, -3] {
+            body.extend_from_slice(&n.to_le_bytes());
+            body.extend_from_slice(&8_i32.to_le_bytes());
+            body.extend_from_slice(&500_u64.to_le_bytes());
+        }
+        body.extend_from_slice(&0_i64.to_le_bytes());
+        body.extend_from_slice(&505_u32.to_le_bytes());
+        let clusters = page_list(&seal(PAGE_LIST, &body), 0xABCD).expect("pages");
+        let pages = &clusters[0].columns[0].pages;
+        let flags: Vec<_> = pages.iter().map(|p| (p.elements, p.checksum)).collect();
+        assert_eq!(flags, [(0, false), (3, true)]);
+    }
+
     /// A cluster summary flagged as sharded is refused.
     #[test]
     fn sharded_clusters_are_refused() {

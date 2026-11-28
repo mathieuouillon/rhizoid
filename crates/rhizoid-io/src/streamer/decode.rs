@@ -840,4 +840,74 @@ mod tests {
         );
         assert_ne!(placeholder(7), placeholder(8));
     }
+
+    /// A `TNamed` with a byte count whose name runs past its end.
+    fn broken_tnamed() -> Vec<u8> {
+        let mut b = 0x4000_000F_u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&1_u16.to_be_bytes()); // TNamed version
+        b.extend_from_slice(&1_u16.to_be_bytes()); // TObject version
+        b.extend_from_slice(&[0; 8]); // fUniqueID, fBits
+        b.extend_from_slice(&[200, b'a', b'b']); // fName: 200 bytes, 2 there
+        b
+    }
+
+    /// Only objects that cannot be decoded (`Unsupported`) are kept as
+    /// bytes: damaged ones are errors, behind a class tag, in place or in
+    /// a collection.
+    #[test]
+    fn damaged_objects_are_errors_not_opaque() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        let named = broken_tnamed();
+        let e = d
+            .object_value(&mut RBuffer::new(&named, 0), "TNamed")
+            .expect_err("in place");
+        assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+
+        // Byte count: the tag, the class name and the object (4 + 7 + 19).
+        let mut tagged = 0x4000_001E_u32.to_be_bytes().to_vec();
+        tagged.extend_from_slice(&0xFFFF_FFFF_u32.to_be_bytes()); // new class
+        tagged.extend_from_slice(b"TNamed\0");
+        tagged.extend_from_slice(&named);
+        let e = d
+            .object_any(&mut RBuffer::new(&tagged, 0))
+            .expect_err("tagged");
+        assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+
+        // vector<int> of 5 elements, 2 there.
+        let mut v = 0x4000_000E_u32.to_be_bytes().to_vec();
+        v.extend_from_slice(&6_u16.to_be_bytes());
+        v.extend_from_slice(&5_i32.to_be_bytes());
+        v.extend_from_slice(&[0; 8]);
+        let e = d
+            .stl(&mut RBuffer::new(&v, 0), "vector", "int", true)
+            .expect_err("vector");
+        assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
+
+    /// A `std::string` member has a header (kSTL, kStreamer); one in a
+    /// `pair` description (kSTLstring) has none.
+    #[test]
+    fn strings_have_a_header_by_their_type_code() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        let mut obj = DynObject::new("pair<string,int>");
+        d.element(
+            &mut RBuffer::new(&[3, b'a', b'b', b'c'], 0),
+            &StreamerElement::new_pair_string("first"),
+            &mut obj,
+        )
+        .expect("bare");
+        let mut framed = 0x4000_0006_u32.to_be_bytes().to_vec();
+        framed.extend_from_slice(&1_u16.to_be_bytes());
+        framed.extend_from_slice(&[3, b'x', b'y', b'z']);
+        d.element(
+            &mut RBuffer::new(&framed, 0),
+            &StreamerElement::new_std_string("second"),
+            &mut obj,
+        )
+        .expect("framed");
+        assert_eq!(obj.get("first"), Some(&Value::String("abc".to_owned())));
+        assert_eq!(obj.get("second"), Some(&Value::String("xyz".to_owned())));
+    }
 }

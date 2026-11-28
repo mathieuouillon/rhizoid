@@ -70,6 +70,8 @@ pub(crate) struct Behaviour {
     pub(crate) bad_attn_next: AtomicUsize,
     /// Close the next N connections as soon as they are accepted.
     pub(crate) hangup_next: AtomicUsize,
+    /// Close the connection after answering the next N data requests.
+    pub(crate) hangup_after_next: AtomicUsize,
     /// How long a `kXR_waitresp` answer takes, in ms (0: 20 ms).
     pub(crate) waitresp_delay_ms: AtomicU64,
     /// Connections ended (by either side).
@@ -404,6 +406,10 @@ fn serve(
             continue;
         }
         stream.write_all(&out)?;
+        if is_data && take(&b.hangup_after_next) {
+            stream.shutdown(Shutdown::Both)?;
+            return Ok(());
+        }
     }
 }
 

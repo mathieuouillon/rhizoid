@@ -790,6 +790,16 @@ impl StreamerElement {
         e.done()
     }
 
+    /// A `std::string` as a `pair` description holds it: `kSTLstring`
+    /// (365), streamed without a header.
+    #[cfg(test)]
+    pub(crate) fn new_pair_string(name: &str) -> Self {
+        let mut e = Self::blank(ElementClass::StlString, 2, name, 365, 32, "string");
+        e.stl_type = 365;
+        e.ctype = 365;
+        e.done()
+    }
+
     /// A `std::vector<item>` member; `ctype` is the item's type code (61
     /// for strings and classes).
     pub(crate) fn new_vector(name: &str, item: &str, ctype: i32) -> Self {
@@ -1256,6 +1266,9 @@ mod tests {
         assert_eq!(Packing::from_title("no range", true), Packing::Bits(12));
         assert_eq!(Packing::from_title("[0,0,10]", false), Packing::Bits(10));
         assert_eq!(Packing::from_title("[0,0,20]", false), Packing::None);
+        // Without a range, below 15 bits only (`GetRange`'s `nbits < 15`).
+        assert_eq!(Packing::from_title("[0,0,14]", false), Packing::Bits(14));
+        assert_eq!(Packing::from_title("[0,0,15]", false), Packing::None);
         match Packing::from_title("energy [0, 100, 16]", false) {
             Packing::Range { min, max, factor } => {
                 assert_eq!((min, max), (0.0, 100.0));

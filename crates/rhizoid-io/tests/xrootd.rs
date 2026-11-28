@@ -273,10 +273,16 @@ fn logins_authenticate_with_unix_or_refuse() {
 #[test]
 fn missing_files_and_directories_are_refused() {
     let server = server();
+    let gone = server.behaviour.disconnects.load(Ordering::Relaxed);
     let e = XrootdSource::with(&server.url("missing.root"), fast()).expect_err("404");
     assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
     let e = XrootdSource::with(&server.url("dir"), fast()).expect_err("dir");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    // Both refused connections are closed.
+    assert!(
+        passes(&server.behaviour.disconnects, gone + 1),
+        "a refused connection stays"
+    );
     let e = XrootdSource::new("http://example.org/f.root").expect_err("scheme");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     // Nobody listening: retried, then reported.
@@ -428,6 +434,15 @@ fn faults_are_retried_or_not_and_sources_close() {
     b.bad_attn_next.store(1, Ordering::Relaxed);
     let e = src.read_ranges(&rs).expect_err("untrusted");
     assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
+    // A connection the server closed while idle is seen as gone: the next
+    // read opens a new one, with no retry needed.
+    let once = XrootdSource::with(&url, fast().retries(0)).expect("open");
+    let gone = b.disconnects.load(Ordering::Relaxed);
+    b.hangup_after_next.store(1, Ordering::Relaxed);
+    assert_eq!(once.read_ranges(&rs).expect("answered, then closed"), want);
+    assert!(passes(&b.disconnects, gone), "still open");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(once.read_ranges(&rs).expect("on a new connection"), want);
 
     b.hangup_next.store(2, Ordering::Relaxed);
     let src = XrootdSource::with(&url, fast().retries(2)).expect("after two hang-ups");
@@ -565,8 +580,30 @@ mod asynchronous {
         assert!(read(&src).is_err(), "dropped, no retry");
         let before = b.connections.load(Ordering::Relaxed);
         let both = block_on(async {
-            let (x, y) = (src.read_at(at(0..100)), src.read_at(at(100..200)));
-            (x.await, y.await)
+            let (mut x, mut y) = (
+                pin!(src.read_at(at(0..100))),
+                pin!(src.read_at(at(100..200))),
+            );
+            let (mut first, mut second) = (None, None);
+            std::future::poll_fn(|cx| {
+                if first.is_none()
+                    && let Poll::Ready(v) = x.as_mut().poll(cx)
+                {
+                    first = Some(v);
+                }
+                if second.is_none()
+                    && let Poll::Ready(v) = y.as_mut().poll(cx)
+                {
+                    second = Some(v);
+                }
+                if first.is_some() && second.is_some() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            (first.expect("first"), second.expect("second"))
         });
         assert!(both.0.is_ok() && both.1.is_ok(), "{both:?}");
         assert_eq!(b.connections.load(Ordering::Relaxed), before + 1);

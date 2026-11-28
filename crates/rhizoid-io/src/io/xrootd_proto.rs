@@ -842,6 +842,11 @@ mod tests {
             })
         );
         assert_eq!(parse_open(&[1, 2, 3, 4]).expect("bare").1, None);
+        // The compression fields, then an empty stat: none sent.
+        let mut empty = [0u8; 13];
+        empty[..4].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(parse_open(&empty[..12]).expect("no stat").1, None);
+        assert_eq!(parse_open(&empty).expect("empty stat").1, None);
         assert!(parse_open(&[1, 2]).is_err());
         assert!(parse_stat(b"1 x 0 0").is_err());
         assert!(
