@@ -600,10 +600,19 @@ fn finish_rename(file: &mut WritableFile) -> Result<()> {
     }
     std::fs::rename(&copy, &original)?;
     #[cfg(unix)]
-    if let Some(parent) = original.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
-    }
+    std::fs::File::open(folder(&original))?.sync_all()?;
     Ok(())
+}
+
+/// The directory a file is in: the parent of a bare name is empty, which
+/// names no directory.
+#[cfg(unix)]
+fn folder(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        Some(_) => Path::new("."),
+        None => path,
+    }
 }
 
 #[cfg(test)]
@@ -613,6 +622,14 @@ mod tests {
     use rhizoid_source::ReadAt;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_name_is_in_the_current_directory() {
+        assert_eq!(folder(Path::new("f.root")), Path::new("."));
+        assert_eq!(folder(Path::new("a/f.root")), Path::new("a"));
+        assert_eq!(folder(Path::new("/f.root")), Path::new("/"));
+    }
     use crate::File;
     use crate::core::time::Datime;
     use crate::objects::{Axis, Graph, Hist1, Named};
