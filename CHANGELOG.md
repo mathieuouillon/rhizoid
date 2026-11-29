@@ -2,7 +2,7 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.2.1 — 2026-11-29
 
 - **Fixed — wrong values:** `RNTuple` fields of type
   `ROOT::RNTupleCardinality` (a projected collection size, as CMS NanoAOD's
