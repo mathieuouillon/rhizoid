@@ -2,7 +2,7 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.2.0 — 2026-11-29
 
 - **Added:** leaf lists with an array counted by an earlier leaf of the
   list (`n/I:x[n]/F`) or with a C string (`name/C`) are read, as ROOT reads
@@ -27,6 +27,12 @@ All notable changes, per release.
 - **Fixed:** a damaged `RNTuple` whose offsets, variant indices or
   cluster ranges ran past `u64` panicked on overflow (with overflow checks
   on) or wrapped; it is refused as malformed. Found by fuzzing.
+- **Changed — zlib level 2 by default**, not 1 (`fCompress` 102): on ROOT's
+  own Event data the ratio is 2.22 instead of 1.70 (the C zlib ROOT uses
+  has 2.16 at its level 1). It compresses at 87 MB/s instead of 158 and
+  inflates at 476 instead of 821, both faster than the C zlib's level 1.
+  `WriteOptions::compression(Compression::zlib::<1>())` is as before. Files
+  updated keep their own setting.
 - **Smaller baskets:** trees are written in baskets of at most 128000
   bytes (`TreeOptions::basket_bytes`), several to a branch's part of a
   cluster, not one of up to 30 MB. Reading 100 entries of a jagged branch
@@ -47,12 +53,12 @@ All notable changes, per release.
   (`root_members.root`: object-wise maps, bitsets, `TRef`, `TMap`, members
   kept undecoded) and for packed `RNTuple` reals and a field added late
   (`root_ntuple_packed.root`); tests for the survivors of mutation testing
-  on the decoders and the XRootD client.
+  on the decoders and the XRootD client; the inputs the fuzzers found.
 - **Faster zlib:** zlib-rs is built with runtime CPU detection, which
   flate2 left off in 1.1.0. Measured on real data (CMS NanoAOD floats)
   against miniz_oxide, the backend before 1.1.0: reading as fast or faster;
   writing at levels 2 and up 1.2 to 7 times faster at the same or a better
-  ratio; at level 1, the default, as fast but about 25 % larger (zlib-ng's
+  ratio; at level 1 as fast but about 25 % larger (zlib-ng's
   quick strategy). Against C zlib at level 1, as ROOT uses: 7 to 9 %
   larger on floats of the HZZ and Zmumu samples, 1.9 times on a branch of
   small integers, 2.9 times on a counter; level 2 writes the first two as
