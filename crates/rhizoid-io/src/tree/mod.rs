@@ -985,7 +985,7 @@ impl Tree {
                     .any(|r| r.start < b.entries.end && r.end > b.entries.start)
             };
             let baskets: Vec<&BasketRef> = branch.baskets.iter().filter(|b| touches(b)).collect();
-            let loaded = self.load(&baskets)?;
+            let mut records = self.fetch(&baskets)?;
             let mut cx = DecodeCx {
                 set: if matches!(
                     branch.codec,
@@ -1003,7 +1003,8 @@ impl Tree {
                 cx.counts = self.element_counts(counts, runs)?;
             }
             let mut out = Builder::new(&interp, &branch.codec, cx);
-            for (b, (mut basket, at)) in baskets.iter().zip(loaded) {
+            for b in &baskets {
+                let (mut basket, at) = self.decode_one(b, &mut records)?;
                 if basket.offsets.is_none() {
                     self.offsets_from_counter(branch, &interp, &b.entries, &mut basket)?;
                 }
@@ -1064,9 +1065,10 @@ impl Tree {
 }
 
 impl Tree {
-    /// Fetches the baskets (one vector read for those on disk) and decodes
-    /// them; each comes with its position, when it has one.
-    fn load(&self, baskets: &[&BasketRef]) -> Result<Vec<(basket::Basket, Option<FileOffset>)>> {
+    /// Fetches the records of the baskets on disk, in one vector read. They
+    /// are decoded one at a time ([`decode_one`](Self::decode_one)), so
+    /// only one basket's decompressed bytes are alive at once.
+    fn fetch(&self, baskets: &[&BasketRef]) -> Result<std::vec::IntoIter<bytes::Bytes>> {
         let ranges: Vec<Range<FileOffset>> = baskets
             .iter()
             .filter_map(|b| match b.loc {
@@ -1078,46 +1080,51 @@ impl Tree {
                 Loc::Embedded(_) => None,
             })
             .collect::<Result<_>>()?;
-        let mut records = if ranges.is_empty() {
+        let records = if ranges.is_empty() {
             Vec::new()
         } else {
             self.file.source().read_ranges(&ranges)?
-        }
-        .into_iter();
+        };
+        self.inner.stats.requests.fetch_add(1, Ordering::Relaxed);
+        Ok(records.into_iter())
+    }
+
+    /// Decodes basket `b`, from the next of `records` when it is on disk;
+    /// with its position, when it has one.
+    fn decode_one(
+        &self,
+        b: &BasketRef,
+        records: &mut impl Iterator<Item = bytes::Bytes>,
+    ) -> Result<(basket::Basket, Option<FileOffset>)> {
         let stats = &self.inner.stats;
-        stats.requests.fetch_add(1, Ordering::Relaxed);
-        let mut out = Vec::with_capacity(baskets.len());
-        for b in baskets {
-            let (basket, at) = match &b.loc {
-                Loc::Disk { seek, .. } => {
-                    let record = records
-                        .next()
-                        .ok_or_else(|| Error::malformed("the source returned too few ranges"))?;
-                    stats.baskets.fetch_add(1, Ordering::Relaxed);
-                    stats.bytes_read.fetch_add(
-                        u64::try_from(record.len()).unwrap_or(u64::MAX),
-                        Ordering::Relaxed,
-                    );
-                    let basket = basket::decode(&record, self.file.max_object_bytes())
-                        .context(Context::Offset(*seek))?;
-                    stats.bytes_decompressed.fetch_add(
-                        u64::try_from(basket.uncompressed).unwrap_or(u64::MAX),
-                        Ordering::Relaxed,
-                    );
-                    (basket, Some(*seek))
-                }
-                Loc::Embedded(basket) => (basket::Basket::clone(basket), None),
-            };
-            let n = usize::try_from(b.entries.end - b.entries.start).unwrap_or(usize::MAX);
-            if basket.entries != n {
-                return Err(Error::malformed(format!(
-                    "a basket holds {} entries, the branch says {n}",
-                    basket.entries
-                )));
+        let (basket, at) = match &b.loc {
+            Loc::Disk { seek, .. } => {
+                let record = records
+                    .next()
+                    .ok_or_else(|| Error::malformed("the source returned too few ranges"))?;
+                stats.baskets.fetch_add(1, Ordering::Relaxed);
+                stats.bytes_read.fetch_add(
+                    u64::try_from(record.len()).unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
+                let basket = basket::decode(&record, self.file.max_object_bytes())
+                    .context(Context::Offset(*seek))?;
+                stats.bytes_decompressed.fetch_add(
+                    u64::try_from(basket.uncompressed).unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
+                (basket, Some(*seek))
             }
-            out.push((basket, at));
+            Loc::Embedded(basket) => (basket::Basket::clone(basket), None),
+        };
+        let n = usize::try_from(b.entries.end - b.entries.start).unwrap_or(usize::MAX);
+        if basket.entries != n {
+            return Err(Error::malformed(format!(
+                "a basket holds {} entries, the branch says {n}",
+                basket.entries
+            )));
         }
-        Ok(out)
+        Ok((basket, at))
     }
 
     /// Some writers store jagged leaves without entry offsets; the counter

@@ -27,6 +27,10 @@ All notable changes, per release.
 - **Fixed:** a damaged `RNTuple` whose offsets, variant indices or
   cluster ranges ran past `u64` panicked on overflow (with overflow checks
   on) or wrapped; it is refused as malformed. Found by fuzzing.
+- **Less memory:** a branch's baskets are decompressed one at a time as
+  its column is built, not all before it, so only one basket's bytes are
+  held at once (still fetched in one vector read). On a ROOT-written jagged
+  branch of 32 KB baskets, peak memory per read drops by 7 to 12 %.
 - **Tests:** ROOT fixtures for members on the decoder's rarer paths
   (`root_members.root`: object-wise maps, bitsets, `TRef`, `TMap`, members
   kept undecoded) and for packed `RNTuple` reals and a field added late
