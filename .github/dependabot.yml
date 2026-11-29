@@ -13,6 +13,8 @@ updates:
     ignore:
       # CI installs the wasm-bindgen-cli of the version in Cargo.lock.
       - dependency-name: wasm-bindgen
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: cargo
     directory: /fuzz
     versioning-strategy: lockfile-only
@@ -21,6 +23,9 @@ updates:
     groups:
       fuzz:
         patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
