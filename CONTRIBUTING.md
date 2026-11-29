@@ -16,7 +16,8 @@ CI also runs, on every pull request: the tests on Linux, macOS and
 Windows, the uproot and ROOT cross-checks, WASM, the minimum Rust version
 (1.89), licences and advisories (`cargo-deny`), the public API against the
 latest release (`cargo-semver-checks`), the fuzz findings, and a line
-coverage floor (`cargo llvm-cov`). Nightly, it adds the ROOT 6.26 to
+coverage floor (`cargo llvm-cov`; the run's summary has the coverage of
+each crate, its `coverage` artifact the report line by line). Nightly, it adds the ROOT 6.26 to
 latest matrix, the coverage against ROOT, the crash harness, fuzzing and
 benchmarks.
 
@@ -34,6 +35,22 @@ included when the corpus is in `./corpus` (or `RHIZOID_CORPUS`); without
 it, the check says what it skipped. Run them before changing a reader: the
 corpus holds encodings the fixtures do not.
 
+The corpus is `scikit-hep-testdata`'s (`pip install scikit-hep-testdata`).
+`tools/wsl-test-root.sh` runs the ROOT cross-check alone
+(`crates/rhizoid-io/tests/root.rs`); `tools/root-fixture.sh` regenerates
+the ROOT-written fixture.
+
+### WASM
+
+Under Node, with the `wasm-bindgen-cli` of the version in `Cargo.lock`:
+
+```text
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async --test wasm
+```
+
 ### Fuzzing
 
 With a nightly toolchain and `cargo install cargo-fuzz`:
@@ -41,6 +58,9 @@ With a nightly toolchain and `cargo install cargo-fuzz`:
 ```text
 cargo +nightly fuzz run open_file -- -max_total_time=300
 ```
+
+`fuzz/` has a target per decoder of untrusted bytes and for the writing
+API (rows and histograms written, then read back exactly).
 
 An input that crashes a target goes to `crates/rhizoid-io/tests/data/fuzz/`,
 named after what it hit, with the fix; it is then replayed on every CI run.
@@ -89,9 +109,11 @@ repository has a `CARGO_REGISTRY_TOKEN` secret.
 
 Nothing is on crates.io yet, and release-plz needs a published version to
 compare with, so for now it runs only by hand and releases are tagged by
-hand: date the `CHANGELOG.md` section, commit, then an annotated
+hand: date the `CHANGELOG.md` section, set the version in `Cargo.toml`,
+`CITATION.cff` and the READMEs, commit, then an annotated
 `git tag -a vX.Y.Z`. With the first publication, the workflow runs on every
 push to `main` again.
 
 By contributing you agree that your contribution is licensed under the
-project's MIT license.
+project's MIT license. The [code of conduct](CODE_OF_CONDUCT.md) applies to
+everyone.
