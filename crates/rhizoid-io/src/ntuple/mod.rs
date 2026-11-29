@@ -491,6 +491,22 @@ pub(crate) fn slice(a: &Array, r: Range<usize>) -> Array {
     s!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
 }
 
+/// A page of an offset column: the offsets wanted of it, counted from the
+/// start of its cluster.
+struct Offsets {
+    /// Where they lie among the elements asked for.
+    at: usize,
+    cluster: usize,
+    values: Vec<u64>,
+    wanted: Range<usize>,
+}
+
+impl Offsets {
+    fn locals(&self) -> &[u64] {
+        self.values.get(self.wanted.clone()).unwrap_or_default()
+    }
+}
+
 /// The elements of the `n` items of each of elements `range`.
 fn times(range: &Range<u64>, n: u64) -> Result<Range<u64>> {
     match (range.start.checked_mul(n), range.end.checked_mul(n)) {
@@ -1006,23 +1022,25 @@ impl RNTuple {
         range: &Range<u64>,
     ) -> Result<(u64, Vec<u64>)> {
         let m = &self.inner.model;
-        let stored = self.offsets(index, &(range.start.saturating_sub(1)..range.end))?;
-        let mut ends = Vec::with_capacity(stored.len());
+        let from = range.start.saturating_sub(1);
+        let n = self.elements(range.end - from, size_of::<u64>())?;
+        let mut ends = Vec::with_capacity(n);
         let mut last = 0;
-        for o in stored {
-            if let Some((cluster, local)) = o {
-                let end = m
-                    .first_element(target, cluster)
-                    .unwrap_or(0)
+        for part in self.offsets(index, &(from..range.end))? {
+            ends.resize(part.at, last);
+            let base = m.first_element(target, part.cluster).unwrap_or(0);
+            for &local in part.locals() {
+                let end = base
                     .checked_add(local)
                     .ok_or_else(|| Error::malformed("an offset past the last element"))?;
                 if end < last {
                     return Err(Error::malformed("offsets go backwards"));
                 }
                 last = end;
+                ends.push(end);
             }
-            ends.push(last);
         }
+        ends.resize(n, last);
         let start = if range.start == 0 { 0 } else { ends.remove(0) };
         Ok((start, ends))
     }
@@ -1030,20 +1048,23 @@ impl RNTuple {
     /// How many items elements `range` of a collection hold. Offsets are
     /// counted from the start of the cluster.
     fn counts(&self, index: &[u32], range: &Range<u64>) -> Result<Vec<u64>> {
-        let stored = self.offsets(index, &(range.start.saturating_sub(1)..range.end))?;
-        let mut counts = Vec::with_capacity(stored.len());
-        let mut previous = None;
-        for o in stored {
-            counts.push(match (previous, o) {
-                (Some((before, from)), Some((cluster, to))) if before == cluster => {
-                    u64::checked_sub(to, from)
-                        .ok_or_else(|| Error::malformed("offsets go backwards"))?
-                }
-                (_, Some((_, to))) => to,
-                (_, None) => 0,
-            });
-            previous = o;
+        let from = range.start.saturating_sub(1);
+        let n = self.elements(range.end - from, size_of::<u64>())?;
+        let mut counts = Vec::with_capacity(n);
+        let (mut cluster, mut last) = (usize::MAX, 0);
+        for part in self.offsets(index, &(from..range.end))? {
+            counts.resize(part.at, 0);
+            if part.cluster != cluster {
+                (cluster, last) = (part.cluster, 0);
+            }
+            for &local in part.locals() {
+                let count = u64::checked_sub(local, last)
+                    .ok_or_else(|| Error::malformed("offsets go backwards"))?;
+                last = local;
+                counts.push(count);
+            }
         }
+        counts.resize(n, 0);
         if range.start > 0 {
             counts.remove(0);
         }
@@ -1120,25 +1141,31 @@ impl RNTuple {
         Ok(out)
     }
 
-    /// The offsets stored for elements `range` of an offset column, each
-    /// with its cluster, whose start they count from; none for elements in
-    /// no page.
-    fn offsets(&self, index: &[u32], range: &Range<u64>) -> Result<Vec<Option<(usize, u64)>>> {
-        let n = self.elements(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
-        let mut out = vec![None; n];
+    /// The offsets stored for elements `range` of an offset column, page by
+    /// page, in order; those of elements in no page are missing.
+    fn offsets(&self, index: &[u32], range: &Range<u64>) -> Result<Vec<Offsets>> {
+        let mut out: Vec<Offsets> = Vec::new();
+        let mut next = 0;
         for seg in self.segments(index, range)? {
-            let Decoded::Values(Array::U64(v)) = seg.data else {
+            let Decoded::Values(Array::U64(values)) = seg.data else {
                 return Err(Error::malformed("an offset column of another type"));
             };
-            for (k, &local) in v.iter().enumerate() {
-                let g = seg.start + u64::try_from(k).unwrap_or(0);
-                if g >= range.start
-                    && g < range.end
-                    && let Some(slot) = out.get_mut(to_usize(g - range.start)?)
-                {
-                    *slot = Some((seg.cluster, local));
-                }
+            let end = seg.start + u64::try_from(values.len()).unwrap_or(0);
+            let (lo, hi) = (seg.start.max(range.start), end.min(range.end));
+            if lo >= hi {
+                continue;
             }
+            let at = to_usize(lo - range.start)?;
+            if at < next {
+                return Err(Error::malformed("offset pages out of order"));
+            }
+            next = to_usize(hi - range.start)?;
+            out.push(Offsets {
+                at,
+                cluster: seg.cluster,
+                values,
+                wanted: to_usize(lo - seg.start)?..to_usize(hi - seg.start)?,
+            });
         }
         Ok(out)
     }
