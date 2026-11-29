@@ -1,0 +1,86 @@
+---
+sidebar_position: 4
+---
+
+# Coming from ROOT or uproot
+
+The same tasks in three languages. Names follow Rust conventions in rhizoid:
+there is no `T`, `f` or `k` prefix anywhere in the API. The names stored *in*
+files are of course unchanged (`TH1D`, `fEntries`).
+
+## Reading
+
+| Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
+|---|---|---|---|
+| Open | `TFile f("a.root")` | `f = uproot.open("a.root")` | `let f = File::open("a.root")?` |
+| List keys | `f.ls()` | `f.keys()` | `f.keys()` |
+| Directory | `f.GetDirectory("a/b")` | `f["a/b"]` | `f.root().subdir("a/b")?` |
+| Histogram | `f.Get<TH1D>("h")` | `f["h"]` | `f.get::<Hist1<f64>>("h")?` |
+| Any object | `f.Get("x")` | `f["x"]` | `f.get_dyn("x")?` |
+| A member | `x->fValue` | `x.member("fValue")` | `x.member("fValue")?` |
+| Tree | `f.Get<TTree>("t")` | `f["t"]` | `f.tree("t")?` |
+| One branch | `SetBranchAddress` and a loop | `t["x"].array()` | `t.branch::<f32>("x")?.read(..)?` |
+| Some entries | a loop from `a` to `b` | `entry_start=a, entry_stop=b` | `.read(a..b)?` |
+| Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.branch::<Jagged<f32>>("x")?` |
+| Several branches | `TTreeReader` | `t.iterate([...])` | `t.reader().projection([...])?.build()` |
+| Rows | `TTreeReader` | – | `t.rows::<Event>()?` |
+| RNTuple | `RNTupleReader::Open` | `f["nt"]` | `f.rntuple("nt")?` |
+| Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…")?` |
+| Describe a tree | `t->Print()` | `t.show()` | `rhizoid tree a.root:t` |
+
+## Writing
+
+| Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
+|---|---|---|---|
+| New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `rhizoid_io::create("a.root", …)` |
+| Add to a file | `"UPDATE"` | `uproot.update` | `rhizoid_io::update("a.root", …)` |
+| Object | `h.Write()` | `f["h"] = h` | `f.put("h", &h)?` |
+| Directory | `f.mkdir("a/b")` | `f.mkdir("a/b")` | `f.mkdir("a/b")?` |
+| Tree | `TTree`, `Branch`, `Fill` | `f.mktree` | `f.tree::<Event>("t")?` |
+| RNTuple | `RNTupleWriter` | `f.mkrntuple` | `f.rntuple::<Event>("nt")?` |
+| Compression | `SetCompressionSettings(505)` | `compression=uproot.ZSTD(5)` | `Compression::zstd::<5>()` |
+
+## Types
+
+| C++ member | Branch leaf | Rust |
+|---|---|---|
+| `Bool_t` | `/O` | `bool` |
+| `Char_t`, `UChar_t` | `/B`, `/b` | `i8`, `u8` |
+| `Short_t`, `UShort_t` | `/S`, `/s` | `i16`, `u16` |
+| `Int_t`, `UInt_t` | `/I`, `/i` | `i32`, `u32` |
+| `Long64_t`, `ULong64_t` | `/L`, `/l` | `i64`, `u64` |
+| `Float_t`, `Float16_t` | `/F`, `/f` | `f32` |
+| `Double_t`, `Double32_t` | `/D`, `/d` | `f64` |
+| `Float_t x[3]` | `x[3]/F` | `[f32; 3]` |
+| `Float_t x[n]`, `std::vector<float>` | `x[n]/F` | `Jagged<f32>` (in rows, `Vec<f32>`) |
+| `char*`, `TString`, `std::string` | `/C` | `String` |
+| a class, nested vectors, maps | – | `Value` (in rows, your `RootObject` type) |
+
+Types are not converted when a branch is read: a `/F` branch is an `f32`, and
+asking for `f64` is an error. That is deliberate. Convert once you have it.
+
+## Histograms
+
+| ROOT | rhizoid |
+|---|---|
+| `TH1C`, `TH1S`, `TH1I`, `TH1L`, `TH1F`, `TH1D` | `Hist1<i8>`, `<i16>`, `<i32>`, `<i64>`, `<f32>`, `<f64>` |
+| `TH2*`, `TH3*` | `Hist2<…>`, `Hist3<…>` |
+| `TProfile`, `TProfile2D`, `TProfile3D` | `Profile1`, `Profile2`, `Profile3` |
+| `TGraph`, `TGraphErrors`, `TGraphAsymmErrors` | `Graph`, `GraphErrors`, `GraphAsymErrors` |
+| `TF1` | `Function1` (read, and written back) |
+| `TNamed`, `TObjString`, `TAxis` | `Named`, `StringObject`, `Axis` |
+| `h->GetBinContent(i)` | `h.values_flow()[i]` (0 is the underflow) |
+| `h->GetBinError(i)` | `h.sumw2()[i].sqrt()` when `sumw2` is stored |
+| `h->Fill`, `h->Fit`, `h->Draw` | not here: see [histograms](../guides/histograms.md) |
+
+## Habits to change
+
+- **There is no current directory.** Nothing is registered anywhere: a tree or
+  a histogram belongs to the variable that holds it.
+- **Reads take `&self`.** A `File`, a `Tree` and an `RNTuple` can be shared
+  between threads and cloned for almost nothing. There is no
+  `EnableThreadSafety`.
+- **Nothing is written behind your back.** A tree is written while `create` or
+  `update` runs, and an error is returned, not printed.
+- **Errors are values.** A truncated file gives an `Error` with a kind, a byte
+  offset and an object path. Nothing aborts.

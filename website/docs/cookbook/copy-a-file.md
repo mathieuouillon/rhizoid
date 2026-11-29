@@ -1,0 +1,47 @@
+---
+sidebar_position: 6
+---
+
+# Copy objects between files
+
+Objects copy as dynamic objects, with the class descriptions of the file they come
+from, so classes nobody has described in Rust copy too. Trees are objects whose
+data is elsewhere in the file: copy them as rows.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "in.root")?;
+use rhizoid_io::{Directory, DirWriter, File, Result};
+
+/// Copies every object below `from`, except trees and RNTuples.
+fn copy(from: &Directory, to: DirWriter<'_>, copied: &mut usize) -> Result<()> {
+    for key in from.keys() {
+        match key.class_name() {
+            "TDirectory" | "TDirectoryFile" => {
+                copy(&from.subdir(key.name())?, to.mkdir(key.name())?, copied)?;
+            }
+            "TTree" | "ROOT::RNTuple" => {}
+            _ => {
+                let name = format!("{};{}", key.name(), key.cycle());
+                to.put(key.name(), &from.get_dyn(&name)?)?;
+                *copied += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+let input = File::open("in.root")?;
+let mut copied = 0;
+rhizoid_io::create("out.root", |f| copy(&input.root(), f.mkdir("copy")?, &mut copied))?;
+
+let out = File::open("out.root")?;
+assert_eq!(out.root().subdir("copy")?.keys().count(), copied);
+let (a, b) = (input.get_dyn("h1d")?, out.get_dyn("copy/h1d")?);
+assert_eq!(a.member("fArray")?, b.member("fArray")?);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```

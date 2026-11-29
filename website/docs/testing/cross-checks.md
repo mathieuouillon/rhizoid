@@ -1,0 +1,76 @@
+---
+sidebar_position: 5
+---
+
+# Cross-checks with ROOT and uproot
+
+## They read what rhizoid writes
+
+| Written by rhizoid | Read by |
+|---|---|
+| objects, trees, user classes, updated files | ROOT 6.26, 6.30, 6.34, 6.42; uproot (not user classes unsplit) |
+| `TH1L`, `TH2L`, `TH3L` | ROOT from 6.32, the first with them |
+| RNTuples | ROOT from 6.34; uproot |
+
+Reading means: every value, compared with what rhizoid meant to write or with what ROOT
+reads from its own file of the same content. And **no warning**: any line with `Warning
+in <` or `Error in <` fails the test, which is how a wrong checksum, a wrong byte count or
+a missing description shows.
+
+Trees go further. The tree object rhizoid writes is compared **member by member** with
+the one ROOT writes for the same rows, so that flags and sizes that no reader complains
+about are still right.
+
+## rhizoid reads what they write
+
+Two kinds of test: from fixtures (always), and live (when ROOT is installed), where the
+test has *this* ROOT write a file and reads it. The live ones are what makes four versions
+of ROOT meaningful: each night, ROOT 6.26, 6.30 and 6.34 in their own Docker images, and
+6.42, write histograms, profiles, graphs, functions, trees, split trees of user classes,
+and RNTuples (from 6.34), which must read as written.
+
+## The corpus {#the-corpus}
+
+Fixtures are what we thought of. The corpus is what we did not: files from real
+experiments and real bug reports, from [scikit-hep-testdata](https://github.com/scikit-hep/scikit-hep-testdata),
+written by ROOT 5.23 to 6.38.
+
+| Judge | Compared | Result |
+|---|---|---|
+| ROOT 6.42 | every branch of numbers ROOT reads, in 58 files | **2130 of 2130 match** |
+| uproot | every branch | **4178 match, 0 differ** |
+| uproot | every RNTuple field, in 30 RNTuples | **1938 match, 0 differ** |
+
+Reports are in the repository:
+[against ROOT](https://github.com/mathieuouillon/rhizoid/blob/main/tests/cross/coverage-report.md),
+[against uproot](https://github.com/mathieuouillon/rhizoid/blob/main/tests/cross/corpus-report.md),
+[RNTuples](https://github.com/mathieuouillon/rhizoid/blob/main/tests/cross/rntuple-report.md).
+
+### How branches are compared with ROOT
+
+`root_sums.C` makes ROOT read each branch in two ways, entry by entry through leaves and
+through `TTree::Draw`, and print the number of values and their sum. A match with either
+counts. Both are needed because each has blind spots: `Draw` misreads baskets without
+entry offsets and takes `char` arrays for strings, and leaves misread STL members of
+classes without a dictionary. Every branch lands in a category: match, differ, unsupported,
+or not checked because ROOT itself cannot read it. *Differ* fails the test.
+
+### Against uproot
+
+Values are compared in full: shapes, then numbers, with floats by their bits.
+
+## Differential fuzzing
+
+Each night the rows that the [`write_rows`](fuzzing.md) fuzzer found interesting are
+written to files, up to 500 of them, and ROOT and uproot must read exactly what rhizoid
+wrote. The fuzzer looks for new paths in the writer; the judges say whether the result
+means what it should.
+
+## What this found
+
+Some of the bugs the cross-checks caught, none of which a round trip could:
+
+- RNTuple cardinality fields had a wrong first value in every cluster after the first.
+- zlib at level 1 left far more data uncompressed than ROOT's own.
+- `fEntryOffsetLen` of zero, which made ROOT read no offsets.
+- Map objects that hid the classes first written inside them.

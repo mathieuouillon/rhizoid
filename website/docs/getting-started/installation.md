@@ -1,0 +1,78 @@
+---
+sidebar_position: 1
+---
+
+# Installation
+
+## The library
+
+rhizoid is not on crates.io yet. Depend on a tag of the repository:
+
+```toml title="Cargo.toml"
+[dependencies]
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.2" }
+```
+
+It needs **Rust 1.89** or later, and nothing else: no ROOT, no C or C++
+compiler, no system library. Every codec is Rust too.
+
+### Features
+
+| Feature | Default | What it adds | What it costs |
+|---|---|---|---|
+| `derive` | yes | `#[derive(Row)]` and `#[derive(RootObject)]` | `syn`, at build time |
+| `rayon` | no | Batches read in parallel; `RNTuple` pages compressed in parallel | `rayon` |
+| `async` | no | `File::open_async`, async trees and `RNTuple`s, streams of batches | `futures-*` |
+| `http` | no | `https://` files, `File::open_url` | `reqwest` with rustls |
+| `xrootd` | no | `root://` files | nothing: it is written in this crate |
+
+```toml title="Cargo.toml"
+[dependencies.rhizoid-io]
+git = "https://github.com/mathieuouillon/rhizoid"
+tag = "v1.2.2"
+features = ["http", "xrootd", "rayon"]
+```
+
+The compression codecs are always enabled. There is no feature to forget that
+would make a file unreadable.
+
+## The companion crates
+
+```toml title="Cargo.toml"
+[dependencies]
+# Trees as Apache Arrow record batches.
+rhizoid-arrow = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.2" }
+# Files in S3, GCS and Azure.
+rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.2", features = ["aws"] }
+```
+
+Keep every rhizoid crate on the same tag. `rhizoid-arrow` and
+`rhizoid-object-store` expose the types of `arrow` 60 and `object_store` 0.14,
+so their own version numbers follow those crates.
+
+## The command
+
+```bash
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.2.2 rhizoid-cli
+rhizoid --help
+```
+
+See [the command line](../guides/command-line.md).
+
+## Platforms
+
+Every push is tested on Linux, macOS and Windows and on
+`wasm32-unknown-unknown`.
+
+## From source
+
+```bash
+git clone https://github.com/mathieuouillon/rhizoid
+cd rhizoid
+cargo test --workspace --all-features
+cargo doc --open -p rhizoid-io --all-features
+```
+
+Tests that need ROOT, uproot or a corpus of files skip themselves when those
+are not there; [running the tests](../testing/running.md) says how to turn
+them on.

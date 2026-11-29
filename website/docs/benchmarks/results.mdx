@@ -1,0 +1,113 @@
+---
+sidebar_position: 1
+---
+
+import RatioChart from '@site/src/components/RatioChart';
+import rows from '@site/src/benchmarks';
+
+# Benchmark results
+
+rhizoid, uproot and ROOT on the same files, on one machine, one after the other.
+[Method](method.md) says how, and what went wrong before it was done that way;
+[running them](running.md) says how to repeat it.
+
+## Against uproot and ROOT
+
+<RatioChart
+  rows={rows}
+  caption="Time taken, as a multiple of rhizoid's. Right of 1× rhizoid is faster. Logarithmic axis. One thread."
+/>
+
+| Operation | rhizoid | uproot | ROOT | uproot / rhizoid | ROOT / rhizoid |
+|---|---:|---:|---:|---:|---:|
+| open a file with a tree | 7 µs | 214 µs | 102 µs | 29.9× | 14.2× |
+| open a file with an RNTuple | 7 µs | 199 µs | 74 µs | 28.0× | 10.4× |
+| read 1 M floats, tree, zlib | 1.3 ms | 6.0 ms | 46.5 ms | 4.7× | 36.3× |
+| read 1 M floats, tree, LZ4 | 1.6 ms | 5.9 ms | 47.2 ms | 3.7× | 29.6× |
+| read 1 M floats, RNTuple | 4.5 ms | 7.6 ms | 67.0 ms | 1.7× | 15.0× |
+| read 1 M jagged arrays, tree, zlib | 23.6 ms | 44.4 ms | 352.4 ms | 1.9× | 14.9× |
+| read 1 M jagged arrays, tree, LZ4 | 11.7 ms | 24.4 ms | 332.8 ms | 2.1× | 28.3× |
+| read 1 M jagged arrays, RNTuple | 29.1 ms | 42.8 ms | 288.6 ms | 1.5× | 9.9× |
+| write 100 k events, tree, zlib | 18.5 ms | 24.9 ms | 47.3 ms | 1.3× | 2.6× |
+| write 100 k events, tree, LZ4 | 6.7 ms | 6.3 ms | 41.4 ms | **0.9×** | 6.2× |
+
+29 November 2026, commit `9fc7a83`. rhizoid built with Rust 1.100, ROOT 6.42.00, uproot 5.7.8 on
+Python 3.12.3. AMD Ryzen 5 2600 (6 cores), Ubuntu 24.04 under WSL 2, files in the page cache. A
+jagged array here is 0 to 8 floats; a million of them hold 4 million.
+
+### Read this before quoting it
+
+- **The data is synthetic.** The floats count up by 0.5 and do not compress: both tree files store that
+  branch as it is, so the *floats, tree* rows measure copying and byte-swapping, and say nothing about
+  zlib or LZ4. The jagged branch does compress (20 MB to 3.8 MB) and is the fairer test.
+- **ROOT is read entry by entry** with `TTreeReader`, its ordinary interface. `RDataFrame` and implicit
+  multithreading use more cores than the one everyone has here.
+- **uproot's time includes building an awkward array**, its natural output. The times are uproot's best of
+  five and rhizoid's mean.
+- **uproot writes LZ4 trees faster**, narrowly. It receives whole columns and writes them in one piece;
+  rhizoid is filled row by row.
+- Under about 10 %, differences are noise.
+
+## rhizoid alone
+
+| Benchmark | Mean | Throughput |
+|---|---:|---:|
+| `open/tree_zlib` | 7.14 µs | |
+| `open/tree_lz4` | 7.34 µs | |
+| `open/rntuple` | 7.09 µs | |
+| `read/f32/tree_zlib` | 1.28 ms | 784 M values/s |
+| `read/i32/tree_zlib` | 1.29 ms | 777 M values/s |
+| `read/jagged_f32/tree_zlib` | 23.5 ms | 43 M entries/s |
+| `read/f32/tree_lz4` | 1.37 ms | 730 M values/s |
+| `read/i32/tree_lz4` | 1.44 ms | 694 M values/s |
+| `read/jagged_f32/tree_lz4` | 11.8 ms | 85 M entries/s |
+| `read/f32/rntuple` | 4.48 ms | 223 M values/s |
+| `read/jagged_f32/rntuple` | 29.3 ms | 34 M entries/s |
+| `write/tree/zlib` | 18.5 ms | 5.4 M rows/s |
+| `write/tree/lz4` | 6.7 ms | 14.9 M rows/s |
+| `write/rntuple/zlib` | 9.5 ms | 10.6 M rows/s |
+| `write/rntuple/lz4` | 10.3 ms | 9.7 M rows/s |
+
+Reading floats of an RNTuple takes longer than of a tree because there they *are* compressed, and stored
+byte-split: the file is 0.4 MB where the trees are 12.
+
+## Codecs, on real data
+
+80 MB of ROOT's own `Event` data, one thread:
+
+| Encoder | Ratio | Compress | Decompress |
+|---|---:|---:|---:|
+| zlib-rs, level 1 | 1.70 | 158 MB/s | 821 MB/s |
+| **zlib-rs, level 2** (rhizoid's default) | **2.22** | **87 MB/s** | **476 MB/s** |
+| C zlib, level 1 (ROOT's default) | 2.16 | 59 MB/s | 223 MB/s |
+
+## Memory
+
+Reading a jagged branch of a million entries, from a tree ROOT wrote with its own 32 kB baskets:
+
+| | 1.1 | 1.2 |
+|---|---:|---:|
+| time, LZ4 | 39 ms | **16 ms** |
+| time, zlib | 56 ms | **35 ms** |
+| memory at the peak | 38 to 42 MiB | **25 MiB** |
+
+## One entry
+
+Reading 100 entries out of a million from a jagged branch, zlib:
+
+| Baskets | Time |
+|---|---:|
+| one for a whole cluster (1.1) | 20 ms |
+| at most 128,000 bytes (since 1.2) | **0.15 ms** |
+
+The price is a file 1 to 2 % larger with zlib, LZ4 and Zstandard, and 13 to 29 % with LZMA.
+
+## What made the difference
+
+| Change | Effect | Version |
+|---|---|---|
+| zlib-rs with run-time CPU detection | writing at level 2 and up 1.2 to 7 times faster than with miniz_oxide, used before 1.1 | 1.2.0 |
+| baskets decoded one at a time, straight into the column, reserved once | 35 to 60 % less time on ROOT's small baskets | 1.2.0 |
+| baskets of bounded size | 130 times faster for a few entries | 1.2.0 |
+| zlib level 2 by default | ratio 2.22 instead of 1.70, on ROOT's Event data | 1.2.0 |
+| RNTuple offsets decoded page by page | about 15 % less time on jagged fields | 1.2.1 |

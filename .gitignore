@@ -7,3 +7,6 @@
 /fuzz/artifacts/
 /fuzz/coverage/
 /corpus-experiments/
+/website/node_modules/
+/website/build/
+/website/.docusaurus/

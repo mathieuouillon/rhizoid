@@ -1,0 +1,202 @@
+---
+sidebar_position: 10
+---
+
+# User classes
+
+`#[derive(RootObject)]` gives a struct a ROOT class description: the same members,
+the same types and the same **checksum** as ROOT computes for the C++ class. Files
+written with it are read by ROOT with the class's dictionary, or without one, and
+by uproot.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::objects::{Named, Object};
+use rhizoid_io::{File, RootObject};
+
+/// class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) };
+#[derive(RootObject, Clone, Debug, PartialEq)]
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit {
+    #[root(base)]
+    object: Object,
+    id: i32,                  // Int_t fId
+    e: [f32; 3],              // Float_t fE[3]
+}
+
+#[derive(RootObject, Clone, Debug, PartialEq)]
+#[root(class = "Run", version = 3, rename_all = "root")]
+struct Run {
+    #[root(base)]
+    named: Named,
+    number: i32,              // Int_t fNumber
+    n: i32,                   // Int_t fN
+    #[root(count = n)]
+    pt: Vec<f32>,             // Float_t* fPt;  //[fN]
+    tag: String,              // TString fTag
+    #[root(std_string)]
+    label: String,            // std::string fLabel
+    ids: Vec<i32>,            // std::vector<int> fIds
+    names: Vec<String>,       // std::vector<std::string> fNames
+    hit: Hit,                 // Hit fHit
+}
+
+let run = Run {
+    named: Named::new("r7", "run 7"),
+    number: 7,
+    n: 2,
+    pt: vec![41.5, 20.25],
+    tag: "physics".into(),
+    label: "2026".into(),
+    ids: vec![1, 2, 3],
+    names: vec!["a".into()],
+    hit: Hit { object: Object::default(), id: 42, e: [1.0, 2.0, 3.0] },
+};
+
+rhizoid_io::create("run.root", |f| f.put("run", &run))?;
+let back: Run = File::open("run.root")?.get("run")?;
+assert_eq!(back.hit, run.hit);
+assert_eq!(back.pt, run.pt);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Attributes
+
+On the struct:
+
+| Attribute | Default | Meaning |
+|---|---|---|
+| `class = "Name"` | the struct's name | the C++ class |
+| `version = N` | 1 | `ClassDef`'s version, 1 to 16383 |
+| `rename_all = "root"` | – | `event_number` is stored as `fEventNumber` |
+| `crate = "path"` | `rhizoid_io` | where the crate is |
+
+On a field:
+
+| Attribute | Meaning |
+|---|---|
+| `base` | a base class: `Object`, `Named`, or another derived class |
+| `rename = "fX"` | the stored name |
+| `alias = "fOld"` | a name it is also read from; may be repeated |
+| `count = n` | a `Vec` of numbers stored as a `//[fN]` array; `n` is an earlier `i32` field |
+| `std_string` | a `String` stored as `std::string` instead of `TString` |
+| `skip` | not stored; `Default` when read |
+
+Mistakes are compile errors at the place they are made, and all of them are
+reported in one build.
+
+## Members
+
+Numbers, `bool`, `String`, `[T; N]` of numbers, `Vec` of numbers, strings or
+classes, and other derived classes.
+
+## Reading other versions
+
+A struct reads *any* version of its class. Members are matched by name:
+
+- a member the file does not have is zero or empty;
+- a member the struct does not have is skipped;
+- numbers convert between types, and fail if a value does not fit;
+- `alias` follows a member that was renamed.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{File, RootObject};
+
+#[derive(RootObject)]
+#[root(class = "Config", version = 1)]
+struct ConfigV1 { threshold: f32, channels: i16, obsolete: bool }
+
+#[derive(RootObject)]
+#[root(class = "Config", version = 2)]
+struct Config {
+    #[root(alias = "threshold")]
+    cut: f64,                 // renamed and widened
+    channels: i32,            // widened
+    comment: String,          // new
+}
+
+rhizoid_io::create("old.root", |f| {
+    f.put("config", &ConfigV1 { threshold: 12.5, channels: 64, obsolete: true })
+})?;
+
+let new: Config = File::open("old.root")?.get("config")?;
+assert_eq!((new.cut, new.channels, new.comment.as_str()), (12.5, 64, ""));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## In trees {#in-trees}
+
+A field of a row may be a user class, or a `Vec` of one. It is written as ROOT
+splits it (one sub-branch per member) and read back whole:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::columnar::Jagged;
+use rhizoid_io::objects::Object;
+use rhizoid_io::{File, RootObject, Row};
+
+#[derive(RootObject, Clone, Debug, PartialEq)]
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit {
+    #[root(base)]
+    object: Object,
+    id: i32,
+    e: [f32; 3],
+}
+
+#[derive(Row)]
+struct Event {
+    run: i32,
+    hits: Vec<Hit>,
+}
+
+let hit = |id| Hit { object: Object::default(), id, e: [0.5, 1.0, 1.5] };
+rhizoid_io::create("hits.root", |f| {
+    let mut t = f.tree::<Event>("events")?;
+    t.fill(&Event { run: 1, hits: vec![hit(1), hit(2)] })?;
+    t.fill(&Event { run: 1, hits: vec![] })?;
+    t.finish()
+})?;
+
+let tree = File::open("hits.root")?.tree("events")?;
+
+// Whole objects.
+let first = tree.rows::<Event>()?.next().expect("an entry")?;
+assert_eq!(first.hits, [hit(1), hit(2)]);
+
+// Or one member, without reading the others.
+let ids = tree.branch::<Jagged<i32>>("hits.fId")?.read(..)?;
+assert_eq!(ids.get(0), Some(&[1, 2][..]));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Checking against your C++ class
+
+The checksum ROOT compares is in the description. Print both and compare:
+
+```rust
+use rhizoid_io::RootObject;
+
+#[derive(RootObject)]
+#[root(class = "Hit", version = 1)]
+struct Hit { fId: i32 }
+
+println!("{:#x}", Hit::streamer_info().checksum());
+```
+
+and in ROOT, `TClass::GetClass("Hit")->GetCheckSum()`. When they match, ROOT
+reads your objects without a warning. `rhizoid streamers file.root -c Hit` prints
+the description a file holds.

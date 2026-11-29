@@ -1,0 +1,60 @@
+---
+sidebar_position: 6
+---
+
+# Fuzzing
+
+13 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
+five minutes each, every night, starting from the corpus of all the nights before.
+
+## Decoders
+
+Any bytes must give a value or an error, within 10 seconds and 2 GiB.
+
+| Target | Input is |
+|---|---|
+| `open_file` | a whole file, opened and read in full |
+| `records` | headers, keys, directories, key lists, free lists, UUIDs |
+| `streamer_infos` | class descriptions, and objects decoded with them |
+| `decompress` | compressed blocks, every codec |
+| `basket` | tree baskets, on their own and embedded |
+| `rntuple_envelopes` | anchors, headers, footers, page lists |
+| `rntuple_pages` | a page of any column type, width and count |
+| `xrootd_responses` | what a server sends, through the parser and the demultiplexer |
+
+## Laws
+
+Any *operations* must obey a law.
+
+| Target | Law |
+|---|---|
+| `write_rows` | rows written as a tree or RNTuple, any codec and cluster size, read back exactly, floats by their bits |
+| `write_split` | the same for user classes, split, and for every RNTuple field type |
+| `histograms` | any numbers are refused with an error, or written and read back |
+| `update_ops` | sequences of updates, some failing on purpose, with and without copy on write, against a model in memory |
+| `sources_agree` | any bytes read the same through a buffer, the cache, the coalescing source and the async API |
+
+## Getting past checksums
+
+A fuzzer that changes one bit of a checksummed page learns nothing. Fuzz builds
+(`--cfg fuzzing`) skip verification, and nothing else.
+
+## Findings
+
+An input that breaks a target goes to `tests/data/fuzz`, with the fix, named after what it
+hit. `fuzz_regressions.rs` replays all of them on every push, in two builds: the ordinary
+one and one with `--cfg fuzzing`, as the fuzzer ran it.
+
+## Running it
+
+```bash
+cargo install cargo-fuzz
+cargo +nightly fuzz run open_file -- -max_total_time=300
+```
+
+Seeded from the fixtures:
+
+```bash
+mkdir -p seeds && cp crates/rhizoid-io/tests/data/*.root seeds/
+cargo +nightly fuzz run open_file fuzz/corpus/open_file seeds -- -timeout=10 -rss_limit_mb=2048
+```

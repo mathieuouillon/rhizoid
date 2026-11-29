@@ -293,3 +293,8 @@ impl AsyncReadAt for ObjectStoreSource {
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
+
+/// The examples of the documentation site, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../website/docs/guides/object-stores.md")]
+struct SiteObjectStores;

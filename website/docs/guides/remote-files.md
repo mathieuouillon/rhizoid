@@ -1,0 +1,176 @@
+---
+sidebar_position: 13
+---
+
+# Remote files
+
+Remote files are read in pieces, like local ones: opening a 10 GB file on a web
+server and reading one branch transfers that branch.
+
+```rust,no_run
+use rhizoid_io::File;
+
+# fn main() -> rhizoid_io::Result<()> {
+// Feature `http`.
+let file = File::open_url("https://example.org/data/events.root")?;
+// Feature `xrootd`.
+let file = File::open_url("root://eospublic.cern.ch//eos/opendata/some/file.root")?;
+
+let met = file.tree("Events")?.branch::<f32>("MET_pt")?.read(..)?;
+# drop(met);
+# Ok(())
+# }
+```
+
+`open_url` builds the source, wraps it for remote reading, and opens the file.
+The rest of this page is for when you want to change how that is done.
+
+## HTTP
+
+```rust,no_run
+use std::time::Duration;
+use rhizoid_io::io::{Coalesce, HttpOptions, HttpPool, HttpSource, ReadCache};
+use rhizoid_io::{File, ReadOptions};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+// One pool shared by many files: one client, at most 16 requests in flight.
+let pool = HttpPool::with_limits(16, Duration::from_secs(20))?;
+let options = HttpOptions::default()
+    .retries(5)
+    .backoff(Duration::from_millis(200))
+    .max_parallel(8)
+    .multi_range(false);          // for servers that mishandle multi-range requests
+
+let source = HttpSource::with("https://example.org/events.root", pool, options)?;
+let file = File::from_source(ReadCache::new(Coalesce::new(source)), ReadOptions::default())?;
+# drop(file);
+# Ok(())
+# }
+```
+
+- Several ranges are sent as one multi-range request. If the server ignores them
+  and answers with the whole file, the body is not read: the source falls back to
+  single ranges, a few at a time.
+- Every answer is checked against the request: status, `Content-Range`, total
+  length, body length. A short or mislabelled body is never decoded.
+- Server errors, rate limits and broken connections are retried with exponential
+  backoff; `Retry-After` is honoured.
+- The file must not change while it is read. Requests carry the `ETag` (or the
+  modification date) seen at open, and a changed file is an error rather than a
+  mixture of two versions.
+
+## XRootD
+
+The protocol is implemented here, in Rust, over TCP. There is no `libXrdCl`.
+
+```rust,no_run
+use std::time::Duration;
+use rhizoid_io::io::{Coalesce, ReadCache, XrootdOptions, XrootdSource};
+use rhizoid_io::{File, ReadOptions};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let options = XrootdOptions::default()
+    .timeout(Duration::from_secs(60))
+    .retries(3)
+    .max_redirects(16);
+let source = XrootdSource::with("root://eospublic.cern.ch//eos/opendata/f.root", options)?;
+let file = File::from_source(ReadCache::new(Coalesce::new(source)), ReadOptions::default())?;
+# drop(file);
+# Ok(())
+# }
+```
+
+- One connection per source, multiplexed: reads from many threads are in flight
+  together.
+- Redirections (EOS managers send clients to storage nodes) and waits are
+  followed.
+- Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
+- Anonymous and `unix` logins. GSI, Kerberos, tokens and `roots://` are refused
+  with an `Unsupported` error.
+
+## Coalescing
+
+A tree's baskets are interleaved, so reading two branches means many small
+ranges. Merging them all would download most of the file; merging none would make
+thousands of requests. `Coalesce` merges two ranges only if the gap is small
+**and** the merged request fetches at most a bounded excess:
+
+```rust
+use rhizoid_io::io::CoalesceOptions;
+
+let default = CoalesceOptions::default();              // 64 KiB gaps, 1.25 × the bytes needed
+let generous = default.max_gap(1 << 20).max_over_read(2.0);  // a link where latency is everything
+# let _ = generous;
+```
+
+`ReadCache` keeps the first 4 KiB of the file and the latest small reads (at most
+32, at most 16 MiB), which is what opening a file and walking its directories
+needs. Basket reads are not cached.
+
+## Measuring
+
+Wrap any source in `Counted` to see what it was asked for:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::io::{Coalesce, Counted};
+use rhizoid_io::{File, ReadOptions};
+
+let source = Counted::new(std::fs::read("events.root")?);
+let stats = source.stats_handle();
+let file = File::from_source(Coalesce::new(source), ReadOptions::default())?;
+
+let before = stats();
+file.tree("events")?.branch::<f32>("f32")?.read(..)?;
+let after = stats();
+println!("{} calls, {} bytes", after.calls - before.calls, after.bytes - before.bytes);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Your own source
+
+Implement `ReadAt`. `len` and `read_at` are enough; `read_ranges` is for sources
+that can answer several at once:
+
+```rust
+use std::io;
+use std::ops::Range;
+use std::sync::Arc;
+
+use rhizoid_io::io::{FileOffset, ReadAt};
+
+/// A source made of two halves of a file.
+struct Halves { first: Vec<u8>, second: Vec<u8> }
+
+impl ReadAt for Halves {
+    fn len(&self) -> io::Result<u64> {
+        Ok((self.first.len() + self.second.len()) as u64)
+    }
+
+    fn read_at(&self, range: Range<FileOffset>) -> io::Result<bytes::Bytes> {
+        let (a, b) = (range.start.get() as usize, range.end.get() as usize);
+        let all: Vec<u8> = self.first.iter().chain(&self.second).copied().collect();
+        all.get(a..b)
+            .map(bytes::Bytes::copy_from_slice)
+            .ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+# let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"))?;
+let (a, b) = data.split_at(data.len() / 2);
+let source = Halves { first: a.to_vec(), second: b.to_vec() };
+let file = rhizoid_io::File::from_source(source, rhizoid_io::ReadOptions::default())?;
+assert_eq!(file.tree("events")?.num_entries(), 1001);
+# let _ = Arc::new(0);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The traits live in the small `rhizoid-source` crate, so that a source crate need
+not depend on all of rhizoid.
+
+S3, GCS and Azure: [object stores](object-stores.md).

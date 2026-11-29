@@ -1,0 +1,78 @@
+---
+sidebar_position: 8
+---
+
+# Safety
+
+For any input bytes: no panic, no abort, no unbounded loop, no allocation that the
+file's size does not justify.
+
+## Layers of defence
+
+1. **The language.** `#![forbid(unsafe_code)]` in every crate. A bug can give a wrong
+   answer or an error, not memory corruption.
+2. **The cursor.** Every read is bounds-checked and returns a `Result`.
+3. **Lints.** `unwrap`, `panic!`, `todo!`, and casts that may truncate, wrap or lose a
+   sign are denied in the whole workspace.
+4. **Limits**, below.
+5. **Fuzzing**, [every night](../testing/fuzzing.md).
+
+## Limits
+
+| What | Limit | Where |
+|---|---|---|
+| A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
+| Nested objects and collections | 64 deep | object decoder |
+| Copies of referenced objects | 64 MiB, plus 64 bytes for each byte decoded | object decoder |
+| A class name after a tag | 4096 bytes | object decoder |
+| RNTuple fields | 256 deep | schema |
+| RNTuple types (nested templates) | 64 deep | schema |
+| Bases of a class, when assembling split objects | 64 deep, 4096 parts | split reader |
+| Objects of a split collection | as many as its members have values | split reader |
+| Room reserved for a column | 16 × the stored bytes (it grows if needed) | tree reader |
+| Fetch-and-decode rounds of an async read | 4096 | async |
+| Key headers probed by the walker | 64 KiB | `check`, recovery |
+| XRootD control answers | 256 KiB; waits: 10, of 60 s at most | XRootD client |
+| Directories listed by `rhizoid ls -r` | 256 deep, none twice in a path | command |
+
+Every number is far above what ROOT writes. Meeting one gives `LimitExceeded` (or
+`Malformed` where the structure is impossible).
+
+## Counts
+
+A file that says "two billion elements follow" costs nothing to write. Before a count
+is used, it is compared with what could be there: the remaining bytes divided by the
+smallest size of an element; the offsets of a basket with its length; the pages listed
+with the elements claimed. What cannot be checked in advance (a collection whose
+members are in other branches) is checked as soon as the first member is read, before
+any object is made.
+
+## Cycles
+
+Structures can point to themselves: a class that is its own base, a directory whose
+child is itself, a field that is its own parent, an object referring to one that
+contains it. Each is followed only to the depth in the table.
+
+## What was found
+
+All of these were real, in this code, and each has a test:
+
+| Found by | What | Fixed in |
+|---|---|---|
+| fuzzing | RNTuple offsets, indices and ranges that overflow 64 bits | 1.2.0 |
+| review | unlimited recursion on deep RNTuple schemas and types | 1.2.1 |
+| review | references expanding without bound | 1.2.2 |
+| review | a class that is its own base, in a split collection | 1.2.2 |
+| review | a split collection of a claimed, huge size | 1.2.2 |
+| review | `rhizoid ls -r` on a directory inside itself | 1.2.2 |
+
+The pattern is instructive: fuzzers are excellent at single structures and weak at
+building a *chain* of consistent ones, which is what recursion needs. Since then, every
+recursive function has been reviewed for its bound.
+
+## Checksums
+
+LZ4 blocks, RNTuple envelopes and RNTuple pages have checksums, and they are verified.
+Fuzz builds skip them (`--cfg fuzzing`), or the fuzzer would never get past them to the
+decoders. Otherwise the format has none: zlib streams carry an Adler-32, which is
+verified, and damage in a Zstandard or uncompressed basket can go unseen.

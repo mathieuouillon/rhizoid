@@ -1,0 +1,80 @@
+---
+sidebar_position: 5
+---
+
+# RNTuple
+
+An RNTuple lives in ordinary ROOT records, but past its **anchor** the format is its
+own, little-endian, with its own framing and checksums.
+
+```mermaid
+flowchart LR
+    A["Anchor<br/>(a key in the directory)"] --> H["Header envelope<br/>fields, columns"]
+    A --> FO["Footer envelope<br/>cluster groups"]
+    FO --> PL["Page list envelopes<br/>where every page is"]
+    PL --> P1[Page] & P2[Page] & P3[Page]
+```
+
+- An **envelope** has a type, a length and an XXH3 checksum of its bytes.
+- Inside are **frames**: records or lists that carry their size, so that a reader
+  skips what it does not know and reads files of later minor versions.
+- Pages are in records of class `RBlob`, several to a record, each followed by its
+  own XXH3.
+
+## Schema
+
+The header lists **fields**, as a flat list in which each names its parent, and
+**columns**, each belonging to a field. rhizoid turns this into a model once per open:
+
+| Field role | Example | Columns |
+|---|---|---|
+| leaf | `float` | one |
+| collection | `std::vector<float>` | an index column; a child field for the items |
+| record | a class, a pair, a tuple | none; a child per member |
+| variant | `std::variant<…>` | a switch column; a child per alternative |
+| streamer | a class streamed whole | an index and a byte column (not read) |
+| repeated | `std::array<T, N>` | those of its child, N times as long |
+
+Nesting is limited to 256 levels; a deeper schema is refused when it is opened.
+
+Columns may have several *representations* (the writer changed its encoding between
+clusters), may be *deferred* (a field added after some clusters were written reads as
+zero before), and fields may be *projected* (views of other fields). The footer may
+extend the schema. All of these are read.
+
+## Collections
+
+An index column holds, for each element, the **end** of its items, counted from the
+start of the cluster. To read entries `a..b` of `vector<float>`:
+
+1. read the index of `a - 1 .. b`, page by page, and check that it never goes
+   backwards;
+2. the items wanted are a range of the item column: read those pages;
+3. offsets become those of the column returned.
+
+With several levels this repeats. Offsets are decoded a page at a time rather than
+all at once, which made jagged reads about 15 % faster.
+
+## Page encodings
+
+| Encoding | What it does | Used for |
+|---|---|---|
+| plain | little-endian values | |
+| split | all first bytes, then all second bytes, … | most numbers: compresses better |
+| zigzag + split | small negative numbers become small positive ones | signed integers |
+| delta + split | differences, restarted on every page | index columns |
+| bit | eight booleans to a byte | `bool` |
+| half | IEEE 16-bit floats | `Real16` |
+| truncated | a float's top bits | `Real32Trunc` |
+| quantized | integers over a range | `Real32Quant` |
+
+## Writing
+
+The header envelope is written first, then clusters as rows arrive: each column's
+elements are cut into pages, encoded, compressed (in parallel with `rayon`) and
+written as one `RBlob` per cluster. The page list, footer and anchor come at the end.
+The anchor is what makes it visible, so an interrupted writer leaves no RNTuple rather
+than a broken one.
+
+Continuing an RNTuple in an update writes new cluster groups and a new footer, and a
+new anchor over the same header.

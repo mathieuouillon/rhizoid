@@ -1,0 +1,90 @@
+---
+sidebar_position: 3
+---
+
+# Objects and streaming
+
+## How an object is stored
+
+```text
+byte count (bit 30 set) │ version │ base classes… │ members…
+```
+
+Each class part of an object, the bases included, begins with a byte count and a
+class version. The version selects the description; the count says where the part
+ends, whatever happens inside it. Members follow in order, big-endian.
+
+Objects reached through pointers carry a **tag** first:
+
+| Tag | Meaning |
+|---|---|
+| 0 | null |
+| `0xFFFFFFFF` and a name | an object of a class not yet seen here |
+| bit 31 set | a class seen at that position |
+| otherwise | an object seen at that position |
+
+Positions count from the start of the **key**, not of the data, plus two. So the
+cursor carries its origin, and must be given one when it is made.
+
+## Decoding by description
+
+A description lists *elements*: name, C++ type, a type code, array dimensions. Each
+is classified once into an `ElementKind` (a scalar, a fixed or counted array, a
+string, a base, an object, a pointer, an STL collection, …), and the decoder
+interprets the list. There are no per-class decoders apart from the classes ROOT
+itself streams by hand: `TObject`, `TString`, arrays (`TArrayD` …), `TList` and its
+relatives, `TRef`, and STL collections.
+
+After each class part the cursor must be where the byte count says. If it is not,
+lenient mode moves there and records a diagnostic, as ROOT does, and strict mode
+fails. This is what makes one misunderstood member a local problem.
+
+A member of a class whose bytes cannot be interpreted is kept whole
+(`Value::Opaque`), thanks to the same count.
+
+### Schema evolution
+
+Descriptions are per version, so an object is decoded as the version it was written
+with. Turning it into a Rust struct happens afterwards, **by member name**, which is
+why a derived class reads any version and why histograms from ROOT 5 read into the
+same `Hist1` as today's.
+
+### Packed floats
+
+`Double32_t` and `Float16_t` members are stored in fewer bits, with a range and a
+number of bits written in the comment of the C++ member: `//[0,10,16]`. Descriptions
+keep that text. Three encodings exist: scaled integers, a truncated mantissa, and
+plain floats.
+
+### Member-wise collections
+
+A `std::vector<Hit>` may be stored *object-wise* (a `Hit`, a `Hit`, …) or
+*member-wise* (every `fId`, then every `fE`, …), marked by a bit of the version. Both
+are read; split branches are the same idea one level up.
+
+## References
+
+An object seen before is stored as a reference. rhizoid's values are trees, so a
+reference is resolved by copying the object it names. Doing that blindly is how a
+file of a few kilobytes becomes gigabytes: *a* refers to *b* twice, *b* to *c* twice,
+and so on. The decoder therefore keeps a **weight** for each object read and charges
+every copy against a budget. [Safety](safety.md) has the numbers.
+
+## Writing
+
+Writing is the mirror: an object is matched to a description by member name and
+encoded element by element. Descriptions come from, in order:
+
+1. the file the object was read from, so an unknown class survives a copy;
+2. the type's own, for derived classes;
+3. the ones embedded in the crate, captured from files ROOT 6.42 wrote.
+
+The descriptions used, and those they depend on, are stored in the file, as ROOT
+does. A file rhizoid wrote is self-describing.
+
+### Checksums
+
+ROOT identifies a class layout by a checksum over the class name, its bases and its
+members. rhizoid computes the same one from a description, and a test compares it
+with the checksum ROOT stored for every class of every ROOT 6 file at hand. That is
+what lets ROOT read a derived Rust class without a warning.

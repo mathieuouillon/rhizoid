@@ -1,0 +1,159 @@
+---
+sidebar_position: 7
+---
+
+# Typed rows
+
+A row type describes one entry. The same type reads trees and `RNTuple`s, and
+writes both.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::{File, Row};
+
+#[derive(Row)]
+struct Event {
+    i32: i32,
+    xyz: [f32; 3],
+    #[row(rename = "jet_pt")]
+    jets: Vec<f32>,
+}
+
+let tree = File::open("events.root")?.tree("events")?;
+let mut n = 0;
+for event in tree.rows::<Event>()? {
+    let event = event?;
+    n += event.jets.len();
+}
+assert_eq!(n, 1500);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`rows` checks every field against its branch before anything is read. After that,
+only I/O and malformed data can fail, entry by entry. Rows are read a cluster at a
+time underneath, so iterating is not one read per entry.
+
+## Fields
+
+| Field type | Reads | Writes to a tree | Writes to an RNTuple |
+|---|---|---|---|
+| `bool`, `i8` … `u64`, `f32`, `f64` | a number | `x/F` | `float`, `std::int32_t`, … |
+| `[T; N]` | a fixed array | `x[N]/F` | `std::array<T, N>` |
+| `Vec<T>` of numbers | a variable array | `x[n_x]/F` behind a counter | `std::vector<T>` |
+| `String` | a string | `x/C` | `std::string` |
+| a `RootObject` type | a split or unsplit object | a split branch | – |
+| `Vec` of a `RootObject` type | a collection of objects | a split collection | – |
+| `Value` | any object | – | – |
+
+Anything else is a compile error that says what a field can be.
+
+## Attributes
+
+| Attribute | Meaning |
+|---|---|
+| `#[row(rename = "Muon_pt")]` | the branch or field name, when it is not the field's |
+| `#[row(count = "nMuon")]` | the counter branch a `Vec` is written with |
+| `#[row(crate = "path")]` | where `rhizoid_io` is, for re-exports |
+
+Several `Vec` fields may share one counter, as ROOT trees often do. Then their
+lengths must agree in every entry, which `fill` checks:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{ErrorKind, File, Row};
+
+#[derive(Row)]
+struct Muons {
+    #[row(rename = "Muon_pt", count = "nMuon")]
+    pt: Vec<f32>,
+    #[row(rename = "Muon_charge", count = "nMuon")]
+    charge: Vec<i32>,
+}
+
+rhizoid_io::create("muons.root", |f| {
+    let mut t = f.tree::<Muons>("Events")?;
+    t.fill(&Muons { pt: vec![41.5, 20.0], charge: vec![1, -1] })?;
+    let wrong = t.fill(&Muons { pt: vec![1.0], charge: vec![] }).unwrap_err();
+    assert_eq!(wrong.kind(), ErrorKind::InvalidInput);   // this row is not written
+    t.finish()
+})?;
+
+let tree = File::open("muons.root")?.tree("Events")?;
+assert_eq!(tree.num_entries(), 1);
+assert_eq!(tree.branch::<i32>("nMuon")?.read(..)?, [2]);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Tuples
+
+Tuples of up to 16 fields are rows too, with the names given when reading:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+for row in tree.rows_of::<(i32, Vec<f32>), 2>(["i32", "jet_pt"])? {
+    let (i, jets) = row?;
+    assert!(jets.len() < 4, "{i}");
+}
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+And when writing:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+rhizoid_io::create("pairs.root", |f| {
+    let mut t = f.tree_of::<(i32, f64), 2>("t", ["run", "x"])?;
+    for i in 0..10 {
+        t.fill(&(1, f64::from(i)))?;
+    }
+    t.finish()
+})?;
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Some rows
+
+Rows go through the same reader, so selections, limits and batch sizes apply:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::Row;
+
+#[derive(Row)]
+struct E { i32: i32 }
+
+let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let rows: Vec<E> = tree.reader().selection(100..)?.limit(5).rows::<E>()?.collect::<Result<_, _>>()?;
+assert_eq!(rows.len(), 5);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Rows or columns?
+
+Columns are faster: a `Vec<f32>` per branch, with no allocation per entry. Rows
+allocate a `Vec` for each variable-length field of each entry. Use rows where the
+code is clearer and columns where the time goes.

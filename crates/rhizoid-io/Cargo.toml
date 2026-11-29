@@ -67,5 +67,29 @@ wasm-bindgen-test = "0.3"
 name = "io"
 harness = false
 
+[[example]]
+name = "events"
+required-features = ["derive"]
+
+[[example]]
+name = "user_class"
+required-features = ["derive"]
+
+[[example]]
+name = "update"
+required-features = ["derive"]
+
+[[example]]
+name = "parallel"
+required-features = ["derive", "rayon"]
+
+[[example]]
+name = "stream"
+required-features = ["async"]
+
+[[example]]
+name = "remote"
+required-features = ["http", "xrootd"]
+
 [lints]
 workspace = true

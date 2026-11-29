@@ -1,0 +1,42 @@
+---
+sidebar_position: 9
+---
+
+# Continuous integration
+
+## On every push
+
+About three and a half minutes.
+
+| Job | What |
+|---|---|
+| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors, all tests with uproot, compile-fail tests, API docs |
+| `coverage`, `coverage-badge` | line coverage and its floor |
+| `mutants` | changed lines, on pull requests |
+| `fuzz-regressions` | past findings, replayed as the fuzzer ran them; the targets compile |
+| `corpus` | about 40 MB of real files against uproot, over HTTP too |
+| `root` | ROOT 6.42, both directions; ROOT opens every fixture |
+| `msrv` | Rust 1.89 compiles it |
+| `wasm` | clippy, build and tests under Node |
+| `supply-chain` | licences and advisories of every dependency (`cargo-deny`) |
+| `semver` | no breaking change since the last tag (`cargo-semver-checks`) |
+| `docs` (its own workflow) | this site builds, with broken links as errors, and is published from `main` |
+
+## Every night
+
+| Job | What |
+|---|---|
+| `ROOT 6.26`, `6.30`, `6.34` | cross-checks in ROOT's own Docker images |
+| `ROOT 6.42 (latest)` | coverage against ROOT, and the data-driven cases over the corpus |
+| `fuzz …` (13 jobs) | five minutes each, corpus kept |
+| `differential` | ROOT and uproot read what the fuzzer made rhizoid write |
+| `benchmarks` | the last tag and this commit, alternately, on one machine |
+| `crash` | the crash harness in release mode |
+| `timings` | compile times, for information |
+
+## Supply chain
+
+Dependabot proposes updates of the lock file and the actions, without major versions.
+`cargo-deny` fails on advisories, on licences outside an allow list and on unknown sources.
+Workflows have read-only permissions, except the jobs that publish the coverage badge and
+this site.

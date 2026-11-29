@@ -1,0 +1,93 @@
+---
+slug: /
+sidebar_position: 1
+title: Introduction
+---
+
+# rhizoid
+
+**rhizoid reads and writes [CERN ROOT](https://root.cern) files in pure Rust,
+without ROOT installed.** ROOT files hold most of the data of high-energy
+physics: histograms, event trees (`TTree`), the newer `RNTuple`s, and objects
+of any C++ class. rhizoid opens them from Rust programs, from a command line,
+from async servers and from a web browser.
+
+```rust,no_run
+use rhizoid_io::File;
+use rhizoid_io::columnar::Jagged;
+
+fn main() -> rhizoid_io::Result<()> {
+    let file = File::open("events.root")?;
+    let tree = file.tree("Events")?;
+
+    let met: Vec<f32> = tree.branch::<f32>("MET_pt")?.read(..)?;
+    println!("{} events, the first with MET {:?}", met.len(), met.first());
+
+    // One slice of muons per event, for the first thousand.
+    let muons = tree.branch::<Jagged<f32>>("Muon_pt")?.read(0..1000)?;
+    for pts in &muons {
+        println!("{pts:?}");
+    }
+    Ok(())
+}
+```
+
+## What it does
+
+| Area | What rhizoid reads and writes |
+|---|---|
+| **Objects** | Reads any object through the class descriptions stored in the file. Histograms of every dimension and cell type, profiles, graphs, `TF1`, `TNamed` and `TObjString` are data models, read and written. |
+| **Trees** | Reads branches typed or untyped, flat or split (`std::vector`, `TClonesArray`, maps, whole objects), with projection, entry selection and parallel batches. Writes flat and split trees from typed rows. |
+| **RNTuple** | Reads every column type and encoding of format 1.0, typed or untyped. Writes them from typed rows. |
+| **Your types** | `#[derive(Row)]` for typed rows, `#[derive(RootObject)]` for a struct with its own ROOT class description. |
+| **Remote and async** | HTTP(S), XRootD (`root://`), S3, GCS and Azure, synchronously or with `async`/`.await`, and the browser through WASM. |
+| **Compression** | zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm, in both directions. |
+| **Updates** | Adds objects, directories, trees and entries to an existing file, all or nothing. |
+
+## What it does not do
+
+rhizoid is an I/O library. It is as important to know what it leaves out:
+
+- **It does not fill, fit, project or draw histograms.** A `Hist1` is the
+  data a file stores. Use a histogram library and convert with the
+  [`Histogram` trait](guides/histograms.md#converting-to-and-from-a-histogram-library).
+- **It does not run C++.** There is no interpreter, no dictionary and no
+  custom streamer. Classes whose bytes only their C++ code understands read
+  as [opaque members](guides/dynamic-objects.md#opaque-members).
+- **It does not evaluate `TF1` formulas.** They read and write as data.
+- **It does not authenticate over XRootD** beyond the `unix` protocol: no
+  GSI, Kerberos, tokens or TLS.
+
+## Why trust it
+
+A file library that is almost right is dangerous, so the project's rule is
+that a change is done when the other implementations agree:
+
+- ROOT 6.26, 6.30, 6.34 and 6.42 read what rhizoid writes, value by value,
+  without printing a warning. uproot reads it too.
+- rhizoid reads what those ROOT versions write, as they write it, and agrees
+  with ROOT or uproot on thousands of branches of real files, from ROOT 5.23
+  on.
+- No `unsafe` code. 13 fuzz targets run every night, and every input that
+  ever broke a decoder is replayed on every push.
+
+[Testing](testing/overview.md) describes every test, and
+[Benchmarks](benchmarks/results.mdx) gives the measurements, including the
+ones rhizoid loses.
+
+## Where to go next
+
+- New here: [install it](getting-started/installation.md), then follow the
+  [quick start](getting-started/quick-start.md).
+- Coming from C++ or Python: the
+  [ROOT and uproot phrasebook](getting-started/coming-from-root.md).
+- With a job to do: the [cookbook](cookbook/skim.md) has complete programs.
+- Curious: [how it works](internals/architecture.md), from the bytes up.
+
+:::info[Every example is a test]
+
+Each Rust example on this site is compiled by the project's test suite on
+every push, and run too, except the few that need a network or a file you
+have and we do not.
+
+:::

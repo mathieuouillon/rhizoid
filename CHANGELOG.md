@@ -14,6 +14,10 @@ All notable changes, per release.
   - classes described as their own bases, in split collections;
   - `rhizoid ls -r` on a directory inside itself, and `rhizoid rntuple` on
     fields nested thousands deep.
+- **Fixed:** an update with `copy_on_write` of a file given by its bare name
+  (`f.root`) reported an error on Unix, though it had been applied.
+- **Documentation:** a site, <https://mathieuouillon.github.io/rhizoid/>, whose
+  examples are tests, and example programs (`crates/rhizoid-io/examples`).
 - **Project:** the nightly benchmarks the last tag and the commit on one
   machine (`tools/bench-compare.sh`), not against the night before.
 

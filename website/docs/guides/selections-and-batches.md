@@ -1,0 +1,190 @@
+---
+sidebar_position: 6
+---
+
+# Selections, projections and batches
+
+## Selecting entries
+
+Every read takes a selection. Ranges convert to one:
+
+| Selection | Entries |
+|---|---|
+| `..` | all |
+| `0..1000` | 0 to 999 |
+| `5..=9` | 5 to 9 |
+| `100..` | 100 to the end |
+| `EntrySelection::from_ranges([0..10, 500..510])` | two runs |
+| `EntrySelection::from_entry_list(&[3, 17, 42])` | exactly these |
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::tree::EntrySelection;
+
+let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let x = tree.branch::<f32>("f32")?;
+
+assert_eq!(x.read(0..10)?.len(), 10);
+assert_eq!(x.read(1000..)?.len(), 1);
+
+let picked = EntrySelection::from_entry_list(&[3, 17, 900]);
+assert_eq!(x.read(&picked)?.len(), 3);
+
+// Outside the tree is an error, not an empty result.
+assert!(x.read(0..5000).is_err());
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Entry lists may come in any order and may repeat; a selection is kept sorted
+and without duplicates, so what is read comes back in entry order.
+
+### Combining
+
+```rust
+use rhizoid_io::tree::EntrySelection;
+
+let good_runs = EntrySelection::from_ranges([0..100, 200..300]);
+let triggered = EntrySelection::from_entry_list(&[5, 150, 250, 299]);
+
+assert_eq!(good_runs.intersect(&triggered).selected(1000), 3);   // 5, 250, 299
+assert_eq!(good_runs.union(&triggered).selected(1000), 201);     // and 150
+
+// `and_then` selects among the entries already selected: here, the first
+// ten of the good runs' entries.
+let first = good_runs.and_then(&EntrySelection::from(0..10));
+assert_eq!(first, EntrySelection::from(0..10));
+```
+
+### A cut in two passes
+
+Read the columns the cut needs, build the selection, then read the rest for the
+entries that pass. Baskets without any such entry are never fetched:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::columnar::Jagged;
+use rhizoid_io::tree::EntrySelection;
+
+let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+
+let f = tree.branch::<f32>("f32")?.read(..)?;
+let passing: Vec<u64> = (0_u64..).zip(&f).filter(|(_, v)| **v > 240.0).map(|(i, _)| i).collect();
+let cut = EntrySelection::from_entry_list(&passing);
+
+let jets = tree.branch::<Jagged<f32>>("jet_pt")?.read(&cut)?;
+assert_eq!(jets.len(), passing.len());
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Several columns: the reader
+
+`tree.reader()` reads several branches together, one batch at a time. A batch is
+one cluster by default, so each basket is fetched and decompressed once:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::columnar::Jagged;
+
+let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let mut entries = 0;
+for batch in tree.reader().projection(["f32", "jet_pt"])?.build() {
+    let batch = batch?;
+    let x: Vec<f32> = batch.get::<f32>("f32")?;
+    let jets = batch.get::<Jagged<f32>>("jet_pt")?;
+    assert_eq!(x.len(), jets.len());
+    entries += batch.num_entries();
+}
+assert_eq!(entries, 1001);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| Builder method | Effect |
+|---|---|
+| `projection([...])` | which branches; a group stands for its sub-branches. Default: every readable one |
+| `selection(s)` | which entries. Default: all |
+| `batch_size(BatchSize::Cluster)` | one batch per cluster (default) |
+| `batch_size(BatchSize::entries(n))` | batches of `n` selected entries |
+| `offset(n)`, `limit(n)` | skip and stop, counted in selected entries |
+| `columns()` | what will be read |
+| `build()` | an iterator of batches |
+| `rows::<R>()` | an iterator of [typed rows](typed-rows.md) |
+| `par_batches()` | a rayon parallel iterator (feature `rayon`) |
+
+Mistakes (an unknown branch, entries outside the tree) are reported by the
+builder method that receives them, before anything is read.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::tree::{BatchSize, EntrySelection};
+
+let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let sizes: Vec<usize> = tree
+    .reader()
+    .projection(["f32"])?
+    .selection(EntrySelection::from_ranges([0..250, 500..750]))?
+    .offset(100)
+    .limit(300)
+    .batch_size(BatchSize::entries(128))
+    .build()
+    .map(|b| b.map(|b| b.num_entries()))
+    .collect::<Result<_, _>>()?;
+assert_eq!(sizes, [128, 128, 44]);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`batch.entry_ranges()` says which entries a batch holds, and `into_columns()`
+gives the columns by value.
+
+## In parallel
+
+With the `rayon` feature, batches are independent pieces of work:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rayon::iter::ParallelIterator;
+
+let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let sum: f64 = tree
+    .reader()
+    .projection(["f32"])?
+    .par_batches()
+    .map(|batch| {
+        let x = batch?.get::<f32>("f32")?;
+        Ok(x.iter().map(|v| f64::from(*v)).sum::<f64>())
+    })
+    .sum::<rhizoid_io::Result<f64>>()?;
+println!("{sum}");
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+It runs on the rayon pool you are in, so `ThreadPool::install` chooses how many
+threads are used. Batches keep their order: `collect` gives them as `build`
+would.
+
+Nothing needs rayon to be parallel, though: `Tree` is `Send + Sync`, so
+`std::thread::scope` with one branch per thread works as well.

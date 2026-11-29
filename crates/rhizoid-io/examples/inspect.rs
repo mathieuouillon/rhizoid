@@ -1,0 +1,47 @@
+//! Prints what a file holds: keys, branches with their types, fields.
+//!
+//! ```text
+//! cargo run -p rhizoid-io --example inspect -- FILE
+//! ```
+
+#![expect(clippy::print_stdout, reason = "an example")]
+
+use rhizoid_io::{Directory, File, Result};
+
+fn inspect(dir: &Directory, depth: usize) -> Result<()> {
+    for key in dir.keys() {
+        let name = format!("{};{}", key.name(), key.cycle());
+        println!("{:depth$}{name}  {}", "", key.class_name());
+        let deeper = depth + 4;
+        match key.class_name() {
+            "TDirectory" | "TDirectoryFile" if depth < 64 => inspect(&dir.subdir(&name)?, deeper)?,
+            "TTree" | "TNtuple" | "TNtupleD" => {
+                let tree = dir.tree(&name)?;
+                println!("{:deeper$}{} entries", "", tree.num_entries());
+                for b in tree.readable_branches() {
+                    println!("{:deeper$}{}: {}", "", b.name(), b.interpretation()?);
+                }
+            }
+            "ROOT::RNTuple" => {
+                let nt = dir.rntuple(&name)?;
+                println!("{:deeper$}{} entries", "", nt.num_entries());
+                for f in nt.fields() {
+                    println!("{:deeper$}{}: {}", "", f.name(), f.type_name());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let path = std::env::args_os().nth(1).unwrap_or_else(|| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root").into()
+    });
+    let file = File::open(path)?;
+    for d in file.diagnostics() {
+        println!("warning: {}", d.message());
+    }
+    inspect(&file.root(), 0)
+}

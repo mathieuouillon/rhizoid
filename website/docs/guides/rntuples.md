@@ -1,0 +1,162 @@
+---
+sidebar_position: 9
+---
+
+# RNTuples
+
+`RNTuple` is ROOT's newer columnar format, whose version 1.0 is written by ROOT
+6.34 and later. rhizoid reads every column type and encoding of format 1.0, and writes
+version 1.1, as ROOT 6.42 does.
+
+## Writing
+
+The same [rows](typed-rows.md) as for trees:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{File, Row};
+
+#[derive(Row)]
+struct Event {
+    run: i32,
+    met: f32,
+    p: [f64; 4],
+    muon_pt: Vec<f32>,
+    label: String,
+}
+
+rhizoid_io::create("nt.root", |f| {
+    let mut nt = f.rntuple::<Event>("Events")?;
+    for i in 0..1000_u16 {
+        nt.fill(&Event {
+            run: 1,
+            met: f32::from(i) * 0.5,
+            p: [0.0; 4],
+            muon_pt: vec![10.0; usize::from(i % 3)],
+            label: format!("event {i}"),
+        })?;
+    }
+    nt.finish()
+})?;
+
+let nt = File::open("nt.root")?.rntuple("Events")?;
+assert_eq!(nt.num_entries(), 1000);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| Option (`RNTupleOptions`) | Default | Meaning |
+|---|---|---|
+| `description` | empty | stored with the RNTuple |
+| `cluster_bytes` | 64 MiB | uncompressed size of a cluster; also the memory used while writing |
+| `page_bytes` | 1 MiB | largest uncompressed page |
+
+With the `rayon` feature, pages are compressed in parallel.
+
+## Fields
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_rntuple.root"), "nt.root")?;
+use rhizoid_io::File;
+use rhizoid_io::ntuple::Field;
+
+fn show(field: &Field<'_>, depth: usize) {
+    let read_as = field.interpretation().map_or_else(|e| e.to_string(), |i| i.to_string());
+    println!("{:depth$}{}: {} -> {read_as}", "", field.name(), field.type_name());
+    for child in field.fields() {
+        show(&child, depth + 2);
+    }
+}
+
+let nt = File::open("nt.root")?.rntuple("events")?;
+println!("format {:?}, written by {}", nt.format_version(), nt.written_by());
+for field in nt.fields() {
+    show(&field, 0);
+}
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Reading
+
+The calls are the trees' calls:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_rntuple.root"), "nt.root")?;
+use rhizoid_io::columnar::Jagged;
+use rhizoid_io::{File, Row};
+
+let nt = File::open("nt.root")?.rntuple("events")?;
+
+// A field, typed and checked once.
+let x: Vec<f64> = nt.field::<f64>("x")?.read(..)?;
+let jets = nt.field::<Jagged<f32>>("jet_pt")?.read(0..10)?;
+
+// A field, untyped.
+let ids = nt.read("ids", 0..10)?;
+assert_eq!(ids.len(), 10);
+
+// Batches, one per cluster.
+for batch in nt.reader().projection(["x", "label"])?.build() {
+    let batch = batch?;
+    let labels = batch.get::<String>("label")?;
+    assert_eq!(labels.len(), batch.num_entries());
+}
+
+// Rows.
+#[derive(Row)]
+struct Event { x: f64, jet_pt: Vec<f32>, label: String }
+for event in nt.rows::<Event>()? {
+    let _ = event?.label;
+}
+# let _ = (x, jets);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+### Nested fields
+
+A path reaches inside records: `"point.x"`, `"pair._1"`. Inside a collection there
+is no value per entry any more, so `"muons._0.pt"` is refused with `Unsupported`:
+read `"muons"` as `Value`, or the projected field the file offers, if any (CMS
+NanoAOD has `Muon_pt`).
+
+### Types
+
+| C++ type | Reads as |
+|---|---|
+| `bool`, integers, `float`, `double`, `std::byte`, enums | the Rust number |
+| `std::array<T, N>` | `[T; N]` |
+| `std::vector<T>`, `RVec<T>`, `std::set`, … of numbers | `Jagged<T>` |
+| `std::string` | `String` |
+| `std::bitset<N>` | `[bool; N]` |
+| `std::atomic<T>` | `T` |
+| `Double32_t`, half precision, truncated and quantized reals | `f64`, `f32` |
+| `std::optional<T>`, `std::unique_ptr<T>` of numbers | `Jagged<T>`, with 0 or 1 value |
+| `ROOT::RNTupleCardinality` | `u32` or `u64` |
+| records, `std::pair`, `std::tuple` | `Value` (an object; members `_0`, `_1`, … for the last two) |
+| `std::variant` | `Value` (whichever it holds) |
+| collections of anything else, nested ones, maps | `Value` (a list; a map's entries are `_0`, `_1`) |
+| classes stored by a ROOT streamer | not read (`Unsupported`) |
+
+## Which format?
+
+| | Tree | RNTuple |
+|---|---|---|
+| Readers | every ROOT, uproot, everything | ROOT 6.34 or later, recent uproot |
+| Your classes | split or not | not written by rhizoid |
+| Nested types | through classes | natively |
+| Checksums | LZ4 only | every page and envelope |
+
+Reading speeds are in the [benchmarks](../benchmarks/results.mdx).

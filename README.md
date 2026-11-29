@@ -12,7 +12,7 @@
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success)](SECURITY.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [Tour](docs/tour.md) · [Command line](#the-rhizoid-command) · [Compatibility](#checked-against-root-and-uproot) · [Changelog](CHANGELOG.md)
+[Documentation](https://mathieuouillon.github.io/rhizoid/) · [Install](#install) · [Quick start](#quick-start) · [Command line](#the-rhizoid-command) · [Compatibility](#checked-against-root-and-uproot) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -114,9 +114,23 @@ fn main() -> rhizoid_io::Result<()> {
 }
 ```
 
-The [tour](docs/tour.md) goes on: selections and batches, `RNTuple`s, remote
-files, async, user classes, updates and Arrow. For the API documentation,
-run `cargo doc --open -p rhizoid-io --all-features`.
+## Documentation
+
+**<https://mathieuouillon.github.io/rhizoid/>** has:
+
+- [guides](https://mathieuouillon.github.io/rhizoid/guides/files-and-keys/) to
+  everything the library does, and a
+  [cookbook](https://mathieuouillon.github.io/rhizoid/cookbook/skim/) of complete
+  programs, all of them compiled and run by the tests;
+- [how it works](https://mathieuouillon.github.io/rhizoid/internals/architecture/),
+  from the bytes up;
+- [every test](https://mathieuouillon.github.io/rhizoid/testing/overview/) and
+  [the benchmarks](https://mathieuouillon.github.io/rhizoid/benchmarks/results/);
+- the [API](https://mathieuouillon.github.io/rhizoid/api/rhizoid_io/), also from
+  `cargo doc --open -p rhizoid-io --all-features`.
+
+[Example programs](crates/rhizoid-io/examples) run with
+`cargo run -p rhizoid-io --example events`.
 
 ## The `rhizoid` command
 

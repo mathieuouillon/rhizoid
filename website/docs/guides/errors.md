@@ -1,0 +1,117 @@
+---
+sidebar_position: 18
+---
+
+# Errors and diagnostics
+
+Every fallible call returns `rhizoid_io::Result<T>`. The error is one pointer
+wide, has a **kind** to match on, a message, and **context** gathered on the way
+up: which object, which class, which byte.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
+use rhizoid_io::{ErrorKind, File};
+
+let file = File::open("hists.root")?;
+let e = file.get_dyn("nothing/here").unwrap_err();
+match e.kind() {
+    ErrorKind::NotFound => println!("no such object: {e}"),
+    ErrorKind::Io => println!("the disk or the network: {e}"),
+    kind => println!("{kind}: {e}"),
+}
+assert_eq!(e.kind(), ErrorKind::NotFound);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Corrupt data says where:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
+use rhizoid_io::File;
+
+let offset = {
+    let file = File::open("hists.root")?;
+    let key = file.keys().find(|k| k.name() == "h1d").expect("h1d");
+    key.offset().get() as usize + 200
+};
+let mut bytes = std::fs::read("hists.root")?;
+bytes[offset] ^= 0xFF;
+
+let file = File::from_source(bytes, rhizoid_io::ReadOptions::default())?;
+let e = file.get_dyn("h1d").unwrap_err();
+println!("{e}");                                   // names the object
+println!("{:?} {:?}", e.object_path(), e.offset());
+for context in e.context() {
+    println!("  {context:?}");
+}
+assert_eq!(e.object_path(), Some("h1d"));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Kinds
+
+| Kind | Typical cause | What to do |
+|---|---|---|
+| `Io` | disk, network, a locked file | the source's error is in `source()` |
+| `UnexpectedEof` | a truncated file | get the file again |
+| `NotRootFile` | not a ROOT file | check the path |
+| `Malformed` | an inconsistent structure | report it, with the file, if ROOT reads it |
+| `UnsupportedVersion` | a structure newer than this release | update, or report it |
+| `UnknownCompression`, `Decompress` | damaged data | get the file again |
+| `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow | raise the limit if you trust the file |
+| `NotFound`, `InvalidPath` | a name, a cycle, a path | list the keys |
+| `Unsupported` | a feature or type not handled | see the message |
+| `Strict` | strict mode met an irregularity | read leniently if you accept it |
+| `ClassMismatch` | `get::<Hist1<f32>>` on a `TH1D` | ask for the right type |
+| `TypeMismatch` | `branch::<f64>` on a `/F` branch | the message says what it holds |
+| `InvalidInput` | a value that cannot be written | the message says why |
+| `Other` | `Error::custom`, from your own code | – |
+
+`ErrorKind` may gain variants in a minor release, so a `match` needs a `_` arm.
+
+## Your own errors
+
+`create` and `update` accept any error that can be built from rhizoid's. Adapter
+code can also make rhizoid errors:
+
+```rust
+use rhizoid_io::{Error, ErrorKind};
+
+let e = Error::new(ErrorKind::Unsupported, "this detector has no calibration");
+assert_eq!(e.kind(), ErrorKind::Unsupported);
+let e = Error::custom("anything that displays");
+assert_eq!(e.kind(), ErrorKind::Other);
+```
+
+## Diagnostics
+
+Some irregularities are tolerated, as ROOT tolerates them: an unclosed file, a
+byte count that disagrees by a little. They are not errors, but neither are they
+silent:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
+let file = rhizoid_io::File::open("hists.root")?;
+for d in file.diagnostics() {
+    eprintln!("warning: {:?}: {} at {:?}", d.kind(), d.message(), d.offset());
+}
+assert!(file.diagnostics().is_empty());
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`Strictness::Strict` turns each of them into an error.

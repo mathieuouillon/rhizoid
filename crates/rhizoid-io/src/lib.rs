@@ -173,3 +173,72 @@ mod readme_doctests {
     #[doc = include_str!("../../rhizoid-derive/README.md")]
     struct RhizoidDerive;
 }
+
+/// The examples of the documentation site (`website/docs`), compiled and run
+/// as doctests.
+#[cfg(all(doctest, feature = "derive"))]
+mod site_doctests {
+    #[doc = include_str!("../../../website/docs/intro.md")]
+    struct Intro;
+    #[doc = include_str!("../../../website/docs/getting-started/quick-start.md")]
+    struct QuickStart;
+    #[cfg(all(feature = "async", feature = "http"))]
+    #[doc = include_str!("../../../website/docs/guides/async.md")]
+    struct Async;
+    #[doc = include_str!("../../../website/docs/guides/compression.md")]
+    struct Compression;
+    #[doc = include_str!("../../../website/docs/guides/dynamic-objects.md")]
+    struct DynamicObjects;
+    #[doc = include_str!("../../../website/docs/guides/errors.md")]
+    struct Errors;
+    #[doc = include_str!("../../../website/docs/guides/files-and-keys.md")]
+    struct FilesAndKeys;
+    #[doc = include_str!("../../../website/docs/guides/histograms.md")]
+    struct Histograms;
+    #[doc = include_str!("../../../website/docs/guides/other-objects.md")]
+    struct OtherObjects;
+    #[doc = include_str!("../../../website/docs/guides/reading-trees.md")]
+    struct ReadingTrees;
+    #[cfg(all(feature = "http", feature = "xrootd"))]
+    #[doc = include_str!("../../../website/docs/guides/remote-files.md")]
+    struct RemoteFiles;
+    #[doc = include_str!("../../../website/docs/guides/rntuples.md")]
+    struct Rntuples;
+    #[cfg(feature = "rayon")]
+    #[doc = include_str!("../../../website/docs/guides/selections-and-batches.md")]
+    struct SelectionsAndBatches;
+    #[doc = include_str!("../../../website/docs/guides/typed-rows.md")]
+    struct TypedRows;
+    #[doc = include_str!("../../../website/docs/guides/untrusted-files.md")]
+    struct UntrustedFiles;
+    #[doc = include_str!("../../../website/docs/guides/updating-files.md")]
+    struct UpdatingFiles;
+    #[doc = include_str!("../../../website/docs/guides/user-classes.md")]
+    struct UserClasses;
+    #[cfg(all(feature = "async", feature = "http"))]
+    #[doc = include_str!("../../../website/docs/guides/wasm.md")]
+    struct Wasm;
+    #[doc = include_str!("../../../website/docs/guides/writing-trees.md")]
+    struct WritingTrees;
+    #[doc = include_str!("../../../website/docs/cookbook/convert-to-rntuple.md")]
+    struct ConvertToRntuple;
+    #[doc = include_str!("../../../website/docs/cookbook/copy-a-file.md")]
+    struct CopyAFile;
+    #[doc = include_str!("../../../website/docs/cookbook/export-csv.md")]
+    struct ExportCsv;
+    #[doc = include_str!("../../../website/docs/cookbook/histogram-from-a-tree.md")]
+    struct HistogramFromATree;
+    #[cfg(feature = "rayon")]
+    #[doc = include_str!("../../../website/docs/cookbook/many-files.md")]
+    struct ManyFiles;
+    #[doc = include_str!("../../../website/docs/cookbook/resolve-unknown-files.md")]
+    struct ResolveUnknownFiles;
+    #[doc = include_str!("../../../website/docs/cookbook/skim.md")]
+    struct Skim;
+    #[doc = include_str!("../../../website/docs/cookbook/update-a-running-log.md")]
+    struct UpdateARunningLog;
+    #[doc = include_str!("../../../website/docs/cookbook/validate-files.md")]
+    struct ValidateFiles;
+    #[doc = include_str!("../../../website/docs/internals/io-layer.md")]
+    struct IoLayer;
+}

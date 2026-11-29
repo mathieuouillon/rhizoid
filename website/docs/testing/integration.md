@@ -1,0 +1,172 @@
+---
+sidebar_position: 4
+---
+
+# Integration tests
+
+Each file of `crates/rhizoid-io/tests` is a program using the public API only. All of
+them, with every test:
+
+## Reading
+
+### `trees.rs`
+
+Trees written by uproot, with known values.
+
+| Test | Checks |
+|---|---|
+| `reads_every_leaf_type` | every number type, arrays, values at their limits |
+| `reads_jagged_branches` | jagged branches, empty entries |
+| `ranges_across_baskets_match_full_reads` | ranges starting and ending anywhere in a basket |
+| `reads_fetch_only_the_baskets_they_need` | counts baskets and bytes |
+| `wrong_types_names_and_ranges_are_errors` | kinds and messages |
+| `empty_trees_read_as_empty` | |
+| `batches_follow_clusters_projection_and_selection` | the reader builder |
+| `sparse_selections_skip_baskets` | baskets with no selected entry are not read |
+| `parallel_batches_equal_sequential_ones` | rayon |
+| `whole_objects_per_entry` | unsplit branches |
+| `leaf_lists_read_as_root_reads_them` | `x/F:y/F`, counted arrays, strings |
+| `uproot_cross_check_trees` | uproot reads the same |
+
+### `rntuple.rs`, `rntuple_types.rs`
+
+RNTuples from uproot and ROOT: packed reals, records and bases, arrays, bitsets, atomics
+and enums, nested collections, variants, projected fields across clusters, ranges as
+parts of the whole, what cannot be read and why. `we_read_the_types_this_root_writes`
+makes the installed ROOT write the file afresh.
+
+### `members.rs`, `codecs.rs`, `checksum.rs`
+
+- `members.rs`: members on the decoder's rare paths, as ROOT writes them: object-wise and
+  member-wise maps, bitsets, `TRef`, `TMap`, undecoded members.
+- `codecs.rs`: one file from ROOT with every codec; every codec rhizoid writes; updates
+  keep a file's codec.
+- `checksum.rs`: our class checksums against the ones ROOT stored, for every description
+  in every ROOT 6 file at hand.
+
+### `cases.rs`: data-driven {#cases}
+
+Each case of `tests/cases/*.toml` names a file, something in it, and the answer:
+
+```toml
+[[case]]
+name = "a-missing-directory"
+file = "root_dirs.root"
+object = "a/nothing/n"
+error = "NotFound"
+```
+
+Every case runs through **every source**: memory, a local file, an HTTP server with
+multi-range answers, one without, and the async API. All must give the expected answer,
+so a bug in one path shows as a difference. Adding a case needs no Rust.
+
+### `corpus.rs`, `coverage.rs`
+
+Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
+
+## Writing
+
+### `objects.rs`, `round_trip.rs`
+
+Histograms and other objects written and read back; objects read and rewritten keep what
+the models do not show; reproducible files are identical byte for byte; a closure's error
+comes back and the file is still closed; unclosed and truncated files are recovered, or
+refused when strict; garbage is not a ROOT file.
+
+### `tree_write.rs`
+
+| Test | Checks |
+|---|---|
+| `every_leaf_type_reads_back_as_written` | values |
+| `we_read_our_tree_as_we_read_roots` | the same rows, ROOT's file and ours |
+| `tree_object_matches_roots` | **every member** of the tree object equals ROOT's |
+| `clusters_hold_the_same_entries_in_every_branch` | clusters |
+| `the_first_cluster_ends_at_the_byte_budget_and_sets_the_size` | ROOT's rule |
+| `baskets_are_bounded_within_clusters`, `one_entry_costs_one_bounded_basket` | basket sizes |
+| `byte_totals_are_the_baskets`, `the_byte_budget_counts_values_and_starts` | accounting |
+| `fields_can_share_a_counter`, `tuples_name_their_branches` | rows |
+| `empty_trees_and_long_strings` | edges |
+| `what_cannot_be_written_is_refused` | errors |
+| `finish_writes_the_tree_at_once` | no waiting for the file to close |
+| `uproot_reads_our_tree_as_roots`, `root_reads_our_tree_as_its_own` | the judges |
+| `root_reads_a_large_tree` | many clusters |
+| `we_read_the_tree_this_root_writes` | the installed ROOT |
+
+### `ntuple_write.rs`
+
+The same for RNTuples: every field type, clusters and pages by size, empty ones and long
+strings, what is refused, extension in an update, damaged pages and backward offsets
+refused. ROOT reads them with its checks on, through `RNTupleReader` and
+`RNTupleInspector`, without a warning.
+
+### `split.rs`
+
+User classes in trees: ROOT's split tree reads into the Rust twins of its classes; ours
+reads back; the tree object **equals ROOT's**; ROOT reads ours with its dictionary; the
+two byte totals agree; trees are extended, and only by their own rows; a collection
+larger than its members is refused.
+
+### `derive.rs`, `ui.rs`
+
+- `derive.rs`: descriptions equal those ROOT makes for the C++ twins, checksum included;
+  ROOT's objects read; ours are read by ROOT with its dictionary; newer versions read
+  older objects; rows of trees and RNTuples.
+- `ui.rs`: 14 mistakes that must not compile, each with its message: a bad version, a
+  counter that is not earlier, a generic class, a writer that outlives its file, a writer
+  used after `finish`, a row of the wrong type…
+
+### `update.rs`, `crash.rs`
+
+- `update.rs`: what is there stays; a failed update changes nothing; trees and RNTuples
+  extended; freed space listed and marked; locking; copy on write; ROOT reads our updates
+  and updates them itself.
+- `crash.rs`: [every crash](crash.md).
+
+## Everywhere
+
+### `api.rs`
+
+The contract: paths and cycles; misuse and its errors; limits; edge values; reproducible
+output; handles shared across threads; a `Send + Sync` check of every public type; a
+directory handle of one file refused by another.
+
+### `sources.rs`, `asynchronous.rs`, `xrootd.rs`
+
+- `sources.rs`: every file through every source, HTTP servers with four behaviours;
+  injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
+  changes) are retried or reported, never decoded; the over-read bound holds.
+- `asynchronous.rs`: everything the sync API reads, the async API reads the same; a column
+  is one request; futures are `Send`; damage fails the same way.
+- `xrootd.rs`: a server written for the tests that speaks the protocol: vector reads,
+  partial answers, redirections with tokens, logins, waits, asynchronous answers, lost
+  connections, refusals.
+
+### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
+
+Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models against ROOT
+([cross-checks](cross-checks.md)).
+
+## The other crates
+
+| Crate | Tests |
+|---|---|
+| `rhizoid-cli` | 8: each command's output and exit code, directories inside themselves |
+| `rhizoid-arrow` | 4: types and values of batches; selections; composed types; every branch of the corpus |
+| `rhizoid-object-store` | 4: a local store and an HTTP one read like a local file; async like sync; a replaced object is refused |
+
+## Fixtures
+
+| File | Written by | Holds |
+|---|---|---|
+| `root_hists.root` | ROOT, `root_make.C` | every histogram class, profiles, graphs, a fitted function |
+| `root_tree.root` | ROOT, `root_tree.C` | every leaf type |
+| `root_leaflist.root` | ROOT, `root_leaflist.C` | leaf lists |
+| `root_unsplit.root` | ROOT, `root_unsplit.C` | unsplit objects and collections |
+| `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
+| `root_members.root` | ROOT, `root_members.C` | rare members |
+| `root_codecs.root` | ROOT, `root_codecs.C` | every codec |
+| `root_dirs.root` | ROOT, `root_dirs.C` | nested and empty directories |
+| `root_ntuple.root`, `root_ntuple_packed.root`, `root_ntuple_types.root` | ROOT | RNTuples |
+| `uproot_*.root` | uproot | histograms, trees, RNTuples |
+
+The macros are in `tests/cross`, so each can be made again with another ROOT.

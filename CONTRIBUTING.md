@@ -86,6 +86,16 @@ and the working tree alternately, and fails on what got more than 15 %
 slower in every run: the nightly runs it. Numbers from different machines,
 or from runs far apart, cannot be compared.
 
+### Documentation
+
+The site is in `website/` (Docusaurus). Its Rust examples are doctests of the
+crates (`#[cfg(doctest)]` in `crates/*/src/lib.rs`): hidden `# ` lines work as
+in rustdoc, and a new page with examples is added there. To see it:
+
+```text
+cd website && npm ci --ignore-scripts && npm start
+```
+
 ## Style
 
 - **Rust names, not ROOT's.** Types, fields and constants follow the

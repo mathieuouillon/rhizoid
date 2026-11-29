@@ -1,0 +1,205 @@
+---
+sidebar_position: 2
+---
+
+# Quick start
+
+From an empty directory to a file that ROOT, uproot and rhizoid all read.
+
+## 1. Write a file
+
+A row of a tree is a struct. Each field is a branch:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::Row;
+
+#[derive(Row)]
+struct Event {
+    run: i32,
+    met: f32,
+    #[row(rename = "Muon_pt", count = "nMuon")]
+    muon_pt: Vec<f32>,
+}
+
+rhizoid_io::create("events.root", |f| {
+    let mut tree = f.tree::<Event>("Events")?;
+    tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
+    tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
+    tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
+    tree.finish()
+})?;
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`create` opens the file, runs your closure, and closes the file whatever
+happens. Variable-length fields get a *counter* branch, as ROOT lays them
+out: `Muon_pt[nMuon]/F` behind `nMuon/I`.
+
+## 2. Look at it
+
+```bash
+rhizoid ls -l events.root
+rhizoid tree events.root:Events
+rhizoid scan events.root:Events -b run,Muon_pt
+```
+
+ROOT reads it too: `root -l events.root`, then `Events->Scan()`.
+
+## 3. Read columns
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# #[derive(rhizoid_io::Row)]
+# struct Event { run: i32, met: f32, #[row(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
+# rhizoid_io::create("events.root", |f| {
+#     let mut tree = f.tree::<Event>("Events")?;
+#     tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
+#     tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
+#     tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
+#     tree.finish()
+# })?;
+use rhizoid_io::File;
+use rhizoid_io::columnar::Jagged;
+
+let file = File::open("events.root")?;
+let tree = file.tree("Events")?;
+assert_eq!(tree.num_entries(), 3);
+
+// A whole branch, as a Vec.
+let met: Vec<f32> = tree.branch::<f32>("met")?.read(..)?;
+assert_eq!(met, [12.5, 8.0, 31.0]);
+
+// A variable-length branch: one slice per entry.
+let muons = tree.branch::<Jagged<f32>>("Muon_pt")?.read(..)?;
+let counts: Vec<usize> = muons.iter().map(<[f32]>::len).collect();
+assert_eq!(counts, [2, 0, 1]);
+
+// The type is checked when the branch is opened, not while it is read.
+assert!(tree.branch::<f64>("met").is_err());
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## 4. Read rows
+
+A row type reads the tree back entry by entry. Branches it does not name are
+not read, so it can list just what you need:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# #[derive(rhizoid_io::Row)]
+# struct Event { run: i32, met: f32, #[row(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
+# rhizoid_io::create("events.root", |f| {
+#     let mut tree = f.tree::<Event>("Events")?;
+#     tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
+#     tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
+#     tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
+#     tree.finish()
+# })?;
+use rhizoid_io::{File, Row};
+
+#[derive(Row)]
+struct Muons {
+    run: i32,
+    #[row(rename = "Muon_pt")]
+    pt: Vec<f32>,
+}
+
+let mut hardest = 0.0_f32;
+for event in File::open("events.root")?.tree("Events")?.rows::<Muons>()? {
+    let event = event?;
+    for &pt in &event.pt {
+        hardest = hardest.max(pt);
+    }
+    println!("run {}: {} muons", event.run, event.pt.len());
+}
+assert_eq!(hardest, 55.0);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## 5. Write a histogram
+
+Histograms are data. Fill the cells yourself, underflow first and overflow
+last:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::File;
+use rhizoid_io::objects::{Axis, Hist1};
+
+let values = [12.5_f64, 8.0, 31.0, 250.0];
+let (bins, low, high) = (4_u32, 0.0, 100.0);
+
+let mut cells = vec![0.0; bins as usize + 2];
+for v in values {
+    let cell = if v < low {
+        0
+    } else if v >= high {
+        bins as usize + 1
+    } else {
+        1 + ((v - low) / (high - low) * f64::from(bins)) as usize
+    };
+    cells[cell] += 1.0;
+}
+
+let axis = Axis::uniform(bins, low, high)?.with_title("MET [GeV]");
+let mut h = Hist1::<f64>::new("h_met", "missing energy", axis).with_values_flow(cells)?;
+h.stats_mut().entries = 4.0;
+
+rhizoid_io::create("hists.root", |f| f.put("h_met", &h))?;
+
+let back: Hist1<f64> = File::open("hists.root")?.get("h_met")?;
+assert_eq!(back.values(), [2.0, 1.0, 0.0, 0.0]);   // in range
+assert_eq!(back.values_flow()[5], 1.0);            // the overflow
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## 6. Add to an existing file
+
+`update` is all or nothing: until it has finished, every reader sees the file
+as it was, even if the machine loses power half way.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::File;
+use rhizoid_io::objects::Named;
+
+rhizoid_io::create("notes.root", |f| f.put("first", &Named::new("first", "one")))?;
+
+rhizoid_io::update("notes.root", |f| {
+    f.put("second", &Named::new("second", "two"))?;
+    f.mkdir("calib/run2")?.put("third", &Named::new("third", "three"))
+})?;
+
+let file = File::open("notes.root")?;
+let third: Named = file.get("calib/run2/third")?;
+assert_eq!(third.title(), "three");
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Next
+
+- [Files, directories and keys](../guides/files-and-keys.md), the structure
+  everything else lives in.
+- [Reading trees](../guides/reading-trees.md): types, selections, batches.
+- [The cookbook](../cookbook/skim.md): complete programs.

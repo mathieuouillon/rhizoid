@@ -490,6 +490,11 @@ impl WithName for Error {
     }
 }
 
+/// The examples of the documentation site, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../website/docs/guides/arrow.md")]
+struct SiteArrow;
+
 #[cfg(test)]
 mod tests {
     use arrow_array::cast::AsArray;
