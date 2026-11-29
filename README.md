@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <img src="assets/logo-light.svg" alt="rhizoid" width="350">
-</picture>
+<img src="assets/logo.svg" alt="rhizoid" width="350">
 
 **Read and write CERN ROOT files in pure Rust, without ROOT installed.**
 
