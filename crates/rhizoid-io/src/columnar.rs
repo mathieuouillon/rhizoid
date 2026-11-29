@@ -370,6 +370,18 @@ impl ColumnType for crate::Value {
     }
 }
 
+/// Room for `n` more values, if there is memory for them.
+pub(crate) fn reserve_array(dst: &mut Array, n: usize) {
+    macro_rules! reserve {
+        ($($v:ident),*) => {
+            match dst {
+                $(Array::$v(d) => drop(d.try_reserve_exact(n)),)*
+            }
+        };
+    }
+    reserve!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64);
+}
+
 /// Appends `src` to `dst`; both must hold the same type.
 pub(crate) fn extend_array(dst: &mut Array, src: Array) -> Result<()> {
     macro_rules! ext {

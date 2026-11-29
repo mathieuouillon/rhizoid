@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
-use crate::columnar::{Column, ColumnType, Interpretation, extend_array};
+use crate::columnar::{Column, ColumnType, Interpretation, extend_array, reserve_array};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Error, ErrorKind, Result, ResultExt};
 use crate::file::File;
@@ -1003,6 +1003,14 @@ impl Tree {
                 cx.counts = self.element_counts(counts, runs)?;
             }
             let mut out = Builder::new(&interp, &branch.codec, cx);
+            let fetched: usize = records.as_slice().iter().map(bytes::Bytes::len).sum();
+            out.expected = Some(Expected {
+                entries: runs
+                    .iter()
+                    .map(|r| usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
+                    .fold(0, usize::saturating_add),
+                bytes: fetched.saturating_mul(MAX_EXPANSION),
+            });
             for b in &baskets {
                 let (mut basket, at) = self.decode_one(b, &mut records)?;
                 if basket.offsets.is_none() {
@@ -1289,7 +1297,21 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
 }
 
 /// Accumulates the entries of several baskets into one column.
+/// What a column is expected to hold, to make room for it at once.
+struct Expected {
+    entries: usize,
+    /// The most bytes to make room for: entry counts come from the file,
+    /// and may promise more than its baskets hold.
+    bytes: usize,
+}
+
+/// How much larger than its stored baskets a column is made room for; one
+/// that compresses better grows as it is read.
+const MAX_EXPANSION: usize = 16;
+
 struct Builder {
+    /// Taken by the first basket.
+    expected: Option<Expected>,
     kind: Kind,
     header: usize,
     /// Values are `TObject` bits with optional process IDs (`Codec::Bits`).
@@ -1363,6 +1385,7 @@ impl Builder {
             },
         };
         Self {
+            expected: None,
             kind,
             header,
             bits: matches!(codec, Codec::Bits),
@@ -1378,7 +1401,42 @@ impl Builder {
         Ok(())
     }
 
+    /// Makes room for the whole column, judging by its first basket.
+    fn reserve(&mut self, e: &Expected, basket: &basket::Basket, lo: usize, hi: usize) {
+        match &mut self.kind {
+            Kind::Values {
+                scalar,
+                len,
+                values,
+            } => {
+                let n = e.entries.saturating_mul(*len);
+                let a = values.get_or_insert_with(|| streamer::empty_array(*scalar));
+                reserve_array(a, n.min(e.bytes / scalar.size().max(1)));
+            }
+            Kind::Jagged {
+                scalar,
+                offsets,
+                values,
+                ..
+            } if !self.bits => {
+                let _ = offsets.try_reserve_exact(e.entries.min(e.bytes / size_of::<usize>()));
+                let here = basket.entries(lo, hi).map_or(0, <[u8]>::len) / scalar.size().max(1);
+                let mut n = here.saturating_mul(e.entries) / (hi - lo).max(1);
+                if hi - lo < e.entries {
+                    // The other baskets' entries may be a little longer.
+                    n = n.saturating_add(n / 16);
+                }
+                let a = values.get_or_insert_with(|| streamer::empty_array(*scalar));
+                reserve_array(a, n.min(e.bytes / scalar.size().max(1)));
+            }
+            _ => {}
+        }
+    }
+
     fn push(&mut self, basket: &basket::Basket, lo: usize, hi: usize) -> Result<()> {
+        if let Some(e) = self.expected.take() {
+            self.reserve(&e, basket, lo, hi);
+        }
         let header = self.header;
         match &mut self.kind {
             Kind::Jagged {
@@ -1485,8 +1543,8 @@ fn push_values(
             scalar.size()
         )));
     }
-    let a = streamer::read_array(&mut RBuffer::new(bytes, 0), scalar, n)?;
-    Builder::append(values, a)
+    let dst = values.get_or_insert_with(|| streamer::empty_array(scalar));
+    streamer::read_array_into(&mut RBuffer::new(bytes, 0), scalar, n, dst)
 }
 
 fn push_jagged(
@@ -1538,8 +1596,13 @@ fn push_jagged(
             )));
         }
         let body = basket.entries(entries.start, entries.end)?;
-        let a = streamer::read_array(&mut RBuffer::new(body, 0), scalar, body.len() / size)?;
-        return Builder::append(values, a);
+        let dst = values.get_or_insert_with(|| streamer::empty_array(scalar));
+        return streamer::read_array_into(
+            &mut RBuffer::new(body, 0),
+            scalar,
+            body.len() / size,
+            dst,
+        );
     }
     let mut bodies = Vec::with_capacity(entries.len());
     for e in entries.clone() {
@@ -1558,12 +1621,10 @@ fn push_jagged(
         // No per-entry headers: the entries are contiguous.
         bodies = vec![basket.entries(entries.start, entries.end)?];
     }
+    let dst = values.get_or_insert_with(|| streamer::empty_array(scalar));
     for body in bodies {
-        let a = streamer::read_array(&mut RBuffer::new(body, 0), scalar, body.len() / size)?;
-        Builder::append(values, a)?;
-    }
-    if values.is_none() {
-        *values = Some(streamer::empty_array(scalar));
+        let n = body.len() / size;
+        streamer::read_array_into(&mut RBuffer::new(body, 0), scalar, n, dst)?;
     }
     Ok(())
 }

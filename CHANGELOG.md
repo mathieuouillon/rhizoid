@@ -35,10 +35,14 @@ All notable changes, per release.
   on the data measured, 13 to 29 % with LZMA: raise `basket_bytes` there
   when branches are read whole. A tree of one cluster cut into baskets has
   its entry count as `fAutoFlush`.
-- **Less memory:** a branch's baskets are decompressed one at a time as
-  its column is built, not all before it, so only one basket's bytes are
-  held at once (still fetched in one vector read). On a ROOT-written jagged
-  branch of 32 KB baskets, peak memory per read drops by 7 to 12 %.
+- **Faster, smaller reads:** a branch's baskets are decompressed one at a
+  time, straight into a column whose room is made once (still fetched in
+  one vector read). A jagged branch of a million entries in ROOT's own
+  32 KB baskets reads in 16 ms instead of 39 (LZ4) and 35 instead of 56
+  (zlib), and takes 25 MiB at its peak instead of 38 to 42.
+- **Fixed:** async reads of a branch failed when its counter's baskets lay
+  past the end of the file, even when they were not needed; they now read
+  as sync ones do. Found by fuzzing.
 - **Tests:** ROOT fixtures for members on the decoder's rarer paths
   (`root_members.root`: object-wise maps, bitsets, `TRef`, `TMap`, members
   kept undecoded) and for packed `RNTuple` reals and a field added late

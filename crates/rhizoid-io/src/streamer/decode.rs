@@ -661,50 +661,66 @@ pub(super) fn read_packed(r: &mut RBuffer<'_>, p: Packing) -> Result<f64> {
 
 /// Reads `n` values, checking first that they fit in what is left.
 pub(crate) fn read_array(r: &mut RBuffer<'_>, s: Scalar, n: usize) -> Result<Array> {
-    if n.checked_mul(s.size()).is_none_or(|b| b > r.remaining()) {
+    let mut a = super::empty_array(s);
+    read_array_into(r, s, n, &mut a)?;
+    Ok(a)
+}
+
+/// [`read_array`], appended to `dst`.
+pub(crate) fn read_array_into(
+    r: &mut RBuffer<'_>,
+    scalar: Scalar,
+    n: usize,
+    dst: &mut Array,
+) -> Result<()> {
+    if n.checked_mul(scalar.size())
+        .is_none_or(|b| b > r.remaining())
+    {
         return Err(Error::new(
             ErrorKind::UnexpectedEof,
             format!("array of {n} values runs past the end of the object"),
         ));
     }
-    macro_rules! collect {
-        ($variant:ident, $read:expr) => {{
-            let mut v = Vec::with_capacity(n);
-            for _ in 0..n {
-                v.push($read);
-            }
-            Array::$variant(v)
-        }};
-    }
     // Fixed-size values: taken whole, converted chunk by chunk.
     macro_rules! chunks {
-        ($variant:ident, $t:ty) => {{
+        ($v:expr, $t:ty) => {{
             let bytes = r.take(n * size_of::<$t>())?;
-            Array::$variant(
+            $v.extend(
                 bytes
                     .as_chunks::<{ size_of::<$t>() }>()
                     .0
                     .iter()
-                    .map(|c| <$t>::from_be_bytes(*c))
-                    .collect(),
-            )
+                    .map(|c| <$t>::from_be_bytes(*c)),
+            );
         }};
     }
-    Ok(match s {
-        Scalar::Bool => Array::Bool(r.take(n)?.iter().map(|&b| b != 0).collect()),
-        Scalar::I8 => chunks!(I8, i8),
-        Scalar::U8 => Array::U8(r.take(n)?.to_vec()),
-        Scalar::I16 => chunks!(I16, i16),
-        Scalar::U16 => chunks!(U16, u16),
-        Scalar::I32 => chunks!(I32, i32),
-        Scalar::U32 => chunks!(U32, u32),
-        Scalar::I64 => chunks!(I64, i64),
-        Scalar::U64 => chunks!(U64, u64),
-        Scalar::F32 => chunks!(F32, f32),
-        Scalar::F64 => chunks!(F64, f64),
-        Scalar::Float16(p) => collect!(F32, narrow(read_packed(r, p)?)),
-        Scalar::Double32(p) => collect!(F64, read_packed(r, p)?),
-    })
+    match (scalar, dst) {
+        (Scalar::Bool, Array::Bool(v)) => v.extend(r.take(n)?.iter().map(|&b| b != 0)),
+        (Scalar::I8, Array::I8(v)) => chunks!(v, i8),
+        (Scalar::U8, Array::U8(v)) => v.extend_from_slice(r.take(n)?),
+        (Scalar::I16, Array::I16(v)) => chunks!(v, i16),
+        (Scalar::U16, Array::U16(v)) => chunks!(v, u16),
+        (Scalar::I32, Array::I32(v)) => chunks!(v, i32),
+        (Scalar::U32, Array::U32(v)) => chunks!(v, u32),
+        (Scalar::I64, Array::I64(v)) => chunks!(v, i64),
+        (Scalar::U64, Array::U64(v)) => chunks!(v, u64),
+        (Scalar::F32, Array::F32(v)) => chunks!(v, f32),
+        (Scalar::F64, Array::F64(v)) => chunks!(v, f64),
+        (Scalar::Float16(p), Array::F32(v)) => {
+            v.reserve(n);
+            for _ in 0..n {
+                v.push(narrow(read_packed(r, p)?));
+            }
+        }
+        (Scalar::Double32(p), Array::F64(v)) => {
+            v.reserve(n);
+            for _ in 0..n {
+                v.push(read_packed(r, p)?);
+            }
+        }
+        _ => return Err(Error::malformed("an array of values of another type")),
+    }
+    Ok(())
 }
 
 /// `vector<int>` → `("vector", "int")`.
