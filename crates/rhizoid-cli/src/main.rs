@@ -169,7 +169,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 writeln!(std::io::stderr().lock(), "warning: {d}")?;
             }
             let root = file.root().subdir(&dir)?;
-            list(&mut out, &root, long, recursive, 0)?;
+            list(&mut out, &root, long, recursive, &mut Vec::new())?;
         }
         Command::Check { file: path } => {
             let file = open_file(&path)?;
@@ -247,14 +247,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// How deep directories and fields are shown.
+const MAX_DEPTH: usize = 256;
+
 fn list(
     out: &mut impl Write,
     dir: &rhizoid_io::Directory,
     long: bool,
     recursive: bool,
-    depth: usize,
+    above: &mut Vec<u64>,
 ) -> Result<()> {
-    let indent = "  ".repeat(depth);
+    let indent = "  ".repeat(above.len());
     for k in dir.keys() {
         if long {
             let ratio = if k.stored_len() > 0 {
@@ -279,8 +282,14 @@ fn list(
         }
         if recursive && k.is_directory() {
             let name = format!("{};{}", k.name(), k.cycle());
+            // A damaged file may list a directory inside itself.
+            let at = k.offset().get();
+            anyhow::ensure!(!above.contains(&at), "directory {name} contains itself");
+            anyhow::ensure!(above.len() < MAX_DEPTH, "directories too deep");
+            above.push(at);
             let sub = dir.subdir(&name)?;
-            list(out, &sub, long, recursive, depth + 1)?;
+            list(out, &sub, long, recursive, above)?;
+            above.pop();
         }
     }
     Ok(())
@@ -340,6 +349,9 @@ fn describe_field(
         f.type_name(),
         read_as
     )?;
+    if depth >= MAX_DEPTH {
+        return Ok(()); // the rest cannot be read
+    }
     for sub in f.fields() {
         describe_field(out, &sub, depth + 1)?;
     }

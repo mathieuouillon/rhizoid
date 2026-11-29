@@ -292,6 +292,41 @@ struct One {
     event: UserEvent,
 }
 
+/// A collection's size is the file's claim: one its members do not hold is
+/// refused before its objects are made.
+#[test]
+fn collections_larger_than_their_members_are_refused() {
+    let path = out("count.root");
+    rhizoid_io::create_with(
+        &path,
+        rhizoid_io::WriteOptions::default().compression(rhizoid_io::Compression::NONE),
+        |f| {
+            let mut t = f.tree::<Rec>("t")?;
+            t.extend(&rows())?;
+            t.finish()
+        },
+    )
+    .expect("write");
+    let mut bytes = std::fs::read(&path).expect("read");
+    // The sizes of `hits`, entry by entry.
+    let sizes: Vec<u8> = (0..5_u32).flat_map(u32::to_be_bytes).collect();
+    let found: Vec<usize> = bytes
+        .windows(sizes.len())
+        .enumerate()
+        .filter(|(_, w)| *w == sizes)
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!found.is_empty(), "no sizes");
+    for at in found {
+        bytes[at + 16..at + 20].copy_from_slice(&0x4000_0000_u32.to_be_bytes());
+    }
+    let file = File::from_source(bytes, rhizoid_io::ReadOptions::default()).expect("open");
+    let tree = file.tree("t").expect("tree");
+    let read: Result<Vec<Rec>, _> = tree.rows::<Rec>().expect("rows").collect();
+    let e = read.expect_err("too many");
+    assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
+}
+
 #[test]
 fn what_cannot_be_split_yet_is_refused() {
     let path = out("refused.root");

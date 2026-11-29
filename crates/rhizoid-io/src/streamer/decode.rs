@@ -16,6 +16,67 @@ use super::value::{Array, DynObject, Value};
 /// Objects and collections nested deeper than this are refused (untrusted
 /// input).
 const MAX_DEPTH: u32 = 64;
+/// The bytes copies of the objects referred to may take: this, and as much
+/// for each byte decoded.
+const COPIES: usize = 64 << 20;
+const COPIES_PER_BYTE: usize = 64;
+
+#[cold]
+fn too_deep(what: &str) -> Error {
+    Error::new(
+        ErrorKind::LimitExceeded,
+        format!("{what} nested more than {MAX_DEPTH} deep"),
+    )
+}
+
+/// What a copy of a value takes: about how many bytes, and how deep its
+/// objects nest.
+#[derive(Clone, Copy, Debug, Default)]
+struct Weight {
+    bytes: usize,
+    height: u32,
+}
+
+fn weight(v: &Value) -> Weight {
+    fn add(into: &mut Weight, w: Weight, deeper: u32) {
+        into.bytes = into.bytes.saturating_add(w.bytes);
+        into.height = into.height.max(w.height + deeper);
+    }
+    fn object(o: &DynObject) -> Weight {
+        let mut w = Weight {
+            bytes: size_of::<DynObject>() + o.class().len(),
+            height: 1,
+        };
+        for b in o.bases() {
+            add(&mut w, object(b), 1);
+        }
+        for (name, v) in o.own_members() {
+            add(&mut w, weight(v), 1);
+            w.bytes = w.bytes.saturating_add(name.len() + size_of::<String>());
+        }
+        w
+    }
+    let mut w = Weight {
+        bytes: size_of::<Value>(),
+        height: 0,
+    };
+    match v {
+        Value::Object(o) => add(&mut w, object(o), 0),
+        Value::List(items) => {
+            for i in items {
+                add(&mut w, weight(i), u32::from(matches!(i, Value::List(_))));
+            }
+        }
+        // Eight bytes a value, the widest.
+        Value::Array(a) => w.bytes = w.bytes.saturating_add(8 * a.len()),
+        Value::String(s) => w.bytes = w.bytes.saturating_add(s.len()),
+        Value::Opaque { class, bytes } => {
+            w.bytes = w.bytes.saturating_add(class.len() + bytes.len());
+        }
+        _ => {}
+    }
+    w
+}
 
 /// Classes whose hand-written streamers this version does not implement.
 /// Their objects are kept as [`Value::Opaque`] when they have a byte count.
@@ -58,7 +119,10 @@ pub(crate) struct Decoder<'s> {
     file: &'s StreamerSet,
     builtin: &'s StreamerSet,
     classes: ClassMap,
-    objects: HashMap<u32, Value>,
+    /// The objects decoded, by position, for references to them.
+    objects: HashMap<u32, (Value, Weight)>,
+    /// The bytes their copies take.
+    copied: usize,
     /// Objects being decoded, by position: their class.
     pending: HashMap<u32, String>,
     /// Those of them referred to from inside themselves.
@@ -79,6 +143,7 @@ impl<'s> Decoder<'s> {
             builtin,
             classes: ClassMap::default(),
             objects: HashMap::new(),
+            copied: 0,
             pending: HashMap::new(),
             referenced: HashSet::new(),
             on_mismatch,
@@ -108,6 +173,20 @@ impl<'s> Decoder<'s> {
             .cloned()
     }
 
+    /// Counts a copy of an object decoded: references resolve to copies,
+    /// and a list that refers many times to one that does too would expand
+    /// without bound.
+    fn copy(&mut self, r: &RBuffer<'_>, w: Weight) -> Result<()> {
+        self.copied = self.copied.saturating_add(w.bytes);
+        if self.copied > COPIES.saturating_add(r.len().saturating_mul(COPIES_PER_BYTE)) {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                "references to objects expand too far",
+            ));
+        }
+        Ok(())
+    }
+
     fn note(&mut self, r: &RBuffer<'_>, message: String) {
         self.diagnostics.push(Diagnostic::new(
             DiagnosticKind::Irregular,
@@ -120,10 +199,7 @@ impl<'s> Decoder<'s> {
     /// object of a key, a base, an embedded member).
     pub(crate) fn object(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
         if self.depth >= MAX_DEPTH {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!("objects nested more than {MAX_DEPTH} deep"),
-            ));
+            return Err(too_deep("objects"));
         }
         self.depth += 1;
         let out = self.object_inner(r, class);
@@ -214,8 +290,13 @@ impl<'s> Decoder<'s> {
         match read_tag(r, &mut self.classes)? {
             Tag::Null => Ok(Value::Null),
             Tag::Ref(at) => {
-                if let Some(v) = self.objects.get(&at) {
-                    return Ok(v.clone());
+                if let Some((v, w)) = self.objects.get(&at) {
+                    let (v, w) = (v.clone(), *w);
+                    if self.depth + w.height > MAX_DEPTH {
+                        return Err(too_deep("objects"));
+                    }
+                    self.copy(r, w)?;
+                    return Ok(v);
                 }
                 // An object referring to one it is part of (a split
                 // collection's member to the collection, by
@@ -266,7 +347,9 @@ impl<'s> Decoder<'s> {
                     let name = name.as_bytes().to_vec();
                     name_references(o, &placeholder(position), &name);
                 }
-                self.objects.insert(position, v.clone());
+                let w = weight(&v);
+                self.copy(r, w)?;
+                self.objects.insert(position, (v.clone(), w));
                 Ok(v)
             }
         }
@@ -392,10 +475,7 @@ impl<'s> Decoder<'s> {
     ) -> Result<Value> {
         // Collections nest by their type, which is the file's.
         if self.depth >= MAX_DEPTH {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!("collections nested more than {MAX_DEPTH} deep"),
-            ));
+            return Err(too_deep("collections"));
         }
         let start = r.position();
         let (end, member_wise) = if header {
@@ -928,6 +1008,79 @@ mod tests {
         let most = usize::try_from(MAX_DEPTH).expect("small");
         assert!(one_each(most).is_ok(), "{:?}", one_each(most));
         assert!(one_each(most + 1).is_err());
+    }
+
+    /// A list of lists, each referring `fan` times to the one before.
+    fn referring_lists(levels: usize, fan: usize) -> Vec<u8> {
+        // A framed list: count, tag, then the object with its own header.
+        fn framed(tag: &[u8], items: &[u8], n: usize) -> Vec<u8> {
+            let mut o = 5_u16.to_be_bytes().to_vec();
+            o.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 0]); // TObject
+            o.push(0); // fName
+            o.extend_from_slice(&u32::try_from(n).expect("n").to_be_bytes());
+            o.extend_from_slice(items);
+            let len = |v: &[u8]| (0x4000_0000 | u32::try_from(v.len()).expect("len")).to_be_bytes();
+            let mut body = tag.to_vec();
+            body.extend_from_slice(&len(&o));
+            body.extend_from_slice(&o);
+            let mut out = len(&body).to_vec();
+            out.extend_from_slice(&body);
+            out
+        }
+        // The outer list's items start after its header.
+        let start = 4 + 2 + 10 + 1 + 4;
+        let mut items = Vec::new();
+        let mut last: Option<u32> = None;
+        for level in 0..levels {
+            let at = u32::try_from(start + items.len()).expect("position") + 2;
+            let tag = if level == 0 {
+                let mut t = 0xFFFF_FFFF_u32.to_be_bytes().to_vec();
+                t.extend_from_slice(b"TList\0");
+                t
+            } else {
+                // The class tag lies after the first list's count.
+                let first = u32::try_from(start).expect("start") + 4 + 2;
+                (0x8000_0000 | first).to_be_bytes().to_vec()
+            };
+            let mut inner = Vec::new();
+            for _ in 0..fan {
+                inner.extend_from_slice(&last.unwrap_or(0).to_be_bytes());
+                inner.push(0); // its option
+            }
+            items.extend(framed(&tag, &inner, fan));
+            items.push(0); // its option, in the outer list
+            last = Some(at);
+        }
+        let mut body = 5_u16.to_be_bytes().to_vec();
+        body.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        body.extend_from_slice(&u32::try_from(levels).expect("n").to_be_bytes());
+        body.extend(items);
+        let mut out = (0x4000_0000 | u32::try_from(body.len()).expect("len"))
+            .to_be_bytes()
+            .to_vec();
+        out.extend(body);
+        out
+    }
+
+    fn read_lists(bytes: &[u8]) -> Result<DynObject> {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        d.object(&mut RBuffer::new(bytes, 0), "TList")
+    }
+
+    /// References resolve to copies: few of them read, and neither chains
+    /// nor fans of them exceed what is decoded by much.
+    #[test]
+    fn references_do_not_expand_without_bound() {
+        let o = read_lists(&referring_lists(3, 2)).expect("a few");
+        let lists = o.get("fObjects").and_then(Value::as_list).expect("lists");
+        let last = lists[2].as_object().expect("the last");
+        let refs = last.get("fObjects").and_then(Value::as_list).expect("refs");
+        assert_eq!(refs, [lists[1].clone(), lists[1].clone()]);
+        for (levels, fan) in [(12, 10), (5_000, 1)] {
+            let e = read_lists(&referring_lists(levels, fan)).expect_err("too much");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{levels} {fan}: {e}");
+        }
     }
 
     /// A `std::string` member has a header (kSTL, kStreamer); one in a

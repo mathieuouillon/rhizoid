@@ -2,6 +2,21 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+- **Fixed — crafted files that aborted the reader**, by exhausting memory or
+  the stack:
+  - objects referring many times to others that do too: references are
+    copies, which are now bounded (64 MiB and 64 times the object read), and
+    chains of them count as nesting;
+  - split collections whose size their members do not bear out, and split
+    objects of entries no basket holds;
+  - classes described as their own bases, in split collections;
+  - `rhizoid ls -r` on a directory inside itself, and `rhizoid rntuple` on
+    fields nested thousands deep.
+- **Project:** the nightly benchmarks the last tag and the commit on one
+  machine (`tools/bench-compare.sh`), not against the night before.
+
 ## 1.2.1 — 2026-11-29
 
 - **Fixed — wrong values:** `RNTuple` fields of type

@@ -163,3 +163,43 @@ fn errors_name_what_went_wrong_once() {
     let (success, _, usage) = rhizoid(&["frobnicate"]);
     assert!(!success && usage.contains("Usage"), "{usage}");
 }
+
+/// A directory that lists itself ends the listing with an error.
+#[test]
+fn directories_inside_themselves_end_the_listing() {
+    let path = std::env::temp_dir().join(format!("rhizoid-cli-self-{}.root", std::process::id()));
+    rhizoid_io::create(&path, |f| {
+        f.mkdir("d")?
+            .put("x", &rhizoid_io::objects::StringObject::new("in d"))
+    })
+    .expect("write");
+    let offset = {
+        let file = rhizoid_io::File::open(&path).expect("open");
+        let key = file.keys().next().expect("d");
+        usize::try_from(key.offset().get()).expect("small")
+    };
+    let mut bytes = std::fs::read(&path).expect("read");
+    let be = |b: &[u8], at: usize, n: usize| {
+        b[at..at + n]
+            .iter()
+            .fold(0, |v, &x| v << 8 | usize::from(x))
+    };
+    // A directory record's key list: its size, then, past fNbytesName,
+    // fSeekDir and fSeekParent, where it is.
+    let keys = |b: &[u8], record: usize| {
+        let wide = be(b, record, 2) > 1000;
+        let at = record + 18 + if wide { 16 } else { 8 };
+        (record + 10, at, if wide { 8 } else { 4 })
+    };
+    let root = be(&bytes, 8, 4) + be(&bytes, 28, 4);
+    let sub = offset + be(&bytes, offset + 14, 2);
+    let ((size, at, n), (to_size, to, m)) = (keys(&bytes, root), keys(&bytes, sub));
+    assert_eq!(n, m);
+    bytes.copy_within(size..size + 4, to_size);
+    bytes.copy_within(at..at + n, to);
+    std::fs::write(&path, bytes).expect("write");
+    let shown = path.display().to_string();
+    let error = fails(&["ls", "-r", &shown]);
+    std::fs::remove_file(&path).expect("remove");
+    assert!(error.contains("contains itself"), "{error}");
+}

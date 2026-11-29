@@ -45,6 +45,15 @@ fn value_at(column: &Column, i: usize) -> Value {
     }
 }
 
+/// How many values a collection member's column holds for an entry.
+fn held(column: &Column, entry: usize) -> Option<usize> {
+    let Column::Jagged { offsets, .. } = column else {
+        return None;
+    };
+    let (first, end) = (offsets.get(entry)?, offsets.get(entry + 1)?);
+    Some(end.saturating_sub(*first))
+}
+
 /// Element `k` of entry `i` of a collection member's column: `n` elements
 /// in that entry, each a scalar (`scalar`) or an array.
 fn item_at(column: &Column, entry: usize, k: usize, n: usize, scalar: bool) -> Value {
@@ -162,14 +171,18 @@ impl Tree {
         let n = usize::try_from(runs.iter().map(|r| r.end - r.start).sum::<u64>())
             .map_err(|_| Error::malformed("too many entries"))?;
         let (class, version) = Self::node_class(b, set)?;
-        let mut out: Vec<DynObject> = (0..n)
-            .map(|_| DynObject::with_version(&*class, version))
-            .collect();
+        // Made once a member has been read: the number of entries is the
+        // tree's claim, which its baskets bear out.
+        let mut out: Vec<DynObject> = Vec::new();
+        let make = || (0..n).map(|_| DynObject::with_version(&*class, version));
         for c in &b.branches {
             let kind = c.element.as_ref().map_or(0, |e| e.kind);
             if c.is_group() {
                 let parts = self.assemble(c, runs, set)?;
                 let (name, _) = Self::member(c, set)?;
+                if out.is_empty() {
+                    out.extend(make());
+                }
                 for (o, part) in out.iter_mut().zip(parts) {
                     if kind == 1 {
                         o.push_base(part);
@@ -180,12 +193,32 @@ impl Tree {
             } else {
                 let column = self.read_runs(c, runs)?;
                 let (name, code) = Self::member(c, set)?;
+                if out.is_empty() {
+                    out.extend(make());
+                }
                 for (i, o) in out.iter_mut().enumerate() {
                     o.push_member(name.clone(), restored(code, value_at(&column, i)));
                 }
             }
         }
+        if out.is_empty() {
+            self.bound(n)?;
+            out.extend(make());
+        }
         Ok(out)
+    }
+
+    /// Refuses more objects than the read limits allow, where nothing read
+    /// bears their number out.
+    fn bound(&self, objects: usize) -> Result<()> {
+        let bytes = u64::try_from(objects.saturating_mul(size_of::<DynObject>()));
+        if bytes.unwrap_or(u64::MAX) > self.file.max_object_bytes() {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                format!("{objects} objects without members"),
+            ));
+        }
+        Ok(())
     }
 
     /// The lists of objects of a split collection.
@@ -225,8 +258,23 @@ impl Tree {
         }
         let entries = counts.len();
         let mut out = Vec::with_capacity(entries);
+        let mut unconfirmed = 0_usize;
         for i in 0..entries {
             let n = usize::try_from(value_at(&counts, i).as_i64().unwrap_or(0)).unwrap_or(0);
+            // The count is the file's claim: its members' values bear it out.
+            match members.iter().filter_map(|m| held(&m.4, i)).max() {
+                Some(most) if n > most => {
+                    return Err(Error::malformed(format!(
+                        "`{}`: {n} objects, {most} values of their members",
+                        b.name
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    unconfirmed = unconfirmed.saturating_add(n);
+                    self.bound(unconfirmed)?;
+                }
+            }
             // A count from the file: a hint, not a promise.
             let mut items = Vec::with_capacity(n.min(1024));
             for k in 0..n {
@@ -237,13 +285,18 @@ impl Tree {
                         ((owner.as_str(), name.as_str()), v)
                     })
                     .collect();
-                items.push(Value::Object(Box::new(build(&item, set, &values))));
+                let o = build(&item, set, &values, 0, &mut { MAX_PARTS })?;
+                items.push(Value::Object(Box::new(o)));
             }
             out.push(Value::List(items));
         }
         Ok(out)
     }
 }
+
+/// How deep bases nest, and how many an object has, at most.
+const MAX_BASES: usize = 64;
+const MAX_PARTS: usize = 4096;
 
 /// A class's description: `version`, else the newest.
 fn info(set: &StreamerSet, class: &str, version: i32) -> Result<std::sync::Arc<StreamerInfo>> {
@@ -259,7 +312,17 @@ fn build(
     info: &StreamerInfo,
     set: &StreamerSet,
     values: &HashMap<(&str, &str), Value>,
-) -> DynObject {
+    depth: usize,
+    parts: &mut usize,
+) -> Result<DynObject> {
+    // The class descriptions are the file's: a class may be its own base.
+    if depth > MAX_BASES || *parts == 0 {
+        return Err(Error::new(
+            ErrorKind::LimitExceeded,
+            format!("too many bases of class {}", info.class_name()),
+        ));
+    }
+    *parts -= 1;
     let mut o = DynObject::with_version(
         info.class_name(),
         i16::try_from(info.class_version()).unwrap_or(0),
@@ -267,11 +330,54 @@ fn build(
     for el in info.elements() {
         if let ElementKind::Base { .. } = el.kind() {
             if let Some(base) = set.latest(el.name()) {
-                o.push_base(build(base, set, values));
+                o.push_base(build(base, set, values, depth + 1, parts)?);
             }
         } else if let Some(v) = values.get(&(info.class_name(), el.name())) {
             o.push_member(el.name(), v.clone());
         }
     }
-    o
+    Ok(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::streamer::{StreamerElement, StreamerInfo};
+
+    /// Classes that are their own bases, at once or through others, are
+    /// refused.
+    #[test]
+    fn classes_that_are_their_own_bases_end() {
+        let class = |name: &str, base: &str| {
+            let elements = vec![StreamerElement::new_base(base, 1, "")];
+            StreamerInfo::new_class(9, name, 1, elements, |_, _| None)
+        };
+        let set = StreamerSet::new(vec![
+            class("A", "B"),
+            class("B", "A"),
+            class("C", "C"),
+            class("D", "E"),
+            class("E", "missing"),
+        ]);
+        let read = |name: &str| {
+            let info = set.latest(name).expect("described").clone();
+            build(&info, &set, &HashMap::new(), 0, &mut { MAX_PARTS })
+        };
+        for name in ["A", "C"] {
+            let e = read(name).expect_err("no end");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{name}: {e}");
+        }
+        assert!(read("D").expect("a base").base("E").is_some());
+        // Two bases each, 40 deep: more parts than any class has.
+        let wide = (0..40).map(|i| {
+            let base = StreamerElement::new_base(&format!("W{}", i + 1), 1, "");
+            StreamerInfo::new_class(9, &format!("W{i}"), 1, vec![base.clone(), base], |_, _| {
+                None
+            })
+        });
+        let set = StreamerSet::new(wide.collect());
+        let info = set.latest("W0").expect("described").clone();
+        let e = build(&info, &set, &HashMap::new(), 0, &mut { MAX_PARTS });
+        assert_eq!(e.expect_err("too many").kind(), ErrorKind::LimitExceeded);
+    }
 }
