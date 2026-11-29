@@ -24,6 +24,9 @@ All notable changes, per release.
 - **Fixed:** `double` `RNTuple` fields stored in fewer bits (truncated,
   quantized, half precision) read as `f64`, as ROOT reads them; they were
   refused as `f32`.
+- **Fixed:** a damaged `RNTuple` whose offsets, variant indices or
+  cluster ranges ran past `u64` panicked on overflow (with overflow checks
+  on) or wrapped; it is refused as malformed. Found by fuzzing.
 - **Tests:** ROOT fixtures for members on the decoder's rarer paths
   (`root_members.root`: object-wise maps, bitsets, `TRef`, `TMap`, members
   kept undecoded) and for packed `RNTuple` reals and a field added late

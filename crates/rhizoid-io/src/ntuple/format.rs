@@ -543,7 +543,11 @@ pub(crate) fn page_list(data: &[u8], header_checksum: u64) -> Result<Vec<Cluster
                     "sharded RNTuple clusters",
                 ));
             }
-            Ok((first, raw & 0x00FF_FFFF_FFFF_FFFF))
+            let entries = raw & 0x00FF_FFFF_FFFF_FFFF;
+            if first.checked_add(entries).is_none() {
+                return Err(Error::malformed("an RNTuple cluster past the last entry"));
+            }
+            Ok((first, entries))
         })
     })?;
     let columns_per_cluster = le.list(|l| {
@@ -830,6 +834,19 @@ mod tests {
         let pages = &clusters[0].columns[0].pages;
         let flags: Vec<_> = pages.iter().map(|p| (p.elements, p.checksum)).collect();
         assert_eq!(flags, [(0, false), (3, true)]);
+    }
+
+    /// A cluster whose entries run past `u64` is refused.
+    #[test]
+    fn clusters_past_the_last_entry_are_refused() {
+        let mut body = 0xABCD_u64.to_le_bytes().to_vec();
+        body.extend_from_slice(&(-(12_i64 + 24)).to_le_bytes());
+        body.extend_from_slice(&1_u32.to_le_bytes());
+        body.extend_from_slice(&24_i64.to_le_bytes());
+        body.extend_from_slice(&u64::MAX.to_le_bytes());
+        body.extend_from_slice(&1_u64.to_le_bytes());
+        let e = page_list(&seal(PAGE_LIST, &body), 0xABCD).expect_err("past the end");
+        assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
     }
 
     /// A cluster summary flagged as sharded is refused.

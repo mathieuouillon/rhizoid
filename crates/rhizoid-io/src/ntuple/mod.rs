@@ -1069,7 +1069,10 @@ impl RNTuple {
                     && g < range.end
                     && let Some(slot) = out.get_mut(to_usize(g - range.start)?)
                 {
-                    *slot = Some(base + local);
+                    *slot = Some(
+                        base.checked_add(*local)
+                            .ok_or_else(|| Error::malformed("an offset past the last element"))?,
+                    );
                 }
             }
         }
@@ -1203,7 +1206,11 @@ impl RNTuple {
                     .and_then(|p| m.first_element(p, seg.cluster))
                     .unwrap_or(0);
                 if let Some(slot) = picks.get_mut(to_usize(g - range.start)?) {
-                    *slot = Some((alt, base + index));
+                    let g = base
+                        .checked_add(index)
+                        .filter(|&g| g < u64::MAX)
+                        .ok_or_else(|| Error::malformed("a variant index past the last element"))?;
+                    *slot = Some((alt, g));
                 }
             }
         }

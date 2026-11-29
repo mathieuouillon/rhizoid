@@ -625,3 +625,55 @@ fn damaged_pages_are_refused() {
     assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
     assert!(e.to_string().contains("checksum"), "{e}");
 }
+
+#[derive(Row, Clone, Debug, PartialEq)]
+struct Jets {
+    pt: Vec<f32>,
+}
+
+/// An offset past the last element is refused, not added past `u64`:
+/// one cluster per entry, the second's offset page made `u64::MAX` (its
+/// checksum recomputed).
+#[test]
+fn offsets_past_the_last_element_are_refused() {
+    let path = out("offsets.root");
+    let rows = [Jets { pt: vec![1.0; 7] }, Jets { pt: vec![2.0; 13] }];
+    rhizoid_io::create_with(
+        &path,
+        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
+        |f| {
+            let mut w = f.rntuple_with::<Jets>("t", RNTupleOptions::default().cluster_bytes(1))?;
+            w.extend(&rows)?;
+            w.finish()
+        },
+    )
+    .expect("write");
+    let read = |p: &Path| {
+        File::open(p)
+            .expect("open")
+            .rntuple("t")
+            .expect("rntuple")
+            .rows::<Jets>()
+            .expect("rows")
+            .collect::<Result<Vec<_>, _>>()
+    };
+    assert_eq!(read(&path).expect("intact"), rows);
+
+    // The second cluster's offsets: one delta, 13, byte-split, then its
+    // checksum.
+    let page = 13_u64.to_le_bytes();
+    let mut bytes = std::fs::read(&path).expect("read");
+    let at = (0..bytes.len().saturating_sub(16))
+        .find(|&i| {
+            bytes[i..i + 8] == page
+                && bytes[i + 8..i + 16] == xxhash_rust::xxh3::xxh3_64(&page).to_le_bytes()
+        })
+        .expect("the offset page");
+    let huge = [0xFF; 8];
+    bytes[at..at + 8].copy_from_slice(&huge);
+    bytes[at + 8..at + 16].copy_from_slice(&xxhash_rust::xxh3::xxh3_64(&huge).to_le_bytes());
+    let damaged = out("offsets-damaged.root");
+    std::fs::write(&damaged, bytes).expect("write");
+    let e = read(&damaged).expect_err("an offset past the end");
+    assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
+}
