@@ -1,8 +1,10 @@
-# Updates once a month, in one pull request per ecosystem.
+# Updates once a month, in one pull request per ecosystem. Crates move within
+# their requirements (Cargo.lock): a new major is a change made by hand.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
+    versioning-strategy: lockfile-only
     schedule:
       interval: monthly
     groups:
@@ -13,6 +15,7 @@ updates:
       - dependency-name: wasm-bindgen
   - package-ecosystem: cargo
     directory: /fuzz
+    versioning-strategy: lockfile-only
     schedule:
       interval: monthly
     groups:
@@ -25,3 +28,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # Its version is the Rust toolchain's: 1.89 is the minimum supported.
+      - dependency-name: dtolnay/rust-toolchain
