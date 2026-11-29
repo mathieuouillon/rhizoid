@@ -344,7 +344,10 @@ fn root_user(root: &str, action: &str, file: &Path) -> String {
             file.display()
         );
     }
-    assert!(stdout.contains("FILE recovered 0"), "{stdout}");
+    assert!(
+        action == "tree_write" || stdout.contains("FILE recovered 0"),
+        "{stdout}"
+    );
     let mut kept = String::new();
     for l in stdout
         .lines()
@@ -392,6 +395,17 @@ fn root_reads_our_split_tree_as_its_own() {
         );
         assert_eq!(root_user(&root, "tree_dump", &cut), theirs, "{limit}");
     }
+}
+
+/// A fresh split tree written by the ROOT at hand reads into the classes.
+#[test]
+fn we_read_the_split_tree_this_root_writes() {
+    let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = out("made.root");
+    root_user(&root, "tree_write", &path);
+    assert_eq!(read(&path), rows());
 }
 
 fn uproot(python: &str, file: &Path) -> String {

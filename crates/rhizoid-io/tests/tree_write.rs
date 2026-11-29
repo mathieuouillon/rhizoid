@@ -643,6 +643,35 @@ fn root_reads_our_tree_as_its_own() {
     }
 }
 
+/// A fresh tree written by the ROOT at hand reads as that ROOT reads it.
+#[test]
+fn we_read_the_tree_this_root_writes() {
+    let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = out("made.root");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_tree.C");
+    let made = std::process::Command::new(&root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    let stderr = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "{stderr}");
+    let theirs = split_clusters(&root_dump(&root, &path));
+    assert_eq!(theirs.1, expected_dump(&rows()));
+    let file = File::open(&path).expect("open");
+    let tree = file.tree("t").expect("tree");
+    assert_eq!(tree.clusters(), theirs.0);
+    let read: Vec<Every> = tree
+        .rows::<Every>()
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(read, rows());
+    assert!(file.check().expect("check").is_ok());
+}
+
 /// A tree of many clusters, cut by the byte budget: ROOT reads every value
 /// and walks the clusters as we wrote them.
 #[test]

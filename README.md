@@ -144,17 +144,33 @@ rhizoid scan data.root:Events -b MET_pt,Muon_pt -n 5  # a tree or an RNTuple
 
 ## Checked against ROOT and uproot
 
-A change is done when the other implementations agree with it:
+A change is done when the other implementations agree with it, in both
+directions.
 
-- **ROOT 6.26, 6.30, 6.34 and 6.42** read what rhizoid writes (`RNTuple`s
-  from 6.34; `TH1L`/`TH2L`/`TH3L` from 6.32, the first version with them).
-- **Against ROOT 6.42,** all 2130 branches of numbers it reads in 58 files
-  match ([report](tests/cross/coverage-report.md)).
-- **Against uproot,** 4178 branches ([report](tests/cross/corpus-report.md))
-  and 1938 `RNTuple` fields ([report](tests/cross/rntuple-report.md)) match.
-- **Every push** runs on Linux, macOS, Windows and WASM; **every night**
-  adds the ROOT versions, 13 fuzz targets, a crash harness for updates and
-  benchmarks.
+**They read what rhizoid writes:**
+
+- **ROOT 6.26, 6.30, 6.34 and 6.42** read its objects, trees, user classes
+  and updated files (`RNTuple`s from 6.34; `TH1L`/`TH2L`/`TH3L` from 6.32,
+  the first version with them). ROOT must read every value as its own file's
+  and print no warning.
+- **uproot** reads its objects, trees and `RNTuple`s.
+
+**rhizoid reads what they write:**
+
+- **As ROOT 6.42 reads it:** all 2130 branches of numbers ROOT reads in 58
+  files match ([report](tests/cross/coverage-report.md)).
+- **As uproot reads it:** 4178 branches
+  ([report](tests/cross/corpus-report.md)) and 1938 `RNTuple` fields
+  ([report](tests/cross/rntuple-report.md)) match, in files of ROOT versions
+  from 5.23 to 6.38.
+- **Fresh from each of the four ROOT versions:** histograms, profiles,
+  graphs, functions, trees and split trees of user classes, and `RNTuple`s
+  from 6.34, composed types included, read as written.
+- **Files written by uproot** are kept with their expected values.
+
+Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
+every night adds the other ROOT versions, 13 fuzz targets, a crash harness
+for updates and benchmarks.
 
 ## Contributing
 
