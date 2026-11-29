@@ -8,6 +8,15 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its run; every push to main is
+# checked.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -43,9 +52,12 @@ jobs:
 
   # Line coverage of the whole suite (with the uproot oracle; the ROOT
   # cross-checks run in their own job): fails below the floor, keeps the
-  # report. Measured at 83.7% when the floor was set.
+  # reports, and shows the total per crate in the run's summary. Measured at
+  # 87.0% when the floor was set.
   coverage:
     runs-on: ubuntu-latest
+    outputs:
+      badge: ${{ steps.summary.outputs.badge }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -64,13 +76,48 @@ jobs:
         shell: bash
         run: |
           export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
-          cargo llvm-cov --workspace --all-features --fail-under-lines 83             --lcov --output-path lcov.info
-          cargo llvm-cov report --summary-only | tail -1
+          cargo llvm-cov --workspace --all-features --no-report
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --html --output-dir coverage
+          cargo llvm-cov report --json --summary-only --output-path coverage.json
+      - name: Summarize it
+        id: summary
+        run: |
+          python tools/coverage.py coverage.json --badge badge.json >> "$GITHUB_STEP_SUMMARY"
+          echo "badge=$(cat badge.json)" >> "$GITHUB_OUTPUT"
+      - name: Check the floor
+        run: cargo llvm-cov report --summary-only --fail-under-lines 86
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: coverage-lcov
-          path: lcov.info
+          name: coverage
+          path: |
+            lcov.info
+            coverage/html
+
+  # The README's coverage badge: the number, on a branch of its own that
+  # shields.io reads. The only job here that can write to the repository.
+  coverage-badge:
+    needs: coverage
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: coverage-badge
+    steps:
+      - name: Replace the badges branch
+        env:
+          BADGE: ${{ needs.coverage.outputs.badge }}
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b badges badges
+          cd badges
+          printf '%s\n' "$BADGE" | tee coverage.json
+          git add coverage.json
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Coverage of $GITHUB_SHA"
+          git push -q --force "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" badges
 
   # Mutation testing of what a pull request changes: each changed line is
   # mutated (a comparison flipped, a statement removed), and some test must
