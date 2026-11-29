@@ -72,7 +72,8 @@ pub struct WriteOptions {
 }
 
 impl WriteOptions {
-    /// Sets the default compression. The default is zlib level 1, as ROOT.
+    /// Sets the default compression. The default is zlib level 2, which
+    /// compresses as well as ROOT's default (level 1 of the C zlib).
     #[must_use]
     pub fn compression(mut self, c: Compression) -> Self {
         self.compression = c;

@@ -251,7 +251,16 @@ fn flatten(prefix: &str, o: &rhizoid_io::DynObject, skip: &[&str], out: &mut Vec
 #[test]
 fn split_tree_object_matches_roots() {
     let path = out("object.root");
-    write(&path, &rows());
+    // ROOT's level, which `fCompress` holds.
+    let options =
+        rhizoid_io::WriteOptions::default().compression(rhizoid_io::Compression::zlib::<1>());
+    rhizoid_io::create_with(&path, options, |f| {
+        let options = rhizoid_io::tree::TreeOptions::default().title("user classes");
+        let mut t = f.tree_with::<Rec>("t", options)?;
+        t.extend(&rows())?;
+        t.finish()
+    })
+    .expect("write");
     let dump = |p: &Path| -> Vec<String> {
         let f = File::open(p).expect("open");
         let t: rhizoid_io::DynObject = f.get("t").expect("tree object");

@@ -57,7 +57,7 @@ impl UpdateOptions {
 
     /// The compression of what this update writes. The default is the
     /// file's own setting when it can be written (zlib, LZ4), else zlib
-    /// level 1.
+    /// level 2.
     #[must_use]
     pub fn compression(mut self, c: Compression) -> Self {
         self.compression = Some(c);

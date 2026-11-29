@@ -192,7 +192,8 @@ fn flatten(prefix: &str, o: &rhizoid_io::DynObject, skip: &[&str], out: &mut Vec
 #[test]
 fn tree_object_matches_roots() {
     let path = out("object.root");
-    write_every(&path, TreeOptions::default());
+    // ROOT's level, which `fCompress` holds.
+    write_every_with(&path, TreeOptions::default(), Compression::zlib::<1>());
     let dump = |p: &Path| -> Vec<String> {
         let f = File::open(p).expect("open");
         let t: rhizoid_io::DynObject = f.get("t").expect("tree object");

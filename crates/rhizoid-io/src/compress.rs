@@ -148,9 +148,11 @@ impl Compression {
 }
 
 impl Default for Compression {
-    /// zlib level 1, ROOT's compiled-in default.
+    /// zlib level 2. ROOT's default is level 1 of the C zlib: zlib-rs at
+    /// level 2 compresses as well as that and is faster, while its level 1
+    /// leaves much data as it is.
     fn default() -> Self {
-        Self::zlib::<1>()
+        Self::zlib::<2>()
     }
 }
 
