@@ -1,0 +1,16 @@
+name: Feature
+description: Something rhizoid could read, write or make easier.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The use, rather than the API. For a class or an encoding, a file that has it helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How you do it now
+      description: With ROOT, uproot or otherwise.

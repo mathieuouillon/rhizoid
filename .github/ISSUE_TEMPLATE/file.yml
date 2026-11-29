@@ -1,0 +1,39 @@
+name: A file reads wrongly, or does not read
+description: rhizoid refuses a ROOT file, or reads other values than ROOT or uproot.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        These reports help most. If a file makes rhizoid crash, hang or run out of memory, follow the [security policy](https://github.com/mathieuouillon/rhizoid/security/policy) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: The error, or the value read and the one expected. Say which program reads it as you expect, and its version.
+    validations:
+      required: true
+  - type: textarea
+    id: file
+    attributes:
+      label: The file
+      description: A link to it, or the smallest file or ROOT macro that shows the problem. A `.root` file can be attached inside a `.zip`.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: "Output of `rhizoid check FILE` and `rhizoid streamers FILE`"
+      render: text
+  - type: input
+    id: writer
+    attributes:
+      label: What wrote the file
+      placeholder: ROOT 6.32.04, uproot 5.7, CMSSW_14_0_9…
+  - type: input
+    id: version
+    attributes:
+      label: rhizoid version
+      placeholder: v1.2.0, or a commit
+    validations:
+      required: true

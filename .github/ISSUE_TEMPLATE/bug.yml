@@ -1,0 +1,24 @@
+name: Bug
+description: Something else does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: The smallest code that shows it
+      render: rust
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rhizoid version, Rust version and platform
+      placeholder: v1.2.0, rustc 1.89, Ubuntu 24.04
+    validations:
+      required: true

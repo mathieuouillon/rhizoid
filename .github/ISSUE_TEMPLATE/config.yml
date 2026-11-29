@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A crash, hang or unbounded allocation on some file
+    url: https://github.com/mathieuouillon/rhizoid/security/policy
+    about: These are security bugs. Please read the security policy first, and do not attach the file to a public issue.
