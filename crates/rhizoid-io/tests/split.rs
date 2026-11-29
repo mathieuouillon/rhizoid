@@ -173,6 +173,19 @@ fn our_split_tree_reads_back() {
         rhizoid_io::tree::TreeOptions::default().cluster_entries(2),
     );
     assert_eq!(read(&clustered), rows());
+    // In baskets of a few bytes, within one cluster and within several.
+    for (limit, cluster) in [(1, 5), (12, 5), (40, 5), (12, 2)] {
+        let cut = out("cut.root");
+        write_with(
+            &cut,
+            &rows(),
+            rhizoid_io::tree::TreeOptions::default()
+                .cluster_entries(cluster)
+                .basket_bytes(limit),
+        );
+        assert_eq!(read(&cut), rows(), "{limit} {cluster}");
+        support::accounting::check_byte_totals(&cut, "t");
+    }
     // Each member is a branch of its own, read as ROOT's are.
     let tree = file.tree("t").expect("tree");
     let run: Vec<i32> = tree
@@ -352,6 +365,24 @@ fn root_reads_our_split_tree_as_its_own() {
         rhizoid_io::tree::TreeOptions::default().cluster_entries(2),
     );
     assert_eq!(root_user(&root, "tree_dump", &clustered), theirs);
+    // Several baskets per branch in one cluster.
+    for limit in [1, 12, 40] {
+        let cut = out("root_cut.root");
+        write_with(
+            &cut,
+            &rows(),
+            rhizoid_io::tree::TreeOptions::default().basket_bytes(limit),
+        );
+        assert_eq!(
+            File::open(&cut)
+                .expect("open")
+                .tree("t")
+                .expect("tree")
+                .clusters(),
+            std::slice::from_ref(&(0..5))
+        );
+        assert_eq!(root_user(&root, "tree_dump", &cut), theirs, "{limit}");
+    }
 }
 
 fn uproot(python: &str, file: &Path) -> String {
@@ -388,6 +419,13 @@ fn uproot_reads_our_split_tree_as_roots() {
         "{theirs}"
     );
     assert_eq!(uproot(&python, &path), theirs);
+    let cut = out("uproot_cut.root");
+    write_with(
+        &cut,
+        &rows(),
+        rhizoid_io::tree::TreeOptions::default().basket_bytes(12),
+    );
+    assert_eq!(uproot(&python, &cut), theirs);
 }
 
 /// Each branch's byte totals, the split ones' and their parents', are

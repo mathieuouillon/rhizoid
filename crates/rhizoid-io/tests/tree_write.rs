@@ -427,6 +427,16 @@ fn uproot_reads_our_tree_as_roots() {
     for (name, options, compression) in [
         ("uproot1.root", TreeOptions::default(), None),
         (
+            "uproot_baskets.root",
+            TreeOptions::default().basket_bytes(40),
+            None,
+        ),
+        (
+            "uproot_baskets_clusters.root",
+            TreeOptions::default().cluster_entries(7).basket_bytes(24),
+            Some(Compression::lz4::<1>()),
+        ),
+        (
             "uproot3.root",
             TreeOptions::default().cluster_entries(7),
             None,
@@ -580,6 +590,21 @@ fn root_reads_our_tree_as_its_own() {
     for (name, options, compression) in [
         ("root1.root", TreeOptions::default(), None),
         (
+            "root_baskets.root",
+            TreeOptions::default().basket_bytes(40),
+            None,
+        ),
+        (
+            "root_baskets_clusters.root",
+            TreeOptions::default().cluster_entries(7).basket_bytes(24),
+            Some(Compression::lz4::<1>()),
+        ),
+        (
+            "root_baskets_entry.root",
+            TreeOptions::default().basket_bytes(1),
+            None,
+        ),
+        (
             "root3.root",
             TreeOptions::default().cluster_entries(7),
             None,
@@ -637,6 +662,114 @@ fn root_reads_a_large_tree() {
     let (clusters, rest) = split_clusters(&root_dump(&root, &path));
     assert_eq!(clusters, tree.clusters());
     assert!(rest == expected_dump(&rows), "ROOT read other values");
+
+    // With the default options: one cluster, of several baskets a branch.
+    let path = out("large_default.root");
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<Every>("t")?;
+        t.extend(&rows)?;
+        t.finish()
+    })
+    .expect("write");
+    let tree = File::open(&path).expect("open").tree("t").expect("tree");
+    assert_eq!(tree.clusters(), std::slice::from_ref(&(0..30_000)));
+    assert!(
+        tree.branches().iter().any(|b| b.num_baskets() > 1),
+        "one basket a branch"
+    );
+    let (clusters, rest) = split_clusters(&root_dump(&root, &path));
+    assert_eq!(clusters, tree.clusters());
+    assert!(rest == expected_dump(&rows), "ROOT read other values");
+}
+
+/// A branch's part of a cluster is cut into baskets of a bounded size; the
+/// cluster stays one, and every row reads back, whole or by range.
+#[test]
+fn baskets_are_bounded_within_clusters() {
+    for limit in [1, 4, 24, 40, 1000] {
+        for (cluster, clusters) in [
+            (None, std::iter::once(0..20).collect::<Vec<_>>()),
+            (Some(7), vec![0..7, 7..14, 14..20]),
+        ] {
+            let mut options = TreeOptions::default().basket_bytes(limit);
+            if let Some(n) = cluster {
+                options = options.cluster_entries(n);
+            }
+            let path = out("bounded.root");
+            write_every(&path, options);
+            support::accounting::check_byte_totals(&path, "t");
+            let file = File::open(&path).expect("open");
+            let tree = file.tree("t").expect("tree");
+            assert_eq!(tree.clusters(), clusters, "{limit} {cluster:?}");
+            // `i32`: four bytes an entry, so `limit / 4` entries a basket.
+            let per = u64::try_from(limit / 4).expect("small").max(1);
+            let want: u64 = clusters
+                .iter()
+                .map(|c| (c.end - c.start).div_ceil(per))
+                .sum();
+            let i32s = tree.get_branch("i32").expect("i32");
+            assert_eq!(
+                u64::try_from(i32s.num_baskets()).expect("n"),
+                want,
+                "{limit}"
+            );
+            let read: Vec<Every> = tree
+                .rows::<Every>()
+                .expect("rows")
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(read, rows(), "{limit} {cluster:?}");
+            let jag = tree
+                .branch::<rhizoid_io::columnar::Jagged<f64>>("jag")
+                .expect("jag");
+            let str_ = tree.branch::<String>("str").expect("str");
+            for (lo, hi) in [(0_u64, 1_u64), (6, 9), (13, 20)] {
+                let of = usize::try_from(lo).expect("lo")..usize::try_from(hi).expect("hi");
+                let part = jag.read(lo..hi).expect("range");
+                let part: Vec<Vec<f64>> = part.iter().map(<[f64]>::to_vec).collect();
+                let all = rows();
+                let want: Vec<Vec<f64>> = all[of.clone()].iter().map(|r| r.jag.clone()).collect();
+                assert_eq!(part, want, "{limit} {lo}..{hi}");
+                let want: Vec<String> = all[of].iter().map(|r| r.str.clone()).collect();
+                assert_eq!(str_.read(lo..hi).expect("range"), want, "{limit}");
+            }
+        }
+    }
+}
+
+/// With the default options, one entry of a large tree costs one basket of
+/// 128000 bytes at most, not the branch's whole cluster; a tree whose
+/// branches each fit in one basket keeps ROOT's `fAutoFlush`.
+#[test]
+fn one_entry_costs_one_bounded_basket() {
+    let path = out("one_entry.root");
+    let rows: Vec<Every> = (0..30_000).map(row).collect();
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<Every>("t")?;
+        t.extend(&rows)?;
+        t.finish()
+    })
+    .expect("write");
+    let file = File::open(&path).expect("open");
+    let tree = file.tree("t").expect("tree");
+    assert_eq!(tree.clusters(), std::slice::from_ref(&(0..30_000)));
+    for branch in ["f64", "xyz", "jag", "str"] {
+        let before = tree.read_stats();
+        tree.read(branch, 12_345..12_346).expect("one entry");
+        let after = tree.read_stats();
+        assert_eq!(after.baskets - before.baskets, 1, "{branch}");
+        let bytes = after.bytes_decompressed - before.bytes_decompressed;
+        // The offsets' count and last slot come on top of the limit.
+        assert!((8..=128_008).contains(&bytes), "{branch}: {bytes} bytes");
+    }
+    let auto_flush = |p: &Path| -> Option<i64> {
+        let t: rhizoid_io::DynObject = File::open(p).expect("open").get("t").expect("tree");
+        t.get("fAutoFlush").and_then(rhizoid_io::Value::as_i64)
+    };
+    assert_eq!(auto_flush(&path), Some(30_000));
+    let small = out("one_entry_small.root");
+    write_every(&small, TreeOptions::default());
+    assert_eq!(auto_flush(&small), Some(-30_000_000));
 }
 
 /// Each branch's byte totals are its baskets', over clusters of several

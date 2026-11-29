@@ -110,8 +110,10 @@ pub fn write(input: &Input) -> Option<(Vec<Event>, Vec<u8>)> {
         w.extend(&rows).expect("fill");
         w.finish().expect("finish");
     } else {
-        let options =
-            TreeOptions::default().cluster_entries(u64::from(input.cluster_entries).max(1));
+        // Small baskets too: the row count of a cluster, in bytes times 8.
+        let options = TreeOptions::default()
+            .cluster_entries(u64::from(input.cluster_entries).max(1))
+            .basket_bytes(usize::from(input.cluster_entries) * 8);
         let mut w = file.tree_with::<Event>("t", options).expect("tree");
         w.extend(&rows).expect("fill");
         w.finish().expect("finish");

@@ -4,11 +4,12 @@
 //! leaf list: one `TBranch` per column with one `TLeaf{O,B,S,I,L,F,D,C}`,
 //! fixed arrays (`xyz[3]/F`), jagged arrays behind a counter branch
 //! (`n_xs/I`, `xs[n_xs]/F`), and strings (`label/C`). Rows are buffered and
-//! written a cluster at a time, one basket per branch per cluster; the tree
-//! object (`TTree` v20) is written when the writer finishes.
+//! written a cluster at a time, each branch in baskets of a bounded size; the
+//! tree object (`TTree` v20) is written when the writer finishes.
 
 use core::fmt;
 use core::marker::PhantomData;
+use std::borrow::Cow;
 use std::sync::{Mutex, PoisonError};
 
 use super::split::Node;
@@ -18,7 +19,7 @@ use crate::core::key::KeyHeader;
 use crate::streamer::{Array, DynObject, Scalar, Value};
 use crate::user::ClassSpec;
 use crate::user::Row;
-use crate::write::WritableFile;
+use crate::write::{BasketRecord, WritableFile};
 
 /// `TBranch::fBasketSize` and `TBasket::fBufferSize`, as ROOT and uproot
 /// declare them (readers size their buffers from the key, not from this).
@@ -182,6 +183,7 @@ pub struct TreeOptions {
     title: String,
     cluster_entries: Option<u64>,
     cluster_bytes: usize,
+    basket_bytes: usize,
 }
 
 impl Default for TreeOptions {
@@ -190,6 +192,7 @@ impl Default for TreeOptions {
             title: String::new(),
             cluster_entries: None,
             cluster_bytes: 30_000_000,
+            basket_bytes: 128_000,
         }
     }
 }
@@ -202,8 +205,7 @@ impl TreeOptions {
         self
     }
 
-    /// Writes a cluster (one basket per branch) every `n` entries
-    /// (`TTree::fAutoFlush`). By default the first cluster ends once the
+    /// Writes a cluster every `n` entries (`TTree::fAutoFlush`). By default the first cluster ends once the
     /// buffered rows reach [`cluster_bytes`](Self::cluster_bytes), and every
     /// later one holds as many entries, as ROOT does.
     #[must_use]
@@ -220,6 +222,19 @@ impl TreeOptions {
         self.cluster_bytes = bytes.max(1);
         self
     }
+
+    /// The largest uncompressed size of a basket, entry offsets included:
+    /// what reading one entry of a branch decompresses. A branch's part of a
+    /// cluster is cut into as many baskets as it takes; an entry larger than
+    /// this has its own. The default is 128000 bytes. Smaller baskets make
+    /// reading single entries cheaper and compress less well: LZMA most of
+    /// all, for which larger ones (up to a whole cluster) are worth it when
+    /// branches are read whole.
+    #[must_use]
+    pub fn basket_bytes(mut self, bytes: usize) -> Self {
+        self.basket_bytes = bytes.max(1);
+        self
+    }
 }
 
 /// Where a branch's values come from.
@@ -229,6 +244,88 @@ enum Source {
     Field(usize),
     /// The lengths of a field's jagged arrays.
     Counts(usize),
+}
+
+/// The entries of one branch in a cluster, to be written in baskets.
+pub(crate) struct Entries<'a> {
+    pub(crate) data: &'a [u8],
+    /// Where each entry starts in `data`, when entries vary in size.
+    pub(crate) starts: Option<&'a [usize]>,
+    /// The first entry's number in the tree.
+    pub(crate) first: i64,
+    pub(crate) count: usize,
+    /// The size of an entry, when all have the same.
+    pub(crate) size: i32,
+}
+
+impl Entries<'_> {
+    /// Where each basket ends, counted in entries: as many entries as fit
+    /// in `limit` bytes, and one at least.
+    fn basket_ends(&self, limit: usize) -> Vec<usize> {
+        let mut ends = Vec::new();
+        match self.starts {
+            Some(starts) if starts.len() == self.count => {
+                let (mut first, mut begin) = (0, 0);
+                for (e, &from) in starts.iter().enumerate() {
+                    let end = starts.get(e + 1).copied().unwrap_or(self.data.len());
+                    if e > first && end - begin + 4 * (e + 1 - first) > limit {
+                        ends.push(e);
+                        (first, begin) = (e, from);
+                    }
+                }
+            }
+            None => {
+                let size = usize::try_from(self.size).unwrap_or(0);
+                if size > 0 && size.checked_mul(self.count) == Some(self.data.len()) {
+                    let per = (limit / size).max(1);
+                    ends.extend((per..self.count).step_by(per));
+                }
+            }
+            Some(_) => {}
+        }
+        ends.push(self.count);
+        ends
+    }
+
+    /// Writes them, in baskets of at most `limit` bytes (or of one entry);
+    /// `written` is given each basket's record and first entry.
+    pub(crate) fn write(
+        &self,
+        file: &mut WritableFile,
+        (dir, branch, tree): (usize, &str, &str),
+        limit: usize,
+        mut written: impl FnMut(&BasketRecord, i64) -> Result<()>,
+    ) -> Result<()> {
+        let mut lo = 0;
+        for hi in self.basket_ends(limit) {
+            let nev =
+                i32::try_from(hi - lo).map_err(|_| invalid("too many entries in a basket"))?;
+            let first = i64::try_from(lo)
+                .ok()
+                .and_then(|lo| self.first.checked_add(lo))
+                .ok_or_else(|| invalid("too many entries"))?;
+            let (data, starts) = if hi - lo == self.count {
+                (self.data, self.starts.map(Cow::Borrowed))
+            } else if let Some(starts) = self.starts {
+                let begin = starts[lo];
+                let end = starts.get(hi).copied().unwrap_or(self.data.len());
+                let own: Vec<usize> = starts[lo..hi].iter().map(|s| s - begin).collect();
+                (&self.data[begin..end], Some(Cow::Owned(own)))
+            } else {
+                let size = usize::try_from(self.size).unwrap_or(0);
+                (&self.data[lo * size..hi * size], None)
+            };
+            let size = match &starts {
+                Some(s) => OFFSETS_CAPACITY.max(i32::try_from(s.len() + 1).unwrap_or(i32::MAX)),
+                None => self.size,
+            };
+            let record =
+                file.append_basket(dir, branch, tree, data, starts.as_deref(), nev, size)?;
+            written(&record, first)?;
+            lo = hi;
+        }
+        Ok(())
+    }
 }
 
 /// A basket written.
@@ -271,6 +368,8 @@ pub(crate) struct TreeState {
     cluster_entries: Option<u64>,
     /// Whether a cluster was written before the last.
     flushed: bool,
+    /// Whether a branch took several baskets in a cluster.
+    cut: bool,
     flushed_bytes: i64,
     /// The directory it is written in.
     dir: usize,
@@ -397,6 +496,7 @@ impl TreeState {
             entries: 0,
             cluster_start: 0,
             flushed: false,
+            cut: false,
             flushed_bytes: 0,
             dir,
             ranges: Vec::new(),
@@ -605,85 +705,96 @@ impl TreeState {
         }
     }
 
-    /// Writes the buffered entries: one basket per branch.
+    /// Writes the buffered entries, each branch in one basket or more.
     fn flush(&mut self, file: &mut WritableFile, last: bool) -> Result<()> {
         let n = self.entries - self.cluster_start;
         if n == 0 {
             return Ok(());
         }
         let entry = i64::try_from(self.cluster_start).map_err(|_| invalid("too many entries"))?;
-        let nev = i32::try_from(n).map_err(|_| invalid("too many entries in a cluster"))?;
+        let count = usize::try_from(n).map_err(|_| invalid("too many entries in a cluster"))?;
+        let limit = self.options.basket_bytes;
         for branch in &mut self.branches {
             if let Some(node) = branch.split.as_mut() {
-                node.flush(file, self.dir, &self.name, entry, nev)?;
+                self.cut |= node.flush(file, self.dir, &self.name, entry, count, limit)?;
                 continue;
             }
-            let (data, starts, size): (std::borrow::Cow<'_, [u8]>, Option<&[usize]>, i32) =
-                match branch.source {
-                    Source::Counts(f) => {
-                        let buf = &self.bufs[f];
-                        let mut data = Vec::with_capacity(4 * buf.counts.len());
-                        for &c in &buf.counts {
-                            let n = i32::try_from(c).map_err(|_| {
-                                invalid(format!("{}: too many values", branch.name))
-                            })?;
-                            data.extend_from_slice(&n.to_be_bytes());
-                            branch.longest = branch.longest.max(c);
-                        }
-                        (data.into(), None, 4)
+            let (data, starts, size): (Cow<'_, [u8]>, Option<&[usize]>, i32) = match branch.source {
+                Source::Counts(f) => {
+                    let buf = &self.bufs[f];
+                    let mut data = Vec::with_capacity(4 * buf.counts.len());
+                    for &c in &buf.counts {
+                        let n = i32::try_from(c)
+                            .map_err(|_| invalid(format!("{}: too many values", branch.name)))?;
+                        data.extend_from_slice(&n.to_be_bytes());
+                        branch.longest = branch.longest.max(c);
                     }
-                    Source::Field(f) => {
-                        let buf = &self.bufs[f];
-                        let (_, _, _, size) = branch.shape.leaf();
-                        match branch.shape.kind {
-                            // Split fields are flushed by their nodes.
-                            LeafKind::One | LeafKind::Object | LeafKind::Objects => (
-                                buf.data.as_slice().into(),
-                                None,
-                                i32::try_from(size).unwrap_or(1),
-                            ),
-                            LeafKind::Fixed(len) => {
-                                let size = i32::try_from(size * len)
-                                    .map_err(|_| invalid("array too long"))?;
-                                (buf.data.as_slice().into(), None, size)
+                    (data.into(), None, 4)
+                }
+                Source::Field(f) => {
+                    let buf = &self.bufs[f];
+                    let (_, _, _, size) = branch.shape.leaf();
+                    match branch.shape.kind {
+                        // Split fields are flushed by their nodes.
+                        LeafKind::One | LeafKind::Object | LeafKind::Objects => (
+                            buf.data.as_slice().into(),
+                            None,
+                            i32::try_from(size).unwrap_or(1),
+                        ),
+                        LeafKind::Fixed(len) => {
+                            let size =
+                                i32::try_from(size * len).map_err(|_| invalid("array too long"))?;
+                            (buf.data.as_slice().into(), None, size)
+                        }
+                        LeafKind::Jagged => (
+                            buf.data.as_slice().into(),
+                            Some(buf.starts.as_slice()),
+                            OFFSETS_CAPACITY,
+                        ),
+                        LeafKind::String => {
+                            if let Some(&m) = buf.counts.iter().max() {
+                                if i32::try_from(m).is_err() {
+                                    return Err(invalid(format!(
+                                        "{}: a string is too long",
+                                        branch.name
+                                    )));
+                                }
+                                branch.longest = branch.longest.max(m);
                             }
-                            LeafKind::Jagged => (
+                            (
                                 buf.data.as_slice().into(),
                                 Some(buf.starts.as_slice()),
                                 OFFSETS_CAPACITY,
-                            ),
-                            LeafKind::String => {
-                                if let Some(&m) = buf.counts.iter().max() {
-                                    if i32::try_from(m).is_err() {
-                                        return Err(invalid(format!(
-                                            "{}: a string is too long",
-                                            branch.name
-                                        )));
-                                    }
-                                    branch.longest = branch.longest.max(m);
-                                }
-                                (
-                                    buf.data.as_slice().into(),
-                                    Some(buf.starts.as_slice()),
-                                    OFFSETS_CAPACITY,
-                                )
-                            }
+                            )
                         }
                     }
-                };
-            let size = match starts {
-                Some(s) => OFFSETS_CAPACITY.max(i32::try_from(s.len() + 1).unwrap_or(i32::MAX)),
-                None => size,
+                }
             };
-            let written =
-                file.append_basket(self.dir, &branch.name, &self.name, &data, starts, nev, size)?;
-            branch.tot_bytes += i64::from(written.key_len) + i64::from(written.obj_len);
-            branch.zip_bytes += i64::from(written.nbytes);
-            branch.baskets.push(Basket {
-                nbytes: i32::try_from(written.nbytes).map_err(|_| invalid("basket too large"))?,
-                entry,
-                seek: i64::try_from(written.seek).map_err(|_| invalid("file too large"))?,
-            });
+            let entries = Entries {
+                data: &data,
+                starts,
+                first: entry,
+                count,
+                size,
+            };
+            let before = branch.baskets.len();
+            let (baskets, tot, zip) = (
+                &mut branch.baskets,
+                &mut branch.tot_bytes,
+                &mut branch.zip_bytes,
+            );
+            let place = (self.dir, branch.name.as_str(), self.name.as_str());
+            entries.write(file, place, limit, |w, first| {
+                *tot += i64::from(w.key_len) + i64::from(w.obj_len);
+                *zip += i64::from(w.nbytes);
+                baskets.push(Basket {
+                    nbytes: i32::try_from(w.nbytes).map_err(|_| invalid("basket too large"))?,
+                    entry: first,
+                    seek: i64::try_from(w.seek).map_err(|_| invalid("file too large"))?,
+                });
+                Ok(())
+            })?;
+            self.cut |= branch.baskets.len() > before + 1;
         }
         for b in &mut self.bufs {
             b.clear();
@@ -851,6 +962,9 @@ impl TreeState {
                 .or(Some(self.entries - self.first_new))
                 .and_then(|c| i64::try_from(c.max(1)).ok())
                 .unwrap_or(1),
+            // One cluster of several baskets: its size is recorded, or readers
+            // would take the baskets' common boundaries for clusters.
+            (false, None) if self.cut => entries,
             (false, None) => DEFAULT_AUTO_FLUSH,
             _ => self
                 .cluster_entries
@@ -1183,5 +1297,39 @@ mod tests {
             LeafShape::new(Scalar::I8, LeafKind::String).leaf(),
             ("TLeafC", 'C', false, 1)
         );
+    }
+
+    /// As many entries as fit, offsets included; one at least.
+    #[test]
+    fn baskets_end_where_the_next_entry_does_not_fit() {
+        let ends = |data: usize, starts: Option<&[usize]>, count, size, limit| {
+            Entries {
+                data: &vec![0; data],
+                starts,
+                first: 0,
+                count,
+                size,
+            }
+            .basket_ends(limit)
+        };
+        // Ten entries of 4 bytes.
+        assert_eq!(ends(40, None, 10, 4, 40), [10]);
+        assert_eq!(ends(40, None, 10, 4, 39), [9, 10]);
+        assert_eq!(ends(40, None, 10, 4, 12), [3, 6, 9, 10]);
+        assert_eq!(ends(40, None, 10, 4, 20), [5, 10]);
+        assert_eq!(ends(8, None, 2, 4, 1), [1, 2]);
+        // Not the size said: one basket.
+        assert_eq!(ends(39, None, 10, 4, 12), [10]);
+        assert_eq!(ends(0, None, 3, 0, 12), [3]);
+        // Entries of 2, 0, 6 and 1 bytes, and 4 for each one's offset.
+        let starts = [0, 2, 2, 8];
+        assert_eq!(ends(9, Some(&starts), 4, 1000, 25), [4]);
+        assert_eq!(ends(9, Some(&starts), 4, 1000, 24), [3, 4]);
+        assert_eq!(ends(9, Some(&starts), 4, 1000, 10), [2, 3, 4]);
+        assert_eq!(ends(9, Some(&starts), 4, 1000, 9), [1, 2, 3, 4]);
+        assert_eq!(ends(9, Some(&starts), 4, 1000, 15), [2, 4]);
+        assert_eq!(ends(9, Some(&starts), 4, 1000, 1), [1, 2, 3, 4]);
+        // Not a start an entry: one basket.
+        assert_eq!(ends(9, Some(&starts), 5, 1000, 1), [5]);
     }
 }

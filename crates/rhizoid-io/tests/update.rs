@@ -384,6 +384,34 @@ fn extended_trees_keep_their_metadata() {
     assert_eq!(read, all);
 }
 
+/// A tree of one cluster cut into baskets is one cluster still once
+/// extended, in baskets of another size.
+#[test]
+fn trees_cut_into_baskets_are_extended() {
+    let path = out("extend_cut.root");
+    let options = |n| TreeOptions::default().basket_bytes(n);
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree_with::<Labelled>("t", options(16))?;
+        t.extend(&labelled(0..20, 5))?;
+        t.finish()
+    })
+    .expect("write");
+    rhizoid_io::update(&path, |f| {
+        let mut t = f.tree_with::<Labelled>("t", options(9))?;
+        t.extend(&labelled(20..35, 3))?;
+        t.finish()
+    })
+    .expect("update");
+    support::accounting::check_byte_totals(&path, "t");
+    let file = File::open(&path).expect("open");
+    let tree = file.tree("t").expect("tree");
+    assert_eq!(tree.clusters(), [0..20, 20..35]);
+    let read: Vec<Labelled> = tree.rows().expect("rows").map(Result::unwrap).collect();
+    let mut all = labelled(0..20, 5);
+    all.extend(labelled(20..35, 3));
+    assert_eq!(read, all);
+}
+
 /// Basket tables only as long as the baskets (ROOT's are longer) are
 /// enough to extend a tree.
 #[test]

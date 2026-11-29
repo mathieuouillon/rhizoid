@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use super::write::{BASKET_SIZE, OFFSETS_CAPACITY};
+use super::write::{BASKET_SIZE, Entries};
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::streamer::{
@@ -370,42 +370,53 @@ impl Node {
         Ok(())
     }
 
-    /// Writes the buffered entries: a basket per branch that holds data.
+    /// Writes the buffered entries of every branch that holds data, in
+    /// baskets of at most `limit` bytes; whether one took several.
     pub(crate) fn flush(
         &mut self,
         file: &mut WritableFile,
         dir: usize,
         tree: &str,
         first: i64,
-        nev: i32,
-    ) -> Result<()> {
+        count: usize,
+        limit: usize,
+    ) -> Result<bool> {
+        let mut cut = false;
         if !matches!(self.fill, Fill::None) {
             let starts = (self.entry_offset_len > 0).then_some(self.starts.as_slice());
-            let size = match (&self.fill, starts) {
-                (_, Some(s)) => {
-                    OFFSETS_CAPACITY.max(i32::try_from(s.len() + 1).unwrap_or(i32::MAX))
-                }
-                (Fill::Member { element, .. }, None) => {
+            let size = match &self.fill {
+                Fill::Member { element, .. } => {
                     i32::try_from(fixed_size(element).unwrap_or(1)).unwrap_or(1)
                 }
                 _ => 4,
             };
-            let written =
-                file.append_basket(dir, &self.name, tree, &self.data, starts, nev, size)?;
-            self.tot_bytes += i64::from(written.key_len) + i64::from(written.obj_len);
-            self.zip_bytes += i64::from(written.nbytes);
-            self.baskets.push(Basket {
-                nbytes: i32::try_from(written.nbytes).unwrap_or(i32::MAX),
-                entry: first,
-                seek: i64::try_from(written.seek).unwrap_or(i64::MAX),
-            });
+            let entries = Entries {
+                data: &self.data,
+                starts,
+                first,
+                count,
+                size,
+            };
+            let before = self.baskets.len();
+            let (baskets, tot, zip) = (&mut self.baskets, &mut self.tot_bytes, &mut self.zip_bytes);
+            entries.write(file, (dir, &self.name, tree), limit, |w, entry| {
+                *tot += i64::from(w.key_len) + i64::from(w.obj_len);
+                *zip += i64::from(w.nbytes);
+                baskets.push(Basket {
+                    nbytes: i32::try_from(w.nbytes).unwrap_or(i32::MAX),
+                    entry,
+                    seek: i64::try_from(w.seek).unwrap_or(i64::MAX),
+                });
+                Ok(())
+            })?;
+            cut = self.baskets.len() > before + 1;
             self.data.clear();
             self.starts.clear();
         }
         for c in &mut self.children {
-            c.flush(file, dir, tree, first, nev)?;
+            cut |= c.flush(file, dir, tree, first, count, limit)?;
         }
-        Ok(())
+        Ok(cut)
     }
 
     /// Where every branch's buffers end, depth first, to undo an entry.

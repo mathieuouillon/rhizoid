@@ -27,6 +27,14 @@ All notable changes, per release.
 - **Fixed:** a damaged `RNTuple` whose offsets, variant indices or
   cluster ranges ran past `u64` panicked on overflow (with overflow checks
   on) or wrapped; it is refused as malformed. Found by fuzzing.
+- **Smaller baskets:** trees are written in baskets of at most 128000
+  bytes (`TreeOptions::basket_bytes`), several to a branch's part of a
+  cluster, not one of up to 30 MB. Reading 100 entries of a jagged branch
+  of a million takes 0.15 ms instead of 20 ms with zlib. Clusters stay as
+  they were. Files are about 1 to 2 % larger with zlib, LZ4 and Zstandard
+  on the data measured, 13 to 29 % with LZMA: raise `basket_bytes` there
+  when branches are read whole. A tree of one cluster cut into baskets has
+  its entry count as `fAutoFlush`.
 - **Less memory:** a branch's baskets are decompressed one at a time as
   its column is built, not all before it, so only one basket's bytes are
   held at once (still fetched in one vector read). On a ROOT-written jagged
@@ -41,7 +49,10 @@ All notable changes, per release.
   against miniz_oxide, the backend before 1.1.0: reading as fast or faster;
   writing at levels 2 and up 1.2 to 7 times faster at the same or a better
   ratio; at level 1, the default, as fast but about 25 % larger (zlib-ng's
-  quick strategy).
+  quick strategy). Against C zlib at level 1, as ROOT uses: 7 to 9 %
+  larger on floats of the HZZ and Zmumu samples, 1.9 times on a branch of
+  small integers, 2.9 times on a counter; level 2 writes the first two as
+  small as C zlib does.
 - **Project:** release-plz runs by hand until the crates are on crates.io
   (it needs a published version to compare with).
 

@@ -108,11 +108,11 @@
 //!
 //! # Reading many large columns
 //!
-//! Every read returns newly allocated arrays. With glibc's allocator, the
-//! memory of arrays of many megabytes may go back to the system when they
-//! are dropped, and the next read pays a page fault for each of its pages
-//! again. On Linux with glibc, a program that reads many large columns can
-//! keep that memory instead, from its environment:
+//! Reading allocates buffers and arrays of many megabytes. With glibc's
+//! allocator, freed memory may go back to the system, and the next read
+//! pays a page fault for each page of it again. On Linux with glibc, a
+//! program that reads many large columns can keep that memory instead, from
+//! its environment:
 //!
 //! ```text
 //! MALLOC_MMAP_THRESHOLD_=33554432 MALLOC_TRIM_THRESHOLD_=268435456
