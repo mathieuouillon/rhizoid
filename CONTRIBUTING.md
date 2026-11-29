@@ -79,6 +79,13 @@ what the library does (a `Debug` impl, a fast path writing the same bytes
 as the general one): those are excluded in `.cargo/mutants.toml`, each
 with why.
 
+### Benchmarks
+
+`tools/bench-compare.sh [BASE]` benchmarks a commit (the last tag, if none)
+and the working tree alternately, and fails on what got more than 15 %
+slower in every run: the nightly runs it. Numbers from different machines,
+or from runs far apart, cannot be compared.
+
 ## Style
 
 - **Rust names, not ROOT's.** Types, fields and constants follow the

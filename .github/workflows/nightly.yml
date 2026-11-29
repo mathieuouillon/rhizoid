@@ -4,7 +4,7 @@
 # - roots: ROOT 6.26, 6.30, 6.34 and the latest read what we write (TTrees
 #   and objects from 6.26, RNTuples from 6.34) and we read what they write,
 #   in ROOT's own images;
-# - benchmarks: against the previous night;
+# - benchmarks: against the last tag, on the same machine;
 # - fuzz: every fuzz target for five minutes, from the corpus it grew;
 # - differential: ROOT and uproot read the files the write_rows corpus
 #   makes rhizoid write;
@@ -217,36 +217,19 @@ jobs:
           source root/bin/thisroot.sh
           python fuzz/differential/check.py differential-out --root root
 
-  # The benchmarks (crates/rhizoid-io/benches), against the previous night:
-  # a mean more than 25% slower fails the job. A failed night keeps the
-  # older results as the reference.
+  # The benchmarks (crates/rhizoid-io/benches), of the last tag and of this
+  # commit, alternately on this machine: slower by more than 15% in every run
+  # fails the job.
   benchmarks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the last tag, to compare with
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Restore the previous results
-        uses: actions/cache/restore@v6
-        with:
-          path: target/criterion
-          key: criterion-${{ github.run_id }}
-          restore-keys: criterion-
-      # glibc serves each large buffer from the heap or from a fresh mmap
-      # (page faults included) by its heap's history, which any build change
-      # can tip: whichever read runs first then took 3.7 times as long.
-      # Pinned, the gate measures the code rather than the heap.
-      - run: cargo bench -p rhizoid-io --bench io
-        env:
-          MALLOC_MMAP_THRESHOLD_: "268435456"
-          MALLOC_TRIM_THRESHOLD_: "1073741824"
-      - name: Compare with the previous night
-        run: python3 crates/rhizoid-io/benches/regressions.py
-      - name: Keep the results
-        uses: actions/cache/save@v6
-        with:
-          path: target/criterion
-          key: criterion-${{ github.run_id }}
+      - name: Benchmark the last tag and this commit, on this machine
+        shell: bash
+        run: bash tools/bench-compare.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
   crash:
     runs-on: ubuntu-latest
