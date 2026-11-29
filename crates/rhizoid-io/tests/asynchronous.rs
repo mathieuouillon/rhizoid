@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
 use rhizoid_io::asynchronous::{AsyncReadable, AsyncSource, BatchStream};
+use rhizoid_io::columnar::Jagged;
 use rhizoid_io::io::{Coalesce, Counted, Inline};
 use rhizoid_io::tree::{Batch, BatchSize, EntrySelection};
-use rhizoid_io::{AsyncFile, File, ReadOptions};
+use rhizoid_io::{AsyncFile, Compression, File, ReadOptions, Row, Value, WriteOptions};
 
 const FIXTURES: [&str; 3] = [
     "uproot_trees.root",
@@ -192,6 +193,72 @@ fn every_file_reads_the_same_async() {
             "{name}: local"
         );
     }
+}
+
+#[derive(Row)]
+struct Jets {
+    #[row(count = "n")]
+    pt: Vec<f32>,
+}
+
+/// A branch whose counter's basket lies past the end of the file reads as
+/// it does synchronously: the counter is fetched with it, and not needed.
+#[test]
+fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
+    let path = std::env::temp_dir().join(format!("rhizoid-async-{}.root", std::process::id()));
+    let options = WriteOptions::default().compression(Compression::NONE);
+    rhizoid_io::create_with(&path, options, |f| {
+        let mut w = f.tree::<Jets>("t")?;
+        w.extend(&[
+            Jets { pt: vec![1.0, 2.0] },
+            Jets { pt: vec![] },
+            Jets { pt: vec![3.0] },
+        ])?;
+        w.finish()
+    })
+    .expect("write");
+    let mut bytes = std::fs::read(&path).expect("read");
+    let tree: rhizoid_io::DynObject = File::open(&path).expect("open").get("t").expect("t");
+    std::fs::remove_file(&path).expect("remove");
+    // The counter's `fBasketSeek[0]`, in the tree object (after the basket,
+    // whose key holds it too).
+    let seek = tree
+        .get("fBranches")
+        .and_then(Value::as_object)
+        .and_then(|a| a.get("fObjects"))
+        .and_then(Value::as_list)
+        .and_then(|l| l.first())
+        .and_then(Value::as_object)
+        .and_then(|b| b.get("fBasketSeek"))
+        .and_then(Value::as_array)
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_i64())
+        .expect("fBasketSeek");
+    let at = bytes
+        .windows(8)
+        .rposition(|w| w == seek.to_be_bytes())
+        .expect("in the tree object");
+    bytes[at..at + 8].copy_from_slice(&1_000_000_i64.to_be_bytes());
+
+    let sync = File::from_source(bytes.clone(), ReadOptions::default()).expect("open");
+    let t = sync.tree("t").expect("tree");
+    let want = t
+        .branch::<Jagged<f32>>("pt")
+        .expect("pt")
+        .read(..)
+        .expect("sync");
+    let counter = t.read("n", ..).expect_err("the counter").kind();
+    let file = block_on(File::open_async(bytes)).expect("open");
+    let t = block_on(file.tree("t")).expect("tree");
+    let got = block_on(t.branch::<Jagged<f32>>("pt").expect("pt").read(..)).expect("async");
+    assert_eq!(got, want);
+    assert_eq!(
+        block_on(t.read("n", ..)).expect_err("the counter").kind(),
+        counter
+    );
+    let mut batches = t.reader().projection(["pt"]).expect("pt").build();
+    let batch = next(&mut batches).expect("a batch").expect("read");
+    assert_eq!(batch.num_entries(), 3);
 }
 
 /// After opening a tree or `RNTuple`, reading a column takes one request

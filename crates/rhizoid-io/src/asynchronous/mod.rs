@@ -298,7 +298,7 @@ pub(crate) async fn drive<S: AsyncSource, T>(
     mut run: impl FnMut(Arc<dyn ReadAt>) -> Result<T>,
 ) -> Result<T> {
     let store = Arc::new(Prefetched::new(len));
-    let mut next = normalize(first);
+    let mut next = normalize(within(first, len));
     for _ in 0..MAX_ROUNDS {
         if !next.is_empty() {
             let bytes = source.fetch(next.clone()).await?;
@@ -317,6 +317,15 @@ pub(crate) async fn drive<S: AsyncSource, T>(
         ErrorKind::LimitExceeded,
         format!("a read needed more than {MAX_ROUNDS} dependent requests"),
     ))
+}
+
+/// `ranges` but for those past the end of a file of `len` bytes. A plan
+/// names what a read may need: fetching all of it must not fail on a part
+/// that turns out not to be. One that is needed fails when it is read, as
+/// it does synchronously.
+pub(crate) fn within(mut ranges: Vec<Range<FileOffset>>, len: u64) -> Vec<Range<FileOffset>> {
+    ranges.retain(|r| r.end.get() <= len);
+    ranges
 }
 
 /// Sorted, without duplicates or empty ranges.

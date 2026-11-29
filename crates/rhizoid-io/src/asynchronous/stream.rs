@@ -11,7 +11,7 @@ use std::sync::Arc;
 use futures_core::Stream;
 use rhizoid_source::{AsyncReadAt, FileOffset};
 
-use super::{AsyncRNTuple, AsyncSource, AsyncTree, MAX_ROUNDS, Prefetched, normalize};
+use super::{AsyncRNTuple, AsyncSource, AsyncTree, MAX_ROUNDS, Prefetched, normalize, within};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::ntuple::RNTuple;
 use crate::tree::{Batch, Readable, ReaderBuilder, SyncReadable, Tree, read_batch};
@@ -146,12 +146,8 @@ impl<H: AsyncReadable> BatchStream<H> {
                         return Poll::Ready(Ok(None));
                     };
                     let sync = self.handle.parts().0;
-                    let ranges = normalize(
-                        self.columns
-                            .iter()
-                            .flat_map(|c| sync.plan(c, &runs))
-                            .collect(),
-                    );
+                    let plan = self.columns.iter().flat_map(|c| sync.plan(c, &runs));
+                    let ranges = normalize(within(plan.collect(), sync.file_len()));
                     let store = Arc::new(Prefetched::new(sync.file_len()));
                     if ranges.is_empty() {
                         return Poll::Ready(Ok(Some((runs, store, 0))));
