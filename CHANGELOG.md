@@ -2,7 +2,7 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.2.2 — 2026-11-29
 
 - **Fixed — crafted files that aborted the reader**, by exhausting memory or
   the stack:

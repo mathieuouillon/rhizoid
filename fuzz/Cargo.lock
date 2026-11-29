@@ -301,7 +301,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rhizoid-derive"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "rhizoid-io"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "bytes",
  "flate2",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "rhizoid-source"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "bytes",
  "futures-core",

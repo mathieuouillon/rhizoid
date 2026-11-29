@@ -1782,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "rhizoid-cli"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "rhizoid-derive"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "rhizoid-io"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "bytes",
  "criterion",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "rhizoid-source"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "bytes",
  "futures-core",

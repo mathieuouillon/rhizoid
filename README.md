@@ -36,14 +36,14 @@ repository:
 
 ```toml
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.1" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.2" }
 ```
 
 Optional features: `async`, `http`, `xrootd` and `rayon`
 ([what each adds](crates/rhizoid-io/README.md#features)). The command:
 
 ```text
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.2.1 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.2.2 rhizoid-cli
 ```
 
 ## Quick start
