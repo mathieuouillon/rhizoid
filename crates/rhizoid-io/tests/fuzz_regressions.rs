@@ -1,14 +1,15 @@
 //! Inputs the fuzz targets (`fuzz/`) found, replayed on every test run: each
 //! file in `tests/data/fuzz` is opened as a ROOT file and read in full, as
 //! the `open_file` target reads it. Errors are fine; a panic, an abort or an
-//! unbounded allocation is the bug the input once triggered.
+//! unbounded allocation is the bug the input once triggered. With `async`,
+//! trees also read the same both ways, as the `sources_agree` target checks.
 //!
 //! Fuzz builds skip checksum verification, so most findings carry checksums
 //! that no longer match. Replay them as the fuzzer ran them, in a build
 //! with `--cfg fuzzing` (as CI does); a normal build stops at the checksum:
 //!
 //! ```text
-//! RUSTFLAGS="--cfg fuzzing" cargo test -p rhizoid-io --test fuzz_regressions
+//! RUSTFLAGS="--cfg fuzzing" cargo test -p rhizoid-io --features async --test fuzz_regressions
 //! ```
 //!
 //! To add one: copy the artifact `cargo fuzz` wrote
@@ -93,4 +94,63 @@ fn every_fuzz_finding_reads_without_crashing() {
         n += 1;
     }
     assert!(n > 0, "no fuzz findings in {}", dir.display());
+}
+
+/// Every branch of every tree, read synchronously and through the async
+/// API: the same columns, or errors of the same kind.
+#[cfg(feature = "async")]
+#[test]
+fn every_fuzz_finding_reads_the_same_async() {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    // The bytes are in memory: every future is ready when polled.
+    fn block_on<F: Future>(f: F) -> F::Output {
+        let mut f = pin!(f);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    let options =
+        || ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(8 << 20));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fuzz");
+    let mut compared = 0;
+    for entry in std::fs::read_dir(&dir).expect("tests/data/fuzz") {
+        let path = entry.expect("entry").path();
+        let data = std::fs::read(&path).expect("read");
+        let (Ok(sync), Ok(file)) = (
+            File::from_source(data.clone(), options()),
+            block_on(File::open_async_with(data, options())),
+        ) else {
+            continue;
+        };
+        for key in sync.keys().filter(|k| k.class_name() == "TTree").take(32) {
+            let key = format!("{};{}", key.name(), key.cycle());
+            let (Ok(tree), Ok(atree)) = (sync.tree(&key), block_on(file.tree(&key))) else {
+                continue;
+            };
+            let n = tree.num_entries().min(1024);
+            for b in tree.readable_branches() {
+                let want = tree.read(b.name(), 0..n).map_err(|e| e.kind());
+                let got = block_on(atree.read(b.name(), 0..n)).map_err(|e| e.kind());
+                // The async API stops reads of too many dependent requests.
+                if !matches!(got, Err(rhizoid_io::ErrorKind::LimitExceeded)) {
+                    let name = path.display();
+                    assert_eq!(
+                        format!("{got:?}"),
+                        format!("{want:?}"),
+                        "{name} {}",
+                        b.name()
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 0, "no branch compared");
 }
