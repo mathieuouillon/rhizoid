@@ -46,7 +46,7 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends curl ca-certificates git build-essential
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -71,10 +71,10 @@ jobs:
     runs-on: ubuntu-24.04
     name: ROOT 6.42 (latest), coverage and cases
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: root
           key: root-6.42.00-ubuntu24.04-gcc13.3
@@ -86,11 +86,11 @@ jobs:
           if [ ! -x root/bin/root ]; then
             curl -sSfL https://root.cern/download/root_v6.42.00.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz | tar -xz
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python -m pip install uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash scikit-hep-testdata
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: corpus
           key: corpus-${{ hashFiles('tests/cross/fetch_corpus.py') }}
@@ -102,7 +102,7 @@ jobs:
           export RHIZOID_COVERAGE_REPORT="$PWD/coverage-report.md"
           export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
           cargo test --release -p rhizoid-io --all-features --test coverage --test cases
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: coverage-report
@@ -133,14 +133,14 @@ jobs:
     runs-on: ubuntu-latest
     name: fuzz ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
       - run: cargo install cargo-fuzz --locked
       - name: Restore the corpus
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
@@ -161,12 +161,12 @@ jobs:
         run: cargo fuzz cmin ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -rss_limit_mb=2048
       - name: Keep the corpus
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: fuzz-${{ matrix.target }}
           path: fuzz/artifacts
@@ -178,19 +178,19 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
       - name: Restore the write_rows corpus
         id: corpus
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: fuzz/corpus/write_rows
           key: fuzz-corpus-write_rows-${{ github.run_id }}
           restore-keys: fuzz-corpus-write_rows-
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: root
           key: root-6.42.00-ubuntu24.04-gcc13.3
@@ -202,7 +202,7 @@ jobs:
           if [ ! -x root/bin/root ]; then
             curl -sSfL https://root.cern/download/root_v6.42.00.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz | tar -xz
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python -m pip install uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash
@@ -220,11 +220,11 @@ jobs:
   benchmarks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Restore the previous results
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: target/criterion
           key: criterion-${{ github.run_id }}
@@ -240,7 +240,7 @@ jobs:
       - name: Compare with the previous night
         run: python3 crates/rhizoid-io/benches/regressions.py
       - name: Keep the results
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: target/criterion
           key: criterion-${{ github.run_id }}
@@ -248,7 +248,7 @@ jobs:
   crash:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release -p rhizoid-io --test crash --test update
@@ -256,10 +256,10 @@ jobs:
   timings:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build -p rhizoid-io --timings
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: cargo-timings
           path: target/cargo-timings/cargo-timing.html

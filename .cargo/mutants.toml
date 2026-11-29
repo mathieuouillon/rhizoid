@@ -52,8 +52,9 @@ exclude_re = [
     # Differs only for a TList of version 4 or less, or a TObjArray past
     # version 3: none exists.
     "replace && with \\|\\| in Decoder<'s>::collection",
-    # `WriteWithNbits` clears the mantissa's bit `nbits`: whether the mask
-    # keeps it changes nothing on data ROOT wrote.
+    # ROOT clears the mantissa's bit `nbits` wherever it packs a float
+    # (`TBufferFile.cxx`, checked in 6.42): whether the mask keeps it changes
+    # nothing on data ROOT wrote.
     "decode\\.rs:\\d+:42: replace \\+ with \\* in read_packed",
     # The readv element's header has 16 bytes: its length always reads.
     "delete - in split_readv",
