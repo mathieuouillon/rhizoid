@@ -229,7 +229,14 @@ jobs:
           path: target/criterion
           key: criterion-${{ github.run_id }}
           restore-keys: criterion-
+      # glibc serves each large buffer from the heap or from a fresh mmap
+      # (page faults included) by its heap's history, which any build change
+      # can tip: whichever read runs first then took 3.7 times as long.
+      # Pinned, the gate measures the code rather than the heap.
       - run: cargo bench -p rhizoid-io --bench io
+        env:
+          MALLOC_MMAP_THRESHOLD_: "268435456"
+          MALLOC_TRIM_THRESHOLD_: "1073741824"
       - name: Compare with the previous night
         run: python3 crates/rhizoid-io/benches/regressions.py
       - name: Keep the results
