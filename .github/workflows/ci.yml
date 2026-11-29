@@ -53,7 +53,7 @@ jobs:
   # Line coverage of the whole suite (with the uproot oracle; the ROOT
   # cross-checks run in their own job): fails below the floor, keeps the
   # reports, and shows the total per crate in the run's summary. Measured at
-  # 87.0% when the floor was set.
+  # 88.9% when the floor was set.
   coverage:
     runs-on: ubuntu-latest
     outputs:
@@ -86,7 +86,7 @@ jobs:
           python tools/coverage.py coverage.json --badge badge.json >> "$GITHUB_STEP_SUMMARY"
           echo "badge=$(cat badge.json)" >> "$GITHUB_OUTPUT"
       - name: Check the floor
-        run: cargo llvm-cov report --summary-only --fail-under-lines 86
+        run: cargo llvm-cov report --summary-only --fail-under-lines 88
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -222,10 +222,11 @@ jobs:
       - name: Cross-check with ROOT
         run: |
           source root/bin/thisroot.sh
-          RHIZOID_ROOT=root cargo test -p rhizoid-io --test root --test derive --test tree_write --test ntuple_write --test update --test crash --test split
-          # root_members.root needs its dictionary: ROOT cannot emulate its std::bitset.
+          RHIZOID_ROOT=root cargo test -p rhizoid-io --test root --test derive --test tree_write --test ntuple_write --test rntuple_types --test update --test crash --test split
+          # These need their dictionaries: ROOT cannot emulate the std::bitset of
+          # root_members.root, nor the classes of an RNTuple.
           for f in crates/rhizoid-io/tests/data/*.root; do
-            [ "${f##*/}" = root_members.root ] && continue
+            case "${f##*/}" in root_members.root | root_ntuple_types.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
 

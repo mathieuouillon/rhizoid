@@ -13,7 +13,8 @@ use super::frame::{
 use super::info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet};
 use super::value::{Array, DynObject, Value};
 
-/// Objects nested deeper than this are refused (untrusted input).
+/// Objects and collections nested deeper than this are refused (untrusted
+/// input).
 const MAX_DEPTH: u32 = 64;
 
 /// Classes whose hand-written streamers this version does not implement.
@@ -389,6 +390,13 @@ impl<'s> Decoder<'s> {
         args: &str,
         header: bool,
     ) -> Result<Value> {
+        // Collections nest by their type, which is the file's.
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                format!("collections nested more than {MAX_DEPTH} deep"),
+            ));
+        }
         let start = r.position();
         let (end, member_wise) = if header {
             let h = read_header(r)?;
@@ -396,7 +404,10 @@ impl<'s> Decoder<'s> {
         } else {
             (None, false)
         };
-        match self.stl_body(r, container, args, member_wise) {
+        self.depth += 1;
+        let body = self.stl_body(r, container, args, member_wise);
+        self.depth -= 1;
+        match body {
             Ok(v) => {
                 frame::finish(r, end, container, self.on_mismatch, &mut self.diagnostics)?;
                 Ok(v)
@@ -899,6 +910,24 @@ mod tests {
             .stl(&mut RBuffer::new(&v, 0), "vector", "int", true)
             .expect_err("vector");
         assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
+
+    /// Collections nested deeper than objects may be are refused: their
+    /// type is the file's, and each level recurses.
+    #[test]
+    fn collections_nested_too_deep_are_refused() {
+        let none = StreamerSet::default();
+        let one_each = |levels: usize| {
+            let t = format!("{}int{}", "vector<".repeat(levels), ">".repeat(levels));
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            let bytes: Vec<u8> = (0..=levels).flat_map(|_| 1_i32.to_be_bytes()).collect();
+            d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false)
+        };
+        let e = one_each(20_000).expect_err("too deep");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        let most = usize::try_from(MAX_DEPTH).expect("small");
+        assert!(one_each(most).is_ok(), "{:?}", one_each(most));
+        assert!(one_each(most + 1).is_err());
     }
 
     /// A `std::string` member has a header (kSTL, kStreamer); one in a

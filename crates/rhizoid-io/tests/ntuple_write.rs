@@ -289,6 +289,42 @@ fn uproot_reads_our_ntuple_as_roots() {
 /// One `ACLiC` build at a time: the tests share the build directory.
 static ACLIC: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// A fresh `RNTuple` written by the ROOT at hand reads into the rows.
+#[test]
+fn we_read_the_ntuple_this_root_writes() {
+    let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = out("made.root");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_ntuple.C");
+    let _one = ACLIC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let build = std::env::temp_dir().join(format!("rhizoid-aclic-{}", std::process::id()));
+    let made = std::process::Command::new(root)
+        .args(["-b", "-q", "-l", "-e"])
+        .arg(format!(
+            "gSystem->SetBuildDir(\"{}\", true);",
+            build.display()
+        ))
+        .arg(format!("{}+(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    let stderr = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "{stderr}");
+    let name = File::open(&path).expect("open");
+    let name = name.keys().next().expect("a key").name().to_owned();
+    let read: Vec<Every> = File::open(&path)
+        .expect("open")
+        .rntuple(&name)
+        .expect("rntuple")
+        .rows::<Every>()
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(read, rows());
+}
+
 /// What ROOT reads from an `RNTuple` (`root_ntuple.C`'s dump), checking it
 /// said nothing while reading.
 fn root_dump(root: &str, file: &Path) -> String {
@@ -676,4 +712,47 @@ fn offsets_past_the_last_element_are_refused() {
     std::fs::write(&damaged, bytes).expect("write");
     let e = read(&damaged).expect_err("an offset past the end");
     assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
+}
+
+/// Offsets that go backwards are refused, in the whole and in a part that
+/// starts past where it ends.
+#[test]
+fn backward_offsets_are_refused() {
+    let path = out("backward.root");
+    let rows = [Jets { pt: vec![1.0; 7] }, Jets { pt: vec![2.0; 13] }];
+    let options = WriteOptions::default().compression(rhizoid_io::Compression::NONE);
+    rhizoid_io::create_with(&path, options, |f| {
+        let mut w = f.rntuple::<Jets>("t")?;
+        w.extend(&rows)?;
+        w.finish()
+    })
+    .expect("write");
+    // The offset page: deltas 7 and 13, byte-split, then its checksum.
+    let split = |a: u64, b: u64| -> Vec<u8> {
+        a.to_le_bytes()
+            .into_iter()
+            .zip(b.to_le_bytes())
+            .flat_map(|(a, b)| [a, b])
+            .collect()
+    };
+    let sealed = |page: Vec<u8>| -> Vec<u8> {
+        let sum = xxhash_rust::xxh3::xxh3_64(&page).to_le_bytes();
+        [page, sum.to_vec()].concat()
+    };
+    let (page, damaged) = (
+        sealed(split(7, 13)),
+        sealed(split(20, 5_u64.wrapping_neg())),
+    );
+    let mut bytes = std::fs::read(&path).expect("read");
+    let at = bytes
+        .windows(page.len())
+        .position(|w| w == page)
+        .expect("the offset page");
+    bytes[at..at + page.len()].copy_from_slice(&damaged);
+    let file = File::from_source(bytes, ReadOptions::default()).expect("open");
+    let nt = file.rntuple("t").expect("rntuple");
+    for part in [0..2, 1..2] {
+        let e = nt.read("pt", part.clone()).expect_err("backwards");
+        assert_eq!(e.kind(), ErrorKind::Malformed, "{part:?}: {e}");
+    }
 }

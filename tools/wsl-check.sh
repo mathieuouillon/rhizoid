@@ -54,9 +54,10 @@ cargo +1.89 check -q -p rhizoid-io --features async,http
 step "ROOT smoke test"
 out=$(mktemp -d)
 cargo run -q -p rhizoid-cli -- new "$out/ours.root"
-# root_members.root needs its dictionary: ROOT cannot emulate its std::bitset.
+# These need their dictionaries: ROOT cannot emulate the std::bitset of
+# root_members.root, nor the classes of an RNTuple.
 for f in crates/rhizoid-io/tests/data/*.root "$out/ours.root"; do
-    [ "${f##*/}" = root_members.root ] && continue
+    case "${f##*/}" in root_members.root | root_ntuple_types.root) continue ;; esac
     root -b -q -l "tools/root_smoke.C(\"$f\")"
 done
 rm -rf "$out"

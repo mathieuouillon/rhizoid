@@ -2,6 +2,22 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+- **Fixed — wrong values:** `RNTuple` fields of type
+  `ROOT::RNTupleCardinality` (a projected collection size, as CMS NanoAOD's
+  counters) read a wrong first value in every cluster after the first: its
+  stored offset less the last of the cluster before.
+- **Fixed — crafted files that aborted the reader:** `RNTuple` fields, and
+  collections named by their type (`vector<vector<…>>`), nested thousands
+  deep overflowed the stack. They are refused (`Unsupported` past 256
+  fields, `LimitExceeded` past 64 collections).
+- **Fixed:** `RNTuple` offsets that go backwards are malformed; they gave
+  jagged columns whose offsets contradicted their values. Array items past
+  `u64` are malformed, and records are bounded by the read limits.
+- **Tests:** an `RNTuple` of composed types as ROOT writes them
+  (`root_ntuple_types.root`), and every kind of Arrow conversion.
+
 ## 1.2.0 — 2026-11-29
 
 - **Added:** leaf lists with an array counted by an earlier leaf of the

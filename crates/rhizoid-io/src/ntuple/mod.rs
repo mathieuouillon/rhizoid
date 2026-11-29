@@ -102,6 +102,9 @@ enum Kind {
     Unsupported(String),
 }
 
+/// How deep fields nest at most: no more than recursion can follow.
+const MAX_DEPTH: usize = 256;
+
 #[derive(Debug)]
 struct Model {
     fields: Vec<FieldRecord>,
@@ -178,6 +181,10 @@ impl Model {
         ) else {
             return Kind::Unsupported("no such field".to_owned());
         };
+        // Reading recurses into sub-fields.
+        if self.too_deep(f) {
+            return Kind::Unsupported(format!("fields more than {MAX_DEPTH} deep"));
+        }
         let scalar_of = |alts: &Alternatives| alts.first().and_then(|&c| self.scalar_of(c));
         if rec.type_name.starts_with("ROOT::RNTupleCardinality")
             && let Some(index) = cols.first()
@@ -250,15 +257,35 @@ impl Model {
     }
 
     /// The first column of a field's subtree: its elements are the field's.
-    fn principal(&self, f: u32) -> Option<&Alternatives> {
+    fn principal(&self, f: u32, depth: usize) -> Option<&Alternatives> {
         let i = usize::try_from(f).ok()?;
         if let Some(c) = self.field_columns.get(i)?.first() {
             return Some(c);
         }
+        if depth > MAX_DEPTH {
+            return None;
+        }
         self.children
             .get(i)?
             .iter()
-            .find_map(|&c| self.principal(c))
+            .find_map(|&c| self.principal(c, depth + 1))
+    }
+
+    /// Whether a field lies more than [`MAX_DEPTH`] fields deep.
+    fn too_deep(&self, f: usize) -> bool {
+        let mut at = f;
+        for _ in 0..=MAX_DEPTH {
+            let parent = self
+                .fields
+                .get(at)
+                .and_then(|r| usize::try_from(r.parent).ok())
+                .unwrap_or(at);
+            if parent == at {
+                return false;
+            }
+            at = parent;
+        }
+        true
     }
 
     fn column(&self, c: u32) -> Option<&ColumnRecord> {
@@ -464,6 +491,14 @@ pub(crate) fn slice(a: &Array, r: Range<usize>) -> Array {
     s!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
 }
 
+/// The elements of the `n` items of each of elements `range`.
+fn times(range: &Range<u64>, n: u64) -> Result<Range<u64>> {
+    match (range.start.checked_mul(n), range.end.checked_mul(n)) {
+        (Some(start), Some(end)) => Ok(start..end),
+        _ => Err(Error::malformed("an array past the last element")),
+    }
+}
+
 fn to_usize(n: u64) -> Result<usize> {
     usize::try_from(n)
         .map_err(|_| Error::new(ErrorKind::LimitExceeded, "more elements than memory holds"))
@@ -628,7 +663,7 @@ impl RNTuple {
     }
 
     fn plan_field(&self, id: u32, need: Need, out: &mut Vec<(Alternatives, Need)>, depth: usize) {
-        if depth > 256 {
+        if depth > MAX_DEPTH {
             return;
         }
         let d = depth + 1;
@@ -942,24 +977,77 @@ impl RNTuple {
         range: &Range<u64>,
     ) -> Result<(u64, Vec<u64>)> {
         let m = &self.inner.model;
-        let target = children.iter().find_map(|&c| m.principal(c)).cloned();
-        self.spans_of(index, target.as_deref(), range)
+        if let Some(target) = children.iter().find_map(|&c| m.principal(c, 0)) {
+            return self.spans_of(index, target, range);
+        }
+        // Items without columns: nothing says where a cluster's start, and
+        // nothing needs it.
+        let mut end = 0_u64;
+        let ends = self
+            .counts(index, range)?
+            .into_iter()
+            .map(|n| {
+                end = end
+                    .checked_add(n)
+                    .ok_or_else(|| Error::malformed("an offset past the last element"))?;
+                Ok(end)
+            })
+            .collect::<Result<_>>()?;
+        Ok((0, ends))
     }
 
-    /// `(start, ends)` of elements `range`, offsets based on the first
-    /// element of `target` in each cluster (no target: 0).
+    /// `(start, ends)` of elements `range`: global offsets, those stored
+    /// counted from the first element of `target` (the items' column) in
+    /// each cluster. Elements in no page (a deferred column) are empty.
     fn spans_of(
         &self,
         index: &[u32],
-        target: Option<&[u32]>,
+        target: &[u32],
         range: &Range<u64>,
     ) -> Result<(u64, Vec<u64>)> {
-        if range.start == 0 {
-            return Ok((0, self.offsets(index, target, range)?));
+        let m = &self.inner.model;
+        let stored = self.offsets(index, &(range.start.saturating_sub(1)..range.end))?;
+        let mut ends = Vec::with_capacity(stored.len());
+        let mut last = 0;
+        for o in stored {
+            if let Some((cluster, local)) = o {
+                let end = m
+                    .first_element(target, cluster)
+                    .unwrap_or(0)
+                    .checked_add(local)
+                    .ok_or_else(|| Error::malformed("an offset past the last element"))?;
+                if end < last {
+                    return Err(Error::malformed("offsets go backwards"));
+                }
+                last = end;
+            }
+            ends.push(last);
         }
-        let mut ends = self.offsets(index, target, &(range.start - 1..range.end))?;
-        let start = ends.remove(0);
+        let start = if range.start == 0 { 0 } else { ends.remove(0) };
         Ok((start, ends))
+    }
+
+    /// How many items elements `range` of a collection hold. Offsets are
+    /// counted from the start of the cluster.
+    fn counts(&self, index: &[u32], range: &Range<u64>) -> Result<Vec<u64>> {
+        let stored = self.offsets(index, &(range.start.saturating_sub(1)..range.end))?;
+        let mut counts = Vec::with_capacity(stored.len());
+        let mut previous = None;
+        for o in stored {
+            counts.push(match (previous, o) {
+                (Some((before, from)), Some((cluster, to))) if before == cluster => {
+                    u64::checked_sub(to, from)
+                        .ok_or_else(|| Error::malformed("offsets go backwards"))?
+                }
+                (_, Some((_, to))) => to,
+                (_, None) => 0,
+            });
+            previous = o;
+        }
+        if range.start > 0 {
+            counts.remove(0);
+        }
+        Ok(counts)
     }
 
     /// The column of field `id` over elements `range` of its element space.
@@ -969,11 +1057,10 @@ impl RNTuple {
             Kind::Scalar { column, .. } => Column::Values(self.values_of(column, &range)?),
             Kind::Fixed { column, n, .. } => Column::Fixed {
                 len: to_usize(*n)?,
-                values: self.values_of(column, &(range.start * n..range.end * n))?,
+                values: self.values_of(column, &times(&range, *n)?)?,
             },
             Kind::Repeated { child, n } if matches!(m.kind_of(*child), Kind::Scalar { .. }) => {
-                let Column::Values(values) = self.column(*child, range.start * n..range.end * n)?
-                else {
+                let Column::Values(values) = self.column(*child, times(&range, *n)?)? else {
                     return Err(Error::malformed("a scalar field read as another column"));
                 };
                 Column::Fixed {
@@ -998,16 +1085,7 @@ impl RNTuple {
                 Column::Jagged { offsets, values }
             }
             Kind::Cardinality { index, wide } => {
-                let (start, ends) = self.spans_of(index, None, &range)?;
-                let mut prev = start;
-                let counts: Vec<u64> = ends
-                    .iter()
-                    .map(|&e| {
-                        let c = e.saturating_sub(prev);
-                        prev = e;
-                        c
-                    })
-                    .collect();
+                let counts = self.counts(index, &range)?;
                 Column::Values(if *wide {
                     Array::U64(counts)
                 } else {
@@ -1028,7 +1106,7 @@ impl RNTuple {
     fn strings(&self, index: &[u32], chars: &[u32], range: &Range<u64>) -> Result<Vec<String>> {
         let mut out = Vec::with_capacity(to_usize(range.end - range.start)?.min(1 << 16));
         // The offsets point into the string's own characters column.
-        let (start, ends) = self.spans_of(index, Some(chars), range)?;
+        let (start, ends) = self.spans_of(index, chars, range)?;
         let end = ends.last().copied().unwrap_or(start);
         let Array::U8(bytes) = self.values_of(chars, &(start..end))? else {
             return Err(Error::malformed("string characters of another type"));
@@ -1042,48 +1120,27 @@ impl RNTuple {
         Ok(out)
     }
 
-    /// Global end offsets of elements `range` of an offset column: the
-    /// stored offsets are cluster-local, relative to the first element of
-    /// `target` (the items' column) in the cluster. Elements in no page (a
-    /// deferred column) are empty.
-    fn offsets(
-        &self,
-        index: &[u32],
-        target: Option<&[u32]>,
-        range: &Range<u64>,
-    ) -> Result<Vec<u64>> {
-        let m = &self.inner.model;
-        let n = self.elements(range.end - range.start, size_of::<Option<u64>>())?;
-        let mut out: Vec<Option<u64>> = vec![None; n];
+    /// The offsets stored for elements `range` of an offset column, each
+    /// with its cluster, whose start they count from; none for elements in
+    /// no page.
+    fn offsets(&self, index: &[u32], range: &Range<u64>) -> Result<Vec<Option<(usize, u64)>>> {
+        let n = self.elements(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
+        let mut out = vec![None; n];
         for seg in self.segments(index, range)? {
             let Decoded::Values(Array::U64(v)) = seg.data else {
                 return Err(Error::malformed("an offset column of another type"));
             };
-            let base = match target {
-                Some(t) => m.first_element(t, seg.cluster).unwrap_or(0),
-                None => 0,
-            };
-            for (k, local) in v.iter().enumerate() {
+            for (k, &local) in v.iter().enumerate() {
                 let g = seg.start + u64::try_from(k).unwrap_or(0);
                 if g >= range.start
                     && g < range.end
                     && let Some(slot) = out.get_mut(to_usize(g - range.start)?)
                 {
-                    *slot = Some(
-                        base.checked_add(*local)
-                            .ok_or_else(|| Error::malformed("an offset past the last element"))?,
-                    );
+                    *slot = Some((seg.cluster, local));
                 }
             }
         }
-        let mut last = 0;
-        Ok(out
-            .into_iter()
-            .map(|o| {
-                last = o.unwrap_or(last);
-                last
-            })
-            .collect())
+        Ok(out)
     }
 
     /// The values of field `id` over elements `range`, one per element.
@@ -1100,14 +1157,14 @@ impl RNTuple {
                 (0..n).map(|i| a.get(i).unwrap_or(Value::Null)).collect()
             }
             Kind::Fixed { column, n: len, .. } => {
-                let a = self.values_of(column, &(range.start * len..range.end * len))?;
+                let a = self.values_of(column, &times(range, *len)?)?;
                 let len = to_usize(*len)?;
                 (0..n)
                     .map(|i| Value::Array(slice(&a, i * len..(i + 1) * len)))
                     .collect()
             }
             Kind::Repeated { child, n: len } => {
-                let items = self.values(*child, &(range.start * len..range.end * len))?;
+                let items = self.values(*child, &times(range, *len)?)?;
                 let len = to_usize(*len)?;
                 group(items, &(0..=n).map(|i| i * len).collect::<Vec<_>>())
             }
@@ -1154,7 +1211,7 @@ impl RNTuple {
         range: &Range<u64>,
     ) -> Result<Vec<Value>> {
         let m = &self.inner.model;
-        let n = to_usize(range.end - range.start)?;
+        let n = self.elements(range.end - range.start, size_of::<DynObject>())?;
         let mut objects: Vec<DynObject> = (0..n).map(|_| DynObject::new(class)).collect();
         for &c in children {
             let rec = m
@@ -1202,7 +1259,7 @@ impl RNTuple {
                     )));
                 };
                 let base = m
-                    .principal(field)
+                    .principal(field, 0)
                     .and_then(|p| m.first_element(p, seg.cluster))
                     .unwrap_or(0);
                 if let Some(slot) = picks.get_mut(to_usize(g - range.start)?) {
@@ -1444,4 +1501,121 @@ pub(crate) fn fuzz_envelopes(data: &[u8]) {
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_page(column: u16, bits: u16, range: Option<(f64, f64)>, raw: &[u8], n: usize) {
     let _ = pages::decode(column, bits, range, raw, n);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format::{COLLECTION, ColumnRecord, LEAF, RECORD, Schema, VARIANT};
+    use super::*;
+
+    fn field(parent: u32, role: u16, repetition: u64) -> FieldRecord {
+        FieldRecord {
+            parent,
+            role,
+            name: "f".to_owned(),
+            type_name: "T".to_owned(),
+            type_alias: String::new(),
+            description: String::new(),
+            repetition,
+            source: None,
+        }
+    }
+
+    fn column(field: u32, kind: u16) -> ColumnRecord {
+        ColumnRecord {
+            kind,
+            bits: 32,
+            field,
+            representation: 0,
+            first_element: 0,
+            range: None,
+        }
+    }
+
+    fn model(fields: Vec<FieldRecord>, columns: Vec<ColumnRecord>) -> Model {
+        let schema = Schema {
+            fields,
+            columns,
+            aliases: Vec::new(),
+        };
+        Model::new(schema, Vec::new())
+    }
+
+    /// The fields read recursively: ones nested too deep are refused before
+    /// the recursion runs out of stack.
+    #[test]
+    fn fields_nested_too_deep_are_unsupported() {
+        let chain = |n: u32, role: u16| {
+            let fields = (0..n).map(|i| field(i.saturating_sub(1), role, 0));
+            model(fields.collect(), vec![column(n - 1, 0x14)])
+        };
+        for role in [LEAF, RECORD, COLLECTION] {
+            let m = chain(50_000, role);
+            let deep = MAX_DEPTH + 1;
+            assert!(matches!(m.kinds[deep], Kind::Unsupported(_)), "{role}");
+            assert!(!matches!(m.kinds[0], Kind::Unsupported(ref w) if w.contains("deep")));
+            assert!(m.principal(0, 0).is_none(), "{role}");
+        }
+        let e = chain(50_000, LEAF).interpretation(0).expect_err("too deep");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        // As deep as allowed.
+        let depth = u32::try_from(MAX_DEPTH).expect("small") + 1;
+        let m = chain(depth, LEAF);
+        assert!(m.interpretation(0).is_ok(), "{:?}", m.interpretation(0));
+        assert_eq!(m.principal(0, 0), Some(&vec![0]));
+        let e = chain(depth + 1, LEAF).interpretation(0);
+        assert_eq!(e.expect_err("one deeper").kind(), ErrorKind::Unsupported);
+    }
+
+    /// Fields without the columns or sub-fields their role needs are named
+    /// in the error, and do not stop the others from reading.
+    #[test]
+    fn incomplete_fields_are_unsupported() {
+        let m = model(
+            vec![
+                field(0, LEAF, 0),
+                field(1, LEAF, 3),
+                field(2, COLLECTION, 0),
+                field(3, VARIANT, 0),
+                field(4, 99, 0),
+                field(5, LEAF, 0),
+                field(6, LEAF, 2),
+                field(7, LEAF, 0),
+            ],
+            vec![
+                column(5, 0x7777),
+                column(6, 0x7777),
+                column(7, 0x14),
+                column(1_000, 0x14),
+            ],
+        );
+        for (f, why) in [
+            (0, "leaf field"),
+            (1, "leaf field"),
+            (2, "offset column"),
+            (3, "switch column"),
+            (4, "field role 99"),
+            (5, "column type"),
+            (6, "column type"),
+            (8, ""),
+        ] {
+            match m.kind(f) {
+                Kind::Unsupported(w) => assert!(w.contains(why), "{f}: {w}"),
+                k => unreachable!("{f}: {k:?}"),
+            }
+        }
+        assert!(matches!(m.kinds[7], Kind::Scalar { .. }));
+        let e = m.interpretation(3).expect_err("no switch");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn array_items_past_the_last_element_are_malformed() {
+        assert_eq!(times(&(2..5), 3).expect("in range"), 6..15);
+        assert_eq!(times(&(0..u64::MAX), 1).expect("all"), 0..u64::MAX);
+        for (range, n) in [(0..u64::MAX, 2), (1 << 63..(1 << 63) + 1, 2)] {
+            let e = times(&range, n).expect_err("too far");
+            assert_eq!(e.kind(), ErrorKind::Malformed);
+        }
+    }
 }

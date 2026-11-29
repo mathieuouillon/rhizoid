@@ -1,9 +1,9 @@
 # Nightly: what is too slow or too wide for
 # every pull request.
 #
-# - roots: ROOT 6.26, 6.30, 6.34 and the latest read what we write and we
-#   read what they write (TTrees and objects from 6.26, RNTuples from
-#   6.34), in ROOT's own images;
+# - roots: ROOT 6.26, 6.30, 6.34 and the latest read what we write (TTrees
+#   and objects from 6.26, RNTuples from 6.34) and we read what they write,
+#   in ROOT's own images;
 # - benchmarks: against the previous night;
 # - fuzz: every fuzz target for five minutes, from the corpus it grew;
 # - differential: ROOT and uproot read the files the write_rows corpus
@@ -58,13 +58,13 @@ jobs:
         shell: bash
         run: |
           tests="--test root --test derive --test tree_write --test update --test crash --test split"
-          if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write"; fi
+          if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
           for f in crates/rhizoid-io/tests/data/*.root; do
-            # root_members.root needs its dictionary: ROOT cannot emulate
-            # its std::bitset.
+            # These need their dictionaries: ROOT cannot emulate the
+            # std::bitset of root_members.root, nor the classes of an RNTuple.
             case "$f" in
-              *root_members.root) continue ;;
+              *root_members.root | *root_ntuple_types.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
