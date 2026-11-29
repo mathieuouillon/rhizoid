@@ -492,6 +492,7 @@ impl WithName for Error {
 
 #[cfg(test)]
 mod tests {
+    use arrow_array::cast::AsArray;
     use arrow_array::types::{Float32Type, Int16Type};
     use arrow_array::{
         BooleanArray, FixedSizeListArray, Float64Array, Int32Array, ListArray, StringArray,
@@ -589,6 +590,215 @@ mod tests {
         assert_eq!(nulls.data_type(), &DataType::Null);
         let empty = values_to_arrow(&[]).expect("empty");
         assert_eq!(empty.len(), 0);
+    }
+
+    fn strings(v: &[Option<&str>]) -> Vec<Value> {
+        v.iter()
+            .map(|s| s.map_or(Value::Null, |s| Value::String(s.to_owned())))
+            .collect()
+    }
+
+    /// Every basic type, as a column and as values with a null among them,
+    /// keeps its values.
+    #[test]
+    fn every_basic_type_keeps_its_values() {
+        macro_rules! check {
+            ($($variant:ident, $arrow:ty, $a:expr, $b:expr;)*) => {$(
+                let a = to_arrow(&Column::Values(Array::$variant(vec![$a, $b]))).expect("column");
+                let p = a.as_primitive::<$arrow>();
+                assert_eq!(p.values().to_vec(), [$a, $b], stringify!($variant));
+                assert_eq!(a.null_count(), 0);
+                let v = [Value::$variant($a), Value::Null, Value::$variant($b)];
+                let a = values_to_arrow(&v).expect("values");
+                let p = a.as_primitive::<$arrow>();
+                assert_eq!((p.value(0), p.value(2)), ($a, $b), stringify!($variant));
+                assert!(p.is_null(1) && a.null_count() == 1);
+            )*};
+        }
+        check! {
+            I8, Int8Type, i8::MIN, 7;
+            U8, UInt8Type, u8::MAX, 7;
+            I16, Int16Type, i16::MIN, 7;
+            U16, UInt16Type, u16::MAX, 7;
+            I32, Int32Type, i32::MIN, 7;
+            U32, UInt32Type, u32::MAX, 7;
+            I64, Int64Type, i64::MIN, 7;
+            U64, UInt64Type, u64::MAX, 7;
+            F32, Float32Type, -1.5, f32::MAX;
+            F64, Float64Type, -1.5, f64::MAX;
+        }
+        let a = values_to_arrow(&[Value::Bool(true), Value::Null, Value::Bool(false)]);
+        let a = a.expect("bool");
+        let b = a.as_boolean();
+        assert!(b.value(0) && b.is_null(1) && !b.value(2));
+        let a = values_to_arrow(&strings(&[Some("a"), None, Some("")])).expect("strings");
+        let s = a.as_string::<i32>();
+        assert_eq!((s.value(0), s.value(2)), ("a", ""));
+        assert!(s.is_null(1));
+    }
+
+    #[test]
+    fn undecoded_members_are_binary() {
+        let opaque = |bytes: &[u8]| Value::Opaque {
+            class: "TBits".to_owned(),
+            bytes: bytes.to_vec(),
+        };
+        let a = values_to_arrow(&[opaque(&[1, 2]), Value::Null, opaque(&[])]).expect("binary");
+        let b = a.as_binary::<i32>();
+        assert_eq!((b.value(0), b.value(2)), (&[1, 2][..], &[][..]));
+        assert!(b.is_null(1));
+    }
+
+    /// Arrays and lists are both Arrow lists, nulls among them, nested.
+    #[test]
+    fn lists_and_arrays_become_lists() {
+        let a = values_to_arrow(&[
+            Value::Array(Array::I32(vec![1, 2])),
+            Value::Null,
+            Value::List(vec![Value::I32(3)]),
+            Value::List(vec![]),
+        ])
+        .expect("lists");
+        let l = a.as_list::<i32>();
+        assert_eq!(l.value_offsets().to_vec(), [0, 2, 2, 3, 3]);
+        assert!(l.is_null(1) && !l.is_null(3));
+        assert_eq!(
+            l.values().as_primitive::<Int32Type>().values().to_vec(),
+            [1, 2, 3]
+        );
+        let nested = Value::List(vec![
+            Value::Array(Array::F32(vec![0.5])),
+            Value::Array(Array::F32(vec![])),
+        ]);
+        let a = values_to_arrow(&[nested, Value::List(vec![])]).expect("nested");
+        let outer = a.as_list::<i32>();
+        assert_eq!(outer.value_offsets().to_vec(), [0, 2, 2]);
+        let inner = outer.values().as_list::<i32>();
+        assert_eq!(inner.value_offsets().to_vec(), [0, 1, 1]);
+    }
+
+    /// Lists of one length whose positions differ in type are structs; of
+    /// several lengths, or of one type, lists.
+    #[test]
+    fn tuples_become_structs() {
+        let pair = |k: &str, v: Value| Value::List(vec![Value::String(k.to_owned()), v]);
+        let a = values_to_arrow(&[
+            pair("a", Value::I32(1)),
+            Value::Null,
+            pair("b", Value::Null),
+        ])
+        .expect("pairs");
+        let s = a.as_struct();
+        assert_eq!(s.column_names(), ["_0", "_1"]);
+        assert_eq!(s.column(0).as_string::<i32>().value(2), "b");
+        let v = s.column(1).as_primitive::<Int32Type>();
+        assert!(v.value(0) == 1 && v.is_null(2));
+        assert!(s.is_null(1) && !s.is_null(2));
+        // Positions that change type from one list to the next, or lists of
+        // other lengths, are no tuples: their items are a union's.
+        for other in [
+            Value::List(vec![Value::I32(1), Value::I32(2)]),
+            Value::List(vec![Value::String("c".to_owned())]),
+        ] {
+            let a = values_to_arrow(&[pair("a", Value::I32(1)), other]).expect("lists");
+            let l = a.as_list::<i32>();
+            assert!(matches!(l.values().data_type(), DataType::Union(..)));
+        }
+        let a = values_to_arrow(&[Value::List(vec![Value::I32(1), Value::I32(2)])]);
+        assert!(matches!(a.expect("list").data_type(), DataType::List(_)));
+    }
+
+    /// Objects are structs of their members and their bases', but for
+    /// `TObject`'s; a member an object lacks is null there.
+    #[test]
+    fn objects_become_structs() {
+        let object = |x: Option<f64>| {
+            let o = DynObject::new("Child")
+                .with_base(DynObject::new("TObject").with("fBits", 8_u32))
+                .with_base(
+                    DynObject::new("Base")
+                        .with_base(DynObject::new("TObject").with("fBits", 8_u32))
+                        .with("fId", 4_i32),
+                );
+            Value::Object(Box::new(match x {
+                Some(x) => o.with("fX", x),
+                None => o,
+            }))
+        };
+        let a = values_to_arrow(&[object(Some(1.5)), Value::Null, object(None)]).expect("objects");
+        let s = a.as_struct();
+        assert_eq!(s.column_names(), ["fId", "fX"]);
+        assert!(s.is_null(1) && !s.is_null(2));
+        let x = s.column(1).as_primitive::<Float64Type>();
+        assert!(x.value(0).to_bits() == 1.5_f64.to_bits() && x.is_null(2));
+        assert_eq!(s.column(0).as_primitive::<Int32Type>().value(2), 4);
+        // Objects without members are structs without fields.
+        let empty = Value::Object(Box::new(DynObject::new("Empty")));
+        let a = values_to_arrow(&[empty.clone(), Value::Null, empty]).expect("empty");
+        assert_eq!((a.len(), a.null_count()), (3, 1));
+        assert_eq!(a.as_struct().num_columns(), 0);
+    }
+
+    /// Values of several kinds are a dense union of one child per kind, in
+    /// order of appearance, nulls last.
+    #[test]
+    fn unions_hold_a_child_per_kind() {
+        let a = values_to_arrow(&[
+            Value::I32(1),
+            Value::String("x".to_owned()),
+            Value::Null,
+            Value::Array(Array::I32(vec![5, 6])),
+            Value::I32(2),
+            Value::List(vec![]),
+        ])
+        .expect("union");
+        let u = a.as_union();
+        let ids: Vec<i8> = (0..6).map(|i| u.type_id(i)).collect();
+        assert_eq!(ids, [0, 1, 3, 2, 0, 2]);
+        let at: Vec<usize> = (0..6).map(|i| u.value_offset(i)).collect();
+        assert_eq!(at, [0, 0, 0, 0, 1, 1]);
+        assert_eq!(
+            u.child(0).as_primitive::<Int32Type>().values().to_vec(),
+            [1, 2]
+        );
+        assert_eq!(u.child(1).as_string::<i32>().value(0), "x");
+        assert_eq!(
+            u.child(2).as_list::<i32>().value_offsets().to_vec(),
+            [0, 2, 2]
+        );
+        assert_eq!(u.child(3).len(), 1);
+        let DataType::Union(fields, _) = a.data_type() else {
+            unreachable!("{:?}", a.data_type())
+        };
+        let names: Vec<&str> = fields.iter().map(|(_, f)| f.name().as_str()).collect();
+        assert_eq!(names, ["i32", "string", "list", "null"]);
+    }
+
+    /// Columns that contradict themselves are errors, as are lists with
+    /// more values than there are, offsets past 2^31 included.
+    #[test]
+    fn inconsistent_columns_are_errors() {
+        let values = || Array::U8(vec![1, 2, 3]);
+        for offsets in [
+            vec![0, 4],
+            vec![0, usize::try_from(1_u64 << 33).expect("64-bit")],
+        ] {
+            let column = Column::Jagged {
+                offsets,
+                values: values(),
+            };
+            let e = to_arrow(&column).expect_err("past the values");
+            assert!(e.to_string().contains("arrow"), "{e}");
+        }
+        let column = Column::Fixed {
+            len: 1 << 31,
+            values: values(),
+        };
+        let e = to_arrow(&column).expect_err("too long");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        let e = e.with_context_message("x");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(e.to_string().contains("column `x`"), "{e}");
     }
 }
 

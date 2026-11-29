@@ -83,6 +83,45 @@ fn readers_with_selections_convert_too() {
     assert_eq!(batches[0].num_rows(), 10);
 }
 
+/// The composed types of an `RNTuple` ROOT wrote: structs, lists of
+/// structs, unions, maps.
+#[test]
+fn composed_types_convert() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../rhizoid-io/tests/data/root_ntuple_types.root");
+    let file = File::open(path).expect("open");
+    let nt = file.rntuple("nt").expect("rntuple");
+    let arrow = |name: &str| to_arrow(&nt.read(name, ..).expect("read")).expect("convert");
+    let mut converted = 0;
+    for f in nt.fields() {
+        if f.interpretation().is_ok() {
+            assert_eq!(arrow(f.name()).len(), 6, "{}", f.name());
+            converted += 1;
+        }
+    }
+    assert_eq!(converted, 19);
+    let point = arrow("point");
+    assert_eq!(point.as_struct().column_names(), ["x", "n"]);
+    let n = point.as_struct().column(1).as_primitive::<Int32Type>();
+    assert_eq!(n.values().to_vec(), [0, 1, 2, 3, 4, 5]);
+    let child = arrow("child");
+    assert_eq!(child.as_struct().column_names(), ["id", "points", "ab"]);
+    let points = arrow("vp");
+    let points = points.as_list::<i32>();
+    assert_eq!(points.value_offsets().to_vec(), [0, 0, 1, 3, 6, 6, 7]);
+    let x = points.values().as_struct().column(0);
+    let x = x.as_primitive::<Float32Type>().values().to_vec();
+    assert_eq!(x, [0.0, 0.0, 0.5, 0.0, 0.5, 1.0, 0.0]);
+    let var = arrow("var");
+    let ids: Vec<i8> = (0..6).map(|i| var.as_union().type_id(i)).collect();
+    assert_eq!(ids, [0, 1, 2, 0, 1, 2]);
+    assert!(matches!(arrow("map").data_type(), DataType::List(_)));
+    assert!(matches!(
+        arrow("bits").data_type(),
+        DataType::FixedSizeList(_, 12)
+    ));
+}
+
 /// Every readable branch and every `RNTuple` field of the corpus converts.
 #[test]
 fn corpus_converts() {
