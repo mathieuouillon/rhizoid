@@ -106,6 +106,25 @@
 //! Every codec ROOT writes is read and written, in pure Rust, always
 //! enabled: zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm.
 //!
+//! # Reading many large columns
+//!
+//! Every read returns newly allocated arrays. With glibc's allocator, the
+//! memory of arrays of many megabytes may go back to the system when they
+//! are dropped, and the next read pays a page fault for each of its pages
+//! again. On Linux with glibc, a program that reads many large columns can
+//! keep that memory instead, from its environment:
+//!
+//! ```text
+//! MALLOC_MMAP_THRESHOLD_=33554432 MALLOC_TRIM_THRESHOLD_=268435456
+//! ```
+//!
+//! The first alone changed nothing in our measurements, the second alone
+//! gave about half the gain. With both, reading a jagged column of four
+//! million `f32` over and over (glibc 2.39, a file written by ROOT) took
+//! 19 ms instead of 39 ms with LZ4, and 37 ms instead of 56 ms with zlib.
+//! In exchange, the process keeps up to the trim threshold of freed memory
+//! at the top of its heap. Measure your own program before setting them.
+//!
 //! # Minimum supported Rust version
 //!
 //! 1.89.
