@@ -354,6 +354,10 @@ fn every_case_through_every_source() {
     };
     for (name, file, path, case) in &work {
         let bytes = std::fs::read(path).expect("read");
+        #[cfg_attr(
+            not(any(feature = "http", feature = "async")),
+            expect(unused_mut, reason = "the other sources are features")
+        )]
         let mut outcomes: Vec<(&str, String)> = vec![
             (
                 "memory",

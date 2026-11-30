@@ -139,6 +139,24 @@ fn every_source_reads_like_a_local_file() {
     }
 }
 
+/// A pool over a client of the caller's (for credentials, a proxy) reads
+/// like the default one.
+#[test]
+fn a_pool_takes_a_client_of_yours() {
+    let server = server();
+    let name = "uproot_hists.root";
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("client");
+    let pool = HttpPool::with_client(client, 4);
+    let file = open(HttpSource::with(server.url(name), pool, fast()).expect("http"));
+    assert_eq!(
+        fingerprint(&file, u64::MAX),
+        fingerprint(&File::open(data(name)).expect("local"), u64::MAX)
+    );
+}
+
 #[test]
 fn faults_are_retried_or_reported() {
     let server = server();

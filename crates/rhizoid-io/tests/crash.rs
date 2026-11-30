@@ -373,11 +373,12 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
             sample.push((what.clone(), image.clone(), was_new));
         }
     }
-    // Six crash points: the session's writes, the header, the root record,
-    // the garbage released, its header, and after.
+    // Seven crash points: the session's writes, the header, the root
+    // record, the garbage released, its header, the commit's own free list
+    // marked as a gap, and after.
     assert_eq!(
         log.iter().filter(|op| matches!(op, Op::Sync)).count() + 1,
-        6
+        7
     );
     assert!(
         images.len() >= 300 && distinct.len() >= 300,

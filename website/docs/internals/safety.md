@@ -36,6 +36,8 @@ file's size does not justify.
 | Room reserved for a column | 16 × the stored bytes (it grows if needed) | tree reader |
 | Fetch-and-decode rounds of an async read | 4096 | async |
 | Key headers probed by the walker | 64 KiB | `check`, recovery |
+| A free gap | at least its 4-byte marker; gaps that touch are one step | `check`, recovery |
+| A read whose size the file gives | the file's length, checked before the source is asked | every record |
 | XRootD control answers | 256 KiB; waits: 10, of 60 s at most | XRootD client |
 | Directories listed by `rhizoid ls -r` | 256 deep, none twice in a path | command |
 
@@ -69,6 +71,7 @@ All of these were real, in this code, and each has a test:
 | fuzzing | an overflow in the xz decoder, on a crafted footer (another decoder since) | 1.2.2 |
 | fuzzing | opening a file of thousands of tiny gaps asynchronously took seconds per kilobyte | 1.2.2 |
 | review | references expanding without bound | 1.2.2 |
+| review | a tail of gap markers, recovered a kept step for each: 3.6 GB for a 32 MB file | unreleased |
 | fuzzing (`nested`) | a nested collection's long type name, parsed for every element | 1.2.3 |
 | review | split objects, with names and bases many times over | 1.2.3 |
 | review | objects and fields that expand when decoded: long class names, packed or repeated pages | 1.2.2 |

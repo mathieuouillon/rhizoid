@@ -197,13 +197,17 @@ fn le24(b: &[u8]) -> usize {
 /// Decompresses a record's data into exactly `obj_len` bytes, walking the
 /// 9-byte block headers.
 pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(obj_len).map_err(|_| {
+    let too_large = |n: usize| {
         Error::new(
             ErrorKind::LimitExceeded,
-            format!("cannot allocate {obj_len} bytes"),
+            format!("cannot allocate {n} bytes"),
         )
-    })?;
+    };
+    // Room for one block at once; for more as the blocks are found: a
+    // record of a few bytes cannot reserve the gigabyte it claims.
+    let mut out = Vec::new();
+    out.try_reserve_exact(obj_len.min(MAX_BLOCK))
+        .map_err(|_| too_large(obj_len))?;
     let mut pos = 0usize;
     while out.len() < obj_len {
         let header = data.get(pos..pos + HEADER).ok_or_else(|| {
@@ -224,6 +228,7 @@ pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
                 "blocks decompress to more than ObjLen",
             ));
         }
+        out.try_reserve(u_size).map_err(|_| too_large(obj_len))?;
         let start = out.len();
         match &tag {
             b"ZL" => zlib_decode(payload, u_size, &mut out)?,

@@ -41,6 +41,26 @@ The last header write lists replaced records (old key lists, old directory recor
 replaced tree cycles) as free space. It can be lost: the space leaks, and nothing else
 happens. It can never give away space that something still refers to.
 
+A last write marks the free list the commit wrote, which the new one replaced, as a gap.
+Lost, it leaks that list's bytes.
+
+## Free space
+
+New records go past the old end, or into space the old file lists as free: an object, a
+key list or the class descriptions takes the first free segment that holds it, and what
+is left of the segment is marked as a gap again. Only segments that the records bear
+out are used: the free list names them and a walk of the file finds a gap there. The old
+file refers to none of that space, so the first rule holds, and a file updated many
+times stays near the size of what it holds. Baskets, `RNTuple` pages and the free list
+itself always go to the end.
+
+## An update that fails
+
+Until the header is written, nothing the file refers to has changed. An update that
+ends before that (its closure returned an error, the writer was dropped) gives back the
+bytes it appended, and a `copy_on_write` update removes its copy, which has the
+original's permissions from the moment it holds data.
+
 ## What it relies on
 
 - A `sync` makes earlier writes durable before later ones start.
@@ -54,6 +74,19 @@ updates a copy and renames it over the original, needing only an atomic rename.
 ## Locks
 
 The file is locked exclusively for the whole session. A second writer fails at once.
+
+A file renamed over this one while it was being opened (the end of another writer's
+`copy_on_write` update) is noticed once locked, and the new one is opened instead.
+
+## Readers during an update
+
+Readers are not locked out, and one that opens the file at any moment reads the old
+content or the new. A `File` opened *before* an update and still in use after it is
+another matter: the records the update replaced (key lists of changed directories, the
+class descriptions) become free space, their first bytes a gap marker, and may hold
+other records after the next update. What such a handle has not read yet (a
+subdirectory, the class descriptions) may then fail to read. Open the file again after
+an update; ROOT's readers have the same limit.
 
 ## Interplay with ROOT
 

@@ -32,11 +32,8 @@ exclude_re = [
     # answers).
     "replace < with <= in WBuffer::patch_byte_count",
     "replace > with (==|>=) in read_frame",
-    # Guards that cannot fail: a record is never 0 bytes long (`step`
-    # refuses one), a `<` is never at the index of a `>`, nor key fields
-    # longer than the key ends on a byte of them.
-    "replace match guard len > 0 with true in walk",
-    "replace > with >= in walk",
+    # Guards that cannot fail: a `<` is never at the index of a `>`, nor
+    # key fields longer than the key ends on a byte of them.
     "replace < with <= in split_template",
     "replace match guard l < r with true in StreamerElement::classify",
     "replace < with <= in StreamerElement::classify",
@@ -70,6 +67,20 @@ exclude_re = [
     "fuzz\\.rs",
     "(in|replace) fuzz_",
     "streamer/mod\\.rs:\\d+:\\d+: replace << with >>$",
+    # The cap on remembered directories, and the size from which a file
+    # read is checked against the file's length first: one more or less
+    # changes no result.
+    "replace < with <= in Directory::subdir",
+    "replace > with >= in <impl ReadAt for std::fs::File>::read_at",
+    "rhizoid-source/src/lib\\.rs:\\d+:\\d+: replace << with >>$",
+    # A free segment that ends at fEND is not inside a gap either.
+    "replace < with <= in open_sink",
+    # Loops for ever: a timeout, where a test would catch a wrong result.
+    "replace <= with > in walk",
+    # Built for other systems than the one the mutants run on.
+    "replace lock -> Result<std::fs::File> with Ok\\(Default::default\\(\\)\\)",
+    # Tested with the `http` feature, which the mutants are built without.
+    "replace HttpPool::with_client",
     # Nothing to add before the first element: zero elements of zeros.
     "replace > with >= in Reading<'_>::values_of",
 ]

@@ -202,11 +202,26 @@ impl ReadAt for std::fs::File {
 
     fn read_at(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
         let r = usize_range(&range)?;
-        let mut buf = vec![0u8; r.end - r.start];
+        let n = r.end - r.start;
+        // A large request is checked against the file before memory is
+        // asked for it: the range may be a claim read from the file itself.
+        if n > CHECKED_READ && range.end.get() > self.metadata()?.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("range {}..{} past the end", r.start, r.end),
+            ));
+        }
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(n)
+            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        buf.resize(n, 0);
         read_exact_at(self, &mut buf, range.start.get())?;
         Ok(Bytes::from(buf))
     }
 }
+
+/// Reads of a file larger than this are checked against its length first.
+const CHECKED_READ: usize = 1 << 20;
 
 #[cfg(unix)]
 fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> io::Result<()> {
@@ -563,6 +578,50 @@ mod tests {
         f.sync().expect("sync");
         assert_eq!(ReadAt::len(&f).expect("len"), 8);
         assert_eq!(&f.read_at(off(3)..off(8)).expect("read")[..], b"hello");
+        drop(f);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A range far past the end of a file is an error, whatever its size:
+    /// nothing is allocated for bytes that are not there.
+    #[test]
+    fn file_reads_past_the_end_are_refused_before_allocating() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-source-eof-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        let path = dir.join("small.bin");
+        std::fs::write(&path, b"0123456789").expect("write");
+        let f = std::fs::File::open(&path).expect("open");
+        for end in [11, 1 << 20, (1 << 20) + 11, 1 << 40] {
+            assert_eq!(
+                f.read_at(off(0)..off(end))
+                    .expect_err("past the end")
+                    .kind(),
+                io::ErrorKind::UnexpectedEof,
+                "{end}"
+            );
+        }
+        assert_eq!(&f.read_at(off(8)..off(10)).expect("inside")[..], b"89");
+        drop(f);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A large read that the file holds is served, to its last byte.
+    #[test]
+    fn large_file_reads_inside_the_file_are_served() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-source-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        let path = dir.join("big.bin");
+        let len: usize = (2 << 20) + 3;
+        let data: Vec<u8> = (0..len).map(|i| i.to_le_bytes()[0]).collect();
+        std::fs::write(&path, &data).expect("write");
+        let f = std::fs::File::open(&path).expect("open");
+        let len = u64::try_from(len).expect("len");
+        assert_eq!(&f.read_at(off(0)..off(len)).expect("all of it")[..], data);
+        assert_eq!(
+            f.read_at(off(1)..off(len)).expect("to the end").len(),
+            data.len() - 1
+        );
+        assert!(f.read_at(off(0)..off(len + 1)).is_err());
         drop(f);
         std::fs::remove_dir_all(&dir).ok();
     }

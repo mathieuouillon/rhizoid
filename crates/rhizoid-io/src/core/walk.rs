@@ -1,5 +1,6 @@
 //! The record walker: steps from `fBEGIN` by `Nbytes`, like ROOT's recovery.
 
+use bytes::Bytes;
 use rhizoid_source::{FileOffset, ReadAt};
 
 use super::buffer::RBuffer;
@@ -7,68 +8,168 @@ use super::directory::FreeSegment;
 use super::error::{Context, Error, Result};
 use super::key::KeyHeader;
 
-/// The largest key header the walker reads in one go.
+/// The largest key header the walker reads in one go, and the bytes it
+/// reads ahead: small records and gaps are served from one read.
 const MAX_KEY_PROBE: u64 = 64 * 1024;
+
+/// The smallest gap ROOT marks: the marker itself (a negative `Nbytes`).
+const MIN_GAP: u64 = 4;
 
 /// One step of the walk.
 #[derive(Debug)]
 pub(crate) enum Step {
     /// A record with a valid key header.
     Record(KeyHeader),
-    /// Free space: either marked by a negative `Nbytes` (ROOT) or listed in
-    /// the free list without a marker (uproot's reserved space).
+    /// Free space: marked by a negative `Nbytes` (ROOT), or listed in the
+    /// free list without a marker (uproot's reserved space). Gaps that
+    /// touch are one step.
     Gap { len: u64 },
 }
 
+/// The bytes read ahead of the walk.
+struct Window {
+    start: u64,
+    bytes: Bytes,
+}
+
+impl Window {
+    /// The `n` bytes at `at` (`at + n` is at most `end`), read with what
+    /// follows them when they are not at hand.
+    fn get(&mut self, source: &dyn ReadAt, at: u64, n: u64, end: u64) -> Result<Bytes> {
+        let held = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
+        let inside = at >= self.start
+            && at
+                .checked_add(n)
+                .is_some_and(|e| e <= self.start.saturating_add(held));
+        if !inside {
+            let stop = at.saturating_add(n.max(MAX_KEY_PROBE)).min(end);
+            self.bytes = source.read_at(FileOffset::new(at)..FileOffset::new(stop))?;
+            self.start = at;
+        }
+        let lo = usize::try_from(at - self.start).map_err(|_| Error::malformed("offset"))?;
+        let hi = usize::try_from(n)
+            .ok()
+            .and_then(|n| lo.checked_add(n))
+            .ok_or_else(|| Error::malformed("offset"))?;
+        if hi > self.bytes.len() {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
+        Ok(self.bytes.slice(lo..hi))
+    }
+}
+
+/// The free segments sorted, with those that overlap or touch merged, so
+/// that the one holding an offset is found by bisection.
+fn normalized(free: &[FreeSegment]) -> Vec<FreeSegment> {
+    let mut sorted: Vec<FreeSegment> = free.iter().filter(|s| s.first <= s.last).copied().collect();
+    sorted.sort_by_key(|s| s.first);
+    let mut out: Vec<FreeSegment> = Vec::with_capacity(sorted.len());
+    for s in sorted {
+        match out.last_mut() {
+            Some(m) if s.first.get() <= m.last.get().saturating_add(1) => {
+                m.last = m.last.max(s.last);
+            }
+            _ => out.push(s),
+        }
+    }
+    out
+}
+
 /// Walks every record between `begin` and `end`, skipping the free segments
-/// in `free`. Stops at the first structure that cannot be decoded and
-/// returns the error alongside the steps walked so far.
+/// in `free`, and hands each step to `visit` as it is found: nothing is
+/// kept, so a file of any number of records walks in constant memory.
+/// Stops at the first structure that cannot be decoded and returns the
+/// error; the steps before it were visited.
 pub(crate) fn walk(
+    source: &dyn ReadAt,
+    begin: FileOffset,
+    end: FileOffset,
+    free: &[FreeSegment],
+    visit: &mut dyn FnMut(Step),
+) -> Option<Error> {
+    let free = normalized(free);
+    let mut window = Window {
+        start: 0,
+        bytes: Bytes::new(),
+    };
+    // Gaps that touch are reported as one.
+    let mut gap = 0u64;
+    let mut at = begin;
+    let mut stopped = None;
+    while at < end {
+        // Free space listed in the free list may carry no marker at all.
+        let i = free.partition_point(|s| s.first <= at);
+        if let Some(seg) = i.checked_sub(1).and_then(|i| free.get(i))
+            && at <= seg.last
+        {
+            let stop = seg.last.get().saturating_add(1).min(end.get());
+            gap = gap.saturating_add(stop - at.get());
+            at = FileOffset::new(stop);
+            continue;
+        }
+        match step(source, &mut window, at, end) {
+            Ok((Step::Gap { len }, _)) => {
+                gap = gap.saturating_add(len);
+                match at.checked_add(len) {
+                    Some(next) => at = next,
+                    None => break,
+                }
+            }
+            Ok((record, len)) => {
+                if gap > 0 {
+                    visit(Step::Gap { len: gap });
+                    gap = 0;
+                }
+                visit(record);
+                match at.checked_add(len) {
+                    Some(next) => at = next,
+                    None => break,
+                }
+            }
+            Err(e) => {
+                stopped = Some(e);
+                break;
+            }
+        }
+    }
+    if gap > 0 {
+        visit(Step::Gap { len: gap });
+    }
+    stopped
+}
+
+/// [`walk`], with its steps collected.
+#[cfg(test)]
+pub(crate) fn walk_all(
     source: &dyn ReadAt,
     begin: FileOffset,
     end: FileOffset,
     free: &[FreeSegment],
 ) -> (Vec<Step>, Option<Error>) {
     let mut steps = Vec::new();
-    let mut at = begin;
-    while at < end {
-        // Free space listed in the free list may carry no marker at all.
-        if let Some(seg) = free.iter().find(|s| s.first <= at && at <= s.last) {
-            let stop = seg.last.get().saturating_add(1).min(end.get());
-            steps.push(Step::Gap {
-                len: stop - at.get(),
-            });
-            at = FileOffset::new(stop);
-            continue;
-        }
-        match step(source, at, end) {
-            Ok((s, len)) => {
-                steps.push(s);
-                match at.checked_add(len) {
-                    Some(next) if len > 0 => at = next,
-                    _ => {
-                        return (
-                            steps,
-                            Some(
-                                Error::malformed("zero-length record")
-                                    .with_context(Context::Offset(at)),
-                            ),
-                        );
-                    }
-                }
-            }
-            Err(e) => return (steps, Some(e)),
-        }
-    }
-    (steps, None)
+    let stopped = walk(source, begin, end, free, &mut |s| steps.push(s));
+    (steps, stopped)
 }
 
-fn step(source: &dyn ReadAt, at: FileOffset, end: FileOffset) -> Result<(Step, u64)> {
+fn step(
+    source: &dyn ReadAt,
+    window: &mut Window,
+    at: FileOffset,
+    end: FileOffset,
+) -> Result<(Step, u64)> {
     let room = end.get() - at.get();
-    let head = source.read_at(at..at.checked_add(room.min(4)).unwrap_or(at))?;
+    let head = window.get(source, at.get(), room.min(4), end.get())?;
     let nbytes = RBuffer::new(&head, 0).at(at).read_i32()?;
     if nbytes < 0 {
+        // A gap holds at least its marker: a shorter one is not ROOT's,
+        // and would make a file of markers a step for each of its bytes.
         let len = u64::from(nbytes.unsigned_abs());
+        if len < MIN_GAP {
+            return Err(Error::malformed(format!(
+                "a free gap of {len} bytes, shorter than its marker"
+            ))
+            .with_context(Context::Offset(at)));
+        }
         return Ok((Step::Gap { len }, len));
     }
     if nbytes == 0 {
@@ -77,7 +178,7 @@ fn step(source: &dyn ReadAt, at: FileOffset, end: FileOffset) -> Result<(Step, u
     }
     let nbytes = u64::try_from(nbytes).map_err(|_| Error::malformed("negative Nbytes"))?;
     let probe = nbytes.min(room).min(MAX_KEY_PROBE);
-    let bytes = source.read_at(at..at.checked_add(probe).unwrap_or(at))?;
+    let bytes = window.get(source, at.get(), probe, end.get())?;
     let key = KeyHeader::decode(&mut RBuffer::new(&bytes, 0).at(at))?;
     if key.seek_key != at {
         return Err(
@@ -135,7 +236,7 @@ mod tests {
             last: FileOffset::new(free_first.get() + 49),
         }];
 
-        let (steps, err) = walk(&file, FileOffset::new(100), end, &free);
+        let (steps, err) = walk_all(&file, FileOffset::new(100), end, &free);
         assert!(err.is_none(), "{err:?}");
         let kinds: Vec<&str> = steps
             .iter()
@@ -144,11 +245,69 @@ mod tests {
                 Step::Gap { .. } => "G",
             })
             .collect();
-        assert_eq!(kinds, ["R", "G", "G", "R"]);
+        // The marked gap and the listed space touch: one gap.
+        assert_eq!(kinds, ["R", "G", "R"]);
 
         // Without the free list, the unmarked space stops the walk cleanly.
-        let (steps, err) = walk(&file, FileOffset::new(100), end, &[]);
+        let (steps, err) = walk_all(&file, FileOffset::new(100), end, &[]);
         assert_eq!(steps.len(), 2);
         assert_eq!(err.expect("stops").offset(), Some(free_first));
+    }
+
+    /// A file of gap markers is a few steps, not one for each byte: markers
+    /// shorter than themselves stop the walk, and gaps that touch are one.
+    #[test]
+    fn a_file_of_markers_walks_in_a_few_steps() {
+        let mut file = vec![0u8; 100];
+        file.extend(std::iter::repeat_n(0xFF_u8, 4096));
+        let end = FileOffset::new(u64::try_from(file.len()).expect("small"));
+        let (steps, err) = walk_all(&file, FileOffset::new(100), end, &[]);
+        assert!(steps.is_empty());
+        assert_eq!(err.expect("stops").offset(), Some(FileOffset::new(100)));
+
+        let mut file = vec![0u8; 100];
+        for _ in 0..1024 {
+            file.extend_from_slice(&(-4i32).to_be_bytes());
+        }
+        let r_at = u64::try_from(file.len()).expect("small");
+        file.extend_from_slice(&record(r_at, 3));
+        let end = FileOffset::new(u64::try_from(file.len()).expect("small"));
+        let (steps, err) = walk_all(&file, FileOffset::new(100), end, &[]);
+        assert!(err.is_none(), "{err:?}");
+        assert!(matches!(
+            steps[..],
+            [Step::Gap { len: 4096 }, Step::Record(_)]
+        ));
+    }
+
+    /// A record cut short by the end of the walk is still a step: its key
+    /// is read from the bytes there are.
+    #[test]
+    fn a_record_past_the_end_is_read_as_far_as_it_goes() {
+        let mut file = vec![0u8; 100];
+        file.extend_from_slice(&record(100, 40));
+        let cut = FileOffset::new(u64::try_from(file.len()).expect("small") - 5);
+        let (steps, err) = walk_all(&file, FileOffset::new(100), cut, &[]);
+        assert!(err.is_none(), "{err:?}");
+        assert!(matches!(steps[..], [Step::Record(_)]));
+    }
+
+    /// Free segments in any order, overlapping or not, are skipped.
+    #[test]
+    fn free_segments_need_no_order() {
+        let seg = |a: u64, b: u64| FreeSegment {
+            first: FileOffset::new(a),
+            last: FileOffset::new(b),
+        };
+        assert_eq!(
+            normalized(&[
+                seg(50, 60),
+                seg(10, 20),
+                seg(15, 30),
+                seg(31, 40),
+                seg(9, 3)
+            ]),
+            [seg(10, 40), seg(50, 60)]
+        );
     }
 }
