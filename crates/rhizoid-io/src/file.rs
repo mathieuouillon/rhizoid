@@ -46,6 +46,8 @@ impl ReadLimits {
     }
 
     /// Sets the largest decompressed object accepted. The default is 1 GiB.
+    /// One read (of an object, a branch, a field) decodes to at most 8 times
+    /// this, plus 64 bytes for each byte of the file.
     #[must_use]
     pub const fn max_object_bytes(mut self, bytes: u64) -> Self {
         self.max_object_bytes = bytes;
@@ -83,6 +85,12 @@ impl ReadOptions {
         self
     }
 }
+
+/// How many times the object limit one read may decode to, and how many
+/// bytes for each byte of the file: far more than any file ROOT writes, and
+/// a bound on what a crafted one expands to.
+const OBJECTS_PER_READ: u64 = 8;
+const DECODED_PER_BYTE: u64 = 64;
 
 /// An open ROOT file. Cheap to clone; `Send + Sync`; reads take `&self`.
 #[derive(Clone)]
@@ -226,7 +234,8 @@ impl File {
         )?;
 
         let mut diagnostics = Vec::new();
-        let keys = match read_keys(&*source, &root_dir, len, header.end) {
+        let limit = options.limits.max_object_bytes;
+        let keys = match read_keys(&*source, &root_dir, len, header.end, limit) {
             Ok(keys) => keys,
             Err(e) => {
                 if options.strictness == Strictness::Strict {
@@ -325,6 +334,14 @@ impl File {
         self.inner.options.limits.max_object_bytes
     }
 
+    /// The most bytes one read may decode to: what the object limit allows,
+    /// and what the file's size bears out.
+    pub(crate) fn read_budget(&self) -> u64 {
+        self.max_object_bytes()
+            .saturating_mul(OBJECTS_PER_READ)
+            .saturating_add(self.inner.len.saturating_mul(DECODED_PER_BYTE))
+    }
+
     /// Opens an `RNTuple` by path (its anchor key, class `ROOT::RNTuple`).
     ///
     /// # Errors
@@ -357,6 +374,9 @@ impl File {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             for d in more {
+                if all.len() >= streamer::MAX_DIAGNOSTICS {
+                    break;
+                }
                 if !all.contains(&d) {
                     all.push(d);
                 }
@@ -597,6 +617,7 @@ fn read_keys(
     dir: &DirectoryRecord,
     len: u64,
     end: FileOffset,
+    limit: u64,
 ) -> Result<Vec<KeyHeader>> {
     if end.get() > len {
         return Err(Error::new(
@@ -621,6 +642,15 @@ fn read_keys(
         .ok_or_else(|| Error::malformed("key list shorter than its key"))?;
     let decompressed;
     let data = if key.is_compressed() {
+        if u64::from(key.obj_len) > limit {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                format!(
+                    "a key list of {} bytes exceeds the {limit}-byte limit",
+                    key.obj_len
+                ),
+            ));
+        }
         decompressed = compress::decompress(
             data,
             usize::try_from(key.obj_len).map_err(|_| Error::malformed("ObjLen"))?,
@@ -767,6 +797,7 @@ impl Directory {
                     &record,
                     dir.file.inner.len,
                     dir.file.inner.header.end,
+                    dir.file.max_object_bytes(),
                 )
                 .context(Context::Key(full.clone()))?
             };
@@ -813,7 +844,8 @@ impl Directory {
         let file = &dir.file;
         let data = file.read_object(key, &full)?;
         let set = file.streamer_set()?;
-        let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch());
+        let mut decoder =
+            Decoder::new(&set, streamer::builtin(), file.on_mismatch()).within(file.read_budget());
         let mut r = RBuffer::new(&data, u32::from(key.key_len));
         if !key.is_compressed()
             && let Some(at) = key.seek_key.checked_add(u64::from(key.key_len))
@@ -1015,6 +1047,52 @@ mod tests {
             split_cycle("h;x").expect_err("nan").kind(),
             ErrorKind::InvalidPath
         );
+    }
+
+    /// A key list obeys the read limits: the size it claims is the file's.
+    #[test]
+    fn key_lists_obey_the_limits() {
+        let at = FileOffset::new(100);
+        let mut data = Vec::new();
+        {
+            let key = KeyHeader::for_record(
+                crate::core::key::KeyForm::ByPosition,
+                at,
+                at,
+                "TFile",
+                "f.root",
+                "",
+                1 << 27,
+                40,
+                1,
+                crate::Datime::from_raw(1),
+            )
+            .expect("key");
+            let mut w = crate::core::buffer::WBuffer::with_origin(0);
+            key.encode(&mut w).expect("encode");
+            data.resize(100, 0_u8);
+            data.extend_from_slice(&w.into_inner());
+            data.resize(data.len() + 40, 0);
+        }
+        let len = u64::try_from(data.len()).expect("len");
+        let dir = DirectoryRecord {
+            version: 5,
+            created: crate::Datime::from_raw(1),
+            modified: crate::Datime::from_raw(1),
+            nbytes_keys: u32::try_from(len - 100).expect("small"),
+            nbytes_name: 0,
+            seek_dir: at,
+            seek_parent: FileOffset::new(0),
+            seek_keys: at,
+            uuid: crate::Uuid::NIL,
+        };
+        let read = |limit| {
+            read_keys(&data, &dir, len, FileOffset::new(len), limit)
+                .expect_err("no key list")
+                .kind()
+        };
+        assert_eq!(read(1 << 20), ErrorKind::LimitExceeded);
+        assert_ne!(read(u64::MAX), ErrorKind::LimitExceeded);
     }
 
     #[test]

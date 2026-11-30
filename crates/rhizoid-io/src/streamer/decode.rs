@@ -16,10 +16,14 @@ use super::value::{Array, DynObject, Value};
 /// Objects and collections nested deeper than this are refused (untrusted
 /// input).
 const MAX_DEPTH: u32 = 64;
-/// The bytes copies of the objects referred to may take: this, and as much
-/// for each byte decoded.
-const COPIES: usize = 64 << 20;
-const COPIES_PER_BYTE: usize = 64;
+/// The bytes an object may decode to, copies of the objects referred to
+/// included: this, and as much for each byte of it.
+const DECODED: usize = 64 << 20;
+const DECODED_PER_BYTE: usize = 64;
+/// The most values room is made for at once, before they are read.
+const ROOM: usize = 4096;
+/// The most irregularities recorded; the first ones say what is wrong.
+pub(crate) const MAX_DIAGNOSTICS: usize = 256;
 
 #[cold]
 fn too_deep(what: &str) -> Error {
@@ -32,12 +36,12 @@ fn too_deep(what: &str) -> Error {
 /// What a copy of a value takes: about how many bytes, and how deep its
 /// objects nest.
 #[derive(Clone, Copy, Debug, Default)]
-struct Weight {
-    bytes: usize,
+pub(crate) struct Weight {
+    pub(crate) bytes: usize,
     height: u32,
 }
 
-fn weight(v: &Value) -> Weight {
+pub(crate) fn weight(v: &Value) -> Weight {
     fn add(into: &mut Weight, w: Weight, deeper: u32) {
         into.bytes = into.bytes.saturating_add(w.bytes);
         into.height = into.height.max(w.height + deeper);
@@ -121,8 +125,9 @@ pub(crate) struct Decoder<'s> {
     classes: ClassMap,
     /// The objects decoded, by position, for references to them.
     objects: HashMap<u32, (Value, Weight)>,
-    /// The bytes their copies take.
-    copied: usize,
+    /// The bytes decoded to, copies included, and the most allowed.
+    spent: usize,
+    budget: usize,
     /// Objects being decoded, by position: their class.
     pending: HashMap<u32, String>,
     /// Those of them referred to from inside themselves.
@@ -143,13 +148,20 @@ impl<'s> Decoder<'s> {
             builtin,
             classes: ClassMap::default(),
             objects: HashMap::new(),
-            copied: 0,
+            spent: 0,
+            budget: usize::MAX,
             pending: HashMap::new(),
             referenced: HashSet::new(),
             on_mismatch,
             diagnostics: Vec::new(),
             depth: 0,
         }
+    }
+
+    /// The same decoder, decoding to at most `bytes`.
+    pub(crate) fn within(mut self, bytes: u64) -> Self {
+        self.budget = usize::try_from(bytes).unwrap_or(usize::MAX);
+        self
     }
 
     pub(crate) fn into_diagnostics(self) -> Vec<Diagnostic> {
@@ -173,21 +185,32 @@ impl<'s> Decoder<'s> {
             .cloned()
     }
 
-    /// Counts a copy of an object decoded: references resolve to copies,
-    /// and a list that refers many times to one that does too would expand
-    /// without bound.
-    fn copy(&mut self, r: &RBuffer<'_>, w: Weight) -> Result<()> {
-        self.copied = self.copied.saturating_add(w.bytes);
-        if self.copied > COPIES.saturating_add(r.len().saturating_mul(COPIES_PER_BYTE)) {
+    /// Counts what is decoded, about `bytes` of it: a value of one byte
+    /// takes tens in memory, with a class and member names as long as the
+    /// file makes them; and references resolve to copies, so that a list
+    /// that refers many times to one that does too would expand without
+    /// bound.
+    fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()> {
+        self.spent = self.spent.saturating_add(bytes);
+        let most = DECODED.saturating_add(r.len().saturating_mul(DECODED_PER_BYTE));
+        if self.spent > most.min(self.budget) {
             return Err(Error::new(
                 ErrorKind::LimitExceeded,
-                "references to objects expand too far",
+                "objects expand too far",
             ));
         }
         Ok(())
     }
 
+    /// Counts an object, its class's name included.
+    fn spend_object(&mut self, r: &RBuffer<'_>, class: &str) -> Result<()> {
+        self.spend(r, size_of::<DynObject>() + class.len())
+    }
+
     fn note(&mut self, r: &RBuffer<'_>, message: String) {
+        if self.diagnostics.len() >= MAX_DIAGNOSTICS {
+            return;
+        }
         self.diagnostics.push(Diagnostic::new(
             DiagnosticKind::Irregular,
             message,
@@ -201,6 +224,7 @@ impl<'s> Decoder<'s> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deep("objects"));
         }
+        self.spend_object(r, class)?;
         self.depth += 1;
         let out = self.object_inner(r, class);
         self.depth -= 1;
@@ -255,6 +279,7 @@ impl<'s> Decoder<'s> {
                 format!("no description of class {class} version {version}"),
             )
         })?;
+        self.spend_object(r, class)?;
         let mut obj = DynObject::with_version(class, version);
         for el in info.elements() {
             self.element(r, el, &mut obj)
@@ -275,6 +300,7 @@ impl<'s> Decoder<'s> {
                     return Err(e);
                 };
                 r.seek(end)?;
+                self.spend(r, class.len())?;
                 self.note(r, format!("kept an object of class {class} undecoded: {e}"));
                 Ok(Value::Opaque {
                     class: class.to_owned(),
@@ -291,11 +317,12 @@ impl<'s> Decoder<'s> {
             Tag::Null => Ok(Value::Null),
             Tag::Ref(at) => {
                 if let Some((v, w)) = self.objects.get(&at) {
-                    let (v, w) = (v.clone(), *w);
+                    let w = *w;
                     if self.depth + w.height > MAX_DEPTH {
                         return Err(too_deep("objects"));
                     }
-                    self.copy(r, w)?;
+                    let v = v.clone();
+                    self.spend(r, w.bytes)?;
                     return Ok(v);
                 }
                 // An object referring to one it is part of (a split
@@ -348,7 +375,7 @@ impl<'s> Decoder<'s> {
                     name_references(o, &placeholder(position), &name);
                 }
                 let w = weight(&v);
-                self.copy(r, w)?;
+                self.spend(r, w.bytes)?;
                 self.objects.insert(position, (v.clone(), w));
                 Ok(v)
             }
@@ -362,6 +389,7 @@ impl<'s> Decoder<'s> {
         obj: &mut DynObject,
     ) -> Result<()> {
         let name = el.name();
+        self.spend(r, size_of::<(String, Value)>() + name.len())?;
         let value = match el.kind() {
             ElementKind::Base { .. } => {
                 let base = self.object(r, name)?;
@@ -420,6 +448,7 @@ impl<'s> Decoder<'s> {
                     ));
                 };
                 r.seek(end)?;
+                self.spend(r, el.type_name().len())?;
                 self.note(
                     r,
                     format!("kept member {name} ({}) undecoded", el.type_name()),
@@ -495,6 +524,7 @@ impl<'s> Decoder<'s> {
             Err(e) if e.kind() == ErrorKind::Unsupported => {
                 let Some(end) = end else { return Err(e) };
                 r.seek(end)?;
+                self.spend(r, container.len() + args.len())?;
                 let class = format!("{container}<{args}>");
                 self.note(r, format!("kept a {class} undecoded: {e}"));
                 Ok(Value::Opaque {
@@ -530,8 +560,9 @@ impl<'s> Decoder<'s> {
                     return Ok(Value::Array(read_array(r, s, n)?));
                 }
                 // Every element takes at least one byte: bound the allocation.
-                let mut items = Vec::with_capacity(n.min(r.remaining()));
+                let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                 for _ in 0..n {
+                    self.spend(r, size_of::<Value>())?;
                     items.push(self.value_of_type(r, item, false)?);
                 }
                 Ok(Value::List(items))
@@ -543,8 +574,9 @@ impl<'s> Decoder<'s> {
                 if !member_wise {
                     let n = usize::try_from(r.read_len32("map size")?)
                         .map_err(|_| Error::malformed("map too large"))?;
-                    let mut items = Vec::with_capacity(n.min(r.remaining()));
+                    let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                     for _ in 0..n {
+                        self.spend(r, 3 * size_of::<Value>())?;
                         let k = self.value_of_type(r, key, false)?;
                         let v = self.value_of_type(r, value, false)?;
                         items.push(Value::List(vec![k, v]));
@@ -562,8 +594,9 @@ impl<'s> Decoder<'s> {
                     if t0 == "string" || split_template(t0).is_some() {
                         r.skip(6)?;
                     }
-                    let mut out = Vec::with_capacity(n.min(r.remaining()));
+                    let mut out = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                     for _ in 0..n {
+                        self.spend(r, 3 * size_of::<Value>())?;
                         out.push(self.value_of_type(r, t, false)?);
                     }
                     Ok(out)
@@ -647,8 +680,9 @@ impl<'s> Decoder<'s> {
         let n = usize::try_from(r.read_len32("map size")?)
             .map_err(|_| Error::malformed("map too large"))?;
         // Each entry takes at least eight bytes: bound the allocation.
-        let mut items = Vec::with_capacity(n.min(r.remaining() / 8));
+        let mut items = Vec::with_capacity((n.min(r.remaining() / 8)).min(ROOM));
         for _ in 0..n {
+            self.spend(r, 3 * size_of::<Value>())?;
             let key = self.object_any(r)?;
             let value = self.object_any(r)?;
             items.push(Value::List(vec![key, value]));
@@ -676,9 +710,10 @@ impl<'s> Decoder<'s> {
         let lower_bound = if is_array { r.read_i32()? } else { 0 };
         let n = usize::try_from(n).map_err(|_| Error::malformed("collection too large"))?;
         // Each entry takes at least four bytes: bound the allocation.
-        let mut items = Vec::with_capacity(n.min(r.remaining() / 4));
+        let mut items = Vec::with_capacity((n.min(r.remaining() / 4)).min(ROOM));
         let mut options = Vec::new();
         for _ in 0..n {
+            self.spend(r, 2 * size_of::<Value>())?;
             items.push(self.object_any(r)?);
             if !is_array && h.version > 4 {
                 options.push(Value::String(r.read_string()?));
@@ -990,6 +1025,42 @@ mod tests {
             .stl(&mut RBuffer::new(&v, 0), "vector", "int", true)
             .expect_err("vector");
         assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
+
+    /// Objects take their class's name each: a file that makes it long,
+    /// and many of them, decodes to a bounded size.
+    #[test]
+    fn long_class_names_do_not_expand_without_bound() {
+        let none = StreamerSet::default();
+        let objects = |name: usize, n: u32| {
+            let t = format!("vector<{}>", "X".repeat(name));
+            let mut bytes = n.to_be_bytes().to_vec();
+            for _ in 0..n {
+                bytes.extend_from_slice(&[0x40, 0, 0, 2, 0, 1]); // an empty object
+            }
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false)
+        };
+        let e = objects(100_000, 100_000).expect_err("10 GB of names");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        assert!(objects(20, 100_000).is_ok());
+    }
+
+    /// What a file allows bounds an object, whatever its own size.
+    #[test]
+    fn objects_decode_within_the_budget() {
+        let none = StreamerSet::default();
+        let mut bytes = 1000_u32.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0; 1000]); // empty strings
+        let read = |budget: u64| {
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            d = d.within(budget);
+            d.value_of_type(&mut RBuffer::new(&bytes, 0), "vector<string>", false)
+        };
+        let needs = u64::try_from(1000 * size_of::<Value>()).expect("small");
+        assert!(read(needs).is_ok());
+        let e = read(needs - 1).expect_err("one byte short");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
     }
 
     /// Collections nested deeper than objects may be are refused: their

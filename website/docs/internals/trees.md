@@ -50,7 +50,8 @@ Details that only real files teach:
 Values are big-endian on disk. Earlier versions decoded each basket to a vector and
 concatenated; now selected entries are decoded **straight into the final column**,
 reserved once from the number of entries and the compressed size (never more than 16
-times what is stored, since the entry count is the file's word). On ROOT's own files
+times what is stored, since the entry count is the file's word). What a read decodes
+to is counted against a budget ([safety](safety.md)). On ROOT's own files
 this took jagged reads from 39 to 16 ms with LZ4 and from 56 to 35 ms with zlib, with
 a peak of 25 MiB. Baskets are decoded one at a time, and their bytes released, so
 memory follows the output and not the tree.

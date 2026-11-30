@@ -2,13 +2,20 @@
 
 All notable changes, per release.
 
-## 1.2.2 — 2026-11-29
+## 1.2.2 — 2026-11-30
 
 - **Fixed — crafted files that aborted the reader**, by exhausting memory or
   the stack:
   - objects referring many times to others that do too: references are
-    copies, which are now bounded (64 MiB and 64 times the object read), and
-    chains of them count as nesting;
+    copies, which are now bounded, and chains of them count as nesting;
+  - key lists of any claimed size, and xz and Zstandard blocks that hold more
+    than they declare (found by fuzzing);
+  - objects, tree branches and `RNTuple` fields that expand when decoded, by
+    long class names, packed pages or pages listed many times. An object
+    decodes to at most 64 MiB plus 64 times its size, and one read to at most
+    8 times the object limit plus 64 times the file's size
+    (`LimitExceeded`: read fewer entries at a time, or raise
+    `ReadLimits::max_object_bytes`);
   - split collections whose size their members do not bear out, and split
     objects of entries no basket holds;
   - classes described as their own bases, in split collections;

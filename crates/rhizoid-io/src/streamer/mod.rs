@@ -18,7 +18,9 @@ use std::sync::{Arc, OnceLock};
 pub use info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo};
 pub use value::{Array, DynObject, Value};
 
-pub(crate) use decode::{Decoder, read_array, read_array_into, split_template};
+pub(crate) use decode::{
+    Decoder, MAX_DIAGNOSTICS, read_array, read_array_into, split_template, weight,
+};
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::OnMismatch;
 pub(crate) use info::{StreamerSet, append_to_list, decode_list, encode_list};

@@ -32,13 +32,15 @@ match File::open_with("upload.root", options) {
 | Setting | Default | `untrusted()` |
 |---|---|---|
 | largest decompressed object | 1 GiB | 64 MiB |
+| what one read may decode to | 8 GiB, plus 64 times the file | 512 MiB, plus 64 times the file |
 
-`max_object_bytes` sets it to anything else.
+`max_object_bytes` sets the first to anything else; the second is 8 times it. A read
+that goes past it fails with `LimitExceeded`: read fewer entries at a time.
 
 ## What you still have to bound
 
-Limits are per object. A program that reads many objects, or a whole branch into
-memory, decides how much that is: read in
+Limits are per object and per read. A program that keeps the results of many reads
+decides how much that is: read in
 [batches](selections-and-batches.md) rather than with `..`, check
 `tree.num_entries()` first, and give the work a time limit if it serves strangers.
 
@@ -47,8 +49,8 @@ memory, decides how much that is: read in
 - Every length, count and offset against the bytes that are really there, before
   anything is allocated.
 - The depth of nested objects, fields and directories.
-- The total size of objects copied through references, which a small file could
-  otherwise expand without end.
+- What an object, or one read, decodes to: references, long names and packed pages
+  could otherwise expand a small file without end.
 - The checksums ROOT stores: LZ4 blocks, and every `RNTuple` envelope and page.
 - Decompressed sizes against what the header said.
 

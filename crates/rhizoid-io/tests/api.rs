@@ -214,6 +214,47 @@ fn read_limits_refuse_large_objects() {
     );
 }
 
+/// A small file that decompresses to much reads a little at a time: one
+/// read is bounded by the limits and by the file's size.
+#[test]
+fn read_limits_bound_what_a_read_decodes_to() {
+    #[derive(Row)]
+    struct Zeros {
+        x: Vec<f64>,
+    }
+    let dir = TempDir::new("budget");
+    let path = dir.path("zeros.root");
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<Zeros>("t")?;
+        let mut nt = f.rntuple::<Zeros>("nt")?;
+        for _ in 0..2000 {
+            t.fill(&Zeros { x: vec![0.0; 1000] })?;
+            nt.fill(&Zeros { x: vec![0.0; 1000] })?;
+        }
+        t.finish()?;
+        nt.finish()
+    })
+    .expect("write");
+    // 16 MB each, in a file of some hundred kB; 8 times 1 MiB at once.
+    let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(1 << 20));
+    let file = File::open_with(&path, tight).expect("open");
+    assert!(file.len() < 120_000, "{}", file.len());
+    let tree = file.tree("t").expect("tree");
+    let nt = file.rntuple("nt").expect("nt");
+    assert_eq!(kind(tree.read("x", ..)), ErrorKind::LimitExceeded);
+    assert_eq!(kind(nt.read("x", ..)), ErrorKind::LimitExceeded);
+    assert_eq!(tree.read("x", 0..100).expect("some").len(), 100);
+    assert_eq!(nt.read("x", 0..100).expect("some").len(), 100);
+    // The default limits read it all.
+    let file = File::open(&path).expect("open");
+    for n in [
+        file.tree("t").and_then(|t| t.read("x", ..)),
+        file.rntuple("nt").and_then(|t| t.read("x", ..)),
+    ] {
+        assert_eq!(n.expect("all").len(), 2000);
+    }
+}
+
 #[test]
 fn empty_writers_and_edge_strings_round_trip() {
     #[derive(Row, Clone, Debug, PartialEq)]

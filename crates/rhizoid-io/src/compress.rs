@@ -225,8 +225,8 @@ pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
         match &tag {
             b"ZL" => zlib_decode(payload, u_size, &mut out)?,
             b"L4" => lz4_decode(payload, u_size, &mut out)?,
-            b"ZS" => zstd_decode(payload, &mut out)?,
-            b"XZ" => xz_decode(payload, &mut out)?,
+            b"ZS" => zstd_decode(payload, u_size, &mut out)?,
+            b"XZ" => xz_decode(payload, u_size, &mut out)?,
             b"CS" => deflate_decode(payload, u_size, &mut out)?,
             _ => {
                 return Err(Error::new(
@@ -293,18 +293,80 @@ fn lz4_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
-fn zstd_decode(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
-    let mut dec = ruzstd::decoding::StreamingDecoder::new(payload)
+fn zstd_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
+    let dec = ruzstd::decoding::StreamingDecoder::new(payload)
         .map_err(|e| Error::new(ErrorKind::Decompress, format!("zstd frame is corrupt: {e}")))?;
-    dec.read_to_end(out)
+    dec.take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1)
+        .read_to_end(out)
         .map_err(|e| Error::new(ErrorKind::Decompress, "zstd stream is corrupt").with_source(e))?;
     Ok(())
 }
 
-fn xz_decode(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
+fn xz_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
+    // The decoder holds a block's whole output in memory, whatever its size:
+    // the stream's own sizes say how much before it starts.
+    if xz_output(payload).is_none_or(|n| n > u_size) {
+        return Err(Error::new(
+            ErrorKind::Decompress,
+            "xz stream is corrupt, or longer than its block",
+        ));
+    }
     let mut input = payload;
     lzma_rs::xz_decompress(&mut input, out)
         .map_err(|e| Error::new(ErrorKind::Decompress, format!("xz stream is corrupt: {e}")))
+}
+
+/// How many bytes an `.xz` stream decompresses to, from the sizes of its
+/// LZMA2 chunks; `None` if they cannot be followed.
+fn xz_output(stream: &[u8]) -> Option<usize> {
+    let be16 = |at: usize| -> Option<usize> {
+        let b = stream.get(at..at.checked_add(2)?)?;
+        Some(usize::from(u16::from_be_bytes([b[0], b[1]])))
+    };
+    // The stream header: 6 bytes of magic, 2 of flags (the second says which
+    // check follows each block), 4 of checksum.
+    let check = match stream.get(7)? & 0x0F {
+        0 => 0,
+        1 => 4,
+        4 => 8,
+        10 => 32,
+        _ => return None,
+    };
+    let (mut at, mut total) = (12_usize, 0_usize);
+    loop {
+        // A block header, with its own size; the index starts with 0.
+        let header = usize::from(*stream.get(at)?);
+        if header == 0 {
+            return Some(total);
+        }
+        at = at.checked_add((header + 1) * 4)?;
+        let start = at;
+        loop {
+            let control = *stream.get(at)?;
+            at += 1;
+            match control {
+                0 => break,
+                // Stored.
+                1 | 2 => {
+                    let n = be16(at)? + 1;
+                    total = total.checked_add(n)?;
+                    at = at.checked_add(2 + n)?;
+                }
+                // Compressed, with new properties from 0xC0 on.
+                0x80.. => {
+                    let n = (usize::from(control & 0x1F) << 16) + be16(at)? + 1;
+                    total = total.checked_add(n)?;
+                    let stored = be16(at + 2)? + 1;
+                    at = at.checked_add(4 + usize::from(control >= 0xC0) + stored)?;
+                }
+                _ => return None,
+            }
+        }
+        // Blocks are padded to four bytes.
+        at = start
+            .checked_add((at - start).next_multiple_of(4))?
+            .checked_add(check)?;
+    }
 }
 
 /// Compresses an object's data with ROOT's policy: nothing at level 0
@@ -448,12 +510,35 @@ mod tests {
         }
     }
 
+    /// What an xz stream says of its size is what it holds: stored chunks
+    /// and compressed ones, one and several, and cut anywhere.
+    #[test]
+    fn xz_streams_say_their_size() {
+        for n in [1, 300, 70_000, 3_000_000] {
+            let noise: Vec<u8> = (0..n)
+                .map(|i: usize| i.wrapping_mul(2_654_435_761).to_le_bytes()[2])
+                .collect();
+            for data in [sample(n), noise] {
+                let xz = lzma_encode(&data, 1).expect("xz");
+                assert_eq!(xz_output(&xz), Some(n));
+                for cut in [0, 5, 7, 12, 13, xz.len() / 2] {
+                    assert_eq!(xz_output(&xz[..cut]), None, "{n} bytes cut at {cut}");
+                }
+            }
+        }
+    }
+
     /// A block that holds more than its header says is refused, not cut.
     #[test]
     fn blocks_longer_than_their_header_are_refused() {
         let data = sample(10_000);
         let old = Compression::new(Algorithm::OldRoot, 1).expect("CS");
-        for c in [Compression::zlib::<1>(), old] {
+        for c in [
+            Compression::zlib::<1>(),
+            old,
+            Compression::lzma::<1>(),
+            Compression::zstd::<1>(),
+        ] {
             let mut block = compress_basket(c, &data).expect("ok").expect("compressed");
             assert!(decompress(&block, data.len()).is_ok(), "{c:?}");
             // The uncompressed size: bytes 6..9, little-endian.

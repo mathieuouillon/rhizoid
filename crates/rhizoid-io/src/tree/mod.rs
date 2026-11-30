@@ -998,6 +998,7 @@ impl Tree {
                 on_mismatch: self.file.on_mismatch(),
                 diagnostics: Vec::new(),
                 counts: std::collections::VecDeque::new(),
+                left: self.file.read_budget(),
             };
             if let Codec::NestedVar { counts, .. } = &branch.codec {
                 cx.counts = self.element_counts(counts, runs)?;
@@ -1252,6 +1253,22 @@ struct DecodeCx {
     diagnostics: Vec<crate::Diagnostic>,
     /// Per-element counts for `Codec::NestedVar`, one entry at a time.
     counts: std::collections::VecDeque<Vec<usize>>,
+    /// The bytes the read may still decode to.
+    left: u64,
+}
+
+impl DecodeCx {
+    /// Counts `bytes` of what the read decodes to.
+    fn spend(&mut self, bytes: usize) -> Result<()> {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.left = self.left.checked_sub(bytes).ok_or_else(|| {
+            Error::new(
+                ErrorKind::LimitExceeded,
+                "the read decodes to more than the limits allow: read fewer entries at a time",
+            )
+        })?;
+        Ok(())
+    }
 }
 
 /// A whole object or collection per entry, by type name.
@@ -1437,6 +1454,7 @@ impl Builder {
         if let Some(e) = self.expected.take() {
             self.reserve(&e, basket, lo, hi);
         }
+        self.cx.spend(basket.uncompressed)?;
         let header = self.header;
         match &mut self.kind {
             Kind::Jagged {
@@ -1469,6 +1487,7 @@ impl Builder {
             Kind::Objects { codec, out } => {
                 for e in lo..hi {
                     let v = decode_entry(basket, e, codec, &mut self.cx)?;
+                    self.cx.spend(streamer::weight(&v).bytes)?;
                     out.push(v);
                 }
                 Ok(())
@@ -1667,7 +1686,7 @@ fn decode_entry(
     let origin = u32::try_from(basket.key_len + basket.entry_start(e)?)
         .map_err(|_| Error::malformed("basket too large"))?;
     let mut reader = RBuffer::new(bytes, origin);
-    let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch);
+    let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch).within(cx.left);
     // Some writers store nothing for a member (an empty entry).
     if bytes.is_empty() && matches!(codec, Codec::Typed(_) | Codec::Object(_) | Codec::Pointer) {
         return Ok(Value::Null);
@@ -1757,7 +1776,9 @@ fn decode_entry(
             return Err(Error::malformed("plain entries as objects"));
         }
     };
-    cx.diagnostics.extend(decoder.into_diagnostics());
+    let room = streamer::MAX_DIAGNOSTICS.saturating_sub(cx.diagnostics.len());
+    cx.diagnostics
+        .extend(decoder.into_diagnostics().into_iter().take(room));
     Ok(value)
 }
 

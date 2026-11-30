@@ -31,6 +31,7 @@ pub use crate::tree::{
 };
 pub use write::{RNTupleOptions, RNTupleWriter};
 
+use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::Range;
@@ -42,7 +43,7 @@ use crate::columnar::{Column, ColumnType, Interpretation, extend_array};
 use crate::compress;
 use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::file::File;
-use crate::streamer::{Array, DynObject, Scalar, Value};
+use crate::streamer::{self, Array, DynObject, Scalar, Value};
 use crate::tree::{Readable, ReaderBuilder, SyncReadable, sealed};
 use rhizoid_source::ReadAt;
 
@@ -852,9 +853,15 @@ impl RNTuple {
                 .map_or("", |r| r.name.as_str());
             Context::Key(format!("{}:{name}", self.inner.path))
         };
+        let reading = Reading {
+            ntuple: self,
+            left: Cell::new(self.file.read_budget()),
+        };
         let mut out: Option<Column> = None;
         for run in runs {
-            let col = self.column(id, run).map_err(|e| e.with_context(label()))?;
+            let col = reading
+                .column(id, run)
+                .map_err(|e| e.with_context(label()))?;
             out = Some(match out {
                 None => col,
                 Some(prev) => concat(prev, col)?,
@@ -862,8 +869,53 @@ impl RNTuple {
         }
         match out {
             Some(c) => Ok(c),
-            None => self.column(id, 0..0).map_err(|e| e.with_context(label())),
+            None => reading
+                .column(id, 0..0)
+                .map_err(|e| e.with_context(label())),
         }
+    }
+
+    /// The number of elements one read holds, checked against the read
+    /// limits before anything is allocated: element counts and ranges come
+    /// from the file. `width` is the bytes per element.
+    fn elements(&self, n: u64, width: usize) -> Result<usize> {
+        let bytes = n.saturating_mul(u64::try_from(width.max(1)).unwrap_or(u64::MAX));
+        if bytes > self.file.max_object_bytes() {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                format!("a read of {n} elements ({bytes} bytes)"),
+            ));
+        }
+        to_usize(n)
+    }
+}
+
+/// One read of a field, and the bytes it may still decode to: pages, and
+/// the values of nested fields, take what the file claims, over and over.
+struct Reading<'a> {
+    ntuple: &'a RNTuple,
+    left: Cell<u64>,
+}
+
+impl core::ops::Deref for Reading<'_> {
+    type Target = RNTuple;
+    fn deref(&self) -> &RNTuple {
+        self.ntuple
+    }
+}
+
+impl Reading<'_> {
+    /// Counts `n` elements of `width` bytes of what the read decodes to.
+    fn spend(&self, n: u64, width: usize) -> Result<()> {
+        let bytes = n.saturating_mul(u64::try_from(width).unwrap_or(u64::MAX));
+        let left = self.left.get().checked_sub(bytes).ok_or_else(|| {
+            Error::new(
+                ErrorKind::LimitExceeded,
+                "the read decodes to more than the limits allow: read fewer entries at a time",
+            )
+        })?;
+        self.left.set(left);
+        Ok(())
     }
 
     /// Fetches and decodes the pages of a column that hold `range`.
@@ -907,6 +959,10 @@ impl RNTuple {
                     format!("a page of {expected} bytes"),
                 ));
             }
+            // Bits and packed numbers take more once decoded.
+            let width = pages::scalar_of(rec.kind).map_or(16, Scalar::size);
+            self.elements(page.elements, width)?;
+            self.spend(page.elements, width)?;
             let raw = if u64::try_from(payload.len()).unwrap_or(u64::MAX) < expected {
                 std::borrow::Cow::Owned(compress::decompress(payload, to_usize(expected)?)?)
             } else {
@@ -924,18 +980,10 @@ impl RNTuple {
         Ok(out)
     }
 
-    /// The number of elements one read holds, checked against the read
-    /// limits before anything is allocated: element counts and ranges come
-    /// from the file. `width` is the bytes per element.
-    fn elements(&self, n: u64, width: usize) -> Result<usize> {
-        let bytes = n.saturating_mul(u64::try_from(width.max(1)).unwrap_or(u64::MAX));
-        if bytes > self.file.max_object_bytes() {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!("a read of {n} elements ({bytes} bytes)"),
-            ));
-        }
-        to_usize(n)
+    /// The number of elements in no page, read as zeros.
+    fn missing(&self, n: u64, scalar: Scalar) -> Result<usize> {
+        self.spend(n, scalar.size())?;
+        self.elements(n, scalar.size())
     }
 
     /// The values of a column over `range`; elements in no page (a column
@@ -947,6 +995,8 @@ impl RNTuple {
             .and_then(|&c| m.scalar_of(c))
             .ok_or_else(|| Error::malformed("a column without values"))?;
         let mut out = zeros(scalar, 0);
+        // Elements no page holds read as zeros; those that some do, are
+        // counted as their pages are decoded.
         let mut at = range.start;
         for seg in self.segments(alts, range)? {
             let Decoded::Values(a) = seg.data else {
@@ -958,10 +1008,7 @@ impl RNTuple {
                 continue;
             }
             if lo > at {
-                extend_array(
-                    &mut out,
-                    zeros(scalar, self.elements(lo - at, scalar.size())?),
-                )?;
+                extend_array(&mut out, zeros(scalar, self.missing(lo - at, scalar)?))?;
             }
             let part = slice(&a, to_usize(lo - seg.start)?..to_usize(hi - seg.start)?);
             extend_array(
@@ -978,7 +1025,7 @@ impl RNTuple {
         if at < range.end {
             extend_array(
                 &mut out,
-                zeros(scalar, self.elements(range.end - at, scalar.size())?),
+                zeros(scalar, self.missing(range.end - at, scalar)?),
             )?;
         }
         Ok(out)
@@ -1125,6 +1172,7 @@ impl RNTuple {
     }
 
     fn strings(&self, index: &[u32], chars: &[u32], range: &Range<u64>) -> Result<Vec<String>> {
+        self.spend(range.end - range.start, size_of::<String>())?;
         let mut out = Vec::with_capacity(to_usize(range.end - range.start)?.min(1 << 16));
         // The offsets point into the string's own characters column.
         let (start, ends) = self.spans_of(index, chars, range)?;
@@ -1173,6 +1221,7 @@ impl RNTuple {
     /// The values of field `id` over elements `range`, one per element.
     fn values(&self, id: u32, range: &Range<u64>) -> Result<Vec<Value>> {
         let m = &self.inner.model;
+        self.spend(range.end - range.start, size_of::<Value>())?;
         let n = to_usize(range.end - range.start)?;
         let rec = m
             .fields
@@ -1238,13 +1287,16 @@ impl RNTuple {
         range: &Range<u64>,
     ) -> Result<Vec<Value>> {
         let m = &self.inner.model;
-        let n = self.elements(range.end - range.start, size_of::<DynObject>())?;
+        let wanted = range.end - range.start;
+        let n = self.elements(wanted, size_of::<DynObject>())?;
+        self.spend(wanted, size_of::<DynObject>() + class.len())?;
         let mut objects: Vec<DynObject> = (0..n).map(|_| DynObject::new(class)).collect();
         for &c in children {
             let rec = m
                 .fields
                 .get(usize::try_from(c).unwrap_or(usize::MAX))
                 .ok_or_else(|| Error::malformed("unknown field"))?;
+            self.spend(wanted, size_of::<(String, Value)>() + rec.name.len())?;
             let values = self.values(c, range)?;
             for (o, v) in objects.iter_mut().zip(values) {
                 match (rec.name.starts_with(":_"), v) {
@@ -1267,6 +1319,7 @@ impl RNTuple {
     ) -> Result<Vec<Value>> {
         let m = &self.inner.model;
         let n = self.elements(range.end - range.start, size_of::<Value>())?;
+        self.spend(range.end - range.start, 2 * size_of::<Value>())?;
         // (element, alternative, global index)
         let mut picks: Vec<Option<(usize, u64)>> = vec![None; n];
         for seg in self.segments(switch, range)? {
@@ -1314,6 +1367,8 @@ impl RNTuple {
             let values = self.values(field, &(lo..hi + 1))?;
             for (i, g) in wanted {
                 if let (Some(slot), Some(v)) = (out.get_mut(i), values.get(to_usize(g - lo)?)) {
+                    // Many elements may pick the same value.
+                    self.spend(1, streamer::weight(v).bytes)?;
                     *slot = v.clone();
                 }
             }
@@ -1566,6 +1621,38 @@ mod tests {
             aliases: Vec::new(),
         };
         Model::new(schema, Vec::new())
+    }
+
+    /// A read counts what it decodes to: pages, values, members and the
+    /// values variants share.
+    #[test]
+    fn reads_stay_within_their_budget() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_ntuple_types.root"
+        );
+        let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
+        let mut read = 0;
+        for field in nt.fields() {
+            if field.interpretation().is_err() {
+                continue;
+            }
+            let within = |left: u64| {
+                let reading = Reading {
+                    ntuple: &nt,
+                    left: Cell::new(left),
+                };
+                let out = reading.column(field.id, 0..nt.num_entries());
+                out.map(|_| left - reading.left.get())
+            };
+            let takes = within(u64::MAX).expect("read");
+            assert!(takes > 0, "{}", field.name());
+            assert_eq!(within(takes).expect("enough"), takes);
+            let e = within(takes - 1).expect_err("one byte short");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{}: {e}", field.name());
+            read += 1;
+        }
+        assert!(read > 10, "{read} fields");
     }
 
     /// The fields read recursively: ones nested too deep are refused before
