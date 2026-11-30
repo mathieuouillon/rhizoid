@@ -190,7 +190,7 @@ fn check_counts_records_and_finds_damage() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let write = |name: &str, ntuple: bool| {
         let path = dir.join(name);
-        let mut f = WritableFile::create(&path).expect("create");
+        let f = FileWriter::create(&path).expect("create");
         let axis = rhizoid_io::objects::Axis::uniform(2000, 0.0, 1.0).expect("axis");
         let big = rhizoid_io::objects::Hist1::<f64>::new("big", "zeros", axis);
         f.put("big", &big).expect("put");
@@ -201,11 +201,11 @@ fn check_counts_records_and_finds_damage() {
             }
             w.finish().expect("finish");
         }
-        f.close().expect("close");
+        f.finish().expect("close");
         std::fs::read(&path).expect("read")
     };
     let check = |bytes: Vec<u8>| {
-        File::from_source(bytes, ReadOptions::default())
+        File::from_source(bytes)
             .expect("open")
             .check()
             .expect("check")
@@ -224,7 +224,7 @@ fn check_counts_records_and_finds_damage() {
     assert!(with_ntuple.compressed >= 1, "{with_ntuple:?}");
 
     // A byte of the compressed histogram, changed.
-    let file = File::from_source(bytes.clone(), ReadOptions::default()).expect("open");
+    let file = File::from_source(bytes.clone()).expect("open");
     let key = file.keys().find(|k| k.name() == "big").expect("big");
     let last = usize::try_from(key.offset().get() + u64::from(key.stored_len())).expect("fits") - 4;
     let mut damaged = bytes;
