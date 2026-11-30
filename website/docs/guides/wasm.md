@@ -10,7 +10,7 @@ build decodes.
 
 ```toml
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.3.0", features = ["async", "http"] }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.4.0", features = ["async", "http"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 ```
