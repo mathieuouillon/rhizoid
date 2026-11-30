@@ -21,6 +21,9 @@ use crate::core::error::{Error, ErrorKind, Result};
 /// The largest block: sizes are stored in 3 bytes.
 const MAX_BLOCK: usize = 0xFF_FFFF;
 const HEADER: usize = 9;
+/// The most memory, in KiB, an xz stream may ask for: the dictionary of the
+/// largest preset (64 MiB), and the decoder's own.
+const XZ_MEMORY: u32 = 65 << 10;
 /// Objects this small are never compressed, as in ROOT.
 const MIN_COMPRESS: usize = 256;
 
@@ -303,99 +306,11 @@ fn zstd_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
 }
 
 fn xz_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
-    // The decoder holds a block's whole output in memory, whatever its size:
-    // the stream's own sizes say how much before it starts.
-    if xz_output(payload).is_none_or(|n| n > u_size) {
-        return Err(Error::new(
-            ErrorKind::Decompress,
-            "xz stream is corrupt, or longer than its block",
-        ));
-    }
-    let mut input = payload;
-    lzma_rs::xz_decompress(&mut input, out)
-        .map_err(|e| Error::new(ErrorKind::Decompress, format!("xz stream is corrupt: {e}")))
-}
-
-/// How many bytes an `.xz` stream decompresses to, from the sizes of its
-/// LZMA2 chunks; `None` if they cannot be followed.
-fn xz_output(stream: &[u8]) -> Option<usize> {
-    let be16 = |at: usize| -> Option<usize> {
-        let b = stream.get(at..at.checked_add(2)?)?;
-        Some(usize::from(u16::from_be_bytes([b[0], b[1]])))
-    };
-    // The stream header: 6 bytes of magic, 2 of flags (the second says which
-    // check follows each block), 4 of checksum.
-    let check = match stream.get(7)? & 0x0F {
-        0 => 0,
-        1 => 4,
-        4 => 8,
-        10 => 32,
-        _ => return None,
-    };
-    let (mut at, mut total) = (12_usize, 0_usize);
-    loop {
-        // A block header, with its own size; the index starts with 0.
-        let header = usize::from(*stream.get(at)?);
-        if header == 0 {
-            return xz_footer(stream, at).then_some(total);
-        }
-        at = at.checked_add((header + 1) * 4)?;
-        let start = at;
-        loop {
-            let control = *stream.get(at)?;
-            at += 1;
-            match control {
-                0 => break,
-                // Stored.
-                1 | 2 => {
-                    let n = be16(at)? + 1;
-                    total = total.checked_add(n)?;
-                    at = at.checked_add(2 + n)?;
-                }
-                // Compressed, with new properties from 0xC0 on.
-                0x80.. => {
-                    let n = (usize::from(control & 0x1F) << 16) + be16(at)? + 1;
-                    total = total.checked_add(n)?;
-                    let stored = be16(at + 2)? + 1;
-                    at = at.checked_add(4 + usize::from(control >= 0xC0) + stored)?;
-                }
-                _ => return None,
-            }
-        }
-        // Blocks are padded to four bytes.
-        at = start
-            .checked_add((at - start).next_multiple_of(4))?
-            .checked_add(check)?;
-    }
-}
-
-/// Whether an `.xz` stream whose index starts at `at` ends as it should: the
-/// decoder overflows on a footer that says the index is the longest.
-fn xz_footer(stream: &[u8], at: usize) -> bool {
-    let footer = || -> Option<&[u8]> {
-        let mut end = at + 1;
-        // Numbers of up to 9 bytes, 7 bits each.
-        let mut number = || -> Option<u64> {
-            let mut n = 0;
-            for i in 0..9 {
-                let b = *stream.get(end)?;
-                end += 1;
-                n |= u64::from(b & 0x7F) << (7 * i);
-                if b < 0x80 {
-                    return Some(n);
-                }
-            }
-            None
-        };
-        for _ in 0..number()? {
-            number()?;
-            number()?;
-        }
-        // Padding, then the index's checksum and the footer's.
-        let end = at + (end - at).next_multiple_of(4) + 8;
-        stream.get(end..end + 4)
-    };
-    footer().is_some_and(|size| size != [0xFF; 4])
+    lzma_rust2::XzReader::new_mem_limit(payload, false, XZ_MEMORY)
+        .take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1)
+        .read_to_end(out)
+        .map_err(|e| Error::new(ErrorKind::Decompress, "xz stream is corrupt").with_source(e))?;
+    Ok(())
 }
 
 /// Compresses an object's data with ROOT's policy: nothing at level 0
@@ -539,28 +454,51 @@ mod tests {
         }
     }
 
-    /// What an xz stream says of its size is what it holds: stored chunks
-    /// and compressed ones, one and several, and cut anywhere.
+    /// An xz stream is checked to its end: damage anywhere is an error, or
+    /// changes nothing, and a dictionary larger than any encoder's is refused
+    /// before it is allocated.
     #[test]
-    fn xz_streams_say_their_size() {
-        for n in [1, 300, 70_000, 3_000_000] {
-            let noise: Vec<u8> = (0..n)
-                .map(|i: usize| i.wrapping_mul(2_654_435_761).to_le_bytes()[2])
-                .collect();
-            for data in [sample(n), noise] {
-                let xz = lzma_encode(&data, 1).expect("xz");
-                assert_eq!(xz_output(&xz), Some(n));
-                for cut in [0, 5, 7, 12, 13, xz.len() / 2, xz.len() - 5] {
-                    assert_eq!(xz_output(&xz[..cut]), None, "{n} bytes cut at {cut}");
-                }
-                // The footer's index size, before its flags and magic.
-                let mut xz = xz;
-                let at = xz.len() - 8;
-                xz[at..at + 4].fill(0xFF);
-                assert_eq!(xz_output(&xz), None);
-                assert!(xz_decode(&xz, n, &mut Vec::new()).is_err());
-            }
+    fn damaged_xz_streams_are_refused() {
+        let data = sample(3000);
+        let xz = lzma_encode(&data, 1).expect("xz");
+        // As `decompress` reads it: a block of another length is refused.
+        let read = |xz: &[u8]| {
+            let mut out = Vec::new();
+            xz_decode(xz, data.len(), &mut out).is_ok_and(|()| out.len() == data.len())
+        };
+        assert!(read(&xz));
+        for at in 0..xz.len() {
+            let mut damaged = xz.clone();
+            damaged[at] ^= 0xFF;
+            assert!(!read(&damaged), "byte {at} of {}", xz.len());
+            assert!(!read(&xz[..at]), "cut at {at}");
         }
+        // The block header: its size, flags, the filter (LZMA2, one byte of
+        // properties: the dictionary), padding and a CRC32.
+        assert_eq!(xz[12..16], [2, 0, 0x21, 1]);
+        let with_dictionary = |bits: u8| {
+            let mut xz = xz.clone();
+            xz[16] = bits;
+            let crc = crc32(&xz[12..20]).to_le_bytes();
+            xz[20..24].copy_from_slice(&crc);
+            xz_decode(&xz, data.len(), &mut Vec::new())
+        };
+        // 64 MiB, the largest preset's, and 96 MiB.
+        assert!(with_dictionary(28).is_ok(), "{:?}", with_dictionary(28));
+        assert!(with_dictionary(29).is_err());
+    }
+
+    /// CRC-32, as xz stores it.
+    fn crc32(data: &[u8]) -> u32 {
+        !data.iter().fold(u32::MAX, |crc, b| {
+            (0..8).fold(crc ^ u32::from(*b), |c, _| {
+                if c & 1 == 1 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                }
+            })
+        })
     }
 
     /// A block that holds more than its header says is refused, not cut.
