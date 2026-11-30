@@ -110,3 +110,10 @@ path = "fuzz_targets/xrootd_responses.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "nested"
+path = "fuzz_targets/nested.rs"
+test = false
+doc = false
+bench = false

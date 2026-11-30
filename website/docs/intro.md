@@ -68,7 +68,7 @@ that a change is done when the other implementations agree:
 - rhizoid reads what those ROOT versions write, as they write it, and agrees
   with ROOT or uproot on thousands of branches of real files, from ROOT 5.23
   on.
-- No `unsafe` code. 13 fuzz targets run every night, and every input that
+- No `unsafe` code. 14 fuzz targets run every night, and every input that
   ever broke a decoder is replayed on every push.
 
 [Testing](testing/overview.md) describes every test, and

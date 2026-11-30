@@ -19,7 +19,7 @@ pub use info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo};
 pub use value::{Array, DynObject, Value};
 
 pub(crate) use decode::{
-    Decoder, MAX_DIAGNOSTICS, read_array, read_array_into, split_template, weight,
+    CppType, Decoder, MAX_DIAGNOSTICS, read_array, read_array_into, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::OnMismatch;
@@ -174,6 +174,247 @@ pub(crate) fn fuzz_decode(data: &[u8]) {
         let class = CLASSES[usize::from(mode >> 1) % CLASSES.len()];
         decode(&StreamerSet::default(), class);
     }
+}
+
+/// What the nested targets may decode to: small, so that going past it
+/// shows.
+#[cfg(feature = "_fuzz")]
+const FUZZ_BUDGET: u64 = 8 << 20;
+
+/// A generated type name.
+#[cfg(feature = "_fuzz")]
+fn fuzz_type(c: &mut crate::__fuzz::Choices<'_>, classes: &[String], depth: usize) -> String {
+    if depth > 6 || c.below(3) == 0 {
+        return match c.below(6) {
+            0 => "int".to_owned(),
+            1 => "char".to_owned(),
+            2 => "string".to_owned(),
+            3 => "TString".to_owned(),
+            _ => classes[c.below(classes.len())].clone(),
+        };
+    }
+    let inner = fuzz_type(c, classes, depth + 1);
+    match c.below(6) {
+        0 => format!("map<{inner},{}>", fuzz_type(c, classes, depth + 1)),
+        1 => format!("set<{inner}>"),
+        2 => {
+            let n = c.one_of(&[2, 30, 63, 64, 65, 2000]);
+            format!("{}{inner}{}", "vector<".repeat(n), ">".repeat(n))
+        }
+        _ => format!("vector<{inner}>"),
+    }
+}
+
+/// Generated classes, the first one's name first. Some sets are of bases
+/// only, each class of those after it: many parts, and an end.
+#[cfg(feature = "_fuzz")]
+fn fuzz_classes(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<String>, StreamerSet) {
+    let bases = c.below(4) == 0;
+    let classes: Vec<String> = (0..=c.below(8))
+        .map(|i| format!("C{i}{}", "x".repeat(c.one_of(&[0, 0, 0, 100, 60_000]))))
+        .collect();
+    let infos = classes.iter().enumerate().map(|(k, class)| {
+        if bases {
+            let after = classes.get(k + 1..).unwrap_or_default();
+            let elements = (0..c.below(8).min(8 * after.len()))
+                .map(|_| StreamerElement::new_base(&after[c.below(after.len())], 1, ""));
+            return StreamerInfo::new_class(9, class, 1, elements.collect(), |_, _| None);
+        }
+        let elements = (0..c.below(6))
+            .map(|i| {
+                let name = format!("f{i}{}", "m".repeat(c.one_of(&[0, 0, 0, 100, 60_000])));
+                let other = &classes[c.below(classes.len())];
+                match c.below(9) {
+                    0 => StreamerElement::new_base(other, 1, ""),
+                    1 => StreamerElement::new_object(&name, other, 8, false),
+                    2 => StreamerElement::new_object(&name, other, 8, true),
+                    3 | 4 => StreamerElement::new_vector(&name, &fuzz_type(c, &classes, 0), 61),
+                    5 => StreamerElement::new_scalar(&name, Scalar::I32),
+                    6 => StreamerElement::new_fixed_array(
+                        &name,
+                        Scalar::F64,
+                        c.one_of(&[1, 3, 1000, i32::MAX]),
+                    ),
+                    7 => StreamerElement::new_var_array(&name, Scalar::I8, "f0", class, 1),
+                    _ => StreamerElement::new_tstring(&name),
+                }
+            })
+            .collect();
+        StreamerInfo::new_class(9, class, 1, elements, |_, _| None)
+    });
+    let set = StreamerSet::new(infos.collect());
+    (classes, set)
+}
+
+/// Bytes an object may be made of: small counts, headers, zeros, and what
+/// the input says.
+#[cfg(feature = "_fuzz")]
+fn fuzz_bytes(c: &mut crate::__fuzz::Choices<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    while !c.is_done() && out.len() < 1 << 16 {
+        match c.below(8) {
+            0 => out.extend_from_slice(&[0; 4]),
+            1 => out.resize(out.len() + c.one_of(&[1, 16, 1000, 30_000]), 0),
+            2 => out.extend_from_slice(&u32::from(c.byte()).to_be_bytes()),
+            3 => {
+                let n = c.one_of(&[0xFFFF_u32, 0x0010_0000, 0x3FFF_FFFF, 0x7FFF_FFFF]);
+                out.extend_from_slice(&n.to_be_bytes());
+            }
+            // A header: a byte count and version 1.
+            4 | 5 => out.extend_from_slice(&[0x40, 0, 0, c.byte(), 0, 1]),
+            6 => {
+                let n = c.one_of(&[10, 1000]);
+                out.extend([0x40, 0, 0, 2, 0, 1].repeat(n));
+            }
+            _ => out.push(c.byte()),
+        }
+    }
+    out
+}
+
+/// A list of objects, some of them references to those before: their
+/// positions, and how deep it is.
+#[cfg(feature = "_fuzz")]
+fn fuzz_list(
+    c: &mut crate::__fuzz::Choices<'_>,
+    out: &mut Vec<u8>,
+    seen: &mut Vec<u32>,
+    classes: &[String],
+    depth: usize,
+) {
+    fn framed(out: &mut Vec<u8>, f: impl FnOnce(&mut Vec<u8>)) {
+        let at = out.len();
+        out.extend_from_slice(&[0; 4]);
+        f(out);
+        let n = u32::try_from(out.len() - at - 4).unwrap_or(0) | 0x4000_0000;
+        out[at..at + 4].copy_from_slice(&n.to_be_bytes());
+    }
+    framed(out, |out| {
+        out.extend_from_slice(&5_u16.to_be_bytes());
+        out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 0]); // TObject
+        out.push(0); // the name
+        let count = out.len();
+        out.extend_from_slice(&[0; 4]);
+        let mut n = 0_u32;
+        let most = c.one_of(&[1, 2, 3, 60]);
+        while n < most && !(c.is_done() && n > 1) && out.len() < 1 << 17 {
+            n += 1;
+            match c.below(4) {
+                0 if !seen.is_empty() => {
+                    let at = seen[c.below(seen.len())];
+                    out.extend_from_slice(&at.to_be_bytes());
+                }
+                1 | 2 if depth < 100 && !c.is_done() => {
+                    let at = u32::try_from(out.len() + 2).unwrap_or(0);
+                    framed(out, |out| {
+                        out.extend_from_slice(&u32::MAX.to_be_bytes());
+                        out.extend_from_slice(b"TList\0");
+                        fuzz_list(c, out, seen, classes, depth + 1);
+                    });
+                    seen.push(at);
+                }
+                3 => {
+                    let at = u32::try_from(out.len() + 2).unwrap_or(0);
+                    framed(out, |out| {
+                        out.extend_from_slice(&u32::MAX.to_be_bytes());
+                        out.extend_from_slice(classes[c.below(classes.len())].as_bytes());
+                        out.extend_from_slice(&[0; 64]);
+                    });
+                    seen.push(at);
+                }
+                _ => out.extend_from_slice(&seen.last().copied().unwrap_or(0).to_be_bytes()),
+            }
+            out.push(0); // its option
+        }
+        out[count..count + 4].copy_from_slice(&n.to_be_bytes());
+    });
+}
+
+/// Lists one after another, each referring `fan` times to the one before:
+/// in the bytes of a list of them.
+#[cfg(feature = "_fuzz")]
+fn fuzz_chain(c: &mut crate::__fuzz::Choices<'_>) -> Vec<u8> {
+    let frame = |body: &[u8]| {
+        let n = u32::try_from(body.len()).unwrap_or(0) | 0x4000_0000;
+        [&n.to_be_bytes(), body].concat()
+    };
+    let list = |items: &[u8], n: usize| {
+        let n = u32::try_from(n).unwrap_or(0).to_be_bytes();
+        let head = [0, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        frame(&[&head, &n[..], items].concat())
+    };
+    let levels = 1 + c.below(48);
+    let mut items = Vec::new();
+    let mut before = 0_u32;
+    for _ in 0..levels {
+        let fan = c.one_of(&[1, 2, 3, 50]);
+        // After the outer list's header (21 bytes), from the key's start.
+        let at = u32::try_from(21 + items.len() + 2).unwrap_or(0);
+        let inner: Vec<u8> = (0..fan)
+            .flat_map(|_| [&before.to_be_bytes()[..], &[0]].concat())
+            .collect();
+        let object = [&[0xFF; 4], &b"TList\0"[..], &list(&inner, fan)].concat();
+        items.extend(frame(&object));
+        items.push(0);
+        before = at;
+    }
+    list(&items, levels)
+}
+
+/// Generated classes and objects, for the fuzz targets: whatever they are,
+/// they decode to no more than the budget.
+#[cfg(feature = "_fuzz")]
+pub(crate) fn fuzz_nested(data: &[u8]) {
+    let mut c = crate::__fuzz::Choices(data);
+    let (classes, set) = fuzz_classes(&mut c);
+    let decoder = || Decoder::new(&set, builtin(), OnMismatch::Reposition).within(FUZZ_BUDGET);
+    let (bytes, value) = match c.below(5) {
+        0 => {
+            let bytes = fuzz_bytes(&mut c);
+            let mut r = crate::core::buffer::RBuffer::new(&bytes, 0);
+            let v = decoder().object(&mut r, &classes[0]);
+            (bytes.len(), v.map(|o| Value::Object(Box::new(o))))
+        }
+        1 => {
+            let t = fuzz_type(&mut c, &classes, 0);
+            let bytes = fuzz_bytes(&mut c);
+            let mut r = crate::core::buffer::RBuffer::new(&bytes, 0);
+            let v = decoder().value_of_type(&mut r, &t, false);
+            (bytes.len(), v)
+        }
+        2 => {
+            // Many objects, or values, of one type.
+            let t = format!("vector<{}>", fuzz_type(&mut c, &classes, 5));
+            let count = c.one_of(&[10_u32, 1000, 60_000]);
+            let item: &[u8] = c.one_of(&[&[0x40, 0, 0, 2, 0, 1][..], &[0], &[0; 4], &[0, 1]]);
+            let mut bytes = count.to_be_bytes().to_vec();
+            bytes.extend(item.repeat(usize::try_from(count).unwrap_or(0)));
+            let mut r = crate::core::buffer::RBuffer::new(&bytes, 0);
+            let v = decoder().value_of_type(&mut r, &t, false);
+            (bytes.len(), v)
+        }
+        3 => {
+            let bytes = fuzz_chain(&mut c);
+            let mut r = crate::core::buffer::RBuffer::new(&bytes, 0);
+            let v = decoder().object(&mut r, "TList");
+            (bytes.len(), v.map(|o| Value::Object(Box::new(o))))
+        }
+        _ => {
+            let mut bytes = Vec::new();
+            fuzz_list(&mut c, &mut bytes, &mut Vec::new(), &classes, 0);
+            let mut r = crate::core::buffer::RBuffer::new(&bytes, 0);
+            let v = decoder().object(&mut r, "TList");
+            (bytes.len(), v.map(|o| Value::Object(Box::new(o))))
+        }
+    };
+    if let Ok(v) = value {
+        // Arrays and strings hold the bytes they were read from, up to
+        // eight bytes a value.
+        let most = usize::try_from(FUZZ_BUDGET).unwrap_or(0) + 16 * bytes + (1 << 16);
+        let takes = weight(&v).bytes;
+        assert!(takes <= most, "{bytes} bytes decoded to {takes}");
+    }
+    crate::tree::fuzz_build(&set, &classes[0], FUZZ_BUDGET);
 }
 
 #[cfg(test)]

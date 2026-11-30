@@ -39,7 +39,7 @@ flowchart TB
 | [Cross-checks with ROOT](cross-checks.md) | both directions, every value | 4 ROOT versions | every push (one), every night (four) |
 | [Cross-checks with uproot](cross-checks.md) | both directions | | every push |
 | [Corpus](cross-checks.md#the-corpus) | thousands of branches of real files | 58 files | every push |
-| [Fuzzing](fuzzing.md) | no input breaks a decoder | 13 targets | every night |
+| [Fuzzing](fuzzing.md) | no input breaks a decoder | 14 targets | every night |
 | [Crash harness](crash.md) | every crash of an update | every subset of writes | every push |
 | [Mutation testing](mutation-and-coverage.md) | that a test notices a change | changed lines | every pull request |
 | [Coverage](mutation-and-coverage.md#coverage) | that lines run | floor of 88 % | every push |

@@ -2,6 +2,16 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+- **Changed:** LZMA is read by lzma-rust2, which wrote it already, instead of
+  lzma-rs: 1.6 times as fast on ROOT's libraries, in bounded memory, and
+  three dependencies fewer. Dictionaries past 64 MiB, which no preset has,
+  are refused.
+- **Fixed:** split objects count against a read's budget: their classes'
+  names, and bases many times over, could take far more than the file.
+- **Project:** a fuzz target that builds nested structures.
+
 ## 1.2.2 — 2026-11-30
 
 - **Fixed — crafted files that aborted the reader**, by exhausting memory or

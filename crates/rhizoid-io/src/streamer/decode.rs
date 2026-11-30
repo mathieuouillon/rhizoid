@@ -434,7 +434,11 @@ impl<'s> Decoder<'s> {
             ElementKind::Stl {
                 container,
                 value_type,
-            } => self.stl(r, container, value_type, true)?,
+            } => {
+                // Its type is parsed for every object.
+                self.spend(r, value_type.len())?;
+                self.stl(r, container, value_type, true)?
+            }
             // A custom-streamed member (kStreamer) or a pointer to an STL
             // collection (kSTLp) has a byte count and version around it:
             // keep its bytes.
@@ -469,29 +473,36 @@ impl<'s> Decoder<'s> {
         Ok(())
     }
 
-    /// A value of a C++ type given by name: a scalar, a string, an STL
-    /// collection (preceded by its own header when `header` is set), or an
-    /// object of a class.
-    ///
-    /// Collections nested in a vector or set have no header; collections
-    /// in a map's keys and values have one (as uproot reads them).
+    /// [`value_of`](Self::value_of) a type by its name.
+    #[cfg(any(test, feature = "_fuzz"))]
     pub(crate) fn value_of_type(
         &mut self,
         r: &mut RBuffer<'_>,
         type_name: &str,
         header: bool,
     ) -> Result<Value> {
-        let t = type_name.trim().trim_start_matches("std::");
-        if let Some(s) = Scalar::from_type_name(t) {
-            return read_scalar(r, s);
+        self.value_of(r, &CppType::parse(type_name), header)
+    }
+
+    /// A value of a C++ type: a scalar, a string, an STL
+    /// collection (preceded by its own header when `header` is set), or an
+    /// object of a class.
+    ///
+    /// Collections nested in a vector or set have no header; collections
+    /// in a map's keys and values have one (as uproot reads them).
+    pub(crate) fn value_of(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        t: &CppType<'_>,
+        header: bool,
+    ) -> Result<Value> {
+        match t {
+            CppType::Scalar(s) => read_scalar(r, *s),
+            CppType::Text(_) => Ok(Value::String(r.read_string()?)),
+            CppType::Template(t) => self.template(r, t, header),
+            CppType::Class(class) => self.object_value(r, class),
+            CppType::TooDeep => Err(too_deep("collections")),
         }
-        if matches!(t, "string" | "TString") {
-            return Ok(Value::String(r.read_string()?));
-        }
-        if let Some((container, args)) = split_template(t) {
-            return self.stl(r, container, args, header);
-        }
-        self.object_value(r, t)
     }
 
     /// An STL collection: optional header, then the elements.
@@ -502,6 +513,11 @@ impl<'s> Decoder<'s> {
         args: &str,
         header: bool,
     ) -> Result<Value> {
+        self.template(r, &Template::parse(container, args, 0), header)
+    }
+
+    fn template(&mut self, r: &mut RBuffer<'_>, t: &Template<'_>, header: bool) -> Result<Value> {
+        let (container, args) = (t.container, t.args);
         // Collections nest by their type, which is the file's.
         if self.depth >= MAX_DEPTH {
             return Err(too_deep("collections"));
@@ -514,7 +530,7 @@ impl<'s> Decoder<'s> {
             (None, false)
         };
         self.depth += 1;
-        let body = self.stl_body(r, container, args, member_wise);
+        let body = self.stl_body(r, t, member_wise);
         self.depth -= 1;
         match body {
             Ok(v) => {
@@ -539,13 +555,12 @@ impl<'s> Decoder<'s> {
     fn stl_body(
         &mut self,
         r: &mut RBuffer<'_>,
-        container: &str,
-        args: &str,
+        template: &Template<'_>,
         member_wise: bool,
     ) -> Result<Value> {
         let unsupported = |what: String| Err(Error::new(ErrorKind::Unsupported, what));
-        let parts = split_args(args);
-        match (container, parts.as_slice()) {
+        let (container, args) = (template.container, template.args);
+        match (container, template.parts.as_slice()) {
             (
                 "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
                 | "unordered_multiset",
@@ -556,14 +571,14 @@ impl<'s> Decoder<'s> {
                 }
                 let n = usize::try_from(r.read_len32("collection size")?)
                     .map_err(|_| Error::malformed("collection too large"))?;
-                if let Some(s) = Scalar::from_type_name(item) {
-                    return Ok(Value::Array(read_array(r, s, n)?));
+                if let CppType::Scalar(s) = item {
+                    return Ok(Value::Array(read_array(r, *s, n)?));
                 }
                 // Every element takes at least one byte: bound the allocation.
                 let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                 for _ in 0..n {
                     self.spend(r, size_of::<Value>())?;
-                    items.push(self.value_of_type(r, item, false)?);
+                    items.push(self.value_of(r, item, false)?);
                 }
                 Ok(Value::List(items))
             }
@@ -577,8 +592,8 @@ impl<'s> Decoder<'s> {
                     let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                     for _ in 0..n {
                         self.spend(r, 3 * size_of::<Value>())?;
-                        let k = self.value_of_type(r, key, false)?;
-                        let v = self.value_of_type(r, value, false)?;
+                        let k = self.value_of(r, key, false)?;
+                        let v = self.value_of(r, value, false)?;
                         items.push(Value::List(vec![k, v]));
                     }
                     return Ok(Value::List(items));
@@ -589,15 +604,14 @@ impl<'s> Decoder<'s> {
                 r.skip(6)?; // the pair class's version and checksum
                 let n = usize::try_from(r.read_len32("map size")?)
                     .map_err(|_| Error::malformed("map too large"))?;
-                let mut column = |r: &mut RBuffer<'_>, t: &str| -> Result<Vec<Value>> {
-                    let t0 = t.trim().trim_start_matches("std::");
-                    if t0 == "string" || split_template(t0).is_some() {
+                let mut column = |r: &mut RBuffer<'_>, t: &CppType<'_>| -> Result<Vec<Value>> {
+                    if t.has_header() {
                         r.skip(6)?;
                     }
                     let mut out = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                     for _ in 0..n {
                         self.spend(r, 3 * size_of::<Value>())?;
-                        out.push(self.value_of_type(r, t, false)?);
+                        out.push(self.value_of(r, t, false)?);
                     }
                     Ok(out)
                 };
@@ -849,6 +863,67 @@ pub(crate) fn read_array_into(
     Ok(())
 }
 
+/// A C++ type by its name, parsed once for all its values: names are as long
+/// as the file makes them.
+#[derive(Debug)]
+pub(crate) enum CppType<'t> {
+    Scalar(Scalar),
+    /// `std::string` (true) or `TString`.
+    Text(bool),
+    Template(Template<'t>),
+    Class(&'t str),
+    /// Nested deeper than collections may be.
+    TooDeep,
+}
+
+/// `container<args>`.
+#[derive(Debug)]
+pub(crate) struct Template<'t> {
+    container: &'t str,
+    args: &'t str,
+    parts: Vec<CppType<'t>>,
+}
+
+impl<'t> CppType<'t> {
+    pub(crate) fn parse(name: &'t str) -> Self {
+        Self::nested(name, 0)
+    }
+
+    fn nested(name: &'t str, depth: u32) -> Self {
+        let t = name.trim().trim_start_matches("std::");
+        if let Some(s) = Scalar::from_type_name(t) {
+            return Self::Scalar(s);
+        }
+        if matches!(t, "string" | "TString") {
+            return Self::Text(t == "string");
+        }
+        match split_template(t) {
+            Some(_) if depth >= MAX_DEPTH => Self::TooDeep,
+            Some((container, args)) => Self::Template(Template::parse(container, args, depth)),
+            None => Self::Class(t),
+        }
+    }
+
+    /// Whether a column of it, in a member-wise map, has a header.
+    fn has_header(&self) -> bool {
+        matches!(self, Self::Text(true) | Self::Template(_) | Self::TooDeep)
+    }
+}
+
+impl<'t> Template<'t> {
+    fn parse(container: &'t str, args: &'t str, depth: u32) -> Self {
+        let parts = split_args(args)
+            .into_iter()
+            .map(|part| CppType::nested(part, depth + 1))
+            .collect();
+        Self {
+            container,
+            args,
+            parts,
+        }
+    }
+}
+
 /// `vector<int>` → `("vector", "int")`.
 pub(crate) fn split_template(t: &str) -> Option<(&str, &str)> {
     let l = t.find('<')?;
@@ -1025,6 +1100,155 @@ mod tests {
             .stl(&mut RBuffer::new(&v, 0), "vector", "int", true)
             .expect_err("vector");
         assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
+
+    /// What values take: their own size, the names of their classes and
+    /// members, and what they hold.
+    #[test]
+    fn values_weigh_what_they_hold() {
+        let value = size_of::<Value>();
+        let object = size_of::<DynObject>();
+        let bytes = |v: &Value| weight(v).bytes;
+        assert_eq!(bytes(&Value::I8(1)), value);
+        assert_eq!(bytes(&Value::String("four".to_owned())), value + 4);
+        assert_eq!(bytes(&Value::Array(Array::U8(vec![0; 5]))), value + 40);
+        let opaque = Value::Opaque {
+            class: "Class".to_owned(),
+            bytes: vec![0; 7],
+        };
+        assert_eq!(bytes(&opaque), value + 5 + 7);
+        let list = Value::List(vec![Value::Null, Value::String("ab".to_owned())]);
+        assert_eq!(bytes(&list), 3 * value + 2);
+        let member = |name: &str| size_of::<String>() + name.len() + value;
+        let o = DynObject::new("Class").with("x", 1).with("three", 2);
+        let one = object + 5 + member("x") + member("three");
+        let boxed = |o: DynObject| Value::Object(Box::new(o));
+        assert_eq!(bytes(&boxed(o.clone())), value + one);
+        let derived = DynObject::new("Dd").with_base(o);
+        assert_eq!(bytes(&boxed(derived.clone())), value + object + 2 + one);
+        // How deep the objects, and the lists in lists, nest.
+        let height = |v: &Value| weight(v).height;
+        assert_eq!(height(&Value::Null), 0);
+        assert_eq!(height(&boxed(DynObject::new("A"))), 1);
+        assert_eq!(height(&boxed(derived.clone())), 2);
+        let holder = DynObject::new("H").with("d", derived);
+        assert_eq!(height(&boxed(holder)), 3);
+        assert_eq!(height(&list), 0);
+        assert_eq!(height(&Value::List(vec![list])), 1);
+    }
+
+    /// What each kind of value is counted as, to the byte.
+    #[test]
+    fn what_is_decoded_is_counted() {
+        let value = size_of::<Value>();
+        let object = size_of::<DynObject>();
+        let member = size_of::<(String, Value)>();
+        let elements = vec![
+            StreamerElement::new_scalar("fX", Scalar::I8),
+            StreamerElement::new_vector("fLong", "int", 3),
+        ];
+        let info = StreamerInfo::new_class(9, "Class", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        let decoder = || Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let typed = |t: &str, header: bool, bytes: &[u8]| {
+            let mut d = decoder();
+            let mut r = RBuffer::new(bytes, 0);
+            d.value_of_type(&mut r, t, header).expect(t);
+            assert_eq!(r.remaining(), 0, "{t}");
+            d.spent
+        };
+        assert_eq!(typed("int", false, &[0; 4]), 0);
+        assert_eq!(
+            typed("vector<string>", false, &[0, 0, 0, 2, 0, 0]),
+            2 * value
+        );
+        // A map: each entry is a list of a key and a value.
+        let two = [0, 0, 0, 2, 1, 2, 3, 4];
+        assert_eq!(typed("map<char,char>", false, &two), 6 * value);
+        // Member by member: a key, or a value, and half of its entry.
+        let mut by_member = vec![0x40, 0, 0, 16, 0x40, 9, 0, 0, 0, 0, 0, 0];
+        by_member.extend_from_slice(&two);
+        assert_eq!(typed("map<char,char>", true, &by_member), 12 * value);
+        // What is not read is kept, under its name.
+        let kept = [0x40, 0, 0, 3, 0, 9, 7];
+        assert_eq!(typed("tuple<int>", true, &kept), 5 + 3);
+        // An object: its class, and its members by name.
+        let mut d = decoder();
+        let bytes = [0, 1, 7, 0x40, 0, 0, 6, 0, 9, 0, 0, 0, 0];
+        d.object(&mut RBuffer::new(&bytes, 0), "Class")
+            .expect("object");
+        let int = 3; // the name of the vector's type
+        assert_eq!(d.spent, object + 5 + (member + 2) + (member + 5) + int);
+        // Lists: each item, and the option of its link. Maps: two items and
+        // their list.
+        let mut list = vec![0x40, 0, 0, 0, 0, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        list.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        list[3] = u8::try_from(list.len() - 4).expect("short");
+        let mut d = decoder();
+        d.object(&mut RBuffer::new(&list, 0), "TList")
+            .expect("list");
+        assert_eq!(d.spent, object + 5 + 2 * 2 * value);
+        let mut map = vec![0x40, 0, 0, 0, 0, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        map.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        map[3] = u8::try_from(map.len() - 4).expect("short");
+        let mut d = decoder();
+        d.object(&mut RBuffer::new(&map, 0), "TMap").expect("map");
+        assert_eq!(d.spent, object + 4 + 3 * value);
+    }
+
+    /// An object referred to nests where it is: no deeper than any other.
+    #[test]
+    fn references_nest_where_they_are() {
+        let none = StreamerSet::default();
+        let refer = |depth: u32, height: u32| {
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            d.depth = depth;
+            d.objects
+                .insert(9, (Value::I8(1), Weight { bytes: 3, height }));
+            let v = d.object_any(&mut RBuffer::new(&[0, 0, 0, 9], 0));
+            v.map(|v| (v, d.spent))
+        };
+        for (depth, height) in [(60, 4), (4, 60), (0, MAX_DEPTH), (MAX_DEPTH, 0)] {
+            assert_eq!(refer(depth, height).expect("as deep"), (Value::I8(1), 3));
+        }
+        for (depth, height) in [(60, 5), (61, 4), (0, MAX_DEPTH + 1)] {
+            let e = refer(depth, height).expect_err("deeper");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        }
+    }
+
+    /// Irregularities are recorded up to a number: the first say enough.
+    #[test]
+    fn few_diagnostics_are_kept() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        for i in 0..MAX_DIAGNOSTICS + 10 {
+            d.note(&RBuffer::new(&[], 0), format!("note {i}"));
+        }
+        let kept = d.into_diagnostics();
+        assert_eq!(kept.len(), MAX_DIAGNOSTICS);
+        assert_eq!(kept[0].message(), "note 0");
+    }
+
+    /// A type is parsed once, not for each element: a long name and many
+    /// elements take time for the one or the other, not both.
+    #[test]
+    fn long_types_are_parsed_once() {
+        let none = StreamerSet::default();
+        let long = "int,".repeat(50_000);
+        let t = format!("vector<vector<map<{long}int>>>");
+        let n = 200_000_u32;
+        let mut bytes = n.to_be_bytes().to_vec();
+        bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        let start = std::time::Instant::now();
+        let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
+        assert_eq!(
+            v.expect("read").as_list().map(<[Value]>::len),
+            Some(200_000)
+        );
+        // 40 GB of names otherwise.
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     /// Objects take their class's name each: a file that makes it long,

@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # Fuzzing
 
-13 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
+14 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
 five minutes each, every night, starting from the corpus of all the nights before.
 
 ## Decoders
@@ -21,6 +21,17 @@ Any bytes must give a value or an error, within 10 seconds and 2 GiB.
 | `rntuple_envelopes` | anchors, headers, footers, page lists |
 | `rntuple_pages` | a page of any column type, width and count |
 | `xrootd_responses` | what a server sends, through the parser and the demultiplexer |
+
+## Structures
+
+| Target | Input is |
+|---|---|
+| `nested` | choices, from which it *builds* classes that are their own bases or members, collections of collections, lists that refer to each other, long names, RNTuple fields in chains and loops, pages that overlap |
+
+Random bytes rarely make a chain of consistent structures, which is what recursion and
+expansion need: most of the bugs fixed in 1.2.2 were found by reading. This target
+checks that what it builds decodes within its budget. It was checked in turn by
+disabling eight limits, one at a time: it noticed each within 90 seconds.
 
 ## Laws
 

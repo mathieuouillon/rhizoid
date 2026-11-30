@@ -1091,8 +1091,8 @@ mod tests {
                 .expect_err("no key list")
                 .kind()
         };
-        assert_eq!(read(1 << 20), ErrorKind::LimitExceeded);
-        assert_ne!(read(u64::MAX), ErrorKind::LimitExceeded);
+        assert_eq!(read((1 << 27) - 1), ErrorKind::LimitExceeded);
+        assert_ne!(read(1 << 27), ErrorKind::LimitExceeded);
     }
 
     #[test]

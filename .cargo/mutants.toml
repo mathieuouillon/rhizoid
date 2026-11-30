@@ -65,7 +65,13 @@ exclude_re = [
     # Collections' checksums come from ROOT's collection proxy: no stored
     # checksum to test them against (tests/checksum.rs).
     "replace \\|\\| with && in StreamerInfo::compute_checksum",
-    # Entry points of the fuzz targets, run by `cargo fuzz`.
+    # What the fuzz targets build their inputs with, and their entry points,
+    # run by `cargo fuzz`.
+    "fuzz\\.rs",
+    "(in|replace) fuzz_",
+    "streamer/mod\\.rs:\\d+:\\d+: replace << with >>$",
+    # Nothing to add before the first element: zero elements of zeros.
+    "replace > with >= in Reading<'_>::values_of",
     "replace fuzz_(stream|parsers|basket) with \\(\\)",
     "in fuzz_parsers$",
 ]

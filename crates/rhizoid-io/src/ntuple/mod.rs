@@ -1579,6 +1579,200 @@ pub(crate) fn fuzz_envelopes(data: &[u8]) {
     let _ = format::page_list(data, checksum);
 }
 
+/// A record of many members, each with a column.
+#[cfg(feature = "_fuzz")]
+fn fuzz_record(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<ColumnRecord>) {
+    let members = c.one_of(&[2_u32, 40, 200]);
+    let fields = (0..=members).map(|i| FieldRecord {
+        parent: 0,
+        role: if i == 0 { RECORD } else { LEAF },
+        name: format!("f{i}"),
+        type_name: "T".to_owned(),
+        type_alias: String::new(),
+        description: String::new(),
+        repetition: 0,
+        source: None,
+    });
+    let columns = (1..=members).map(|field| ColumnRecord {
+        kind: 0x0C,
+        bits: 32,
+        field,
+        representation: 0,
+        first_element: 0,
+        range: None,
+    });
+    (fields.collect(), columns.collect())
+}
+
+/// Generated fields and columns.
+#[cfg(feature = "_fuzz")]
+fn fuzz_schema(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<ColumnRecord>) {
+    if c.below(8) == 0 {
+        return fuzz_record(c);
+    }
+    let chain = c.below(16) == 0;
+    let n = if chain {
+        c.one_of(&[200, 300, 20_000])
+    } else {
+        1 + c.below(16)
+    };
+    let fields: Vec<FieldRecord> = (0..n)
+        .map(|i| {
+            let parent = match (chain, c.below(8)) {
+                (true, _) => i.saturating_sub(1),
+                (_, 0) => c.below(n + 1), // anywhere, itself and loops included
+                (_, 1..4) => i,
+                _ => c.below(i + 1),
+            };
+            FieldRecord {
+                parent: u32::try_from(parent).unwrap_or(0),
+                role: c.one_of(&[LEAF, LEAF, COLLECTION, COLLECTION, RECORD, VARIANT, 9]),
+                name: format!("f{i}{}", "n".repeat(c.one_of(&[0, 0, 0, 5000]))),
+                type_name: c
+                    .one_of(&[
+                        "float",
+                        "double",
+                        "T",
+                        "ROOT::RNTupleCardinality<std::uint64_t>",
+                    ])
+                    .to_owned(),
+                type_alias: String::new(),
+                description: String::new(),
+                repetition: c.one_of(&[0, 0, 0, 0, 1, 3, 1000, 1 << 33]),
+                source: None,
+            }
+        })
+        .collect();
+    let columns: Vec<ColumnRecord> = (0..c.below(24))
+        .map(|i| {
+            let kind = match c.below(3) {
+                0 => c.one_of(&[0x00, 0x0F, 0x0F, 0x0C, 0x10]), // bits, offsets, floats, switch
+                _ => u16::from(c.byte()) % 31,
+            };
+            let bits = match pages::scalar_of(kind) {
+                Some(Scalar::Bool) => 1,
+                Some(s) if c.below(8) != 0 => u16::try_from(8 * s.size()).unwrap_or(0),
+                _ => c.one_of(&[1, 8, 16, 32, 64, 96, 12]),
+            };
+            ColumnRecord {
+                kind,
+                bits,
+                field: u32::try_from(if c.below(4) == 0 { c.below(n) } else { i % n }).unwrap_or(0),
+                representation: c.one_of(&[0, 0, 0, 0, 1]),
+                first_element: c.one_of(&[0, 0, 0, 5]),
+                range: (c.below(4) == 0).then_some((0.0, 1.0)),
+            }
+        })
+        .collect();
+    (fields, columns)
+}
+
+/// A generated schema, clusters and pages, for the fuzz targets: every field
+/// read, a few entries and all of them.
+#[cfg(feature = "_fuzz")]
+pub(crate) fn fuzz_nested(data: &[u8]) {
+    const FILE: &[u8] = include_bytes!("../../tests/data/root_dirs.root");
+    const COUNTS: [u64; 10] = [
+        0,
+        1,
+        2,
+        8,
+        100,
+        4096,
+        1 << 17,
+        1 << 20,
+        1 << 40,
+        u64::MAX >> 8,
+    ];
+    let mut c = crate::__fuzz::Choices(data);
+    let (fields, columns) = fuzz_schema(&mut c);
+    // Pages anywhere in the file and what follows it, as often as they like.
+    let mut bytes = FILE.to_vec();
+    let start = bytes.len();
+    let patterns: [&[u8]; 4] = [&[0], &[1, 0, 0, 0, 0, 0, 0, 0], &[0xFF], &[2, 0, 0, 0]];
+    for p in patterns {
+        bytes.extend(p.iter().cycle().take(1 << 14));
+    }
+    // Offsets, each a thousand items after the one before.
+    bytes.extend((0..1_u64 << 11).flat_map(|k| (1000 * k).to_le_bytes()));
+    let mut first = 0_u64;
+    let clusters: Vec<Cluster> = (0..=c.below(3))
+        .map(|_| {
+            let entries = c.one_of(&COUNTS);
+            let cluster = Cluster {
+                first_entry: first,
+                entries,
+                columns: columns
+                    .iter()
+                    .map(|column| format::ColumnPages {
+                        pages: (0..c.one_of(&[0, 1, 1, 2, 40]))
+                            .map(|_| {
+                                let nbytes = c.one_of(&[0, 1, 64, 1 << 10, 1 << 14, 1 << 14]);
+                                // As many elements as fit, or any number.
+                                let fit = 8 * nbytes / u64::from(column.bits.max(1));
+                                let elements = match c.below(4) {
+                                    0 => c.one_of(&COUNTS),
+                                    _ => fit,
+                                };
+                                let at = u64::try_from(start + (c.below(5) << 14)).unwrap_or(0);
+                                format::Page {
+                                    elements,
+                                    checksum: false,
+                                    locator: format::Locator { offset: at, nbytes },
+                                }
+                            })
+                            .collect(),
+                        first_element: (c.below(8) != 0).then(|| c.one_of(&COUNTS)),
+                    })
+                    .collect(),
+            };
+            first = first.saturating_add(entries);
+            cluster
+        })
+        .collect();
+    let limits = crate::ReadLimits::untrusted().max_object_bytes(1 << 20);
+    let options = crate::ReadOptions::default().limits(limits);
+    let Ok(file) = File::from_source(bytes, options) else {
+        return;
+    };
+    let schema = format::Schema {
+        fields,
+        columns,
+        aliases: Vec::new(),
+    };
+    let ntuple = RNTuple {
+        file,
+        inner: Arc::new(Inner {
+            path: "nt".to_owned(),
+            name: "nt".to_owned(),
+            description: String::new(),
+            writer: String::new(),
+            version: [1, 0, 0, 0],
+            entries: first,
+            clusters: clusters
+                .iter()
+                .map(|c| c.first_entry..c.first_entry + c.entries)
+                .collect(),
+            model: Model::new(schema, clusters),
+        }),
+    };
+    let names: Vec<String> = ntuple
+        .fields()
+        .iter()
+        .map(|f| f.name().to_owned())
+        .collect();
+    for name in names {
+        let some = ntuple.num_entries().min(64);
+        for read in [ntuple.read(&name, 0..some), ntuple.read(&name, ..)] {
+            if let Ok(Column::Objects(values)) = read {
+                let takes: usize = values.iter().map(|v| streamer::weight(v).bytes).sum();
+                let most = usize::try_from(ntuple.file.read_budget()).unwrap_or(0);
+                assert!(takes <= most + (1 << 16), "{name} took {takes} bytes");
+            }
+        }
+    }
+}
+
 /// One page, for the fuzz targets.
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_page(column: u16, bits: u16, range: Option<(f64, f64)>, raw: &[u8], n: usize) {
@@ -1653,6 +1847,99 @@ mod tests {
             read += 1;
         }
         assert!(read > 10, "{read} fields");
+    }
+
+    /// What a read counts, to the byte: values, objects and their names,
+    /// strings, elements in no page, and pages whole.
+    #[test]
+    fn what_is_read_is_counted() {
+        let named = |name: &str, type_name: &str, parent: u32, role: u16| FieldRecord {
+            name: name.to_owned(),
+            type_name: type_name.to_owned(),
+            ..field(parent, role, 0)
+        };
+        let fields = vec![
+            named("record", "Rec", 0, RECORD),
+            named("a", "float", 0, LEAF),
+            named("bcd", "float", 0, LEAF),
+            named("text", "std::string", 3, LEAF),
+            named("variant", "V", 4, VARIANT),
+            named("x", "float", 4, LEAF),
+            named("late", "float", 6, LEAF),
+        ];
+        // Columns: the members, the text's offsets and characters, the
+        // variant's switch and its alternative, one whose only page holds
+        // elements 4 to 6.
+        let columns = vec![
+            column(1, 0x0C),
+            column(2, 0x0C),
+            column(3, 0x0F),
+            column(3, 0x02),
+            column(4, 0x10),
+            column(5, 0x0C),
+            column(6, 0x0C),
+        ];
+        let no_pages = format::ColumnPages {
+            pages: Vec::new(),
+            first_element: None,
+        };
+        let mut pages = vec![no_pages; 6];
+        pages.push(format::ColumnPages {
+            pages: vec![format::Page {
+                elements: 3,
+                checksum: false,
+                locator: format::Locator {
+                    offset: 0,
+                    nbytes: 12,
+                },
+            }],
+            first_element: Some(4),
+        });
+        let cluster = Cluster {
+            first_entry: 0,
+            entries: 10,
+            columns: pages,
+        };
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root");
+        let schema = Schema {
+            fields,
+            columns,
+            aliases: Vec::new(),
+        };
+        let ntuple = RNTuple {
+            file: File::open(path).expect("open"),
+            inner: Arc::new(Inner {
+                path: "nt".to_owned(),
+                name: "nt".to_owned(),
+                description: String::new(),
+                writer: String::new(),
+                version: [1, 0, 0, 0],
+                entries: 10,
+                clusters: core::iter::once(0..10).collect(),
+                model: Model::new(schema, vec![cluster]),
+            }),
+        };
+        let counted = |name: &str, range: Range<u64>| {
+            let reading = Reading {
+                ntuple: &ntuple,
+                left: Cell::new(u64::MAX),
+            };
+            let id = ntuple.get_field(name).expect(name).id;
+            reading.column(id, range).expect(name);
+            usize::try_from(u64::MAX - reading.left.get()).expect("small")
+        };
+        let (value, object) = (size_of::<Value>(), size_of::<DynObject>());
+        let member = size_of::<(String, Value)>();
+        // Three of ten elements: their number counts, not where they are.
+        let record = value + (object + 3) + (member + 1) + (member + 3) + 2 * (value + 4);
+        assert_eq!(counted("record", 2..5), 3 * record);
+        assert_eq!(counted("text", 2..5), 3 * size_of::<String>());
+        assert_eq!(counted("variant", 2..5), 3 * (value + 2 * value));
+        assert_eq!(counted("record.a", 2..5), 3 * 4);
+        // Three before the page, the page whole, two after it.
+        assert_eq!(counted("late", 1..9), 4 * 3 + 4 * 3 + 4 * 2);
+        assert_eq!(counted("late", 5..6), 4 * 3);
+        assert_eq!(counted("late", 8..9), 4);
     }
 
     /// The fields read recursively: ones nested too deep are refused before

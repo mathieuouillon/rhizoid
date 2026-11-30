@@ -662,6 +662,49 @@ mod tests {
         FileOffset::new(a)..FileOffset::new(b)
     }
 
+    /// A source of zeros that records what it is asked for.
+    struct Zeros(Mutex<Vec<u64>>);
+
+    impl AsyncReadAt for Zeros {
+        fn len(&self) -> BoxFuture<'_, io::Result<u64>> {
+            Box::pin(core::future::ready(Ok(10_000_000)))
+        }
+        fn read_at(&self, r: Range<FileOffset>) -> BoxFuture<'_, io::Result<Bytes>> {
+            let n = r.end.get() - r.start.get();
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(n);
+            let bytes = vec![0; usize::try_from(n).expect("small")];
+            Box::pin(core::future::ready(Ok(bytes.into())))
+        }
+    }
+
+    /// The first rounds fetch what is asked for, those after it ahead too,
+    /// but not past the end.
+    #[test]
+    fn many_rounds_fetch_ahead() {
+        let len = 10_000_000;
+        let zeros = Arc::new(Zeros(Mutex::new(Vec::new())));
+        let source: Arc<dyn AsyncReadAt> = Arc::<Zeros>::clone(&zeros);
+        let places: Vec<u64> = (0..20).map(|k| k * 100_000).chain([len - 10]).collect();
+        let read = drive(&source, len, Vec::new(), |s| {
+            for &p in &places {
+                s.read_at(at(p, p + 4))?;
+            }
+            s.read_at(at(0, 4))?;
+            Ok(())
+        });
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        let mut read = core::pin::pin!(read);
+        while read.as_mut().poll(&mut cx).is_pending() {}
+        let asked = zeros.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut wanted = vec![4; AHEAD_AFTER];
+        wanted.resize(20, AHEAD);
+        wanted.push(10);
+        assert_eq!(*asked, wanted);
+    }
+
     #[test]
     fn prefetched_serves_fetched_bytes_and_remembers_the_first_miss() {
         let p = Prefetched::new(100);

@@ -24,7 +24,8 @@ file's size does not justify.
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
 | Nested objects and collections | 64 deep | object decoder |
 | What an object decodes to, copies of referenced objects included | 64 MiB, plus 64 bytes for each byte of it | object decoder |
-| What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields |
+| What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
+| The dictionary of an xz stream | 64 MiB, the largest preset's | `compress` |
 | A compressed block | its declared size, for every codec | `compress` |
 | Irregularities recorded | 256 | diagnostics |
 | A class name after a tag | 4096 bytes | object decoder |
@@ -65,7 +66,7 @@ All of these were real, in this code, and each has a test:
 | fuzzing | RNTuple offsets, indices and ranges that overflow 64 bits | 1.2.0 |
 | review | unlimited recursion on deep RNTuple schemas and types | 1.2.1 |
 | fuzzing | key lists of any claimed size; xz and Zstandard blocks longer than declared | 1.2.2 |
-| fuzzing | an overflow in the xz decoder, on a crafted footer | 1.2.2 |
+| fuzzing | an overflow in the xz decoder, on a crafted footer (another decoder since) | 1.2.2 |
 | fuzzing | opening a file of thousands of tiny gaps asynchronously took seconds per kilobyte | 1.2.2 |
 | review | references expanding without bound | 1.2.2 |
 | review | objects and fields that expand when decoded: long class names, packed or repeated pages | 1.2.2 |
@@ -75,7 +76,8 @@ All of these were real, in this code, and each has a test:
 
 The pattern is instructive: fuzzers are excellent at single structures and weak at
 building a *chain* of consistent ones, which is what recursion needs. Since then, every
-recursive function has been reviewed for its bound.
+recursive function has been reviewed for its bound, and a fuzz target builds such chains
+on purpose.
 
 ## Checksums
 

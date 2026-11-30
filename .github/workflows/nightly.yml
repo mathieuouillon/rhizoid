@@ -133,6 +133,7 @@ jobs:
           - update_ops
           - sources_agree
           - xrootd_responses
+          - nested
     runs-on: ubuntu-latest
     name: fuzz ${{ matrix.target }}
     steps:

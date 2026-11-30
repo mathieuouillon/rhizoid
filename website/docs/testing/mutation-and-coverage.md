@@ -34,6 +34,10 @@ some that were bugs: code that no file in the tests reached, because ROOT had ne
 asked to write that kind of member. `root_members.root` and `root_ntuple_packed.root` exist
 for that reason.
 
+The limits of 1.2.2 went through it afterwards: some fifty mutants of the code that counts
+what a read decodes to survived, because the tests checked that *a* limit held and not how
+much was counted. They now check it to the byte.
+
 ## Coverage {#coverage}
 
 Line coverage of the whole suite, uproot included, is measured on every push with

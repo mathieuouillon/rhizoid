@@ -183,7 +183,7 @@ directions.
 - **Files written by uproot** are kept with their expected values.
 
 Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
-every night adds the other ROOT versions, 13 fuzz targets, a crash harness
+every night adds the other ROOT versions, 14 fuzz targets, a crash harness
 for updates and benchmarks.
 
 ## Contributing

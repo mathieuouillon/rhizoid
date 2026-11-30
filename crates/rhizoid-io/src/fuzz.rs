@@ -8,6 +8,47 @@ use crate::core::header::FileHeader;
 use crate::core::key::KeyHeader;
 use crate::core::time::Uuid;
 
+/// Choices made by the bytes of a fuzz input, zeros once they run out: what
+/// the targets of nested structures build them with.
+#[derive(Debug)]
+pub(crate) struct Choices<'a>(pub(crate) &'a [u8]);
+
+impl Choices<'_> {
+    pub(crate) fn byte(&mut self) -> u8 {
+        match self.0.split_first() {
+            Some((b, rest)) => {
+                self.0 = rest;
+                *b
+            }
+            None => 0,
+        }
+    }
+
+    /// A number below `n`.
+    pub(crate) fn below(&mut self, n: usize) -> usize {
+        usize::from(self.byte()) % n.max(1)
+    }
+
+    pub(crate) fn one_of<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())]
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Objects of generated classes: their own bases and members, collections
+/// of collections, long names; lists that refer to each other.
+pub fn nested_objects(data: &[u8]) {
+    crate::streamer::fuzz_nested(data);
+}
+
+/// An `RNTuple` of generated fields, columns and pages, read in full.
+pub fn nested_ntuple(data: &[u8]) {
+    crate::ntuple::fuzz_nested(data);
+}
+
 /// ROOT's compressed-block framing and codecs. The first four bytes are the
 /// claimed uncompressed size (capped at 16 MiB), the rest the blocks.
 pub fn decompress(data: &[u8]) {

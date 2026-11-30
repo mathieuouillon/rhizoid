@@ -21,6 +21,8 @@
 
 mod basket;
 mod objects;
+#[cfg(feature = "_fuzz")]
+pub(crate) use objects::fuzz_build;
 mod select;
 pub(crate) mod split;
 pub(crate) mod write;
@@ -1485,8 +1487,16 @@ impl Builder {
                 Ok(())
             }
             Kind::Objects { codec, out } => {
+                // Parsed once for all the entries.
+                let codec: &Codec = codec;
+                let parsed = match codec {
+                    Codec::Typed(t) | Codec::Elements { item: t } => {
+                        Some(streamer::CppType::parse(t))
+                    }
+                    _ => None,
+                };
                 for e in lo..hi {
-                    let v = decode_entry(basket, e, codec, &mut self.cx)?;
+                    let v = decode_entry(basket, e, codec, parsed.as_ref(), &mut self.cx)?;
                     self.cx.spend(streamer::weight(&v).bytes)?;
                     out.push(v);
                 }
@@ -1673,6 +1683,13 @@ fn push_bits(
     Builder::append(values, Array::U32(out))
 }
 
+/// The parsed type of a codec that has one.
+fn item_type<'a, 't>(
+    parsed: Option<&'a streamer::CppType<'t>>,
+) -> Result<&'a streamer::CppType<'t>> {
+    parsed.ok_or_else(|| Error::malformed("entries of no type"))
+}
+
 /// Decodes entry `e` as one value, with a fresh class-tag map: class tags
 /// count from the start of the basket buffer, and ROOT resets the map for
 /// every entry.
@@ -1680,6 +1697,7 @@ fn decode_entry(
     basket: &basket::Basket,
     e: usize,
     codec: &Codec,
+    parsed: Option<&streamer::CppType<'_>>,
     cx: &mut DecodeCx,
 ) -> Result<Value> {
     let bytes = basket.entry(e)?;
@@ -1693,7 +1711,7 @@ fn decode_entry(
     }
     let value = match codec {
         Codec::Object(class) => Value::Object(Box::new(decoder.object(&mut reader, class)?)),
-        Codec::Typed(t) => decoder.value_of_type(&mut reader, t, true)?,
+        Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
         Codec::Pointer => decoder.object_any(&mut reader)?,
         Codec::Members { class, version } => Value::Object(Box::new(decoder.object_members(
             &mut reader,
@@ -1762,12 +1780,13 @@ fn decode_entry(
             }
             Value::List(arrays)
         }
-        Codec::Elements { item } => {
+        Codec::Elements { .. } => {
+            let item = item_type(parsed)?;
             let mut items = Vec::new();
             if reader.remaining() > 0 {
                 reader.skip(6)?; // byte count and version
                 while reader.remaining() > 0 {
-                    items.push(decoder.value_of_type(&mut reader, item, false)?);
+                    items.push(decoder.value_of(&mut reader, item, false)?);
                 }
             }
             Value::List(items)
@@ -1852,6 +1871,38 @@ pub(crate) fn fuzz_basket(data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A collection stored element by element: none in an empty entry, which
+    /// has no header either.
+    #[test]
+    fn elements_read_to_the_end_of_their_entry() {
+        let mut data = vec![0; 6]; // a byte count and a version
+        data.extend_from_slice(&[2, b'a', b'b', 0]); // two strings
+        let basket = basket::Basket {
+            entries: 2,
+            offsets: Some(vec![0, 0, data.len()]),
+            data,
+            entry_size: 0,
+            uncompressed: 10,
+            key_len: 0,
+        };
+        let mut cx = DecodeCx {
+            set: Arc::default(),
+            on_mismatch: OnMismatch::Fail,
+            diagnostics: Vec::new(),
+            counts: std::collections::VecDeque::new(),
+            left: 1000,
+        };
+        let codec = Codec::Elements {
+            item: "string".to_owned(),
+        };
+        let parsed = streamer::CppType::parse("string");
+        let mut entry =
+            |e| decode_entry(&basket, e, &codec, Some(&parsed), &mut cx).expect("entry");
+        assert_eq!(entry(0), Value::List(Vec::new()));
+        let text = |s: &str| Value::String(s.to_owned());
+        assert_eq!(entry(1), Value::List(vec![text("ab"), text("")]));
+    }
 
     /// Jagged values of every on-disk size, a packed `Float16_t`'s 3 bytes
     /// included: entries of 1, 0 and 2 values.
