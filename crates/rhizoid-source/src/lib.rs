@@ -605,6 +605,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A large read that the file holds is served, to its last byte.
+    #[test]
+    fn large_file_reads_inside_the_file_are_served() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-source-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        let path = dir.join("big.bin");
+        let len: usize = (2 << 20) + 3;
+        let data: Vec<u8> = (0..len).map(|i| i.to_le_bytes()[0]).collect();
+        std::fs::write(&path, &data).expect("write");
+        let f = std::fs::File::open(&path).expect("open");
+        let len = u64::try_from(len).expect("len");
+        assert_eq!(&f.read_at(off(0)..off(len)).expect("all of it")[..], data);
+        assert_eq!(
+            f.read_at(off(1)..off(len)).expect("to the end").len(),
+            data.len() - 1
+        );
+        assert!(f.read_at(off(0)..off(len + 1)).is_err());
+        drop(f);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn file_offsets_convert_and_check() {
         assert_eq!(u64::from(off(42)), 42);
