@@ -178,9 +178,9 @@ fn a_failed_update_changes_nothing() {
     })
     .expect_err("body error");
     assert!(e.to_string().contains("the body failed"), "{e}");
+    // What the update appended is given back: the file is as it was.
     let after = std::fs::read(&path).expect("read");
-    // Only bytes past the old end may have been written.
-    assert_eq!(&after[..original.len()], &original[..]);
+    assert_eq!(after, original);
     assert_eq!(dump(&path), before);
     // Dropping an uncommitted WritableFile does the same.
     let mut w = WritableFile::update(&path).expect("open");
@@ -577,6 +577,81 @@ fn copy_on_write_replaces_the_file() {
 /// A long file name pushes the root directory record across a 512-byte
 /// sector: it cannot be committed in place, so only `copy_on_write` may
 /// update the file.
+/// A file updated many times reuses the space its updates free: it stays
+/// near the size of the same content written at once, every update's key
+/// list and free list notwithstanding.
+#[test]
+fn many_updates_reuse_the_space_they_free() {
+    let h = Hist1::<f64>::new("h", "t", Axis::uniform(4, 0.0, 1.0).expect("axis"));
+    let log = out("log.root");
+    rhizoid_io::create(&log, |f| f.put("h0", &h)).expect("create");
+    for i in 1..=120 {
+        rhizoid_io::update(&log, |f| f.put(&format!("h{i}"), &h)).expect("update");
+    }
+    let once = out("once.root");
+    rhizoid_io::create(&once, |f| {
+        for i in 0..=120 {
+            f.put(&format!("h{i}"), &h)?;
+        }
+        Ok::<(), rhizoid_io::Error>(())
+    })
+    .expect("create");
+    let (log_len, once_len) = (
+        std::fs::metadata(&log).expect("log").len(),
+        std::fs::metadata(&once).expect("once").len(),
+    );
+    assert!(
+        log_len < 2 * once_len,
+        "{log_len} bytes after 120 updates, {once_len} written at once"
+    );
+    let file = File::open(&log).expect("open");
+    assert_eq!(file.diagnostics().len(), 0, "{:?}", file.diagnostics());
+    let report = file.check().expect("check");
+    assert!(report.is_ok(), "{report:?}");
+    // Every record is one the file refers to: 121 objects, the file's own,
+    // the key list, the class descriptions and the free list.
+    assert_eq!(report.records, 121 + 4, "{report:?}");
+    for i in [0, 1, 60, 120] {
+        let back: Hist1<f64> = file.get(&format!("h{i}")).expect("read");
+        assert_eq!(back.values().len(), 4, "h{i}");
+    }
+}
+
+/// A failed `copy_on_write` update leaves no copy behind, and a successful
+/// one leaves the file as private as it was.
+#[test]
+fn copy_on_write_keeps_permissions_and_cleans_up() {
+    let path = copy_of("root_dirs.root", "private.root");
+    let copy = path.with_file_name(".private.root.rhizoid-update");
+    let options = UpdateOptions::default().copy_on_write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    }
+    let before = dump(&path);
+    rhizoid_io::update_with(&path, options, |f| {
+        f.put("x", &Named::new("x", "never committed"))?;
+        Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
+    })
+    .expect_err("body error");
+    assert!(!copy.exists(), "the copy of a failed update is left");
+    assert_eq!(dump(&path), before);
+
+    rhizoid_io::update_with(&path, options, |f| {
+        f.put("x", &Named::new("x", "committed"))
+    })
+    .expect("update");
+    assert!(!copy.exists());
+    assert!(dump(&path).contains("NAMED x committed"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
 #[test]
 fn records_across_sectors_need_copy_on_write() {
     let path = out(&format!("{}.root", "l".repeat(170)));

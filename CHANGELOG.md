@@ -2,6 +2,37 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+- **Fixed — a crafted file that exhausted the reader on `File::open`:** an
+  unclosed file whose tail is gap markers was recovered a step for each
+  marker, each kept: a 32 MB file took 3.6 GB and ten seconds. A gap shorter
+  than its marker now ends the walk, gaps that touch are one, steps are not
+  kept, and the walker reads ahead instead of twice for each record.
+- **Fixed:** sizes read from a file (`fNbytesKeys`, `fNbytesInfo`, a key's
+  `Nbytes`) are compared with the file's length before the source is asked
+  for them; a local file refuses a large range past its end before
+  allocating; a compressed record reserves room as its blocks are found, not
+  the size it claims.
+- **Fixed:** `File::check` no longer takes time in proportion to records
+  times free segments.
+- **Changed:** an update reuses the space the file lists as free, and frees
+  the free list its commit wrote: a file updated 400 times was 59 times the
+  size of its content, and is now twice it, with no record left that
+  nothing refers to. One more
+  `sync` ends an update that freed something.
+- **Fixed:** a `copy_on_write` update gave the file the default permissions
+  (`0600` became `0644`); the copy is now created private and given the
+  original's. Its copy is removed when the update fails, and a failed update
+  in place gives back the bytes it appended.
+- **Fixed:** an update that locks a file another `copy_on_write` update has
+  just replaced opens the new one, instead of updating a file no name
+  refers to any more (Unix).
+- **Added:** `io::HttpPool::with_client`, a pool over your own
+  `reqwest::blocking::Client` (credentials, proxies, certificates).
+- **Changed:** a directory's keys are read from the source once for each
+  file, and a key is found by bisection, not by a scan of the directory.
+
 ## 1.2.3 — 2026-11-30
 
 - **Changed:** LZMA is read by lzma-rust2, which wrote it already, instead of

@@ -101,15 +101,6 @@ impl KeyHeader {
         self.obj_len > self.data_len()
     }
 
-    /// The bytes of the whole record.
-    pub(crate) fn record_range(&self) -> std::ops::Range<FileOffset> {
-        let end = self
-            .seek_key
-            .checked_add(u64::from(self.nbytes))
-            .unwrap_or(self.seek_key);
-        self.seek_key..end
-    }
-
     /// Whether the key holds a directory. ROOT stores `TDirectoryFile` keys
     /// with the class name `TDirectory`.
     pub(crate) fn is_directory(&self) -> bool {

@@ -127,8 +127,10 @@ every filesystem. It needs room for a second copy while it runs.
 ## What an update cannot do
 
 - It does not delete or overwrite objects. New cycles hide old ones.
-- It does not give space back. What it replaced is listed as free inside the
-  file, for later writers (ROOT included) to reuse.
+- It does not shrink a file. What it replaced is listed as free inside the
+  file, and later updates (ROOT's included) write into that space.
+- It does not keep a `File` opened before it valid: open the file again
+  after an update.
 - It does not repair a file that was not closed (`Unsupported`). Read it,
   and write a new one.
 

@@ -96,6 +96,15 @@ impl WriteOptions {
     }
 }
 
+/// Where a record may be written.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Place {
+    /// In free space if some holds it, else at the end of the file.
+    Anywhere,
+    /// At the end of the file (the free list, which says where that is).
+    End,
+}
+
 /// A directory of a file being written: its record, its keys, and whether
 /// this session changed it.
 #[derive(Clone, Debug)]
@@ -568,7 +577,9 @@ impl WritableFile {
     /// Whether a record was in the file before this update (always false
     /// for a new file).
     pub(crate) fn is_old(&self, at: FileOffset) -> bool {
-        self.update.as_ref().is_some_and(|u| at < u.old_end)
+        self.update
+            .as_ref()
+            .is_some_and(|u| at < u.old_end && !u.reused.contains(&at))
     }
 
     /// Removes a key from a directory (an older cycle replaced by this
@@ -906,7 +917,8 @@ impl WritableFile {
         Ok(())
     }
 
-    /// Appends a record at the end of the file and returns its key.
+    /// Writes a record and returns its key: at the end of the file or, in
+    /// an update, in space the file lists as free.
     #[expect(clippy::too_many_arguments, reason = "a key's fields")]
     fn append_record(
         &mut self,
@@ -918,15 +930,52 @@ impl WritableFile {
         compression: Compression,
         cycle: i16,
     ) -> Result<KeyHeader> {
+        self.write_record(
+            dir,
+            class,
+            name,
+            title,
+            object,
+            compression,
+            cycle,
+            Place::Anywhere,
+        )
+    }
+
+    /// Writes a record at `place` and returns its key.
+    #[expect(clippy::too_many_arguments, reason = "a key's fields")]
+    fn write_record(
+        &mut self,
+        dir: usize,
+        class: &str,
+        name: &str,
+        title: &str,
+        object: &[u8],
+        compression: Compression,
+        cycle: i16,
+        place: Place,
+    ) -> Result<KeyHeader> {
         let stored = compress::compress(compression, object)?;
         let data = stored.as_deref().unwrap_or(object);
         let obj_len = u32::try_from(object.len())
             .map_err(|_| Error::new(ErrorKind::LimitExceeded, "object too large"))?;
         let data_len = u32::try_from(data.len())
             .map_err(|_| Error::new(ErrorKind::LimitExceeded, "object too large"))?;
+        // A record in free space has a key of the form its callers
+        // counted on, that of the end of the file.
+        let large = self.end.is_large();
+        let hole = match (place, self.update.as_mut()) {
+            (Place::Anywhere, Some(u)) => {
+                u32::try_from(KeyHeader::encoded_len(class, name, title, large))
+                    .ok()
+                    .and_then(|key_len| key_len.checked_add(data_len))
+                    .and_then(|nbytes| u.take_free(nbytes, large))
+            }
+            _ => None,
+        };
         let key = KeyHeader::for_record(
             KeyForm::ByPosition,
-            self.end,
+            hole.map_or(self.end, |(at, _)| at),
             self.dirs[dir].record.seek_dir,
             class,
             name,
@@ -939,7 +988,19 @@ impl WritableFile {
         let mut w = WBuffer::new();
         key.encode(&mut w)?;
         w.write_bytes(data);
-        self.write_at_end(&w.into_inner(), key.nbytes)?;
+        match hole {
+            None => self.write_at_end(&w.into_inner(), key.nbytes)?,
+            Some((at, rest)) => {
+                self.sink.write_all_at(at, &w.into_inner())?;
+                // What is left of the segment is a gap again.
+                if let (Ok(rest), Some(after)) =
+                    (i32::try_from(rest), at.checked_add(u64::from(key.nbytes)))
+                    && rest > 0
+                {
+                    self.sink.write_all_at(after, &(-rest).to_be_bytes())?;
+                }
+            }
+        }
         Ok(key)
     }
 
@@ -1086,7 +1147,7 @@ impl WritableFile {
         all[last] = tail(free_end);
         let mut w = WBuffer::new();
         encode_free_list(&all, &mut w)?;
-        let key = self.append_record(
+        let key = self.write_record(
             0,
             "TFile",
             &name,
@@ -1094,6 +1155,7 @@ impl WritableFile {
             &w.into_inner(),
             Compression::NONE,
             1,
+            Place::End,
         )?;
         debug_assert_eq!(self.end, free_end, "free-list fixed point");
         Ok((

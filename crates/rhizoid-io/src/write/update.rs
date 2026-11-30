@@ -15,6 +15,13 @@
 //! `StreamerInfo`, free list, replaced tree cycles) is listed as free only
 //! after that, by a second header write that can only lose it (a leak),
 //! never give it away while it is referenced.
+//!
+//! Space the old file lists as free, where the records bear it out, is
+//! reused: an object, a key list or the class descriptions goes into the
+//! first free segment that holds it, and what is left of the segment is
+//! marked as a gap again. The old file refers to none of it, so it reads
+//! as before; a file updated many times stays near the size of what it
+//! holds.
 
 use std::path::{Path, PathBuf};
 
@@ -90,10 +97,54 @@ pub(crate) struct UpdateState {
     pub(crate) freed: Vec<(FileOffset, u32)>,
     /// The class descriptions the file has, by name and version.
     pub(crate) old_infos: Vec<(String, i32)>,
+    /// Where this session wrote into space the old file listed as free:
+    /// before the old end, yet not the old file's.
+    pub(crate) reused: Vec<FileOffset>,
     /// For `copy_on_write`: the copy being updated and the original.
     pub(crate) rename: Option<(PathBuf, PathBuf)>,
+    /// The size of the file updated in place, until its header is written:
+    /// an update abandoned before that gives back what it appended.
+    undo: Option<u64>,
     /// The locked original (released when the update ends).
     lock: Option<LockGuard>,
+}
+
+impl UpdateState {
+    /// Takes `nbytes` from the first free segment that holds them, for a
+    /// record whose key has the form of `large`: where they are, and how
+    /// many bytes of the segment are left after them (none, or enough for
+    /// a gap marker).
+    pub(crate) fn take_free(&mut self, nbytes: u32, large: bool) -> Option<(FileOffset, u32)> {
+        let n = u64::from(nbytes);
+        let (i, rest) = self.free.iter().enumerate().find_map(|(i, s)| {
+            let len = (s.last.get() - s.first.get()).checked_add(1)?;
+            let rest = u32::try_from(len.checked_sub(n)?).ok()?;
+            (s.first.is_large() == large
+                && (rest == 0 || (rest >= 4 && i32::try_from(rest).is_ok())))
+            .then_some((i, rest))
+        })?;
+        let at = self.free.get(i)?.first;
+        if rest == 0 {
+            self.free.remove(i);
+        } else if let Some(s) = self.free.get_mut(i) {
+            s.first = at.checked_add(n)?;
+        }
+        self.reused.push(at);
+        Some((at, rest))
+    }
+}
+
+/// An update that ends without being committed leaves no trace: the copy
+/// of a `copy_on_write` update is removed, and a file updated in place
+/// gets its size back.
+impl Drop for UpdateState {
+    fn drop(&mut self) {
+        if let Some((copy, _)) = self.rename.take() {
+            let _ = std::fs::remove_file(copy);
+        } else if let (Some(len), Some(lock)) = (self.undo, self.lock.as_ref()) {
+            let _ = lock.0.set_len(len);
+        }
+    }
 }
 
 /// Holds the file's lock, and releases it explicitly when dropped: on Unix
@@ -114,32 +165,78 @@ fn locked() -> Error {
     )
 }
 
+/// Whether `file`, just locked, is still the file at `path`: a
+/// `copy_on_write` update that ended meanwhile renamed another one there,
+/// and an update of this one would be lost with it.
+#[cfg(unix)]
+fn still_there(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (held, named) = (file.metadata()?, std::fs::metadata(path)?);
+    Ok(held.dev() == named.dev() && held.ino() == named.ino())
+}
+
+/// Elsewhere a file open here cannot be replaced by a rename.
+#[cfg(not(unix))]
+fn still_there(_: &std::fs::File, _: &Path) -> std::io::Result<bool> {
+    Ok(true)
+}
+
+/// Opens and locks the file at `path`.
+fn lock(path: &Path) -> Result<std::fs::File> {
+    // A file replaced between its opening and its locking is opened again;
+    // writers that keep replacing it are, to this one, a lock.
+    for _ in 0..8 {
+        let original = std::fs::File::options().read(true).write(true).open(path)?;
+        match original.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(locked()),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        if still_there(&original, path)? {
+            return Ok(original);
+        }
+    }
+    Err(locked())
+}
+
+/// Creates the copy a `copy_on_write` update works on, readable by no one
+/// else until it has the original's permissions.
+fn create_copy(copy: &Path, original: &std::fs::File) -> Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.read(true).write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let sink = options.open(copy)?;
+    // The copy replaces the original: it is as private, or as shared.
+    sink.set_permissions(original.metadata()?.permissions())?;
+    Ok(sink)
+}
+
 /// Opens `path` for update.
 pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> {
     // The original is locked for the whole session, whichever file is
     // written.
-    let original = std::fs::File::options().read(true).write(true).open(path)?;
-    match original.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Err(locked()),
-        Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-    }
+    let original = lock(path)?;
     if options.copy_on_write {
         let name = path
             .file_name()
             .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
         let copy = path.with_file_name(format!(".{name}.rhizoid-update"));
         // Copied through the locked handle (Windows keeps others out).
-        let mut sink = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&copy)?;
-        std::io::copy(&mut &original, &mut sink)?;
-        sink.sync_all()?;
-        let reader = crate::File::open_with(&copy, strict())?;
-        let mut file = open_sink(reader, Box::new(sink), options, true)?;
+        let prepared = (|| {
+            let mut sink = create_copy(&copy, &original)?;
+            std::io::copy(&mut &original, &mut sink)?;
+            sink.sync_all()?;
+            let reader = crate::File::open_with(&copy, strict())?;
+            open_sink(reader, Box::new(sink), options, true)
+        })();
+        let mut file = match prepared {
+            Ok(file) => file,
+            Err(e) => {
+                let _ = std::fs::remove_file(&copy);
+                return Err(e);
+            }
+        };
         if let Some(u) = file.update.as_mut() {
             u.rename = Some((copy, path.to_path_buf()));
             u.lock = Some(LockGuard(original));
@@ -148,10 +245,12 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
     }
     // Reads and writes go through the locked handle: Windows' locks keep
     // every other handle out.
+    let len = original.metadata()?.len();
     let reader = crate::File::from_source(original.try_clone()?, strict())?;
     let sink = original.try_clone()?;
     let mut file = open_sink(reader, Box::new(sink), options, false)?;
     if let Some(u) = file.update.as_mut() {
+        u.undo = Some(len);
         u.lock = Some(LockGuard(original));
     }
     Ok(file)
@@ -196,25 +295,27 @@ pub(crate) fn open_sink(
     // The free list, checked against the records: an interior segment is
     // kept only where the walk finds a gap (ROOT marks freed space).
     let old_free = reader.free_list()?;
-    let (steps, _) = walk(source, begin, header.end, &[]);
     let mut gaps = Vec::new();
     let mut at = begin.get();
-    for s in steps {
-        match s {
-            Step::Gap { len } => {
-                gaps.push((at, at + len));
-                at += len;
-            }
-            Step::Record(k) => at += u64::from(k.nbytes),
+    walk(source, begin, header.end, &[], &mut |s| match s {
+        Step::Gap { len } => {
+            gaps.push((at, at.saturating_add(len)));
+            at = at.saturating_add(len);
         }
-    }
+        Step::Record(k) => at = at.saturating_add(u64::from(k.nbytes)),
+    });
+    // Gaps come in file order: the one a segment starts in is found by
+    // bisection.
+    let in_a_gap = |s: &FreeSegment| {
+        gaps.partition_point(|&(a, _)| a <= s.first.get())
+            .checked_sub(1)
+            .and_then(|i| gaps.get(i))
+            .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
+    };
     let free = old_free
         .iter()
         .filter(|s| s.last < header.end)
-        .filter(|s| {
-            gaps.iter()
-                .any(|&(a, b)| a <= s.first.get() && s.last.get() < b)
-        })
+        .filter(|s| in_a_gap(s))
         .copied()
         .collect();
 
@@ -264,7 +365,9 @@ pub(crate) fn open_sink(
             free,
             freed: Vec::new(),
             old_infos,
+            reused: Vec::new(),
             rename: None,
+            undo: None,
             lock: None,
             reader,
         })),
@@ -313,6 +416,9 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
     }
     if !file.dirs[0].dirty {
         // Nothing was added: the file stays as it is.
+        if let Some(u) = file.update.as_mut() {
+            u.undo = None;
+        }
         return finish_rename(&mut file);
     }
 
@@ -432,11 +538,16 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
     };
     let (seek_free, nbytes_free, nfree) = file.write_free_list(&free)?;
     freed(&mut file, old_free.0, old_free.1);
+    let commit_list = (seek_free, nbytes_free);
 
     // PREPARE 6: every byte above is durable.
     sync(&mut file)?;
 
-    // COMMIT 7: the header, then 8: the root directory record.
+    // COMMIT 7: the header, then 8: the root directory record. From here
+    // on the file keeps what was appended to it, whatever happens.
+    if let Some(u) = file.update.as_mut() {
+        u.undo = None;
+    }
     let header = file.header(seek_free, nbytes_free, seek_info, nbytes_info, nfree)?;
     file.sink.write_all_at(FileOffset::new(0), &header)?;
     sync(&mut file)?;
@@ -447,7 +558,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
     sync(&mut file)?;
 
     // AFTER 9: what this session made garbage is free.
-    release(&mut file, &free, seek_info, nbytes_info)?;
+    release(&mut file, &free, seek_info, nbytes_info, commit_list)?;
     finish_rename(&mut file)
 }
 
@@ -538,58 +649,85 @@ fn streamer_info_union(file: &mut WritableFile) -> Result<(FileOffset, u32)> {
     Ok((key.seek_key, key.nbytes))
 }
 
-/// After the commit: marks what this session made garbage as free space
-/// (ROOT's gap markers) and lists it in a new free list, which a second
-/// header write makes current.
-fn release(
-    file: &mut WritableFile,
-    free: &[FreeSegment],
-    seek_info: FileOffset,
-    nbytes_info: u32,
-) -> Result<()> {
-    let Some(u) = file.update.as_ref() else {
-        return Ok(());
-    };
-    let mut segments: Vec<FreeSegment> = free.to_vec();
-    for &(at, n) in &u.freed {
-        segments.push(FreeSegment {
-            first: at,
-            last: FileOffset::new(at.get() + u64::from(n) - 1),
-        });
-    }
+/// Free segments sorted, those that overlap or touch merged.
+fn merge(mut segments: Vec<FreeSegment>) -> Vec<FreeSegment> {
     segments.sort_by_key(|s| s.first);
     let mut merged: Vec<FreeSegment> = Vec::new();
     for s in segments {
         match merged.last_mut() {
-            Some(m) if s.first.get() <= m.last.get() + 1 => {
+            Some(m) if s.first.get() <= m.last.get().saturating_add(1) => {
                 m.last = m.last.max(s.last);
             }
             _ => merged.push(s),
         }
     }
+    merged
+}
+
+/// Writes ROOT's gap marker, a negative size, at the start of a free
+/// segment, so that record walkers (ROOT's and ours) skip it.
+fn mark(file: &mut WritableFile, s: &FreeSegment) -> Result<()> {
+    let len = s.last.get() - s.first.get() + 1;
+    if let Ok(n) = i32::try_from(len)
+        && len >= 4
+    {
+        file.sink.write_all_at(s.first, &(-n).to_be_bytes())?;
+    }
+    Ok(())
+}
+
+/// After the commit: marks what this session made garbage as free space
+/// and lists it in a new free list, which a second header write makes
+/// current. The list the commit wrote (`commit_list`) is garbage from then
+/// on: the new one lists it too, and it is marked last, once nothing
+/// refers to it.
+fn release(
+    file: &mut WritableFile,
+    free: &[FreeSegment],
+    seek_info: FileOffset,
+    nbytes_info: u32,
+    commit_list: (FileOffset, u32),
+) -> Result<()> {
+    let Some(u) = file.update.as_ref() else {
+        return Ok(());
+    };
+    let segment = |at: FileOffset, n: u32| FreeSegment {
+        first: at,
+        last: FileOffset::new(at.get() + u64::from(n).max(1) - 1),
+    };
+    let mut segments: Vec<FreeSegment> = free.to_vec();
+    segments.extend(u.freed.iter().map(|&(at, n)| segment(at, n)));
+    let merged = merge(segments);
     if merged == free {
         return Ok(());
     }
-    // Gap markers: a negative size at the start of each free segment, so
-    // that record walkers (ROOT's and ours) skip it.
     for s in &merged {
-        let len = s.last.get() - s.first.get() + 1;
-        if let Ok(n) = i32::try_from(len)
-            && len >= 4
-        {
-            file.sink.write_all_at(s.first, &(-n).to_be_bytes())?;
-        }
+        mark(file, s)?;
     }
-    let (seek, nbytes, nfree) = file.write_free_list(&merged)?;
+    let old_list = segment(commit_list.0, commit_list.1);
+    let mut all = merged;
+    all.push(old_list);
+    let all = merge(all);
+    let (seek, nbytes, nfree) = file.write_free_list(&all)?;
     sync(file)?;
     let header = file.header(seek, nbytes, seek_info, nbytes_info, nfree)?;
     file.sink.write_all_at(FileOffset::new(0), &header)?;
-    sync(file)
+    sync(file)?;
+    // Lost, this write leaks the old list's bytes and nothing else: the
+    // next update finds a record where a gap is listed, and leaves it.
+    if let Some(s) = all
+        .iter()
+        .find(|s| s.first <= old_list.first && old_list.last <= s.last)
+    {
+        mark(file, s)?;
+        sync(file)?;
+    }
+    Ok(())
 }
 
 /// For `copy_on_write`: the updated copy replaces the original.
 fn finish_rename(file: &mut WritableFile) -> Result<()> {
-    let Some((copy, original)) = file.update.as_mut().and_then(|u| u.rename.take()) else {
+    let Some((copy, original)) = file.update.as_ref().and_then(|u| u.rename.clone()) else {
         return Ok(());
     };
     sync(file)?;
@@ -599,6 +737,10 @@ fn finish_rename(file: &mut WritableFile) -> Result<()> {
         u.lock = None;
     }
     std::fs::rename(&copy, &original)?;
+    // The copy is the file now: nothing is left to remove.
+    if let Some(u) = file.update.as_mut() {
+        u.rename = None;
+    }
     #[cfg(unix)]
     std::fs::File::open(folder(&original))?.sync_all()?;
     Ok(())
@@ -823,7 +965,7 @@ mod tests {
             );
         }
         let end = f2.header().end;
-        let (steps, stopped) = walk(&b2, f2.header().begin(), end, &[]);
+        let (steps, stopped) = crate::core::walk::walk_all(&b2, f2.header().begin(), end, &[]);
         assert!(stopped.is_none(), "{stopped:?}");
         let mut gaps = Vec::new();
         let mut at = f2.header().begin().get();

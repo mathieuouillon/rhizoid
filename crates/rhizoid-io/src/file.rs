@@ -1,6 +1,7 @@
 //! Reading: [`File`], [`Directory`], [`KeyInfo`].
 
 use core::fmt;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -92,6 +93,28 @@ impl ReadOptions {
 const OBJECTS_PER_READ: u64 = 8;
 const DECODED_PER_BYTE: u64 = 64;
 
+/// Reads `len` bytes at `at`, once the source is known to hold them: a size
+/// read from a file is a claim, and a source may allocate what it is asked
+/// for before it finds the end.
+pub(crate) fn fetch(
+    source: &dyn ReadAt,
+    at: FileOffset,
+    len: u64,
+    file_len: u64,
+) -> Result<bytes::Bytes> {
+    match at.checked_add(len) {
+        Some(end) if end.get() <= file_len => Ok(source.read_at(at..end)?),
+        _ => Err(Error::new(
+            ErrorKind::UnexpectedEof,
+            format!("{len} bytes at {at} are past the end of the file ({file_len} bytes)"),
+        )
+        .with_context(Context::Offset(at))),
+    }
+}
+
+/// The most directories a file remembers the keys of.
+const MAX_CACHED_DIRS: usize = 1024;
+
 /// An open ROOT file. Cheap to clone; `Send + Sync`; reads take `&self`.
 #[derive(Clone)]
 pub struct File {
@@ -101,12 +124,71 @@ pub struct File {
     source: Arc<dyn ReadAt>,
 }
 
+/// The keys of a directory, in file order, and (once a key is looked up)
+/// their order by name and cycle.
+pub(crate) struct KeyList {
+    keys: Vec<KeyHeader>,
+    by_name: OnceLock<Vec<u32>>,
+}
+
+impl KeyList {
+    fn new(keys: Vec<KeyHeader>) -> Self {
+        Self {
+            keys,
+            by_name: OnceLock::new(),
+        }
+    }
+
+    /// The key of `name`: of that cycle (the first in the file, if several
+    /// have it), or of the highest cycle (the last in the file).
+    fn find(&self, name: &str, cycle: Option<u16>) -> Option<&KeyHeader> {
+        let order = self.by_name.get_or_init(|| {
+            let mut order: Vec<u32> =
+                (0..u32::try_from(self.keys.len()).unwrap_or(u32::MAX)).collect();
+            order.sort_by_key(|&i| {
+                let k = self.at(i);
+                (
+                    k.map(|k| k.name.as_str()),
+                    k.map(|k| k.cycle.unsigned_abs()),
+                    i,
+                )
+            });
+            order
+        });
+        let name_of = |i: &u32| self.at(*i).map_or("", |k| k.name.as_str());
+        let lo = order.partition_point(|i| name_of(i) < name);
+        let hi = order.partition_point(|i| name_of(i) <= name);
+        let same = order.get(lo..hi)?;
+        match cycle {
+            Some(c) => same
+                .iter()
+                .filter_map(|&i| self.at(i))
+                .find(|k| k.cycle.unsigned_abs() == c),
+            None => same.last().and_then(|&i| self.at(i)),
+        }
+    }
+
+    fn at(&self, i: u32) -> Option<&KeyHeader> {
+        self.keys.get(usize::try_from(i).ok()?)
+    }
+}
+
+impl core::ops::Deref for KeyList {
+    type Target = [KeyHeader];
+    fn deref(&self) -> &[KeyHeader] {
+        &self.keys
+    }
+}
+
 struct Inner {
     len: u64,
     header: FileHeader,
     name: String,
     title: String,
-    root: Arc<Vec<KeyHeader>>,
+    root: Arc<KeyList>,
+    /// The keys of the subdirectories opened so far, by where each
+    /// directory's key is: a path is not walked from the disk twice.
+    dirs: Mutex<HashMap<FileOffset, Arc<KeyList>>>,
     options: ReadOptions,
     diagnostics: Mutex<Vec<Diagnostic>>,
     streamers: OnceLock<Arc<StreamerSet>>,
@@ -218,7 +300,7 @@ impl File {
         // the root directory record.
         let begin = header.begin();
         let file_rec_len = u64::from(header.nbytes_name) + 60;
-        let rec = source.read_at(begin..begin.checked_add(file_rec_len).unwrap_or(begin))?;
+        let rec = fetch(&*source, begin, file_rec_len, len)?;
         let mut r = RBuffer::new(&rec, 0).at(begin);
         KeyHeader::decode(&mut r).context(Context::Offset(begin))?;
         let name = r.read_string()?;
@@ -261,7 +343,8 @@ impl File {
                 header,
                 name,
                 title,
-                root: Arc::new(keys),
+                root: Arc::new(KeyList::new(keys)),
+                dirs: Mutex::new(HashMap::new()),
                 options,
                 diagnostics: Mutex::new(diagnostics),
                 streamers: OnceLock::new(),
@@ -427,9 +510,7 @@ impl File {
             StreamerSet::default()
         } else {
             let at = h.seek_info;
-            let rec = self
-                .source
-                .read_at(at..at.checked_add(u64::from(h.nbytes_info)).unwrap_or(at))?;
+            let rec = fetch(&*self.source, at, u64::from(h.nbytes_info), self.inner.len)?;
             let key = KeyHeader::decode(&mut RBuffer::new(&rec, 0).at(at))?;
             let data = self.read_object(&key, "StreamerInfo")?;
             let (infos, diagnostics) = streamer::decode_list(&data, u32::from(key.key_len))
@@ -462,7 +543,13 @@ impl File {
             ))
             .context(Context::Key(path.to_owned()));
         }
-        let rec = self.source.read_at(key.record_range())?;
+        let rec = fetch(
+            &*self.source,
+            key.seek_key,
+            u64::from(key.nbytes),
+            self.inner.len,
+        )
+        .context(Context::Key(path.to_owned()))?;
         let data = rec
             .get(usize::from(key.key_len)..)
             .ok_or_else(|| Error::malformed("record shorter than its key"))?;
@@ -500,41 +587,39 @@ impl File {
             Vec::new()
         };
         report.free_segments = u64::try_from(free.len()).unwrap_or(u64::MAX);
-        let (steps, stopped) = walk(&*self.source, h.begin(), end, &free);
-        report.stopped = stopped.map(|e| e.to_string());
-        for s in steps {
-            match s {
-                Step::Gap { len, .. } => {
-                    report.gaps += 1;
-                    report.gap_bytes += len;
-                }
-                // An RNTuple blob holds what its metadata describes, not
-                // one object: ROOT packs a cluster's pages, each compressed
-                // on its own and followed by its checksum, into one blob
-                // whose `ObjLen` is their uncompressed total. Its bytes
-                // only have to be there; `rntuple` reads check the pages.
-                Step::Record(key) if key.class_name == "RBlob" => {
-                    report.records += 1;
-                    let end = key.seek_key.checked_add(u64::from(key.nbytes));
-                    if let Err(e) = end
-                        .ok_or_else(|| Error::malformed("record past the end"))
-                        .and_then(|end| Ok(self.source.read_at(key.seek_key..end)?))
-                    {
-                        report.errors.push((key.seek_key, e.to_string()));
-                    }
-                }
-                Step::Record(key) => {
-                    report.records += 1;
-                    if key.is_compressed() {
-                        report.compressed += 1;
-                    }
-                    let label = format!("{};{} ({})", key.name, key.cycle, key.class_name);
-                    if let Err(e) = self.read_object(&key, &label) {
-                        report.errors.push((key.seek_key, e.to_string()));
-                    }
+        let stopped = walk(&*self.source, h.begin(), end, &free, &mut |s| match s {
+            Step::Gap { len } => {
+                report.gaps += 1;
+                report.gap_bytes += len;
+            }
+            // An RNTuple blob holds what its metadata describes, not
+            // one object: ROOT packs a cluster's pages, each compressed
+            // on its own and followed by its checksum, into one blob
+            // whose `ObjLen` is their uncompressed total. Its bytes
+            // only have to be there; `rntuple` reads check the pages.
+            Step::Record(key) if key.class_name == "RBlob" => {
+                report.records += 1;
+                if let Err(e) = fetch(
+                    &*self.source,
+                    key.seek_key,
+                    u64::from(key.nbytes),
+                    self.inner.len,
+                ) {
+                    report.errors.push((key.seek_key, e.to_string()));
                 }
             }
-        }
+            Step::Record(key) => {
+                report.records += 1;
+                if key.is_compressed() {
+                    report.compressed += 1;
+                }
+                let label = format!("{};{} ({})", key.name, key.cycle, key.class_name);
+                if let Err(e) = self.read_object(&key, &label) {
+                    report.errors.push((key.seek_key, e.to_string()));
+                }
+            }
+        });
+        report.stopped = stopped.map(|e| e.to_string());
         Ok(report)
     }
 
@@ -549,9 +634,7 @@ impl File {
     /// The record at `seek` (`nbytes` long): its key and decompressed
     /// object.
     pub(crate) fn raw_record(&self, seek: FileOffset, nbytes: u32) -> Result<RawRecord> {
-        let rec = self
-            .source
-            .read_at(seek..seek.checked_add(u64::from(nbytes)).unwrap_or(seek))?;
+        let rec = fetch(&*self.source, seek, u64::from(nbytes), self.inner.len)?;
         let mut r = RBuffer::new(&rec, 0).at(seek);
         let key = KeyHeader::decode(&mut r)?;
         let object = self.read_object(&key, &key.name)?;
@@ -564,9 +647,7 @@ impl File {
     fn read_free_list(&self) -> Result<Vec<FreeSegment>> {
         let h = &self.inner.header;
         let at = h.seek_free;
-        let rec = self
-            .source
-            .read_at(at..at.checked_add(u64::from(h.nbytes_free)).unwrap_or(at))?;
+        let rec = fetch(&*self.source, at, u64::from(h.nbytes_free), self.inner.len)?;
         let mut r = RBuffer::new(&rec, 0).at(at);
         let key = KeyHeader::decode(&mut r)?;
         let segments = decode_free_list(&mut RBuffer::new(
@@ -629,12 +710,7 @@ fn read_keys(
         return Err(Error::malformed("the directory has no key list"));
     }
     let start = dir.seek_keys;
-    let rec = source.read_at(
-        start
-            ..start
-                .checked_add(u64::from(dir.nbytes_keys))
-                .unwrap_or(start),
-    )?;
+    let rec = fetch(source, start, u64::from(dir.nbytes_keys), len)?;
     let mut r = RBuffer::new(&rec, 0).at(start);
     let key = KeyHeader::decode(&mut r)?;
     let data = rec
@@ -673,22 +749,26 @@ fn recover(
     len: u64,
 ) -> Vec<KeyHeader> {
     // The free list of an unclosed file is not trustworthy: walk without it.
-    let (steps, _) = walk(source, header.begin(), FileOffset::new(len), &[]);
-    steps
-        .into_iter()
-        .filter_map(|s| match s {
-            Step::Record(k) => Some(k),
-            Step::Gap { .. } => None,
-        })
-        .filter(|k| {
-            k.seek_pdir == root.seek_dir
+    let mut keys = Vec::new();
+    walk(
+        source,
+        header.begin(),
+        FileOffset::new(len),
+        &[],
+        &mut |s| {
+            if let Step::Record(k) = s
+                && k.seek_pdir == root.seek_dir
                 && k.seek_key != root.seek_keys
                 && k.seek_key != header.seek_info
                 && k.seek_key != header.seek_free
                 && k.class_name != "TBasket"
                 && k.class_name != "RBlob"
-        })
-        .collect()
+            {
+                keys.push(k);
+            }
+        },
+    );
+    keys
 }
 
 /// A record's key length and decompressed object.
@@ -702,7 +782,7 @@ pub(crate) struct RawRecord {
 pub struct Directory {
     file: File,
     path: String,
-    keys: Arc<Vec<KeyHeader>>,
+    keys: Arc<KeyList>,
 }
 
 impl fmt::Debug for Directory {
@@ -752,14 +832,7 @@ impl Directory {
 
     /// Finds a key by name; without a cycle, the highest one.
     pub fn key(&self, name: &str, cycle: Option<u16>) -> Option<KeyInfo<'_>> {
-        let matching = self.keys.iter().filter(|k| k.name == name);
-        match cycle {
-            Some(c) => matching
-                .into_iter()
-                .find(|k| k.cycle.unsigned_abs() == c)
-                .map(KeyInfo),
-            None => matching.max_by_key(|k| k.cycle.unsigned_abs()).map(KeyInfo),
-        }
+        self.keys.find(name, cycle).map(KeyInfo)
     }
 
     /// Opens a subdirectory, by a `/`-separated path relative to this one.
@@ -783,31 +856,57 @@ impl Directory {
             } else {
                 format!("{}/{name}", dir.path)
             };
-            let data = dir.file.read_object(&key, &full)?;
-            let record = DirectoryRecord::decode(
-                &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
-            )
-            .context(Context::Key(full.clone()))?;
-            // ROOT writes no key list for an empty directory.
-            let keys = if record.seek_keys.get() == 0 {
-                Vec::new()
+            let cached = dir
+                .file
+                .inner
+                .dirs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&key.seek_key)
+                .cloned();
+            let keys = if let Some(keys) = cached {
+                keys
             } else {
-                read_keys(
-                    &*dir.file.source,
-                    &record,
-                    dir.file.inner.len,
-                    dir.file.inner.header.end,
-                    dir.file.max_object_bytes(),
-                )
-                .context(Context::Key(full.clone()))?
+                let keys = Arc::new(KeyList::new(dir.read_subdir_keys(&key, &full)?));
+                let mut dirs = dir
+                    .file
+                    .inner
+                    .dirs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if dirs.len() < MAX_CACHED_DIRS {
+                    dirs.insert(key.seek_key, Arc::clone(&keys));
+                }
+                keys
             };
             dir = Directory {
                 file: dir.file.clone(),
                 path: full,
-                keys: Arc::new(keys),
+                keys,
             };
         }
         Ok(dir)
+    }
+
+    /// Reads the keys of the subdirectory under `key` (`full` is its path).
+    fn read_subdir_keys(&self, key: &KeyHeader, full: &str) -> Result<Vec<KeyHeader>> {
+        let data = self.file.read_object(key, full)?;
+        let record = DirectoryRecord::decode(
+            &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
+        )
+        .context(Context::Key(full.to_owned()))?;
+        // ROOT writes no key list for an empty directory.
+        if record.seek_keys.get() == 0 {
+            return Ok(Vec::new());
+        }
+        read_keys(
+            &*self.file.source,
+            &record,
+            self.file.inner.len,
+            self.file.inner.header.end,
+            self.file.max_object_bytes(),
+        )
+        .context(Context::Key(full.to_owned()))
     }
 
     /// Reads an object by path relative to this directory, into its typed

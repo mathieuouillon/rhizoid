@@ -86,6 +86,20 @@ impl HttpPool {
         })
     }
 
+    /// A pool over a client of yours, with the given cap on requests in
+    /// flight (at least 1): for what every request must carry (an
+    /// `Authorization` header, set with the client's default headers), a
+    /// proxy, certificates, or other timeouts.
+    pub fn with_client(client: Client, max_in_flight: usize) -> Self {
+        Self {
+            client,
+            permits: Arc::new(Permits {
+                free: Mutex::new(max_in_flight.max(1)),
+                freed: Condvar::new(),
+            }),
+        }
+    }
+
     fn acquire(&self) -> Permit<'_> {
         let p = &*self.permits;
         let mut free = p.free.lock().unwrap_or_else(PoisonError::into_inner);

@@ -32,11 +32,8 @@ exclude_re = [
     # answers).
     "replace < with <= in WBuffer::patch_byte_count",
     "replace > with (==|>=) in read_frame",
-    # Guards that cannot fail: a record is never 0 bytes long (`step`
-    # refuses one), a `<` is never at the index of a `>`, nor key fields
-    # longer than the key ends on a byte of them.
-    "replace match guard len > 0 with true in walk",
-    "replace > with >= in walk",
+    # Guards that cannot fail: a `<` is never at the index of a `>`, nor
+    # key fields longer than the key ends on a byte of them.
     "replace < with <= in split_template",
     "replace match guard l < r with true in StreamerElement::classify",
     "replace < with <= in StreamerElement::classify",
