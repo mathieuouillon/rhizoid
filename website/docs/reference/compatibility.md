@@ -44,13 +44,14 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Trees: numbers, fixed and variable arrays, strings | yes |
 | Trees and RNTuples from columns typed at run time, and from Arrow | yes |
 | Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
+| Trees: `std::vector<std::string>`, and vectors of them | yes, as a collection kept whole |
 | Trees: other nested collections, maps | no |
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
 | RNTuples: records of user classes, and vectors of them | yes |
 | RNTuples: `std::variant` | yes: an enum deriving `Variant` |
-| RNTuples: `std::optional`, `std::map`, `std::unordered_map`, vectors of strings, of arrays and of these, to any depth | yes |
-| RNTuples: `std::set`, `std::tuple`, `std::atomic`, `std::bitset` | no |
+| RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
+| RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
 | Updates: objects, directories, trees, RNTuples | yes |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |

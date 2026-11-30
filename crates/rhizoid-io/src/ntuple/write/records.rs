@@ -323,6 +323,16 @@ fn cpp_type(shape: &AlternativeSpec) -> String {
             cpp_type(value)
         ),
         AlternativeSpec::Variant(alternatives) => format!("std::variant<{}>", list(alternatives)),
+        AlternativeSpec::Set { item, ordered } => format!(
+            "std::{}<{}>",
+            if *ordered { "set" } else { "unordered_set" },
+            cpp_type(item)
+        ),
+        AlternativeSpec::Tuple(items) => format!(
+            "std::{}<{}>",
+            if items.len() == 2 { "pair" } else { "tuple" },
+            list(items)
+        ),
     }
 }
 
@@ -409,6 +419,7 @@ impl Making<'_, '_> {
 
     /// The field named `name` under `parent`, of the type `shape`, and
     /// everything under it.
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of type")]
     fn node(
         &mut self,
         parent: Option<u32>,
@@ -431,7 +442,20 @@ impl Making<'_, '_> {
                 let id = self.record(parent, name, &info)?;
                 self.members(id, &info, depth)?
             }
-            AlternativeSpec::Vec(item) => {
+            AlternativeSpec::Tuple(items) => {
+                let id = self.add(parent, RECORD, name, ty)?;
+                let mut members = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let member = format!("_{index}");
+                    let node = self.node(Some(id), &member, item, depth + 1)?;
+                    members.push((Access::Member(member), node));
+                }
+                Node {
+                    kind: Kind::Record(members),
+                    column: 0,
+                }
+            }
+            AlternativeSpec::Vec(item) | AlternativeSpec::Set { item, .. } => {
                 let id = self.add(parent, COLLECTION, name, ty)?;
                 let column = self.column(id, (kind::SPLIT_INDEX64, 64));
                 let item = self.node(Some(id), "_0", item, depth + 1)?;

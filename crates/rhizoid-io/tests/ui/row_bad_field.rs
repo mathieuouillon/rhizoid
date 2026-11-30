@@ -2,7 +2,7 @@ use rhizoid_io::Row;
 
 #[derive(Row)]
 struct Muons {
-    pt: std::collections::HashSet<i32>,
+    pt: std::rc::Rc<f32>,
 }
 
 fn main() {}

@@ -1167,6 +1167,29 @@ mod writing {
         assert_eq!(b.opens.load(Ordering::Relaxed), opens);
     }
 
+    /// Over TLS, a write far larger than a TLS record, and than what the
+    /// session buffers, arrives whole.
+    #[cfg(feature = "xrootd-tls")]
+    #[test]
+    fn large_writes_go_over_tls() {
+        use rhizoid_io::io::TlsConfig;
+
+        let server = server();
+        let (_, pem) = server.enable_tls_pem();
+        let tls = TlsConfig::from_pem(pem.as_bytes()).expect("pem");
+        let url = server.url("tls/big.bin").replace("root://", "roots://");
+        let mut sink = XrootdSink::with(&url, fast().tls(tls)).expect("open");
+        let bytes: Vec<u8> = (0..11_000_000_u32)
+            .map(|i| i.to_le_bytes()[1] ^ i.to_le_bytes()[0])
+            .collect();
+        sink.write_all_at(FileOffset::new(0), &bytes)
+            .expect("write");
+        sink.sync().expect("sync");
+        drop(sink);
+        assert!(server.behaviour.tls_sessions.load(Ordering::Relaxed) >= 1);
+        assert!(written(&server, "/tls/big.bin") == bytes);
+    }
+
     /// A manager sends the open to a data server, where the file is written.
     #[test]
     fn opens_for_writing_follow_redirects() {

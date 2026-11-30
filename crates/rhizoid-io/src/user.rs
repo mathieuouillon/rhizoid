@@ -532,13 +532,20 @@ pub enum AlternativeSpec {
     },
     /// A `std::variant` of these.
     Variant(Vec<AlternativeSpec>),
+    /// A `std::set` (or, not `ordered`, a `std::unordered_set`) of it.
+    Set {
+        item: Box<AlternativeSpec>,
+        ordered: bool,
+    },
+    /// A `std::pair` of two, a `std::tuple` of another number.
+    Tuple(Vec<AlternativeSpec>),
 }
 
 /// What a variant of an enum deriving [`Variant`](macro@crate::Variant)
 /// may hold, and what the collections, optional values and maps of an
 /// `RNTuple` row may be made of: a number, a `bool`, a `String`, a type
 /// deriving [`RootObject`](macro@crate::RootObject) or `Variant`, and
-/// `Vec`, `[T; N]`, `Option`, `BTreeMap` and `HashMap` of these.
+/// `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be an alternative of a variant",
     note = "alternatives can be numbers, `bool`, `String`, types deriving `RootObject` or `Variant`, and `Vec`, arrays, `Option` and maps of these"
@@ -706,6 +713,68 @@ map_alternatives!(
         std::collections::HashMap<K, V, S>, false;
 );
 
+macro_rules! set_alternatives {
+    ($([$($generics:tt)*] $set:ty, $ordered:literal);* $(;)?) => {$(
+        impl<$($generics)*> Alternative for $set {
+            fn __alternative(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+                AlternativeSpec::Set {
+                    item: Box::new(T::__alternative(infos)),
+                    ordered: $ordered,
+                }
+            }
+            fn __alternative_value(&self) -> Value {
+                Value::List(self.iter().map(T::__alternative_value).collect())
+            }
+            fn __from_alternative(value: &Value) -> Result<Self> {
+                items_of(value)?.iter().map(T::__from_alternative).collect()
+            }
+        }
+    )*};
+}
+
+set_alternatives!(
+    [T: Alternative + Ord] std::collections::BTreeSet<T>, true;
+    [T: Alternative + Eq + Hash, S: BuildHasher + Default] std::collections::HashSet<T, S>, false;
+);
+
+/// Tuples: a `std::pair` or a `std::tuple`, an object whose members are
+/// `_0`, `_1`, … as ROOT names them.
+macro_rules! tuple_alternatives {
+    ($(($($t:ident $i:tt),+))*) => {$(
+        impl<$($t: Alternative),+> Alternative for ($($t,)+) {
+            fn __alternative(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+                AlternativeSpec::Tuple(vec![$($t::__alternative(infos)),+])
+            }
+            fn __alternative_value(&self) -> Value {
+                Value::Object(Box::new(
+                    DynObject::new(PAIR)
+                        $(.with(concat!("_", stringify!($i)), self.$i.__alternative_value()))+,
+                ))
+            }
+            fn __from_alternative(value: &Value) -> Result<Self> {
+                let Some(object) = value.as_object() else {
+                    return Err(not_the_alternative(value, "a tuple"));
+                };
+                Ok(($(
+                    $t::__from_alternative(
+                        object
+                            .get(concat!("_", stringify!($i)))
+                            .ok_or_else(|| not_the_alternative(value, "a longer tuple"))?,
+                    )?,
+                )+))
+            }
+        }
+    )*};
+}
+
+tuple_alternatives!(
+    (A 0, B 1)
+    (A 0, B 1, C 2)
+    (A 0, B 1, C 2, D 3)
+    (A 0, B 1, C 2, D 3, E 4)
+    (A 0, B 1, C 2, D 3, E 4, F 5)
+);
+
 /// Row fields and `Vec` items described by their type: written to an
 /// `RNTuple` as that type, and read back from what the field holds.
 macro_rules! typed_fields {
@@ -756,6 +825,10 @@ typed_fields!(
     [K: Alternative + Ord, V: Alternative] std::collections::BTreeMap<K, V>,
     [K: Alternative + Eq + Hash, V: Alternative, S: BuildHasher + Default]
         std::collections::HashMap<K, V, S>,
+    [T: Alternative + Ord] std::collections::BTreeSet<T>,
+    [T: Alternative + Eq + Hash, S: BuildHasher + Default] std::collections::HashSet<T, S>,
+    [A: Alternative, B: Alternative] (A, B),
+    [A: Alternative, B: Alternative, C: Alternative] (A, B, C),
 );
 
 typed_items!(
@@ -766,6 +839,10 @@ typed_items!(
     [K: Alternative + Ord, V: Alternative] std::collections::BTreeMap<K, V>,
     [K: Alternative + Eq + Hash, V: Alternative, S: BuildHasher + Default]
         std::collections::HashMap<K, V, S>,
+    [T: Alternative + Ord] std::collections::BTreeSet<T>,
+    [T: Alternative + Eq + Hash, S: BuildHasher + Default] std::collections::HashSet<T, S>,
+    [A: Alternative, B: Alternative] (A, B),
+    [A: Alternative, B: Alternative, C: Alternative] (A, B, C),
 );
 
 /// The error for an alternative of another type than the enum's variant.
