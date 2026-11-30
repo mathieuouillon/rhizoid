@@ -22,8 +22,32 @@ println!("{}", met.len());
 # }
 ```
 
-Names and types are those of the sync API, with the same errors. Writing is
-synchronous: from async code, use your runtime's `spawn_blocking`.
+Names and types are those of the sync API, with the same errors.
+
+## Writing
+
+Writing is synchronous. From async code, write the file into memory, which
+never waits, and send the bytes with your client's own `.await`:
+
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use rhizoid_io::io::MemorySink;
+use rhizoid_io::objects::Named;
+use rhizoid_io::FileWriter;
+
+let sink = MemorySink::new();
+let file = FileWriter::to_sink(Box::new(sink.clone()), "run.root")?;
+file.put("note", &Named::new("note", "from a task"))?;
+file.finish()?;
+let bytes = sink.take();    // the whole file: upload it with `.await`
+# assert!(!bytes.is_empty());
+# Ok(())
+# }
+```
+
+A large tree takes time to compress: write it inside your runtime's
+`spawn_blocking`, and upload what it returns. A file on a local disk is
+written the same way, in `spawn_blocking`, with `FileWriter::create`.
 
 ## Streams of batches
 

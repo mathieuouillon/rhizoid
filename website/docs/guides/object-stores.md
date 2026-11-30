@@ -40,10 +40,55 @@ let file = File::from_source(source)?;
 # }
 ```
 
+## Writing
+
+`ObjectStoreSink::create` starts a new file in a store. What is written is kept in
+memory and uploaded as one object by `finish`: a store has no write at a position, and
+a ROOT file's header is written last. The object appears whole, or not at all.
+
+```rust
+use std::sync::Arc;
+use object_store::memory::InMemory;
+use rhizoid_io::objects::Named;
+use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource};
+
+let store = Arc::new(InMemory::new());
+let file = ObjectStoreSink::create(store.clone(), "runs/out.root")?;
+file.put("note", &Named::new("note", "written to a store"))?;
+file.finish()?;
+
+let source = ObjectStoreSource::open(store, "runs/out.root")?;
+assert!(rhizoid_io::File::from_source(source)?.contains("note"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The file takes its size in memory until then. A file in a store is not updated in
+place: read it, and write another.
+
 ## Async
 
 `ObjectStoreSource::open_async` and `from_url_async` give a source for
 `File::open_async`.
+
+`ObjectStoreSink` uploads from sync code. From async code, write the file to an
+[`io::MemorySink`](async.md#writing) and `put` its bytes yourself:
+
+```rust
+# use std::sync::Arc;
+# use object_store::{ObjectStoreExt as _, memory::InMemory, path::Path};
+# use rhizoid_io::objects::Named;
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+use rhizoid_io::io::MemorySink;
+
+let store = Arc::new(InMemory::new());
+let sink = MemorySink::new();
+let file = rhizoid_io::FileWriter::to_sink(Box::new(sink.clone()), "out.root")?;
+file.put("note", &Named::new("note", "from a task"))?;
+file.finish()?;
+store.put(&Path::from("runs/out.root"), sink.take().into()).await?;
+# Ok(())
+# }
+```
 
 ## Details
 

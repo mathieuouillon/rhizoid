@@ -81,6 +81,8 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 - `http`: files over HTTP(S) (`File::open_url`).
 - `xrootd`: files over XRootD (`File::open_url` with `root://`), in pure
   Rust over TCP: anonymous or `unix` login, redirects, vector reads.
+- `xrootd-tls`: XRootD over TLS (`roots://`) and logins by bearer token
+  (`ztn`), with rustls.
 - `async`: `File::open_async` and streams of batches; builds for WASM.
 - `rayon`: batches read, and `RNTuple` pages compressed, in parallel.
 

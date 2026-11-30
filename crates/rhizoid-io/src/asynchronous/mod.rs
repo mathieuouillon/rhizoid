@@ -46,9 +46,8 @@
 //! - Nothing is decoded from bytes that were not fetched, and nothing
 //!   from an abandoned run is kept.
 //!
-//! [`File::check`] has no async twin: it walks every record of a file, one
-//! dependent read at a time. Writing is synchronous (from async code, use
-//! `spawn_blocking`).
+//! [`AsyncFile::check`] fetches the whole file first: it reads every record
+//! of it. Writing is synchronous (from async code, use `spawn_blocking`).
 
 mod handles;
 mod stream;

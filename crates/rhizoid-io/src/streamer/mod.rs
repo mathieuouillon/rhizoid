@@ -21,7 +21,7 @@ pub use value::{Array, DynObject, Value};
 pub(crate) use decode::{
     CppType, Decoder, MAX_DIAGNOSTICS, read_array, read_array_into, split_template, weight,
 };
-pub(crate) use encode::{Encoder, REFERENCE};
+pub(crate) use encode::{Encoder, REFERENCE, write_array, write_scalar};
 pub(crate) use frame::OnMismatch;
 pub(crate) use info::{StreamerSet, append_to_list, decode_list, encode_list};
 

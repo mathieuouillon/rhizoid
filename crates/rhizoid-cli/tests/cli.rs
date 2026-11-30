@@ -137,6 +137,45 @@ fn new_writes_a_valid_empty_file() {
 }
 
 #[test]
+fn compact_copies_a_file_without_its_gaps() {
+    let dir = std::env::temp_dir().join(format!("rhizoid-cli-compact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    let from = dir.join("worn.root");
+    rhizoid_io::create(&from, |f| {
+        f.put("a", &rhizoid_io::objects::Named::new("a", "kept"))
+    })
+    .expect("create");
+    for i in 0..10 {
+        rhizoid_io::update(&from, |f| {
+            f.put(
+                "b",
+                &rhizoid_io::objects::Named::new("b", format!("draft {i}")),
+            )
+        })
+        .expect("update");
+    }
+    let (from, to) = (
+        from.to_string_lossy().into_owned(),
+        dir.join("small.root").to_string_lossy().into_owned(),
+    );
+    let said = ok(&["compact", &from, &to]);
+    assert!(
+        said.starts_with("wrote ") && said.contains(" bytes, from "),
+        "{said}"
+    );
+    let check = ok(&["check", &to]);
+    assert!(
+        check.contains("0 gaps") && check.trim_end().ends_with("OK"),
+        "{check}"
+    );
+    assert_eq!(ok(&["ls", &to]), ok(&["ls", &from]));
+
+    let itself = fails(&["compact", &from, &from]);
+    assert!(itself.contains("not into itself"), "{itself}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn errors_name_what_went_wrong_once() {
     let missing = fails(&["ls", &data("nothing.root")]);
     assert!(missing.starts_with("rhizoid: cannot open"), "{missing}");
@@ -200,6 +239,11 @@ fn directories_inside_themselves_end_the_listing() {
     std::fs::write(&path, bytes).expect("write");
     let shown = path.display().to_string();
     let error = fails(&["ls", "-r", &shown]);
+    // Nor does copying the file follow the directory for ever.
+    let copy = format!("{shown}.compact");
+    let compact = fails(&["compact", &shown, &copy]);
     std::fs::remove_file(&path).expect("remove");
+    std::fs::remove_file(&copy).ok();
     assert!(error.contains("contains itself"), "{error}");
+    assert!(compact.contains("itself"), "{compact}");
 }

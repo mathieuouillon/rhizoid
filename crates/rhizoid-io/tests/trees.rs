@@ -585,3 +585,112 @@ fn leaf_lists_read_as_root_reads_them() {
         );
     }
 }
+
+/// What ROOT keeps beside a tree's branches: aliases, friends and an
+/// index, as `tests/cross/root_extras.C` made them.
+#[test]
+fn aliases_friends_and_the_index_are_read() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_extras.root");
+    let file = File::open(path).expect("open");
+    let tree = file.tree("events").expect("tree");
+
+    let aliases: Vec<(&str, &str)> = tree.aliases().collect();
+    assert_eq!(aliases, [("pt2", "pt*pt"), ("heavy", "pt>15")]);
+    assert_eq!(tree.alias("heavy"), Some("pt>15"));
+    assert_eq!(tree.alias("light"), None);
+
+    let friends: Vec<(&str, &str, Option<&str>)> = tree
+        .friends()
+        .iter()
+        .map(|f| (f.name(), f.tree(), f.file()))
+        .collect();
+    assert_eq!(
+        friends,
+        [("calib", "calib", None), ("other", "calib", None)]
+    );
+    // A friend is a tree of as many entries, read beside this one.
+    let calib = file.tree(tree.friends()[0].tree()).expect("the friend");
+    assert_eq!(calib.len(), tree.len());
+
+    // The index gives the entry of a run and an event, as the branches do.
+    let index = tree.index().expect("an index");
+    assert_eq!((index.major_name(), index.minor_name()), ("run", "event"));
+    assert_eq!((index.len(), index.is_empty()), (12, false));
+    let runs = tree
+        .branch::<i32>("run")
+        .expect("run")
+        .read(..)
+        .expect("read");
+    let events = tree
+        .branch::<i32>("event")
+        .expect("event")
+        .read(..)
+        .expect("read");
+    for (entry, (run, event)) in runs.iter().zip(&events).enumerate() {
+        assert_eq!(
+            index.entry(i64::from(*run), i64::from(*event)),
+            Some(u64::try_from(entry).expect("entry")),
+            "run {run}, event {event}"
+        );
+    }
+    assert_eq!(index.entry(2, 99), None);
+    assert_eq!(index.entry(9, 0), None);
+    let sorted: Vec<(i64, i64)> = index.iter().map(|(k, _)| k).collect();
+    assert!(sorted.is_sorted());
+    assert_eq!(sorted.first(), Some(&(1, 3)));
+
+    // A tree without them has none.
+    assert_eq!(calib.aliases().len(), 0);
+    assert!(calib.friends().is_empty() && calib.index().is_none());
+}
+
+/// A leaf list whose arrays are counted by a leaf of another branch
+/// (`tests/cross/root_outside_count.C`): each entry's length says how long
+/// they are, and they read as ROOT reads them.
+#[test]
+fn leaf_lists_counted_by_another_branch_are_read() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_outside_count.root");
+    let file = File::open(path).expect("open");
+    let tree = file.tree("t").expect("tree");
+    let counts = tree.branch::<i32>("n").expect("n").read(..).expect("read");
+    assert_eq!(counts, [0, 1, 2, 3, 4, 0, 1, 2, 3]);
+    let hits = tree
+        .branch::<Value>("hit")
+        .expect("hit")
+        .read(..)
+        .expect("read");
+    assert_eq!(hits.len(), 9);
+    let floats = |hit: &Value, name: &str| -> Vec<f64> {
+        let array = hit
+            .as_object()
+            .and_then(|o| o.get(name))
+            .and_then(Value::as_array)
+            .expect("an array");
+        array.to_f64_vec()
+    };
+    for (i, (hit, &n)) in (0_u8..).zip(hits.iter().zip(&counts)) {
+        let id = hit
+            .as_object()
+            .and_then(|o| o.get("id"))
+            .and_then(Value::as_i64);
+        assert_eq!(id, Some(100 + i64::from(i)));
+        let n = u8::try_from(n).expect("small");
+        let at = f64::from(i);
+        // `x`, then what ROOT filled `y` from: `x` one value on, and the
+        // first of `y` after its four.
+        let x: Vec<f64> = (0..n).map(|k| at + 0.25 * f64::from(k)).collect();
+        let y: Vec<f64> = (1..=n)
+            .map(|k| if k < 4 { at + 0.25 * f64::from(k) } else { -at })
+            .collect();
+        assert_eq!(floats(hit, "x"), x, "entry {i}");
+        assert_eq!(floats(hit, "y"), y, "entry {i}");
+    }
+    // Part of the entries, and in a reader with the counter.
+    assert_eq!(tree.read("hit", 3..5).expect("part").len(), 2);
+    let batches = tree
+        .reader()
+        .projection(["n", "hit"])
+        .build()
+        .expect("reader");
+    assert_eq!(batches.map(|b| b.expect("batch").len()).sum::<usize>(), 9);
+}

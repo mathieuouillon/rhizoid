@@ -38,9 +38,10 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{Field, Fields, Schema, UnionFields};
-use rhizoid_io::columnar::Column;
-use rhizoid_io::tree::{Batch, BatchSize, Projection, TreeReader};
-use rhizoid_io::{Array, DynObject, Error, ErrorKind, Result, Tree, Value};
+use rhizoid_io::columnar::{Column, Interpretation};
+use rhizoid_io::streamer::Scalar;
+use rhizoid_io::tree::{Batch, BatchSize, Chain, Projection, Reader, SyncReadable};
+use rhizoid_io::{Array, DynObject, Error, ErrorKind, RNTuple, Result, Tree, Value};
 
 #[cold]
 fn arrow_error(e: &arrow_schema::ArrowError) -> Error {
@@ -416,19 +417,241 @@ pub fn to_record_batch(batch: &Batch) -> Result<RecordBatch> {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).map_err(|e| arrow_error(&e))
 }
 
-/// Record batches, read on demand from a [`TreeReader`].
-#[derive(Debug)]
-pub struct RecordBatches {
-    reader: TreeReader,
+/// The values of an Arrow array of numbers or booleans.
+fn array_from_arrow(a: &dyn arrow_array::Array) -> Result<Array> {
+    use arrow_schema::DataType as T;
+    if a.null_count() > 0 {
+        return Err(unsupported(
+            "nulls: a ROOT column has a value for each entry",
+        ));
+    }
+    macro_rules! primitive {
+        ($arrow:ty, $variant:ident) => {
+            a.as_any()
+                .downcast_ref::<PrimitiveArray<$arrow>>()
+                .map(|p| Array::$variant(p.values().to_vec()))
+        };
+    }
+    let values = match a.data_type() {
+        T::Boolean => a
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .map(|b| Array::Bool(b.values().iter().collect())),
+        T::Int8 => primitive!(Int8Type, I8),
+        T::UInt8 => primitive!(UInt8Type, U8),
+        T::Int16 => primitive!(Int16Type, I16),
+        T::UInt16 => primitive!(UInt16Type, U16),
+        T::Int32 => primitive!(Int32Type, I32),
+        T::UInt32 => primitive!(UInt32Type, U32),
+        T::Int64 => primitive!(Int64Type, I64),
+        T::UInt64 => primitive!(UInt64Type, U64),
+        T::Float32 => primitive!(Float32Type, F32),
+        T::Float64 => primitive!(Float64Type, F64),
+        other => return Err(unsupported(format!("Arrow type {other}"))),
+    };
+    values.ok_or_else(|| unsupported(format!("Arrow type {}", a.data_type())))
 }
 
-impl From<TreeReader> for RecordBatches {
-    fn from(reader: TreeReader) -> Self {
+/// An Arrow array as a column to write: numbers and booleans, lists and
+/// fixed-size lists of them, and strings. The inverse of [`to_arrow`] for
+/// the columns a [`ColumnWriter`](rhizoid_io::tree::ColumnWriter) takes.
+///
+/// # Errors
+///
+/// `Unsupported` for nulls (a ROOT column has a value for each entry) and
+/// for other types: structs, lists of lists, dictionaries, dates.
+pub fn from_arrow(array: &dyn arrow_array::Array) -> Result<Column> {
+    use arrow_schema::DataType as T;
+    if array.null_count() > 0 {
+        return Err(unsupported(
+            "nulls: a ROOT column has a value for each entry",
+        ));
+    }
+    let any = array.as_any();
+    let offsets = |raw: Vec<Option<usize>>| -> Result<Vec<usize>> {
+        raw.into_iter()
+            .map(|o| o.ok_or_else(|| unsupported("list offsets that are negative")))
+            .collect()
+    };
+    match array.data_type() {
+        T::Utf8 => any.downcast_ref::<StringArray>().map(|s| {
+            Ok(Column::Strings(
+                (0..s.len()).map(|i| s.value(i).to_owned()).collect(),
+            ))
+        }),
+        T::LargeUtf8 => any
+            .downcast_ref::<arrow_array::LargeStringArray>()
+            .map(|s| {
+                Ok(Column::Strings(
+                    (0..s.len()).map(|i| s.value(i).to_owned()).collect(),
+                ))
+            }),
+        T::List(_) => any.downcast_ref::<ListArray>().map(|l| {
+            // The values a sliced list refers to start at its first offset.
+            let raw: Vec<i32> = l.value_offsets().to_vec();
+            let base = raw.first().copied().unwrap_or(0);
+            let values = l.values().slice(
+                usize::try_from(base).unwrap_or(0),
+                usize::try_from(raw.last().copied().unwrap_or(base) - base).unwrap_or(0),
+            );
+            Ok(Column::Jagged {
+                offsets: offsets(
+                    raw.iter()
+                        .map(|&o| usize::try_from(o - base).ok())
+                        .collect(),
+                )?,
+                values: array_from_arrow(values.as_ref())?,
+            })
+        }),
+        T::LargeList(_) => any.downcast_ref::<LargeListArray>().map(|l| {
+            let raw: Vec<i64> = l.value_offsets().to_vec();
+            let base = raw.first().copied().unwrap_or(0);
+            let values = l.values().slice(
+                usize::try_from(base).unwrap_or(0),
+                usize::try_from(raw.last().copied().unwrap_or(base) - base).unwrap_or(0),
+            );
+            Ok(Column::Jagged {
+                offsets: offsets(
+                    raw.iter()
+                        .map(|&o| usize::try_from(o - base).ok())
+                        .collect(),
+                )?,
+                values: array_from_arrow(values.as_ref())?,
+            })
+        }),
+        T::FixedSizeList(_, n) => any.downcast_ref::<FixedSizeListArray>().map(|l| {
+            let len = usize::try_from(*n).map_err(|_| unsupported("a negative list size"))?;
+            // A fixed-size list holds exactly its own values, sliced or not.
+            let values = l.values();
+            Ok(Column::Fixed {
+                len,
+                values: array_from_arrow(values.as_ref())?,
+            })
+        }),
+        _ => Some(array_from_arrow(array).map(Column::Values)),
+    }
+    .unwrap_or_else(|| Err(unsupported(format!("Arrow type {}", array.data_type()))))
+}
+
+/// A record batch as a batch to write, a column for each of its fields.
+///
+/// # Errors
+///
+/// As [`from_arrow`], naming the column.
+pub fn from_record_batch(batch: &RecordBatch) -> Result<Batch> {
+    let schema = batch.schema();
+    let columns = schema
+        .fields()
+        .iter()
+        .zip(batch.columns())
+        .map(|(field, array)| {
+            from_arrow(array.as_ref())
+                .map(|c| (field.name().clone(), c))
+                .map_err(|e| e.with_context_message(field.name()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Batch::from_columns(columns)
+}
+
+/// How the fields of an Arrow schema are written: the names and types a
+/// [`ColumnWriter`](rhizoid_io::tree::ColumnWriter) is made with.
+///
+/// ```
+/// use std::sync::Arc;
+/// use arrow_array::{Int32Array, RecordBatch, StringArray};
+/// use arrow_schema::{DataType, Field, Schema};
+/// # let dir = std::env::temp_dir().join(format!("rhizoid-arrow-doc-{}", std::process::id()));
+/// # std::fs::create_dir_all(&dir)?;
+/// # let path = dir.join("t.root");
+///
+/// let schema = Arc::new(Schema::new(vec![
+///     Field::new("run", DataType::Int32, false),
+///     Field::new("label", DataType::Utf8, false),
+/// ]));
+/// let batch = RecordBatch::try_new(
+///     Arc::clone(&schema),
+///     vec![
+///         Arc::new(Int32Array::from(vec![1, 2, 3])),
+///         Arc::new(StringArray::from(vec!["a", "b", "c"])),
+///     ],
+/// )?;
+///
+/// let fields = rhizoid_arrow::fields_of(&schema)?;
+/// let fields: Vec<(&str, _)> = fields.iter().map(|(n, i)| (n.as_str(), i.clone())).collect();
+/// rhizoid_io::create(&path, |f| {
+///     let mut tree = f.tree_columns("Events", &fields)?;
+///     tree.write(&rhizoid_arrow::from_record_batch(&batch)?)?;
+///     tree.finish()
+/// })?;
+///
+/// let tree = rhizoid_io::File::open(&path)?.tree("Events")?;
+/// assert_eq!(tree.branch::<i32>("run")?.read(..)?, [1, 2, 3]);
+/// # std::fs::remove_dir_all(&dir).ok();
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// `Unsupported` for a field of a type [`from_arrow`] does not take.
+pub fn fields_of(schema: &Schema) -> Result<Vec<(String, Interpretation)>> {
+    use arrow_schema::DataType as T;
+    fn scalar(t: &T) -> Option<Scalar> {
+        Some(match t {
+            T::Boolean => Scalar::Bool,
+            T::Int8 => Scalar::I8,
+            T::UInt8 => Scalar::U8,
+            T::Int16 => Scalar::I16,
+            T::UInt16 => Scalar::U16,
+            T::Int32 => Scalar::I32,
+            T::UInt32 => Scalar::U32,
+            T::Int64 => Scalar::I64,
+            T::UInt64 => Scalar::U64,
+            T::Float32 => Scalar::F32,
+            T::Float64 => Scalar::F64,
+            _ => return None,
+        })
+    }
+    schema
+        .fields()
+        .iter()
+        .map(|field| {
+            let how = match field.data_type() {
+                T::Utf8 | T::LargeUtf8 => Some(Interpretation::Strings),
+                T::List(item) | T::LargeList(item) => scalar(item.data_type())
+                    .map(|scalar| Interpretation::Jagged { scalar, inner: 1 }),
+                T::FixedSizeList(item, n) => scalar(item.data_type()).and_then(|scalar| {
+                    Some(Interpretation::FixedArray {
+                        scalar,
+                        len: usize::try_from(*n).ok().filter(|&n| n > 0)?,
+                    })
+                }),
+                other => scalar(other).map(Interpretation::Primitive),
+            };
+            how.map(|i| (field.name().clone(), i)).ok_or_else(|| {
+                unsupported(format!(
+                    "column `{}` of Arrow type {}",
+                    field.name(),
+                    field.data_type()
+                ))
+            })
+        })
+        .collect()
+}
+
+/// Record batches, read on demand from a reader of a [`Tree`], an
+/// [`RNTuple`] or a [`Chain`]: `RecordBatches::from(reader)`.
+#[derive(Debug)]
+pub struct RecordBatches<H = Tree> {
+    reader: Reader<H>,
+}
+
+impl<H> From<Reader<H>> for RecordBatches<H> {
+    fn from(reader: Reader<H>) -> Self {
         Self { reader }
     }
 }
 
-impl Iterator for RecordBatches {
+impl<H: SyncReadable> Iterator for RecordBatches<H> {
     type Item = Result<RecordBatch>;
 
     fn next(&mut self) -> Option<Result<RecordBatch>> {
@@ -440,11 +663,13 @@ impl Iterator for RecordBatches {
     }
 }
 
-impl ExactSizeIterator for RecordBatches {}
+impl<H: SyncReadable> ExactSizeIterator for RecordBatches<H> {}
 
 mod sealed {
     pub trait Sealed {}
     impl Sealed for rhizoid_io::Tree {}
+    impl Sealed for rhizoid_io::RNTuple {}
+    impl Sealed for rhizoid_io::tree::Chain {}
 }
 
 /// Arrow methods on [`Tree`]. Sealed: implemented for [`Tree`] only, so
@@ -470,6 +695,70 @@ impl TreeExt for Tree {
         projection: impl Into<Projection>,
         size: BatchSize,
     ) -> Result<RecordBatches> {
+        Ok(self
+            .reader()
+            .projection(projection)
+            .batch_size(size)
+            .build()?
+            .into())
+    }
+}
+
+/// Arrow methods on [`RNTuple`]. Sealed: implemented for [`RNTuple`]
+/// only, so methods can be added to it.
+pub trait RNTupleExt: sealed::Sealed {
+    /// Record batches of the projected fields over every entry, one
+    /// column for each. For a selection, an offset or a limit, build the
+    /// reader with [`RNTuple::reader`] and convert it with
+    /// `RecordBatches::from`.
+    ///
+    /// # Errors
+    ///
+    /// As [`rhizoid_io::tree::ReaderBuilder::projection`].
+    fn record_batches(
+        &self,
+        projection: impl Into<Projection>,
+        size: BatchSize,
+    ) -> Result<RecordBatches<RNTuple>>;
+}
+
+impl RNTupleExt for RNTuple {
+    fn record_batches(
+        &self,
+        projection: impl Into<Projection>,
+        size: BatchSize,
+    ) -> Result<RecordBatches<RNTuple>> {
+        Ok(self
+            .reader()
+            .projection(projection)
+            .batch_size(size)
+            .build()?
+            .into())
+    }
+}
+
+/// Arrow methods on [`Chain`]. Sealed: implemented for [`Chain`] only, so
+/// methods can be added to it.
+pub trait ChainExt: sealed::Sealed {
+    /// Record batches of the projected branches over every entry of every
+    /// tree of the chain; see [`TreeExt::record_batches`].
+    ///
+    /// # Errors
+    ///
+    /// As [`rhizoid_io::tree::ReaderBuilder::projection`].
+    fn record_batches(
+        &self,
+        projection: impl Into<Projection>,
+        size: BatchSize,
+    ) -> Result<RecordBatches<Chain>>;
+}
+
+impl ChainExt for Chain {
+    fn record_batches(
+        &self,
+        projection: impl Into<Projection>,
+        size: BatchSize,
+    ) -> Result<RecordBatches<Chain>> {
         Ok(self
             .reader()
             .projection(projection)

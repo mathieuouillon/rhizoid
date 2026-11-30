@@ -183,6 +183,121 @@ assert_eq!(ids.get(0), Some(&[1, 2][..]));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## In RNTuples {#in-rntuples}
+
+The same rows go to an `RNTuple`. There an object is a record field with a
+sub-field for each member, as ROOT makes the field of a class, and a `Vec` of
+objects is a collection of records:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::columnar::Jagged;
+use rhizoid_io::{File, RootObject, Row};
+
+#[derive(RootObject, Clone, Debug, PartialEq)]
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit {
+    id: i32,
+    e: [f32; 3],
+    #[root(std_string)]
+    layer: String,
+}
+
+#[derive(Row, Clone, Debug, PartialEq)]
+struct Event {
+    run: i32,
+    best: Hit,
+    hits: Vec<Hit>,
+}
+
+let hit = |id| Hit { id, e: [0.5, 1.0, 1.5], layer: "inner".into() };
+let event = Event { run: 1, best: hit(7), hits: vec![hit(1), hit(2)] };
+rhizoid_io::create("hits.root", |f| {
+    let mut nt = f.rntuple::<Event>("events")?;
+    nt.fill(&event)?;
+    nt.finish()
+})?;
+
+let nt = File::open("hits.root")?.rntuple("events")?;
+assert_eq!(nt.rows::<Event>()?.next().expect("an entry")?, event);
+
+// One member, without reading the others.
+assert_eq!(nt.field::<i32>("best.fId")?.read(..)?, [7]);
+let ids = nt.field::<Jagged<i32>>("hits._0.fId")?.read(..)?;
+assert_eq!(ids.get(0), Some(&[1, 2][..]));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A member may be a number, a fixed array, a `Vec` of numbers, a `std::string`,
+another user class, and the class may have base classes (the sub-fields `:_0`,
+`:_1`, …). An `RNTuple` has no field for a `TString`, for an array behind a
+pointer (`#[root(count = …)]`) or for a `TNamed` base: a row with one is refused
+when its writer is made, with the member's name.
+
+### Variants
+
+An enum that derives `Variant` is a `std::variant` field: its variants are the
+alternatives, in order, and each holds one value, a number, a `bool`, a `String`
+(`std::string`) or a `RootObject` type.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{File, RootObject, Row, Value, Variant};
+
+#[derive(RootObject, Clone, Debug, PartialEq)]
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit {
+    id: i32,
+}
+
+/// std::variant<float, std::string, Hit>
+#[derive(Variant, Clone, Debug, PartialEq)]
+enum Seed {
+    Radius(f32),
+    Label(String),
+    Hit(Hit),
+}
+
+#[derive(Row, Clone, Debug, PartialEq)]
+struct Event {
+    run: i32,
+    seed: Seed,
+}
+
+let events = [
+    Event { run: 1, seed: Seed::Radius(0.5) },
+    Event { run: 1, seed: Seed::Hit(Hit { id: 7 }) },
+    Event { run: 2, seed: Seed::Label("none".into()) },
+];
+rhizoid_io::create("seeds.root", |f| {
+    let mut nt = f.rntuple::<Event>("events")?;
+    nt.extend(&events)?;
+    nt.finish()
+})?;
+
+let nt = File::open("seeds.root")?.rntuple("events")?;
+let back = nt.rows::<Event>()?.collect::<rhizoid_io::Result<Vec<_>>>()?;
+assert_eq!(back, events);
+
+// Without the enum, an entry reads as what it holds.
+let held = nt.field::<Value>("seed")?.read(..)?;
+assert_eq!(held[0], Value::F32(0.5));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A variant is a field of an `RNTuple` only: a tree has no branch for one, and a row
+with one is refused there. Reading an `RNTuple` whose variant has other
+alternatives than the enum is a `TypeMismatch`. ROOT reads the field as the
+`std::variant` it names, given the classes among its alternatives.
+
 ## Checking against your C++ class
 
 The checksum ROOT compares is in the description. Print both and compare:

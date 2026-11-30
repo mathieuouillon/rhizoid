@@ -203,8 +203,74 @@ println!("{} bytes read, {} decompressed", s.bytes_read, s.bytes_decompressed);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Aliases, friends and the index
+
+A tree may carry more than branches. rhizoid reads what ROOT recorded, and leaves its
+use to you:
+
+- `tree.aliases()` gives the names set with `TTree::SetAlias` and the formulas they
+  stand for, as text (`"pt*pt"`): rhizoid does not evaluate them.
+- `tree.friends()` names the trees added with `TTree::AddFriend`, and the file each is
+  in. A friend is a tree of as many entries: open it, and read both over the same
+  entries.
+- `tree.index()` is the index built with `TTree::BuildIndex`:
+  `index.entry(run, event)` is the entry that holds them.
+
+```rust
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_extras.root");
+let file = rhizoid_io::File::open(path)?;
+let tree = file.tree("events")?;
+assert_eq!(tree.alias("heavy"), Some("pt>15"));
+
+let friend = file.tree(tree.friends()[0].tree())?;
+assert_eq!(friend.len(), tree.len());
+
+let index = tree.index().expect("an index");
+let entry = index.entry(2, 4).expect("run 2, event 4");
+assert_eq!(tree.branch::<i32>("event")?.read(entry..entry + 1)?, [4]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Chains
 
-There is no `TChain`. Reading a list of files is a loop, or with rayon a parallel
-iterator; a file is cheap to open. The
-[cookbook](../cookbook/many-files.md) has both.
+A `Chain` reads the trees of several files as one, like ROOT's `TChain`: its entries
+are those of the first file, then of the second, and so on. It reads as a tree does:
+a branch, a reader of batches, typed rows.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::Row;
+use rhizoid_io::tree::Chain;
+
+#[derive(Row)]
+struct Event {
+    run: i32,
+}
+
+for (run, name) in [(1, "run1.root"), (2, "run2.root")] {
+    rhizoid_io::create(name, |f| {
+        let mut t = f.tree::<Event>("Events")?;
+        t.extend(&[Event { run }, Event { run }, Event { run }])?;
+        t.finish()
+    })?;
+}
+
+let chain = Chain::open(["run1.root", "run2.root"], "Events")?;
+assert_eq!(chain.len(), 6);
+// Entries 2..4 are the last of the first file and the first of the second.
+assert_eq!(chain.branch::<i32>("run")?.read(2..4)?, [1, 2]);
+for batch in chain.reader().projection(["run"]).build()? {
+    println!("{} entries", batch?.len());
+}
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The files are opened when the chain is made, which is what tells it how many entries
+each has; `Chain::new` takes trees you opened yourself, from any source. The first
+tree names the branches and their types: a tree that holds a branch with another type
+is an error when its entries are read. To read many files *independently*, in
+parallel, see the [cookbook](../cookbook/many-files.md).

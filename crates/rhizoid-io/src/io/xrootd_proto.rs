@@ -44,7 +44,12 @@ const ASYNRESP: i32 = 5008;
 
 // `kXR_protocol` response flags.
 const GOTO_TLS: u32 = 0x4000_0000;
-const TLS_LOGIN: u32 = 0x0400_0000;
+/// `kXR_tlsData`, `kXR_tlsGPF`, `kXR_tlsLogin`, `kXR_tlsSess`: what a
+/// client that logs in and reads may need TLS for.
+const TLS_REQUIREMENTS: u32 = 0x0F00_0000;
+/// `kXR_ableTLS` and `kXR_wantTLS`, flags of the `kXR_protocol` request.
+pub(super) const ABLE_TLS: u8 = 0x02;
+pub(super) const WANT_TLS: u8 = 0x04;
 
 /// The most elements in one `kXR_readv` (`XrdProto::maxRvecsz`).
 pub(super) const MAX_READV_ELEMENTS: usize = 1024;
@@ -87,14 +92,16 @@ fn frame(sid: StreamId, request: u16, params: [u8; 16], data: &[u8]) -> Vec<u8> 
 
 /// The initial handshake (`0 0 0 4 2012`), then `kXR_protocol`, sent
 /// together as clients do.
-pub(super) fn handshake_and_protocol(sid: StreamId) -> Vec<u8> {
+pub(super) fn handshake_and_protocol(sid: StreamId, flags: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(44);
     out.extend_from_slice(&[0; 12]);
     out.extend_from_slice(&4u32.to_be_bytes());
     out.extend_from_slice(&2012u32.to_be_bytes());
     let mut p = [0u8; 16];
     p[..4].copy_from_slice(&PROTOCOL_VERSION.to_be_bytes());
-    // flags (p[4]) 0: neither TLS nor signing; expect: kXR_ExpLogin.
+    // flags: whether TLS can be done, and is wanted; no signing. Then
+    // what comes next: kXR_ExpLogin.
+    p[4] = flags;
     p[5] = 3;
     out.extend_from_slice(&frame(sid, PROTOCOL, p, &[]));
     out
@@ -220,16 +227,44 @@ pub(super) fn check_handshake(header: Header, body: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// The `kXR_protocol` answer: fails if the server requires TLS.
-pub(super) fn check_protocol(body: &[u8]) -> io::Result<()> {
+/// What a `kXR_protocol` answer says of TLS.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Tls {
+    /// The connection goes on as it is.
+    No,
+    /// The server has TLS and requires it for what a client does after
+    /// logging in, without asking for it now: asked for, it gives it.
+    Required,
+    /// TLS starts now, before anything else is sent (`kXR_gotoTLS`).
+    Now,
+}
+
+/// The `kXR_protocol` answer: what the server says of TLS.
+pub(super) fn check_protocol(body: &[u8]) -> io::Result<Tls> {
     let flags = be_i32(body, 4).ok_or_else(|| invalid("short kXR_protocol response"))?;
     let flags = u32::from_be_bytes(flags.to_be_bytes());
-    if flags & (GOTO_TLS | TLS_LOGIN) != 0 {
-        return Err(unsupported(
-            "the server requires TLS (roots://), which is not supported",
-        ));
-    }
-    Ok(())
+    Ok(if flags & GOTO_TLS != 0 {
+        Tls::Now
+    } else if flags & TLS_REQUIREMENTS != 0 {
+        Tls::Required
+    } else {
+        Tls::No
+    })
+}
+
+/// `kXR_auth` with the `ztn` protocol's credentials, a bearer token: the
+/// header `ztn\0`, version 0, `T`, two reserved bytes; the token's length
+/// with its NUL, in two bytes; the token and the NUL.
+pub(super) fn auth_ztn(sid: StreamId, token: &str) -> io::Result<Vec<u8>> {
+    let len = u16::try_from(token.len() + 1)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the token is too long"))?;
+    let mut p = [0u8; 16];
+    p[12..].copy_from_slice(b"ztn\0");
+    let mut cred = b"ztn\0\0T\0\0".to_vec();
+    cred.extend_from_slice(&len.to_be_bytes());
+    cred.extend_from_slice(token.as_bytes());
+    cred.push(0);
+    Ok(frame(sid, AUTH, p, &cred))
 }
 
 /// The security protocols a `kXR_login` answer asks for: the body is a
@@ -326,6 +361,8 @@ pub(super) fn parse_redirect(body: &[u8], current: &Url) -> io::Result<Url> {
         }
         url.user.clone_from(&current.user);
         url.query = cgi.or(url.query);
+        // A redirect does not take a connection out of TLS.
+        url.tls |= current.tls;
         return Ok(url);
     }
     let (host, port_in_host) = split_host_port(place)?;
@@ -340,6 +377,7 @@ pub(super) fn parse_redirect(body: &[u8], current: &Url) -> io::Result<Url> {
         user: current.user.clone(),
         path: current.path.clone(),
         query: cgi.or_else(|| current.query.clone()),
+        tls: current.tls,
     })
 }
 
@@ -493,6 +531,8 @@ pub(super) struct Url {
     /// Absolute: `root://host//eos/f.root` is `/eos/f.root`.
     pub(super) path: String,
     pub(super) query: Option<String>,
+    /// `roots://`: TLS, or nothing.
+    pub(super) tls: bool,
 }
 
 /// `host`, `host:port`, `[v6]` or `[v6]:port`.
@@ -537,15 +577,16 @@ impl Url {
     pub(super) fn parse(s: &str) -> io::Result<Self> {
         let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{why}: {s:?}"));
         let (scheme, rest) = s.split_once("://").ok_or_else(|| bad("not a URL"))?;
-        match scheme.to_ascii_lowercase().as_str() {
-            "root" | "xroot" => {}
+        let tls = match scheme.to_ascii_lowercase().as_str() {
+            "root" | "xroot" => false,
+            "roots" | "xroots" if cfg!(feature = "xrootd-tls") => true,
             "roots" | "xroots" => {
                 return Err(unsupported(
-                    "roots:// (XRootD over TLS) is not supported; use root://",
+                    "roots:// (XRootD over TLS) needs rhizoid-io's `xrootd-tls` feature",
                 ));
             }
             _ => return Err(bad("not a root:// URL")),
-        }
+        };
         let (authority, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i + 1..]),
             None => (rest, ""),
@@ -591,6 +632,7 @@ impl Url {
             user,
             path,
             query,
+            tls,
         })
     }
 
@@ -613,7 +655,8 @@ impl Url {
 
     /// The URL without its query (which may hold tokens), for messages.
     pub(super) fn display(&self) -> String {
-        format!("root://{}/{}", self.endpoint(), self.path)
+        let scheme = if self.tls { "roots" } else { "root" };
+        format!("{scheme}://{}/{}", self.endpoint(), self.path)
     }
 }
 
@@ -626,6 +669,7 @@ pub(crate) fn fuzz_parsers(data: &[u8]) {
         user: None,
         path: "/f".into(),
         query: Some("a=b".into()),
+        tls: false,
     };
     if let Some(h) = data.first_chunk::<8>() {
         let _ = parse_header(*h);
@@ -688,10 +732,17 @@ mod tests {
             (u.host.as_str(), u.endpoint()),
             ("::1", "[::1]:1095".into())
         );
-        assert_eq!(
-            Url::parse("roots://h//f").expect_err("tls").kind(),
-            io::ErrorKind::Unsupported
-        );
+        // TLS, with the feature for it; refused without.
+        if cfg!(feature = "xrootd-tls") {
+            let u = Url::parse("roots://h//f").expect("tls");
+            assert!(u.tls && u.display() == "roots://h:1094//f");
+            assert!(!Url::parse("root://h//f").expect("plain").tls);
+        } else {
+            assert_eq!(
+                Url::parse("roots://h//f").expect_err("tls").kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
         for bad in [
             "http://h/f",
             "root://",
@@ -706,10 +757,56 @@ mod tests {
         }
     }
 
+    /// What the `kXR_protocol` answer says of TLS: now, required for
+    /// what follows, or not at all.
+    #[test]
+    fn protocol_answers_say_when_tls_starts() {
+        let answer = |flags: u32| {
+            let mut body = 0x520u32.to_be_bytes().to_vec();
+            body.extend_from_slice(&flags.to_be_bytes());
+            check_protocol(&body).expect("an answer")
+        };
+        assert_eq!(answer(0x0000_0001), Tls::No);
+        // kXR_haveTLS alone: offered, not asked for.
+        assert_eq!(answer(0x8000_0001), Tls::No);
+        // kXR_gotoTLS, with or without what it is for.
+        assert_eq!(answer(0xC000_0001), Tls::Now);
+        assert_eq!(answer(0xC400_0001), Tls::Now);
+        // kXR_tlsLogin, kXR_tlsSess, kXR_tlsData, kXR_tlsGPF.
+        for bit in [0x0400_0000, 0x0800_0000, 0x0100_0000, 0x0200_0000] {
+            assert_eq!(answer(0x8000_0001 | bit), Tls::Required, "{bit:#x}");
+        }
+        // kXR_tlsTPC is of no concern to a client that reads.
+        assert_eq!(answer(0x9000_0001), Tls::No);
+        assert!(check_protocol(&[0; 7]).is_err());
+    }
+
+    /// A redirect does not take a connection out of TLS.
+    #[test]
+    fn redirects_keep_tls() {
+        let current = Url {
+            host: "manager".into(),
+            port: DEFAULT_PORT,
+            user: None,
+            path: "/f".into(),
+            query: None,
+            tls: true,
+        };
+        let mut body = 1095i32.to_be_bytes().to_vec();
+        body.extend_from_slice(b"node");
+        let to = parse_redirect(&body, &current).expect("redirect");
+        assert!(to.tls && to.host == "node" && to.port == 1095);
+        assert!(to.display().starts_with("roots://"));
+        let mut body = 0i32.to_be_bytes().to_vec();
+        body.extend_from_slice(b"root://other:2000//g");
+        let to = parse_redirect(&body, &current).expect("redirect");
+        assert!(to.tls && to.host == "other");
+    }
+
     #[test]
     #[expect(clippy::many_single_char_names, reason = "one letter per request")]
     fn requests_have_the_wire_layout() {
-        let hs = handshake_and_protocol([0, 1]);
+        let hs = handshake_and_protocol([0, 1], 0);
         assert_eq!(hs.len(), 44);
         assert_eq!(&hs[12..20], &[0, 0, 0, 4, 0, 0, 0x07, 0xDC]);
         assert_eq!(&hs[20..24], &[0, 1, 0x0B, 0xBE]); // sid, kXR_protocol
@@ -725,6 +822,16 @@ mod tests {
         assert_eq!(&v[24..28], &[9, 9, 9, 9]);
         assert_eq!(&v[28..32], &6u32.to_be_bytes());
         assert_eq!(&v[32..40], &5u64.to_be_bytes());
+        // Whether TLS can be done and is wanted, then what comes next.
+        let hs = handshake_and_protocol([0, 1], ABLE_TLS | WANT_TLS);
+        assert_eq!(&hs[28..30], &[0x06, 3]);
+        assert_eq!(handshake_and_protocol([0, 1], 0)[28], 0);
+        // A token: `ztn`, version 0, `T`; its length with the NUL; itself.
+        let z = auth_ztn([0, 6], "tok.en").expect("ztn");
+        assert_eq!(&z[16..20], b"ztn\0");
+        assert_eq!(&z[20..24], &17u32.to_be_bytes());
+        assert_eq!(&z[24..], b"ztn\0\0T\0\0\0\x07tok.en\0");
+        assert!(auth_ztn([0, 6], &"x".repeat(70_000)).is_err());
         let a = auth_unix([0, 4], "me");
         assert_eq!(&a[16..20], b"unix");
         assert_eq!(&a[24..], b"unix\0me\0");

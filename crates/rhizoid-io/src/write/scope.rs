@@ -7,11 +7,12 @@ use std::sync::{Mutex, PoisonError};
 use rhizoid_source::WriteAt;
 
 use super::{UpdateOptions, WritableFile, WriteOptions, row_names};
+use crate::columnar::Interpretation;
 use crate::core::error::{Error, Result};
 use crate::ntuple::{RNTupleOptions, RNTupleWriter};
 use crate::streamer::ToDyn;
 use crate::tree::write::Target;
-use crate::tree::{TreeOptions, TreeWriter};
+use crate::tree::{ColumnWriter, TreeOptions, TreeWriter};
 use crate::user::Row;
 
 /// A file being written: a new one ([`create`](Self::create)) or an
@@ -130,6 +131,41 @@ impl<'f> DirWriter<'f> {
         with(self.file, |f| f.put_dyn(self.dir, name, &object))
     }
 
+    /// Removes an object from this directory: every cycle of `name`, or one
+    /// (`"h;2"`). In an update, what only it referred to becomes free
+    /// space, which this update and later ones write into: a tree's
+    /// baskets, an `RNTuple`'s pages, and everything in and under a
+    /// directory. Like the rest of an update, nothing is removed until it
+    /// is committed.
+    ///
+    /// The file does not get smaller: its free space is reused.
+    ///
+    /// ```
+    /// use rhizoid_io::objects::Named;
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-remove-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("f.root");
+    /// rhizoid_io::create(&path, |f| {
+    ///     f.put("old", &Named::new("old", "to go"))?;
+    ///     f.put("kept", &Named::new("kept", "to stay"))
+    /// })?;
+    /// rhizoid_io::update(&path, |f| f.remove("old"))?;
+    ///
+    /// let file = rhizoid_io::File::open(&path)?;
+    /// assert!(!file.contains("old") && file.contains("kept"));
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a name the directory does not have; `InvalidPath`
+    /// for a bad name or cycle; `InvalidInput` for a directory this update
+    /// has written to; read and format errors of what is removed.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        with(self.file, |f| f.remove(self.dir, name))
+    }
+
     /// Creates a subdirectory and the missing ones above it (`"b/c"`), as
     /// `std::fs::create_dir_all` does, or finds it if it exists.
     ///
@@ -173,6 +209,64 @@ impl<'f> DirWriter<'f> {
     ) -> Result<TreeWriter<'f, R>> {
         let names = names_of::<R>(options.take_names())?;
         TreeWriter::new(Target::scope(self.file, self.dir), name, &names, options)
+    }
+
+    /// Starts a tree whose branches are named and typed here, written a
+    /// batch of columns at a time; see [`ColumnWriter`].
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a column that is not numbers, fixed or jagged
+    /// arrays of them, or strings; as [`tree`](Self::tree).
+    pub fn tree_columns(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+    ) -> Result<ColumnWriter<'f>> {
+        self.tree_columns_with(name, columns, TreeOptions::default())
+    }
+
+    /// [`tree_columns`](Self::tree_columns) with options.
+    ///
+    /// # Errors
+    ///
+    /// As [`tree_columns`](Self::tree_columns).
+    pub fn tree_columns_with(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+        options: TreeOptions,
+    ) -> Result<ColumnWriter<'f>> {
+        ColumnWriter::tree(Target::scope(self.file, self.dir), name, columns, options)
+    }
+
+    /// Starts an `RNTuple` whose fields are named and typed here, written
+    /// a batch of columns at a time; see [`ColumnWriter`].
+    ///
+    /// # Errors
+    ///
+    /// As [`tree_columns`](Self::tree_columns) and
+    /// [`rntuple`](Self::rntuple).
+    pub fn rntuple_columns(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+    ) -> Result<ColumnWriter<'f>> {
+        self.rntuple_columns_with(name, columns, RNTupleOptions::default())
+    }
+
+    /// [`rntuple_columns`](Self::rntuple_columns) with options.
+    ///
+    /// # Errors
+    ///
+    /// As [`rntuple_columns`](Self::rntuple_columns).
+    pub fn rntuple_columns_with(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+        options: RNTupleOptions,
+    ) -> Result<ColumnWriter<'f>> {
+        ColumnWriter::rntuple(Target::scope(self.file, self.dir), name, columns, options)
     }
 
     /// Starts an `RNTuple` of `R` entries, a `#[derive(Row)]` type, in this
@@ -281,6 +375,15 @@ impl FileWriter {
         self.root().put(name, object)
     }
 
+    /// Removes an object from the root directory; see [`DirWriter::remove`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::remove`].
+    pub fn remove(&self, name: &str) -> Result<()> {
+        self.root().remove(name)
+    }
+
     /// Creates a directory and the missing ones above it (`"a/b"`), as
     /// `std::fs::create_dir_all` does, or finds it if it exists.
     ///
@@ -308,6 +411,62 @@ impl FileWriter {
     /// As [`DirWriter::tree`].
     pub fn tree_with<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'_, R>> {
         self.root().tree_with(name, options)
+    }
+
+    /// Starts a tree of columns named and typed here, in the root
+    /// directory; see [`DirWriter::tree_columns`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::tree_columns`].
+    pub fn tree_columns(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+    ) -> Result<ColumnWriter<'_>> {
+        self.root().tree_columns(name, columns)
+    }
+
+    /// [`tree_columns`](Self::tree_columns) with options.
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::tree_columns`].
+    pub fn tree_columns_with(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+        options: TreeOptions,
+    ) -> Result<ColumnWriter<'_>> {
+        self.root().tree_columns_with(name, columns, options)
+    }
+
+    /// Starts an `RNTuple` of columns named and typed here, in the root
+    /// directory; see [`DirWriter::rntuple_columns`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::rntuple_columns`].
+    pub fn rntuple_columns(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+    ) -> Result<ColumnWriter<'_>> {
+        self.root().rntuple_columns(name, columns)
+    }
+
+    /// [`rntuple_columns`](Self::rntuple_columns) with options.
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::rntuple_columns`].
+    pub fn rntuple_columns_with(
+        &self,
+        name: &str,
+        columns: &[(&str, Interpretation)],
+        options: RNTupleOptions,
+    ) -> Result<ColumnWriter<'_>> {
+        self.root().rntuple_columns_with(name, columns, options)
     }
 
     /// Starts an `RNTuple` of `R` entries, a `#[derive(Row)]` type, in the

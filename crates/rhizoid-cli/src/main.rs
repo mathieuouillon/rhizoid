@@ -89,6 +89,13 @@ enum Command {
         #[arg(long)]
         reproducible: bool,
     },
+    /// Copy a file without the free space its updates left.
+    Compact {
+        /// The file to copy; it is not changed.
+        from: PathBuf,
+        /// Where to write the copy.
+        to: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -241,6 +248,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .create(&path)?
                 .finish()?;
             writeln!(out, "wrote {}", path.display())?;
+        }
+        Command::Compact { from, to } => {
+            let before = std::fs::metadata(&from)
+                .with_context(|| format!("cannot open {}", from.display()))?
+                .len();
+            let after = rhizoid_io::compact(&from, &to)
+                .with_context(|| format!("cannot compact {}", from.display()))?;
+            writeln!(out, "wrote {}: {after} bytes, from {before}", to.display())?;
         }
     }
     Ok(ExitCode::SUCCESS)

@@ -233,3 +233,117 @@ fn http_store_reads_like_a_local_file() {
         assert_eq!(got, local, "{name}, async");
     }
 }
+
+/// A file written to a store is uploaded when it is finished, whole: a
+/// tree and objects read back, and a file not finished leaves nothing.
+#[test]
+fn files_are_written_to_a_store() {
+    use rhizoid_io::Row;
+    use rhizoid_io::objects::Named;
+    use rhizoid_object_store::ObjectStoreSink;
+
+    #[derive(Row, Clone, Debug, PartialEq)]
+    struct Event {
+        run: i32,
+        pt: Vec<f32>,
+    }
+    let events: Vec<Event> = (0..500)
+        .map(|i| Event {
+            run: i,
+            pt: (0..i % 3)
+                .map(|k| f32::from(i16::try_from(i + k).expect("small")))
+                .collect(),
+        })
+        .collect();
+
+    let store = Arc::new(InMemory::new());
+    let exists = |path: &str| {
+        let store = store.clone();
+        let path = object_store::path::Path::from(path);
+        runtime().block_on(async move { store.head(&path).await.is_ok() })
+    };
+
+    let file = ObjectStoreSink::create(store.clone(), "runs/out.root").expect("create");
+    assert_eq!(file.name(), "out.root");
+    file.put("note", &Named::new("note", "in a store"))
+        .expect("put");
+    let mut tree = file
+        .mkdir("data")
+        .expect("mkdir")
+        .tree::<Event>("Events")
+        .expect("tree");
+    tree.extend(&events).expect("fill");
+    tree.finish().expect("tree");
+    assert!(
+        !exists("runs/out.root"),
+        "nothing is uploaded before the end"
+    );
+    file.finish().expect("finish");
+    assert!(exists("runs/out.root"));
+
+    let source = ObjectStoreSource::open(store.clone(), "runs/out.root").expect("source");
+    let file = File::from_source(source).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    assert_eq!(
+        file.get::<Named>("note").expect("note").title(),
+        "in a store"
+    );
+    let back: Vec<Event> = file
+        .tree("data/Events")
+        .expect("tree")
+        .rows::<Event>()
+        .expect("rows")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    assert_eq!(back, events);
+
+    // Dropped unfinished: no object.
+    let file = ObjectStoreSink::create(store.clone(), "runs/dropped.root").expect("create");
+    file.put("note", &Named::new("note", "never uploaded"))
+        .expect("put");
+    drop(file);
+    assert!(!exists("runs/dropped.root"));
+}
+
+/// From async code a file is written into memory, which never waits, and
+/// its bytes are uploaded with `.await`: nothing blocks the runtime.
+#[test]
+fn files_are_written_from_async_code() {
+    use rhizoid_io::FileWriter;
+    use rhizoid_io::io::MemorySink;
+    use rhizoid_io::objects::Named;
+
+    let store = Arc::new(InMemory::new());
+    let (title, runs) = runtime().block_on(async {
+        let sink = MemorySink::new();
+        let file = FileWriter::to_sink(Box::new(sink.clone()), "out.root").expect("start");
+        file.put("note", &Named::new("note", "from a task"))
+            .expect("put");
+        let options = rhizoid_io::tree::TreeOptions::new().branch_names(["run"]);
+        let mut tree = file.tree_with::<(i32,)>("t", options).expect("tree");
+        tree.extend(&(0..300).map(|i| (i,)).collect::<Vec<_>>())
+            .expect("fill");
+        tree.finish().expect("tree");
+        file.finish().expect("finish");
+
+        let path = object_store::path::Path::from("runs/out.root");
+        store.put(&path, sink.take().into()).await.expect("put");
+        assert!(sink.is_empty(), "the bytes were moved, not copied");
+
+        let source = ObjectStoreSource::new_async(store.clone(), "runs/out.root")
+            .await
+            .expect("source");
+        let file = File::open_async(source).await.expect("open");
+        let note: Named = file.get("note").await.expect("note");
+        let tree = file.tree("t").await.expect("tree");
+        let runs: Vec<i32> = tree
+            .branch::<i32>("run")
+            .expect("branch")
+            .read(..)
+            .await
+            .expect("read");
+        (note.title().to_owned(), runs)
+    });
+    assert_eq!(title, "from a task");
+    assert_eq!(runs, (0..300).collect::<Vec<_>>());
+}

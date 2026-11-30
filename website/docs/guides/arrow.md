@@ -81,6 +81,73 @@ for batch in nt.reader().projection(["x", "label"]).build()? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+`RNTupleExt` and `ChainExt` give an `RNTuple` and a [chain](reading-trees.md#chains)
+the `record_batches` a tree has, and `RecordBatches::from` takes the reader of any of
+the three:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data/uproot_rntuple.root"), "nt.root")?;
+use rhizoid_arrow::RNTupleExt;
+use rhizoid_io::tree::BatchSize;
+
+let nt = rhizoid_io::File::open("nt.root")?.rntuple("events")?;
+let mut rows = 0;
+for batch in nt.record_batches(["x", "label"], BatchSize::Cluster)? {
+    rows += batch?.num_rows();
+}
+assert_eq!(rows as u64, nt.len());
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Writing
+
+`fields_of` reads an Arrow schema as the names and types a
+[column writer](writing-trees.md#columns-typed-when-the-program-runs) is made with, and
+`from_record_batch` turns a record batch into the batch it takes, for a tree or an
+`RNTuple`:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use std::sync::Arc;
+use arrow_array::{Float32Array, Int32Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+
+let schema = Arc::new(Schema::new(vec![
+    Field::new("run", DataType::Int32, false),
+    Field::new("met", DataType::Float32, false),
+]));
+let batch = RecordBatch::try_new(
+    Arc::clone(&schema),
+    vec![
+        Arc::new(Int32Array::from(vec![1, 1, 2])),
+        Arc::new(Float32Array::from(vec![41.5, 20.25, 7.0])),
+    ],
+)?;
+
+let fields = rhizoid_arrow::fields_of(&schema)?;
+let fields: Vec<(&str, _)> = fields.iter().map(|(n, i)| (n.as_str(), i.clone())).collect();
+rhizoid_io::create("from_arrow.root", |f| {
+    let mut tree = f.tree_columns("Events", &fields)?;
+    tree.write(&rhizoid_arrow::from_record_batch(&batch)?)?;
+    tree.finish()
+})?;
+assert_eq!(rhizoid_io::File::open("from_arrow.root")?.tree("Events")?.len(), 3);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Numbers and booleans, lists and fixed-size lists of them, and strings are written.
+Nulls are refused (`Unsupported`): a ROOT column has a value for each entry. So are
+structs, lists of lists, dictionaries and dates.
+
 ## Versions
 
 The crate exposes Arrow's types, so it is versioned with Arrow: this release uses

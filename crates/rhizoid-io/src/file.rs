@@ -555,8 +555,32 @@ impl File {
         }
     }
 
+    /// Where every record of the file starts, and its length, in file
+    /// order: what the walk of the file finds between its gaps.
+    pub(crate) fn records(&self) -> Result<Vec<(u64, u32)>> {
+        let h = &self.inner.header;
+        let end = FileOffset::new(h.end.get().min(self.inner.len));
+        let free = self.free_list()?;
+        let mut records = Vec::new();
+        let stopped = walk(&*self.source, h.begin(), end, &free, &mut |step| {
+            if let Step::Record(key) = step {
+                records.push((key.seek_key.get(), key.nbytes));
+            }
+        });
+        match stopped {
+            Some(e) => Err(e),
+            None => Ok(records),
+        }
+    }
+
+    /// A record as it is stored: its key, then its data, compressed or
+    /// not.
+    pub(crate) fn stored_record(&self, seek: FileOffset, nbytes: u32) -> Result<Vec<u8>> {
+        Ok(fetch(&*self.source, seek, u64::from(nbytes), self.inner.len)?.to_vec())
+    }
+
     /// Reads and decompresses a record's object data.
-    fn read_object(&self, key: &KeyHeader, path: &str) -> Result<Vec<u8>> {
+    pub(crate) fn read_object(&self, key: &KeyHeader, path: &str) -> Result<Vec<u8>> {
         let limit = self.inner.options.limits.max_object_bytes;
         if u64::from(key.obj_len) > limit {
             return Err(Error::new(
@@ -1079,7 +1103,7 @@ impl Directory {
         Error::new(ErrorKind::NotFound, format!("no key `{name}` in {place}"))
     }
 
-    fn full_path(&self, name: &str) -> String {
+    pub(crate) fn full_path(&self, name: &str) -> String {
         if self.path.is_empty() {
             name.to_owned()
         } else {

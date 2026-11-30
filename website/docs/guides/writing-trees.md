@@ -97,6 +97,47 @@ assert_eq!(file.tree("data/Events")?.len(), 30);
 A tree whose writer is dropped without `finish` is finished when the file closes.
 Calling `finish` is better: that is where you learn about an error.
 
+## Columns typed when the program runs
+
+A converter does not know its columns when it is compiled. `tree_columns` (and
+`rntuple_columns`) takes their names and types, and its writer takes batches of
+columns: the `Column`s a reader gives, so a tree read in batches can be written again
+as it comes.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::Array;
+use rhizoid_io::columnar::{Column, Interpretation};
+use rhizoid_io::streamer::Scalar;
+use rhizoid_io::tree::Batch;
+
+let fields = [
+    ("run", Interpretation::Primitive(Scalar::I32)),
+    ("pt", Interpretation::Jagged { scalar: Scalar::F32, inner: 1 }),
+    ("label", Interpretation::Strings),
+];
+rhizoid_io::create("columns.root", |f| {
+    let mut tree = f.tree_columns("Events", &fields)?;
+    tree.write(&Batch::from_columns([
+        ("run", Column::Values(Array::I32(vec![1, 1]))),
+        // Entry 0 has two values, entry 1 has one.
+        ("pt", Column::Jagged { offsets: vec![0, 2, 3], values: Array::F32(vec![41.5, 20.25, 7.0]) }),
+        ("label", Column::Strings(vec!["a".into(), "b".into()])),
+    ])?)?;
+    tree.finish()
+})?;
+assert_eq!(rhizoid_io::File::open("columns.root")?.tree("Events")?.len(), 2);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Numbers, arrays of a fixed length, arrays of any length and strings are written; a
+batch whose column has another type than it was declared with is refused whole.
+[Arrow record batches](arrow.md#writing) are written this way.
+
 ## Clusters and baskets
 
 | Option | Default | Meaning |

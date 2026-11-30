@@ -14,6 +14,8 @@
 //!
 //! Every codec is pure Rust, decoded and encoded.
 
+mod matcher;
+
 use std::io::{Read, Write};
 
 use crate::core::error::{Error, ErrorKind, Result};
@@ -93,8 +95,10 @@ impl Compression {
     /// Zstandard at level `L` (1–9), checked at compile time. ROOT's
     /// recommended general-purpose setting is level 5 (505).
     ///
-    /// The encoder (ruzstd's) has one speed, about zstd's level 1,
-    /// whatever `L`; the level is recorded in the file.
+    /// Higher levels search harder for repeats, in pure Rust: level 1
+    /// compresses about as well as the C library's own level 1, and the
+    /// levels from 5 up about as well as its level 3 to 5. ROOT's level 5
+    /// (the C library's 10) still makes somewhat smaller files.
     pub const fn zstd<const L: u8>() -> Self {
         const { assert!(L >= 1 && L <= 9, "zstd level must be in 1..=9") };
         Self {
@@ -318,6 +322,22 @@ fn xz_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+/// The setting that compresses as `stored` was: its algorithm, by the tag
+/// of its first block, at the level ROOT recommends for it (a block does
+/// not say which it was made at). `None` for data that is not compressed.
+pub(crate) fn setting_of(stored: &[u8]) -> Option<Compression> {
+    let (algorithm, level) = match stored.get(..2)? {
+        // zlib-rs at level 2 is the C library at ROOT's level 1.
+        b"ZL" => return Some(Compression::default()),
+        b"CS" => (Algorithm::OldRoot, 1),
+        b"XZ" => (Algorithm::Lzma, 7),
+        b"L4" => (Algorithm::Lz4, 4),
+        b"ZS" => (Algorithm::Zstd, 5),
+        _ => return None,
+    };
+    Compression::new(algorithm, level).ok()
+}
+
 /// Compresses an object's data with ROOT's policy: nothing at level 0
 /// or for `ObjLen ≤ 256`, and the whole object raw if any block fails to
 /// shrink. Returns `None` when the data must be stored raw.
@@ -341,7 +361,7 @@ pub(crate) fn compress_basket(setting: Compression, data: &[u8]) -> Result<Optio
         let (tag, method, body) = match algorithm {
             Algorithm::Zlib => (*b"ZL", 8u8, zlib_encode(block, setting.level)?),
             Algorithm::Lz4 => (*b"L4", 1u8, lz4_encode(block)),
-            Algorithm::Zstd => (*b"ZS", 1u8, zstd_encode(block)),
+            Algorithm::Zstd => (*b"ZS", 1u8, zstd_encode(block, setting.level)),
             Algorithm::OldRoot => (*b"CS", 8u8, deflate_encode(block, setting.level)?),
             Algorithm::Lzma => (*b"XZ", 0u8, lzma_encode(block, setting.level)?),
         };
@@ -401,9 +421,10 @@ fn lzma_encode(block: &[u8], level: u8) -> Result<Vec<u8>> {
     enc.finish().map_err(Error::from)
 }
 
-/// A zstd frame. ROOT asks zstd for level `2 × L`; ruzstd has one level.
-fn zstd_encode(block: &[u8]) -> Vec<u8> {
-    ruzstd::encoding::compress_to_vec(block, ruzstd::encoding::CompressionLevel::Fastest)
+/// A zstd frame. ruzstd writes it, with matches found as hard as `level`
+/// says.
+fn zstd_encode(block: &[u8], level: u8) -> Vec<u8> {
+    matcher::compress(block, level)
 }
 
 fn lz4_encode(block: &[u8]) -> Vec<u8> {
@@ -423,6 +444,20 @@ mod tests {
         (0..n)
             .map(|i| u8::try_from(i % 7).unwrap_or(0) * 3)
             .collect()
+    }
+
+    #[test]
+    fn stored_data_names_its_algorithm() {
+        let data = sample(5000);
+        for setting in WRITABLE {
+            let stored = compress(setting, &data).expect("ok").expect("smaller");
+            let found = setting_of(&stored).expect("compressed");
+            assert_eq!(found.algorithm(), setting.algorithm());
+            let again = compress(found, &data).expect("ok").expect("smaller");
+            assert_eq!(decompress(&again, data.len()).expect("decompress"), data);
+        }
+        assert_eq!(setting_of(&data), None);
+        assert_eq!(setting_of(b"Z"), None);
     }
 
     #[test]

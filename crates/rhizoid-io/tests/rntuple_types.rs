@@ -240,7 +240,7 @@ fn ranges_read_as_parts_of_the_whole() {
             }
         }
     }
-    assert_eq!(compared, 19 * 21);
+    assert_eq!(compared, 20 * 21);
     for size in [BatchSize::Cluster, BatchSize::entries(4)] {
         let mut vars = Vec::new();
         let mut sizes = Vec::new();
@@ -303,7 +303,7 @@ fn we_read_the_types_this_root_writes() {
         assert_eq!(read(&made), read(&fixture), "{name}");
         compared += 1;
     }
-    assert_eq!(compared, 19);
+    assert_eq!(compared, 20);
     drop(made);
     std::fs::remove_dir_all(&build).expect("remove");
 }
@@ -311,14 +311,21 @@ fn we_read_the_types_this_root_writes() {
 #[test]
 fn what_cannot_be_read_says_why() {
     let nt = open();
-    let blob = nt.read("blob", ..).expect_err("a streamer field");
-    assert_eq!(blob.kind(), ErrorKind::Unsupported);
-    assert!(blob.to_string().contains("ROOT streamer"), "{blob}");
-    // Reading everything leaves it out.
+    // A field ROOT's streamer stores is decoded from the class's
+    // description, like an object under a key: here points never set.
+    let blobs = objects(&nt, "blob");
+    assert_eq!(blobs.len(), 6);
+    for blob in &blobs {
+        let point = blob.as_object().expect("an object");
+        assert_eq!(point.class(), "TypesPoint");
+        assert_eq!(point.f64("x").expect("x"), 0.0);
+        assert_eq!(point.get("n").and_then(Value::as_i64), Some(0));
+    }
+    assert_eq!(nt.read("blob", 4..6).expect("part").len(), 2);
     let every: Vec<String> = nt.reader().columns().to_vec();
-    assert!(!every.contains(&"blob".to_owned()), "{every:?}");
-    assert_eq!(every.len(), 19, "{every:?}");
-    let inside = nt.read("vp._0.x", ..).expect_err("inside a collection");
+    assert!(every.contains(&"blob".to_owned()), "{every:?}");
+    assert_eq!(every.len(), 20, "{every:?}");
+    let inside = nt.read("vp._0", ..).expect_err("inside a collection");
     assert_eq!(inside.kind(), ErrorKind::Unsupported);
     assert!(
         inside.to_string().contains("read the collection"),
@@ -362,4 +369,102 @@ fn fields_say_how_they_read() {
             "{name}"
         );
     }
+}
+
+/// A number inside a collection of records reads as the numbers of each
+/// entry's items: the same values as the collection read whole.
+#[test]
+fn members_of_a_collection_read_as_jagged_columns() {
+    let file = File::open(fixture()).expect("open");
+    let nt = file.rntuple("nt").expect("rntuple");
+    let whole = objects(&nt, "vp");
+    let member = |name: &str| -> Vec<Vec<f64>> {
+        whole
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_list()
+                    .expect("a list")
+                    .iter()
+                    .map(|p| {
+                        p.as_object()
+                            .and_then(|o| o.get(name))
+                            .and_then(Value::as_f64)
+                            .expect("a number")
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    assert!(
+        member("x").iter().any(|e| e.len() > 1),
+        "some entry has several points"
+    );
+
+    let x = nt
+        .field::<Jagged<f32>>("vp._0.x")
+        .expect("x")
+        .read(..)
+        .expect("read");
+    let got: Vec<Vec<f64>> = x
+        .iter()
+        .map(|e| e.iter().map(|&v| f64::from(v)).collect())
+        .collect();
+    assert_eq!(got, member("x"));
+    let n = nt
+        .field::<Jagged<i32>>("vp._0.n")
+        .expect("n")
+        .read(..)
+        .expect("read");
+    let got: Vec<Vec<f64>> = n
+        .iter()
+        .map(|e| e.iter().map(|&v| f64::from(v)).collect())
+        .collect();
+    assert_eq!(got, member("n"));
+
+    // Over part of the entries, across the two clusters, and in a reader.
+    let part = nt
+        .field::<Jagged<f32>>("vp._0.x")
+        .expect("x")
+        .read(2..5)
+        .expect("read");
+    assert_eq!(
+        part.iter().collect::<Vec<_>>(),
+        x.iter().skip(2).take(3).collect::<Vec<_>>()
+    );
+    let mut seen = 0;
+    for batch in nt
+        .reader()
+        .projection(["vp._0.n", "arr"])
+        .build()
+        .expect("reader")
+    {
+        seen += batch
+            .expect("batch")
+            .get::<Jagged<i32>>("vp._0.n")
+            .expect("n")
+            .len();
+    }
+    assert_eq!(seen, 6);
+
+    // In a record of a record inside the collection too; not what is not a
+    // number, nor inside two collections.
+    let deep = nt
+        .field::<Jagged<f32>>("child.points._0.x")
+        .expect("deep")
+        .read(..)
+        .expect("read");
+    assert_eq!(deep.len(), 6);
+    assert_eq!(
+        nt.read("vp._0", ..).expect_err("a record").kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        nt.read("vv._0._0", ..).expect_err("nested").kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        nt.field::<f32>("vp._0.x").expect_err("typed").kind(),
+        ErrorKind::TypeMismatch
+    );
 }

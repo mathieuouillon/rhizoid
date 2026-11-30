@@ -179,8 +179,9 @@ impl AsyncXrootdSource {
     pub async fn with(url: &str, options: XrootdOptions) -> io::Result<Self> {
         let start = Url::parse(url)?;
         let s = start.clone();
+        let opening = options.clone();
         let first = on_thread(move || {
-            retrying(&options, &s, || open_session(&s, &options))
+            retrying(&opening, &s, || open_session(&s, &opening))
                 .map(Arc::new)
                 .map_err(|e| Shared::from(Failure::Fatal(e)))
         })
@@ -284,7 +285,7 @@ impl AsyncXrootdSource {
 
     async fn run(&self, ops: &[Op]) -> io::Result<Vec<Vec<Bytes>>> {
         let mut results: Vec<Option<Vec<Bytes>>> = vec![None; ops.len()];
-        let options = self.core.options;
+        let options = self.core.options.clone();
         let (mut retries, mut redirects, mut wait) = (0, 0, options.backoff);
         loop {
             let attempt = match self.session().await {

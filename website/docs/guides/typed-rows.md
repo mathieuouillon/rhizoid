@@ -45,12 +45,19 @@ time underneath, so iterating is not one read per entry.
 | `bool`, `i8` … `u64`, `f32`, `f64` | a number | `x/F` | `float`, `std::int32_t`, … |
 | `[T; N]` | a fixed array | `x[N]/F` | `std::array<T, N>` |
 | `Vec<T>` of numbers | a variable array | `x[n_x]/F` behind a counter | `std::vector<T>` |
+| `Vec<Vec<T>>` of numbers | arrays of arrays | a branch of `std::vector<std::vector<T>>`, kept whole | `std::vector<std::vector<T>>` |
 | `String` | a string | `x/C` | `std::string` |
-| a `RootObject` type | a split or unsplit object | a split branch | – |
-| `Vec` of a `RootObject` type | a collection of objects | a split collection | – |
+| a `RootObject` type | a split or unsplit object, a record | a split branch | a record of its members |
+| `Vec` of a `RootObject` type | a collection of objects | a split collection | a collection of records |
+| an enum deriving `Variant` | a `std::variant` of an RNTuple | – | a `std::variant` of its variants |
 | `Value` | any object | – | – |
 
 Anything else is a compile error that says what a field can be.
+
+ROOT reads a tree's branch of `std::vector<std::vector<T>>` once it has a dictionary
+for the collection, as for one it wrote itself: in a macro,
+`gInterpreter->GenerateDictionary("vector<vector<float> >", "vector")`. An `RNTuple`
+needs none.
 
 ## Attributes
 

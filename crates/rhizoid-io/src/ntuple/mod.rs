@@ -21,7 +21,7 @@
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
 
-mod format;
+pub(crate) mod format;
 mod pages;
 pub(crate) mod write;
 
@@ -76,6 +76,11 @@ enum Kind {
     Text {
         index: Alternatives,
         chars: Alternatives,
+    },
+    /// An object as ROOT's streamer writes it: offsets and bytes.
+    Streamed {
+        index: Alternatives,
+        bytes: Alternatives,
     },
     /// A collection: offsets into its children's elements.
     Collection {
@@ -243,9 +248,16 @@ impl Model {
                 },
                 _ => Kind::Unsupported(format!("variant `{}` without a switch column", rec.name)),
             },
-            STREAMER => {
-                Kind::Unsupported(format!("`{}` is stored by a ROOT streamer", rec.type_name))
-            }
+            STREAMER => match cols.as_slice() {
+                [index, bytes] => Kind::Streamed {
+                    index: index.clone(),
+                    bytes: bytes.clone(),
+                },
+                _ => Kind::Unsupported(format!(
+                    "`{}`, stored by a ROOT streamer, without its two columns",
+                    rec.type_name
+                )),
+            },
             r => Kind::Unsupported(format!("field role {r}")),
         }
     }
@@ -331,6 +343,7 @@ impl Model {
                 _ => Interpretation::Objects { class: class() },
             },
             Kind::Text { .. } => Interpretation::Strings,
+            Kind::Streamed { .. } => Interpretation::Objects { class: class() },
             Kind::Collection { children, .. } => match children.as_slice() {
                 [c] => match self.kind_of(*c) {
                     Kind::Scalar { scalar, .. } => Interpretation::Jagged {
@@ -351,6 +364,14 @@ impl Model {
             Kind::Unsupported(why) => return Err(Error::new(ErrorKind::Unsupported, why.clone())),
         })
     }
+}
+
+/// What a path of an `RNTuple` reads: field `id`, as an entry's own value
+/// or, inside the collection `via`, as the values of the entry's items.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    id: u32,
+    via: Option<u32>,
 }
 
 /// An `RNTuple`: its fields and clusters. Cheap to clone; `Send + Sync`.
@@ -432,24 +453,67 @@ impl Readable for RNTuple {
             .collect()
     }
     fn interpretation_of(&self, name: &str) -> Result<Interpretation> {
-        self.field_or_err(name)?.interpretation()
+        self.interpretation_at(self.target(whole(name))?)
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
-        self.field_or_err(name)?.interpretation()?;
+        self.interpretation_at(self.target(whole(name))?)?;
         Ok(vec![name.to_owned()])
     }
 }
 
+/// The class of the object a variant's entry is read as, for typed rows:
+/// which alternative it holds (`index`) and its `value`.
+const TAGGED: &str = "@variant";
+
+/// An entry of a variant field: alternative `index`, holding `value`.
+pub(crate) fn tagged(index: u32, value: Value) -> Value {
+    Value::Object(Box::new(
+        DynObject::new(TAGGED)
+            .with("index", index)
+            .with("value", value),
+    ))
+}
+
+/// The alternative an entry of a variant field holds, and its value.
+pub(crate) fn untagged(entry: &Value) -> Result<(u32, &Value)> {
+    let parts = entry
+        .as_object()
+        .filter(|o| o.class() == TAGGED)
+        .and_then(|o| {
+            let index = o.get("index")?.as_i64()?;
+            Some((u32::try_from(index).ok()?, o.get("value")?))
+        });
+    match (parts, entry) {
+        (Some(parts), _) => Ok(parts),
+        (None, Value::Null) => Err(Error::new(
+            ErrorKind::TypeMismatch,
+            "a variant that holds nothing (valueless by exception)",
+        )),
+        (None, other) => Err(other.mismatch("an entry of a variant")),
+    }
+}
+
+/// The field a column of a typed row names. A row field of a user class
+/// asks for its column as objects, which a tree assembles from split
+/// branches; here a record field reads as objects as it is.
+fn whole(name: &str) -> &str {
+    name.strip_prefix(crate::tree::OBJECTS).unwrap_or(name)
+}
+
 impl SyncReadable for RNTuple {
     fn read_column(&self, name: &str, runs: &[Range<u64>]) -> Result<Column> {
-        self.read(name, EntrySelection::from_ranges(runs.iter().cloned()))
+        let selection = EntrySelection::from_ranges(runs.iter().cloned());
+        // A typed row's field of a variant needs to know which alternative
+        // each entry holds.
+        let typed = name.starts_with(crate::tree::OBJECTS);
+        self.read_field_as(self.target(whole(name))?, &selection, typed)
     }
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         RNTuple::with_source(self, source)
     }
     fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        self.find_field(name)
-            .map(|f| RNTuple::plan(self, f.id, runs))
+        self.target(whole(name))
+            .map(|t| RNTuple::plan(self, t, runs))
             .unwrap_or_default()
     }
     fn file_len(&self) -> u64 {
@@ -528,6 +592,26 @@ pub(crate) struct Metadata {
     pub(crate) header: format::Header,
     pub(crate) footer: format::Footer,
     pub(crate) clusters: Vec<Cluster>,
+}
+
+impl Metadata {
+    /// Where the data of every blob of the `RNTuple` starts: its header and
+    /// footer, its page lists and its pages.
+    pub(crate) fn blob_offsets(&self) -> Vec<u64> {
+        let mut out = vec![self.anchor.seek_header, self.anchor.seek_footer];
+        out.extend(
+            self.footer
+                .groups
+                .iter()
+                .map(|g| g.page_list.locator.offset),
+        );
+        for cluster in &self.clusters {
+            for column in &cluster.columns {
+                out.extend(column.pages.iter().map(|p| p.locator.offset));
+            }
+        }
+        out
+    }
 }
 
 /// Reads the metadata of the `RNTuple` whose anchor object is `anchor_bytes`.
@@ -643,10 +727,18 @@ impl RNTuple {
     /// pages holding its elements where they follow from the entries, and
     /// every page of the touched clusters below a collection or variant,
     /// whose element ranges depend on the data.
-    pub(crate) fn plan(&self, id: u32, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
+    pub(crate) fn plan(&self, target: Target, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         let m = &self.inner.model;
         let mut needs = Vec::new();
-        self.plan_field(id, Need::Elements(runs.to_vec()), &mut needs, 0);
+        match target.via.map(|c| m.kind_of(c)) {
+            // A member of a collection: the collection's offsets, and the
+            // member's pages in the clusters touched.
+            Some(Kind::Collection { index, .. }) => {
+                needs.push((index.clone(), Need::Elements(runs.to_vec()).with_previous()));
+                self.plan_field(target.id, Need::Clusters, &mut needs, 0);
+            }
+            _ => self.plan_field(target.id, Need::Elements(runs.to_vec()), &mut needs, 0),
+        }
         let touched = |c: &Cluster| {
             runs.iter()
                 .any(|r| r.start < c.first_entry.saturating_add(c.entries) && r.end > c.first_entry)
@@ -688,7 +780,11 @@ impl RNTuple {
             Kind::Scalar { column, .. } => out.push((column.clone(), need)),
             Kind::Fixed { column, n, .. } => out.push((column.clone(), need.times(*n))),
             Kind::Repeated { child, n } => self.plan_field(*child, need.times(*n), out, d),
-            Kind::Text { index, chars } => {
+            Kind::Text { index, chars }
+            | Kind::Streamed {
+                index,
+                bytes: chars,
+            } => {
                 out.push((index.clone(), need.with_previous()));
                 out.push((chars.clone(), Need::Clusters));
             }
@@ -788,9 +884,22 @@ impl RNTuple {
                 format!("RNTuple `{}` has no field `{path}`", self.inner.path),
             )
         })?;
-        // Every step must keep the entry as the element.
+        Ok(f)
+    }
+
+    /// What a path reads: a field whose element is the entry, or a number
+    /// inside one collection of records (`"muons._0.pt"`), which reads as
+    /// the numbers of each entry's items.
+    fn target(&self, path: &str) -> Result<Target> {
+        let f = self.field_or_err(path)?;
         let m = &self.inner.model;
-        let mut id = f.id;
+        let inside = |why: &str| {
+            Error::new(
+                ErrorKind::Unsupported,
+                format!("`{path}` is inside {why}; read the collection instead"),
+            )
+        };
+        let (mut id, mut via) = (f.id, None);
         loop {
             let parent = m
                 .fields
@@ -799,18 +908,27 @@ impl RNTuple {
             if parent == id {
                 break;
             }
-            if !matches!(
-                m.kind_of(parent),
-                Kind::Record { .. } | Kind::Transparent { .. }
-            ) {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    format!("`{path}` is inside a collection; read the collection instead"),
-                ));
+            match m.kind_of(parent) {
+                Kind::Record { .. } | Kind::Transparent { .. } => {}
+                Kind::Collection { .. } if via.is_none() => via = Some(parent),
+                Kind::Collection { .. } => return Err(inside("a collection of collections")),
+                _ => return Err(inside("a collection")),
             }
             id = parent;
         }
-        Ok(f)
+        if via.is_some() && !matches!(m.kind_of(f.id), Kind::Scalar { .. }) {
+            return Err(inside("a collection, and is not a number"));
+        }
+        Ok(Target { id: f.id, via })
+    }
+
+    fn interpretation_at(&self, target: Target) -> Result<Interpretation> {
+        match (target.via, self.inner.model.interpretation(target.id)?) {
+            (Some(_), Interpretation::Primitive(scalar)) => {
+                Ok(Interpretation::Jagged { scalar, inner: 1 })
+            }
+            (_, i) => Ok(i),
+        }
     }
 
     /// Opens a field for typed reading; the type is checked here, once.
@@ -820,8 +938,8 @@ impl RNTuple {
     /// `NotFound`; `Unsupported` for fields this version cannot read;
     /// `TypeMismatch` if `T` does not match the field.
     pub fn field<T: ColumnType>(&self, path: &str) -> Result<FieldReader<'_, T>> {
-        let field = self.field_or_err(path)?;
-        let i = field.interpretation()?;
+        let target = self.target(path)?;
+        let i = self.interpretation_at(target)?;
         if !T::accepts(&i) {
             return Err(Error::new(
                 ErrorKind::TypeMismatch,
@@ -830,7 +948,7 @@ impl RNTuple {
         }
         Ok(FieldReader {
             ntuple: self,
-            id: field.id,
+            target,
             _type: PhantomData,
         })
     }
@@ -842,13 +960,24 @@ impl RNTuple {
     /// As [`RNTuple::field`], plus `InvalidInput` for a selection outside
     /// the `RNTuple`, and read, decompression and format errors.
     pub fn read(&self, path: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
-        let field = self.field_or_err(path)?;
-        self.read_field(field.id, &selection.into())
+        let target = self.target(path)?;
+        self.read_field(target, &selection.into())
     }
 
-    fn read_field(&self, id: u32, selection: &EntrySelection) -> Result<Column> {
+    fn read_field(&self, target: Target, selection: &EntrySelection) -> Result<Column> {
+        self.read_field_as(target, selection, false)
+    }
+
+    /// Reads a field; `tagged` as [`Reading::tagged`].
+    fn read_field_as(
+        &self,
+        target: Target,
+        selection: &EntrySelection,
+        tagged: bool,
+    ) -> Result<Column> {
+        let id = target.id;
         let runs = selection.resolve(self.inner.entries)?;
-        self.inner.model.interpretation(id)?;
+        self.interpretation_at(target)?;
         let label = || {
             let name = self
                 .inner
@@ -861,11 +990,12 @@ impl RNTuple {
         let reading = Reading {
             ntuple: self,
             left: Cell::new(self.file.read_budget()),
+            tagged,
         };
         let mut out: Option<Column> = None;
         for run in runs {
             let col = reading
-                .column(id, run)
+                .at(target, run)
                 .map_err(|e| e.with_context(label()))?;
             out = Some(match out {
                 None => col,
@@ -875,7 +1005,7 @@ impl RNTuple {
         match out {
             Some(c) => Ok(c),
             None => reading
-                .column(id, 0..0)
+                .at(target, 0..0)
                 .map_err(|e| e.with_context(label())),
         }
     }
@@ -900,6 +1030,9 @@ impl RNTuple {
 struct Reading<'a> {
     ntuple: &'a RNTuple,
     left: Cell<u64>,
+    /// Whether a variant's entry says which alternative it holds (typed
+    /// rows), or is only its value.
+    tagged: bool,
 }
 
 impl core::ops::Deref for Reading<'_> {
@@ -1123,6 +1256,28 @@ impl Reading<'_> {
         Ok(counts)
     }
 
+    /// What `target` reads over entries `range`.
+    fn at(&self, target: Target, range: Range<u64>) -> Result<Column> {
+        let Some(collection) = target.via else {
+            return self.column(target.id, range);
+        };
+        let Kind::Collection { index, children } = self.inner.model.kind_of(collection) else {
+            return Err(Error::malformed("a member of no collection"));
+        };
+        // The items of each entry, and the member's value in each item.
+        let (start, ends) = self.spans(index, children, &range)?;
+        let end = ends.last().copied().unwrap_or(start);
+        let Column::Values(values) = self.column(target.id, start..end)? else {
+            return Err(Error::malformed("a scalar field read as another column"));
+        };
+        let mut offsets = Vec::with_capacity(ends.len() + 1);
+        offsets.push(0);
+        for e in ends {
+            offsets.push(to_usize(e.saturating_sub(start))?);
+        }
+        Ok(Column::Jagged { offsets, values })
+    }
+
     /// The column of field `id` over elements `range` of its element space.
     fn column(&self, id: u32, range: Range<u64>) -> Result<Column> {
         let m = &self.inner.model;
@@ -1174,6 +1329,48 @@ impl Reading<'_> {
             Kind::Unsupported(why) => return Err(Error::new(ErrorKind::Unsupported, why.clone())),
             _ => Column::Objects(self.values(id, &range)?),
         })
+    }
+
+    /// Objects of `class` as ROOT's streamer wrote them, one for each
+    /// element: decoded from the class descriptions of the file, as an
+    /// object under a key is.
+    fn streamed(
+        &self,
+        class: &str,
+        index: &[u32],
+        bytes: &[u32],
+        range: &Range<u64>,
+    ) -> Result<Vec<Value>> {
+        let (start, ends) = self.spans_of(index, bytes, range)?;
+        let end = ends.last().copied().unwrap_or(start);
+        let Array::U8(data) = self.values_of(bytes, &(start..end))? else {
+            return Err(Error::malformed("streamed bytes of another type"));
+        };
+        // The values first, then what the objects decode to: the decoder
+        // has what is left of the read's budget, and what it took is
+        // counted once it is done.
+        self.spend(
+            u64::try_from(ends.len()).unwrap_or(u64::MAX),
+            size_of::<Value>(),
+        )?;
+        let set = self.file.streamer_set()?;
+        let mut decoder =
+            streamer::Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
+                .within(self.left.get());
+        let mut out = Vec::with_capacity(ends.len().min(1 << 16));
+        let mut prev = start;
+        for e in ends {
+            let (a, b) = (to_usize(prev - start)?, to_usize(e.saturating_sub(start))?);
+            let object = data.get(a..b).unwrap_or_default();
+            let mut value =
+                decoder.object(&mut crate::core::buffer::RBuffer::new(object, 0), class)?;
+            value.set_source(Arc::clone(&set));
+            out.push(Value::Object(Box::new(value)));
+            prev = e;
+        }
+        self.spend(decoder.spent(), 1)?;
+        self.file.add_diagnostics(decoder.into_diagnostics());
+        Ok(out)
     }
 
     fn strings(&self, index: &[u32], chars: &[u32], range: &Range<u64>) -> Result<Vec<String>> {
@@ -1254,6 +1451,9 @@ impl Reading<'_> {
                 .into_iter()
                 .map(Value::String)
                 .collect(),
+            Kind::Streamed { index, bytes } => {
+                self.streamed(&rec.type_name, index, bytes, range)?
+            }
             Kind::Collection { index, children } => {
                 let (start, ends) = self.spans(index, children, range)?;
                 let end = ends.last().copied().unwrap_or(start);
@@ -1374,7 +1574,11 @@ impl Reading<'_> {
                 if let (Some(slot), Some(v)) = (out.get_mut(i), values.get(to_usize(g - lo)?)) {
                     // Many elements may pick the same value.
                     self.spend(1, streamer::weight(v).bytes)?;
-                    *slot = v.clone();
+                    *slot = if self.tagged {
+                        tagged(u32::try_from(alt).unwrap_or(u32::MAX), v.clone())
+                    } else {
+                        v.clone()
+                    };
                 }
             }
         }
@@ -1550,14 +1754,14 @@ impl<'a> Field<'a> {
 /// Reads one field as `T`; made by [`RNTuple::field`].
 pub struct FieldReader<'a, T> {
     ntuple: &'a RNTuple,
-    id: u32,
+    target: Target,
     _type: PhantomData<fn() -> T>,
 }
 
 impl<T> fmt::Debug for FieldReader<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FieldReader")
-            .field("field", &self.id)
+            .field("field", &self.target.id)
             .finish_non_exhaustive()
     }
 }
@@ -1571,7 +1775,7 @@ impl<T: ColumnType> FieldReader<'_, T> {
     /// `InvalidInput` for a selection outside the `RNTuple`; read,
     /// decompression and format errors.
     pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        T::from_column(self.ntuple.read_field(self.id, &selection.into())?)
+        T::from_column(self.ntuple.read_field(self.target, &selection.into())?)
     }
 }
 
@@ -1723,7 +1927,7 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
                                 format::Page {
                                     elements,
                                     checksum: false,
-                                    locator: format::Locator { offset: at, nbytes },
+                                    locator: format::Locator::new(at, nbytes),
                                 }
                             })
                             .collect(),
@@ -1840,6 +2044,7 @@ mod tests {
                 let reading = Reading {
                     ntuple: &nt,
                     left: Cell::new(left),
+                    tagged: false,
                 };
                 let out = reading.column(field.id, 0..nt.len());
                 out.map(|_| left - reading.left.get())
@@ -1893,10 +2098,7 @@ mod tests {
             pages: vec![format::Page {
                 elements: 3,
                 checksum: false,
-                locator: format::Locator {
-                    offset: 0,
-                    nbytes: 12,
-                },
+                locator: format::Locator::new(0, 12),
             }],
             first_element: Some(4),
         });
@@ -1928,6 +2130,7 @@ mod tests {
             let reading = Reading {
                 ntuple: &ntuple,
                 left: Cell::new(u64::MAX),
+                tagged: false,
             };
             let id = ntuple.find_field(name).expect(name).id;
             reading.column(id, range).expect(name);

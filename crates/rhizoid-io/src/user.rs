@@ -426,7 +426,7 @@ pub trait Row: Sized {
 /// columns of objects.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a field of a row",
-    note = "row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` of numbers, `String`, or `Value`"
+    note = "row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`"
 )]
 pub trait RowField: Sized {
     /// The column type read.
@@ -461,6 +461,9 @@ pub trait RowField: Sized {
 #[derive(Clone, Debug)]
 pub struct ClassSpec {
     pub(crate) infos: Vec<Arc<StreamerInfo>>,
+    /// For a variant field: what it may hold, in order. The descriptions
+    /// are then those of the classes among them.
+    pub(crate) alternatives: Option<Vec<AlternativeSpec>>,
 }
 
 impl ClassSpec {
@@ -469,8 +472,102 @@ impl ClassSpec {
     pub fn of<T: RootObject>() -> Self {
         let mut infos = vec![T::streamer_info()];
         T::__dependencies(&mut infos);
-        Self { infos }
+        Self {
+            infos,
+            alternatives: None,
+        }
     }
+
+    /// The spec of a variant of these alternatives, whose classes `infos`
+    /// describe.
+    #[must_use]
+    pub fn variant(alternatives: Vec<AlternativeSpec>, infos: Vec<Arc<StreamerInfo>>) -> Self {
+        Self {
+            infos,
+            alternatives: Some(alternatives),
+        }
+    }
+}
+
+/// What an alternative of a variant is. Not part of the API.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum AlternativeSpec {
+    /// A number or a `bool`.
+    Scalar(Scalar),
+    /// A `std::string`.
+    String,
+    /// An object of a user class, by its name.
+    Class(String),
+}
+
+/// What a variant of an enum deriving [`Variant`](macro@crate::Variant)
+/// may hold: a number, a `bool`, a `String`, or a
+/// [`RootObject`](macro@crate::RootObject) type.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be an alternative of a variant",
+    note = "alternatives can be numbers, `bool`, `String`, or types deriving `RootObject`"
+)]
+pub trait Alternative: Sized {
+    /// What it is; a class adds its descriptions to `infos`.
+    #[doc(hidden)]
+    fn __alternative(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec;
+    /// The value written.
+    #[doc(hidden)]
+    fn __alternative_value(&self) -> Value;
+    /// The value read.
+    #[doc(hidden)]
+    fn __from_alternative(value: &Value) -> Result<Self>;
+}
+
+macro_rules! scalar_alternatives {
+    ($($t:ty => $variant:ident),* $(,)?) => {$(
+        impl Alternative for $t {
+            fn __alternative(_: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+                AlternativeSpec::Scalar(<$t as NativeType>::SCALAR)
+            }
+            fn __alternative_value(&self) -> Value {
+                Value::$variant(*self)
+            }
+            fn __from_alternative(value: &Value) -> Result<Self> {
+                match value {
+                    Value::$variant(v) => Ok(*v),
+                    other => Err(not_the_alternative(other, stringify!($t))),
+                }
+            }
+        }
+    )*};
+}
+
+scalar_alternatives!(
+    bool => Bool, i8 => I8, u8 => U8, i16 => I16, u16 => U16, i32 => I32, u32 => U32,
+    i64 => I64, u64 => U64, f32 => F32, f64 => F64,
+);
+
+impl Alternative for String {
+    fn __alternative(_: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+        AlternativeSpec::String
+    }
+    fn __alternative_value(&self) -> Value {
+        Value::String(self.clone())
+    }
+    fn __from_alternative(value: &Value) -> Result<Self> {
+        match value {
+            Value::String(s) => Ok(s.clone()),
+            other => Err(not_the_alternative(other, "String")),
+        }
+    }
+}
+
+/// The error for an alternative of another type than the enum's variant.
+fn not_the_alternative(found: &Value, wanted: &str) -> Error {
+    Error::new(
+        ErrorKind::TypeMismatch,
+        format!(
+            "the variant holds {}, where the enum has `{wanted}`",
+            found.type_name()
+        ),
+    )
 }
 
 impl<T: NativeType> RowField for T {
@@ -528,6 +625,53 @@ impl<T: NativeType> RowItem for T {
     }
     fn __put_vec(v: &[T], out: &mut LeafBuffer) {
         out.put_jagged(v);
+    }
+}
+
+/// Arrays of numbers as the items of a `Vec`: nested arrays
+/// (`std::vector<std::vector<T>>`), a collection kept whole in a tree and
+/// nested fields in an `RNTuple`. They read as lists of arrays.
+impl<T: NativeType> RowItem for Vec<T> {
+    type Column = Value;
+    fn __split_vecs(out: Vec<Value>) -> Result<Vec<Vec<Vec<T>>>> {
+        let other = |v: &Value| {
+            Error::new(
+                ErrorKind::TypeMismatch,
+                format!(
+                    "nested arrays hold {}, not arrays of numbers",
+                    v.type_name()
+                ),
+            )
+        };
+        out.into_iter()
+            .map(|entry| {
+                let Value::List(arrays) = entry else {
+                    return Err(other(&entry));
+                };
+                arrays
+                    .into_iter()
+                    .map(|array| match array {
+                        Value::List(items) if items.is_empty() => Ok(Vec::new()),
+                        Value::Array(a) => {
+                            let found = a.type_name();
+                            T::from_array(a).ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::TypeMismatch,
+                                    format!("nested arrays hold {found}, not the row's type"),
+                                )
+                            })
+                        }
+                        v => Err(other(&v)),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    fn __vec_shape() -> Option<LeafShape> {
+        Some(LeafShape::new(T::SCALAR, LeafKind::Nested))
+    }
+    fn __put_vec(v: &[Vec<T>], out: &mut LeafBuffer) {
+        out.put_nested(v);
     }
 }
 
@@ -677,9 +821,60 @@ pub mod __private {
     pub use std::vec::Vec;
 
     pub use super::{
-        BaseTitle, ClassSpec, CountType, Descriptions, RootObject, RootScalar, RootType, Row,
-        RowField, RowItem, VecItem, missing_column, row_check, row_field,
+        Alternative, AlternativeSpec, BaseTitle, ClassSpec, CountType, Descriptions, RootObject,
+        RootScalar, RootType, Row, RowField, RowItem, VecItem, missing_column, row_check,
+        row_field,
     };
+
+    /// The shape of a variant field.
+    #[must_use]
+    pub fn variant_shape() -> LeafShape {
+        LeafShape::new(Scalar::I32, crate::tree::LeafKind::Variant)
+    }
+
+    /// An entry of a variant field: alternative `index`, holding `value`.
+    #[must_use]
+    pub fn variant_value(index: u32, value: Value) -> Value {
+        crate::ntuple::tagged(index, value)
+    }
+
+    /// The alternative an entry of a variant field holds, and its value.
+    ///
+    /// # Errors
+    ///
+    /// `TypeMismatch` for a value that is not an entry of a variant, or
+    /// that holds nothing (a variant left valueless by an exception).
+    pub fn variant_parts(value: &Value) -> crate::Result<(u32, &Value)> {
+        crate::ntuple::untagged(value)
+    }
+
+    /// The error for an alternative an enum has no variant for.
+    #[must_use]
+    pub fn unknown_alternative(index: u32, of: &str, variants: usize) -> Error {
+        Error::new(
+            ErrorKind::TypeMismatch,
+            format!("alternative {index} of a variant read as `{of}`, which has {variants}"),
+        )
+    }
+
+    /// A class as an alternative: its name, and its descriptions.
+    #[must_use]
+    pub fn class_alternative<T: RootObject>(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+        let spec = ClassSpec::of::<T>();
+        let name = spec
+            .infos
+            .first()
+            .map(|i| i.class_name().to_owned())
+            .unwrap_or_default();
+        for info in spec.infos {
+            if !infos.iter().any(|i| {
+                i.class_name() == info.class_name() && i.class_version() == info.class_version()
+            }) {
+                infos.push(info);
+            }
+        }
+        AlternativeSpec::Class(name)
+    }
 
     /// The shape of a field of a user class, or of a `Vec` of one.
     #[must_use]
@@ -706,6 +901,18 @@ pub mod __private {
                 v => Err(v.mismatch("an object")),
             })
             .collect()
+    }
+
+    /// One object, as `T`.
+    ///
+    /// # Errors
+    ///
+    /// As [`objects_split`].
+    pub fn alternative_object<T: FromDyn>(value: &Value) -> crate::Result<T> {
+        match value {
+            Value::Object(o) => T::from_dyn(o),
+            v => Err(super::not_the_alternative(v, "an object")),
+        }
     }
 
     /// Lists of objects of a column, as `Vec<T>`.

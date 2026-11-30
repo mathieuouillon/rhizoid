@@ -12,6 +12,8 @@
 //! (`Vec<T>`, an offset column and the items), `std::string` (offsets and
 //! characters).
 
+mod records;
+
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -23,7 +25,7 @@ use crate::core::key::KeyHeader;
 use crate::streamer::Scalar;
 use crate::tree::write::Target;
 use crate::tree::{LeafBuffer, LeafKind, LeafShape};
-use crate::user::Row;
+use crate::user::{ClassSpec, Row};
 use crate::write::WritableFile;
 
 /// The format version written: ROOT 6.42's.
@@ -190,6 +192,10 @@ enum Source {
     Offsets(usize),
     /// A field's string characters.
     Chars(usize),
+    /// The end offsets of the arrays of a field of nested arrays.
+    InnerOffsets(usize),
+    /// A member of the objects of a field of a user class.
+    Member(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -199,6 +205,8 @@ struct FieldSpec {
     name: String,
     type_name: String,
     repetition: u64,
+    /// For a record of a class: its version and its checksum.
+    class: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -276,7 +284,8 @@ fn encode_page(kind: u16, width: usize, le: &[u8]) -> Vec<u8> {
             }
             out
         }
-        kind::INT8 | kind::UINT8 | kind::CHAR => le.to_vec(),
+        // A switch is stored as it is: its index, then its tag.
+        kind::INT8 | kind::UINT8 | kind::CHAR | kind::SWITCH => le.to_vec(),
         _ => {
             let mut values = le.to_vec();
             match kind {
@@ -329,6 +338,12 @@ pub(crate) struct NTupleState {
     bufs: Vec<LeafBuffer>,
     fields: Vec<FieldSpec>,
     columns: Vec<ColumnSpec>,
+    /// Where the columns of fields of user classes find their elements.
+    members: Vec<records::Member>,
+    /// About how many bytes the buffered objects take, and how many of
+    /// them that counts.
+    object_bytes: usize,
+    weighed: usize,
     entries: u64,
     cluster_start: u64,
     clusters: Vec<ClusterRecord>,
@@ -357,6 +372,7 @@ impl NTupleState {
         options: RNTupleOptions,
         names: &[String],
         shapes: &[Option<LeafShape>],
+        classes: &[Option<ClassSpec>],
         dir: usize,
     ) -> Result<Self> {
         if name.is_empty() || name.contains(['/', ';']) {
@@ -380,6 +396,7 @@ impl NTupleState {
         }
         let mut fields: Vec<FieldSpec> = Vec::new();
         let mut columns: Vec<ColumnSpec> = Vec::new();
+        let mut members: Vec<records::Member> = Vec::new();
         let mut kept = Vec::with_capacity(shapes.len());
         let id = |fields: &Vec<FieldSpec>| u32::try_from(fields.len()).map_err(|_| too_large());
         for (i, (name, shape)) in names.iter().zip(shapes).enumerate() {
@@ -413,6 +430,7 @@ impl NTupleState {
                     name: name.to_owned(),
                     type_name,
                     repetition,
+                    class: None,
                 }
             };
             match shape.kind {
@@ -435,11 +453,53 @@ impl NTupleState {
                     fields.push(field(me, LEAF, "_0", value.to_owned(), 0));
                     columns.push(column(child, (vkind, vbits), Source::Values(i)));
                 }
-                LeafKind::Object | LeafKind::Objects => {
-                    return Err(Error::new(
-                        ErrorKind::Unsupported,
-                        format!("field {name}: user classes cannot be written to an RNTuple yet"),
+                LeafKind::Nested => {
+                    // A collection of collections: offsets at each level,
+                    // then the values.
+                    let ty = format!("std::vector<std::vector<{value}>>");
+                    fields.push(field(me, COLLECTION, name, ty, 0));
+                    columns.push(column(me, (kind::SPLIT_INDEX64, 64), Source::Offsets(i)));
+                    let child = id(&fields)?;
+                    let ty = format!("std::vector<{value}>");
+                    fields.push(field(me, COLLECTION, "_0", ty, 0));
+                    columns.push(column(
+                        child,
+                        (kind::SPLIT_INDEX64, 64),
+                        Source::InnerOffsets(i),
                     ));
+                    let leaf = id(&fields)?;
+                    fields.push(field(child, LEAF, "_0", value.to_owned(), 0));
+                    columns.push(column(leaf, (vkind, vbits), Source::Values(i)));
+                }
+                LeafKind::Object | LeafKind::Objects => {
+                    let spec = classes.get(i).and_then(Option::as_ref).ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::Unsupported,
+                            format!("field {name}: objects of a class that is not described"),
+                        )
+                    })?;
+                    records::Schema {
+                        fields: &mut fields,
+                        columns: &mut columns,
+                        members: &mut members,
+                    }
+                    .object(name, spec, i, shape.kind == LeafKind::Objects)?;
+                    file.register_infos(&spec.infos);
+                }
+                LeafKind::Variant => {
+                    let spec = classes.get(i).and_then(Option::as_ref).ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::Unsupported,
+                            format!("field {name}: a variant that is not described"),
+                        )
+                    })?;
+                    records::Schema {
+                        fields: &mut fields,
+                        columns: &mut columns,
+                        members: &mut members,
+                    }
+                    .variant(name, spec, i)?;
+                    file.register_infos(&spec.infos);
                 }
                 LeafKind::String => {
                     fields.push(field(me, LEAF, name, "std::string".to_owned(), 0));
@@ -455,6 +515,9 @@ impl NTupleState {
             bufs: names.iter().map(|_| LeafBuffer::default()).collect(),
             fields,
             columns,
+            members,
+            object_bytes: 0,
+            weighed: 0,
             entries: 0,
             cluster_start: 0,
             clusters: Vec::new(),
@@ -490,16 +553,20 @@ impl NTupleState {
         b.list(self.fields.iter(), |b, f| {
             b.record(|b| {
                 b.u32(0); // field version
-                b.u32(0); // type version
+                b.u32(f.class.map_or(0, |(version, _)| version)); // type version
                 b.u32(f.parent);
                 b.u16(f.role);
-                b.u16(u16::from(f.repetition > 0));
+                // Flags: a repetition follows (1), a type checksum does (4).
+                b.u16(u16::from(f.repetition > 0) | (u16::from(f.class.is_some()) << 2));
                 b.string(&f.name)?;
                 b.string(&f.type_name)?;
                 b.string("")?; // type alias
                 b.string("")?; // description
                 if f.repetition > 0 {
                     b.u64(f.repetition);
+                }
+                if let Some((_, checksum)) = f.class {
+                    b.u32(checksum);
                 }
                 Ok(())
             })
@@ -519,8 +586,40 @@ impl NTupleState {
         Ok(Le::envelope(HEADER, &b.0))
     }
 
-    fn check_full(&self) -> bool {
-        self.bufs.iter().map(LeafBuffer::bytes).sum::<usize>() >= self.options.cluster_bytes
+    /// The buffers of the fields, for an entry put there by hand.
+    pub(crate) fn buffers(&mut self) -> &mut [LeafBuffer] {
+        &mut self.bufs
+    }
+
+    /// The number of entries so far.
+    pub(crate) fn entries(&self) -> u64 {
+        self.entries
+    }
+
+    /// Counts an entry put in the buffers, and writes the cluster if it
+    /// is full.
+    pub(crate) fn appended(&mut self, file: &mut WritableFile) -> Result<()> {
+        self.entries += 1;
+        if self.check_full() {
+            self.flush(file)?;
+        }
+        Ok(())
+    }
+
+    fn check_full(&mut self) -> bool {
+        // Objects are weighed once, as they come.
+        if !self.members.is_empty() {
+            let mut seen = 0;
+            for buf in &self.bufs {
+                for object in buf.objects.iter().skip(self.weighed.min(buf.objects.len())) {
+                    self.object_bytes += records::weight(object);
+                }
+                seen = seen.max(buf.objects.len());
+            }
+            self.weighed = seen;
+        }
+        self.bufs.iter().map(LeafBuffer::bytes).sum::<usize>() + self.object_bytes
+            >= self.options.cluster_bytes
     }
 
     /// A column's elements in the buffered cluster, little-endian, and
@@ -546,6 +645,19 @@ impl NTupleState {
                     le.extend_from_slice(&end.to_le_bytes());
                 }
                 Ok((le, 8))
+            }
+            Source::InnerOffsets(f) => {
+                let mut le = Vec::with_capacity(8 * self.bufs[f].inner.len());
+                let mut end = 0u64;
+                for &n in &self.bufs[f].inner {
+                    end += n as u64;
+                    le.extend_from_slice(&end.to_le_bytes());
+                }
+                Ok((le, 8))
+            }
+            Source::Member(m) => {
+                let member = &self.members[m];
+                records::elements(member, &self.bufs[member.field].objects)
             }
             Source::Chars(f) => {
                 let buf = &self.bufs[f];
@@ -717,7 +829,9 @@ impl NTupleState {
         });
         for b in &mut self.bufs {
             b.clear();
+            b.objects.clear();
         }
+        (self.object_bytes, self.weighed) = (0, 0);
         self.cluster_start = self.entries;
         Ok(())
     }
@@ -783,10 +897,7 @@ impl NTupleState {
             num_clusters: u32::try_from(self.clusters.len()).map_err(|_| too_large())?,
             page_list: super::format::EnvLink {
                 len: page_list.len,
-                locator: super::format::Locator {
-                    offset: page_list.offset,
-                    nbytes: page_list.nbytes,
-                },
+                locator: super::format::Locator::new(page_list.offset, page_list.nbytes),
             },
         });
         b.list(groups.iter(), |b, g| {
@@ -907,9 +1018,10 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
         names: &[String],
         options: RNTupleOptions,
     ) -> Result<Self> {
-        let shapes = R::__shapes();
+        let (shapes, classes) = (R::__shapes(), R::__classes());
         let dir = target.dir;
-        let state = target.with(|f| NTupleState::new(f, name, options, names, &shapes, dir))?;
+        let state =
+            target.with(|f| NTupleState::new(f, name, options, names, &shapes, &classes, dir))?;
         Ok(Self {
             state: Some(state),
             target,

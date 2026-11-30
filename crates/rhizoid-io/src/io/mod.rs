@@ -16,6 +16,7 @@ mod http_async;
 #[cfg(feature = "http")]
 mod http_common;
 mod inline;
+mod memory;
 mod stats;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd;
@@ -23,6 +24,8 @@ pub(crate) mod xrootd;
 mod xrootd_async;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd_proto;
+#[cfg(all(feature = "xrootd-tls", not(target_arch = "wasm32")))]
+mod xrootd_tls;
 
 pub use rhizoid_source::{AsyncReadAt, FileOffset, LocalAsyncReadAt, ReadAt, WriteAt};
 
@@ -35,8 +38,11 @@ pub use http_async::AsyncHttpSource;
 #[cfg(feature = "http")]
 pub use http_common::HttpOptions;
 pub use inline::Inline;
+pub use memory::MemorySink;
 pub use stats::{Counted, SourceStats};
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub use xrootd::{XrootdOptions, XrootdSource};
 #[cfg(all(feature = "xrootd", feature = "async", not(target_arch = "wasm32")))]
 pub use xrootd_async::AsyncXrootdSource;
+#[cfg(all(feature = "xrootd-tls", not(target_arch = "wasm32")))]
+pub use xrootd_tls::TlsConfig;

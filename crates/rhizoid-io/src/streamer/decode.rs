@@ -135,6 +135,20 @@ pub(crate) struct Decoder<'s> {
     on_mismatch: OnMismatch,
     diagnostics: Vec<Diagnostic>,
     depth: u32,
+    /// A counted array whose places in the buffer are noted, and those
+    /// places.
+    watch: Option<&'static str>,
+    watched: Vec<Watched>,
+}
+
+/// Where a watched array was read from.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Watched {
+    /// Where its first value is in the buffer.
+    pub(crate) at: usize,
+    /// How many values it has.
+    pub(crate) len: usize,
+    pub(crate) scalar: Scalar,
 }
 
 impl<'s> Decoder<'s> {
@@ -155,13 +169,33 @@ impl<'s> Decoder<'s> {
             on_mismatch,
             diagnostics: Vec::new(),
             depth: 0,
+            watch: None,
+            watched: Vec::new(),
         }
+    }
+
+    /// The same decoder, noting where every counted array named `member`
+    /// is in the buffer: what moves a file's records needs the places of
+    /// the offsets that name them.
+    pub(crate) fn watching(mut self, member: &'static str) -> Self {
+        self.watch = Some(member);
+        self
+    }
+
+    /// Where the watched arrays were.
+    pub(crate) fn into_watched(self) -> Vec<Watched> {
+        self.watched
     }
 
     /// The same decoder, decoding to at most `bytes`.
     pub(crate) fn within(mut self, bytes: u64) -> Self {
         self.budget = usize::try_from(bytes).unwrap_or(usize::MAX);
         self
+    }
+
+    /// The bytes decoded to so far.
+    pub(crate) fn spent(&self) -> u64 {
+        u64::try_from(self.spent).unwrap_or(u64::MAX)
     }
 
     pub(crate) fn into_diagnostics(self) -> Vec<Diagnostic> {
@@ -410,6 +444,13 @@ impl<'s> Decoder<'s> {
                     })?;
                     let n = usize::try_from(n)
                         .map_err(|_| Error::malformed(format!("negative count {count} = {n}")))?;
+                    if self.watch == Some(name) {
+                        self.watched.push(Watched {
+                            at: r.position(),
+                            len: n,
+                            scalar: *scalar,
+                        });
+                    }
                     Value::Array(read_array(r, *scalar, n)?)
                 }
             }
