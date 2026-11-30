@@ -12,7 +12,6 @@ About three and a half minutes.
 |---|---|
 | `check` (Linux, macOS, Windows) | format, clippy with warnings as errors, all tests with uproot, compile-fail tests, API docs |
 | `coverage`, `coverage-badge` | line coverage and its floor |
-| `mutants` | changed lines, on pull requests |
 | `fuzz-regressions` | past findings, replayed as the fuzzer ran them; the targets compile |
 | `corpus` | about 40 MB of real files against uproot, over HTTP too |
 | `root` | ROOT 6.42, both directions; ROOT opens every fixture |
@@ -32,6 +31,7 @@ About three and a half minutes.
 | `differential` | ROOT and uproot read what the fuzzer made rhizoid write |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |
+| `mutants` | the lines changed since the last release, mutated |
 | `timings` | compile times, for information |
 
 ## Supply chain
