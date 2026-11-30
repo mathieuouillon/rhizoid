@@ -117,3 +117,17 @@ path = "fuzz_targets/nested.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "compact"
+path = "fuzz_targets/compact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zstd_levels"
+path = "fuzz_targets/zstd_levels.rs"
+test = false
+doc = false
+bench = false

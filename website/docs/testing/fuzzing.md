@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # Fuzzing
 
-14 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
+16 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
 five minutes each, every night, starting from the corpus of all the nights before.
 
 ## Decoders
@@ -21,6 +21,7 @@ Any bytes must give a value or an error, within 10 seconds and 2 GiB.
 | `rntuple_envelopes` | anchors, headers, footers, page lists |
 | `rntuple_pages` | a page of any column type, width and count |
 | `xrootd_responses` | what a server sends, through the parser and the demultiplexer |
+| `compact` | a whole file, copied without its free space: every offset followed is the file's claim |
 
 ## Structures
 
@@ -44,6 +45,7 @@ Any *operations* must obey a law.
 | `histograms` | any numbers are refused with an error, or written and read back |
 | `update_ops` | sequences of updates, some failing on purpose, with and without copy on write, against a model in memory |
 | `sources_agree` | any bytes read the same through a buffer, the cache, the coalescing source and the async API |
+| `zstd_levels` | any bytes compressed with Zstandard, at any level, read back as they were |
 
 ## Getting past checksums
 

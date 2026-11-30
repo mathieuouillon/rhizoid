@@ -76,26 +76,35 @@ pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
         ));
     }
     let file = File::open(from)?;
+    copy(&file, |options| WritableFile::create(to, options))?;
+    Ok(std::fs::metadata(to)?.len())
+}
+
+/// Copies `file` into the file `create` makes with the options given to
+/// it: the title and the compression setting of `file`.
+pub(crate) fn copy(
+    file: &File,
+    create: impl FnOnce(WriteOptions) -> Result<WritableFile>,
+) -> Result<()> {
     let header = file.header();
     let options = WriteOptions::new()
         .title(file.title())
         .compression(Compression::try_from(header.compression_setting()).unwrap_or_default());
-    let mut out = WritableFile::create(to, options)?;
+    let mut out = create(options)?;
     // Every class description of the file goes with its records: which of
     // them the data inside baskets and pages needs is not looked into.
     let set = file.streamer_set()?;
     out.sources.push(std::sync::Arc::clone(&set));
     out.register_infos(&set.iter().cloned().collect::<Vec<_>>());
     let mut mover = Mover {
-        file: &file,
+        file,
         out,
         records: file.records()?,
         moved: HashMap::new(),
         entered: HashSet::new(),
     };
     mover.directory(&file.root(), 0)?;
-    mover.out.close()?;
-    Ok(std::fs::metadata(to)?.len())
+    mover.out.close()
 }
 
 /// A file being copied into another.

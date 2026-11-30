@@ -1,0 +1,17 @@
+error[E0277]: `Vec<f32>` cannot be an alternative of a variant
+ --> tests/ui/variant_bad_alternative.rs:6:12
+  |
+6 |     Points(Vec<f32>),
+  |            ^^^^^^^^ the trait `Alternative` is not implemented for `Vec<f32>`
+  |
+  = note: alternatives can be numbers, `bool`, `String`, or types deriving `RootObject`
+  = help: the following other types implement trait `Alternative`:
+            bool
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            std::string::String
+          and $N others

@@ -17,6 +17,8 @@ use std::sync::Arc;
 use rhizoid_source::{FileOffset, WriteAt};
 
 pub use compact::compact;
+#[cfg(feature = "_fuzz")]
+pub(crate) use compact::copy;
 pub use scope::{DirWriter, FileWriter, create, update};
 pub use update::UpdateOptions;
 
