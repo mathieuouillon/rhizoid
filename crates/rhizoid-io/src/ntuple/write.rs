@@ -25,7 +25,7 @@ use crate::core::key::KeyHeader;
 use crate::streamer::Scalar;
 use crate::tree::write::Target;
 use crate::tree::{LeafBuffer, LeafKind, LeafShape};
-use crate::user::{ClassSpec, Row};
+use crate::user::{AlternativeSpec, ClassSpec, Row};
 use crate::write::WritableFile;
 
 /// The format version written: ROOT 6.42's.
@@ -194,8 +194,9 @@ enum Source {
     Chars(usize),
     /// The end offsets of the arrays of a field of nested arrays.
     InnerOffsets(usize),
-    /// A member of the objects of a field of a user class.
-    Member(usize),
+    /// A column of a row field written through its tree of nodes (objects,
+    /// variants, collections of anything): which of that field's columns.
+    Typed { field: usize, column: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -338,8 +339,8 @@ pub(crate) struct NTupleState {
     bufs: Vec<LeafBuffer>,
     fields: Vec<FieldSpec>,
     columns: Vec<ColumnSpec>,
-    /// Where the columns of fields of user classes find their elements.
-    members: Vec<records::Member>,
+    /// The row fields written through a tree of nodes, by row field.
+    typed: Vec<Option<records::Tree>>,
     /// About how many bytes the buffered objects take, and how many of
     /// them that counts.
     object_bytes: usize,
@@ -396,7 +397,7 @@ impl NTupleState {
         }
         let mut fields: Vec<FieldSpec> = Vec::new();
         let mut columns: Vec<ColumnSpec> = Vec::new();
-        let mut members: Vec<records::Member> = Vec::new();
+        let mut typed: Vec<Option<records::Tree>> = names.iter().map(|_| None).collect();
         let mut kept = Vec::with_capacity(shapes.len());
         let id = |fields: &Vec<FieldSpec>| u32::try_from(fields.len()).map_err(|_| too_large());
         for (i, (name, shape)) in names.iter().zip(shapes).enumerate() {
@@ -471,34 +472,37 @@ impl NTupleState {
                     fields.push(field(child, LEAF, "_0", value.to_owned(), 0));
                     columns.push(column(leaf, (vkind, vbits), Source::Values(i)));
                 }
-                LeafKind::Object | LeafKind::Objects => {
+                LeafKind::Object | LeafKind::Objects | LeafKind::Variant | LeafKind::Generic => {
                     let spec = classes.get(i).and_then(Option::as_ref).ok_or_else(|| {
                         Error::new(
                             ErrorKind::Unsupported,
-                            format!("field {name}: objects of a class that is not described"),
+                            format!("field {name}: a type that is not described"),
                         )
                     })?;
-                    records::Schema {
+                    let class = || {
+                        let name = spec.infos.first().map(|info| info.class_name().to_owned());
+                        AlternativeSpec::Class(name.unwrap_or_default())
+                    };
+                    let shape = match (shape.kind, &spec.alternatives, &spec.shape) {
+                        (LeafKind::Object, ..) => class(),
+                        (LeafKind::Objects, ..) => AlternativeSpec::Vec(Box::new(class())),
+                        (LeafKind::Variant, Some(alternatives), _) => {
+                            AlternativeSpec::Variant(alternatives.clone())
+                        }
+                        (_, _, Some(shape)) => shape.clone(),
+                        _ => {
+                            return Err(Error::new(
+                                ErrorKind::Unsupported,
+                                format!("field {name}: a type that is not described"),
+                            ));
+                        }
+                    };
+                    let tree = records::Schema {
                         fields: &mut fields,
                         columns: &mut columns,
-                        members: &mut members,
                     }
-                    .object(name, spec, i, shape.kind == LeafKind::Objects)?;
-                    file.register_infos(&spec.infos);
-                }
-                LeafKind::Variant => {
-                    let spec = classes.get(i).and_then(Option::as_ref).ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::Unsupported,
-                            format!("field {name}: a variant that is not described"),
-                        )
-                    })?;
-                    records::Schema {
-                        fields: &mut fields,
-                        columns: &mut columns,
-                        members: &mut members,
-                    }
-                    .variant(name, spec, i)?;
+                    .field(name, &shape, spec, i)?;
+                    typed[i] = Some(tree);
                     file.register_infos(&spec.infos);
                 }
                 LeafKind::String => {
@@ -515,7 +519,7 @@ impl NTupleState {
             bufs: names.iter().map(|_| LeafBuffer::default()).collect(),
             fields,
             columns,
-            members,
+            typed,
             object_bytes: 0,
             weighed: 0,
             entries: 0,
@@ -608,7 +612,7 @@ impl NTupleState {
 
     fn check_full(&mut self) -> bool {
         // Objects are weighed once, as they come.
-        if !self.members.is_empty() {
+        if self.typed.iter().any(Option::is_some) {
             let mut seen = 0;
             for buf in &self.bufs {
                 for object in buf.objects.iter().skip(self.weighed.min(buf.objects.len())) {
@@ -655,10 +659,8 @@ impl NTupleState {
                 }
                 Ok((le, 8))
             }
-            Source::Member(m) => {
-                let member = &self.members[m];
-                records::elements(member, &self.bufs[member.field].objects)
-            }
+            // Filled for the whole field at once, in `flush`.
+            Source::Typed { .. } => Err(Error::malformed("a typed column read on its own")),
             Source::Chars(f) => {
                 let buf = &self.bufs[f];
                 let mut le = Vec::with_capacity(buf.data.len());
@@ -775,8 +777,27 @@ impl NTupleState {
         }
         // Pages, column by column, uncompressed.
         let mut pages: Vec<(usize, u32, Vec<u8>)> = Vec::new();
+        // The row fields written through a tree, each walked once.
+        let mut typed: Vec<Option<Vec<records::Filling>>> = Vec::with_capacity(self.typed.len());
+        for (tree, buf) in self.typed.iter().zip(&self.bufs) {
+            typed.push(match tree {
+                Some(tree) => Some(tree.fill(&buf.objects)?),
+                None => None,
+            });
+        }
         for (ci, c) in self.columns.iter().enumerate() {
-            let (le, width) = self.elements(c)?;
+            let (le, width) = match c.source {
+                Source::Typed { field, column } => {
+                    let bytes = typed
+                        .get_mut(field)
+                        .and_then(Option::as_mut)
+                        .and_then(|columns| columns.get_mut(column))
+                        .map(|filling| core::mem::take(&mut filling.bytes))
+                        .ok_or_else(|| Error::malformed("a typed column with no field"))?;
+                    (bytes, usize::from(c.bits.div_ceil(8)).max(1))
+                }
+                _ => self.elements(c)?,
+            };
             let per_page = if c.kind == kind::BIT {
                 self.options.page_bytes * 8
             } else {

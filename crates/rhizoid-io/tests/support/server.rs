@@ -12,6 +12,9 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+/// A body a `PUT` stored, and the `Authorization` it came with.
+pub(crate) type Put = (Vec<u8>, Option<String>);
+
 /// What the server does; change it while it runs.
 #[derive(Debug, Default)]
 pub(crate) struct Behaviour {
@@ -33,6 +36,9 @@ pub(crate) struct Behaviour {
     pub(crate) requests: AtomicU64,
     /// Body bytes sent in `206` responses.
     pub(crate) range_bytes: AtomicU64,
+    /// What `PUT` requests stored, by path, with their `Authorization`.
+    pub(crate) put: Mutex<HashMap<String, Put>>,
+    pub(crate) puts: AtomicU64,
 }
 
 pub(crate) struct Server {
@@ -131,12 +137,14 @@ fn serve(
                 headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
             }
         }
+        let mut body = Vec::new();
         if let Some(n) = headers
             .get("content-length")
             .and_then(|v| v.parse::<usize>().ok())
         {
             let mut sink = vec![0; n];
             reader.read_exact(&mut sink)?;
+            body = sink;
         }
         b.requests.fetch_add(1, Ordering::Relaxed);
         let etag = b
@@ -163,6 +171,25 @@ fn serve(
             }
             out.flush()
         };
+        if method == "PUT" {
+            b.puts.fetch_add(1, Ordering::Relaxed);
+            if take(&b.fail_next) {
+                let after = [("Retry-After", "0".to_owned())];
+                respond(&mut out, "503 Service Unavailable", &after, b"")?;
+            } else if path.starts_with("/readonly/") {
+                respond(&mut out, "403 Forbidden", &[], b"")?;
+            } else if path.starts_with("/nowhere/") {
+                respond(&mut out, "409 Conflict", &[], b"")?;
+            } else {
+                let auth = headers.get("authorization").cloned();
+                b.put
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(path.clone(), (body, auth));
+                respond(&mut out, "201 Created", &[], b"")?;
+            }
+            continue;
+        }
         let Some(data) = files.get(path.trim_start_matches('/')) else {
             respond(&mut out, "404 Not Found", &[], b"")?;
             continue;

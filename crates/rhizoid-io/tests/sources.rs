@@ -258,3 +258,126 @@ fn corpus_over_http() {
         assert_eq!(remote, local, "{name}");
     }
 }
+
+/// A file sent with `PUT`: nothing reaches the server before the writer is
+/// finished, then the whole file does, in one request.
+#[test]
+fn a_file_is_put_whole_when_it_is_finished() {
+    use rhizoid_io::WriteOptions;
+    use rhizoid_io::io::{HttpSink, MemorySink};
+    use rhizoid_io::objects::Named;
+
+    let write = |file: &rhizoid_io::FileWriter| -> rhizoid_io::Result<()> {
+        file.put("note", &Named::new("note", "sent whole"))?;
+        let options = rhizoid_io::tree::TreeOptions::new().branch_names(["run"]);
+        let mut tree = file.mkdir("data")?.tree_with::<(i32,)>("events", options)?;
+        tree.extend(&(0..5000).map(|i| (i,)).collect::<Vec<_>>())?;
+        tree.finish()
+    };
+    let server = server();
+    let b = &server.behaviour;
+    let stored = |path: &str| {
+        b.put
+            .lock()
+            .expect("put")
+            .get(path)
+            .cloned()
+            .expect("the file was put")
+    };
+
+    let url = server.url("out/new.root");
+    let sink = HttpSink::with(&url, HttpPool::new().expect("pool"), fast());
+    assert_eq!(sink.url(), url);
+    let file = WriteOptions::new()
+        .reproducible(true)
+        .to_sink(Box::new(sink), "new.root")
+        .expect("writer");
+    write(&file).expect("write");
+    assert_eq!(b.puts.load(Ordering::Relaxed), 0, "nothing before the end");
+    // A server that is busy once is asked again, with the same bytes.
+    b.fail_next.store(1, Ordering::Relaxed);
+    file.finish().expect("finish");
+    assert_eq!(b.puts.load(Ordering::Relaxed), 2);
+
+    let local = MemorySink::new();
+    let file = WriteOptions::new()
+        .reproducible(true)
+        .to_sink(Box::new(local.clone()), "new.root")
+        .expect("writer");
+    write(&file).expect("write");
+    file.finish().expect("finish");
+    let (remote, auth) = stored("/out/new.root");
+    assert_eq!(remote, local.take());
+    assert_eq!(auth, None);
+    let back = open(remote);
+    assert!(back.check().expect("check").is_ok());
+    assert_eq!(back.tree("data/events").expect("tree").len(), 5000);
+
+    // `create` names the file after the URL's path, and a client of yours
+    // carries what the server asks of every request.
+    let file =
+        HttpSink::create(&format!("{}?version=2", server.url("runs/run7.root"))).expect("create");
+    assert_eq!(file.name(), "run7.root");
+    file.finish().expect("finish");
+    assert!(
+        b.put
+            .lock()
+            .expect("put")
+            .contains_key("/runs/run7.root?version=2")
+    );
+
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        reqwest::header::HeaderValue::from_static("Bearer s3cret"),
+    );
+    let client = reqwest::blocking::Client::builder()
+        .default_headers(headers)
+        .build()
+        .expect("client");
+    let sink = HttpSink::with(
+        server.url("auth.root"),
+        HttpPool::with_client(client, 2),
+        fast(),
+    );
+    let file = rhizoid_io::FileWriter::to_sink(Box::new(sink), "auth.root").expect("writer");
+    file.finish().expect("finish");
+    assert_eq!(stored("/auth.root").1.as_deref(), Some("Bearer s3cret"));
+}
+
+/// What a server refuses is an error of the writer's `finish`, and a file
+/// not finished is never sent.
+#[test]
+fn a_put_that_is_refused_is_an_error() {
+    use rhizoid_io::io::HttpSink;
+    use rhizoid_io::objects::Named;
+
+    let server = server();
+    let b = &server.behaviour;
+    let pool = || HttpPool::new().expect("pool");
+    let writer = |name: &str| {
+        let sink = HttpSink::with(server.url(name), pool(), fast().retries(2));
+        rhizoid_io::FileWriter::to_sink(Box::new(sink), "f.root").expect("writer")
+    };
+
+    let err = writer("readonly/f.root").finish().expect_err("forbidden");
+    assert_eq!(err.kind(), rhizoid_io::ErrorKind::Io, "{err}");
+    assert!(err.to_string().contains("403"), "{err}");
+    let err = writer("nowhere/f.root").finish().expect_err("conflict");
+    assert!(err.to_string().contains("409"), "{err}");
+    assert_eq!(b.puts.load(Ordering::Relaxed), 2, "neither is sent again");
+
+    // A server that stays busy: every retry, then the error.
+    b.fail_next.store(10, Ordering::Relaxed);
+    let err = writer("busy.root").finish().expect_err("unavailable");
+    assert!(err.to_string().contains("after 2 retries"), "{err}");
+    assert_eq!(b.puts.load(Ordering::Relaxed), 5);
+    b.fail_next.store(0, Ordering::Relaxed);
+
+    let file = writer("dropped.root");
+    file.put("note", &Named::new("note", "never sent"))
+        .expect("put");
+    drop(file);
+    assert_eq!(b.puts.load(Ordering::Relaxed), 5);
+    assert!(b.put.lock().expect("put").is_empty());
+}

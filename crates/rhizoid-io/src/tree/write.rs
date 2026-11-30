@@ -68,6 +68,10 @@ pub enum LeafKind {
     /// One of several types (`std::variant`): an `RNTuple` field; a tree
     /// has no branch for it.
     Variant,
+    /// A collection of strings, of collections or of pairs, an optional
+    /// value, a map: an `RNTuple` field described by its type; a tree has
+    /// no branch written for it.
+    Generic,
 }
 
 /// A row field's type and layout in a tree. Not part of the API.
@@ -553,13 +557,15 @@ impl TreeState {
             if names[i + 1..].contains(name) {
                 return Err(invalid(format!("two fields are named `{name}`")));
             }
-            if shape.kind == LeafKind::Variant {
+            if matches!(shape.kind, LeafKind::Variant | LeafKind::Generic) {
+                let what = if shape.kind == LeafKind::Variant {
+                    "a tree has no branch for a std::variant"
+                } else {
+                    "this type is not written to a tree"
+                };
                 return Err(Error::new(
                     ErrorKind::Unsupported,
-                    format!(
-                        "field {name}: a tree has no branch for a std::variant; \
-                         write it to an RNTuple"
-                    ),
+                    format!("field {name}: {what}; write it to an RNTuple"),
                 ));
             }
             if matches!(shape.kind, LeafKind::Object | LeafKind::Objects) {
@@ -905,7 +911,8 @@ impl TreeState {
                         LeafKind::One
                         | LeafKind::Object
                         | LeafKind::Objects
-                        | LeafKind::Variant => (
+                        | LeafKind::Variant
+                        | LeafKind::Generic => (
                             buf.data.as_slice().into(),
                             None,
                             i32::try_from(size).unwrap_or(1),
@@ -1008,7 +1015,8 @@ impl TreeState {
             | LeafKind::String
             | LeafKind::Object
             | LeafKind::Objects
-            | LeafKind::Variant => {
+            | LeafKind::Variant
+            | LeafKind::Generic => {
                 format!("{}/{letter}", b.name)
             }
             LeafKind::Nested => b.name.clone(),
@@ -1043,9 +1051,11 @@ impl TreeState {
         }
         let (class, _, unsigned, size) = b.shape.leaf();
         let (title, len) = match b.shape.kind {
-            LeafKind::One | LeafKind::Object | LeafKind::Objects | LeafKind::Variant => {
-                (b.name.clone(), 1)
-            }
+            LeafKind::One
+            | LeafKind::Object
+            | LeafKind::Objects
+            | LeafKind::Variant
+            | LeafKind::Generic => (b.name.clone(), 1),
             LeafKind::Fixed(n) => (format!("{}[{n}]", b.name), n),
             LeafKind::Jagged => {
                 let counter = b.counter.and_then(|c| self.branches.get(c));

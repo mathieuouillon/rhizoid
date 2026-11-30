@@ -15,6 +15,8 @@ mod http;
 mod http_async;
 #[cfg(feature = "http")]
 mod http_common;
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+mod http_sink;
 mod inline;
 mod memory;
 mod stats;
@@ -24,6 +26,8 @@ pub(crate) mod xrootd;
 mod xrootd_async;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd_proto;
+#[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+mod xrootd_sink;
 #[cfg(all(feature = "xrootd-tls", not(target_arch = "wasm32")))]
 mod xrootd_tls;
 
@@ -37,6 +41,8 @@ pub use http::{HttpPool, HttpSource};
 pub use http_async::AsyncHttpSource;
 #[cfg(feature = "http")]
 pub use http_common::HttpOptions;
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+pub use http_sink::HttpSink;
 pub use inline::Inline;
 pub use memory::MemorySink;
 pub use stats::{Counted, SourceStats};
@@ -44,5 +50,7 @@ pub use stats::{Counted, SourceStats};
 pub use xrootd::{XrootdOptions, XrootdSource};
 #[cfg(all(feature = "xrootd", feature = "async", not(target_arch = "wasm32")))]
 pub use xrootd_async::AsyncXrootdSource;
+#[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+pub use xrootd_sink::XrootdSink;
 #[cfg(all(feature = "xrootd-tls", not(target_arch = "wasm32")))]
 pub use xrootd_tls::TlsConfig;

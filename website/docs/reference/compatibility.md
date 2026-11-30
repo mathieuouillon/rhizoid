@@ -48,8 +48,9 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
 | RNTuples: records of user classes, and vectors of them | yes |
-| RNTuples: `std::variant` of numbers, strings and user classes | yes: an enum deriving `Variant` |
-| RNTuples: other nested collections | no |
+| RNTuples: `std::variant` | yes: an enum deriving `Variant` |
+| RNTuples: `std::optional`, `std::map`, `std::unordered_map`, vectors of strings, of arrays and of these, to any depth | yes |
+| RNTuples: `std::set`, `std::tuple`, `std::atomic`, `std::bitset` | no |
 | Updates: objects, directories, trees, RNTuples | yes |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
@@ -74,4 +75,6 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | XRootD with GSI, Kerberos | no |
 | S3, GCS, Azure | with `rhizoid-object-store` |
 | Writing to S3, GCS, Azure | new files, with `rhizoid-object-store` |
-| WebDAV writing, XRootD writing | no |
+| Writing over XRootD | new files: `io::XrootdSink` |
+| Writing over HTTP(S), WebDAV | new files, with one `PUT`: `io::HttpSink` |
+| Updating a remote file in place | no |

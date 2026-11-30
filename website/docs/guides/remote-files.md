@@ -111,10 +111,56 @@ Without `token`, the token is looked for where XRootD's own client looks: the
 `XDG_RUNTIME_DIR` and in `/tmp`. A token file that others can read is refused.
 
 Certificates are checked with the operating system's trusted roots. Grid sites are
-often signed by authorities it does not know (IGTF): give them with
-`XrootdOptions::tls(TlsConfig::new(config))`, where `config` is a
-`rustls::ClientConfig` with those roots. A certificate that does not check is an
-error, and nothing is sent.
+often signed by authorities it does not know (IGTF). As XRootD's own client does,
+a `roots://` URL then trusts what `X509_CERT_FILE` (a bundle) or `X509_CERT_DIR` (a
+directory such as `/etc/grid-security/certificates`) names, when either is set. To
+say it in the program:
+
+| | Trusts |
+|---|---|
+| `TlsConfig::platform()` | the operating system's roots |
+| `TlsConfig::from_pem(bytes)`, `from_pem_file(path)` | the certificates of a PEM bundle, and no other |
+| `TlsConfig::from_ca_dir(dir)` | the `*.pem` and `*.0`–`*.9` files of a directory |
+| `TlsConfig::from_env()` | what the variables name, else the operating system's: the default |
+| `TlsConfig::new(config)` | whatever your `rustls::ClientConfig` does |
+
+Give it with `XrootdOptions::tls`. Revocation lists (`*.r0`) are not read. A
+certificate that does not check is an error, and nothing is sent.
+
+## Writing
+
+New files are written to a server through a sink; updating a remote file in place
+is not supported.
+
+```rust,no_run
+use rhizoid_io::io::{HttpSink, XrootdSink};
+use rhizoid_io::objects::Named;
+
+// XRootD: written as it is produced; closed when the writer is finished.
+let file = XrootdSink::create("root://storage.example.org//store/user/run.root")?;
+file.put("note", &Named::new("note", "over XRootD"))?;
+file.finish()?;
+
+// HTTP(S), WebDAV: kept in memory, then sent with one PUT.
+let file = HttpSink::create("https://storage.example.org/store/user/run.root")?;
+file.put("note", &Named::new("note", "over HTTP"))?;
+file.finish()?;      // sent here
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| | `XrootdSink` (`xrootd`) | `HttpSink` (`http`) |
+|---|---|---|
+| Sent | as it is written, in requests of at most 8 MiB | whole, at `finish` |
+| Memory | what one write holds | the file |
+| A file there already | replaced when the sink is opened | replaced when the file is sent |
+| Missing directories | made | as the server decides |
+| A failure half way | an error; the server's file is then incomplete | nothing was sent |
+| Sent again after a passing failure | no: a write is not repeated on another connection | yes: a `PUT` gives the same file however often it is sent |
+| Logins | `unix`, or a bearer token over TLS | what the pool's client carries (`HttpPool::with_client`) |
+
+For other options, make the sink (`XrootdSink::with`, `HttpSink::with`) and give
+it to `WriteOptions::to_sink`. Object stores have
+[their own sink](object-stores.md).
 
 ## Coalescing
 

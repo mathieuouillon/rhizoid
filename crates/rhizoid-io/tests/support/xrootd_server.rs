@@ -153,6 +153,14 @@ pub(crate) struct Behaviour {
     pub(crate) users: Mutex<Vec<String>>,
     /// Paths (with CGI) received by `kXR_open`.
     pub(crate) opened: Mutex<Vec<String>>,
+    /// Files opened for writing, by path: what was written to them.
+    pub(crate) written: Mutex<HashMap<String, Vec<u8>>>,
+    pub(crate) writes: AtomicU64,
+    pub(crate) syncs: AtomicU64,
+    /// Answer this many writes with "no space left".
+    pub(crate) full_next: AtomicUsize,
+    /// Close the connection on a write.
+    pub(crate) drop_writes: AtomicBool,
 }
 
 pub(crate) struct Server {
@@ -218,7 +226,15 @@ impl Server {
     /// `127.0.0.1`: the certificate, for a client to trust.
     #[cfg(feature = "xrootd-tls")]
     pub(crate) fn enable_tls(&self) -> rustls::pki_types::CertificateDer<'static> {
+        self.enable_tls_pem().0
+    }
+
+    /// As [`enable_tls`](Self::enable_tls), with the certificate in PEM
+    /// too.
+    #[cfg(feature = "xrootd-tls")]
+    pub(crate) fn enable_tls_pem(&self) -> (rustls::pki_types::CertificateDer<'static>, String) {
         let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
+        let pem = made.cert.pem();
         let cert = made.cert.der().clone();
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -229,7 +245,7 @@ impl Server {
             .with_single_cert(vec![cert.clone()], key)
             .expect("server config");
         *lock(&self.behaviour.tls) = Some(Arc::new(config));
-        cert
+        (cert, pem)
     }
 }
 
@@ -436,9 +452,26 @@ fn serve(
                 lock(&b.opened).push(full.clone());
                 let (path, cgi) = full.split_once('?').unwrap_or((&full, ""));
                 let options = u16::from_be_bytes([params[2], params[3]]);
-                assert_eq!(options & 0x0010, 0x0010, "kXR_open_read");
+                let writing = options & 0x0002 != 0;
+                if writing {
+                    assert_eq!(options, 0x0002 | 0x0020 | 0x0100, "a new file, updated");
+                    assert_eq!(u16::from_be_bytes([params[0], params[1]]), 0o644, "mode");
+                } else {
+                    assert_eq!(options & 0x0010, 0x0010, "kXR_open_read");
+                }
                 let to = b.redirect_to.load(Ordering::Relaxed);
-                if to != 0 {
+                if writing && to == 0 {
+                    if path.starts_with("/readonly/") {
+                        error(sid, 3010, "not authorized to write")
+                    } else {
+                        // kXR_delete: a file that was there is replaced.
+                        lock(&b.written).insert(path.to_owned(), Vec::new());
+                        let fh = next_fh.to_be_bytes();
+                        next_fh += 1;
+                        open.insert(fh, (path.to_owned(), 0));
+                        frame(sid, OK, &fh)
+                    }
+                } else if to != 0 {
                     let mut body = i32::from(to).to_be_bytes().to_vec();
                     body.extend_from_slice(b"127.0.0.1?token=secret&x=1");
                     frame(sid, REDIRECT, &body)
@@ -523,6 +556,31 @@ fn serve(
                     body.pop();
                 }
                 bad.unwrap_or_else(|| data_frames(sid, &body, b.part_size.load(Ordering::Relaxed)))
+            }
+            3019 if b.drop_writes.load(Ordering::Relaxed) => {
+                stream.shutdown()?;
+                return Ok(());
+            }
+            3019 => {
+                b.writes.fetch_add(1, Ordering::Relaxed);
+                let fh: [u8; 4] = params[..4].try_into().expect("fh");
+                let offset = usize::try_from(be64(&params[4..12])).expect("offset");
+                let mut written = lock(&b.written);
+                match open.get(&fh).and_then(|(path, _)| written.get_mut(path)) {
+                    _ if take(&b.full_next) => error(sid, 3008, "no space left on device"),
+                    Some(file) => {
+                        if file.len() < offset + data.len() {
+                            file.resize(offset + data.len(), 0);
+                        }
+                        file[offset..offset + data.len()].copy_from_slice(&data);
+                        frame(sid, OK, &[])
+                    }
+                    None => error(sid, 3004, "file not open for writing"),
+                }
+            }
+            3016 => {
+                b.syncs.fetch_add(1, Ordering::Relaxed);
+                frame(sid, OK, &[])
             }
             3003 => {
                 b.closes.fetch_add(1, Ordering::Relaxed);

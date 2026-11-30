@@ -39,7 +39,7 @@ repository:
 rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.3.0" }
 ```
 
-Optional features: `async`, `http`, `xrootd`, `xrootd-tls` and `rayon`
+Optional features: `async`, `http`, `xrootd`, `xrootd-tls`, `zstd-c` and `rayon`
 ([what each adds](crates/rhizoid-io/README.md#features)). The command:
 
 ```text

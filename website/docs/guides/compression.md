@@ -68,7 +68,12 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
   Level 1 compresses about as well as the C library's level 1, level 5 a
   little better than its level 3, level 9 about as well as its level 5, and
   much more slowly than level 5. ROOT asks the C library for twice the
-  level, so ROOT's own 505 still makes a file some 10 % smaller.
+  level, so ROOT's own 505 makes a smaller file: by 10 to 25 % on the trees
+  measured here.
+- The `zstd-c` feature writes Zstandard with the C library instead, at ROOT's
+  levels: files as small as ROOT's, for a C dependency (and a C compiler to build
+  it). On a tree of 600 000 entries: 5.5, 4.9 and 4.6 MB at levels 1, 5 and 9 in
+  pure Rust; 4.5, 3.7 and 2.8 MB with `zstd-c`. Reading is pure Rust either way.
 - A file may mix settings: each block names its own.
 
 ## Baskets and compression
