@@ -54,6 +54,72 @@ library names it.
   iz)`, one in-range cell; `Directory::walk()`, a directory and every
   directory under it; `File::contains(path)` and `Directory::contains`.
 
+### Added
+
+- **Chains:** `tree::Chain` reads the trees of several files as one
+  (`TChain`): a branch, batches, typed rows, in parallel with `rayon`.
+- **Removing:** `FileWriter::remove` and `DirWriter::remove` take an object,
+  a tree, an `RNTuple` or a directory out of a file, and free what only it
+  referred to (baskets, pages, everything under a directory) for later
+  writes.
+- **`RNTuple`s:** a number inside a collection of records reads as a jagged
+  column (`"muons._0.pt"`), and a field stored by a ROOT streamer reads as an
+  object, from the class's description in the file. Both were `Unsupported`.
+- **Arrow:** `RNTupleExt` and `ChainExt` give record batches of an `RNTuple`
+  and of a chain; `RecordBatches` takes the reader of any of the three.
+- **Columns typed at run time:** `tree_columns` and `rntuple_columns` give a
+  `tree::ColumnWriter`, which writes batches of columns (numbers, fixed and
+  jagged arrays, strings) to a tree or an `RNTuple`; `Batch::from_columns`
+  makes one.
+- **Arrow, written:** `rhizoid_arrow::fields_of`, `from_arrow` and
+  `from_record_batch` write Arrow record batches through it.
+- **Object stores, written:** `ObjectStoreSink` uploads a new file as one
+  object when it is finished.
+- **Trees:** `Tree::aliases`, `Tree::friends` and `Tree::index` read what
+  `SetAlias`, `AddFriend` and `BuildIndex` recorded; `TreeIndex::entry`
+  finds the entry of a run and an event.
+- **Nested arrays:** a row field `Vec<Vec<T>>` of numbers is written to a
+  tree (a branch of `std::vector<std::vector<T>>`, kept whole, as ROOT
+  writes it) and to an `RNTuple` (nested fields), and read back.
+- **XRootD over TLS, and tokens** (feature `xrootd-tls`, with rustls):
+  `roots://` URLs, servers that require TLS, and logins by bearer token
+  (`ztn`): `XrootdOptions::tls`, `XrootdOptions::token`, `io::TlsConfig`.
+  The token is the one given, or the one XRootD's client would find
+  (`BEARER_TOKEN`, `BEARER_TOKEN_FILE`, `bt_u<uid>`). `XrootdOptions` is no
+  longer `Copy`.
+- **Compacting:** `rhizoid_io::compact(from, to)` (and `rhizoid compact`)
+  writes a file again without the free space its updates left. Records are
+  copied as they are stored, with nothing decompressed; only what names a
+  place in the file is rewritten (a tree's baskets, an `RNTuple`'s anchor,
+  footer and page lists). It works on ROOT's and uproot's files, and ROOT
+  reads the copy as it reads the original.
+- **Records in `RNTuple`s:** a row field of a `RootObject` class is written
+  as a record with a sub-field per member, and a `Vec` of them as a
+  collection of records: numbers, fixed arrays, vectors of numbers,
+  `std::string`s, embedded objects and base classes. They read back as
+  typed rows, and ROOT reads them.
+- **Variants in `RNTuple`s:** `#[derive(Variant)]` makes an enum a
+  `std::variant` field, its variants the alternatives in order: numbers,
+  `bool`, `String` and `RootObject` types (the new `Alternative` trait).
+  It is written with a switch column and a sub-field per alternative, read
+  back as the enum, and read by ROOT as the `std::variant` it names. A
+  tree has no branch for one, and refuses the row.
+- **Leaf lists counted by another branch:** an array at the end of a leaf
+  list, whose length is a leaf of another branch, is read; its length in
+  each entry is what the entry's bytes leave. It was `Unsupported`.
+- **Zstandard levels:** `Compression::zstd::<L>()` now compresses harder as
+  `L` rises, with a match finder of its own (hash chains, lazy matching)
+  behind ruzstd's frame writer, still in pure Rust. On a tree of 14 MB,
+  level 1 goes from 66 % of the size to 48 %, level 5 gives 42 % and
+  level 9 39 %; the C library gives 50 %, 39 % and 38 % at its levels 1, 5
+  and 9. ROOT reads every level.
+- **Writing into memory:** `io::MemorySink` is a sink whose bytes can be
+  taken back once the file is finished: for writing where there is no
+  filesystem, and from async code, where the bytes are then uploaded with
+  `.await`.
+- **Project:** mutation testing runs at night, on what changed since the
+  last release, instead of on every pull request.
+
 ### Fixes
 
 

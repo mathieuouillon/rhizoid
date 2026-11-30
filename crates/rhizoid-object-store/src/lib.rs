@@ -1,5 +1,6 @@
-//! Read ROOT files from object stores with **rhizoid**: S3, GCS, Azure,
-//! HTTP and local files, through the [`object_store`] crate.
+//! Read ROOT files from object stores with **rhizoid**, and write new ones
+//! ([`ObjectStoreSink`]): S3, GCS, Azure, HTTP and local files, through the
+//! [`object_store`] crate.
 //!
 //! ```
 //! use std::sync::{Arc, OnceLock};
@@ -230,6 +231,89 @@ fn parse_url(url: &str) -> io::Result<(Arc<dyn ObjectStore>, Path)> {
     let (store, path) = object_store::parse_url_opts(&parsed, std::env::vars())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{url}: {e}")))?;
     Ok((Arc::from(store), path))
+}
+
+/// A new ROOT file in an object store: what is written is kept in memory,
+/// and uploaded as one object when the file is finished. An object store
+/// has no write at a position, and a ROOT file's header is written last;
+/// so the object appears whole, or not at all.
+///
+/// ```
+/// use std::sync::Arc;
+/// use object_store::memory::InMemory;
+/// use rhizoid_io::objects::Named;
+/// use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource};
+///
+/// let store = Arc::new(InMemory::new());
+/// let file = ObjectStoreSink::create(store.clone(), "out/run.root")?;
+/// file.put("note", &Named::new("note", "written to a store"))?;
+/// file.finish()?; // uploaded here
+///
+/// let source = ObjectStoreSource::open(store, "out/run.root")?;
+/// let back: Named = rhizoid_io::File::from_source(source)?.get("note")?;
+/// assert_eq!(back.title(), "written to a store");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// The file takes its size in memory until it is finished. From inside an
+/// async runtime, finish it in `spawn_blocking`: the upload blocks.
+pub struct ObjectStoreSink {
+    store: Arc<dyn ObjectStore>,
+    path: Path,
+    data: Vec<u8>,
+}
+
+impl std::fmt::Debug for ObjectStoreSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ObjectStoreSink")
+            .field("path", &self.path)
+            .field("bytes", &self.data.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ObjectStoreSink {
+    /// A sink for the object at `path` of `store`, for
+    /// [`WriteOptions::to_sink`](rhizoid_io::WriteOptions::to_sink).
+    pub fn new(store: Arc<dyn ObjectStore>, path: impl Into<Path>) -> Self {
+        Self {
+            store,
+            path: path.into(),
+            data: Vec::new(),
+        }
+    }
+
+    /// Starts a file at `path` of `store`, with the default options: a
+    /// [`FileWriter`](rhizoid_io::FileWriter) whose `finish` uploads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::to_sink`](rhizoid_io::FileWriter::to_sink).
+    pub fn create(
+        store: Arc<dyn ObjectStore>,
+        path: impl Into<Path>,
+    ) -> rhizoid_io::Result<rhizoid_io::FileWriter> {
+        let path = path.into();
+        let name = path.filename().unwrap_or_default().to_owned();
+        rhizoid_io::FileWriter::to_sink(Box::new(Self::new(store, path)), name)
+    }
+}
+
+impl rhizoid_source::WriteAt for ObjectStoreSink {
+    fn write_all_at(&mut self, offset: FileOffset, buf: &[u8]) -> io::Result<()> {
+        self.data.write_all_at(offset, buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Uploads the file as it is: the object is replaced whole.
+    fn sync(&mut self) -> io::Result<()> {
+        let payload = object_store::PutPayload::from(Bytes::copy_from_slice(&self.data));
+        block_on(self.store.put(&self.path, payload))?.map_err(|e| store_error(&e))?;
+        Ok(())
+    }
 }
 
 /// The runtime of the sync methods: one per process, started on first use.

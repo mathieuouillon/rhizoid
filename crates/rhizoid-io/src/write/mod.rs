@@ -6,6 +6,7 @@
 //! [`update`] adds to an existing file with one commit point: the file
 //! reads as before until the update is complete.
 
+mod compact;
 mod scope;
 mod update;
 
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 use rhizoid_source::{FileOffset, WriteAt};
 
+pub use compact::compact;
 pub use scope::{DirWriter, FileWriter, create, update};
 pub use update::UpdateOptions;
 
@@ -405,6 +407,97 @@ impl WritableFile {
         self.new_dir(parent, name, "")
     }
 
+    /// A new subdirectory `name` of `parent`, with a title.
+    pub(crate) fn mkdir_titled(&mut self, parent: usize, name: &str, title: &str) -> Result<usize> {
+        check_name(name)?;
+        self.new_dir(parent, name, title)
+    }
+
+    /// Lists `key` in directory `dir`.
+    pub(crate) fn list_key(&mut self, dir: usize, key: KeyHeader) {
+        self.dirs[dir].keys.push(key);
+        self.dirs[dir].dirty = true;
+    }
+
+    /// Where `key` goes, as a record of directory `dir` at the end of the
+    /// file. Its form is kept, and with it its length: what a record holds
+    /// may count positions from the start of its key.
+    fn moved_key(&self, dir: usize, key: &KeyHeader) -> Result<KeyHeader> {
+        let pdir = self.dirs[dir].record.seek_dir;
+        if !key.is_large() && (self.end.is_large() || pdir.is_large()) {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                format!(
+                    "the record of `{}` has a short key, and cannot move past 2 GiB",
+                    key.name
+                ),
+            ));
+        }
+        Ok(KeyHeader {
+            seek_key: self.end,
+            seek_pdir: pdir,
+            ..key.clone()
+        })
+    }
+
+    /// Copies a record of another file as it is stored, key and data, to
+    /// the end of this one, as a record of directory `dir`: only where it
+    /// is, and where its directory is, change. Returns its new key.
+    pub(crate) fn copy_record(&mut self, dir: usize, mut record: Vec<u8>) -> Result<KeyHeader> {
+        let key = KeyHeader::decode(&mut crate::core::buffer::RBuffer::new(&record, 0))?;
+        if usize::try_from(key.nbytes).ok() != Some(record.len()) {
+            return Err(Error::malformed(format!(
+                "a record of {} bytes says {}",
+                record.len(),
+                key.nbytes
+            )));
+        }
+        let key = self.moved_key(dir, &key)?;
+        let mut w = WBuffer::new();
+        key.encode(&mut w)?;
+        let header = w.into_inner();
+        // A basket's key is longer than its header: what follows is kept.
+        record
+            .get_mut(..header.len())
+            .filter(|_| header.len() <= usize::from(key.key_len))
+            .ok_or_else(|| Error::malformed("a key longer than it says"))?
+            .copy_from_slice(&header);
+        self.write_at_end(&record, key.nbytes)?;
+        Ok(key)
+    }
+
+    /// Writes `object` under the key a record of another file had: its
+    /// class, name, title, cycle and time, and so its length, which the
+    /// object may count positions from. Returns the new key.
+    pub(crate) fn copy_object(
+        &mut self,
+        dir: usize,
+        key: &KeyHeader,
+        object: &[u8],
+        compression: Compression,
+    ) -> Result<KeyHeader> {
+        let too_large = || Error::new(ErrorKind::LimitExceeded, "object too large");
+        let stored = compress::compress(compression, object)?;
+        let data = stored.as_deref().unwrap_or(object);
+        let mut key = self.moved_key(dir, key)?;
+        key.obj_len = u32::try_from(object.len()).map_err(|_| too_large())?;
+        key.nbytes = u32::try_from(data.len())
+            .ok()
+            .and_then(|n| n.checked_add(u32::from(key.key_len)))
+            .ok_or_else(too_large)?;
+        let mut w = WBuffer::new();
+        key.encode(&mut w)?;
+        if w.len() != usize::from(key.key_len) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("the key of `{}` holds more than a key", key.name),
+            ));
+        }
+        w.write_bytes(data);
+        self.write_at_end(&w.into_inner(), key.nbytes)?;
+        Ok(key)
+    }
+
     /// Writes a new subdirectory's key, with its record (rewritten when the
     /// file closes), and lists it in its parent.
     fn new_dir(&mut self, parent: usize, name: &str, title: &str) -> Result<usize> {
@@ -516,6 +609,49 @@ impl WritableFile {
     /// Whether this file is an update of an existing one.
     pub(crate) fn is_update(&self) -> bool {
         self.update.is_some()
+    }
+
+    /// Removes the keys of `name` in a directory (`"h"`: every cycle;
+    /// `"h;2"`: that one), and frees what only they refer to.
+    pub(crate) fn remove(&mut self, dir: usize, name: &str) -> Result<()> {
+        let (base, cycle) = match name.split_once(';') {
+            None => (name, None),
+            Some((base, c)) => (
+                base,
+                Some(c.parse::<u16>().map_err(|_| invalid_path(name))?),
+            ),
+        };
+        check_name(base)?;
+        let (doomed, kept): (Vec<KeyHeader>, Vec<KeyHeader>) = self.dirs[dir]
+            .keys
+            .iter()
+            .filter(|k| k.name == base)
+            .cloned()
+            .partition(|k| cycle.is_none_or(|c| k.cycle.unsigned_abs() == c));
+        if doomed.is_empty() {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                format!("no key `{name}` to remove"),
+            ));
+        }
+        // What the removed keys refer to, less what the cycles that stay
+        // share with them (ROOT keeps a tree's last cycle as a backup, on
+        // the same baskets).
+        let mut freed = Vec::new();
+        for key in &doomed {
+            freed.extend(update::records_of(self, dir, key)?);
+        }
+        for key in &kept {
+            let shared = update::records_of(self, dir, key)?;
+            freed.retain(|r| !shared.contains(r));
+        }
+        for key in &doomed {
+            self.drop_key(dir, key);
+        }
+        if let Some(u) = self.update.as_mut() {
+            u.freed.extend(freed);
+        }
+        Ok(())
     }
 
     /// The reader of the file as it was, in update mode.

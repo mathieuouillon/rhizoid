@@ -22,12 +22,15 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Any class with a description | yes |
 | Classes with hand-written streamers | ROOT's common ones; others kept as opaque bytes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
-| A leaf list counted by another branch | no (`Unsupported`) |
-| `TChain`, friends | no: open the files |
-| `TTree` indices, aliases, user info | read as objects, not used |
+| A leaf list counted by another branch | yes, when the counted array is the last leaf |
+| `TChain` | yes: `tree::Chain` |
+| Friends | named (`Tree::friends`); read both trees |
+| `TTree` aliases, index | read (`Tree::aliases`, `Tree::index`); formulas are not evaluated |
+| `TTree` user info | read as objects, not used |
 | RNTuple: every column type and encoding, schema extensions, projections | yes |
-| RNTuple: classes stored by a ROOT streamer | no (`Unsupported`) |
-| RNTuple: one member inside a collection | no: read the collection |
+| RNTuple: classes stored by a ROOT streamer | yes, as objects |
+| RNTuple: a number inside a collection of records | yes, as a jagged column |
+| RNTuple: other members inside a collection | no: read the collection |
 | `TProcessID` references (`TRef`) | read as data, not followed |
 
 ## Writing
@@ -39,11 +42,17 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Dynamic objects | any class with a known description |
 | Classes derived with `RootObject` | yes, alone and split in trees |
 | Trees: numbers, fixed and variable arrays, strings | yes |
-| Trees: nested collections, maps | no |
+| Trees and RNTuples from columns typed at run time, and from Arrow | yes |
+| Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
+| Trees: other nested collections, maps | no |
 | RNTuples: numbers, arrays, vectors, strings | yes |
-| RNTuples: records, nested collections, variants | no |
+| RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
+| RNTuples: records of user classes, and vectors of them | yes |
+| RNTuples: `std::variant` of numbers, strings and user classes | yes: an enum deriving `Variant` |
+| RNTuples: other nested collections | no |
 | Updates: objects, directories, trees, RNTuples | yes |
-| Deleting, defragmenting | no |
+| Removing objects, trees, RNTuples, directories | yes: their space is reused |
+| Compacting a file (no free space left) | yes: `compact`, into a new file |
 
 ## Compression
 
@@ -61,6 +70,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 |---|---|
 | HTTP, HTTPS | yes |
 | XRootD, anonymous or `unix` | yes |
-| XRootD with GSI, Kerberos, tokens, TLS | no |
+| XRootD over TLS (`roots://`), bearer tokens (`ztn`) | with the `xrootd-tls` feature |
+| XRootD with GSI, Kerberos | no |
 | S3, GCS, Azure | with `rhizoid-object-store` |
+| Writing to S3, GCS, Azure | new files, with `rhizoid-object-store` |
 | WebDAV writing, XRootD writing | no |

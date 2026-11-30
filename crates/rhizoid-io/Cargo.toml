@@ -26,6 +26,8 @@ futures-timer = { version = "3.0", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+rustls-platform-verifier = { version = "0.7", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reqwest = { workspace = true, optional = true }
@@ -45,6 +47,10 @@ http = ["dep:reqwest"]
 ## Remote files over XRootD (`root://`): `io::XrootdSource`, pure Rust over
 ## TCP, no new dependency; with `async`, `io::AsyncXrootdSource`.
 xrootd = []
+## XRootD over TLS (`roots://`, and servers that require it) and token
+## login (`ztn`, which needs TLS): rustls, with the platform's certificates
+## unless you give others.
+xrootd-tls = ["xrootd", "dep:rustls", "dep:rustls-platform-verifier"]
 ## Entry points for the fuzz targets in `fuzz/` (not part of the API).
 _fuzz = []
 
@@ -55,6 +61,7 @@ xxhash-rust.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest.workspace = true
 trybuild = "1.0"
+rcgen = "0.14"
 rayon.workspace = true
 tokio = { version = "1.54", default-features = false, features = ["rt"] }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }

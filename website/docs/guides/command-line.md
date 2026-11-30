@@ -22,6 +22,7 @@ Wherever a command takes a `FILE`, it takes a path or a URL (`https://…`,
 | `rhizoid scan FILE:name [-b a,b] [-s start] [-n count]` | print entries |
 | `rhizoid streamers FILE [-c class]` | class descriptions |
 | `rhizoid new FILE [--reproducible]` | write an empty file |
+| `rhizoid compact FROM TO` | copy a file without the free space its updates left |
 
 ## Looking around
 

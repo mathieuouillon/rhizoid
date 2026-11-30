@@ -262,12 +262,201 @@ fn logins_authenticate_with_unix_or_refuse() {
     let e = XrootdSource::with(&url, fast()).expect_err("gsi");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert!(e.to_string().contains("gsi"), "{e}");
+    // A token, where none is to be had (and TLS is not built in).
+    *server.behaviour.auth.lock().expect("auth") = Auth::Ztn;
+    let e = XrootdSource::with(&url, fast().token("")).expect_err("ztn");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert!(e.to_string().contains("ztn"), "{e}");
     *server.behaviour.auth.lock().expect("auth") = Auth::None;
-    server.behaviour.tls_required.store(true, Ordering::Relaxed);
-    let e = XrootdSource::with(&url, fast()).expect_err("tls");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
-    let e = XrootdSource::new(&url.replace("root://", "roots://")).expect_err("roots");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    // TLS, without the feature for it: refused, and said so.
+    #[cfg(not(feature = "xrootd-tls"))]
+    {
+        server.behaviour.tls_required.store(true, Ordering::Relaxed);
+        let e = XrootdSource::with(&url, fast()).expect_err("tls");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(e.to_string().contains("xrootd-tls"), "{e}");
+        let e = XrootdSource::new(&url.replace("root://", "roots://")).expect_err("roots");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+}
+
+/// TLS (`roots://`, or a server that requires it) and logins by token.
+#[cfg(feature = "xrootd-tls")]
+mod tls {
+    use std::sync::Arc;
+
+    use rhizoid_io::io::TlsConfig;
+
+    use super::*;
+
+    /// A client configuration that trusts `cert` and nothing else.
+    fn trusting(cert: rustls::pki_types::CertificateDer<'static>) -> TlsConfig {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).expect("a certificate");
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        TlsConfig::new(
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    }
+
+    fn fingerprint(file: &File) -> Vec<String> {
+        let mut out: Vec<String> = file.keys().map(|k| k.to_string()).collect();
+        out.push(format!("{:?}", file.check().expect("check")));
+        out
+    }
+
+    #[test]
+    fn files_read_over_tls_like_local_ones() {
+        let server = server();
+        let options = fast().tls(trusting(server.enable_tls()));
+        let b = &server.behaviour;
+        for name in FIXTURES {
+            let local = fingerprint(&File::open(data(name)).expect("local"));
+            let url = server.url(name).replace("root://", "roots://");
+            let before = b.tls_sessions.load(Ordering::Relaxed);
+            let src = XrootdSource::with(&url, options.clone()).expect("roots");
+            assert_eq!(fingerprint(&open(src)), local, "{name}");
+            assert!(
+                b.tls_sessions.load(Ordering::Relaxed) > before,
+                "{name}: no TLS"
+            );
+        }
+        // Many ranges at once, and whole: requests and answers interleave
+        // on one session.
+        let name = "uproot_trees.root";
+        let bytes = std::fs::read(data(name)).expect("read");
+        let url = server.url(name).replace("root://", "roots://");
+        let src = XrootdSource::with(&url, options.clone()).expect("roots");
+        let len = u64::try_from(bytes.len()).expect("len");
+        let ranges: Vec<Range<FileOffset>> = (0..200)
+            .map(|i| {
+                let at = (i * 7919) % (len - 300);
+                FileOffset::new(at)..FileOffset::new(at + 1 + i % 300)
+            })
+            .collect();
+        let got = src.read_ranges(&ranges).expect("ranges");
+        for (r, g) in ranges.iter().zip(&got) {
+            let (a, b) = (
+                usize::try_from(r.start.get()).expect("a"),
+                usize::try_from(r.end.get()).expect("b"),
+            );
+            assert_eq!(&g[..], &bytes[a..b]);
+        }
+        let all = src
+            .read_at(FileOffset::new(0)..FileOffset::new(len))
+            .expect("all");
+        assert_eq!(&all[..], &bytes[..]);
+
+        // A plain URL, to a server that offers TLS and asks for none: plain.
+        let before = b.tls_sessions.load(Ordering::Relaxed);
+        XrootdSource::with(&server.url(name), options).expect("root");
+        assert_eq!(b.tls_sessions.load(Ordering::Relaxed), before);
+    }
+
+    #[test]
+    fn a_server_that_requires_tls_gets_it() {
+        let server = server();
+        let options = fast().tls(trusting(server.enable_tls()));
+        let b = &server.behaviour;
+        let url = server.url("uproot_hists.root");
+        // Now (kXR_gotoTLS), or to log in (kXR_tlsLogin): then the client
+        // connects again, asking for it.
+        b.tls_required.store(true, Ordering::Relaxed);
+        let src = XrootdSource::with(&url, options.clone()).expect("goto");
+        assert!(open(src).check().expect("check").is_ok());
+        assert_eq!(b.tls_sessions.load(Ordering::Relaxed), 1);
+        b.tls_required.store(false, Ordering::Relaxed);
+        b.tls_for_login.store(true, Ordering::Relaxed);
+        let src = XrootdSource::with(&url, options).expect("for login");
+        assert!(open(src).check().expect("check").is_ok());
+        assert_eq!(b.tls_sessions.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn tls_that_cannot_be_trusted_or_had_is_refused() {
+        let server = server();
+        let url = server
+            .url("uproot_hists.root")
+            .replace("root://", "roots://");
+        // No TLS on the server.
+        let e = XrootdSource::with(&url, fast()).expect_err("no tls");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert!(e.to_string().contains("does not offer TLS"), "{e}");
+        // A certificate nothing vouches for: of this server, with the
+        // operating system's roots; and of another server.
+        let _its_own = server.enable_tls();
+        let e = XrootdSource::with(&url, fast()).expect_err("unknown issuer");
+        assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
+        let other = super::server();
+        let options = fast().tls(trusting(other.enable_tls()));
+        let logins = server.behaviour.logins.load(Ordering::Relaxed);
+        let e = XrootdSource::with(&url, options).expect_err("another's certificate");
+        assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
+        assert!(e.to_string().contains("TLS"), "{e}");
+        // Nothing was sent to a server that was not who it should be.
+        assert_eq!(server.behaviour.logins.load(Ordering::Relaxed), logins);
+    }
+
+    #[test]
+    fn logins_by_token_go_over_tls() {
+        use support::xrootd_server::TOKEN;
+        let server = server();
+        let options = fast().tls(trusting(server.enable_tls()));
+        let b = &server.behaviour;
+        *b.auth.lock().expect("auth") = Auth::Ztn;
+        let name = "uproot_hists.root";
+        // A plain URL: the token makes the client ask for TLS.
+        let src = XrootdSource::with(&server.url(name), options.clone().token(TOKEN)).expect("ztn");
+        assert!(open(src).check().expect("check").is_ok());
+        assert_eq!(*b.tokens.lock().expect("tokens"), [TOKEN]);
+        assert_eq!(b.tls_sessions.load(Ordering::Relaxed), 1);
+        // Surrounding space is not the token's.
+        let url = server.url(name).replace("root://", "roots://");
+        XrootdSource::with(&url, options.clone().token(format!("  {TOKEN}\n"))).expect("ztn");
+        assert_eq!(b.tokens.lock().expect("tokens").len(), 2);
+        assert_eq!(b.tokens.lock().expect("tokens")[1], TOKEN);
+
+        // A token the server does not take; and none at all.
+        let e = XrootdSource::with(&url, options.clone().token("another")).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+        let e = XrootdSource::with(&url, options.token("")).expect_err("none");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert!(e.to_string().contains("no bearer token"), "{e}");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn the_async_source_reads_over_tls() {
+        use rhizoid_io::io::{AsyncReadAt, AsyncXrootdSource};
+        use support::xrootd_server::TOKEN;
+        let server = server();
+        let options = fast().tls(trusting(server.enable_tls())).token(TOKEN);
+        *server.behaviour.auth.lock().expect("auth") = Auth::Ztn;
+        let name = "uproot_trees.root";
+        let bytes = std::fs::read(data(name)).expect("read");
+        let url = server.url(name).replace("root://", "roots://");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let src = AsyncXrootdSource::with(&url, options).await.expect("roots");
+            let len = src.len().await.expect("len");
+            assert_eq!(len, u64::try_from(bytes.len()).expect("len"));
+            let ranges = vec![
+                FileOffset::new(0)..FileOffset::new(100),
+                FileOffset::new(len - 50)..FileOffset::new(len),
+            ];
+            let got = src.read_ranges(ranges).await.expect("ranges");
+            assert_eq!(&got[0][..], &bytes[..100]);
+            assert_eq!(&got[1][..], &bytes[bytes.len() - 50..]);
+        });
+        assert_eq!(*server.behaviour.tokens.lock().expect("tokens"), [TOKEN]);
+    }
 }
 
 #[test]

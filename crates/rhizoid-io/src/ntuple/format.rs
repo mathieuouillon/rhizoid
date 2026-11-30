@@ -259,14 +259,64 @@ fn feature_flags(le: &mut Le<'_>) -> Result<()> {
 pub(crate) struct Locator {
     pub(crate) offset: u64,
     pub(crate) nbytes: u64,
+    /// Where the locator is in its envelope, and whether its size takes
+    /// eight bytes: what moving the data it names needs to rewrite it.
+    pub(crate) at: usize,
+    pub(crate) wide: bool,
+}
+
+impl Locator {
+    /// A locator made here, not read from an envelope.
+    pub(crate) const fn new(offset: u64, nbytes: u64) -> Self {
+        Self {
+            offset,
+            nbytes,
+            at: 0,
+            wide: false,
+        }
+    }
+
+    /// Rewrites the locator in `envelope`, the one it was read from, to
+    /// name `nbytes` at `offset`.
+    pub(crate) fn rewrite(&self, envelope: &mut [u8], offset: u64, nbytes: u64) -> Result<()> {
+        let mut put = |at: usize, bytes: &[u8]| {
+            envelope
+                .get_mut(at..at + bytes.len())
+                .map(|spot| spot.copy_from_slice(bytes))
+                .ok_or_else(|| short("a locator"))
+        };
+        if self.wide {
+            put(self.at + 4, &nbytes.to_le_bytes())?;
+            put(self.at + 12, &offset.to_le_bytes())
+        } else {
+            let size = i32::try_from(nbytes)
+                .map_err(|_| Error::new(ErrorKind::LimitExceeded, "an RNTuple locator of 2 GiB"))?;
+            put(self.at, &size.to_le_bytes())?;
+            put(self.at + 4, &offset.to_le_bytes())
+        }
+    }
+}
+
+/// Computes an envelope's checksum again, after a change to its body.
+pub(crate) fn reseal(envelope: &mut [u8]) -> Result<()> {
+    let at = envelope
+        .len()
+        .checked_sub(8)
+        .ok_or_else(|| short("an envelope"))?;
+    let (body, sum) = envelope.split_at_mut(at);
+    sum.copy_from_slice(&xxhash_rust::xxh3::xxh3_64(body).to_le_bytes());
+    Ok(())
 }
 
 fn locator(le: &mut Le<'_>) -> Result<Locator> {
+    let at = le.pos;
     let size = le.i32()?;
     if let Ok(nbytes) = u64::try_from(size) {
         return Ok(Locator {
             offset: le.u64()?,
             nbytes,
+            at,
+            wide: false,
         });
     }
     let kind = (size.unsigned_abs() >> 24) & 0x7F;
@@ -275,6 +325,8 @@ fn locator(le: &mut Le<'_>) -> Result<Locator> {
         return Ok(Locator {
             offset: le.u64()?,
             nbytes,
+            at,
+            wide: true,
         });
     }
     Err(Error::new(
@@ -463,6 +515,8 @@ pub(crate) struct ClusterGroup {
 pub(crate) struct Footer {
     pub(crate) extension: Schema,
     pub(crate) groups: Vec<ClusterGroup>,
+    /// How many attribute sets the footer links to (format 1.0.1).
+    pub(crate) attribute_sets: u32,
 }
 
 impl Footer {
@@ -489,8 +543,19 @@ impl Footer {
                 })
             })
         })?;
-        // Linked attribute sets (format 1.0.1) follow; not needed to read.
-        Ok(Self { extension, groups })
+        // Linked attribute sets (format 1.0.1) follow; not needed to read,
+        // but what moves the data must know that there are some.
+        let attribute_sets = if le.remaining() >= 12 {
+            le.i64()?;
+            le.u32()?
+        } else {
+            0
+        };
+        Ok(Self {
+            extension,
+            groups,
+            attribute_sets,
+        })
     }
 
     pub(crate) fn full_schema(&self, header: &Header) -> Schema {
@@ -755,10 +820,7 @@ mod tests {
         small.extend_from_slice(&1000_u64.to_le_bytes());
         assert_eq!(
             locator(&mut Le::new(&small)).expect("small"),
-            Locator {
-                offset: 1000,
-                nbytes: 40
-            }
+            Locator::new(1000, 40)
         );
         let large = |kind: i32| {
             let mut b = (-((kind << 24) | 16)).to_le_bytes().to_vec();
@@ -769,14 +831,65 @@ mod tests {
         assert_eq!(
             locator(&mut Le::new(&large(1))).expect("large"),
             Locator {
-                offset: 2000,
-                nbytes: 5_000_000_000
+                wide: true,
+                ..Locator::new(2000, 5_000_000_000)
             }
         );
         assert_eq!(
             locator(&mut Le::new(&large(2))).expect_err("type 2").kind(),
             ErrorKind::Unsupported
         );
+    }
+
+    /// A locator read from an envelope is rewritten where it was, in the
+    /// form it had, and reads back as what was written.
+    #[test]
+    fn locators_are_rewritten_in_place() {
+        let mut bytes = vec![0xAA; 3];
+        bytes.extend_from_slice(&40_i32.to_le_bytes());
+        bytes.extend_from_slice(&1000_u64.to_le_bytes());
+        let wide_at = bytes.len();
+        bytes.extend_from_slice(&(-((1_i32 << 24) | 16)).to_le_bytes());
+        bytes.extend_from_slice(&5_000_000_000_u64.to_le_bytes());
+        bytes.extend_from_slice(&2000_u64.to_le_bytes());
+        bytes.push(0xBB);
+        let read = |bytes: &[u8]| {
+            let mut le = Le::new(bytes);
+            le.take(3).expect("padding");
+            let small = locator(&mut le).expect("small");
+            (small, locator(&mut le).expect("wide"))
+        };
+        let (small, wide) = read(&bytes);
+        assert_eq!((small.at, wide.at), (3, wide_at));
+
+        small.rewrite(&mut bytes, 77, 41).expect("small");
+        wide.rewrite(&mut bytes, 88, 6_000_000_000).expect("wide");
+        let (small, wide) = read(&bytes);
+        assert_eq!((small.offset, small.nbytes), (77, 41));
+        assert_eq!((wide.offset, wide.nbytes), (88, 6_000_000_000));
+        assert_eq!((bytes[0], bytes[bytes.len() - 1]), (0xAA, 0xBB));
+
+        // A size that needs the wide form does not fit the narrow one.
+        assert_eq!(
+            small
+                .rewrite(&mut bytes, 0, 6_000_000_000)
+                .expect_err("too large")
+                .kind(),
+            ErrorKind::LimitExceeded
+        );
+        assert!(wide.rewrite(&mut bytes[..10], 0, 0).is_err());
+    }
+
+    /// A changed envelope opens again once its checksum is recomputed.
+    #[test]
+    fn a_resealed_envelope_opens() {
+        let mut data = seal(PAGE_LIST, &7_u64.to_le_bytes());
+        data[8] = 9;
+        assert!(envelope(&data, PAGE_LIST).is_err());
+        reseal(&mut data).expect("reseal");
+        let (mut le, _) = envelope(&data, PAGE_LIST).expect("opens");
+        assert_eq!(le.u64().expect("body"), 9);
+        assert!(reseal(&mut [0; 4]).is_err());
     }
 
     /// A footer's cluster group: its entry span without the flags byte.

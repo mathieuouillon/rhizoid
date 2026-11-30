@@ -442,6 +442,95 @@ pub(super) fn load_dir(file: &WritableFile, parent: usize, key: &KeyHeader) -> R
     })
 }
 
+/// The records of the old file that only a key refers to, besides its own:
+/// a tree's baskets, an `RNTuple`'s blobs, and everything in and under a
+/// directory. Nothing for a key written by this session, whose records are
+/// not the old file's to free.
+pub(super) fn records_of(
+    file: &WritableFile,
+    dir: usize,
+    key: &KeyHeader,
+) -> Result<Vec<(FileOffset, u32)>> {
+    let Some(u) = file.update.as_ref() else {
+        return Ok(Vec::new());
+    };
+    if !file.is_old(key.seek_key) {
+        return Ok(Vec::new());
+    }
+    let here = u.reader.root().subdir(&file.dir_path(dir))?;
+    let mut out = Vec::new();
+    if key.is_directory() {
+        let path = match file.dir_path(dir) {
+            p if p.is_empty() => key.name.clone(),
+            p => format!("{p}/{}", key.name),
+        };
+        if (0..file.dirs.len()).any(|d| {
+            let open = file.dir_path(d);
+            file.dirs[d].parent.is_some() && (open == path || open.starts_with(&format!("{path}/")))
+        }) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!("directory `{path}` was written to in this update: it cannot be removed"),
+            ));
+        }
+        for sub in here.subdir(&key.name)?.walk() {
+            let sub = sub?;
+            let relative = sub.path().strip_prefix(here.path()).unwrap_or(sub.path());
+            let (record, keys) = here.dir_raw(relative.trim_start_matches('/'))?;
+            out.push((record.seek_keys, record.nbytes_keys));
+            for k in &keys {
+                out.push((k.seek_key, k.nbytes));
+                if !k.is_directory() {
+                    out.extend(payload(&u.reader, &sub, k)?);
+                }
+            }
+        }
+    } else {
+        out = payload(&u.reader, &here, key)?;
+    }
+    out.retain(|&(at, n)| at.get() != 0 && n > 0);
+    Ok(out)
+}
+
+/// The baskets of a tree, or the blobs of an `RNTuple`, under `key` in
+/// `dir` of the file as it was.
+fn payload(
+    reader: &crate::File,
+    dir: &crate::Directory,
+    key: &KeyHeader,
+) -> Result<Vec<(FileOffset, u32)>> {
+    let name = format!("{};{}", key.name, key.cycle.unsigned_abs());
+    match key.class_name.as_str() {
+        "TTree" | "TNtuple" | "TNtupleD" => Ok(dir.tree(&name)?.basket_records()),
+        "ROOT::RNTuple" => {
+            let meta = crate::ntuple::metadata(reader, &dir.read_raw(&name)?)?;
+            // A blob's data is in a record: found among the records, by
+            // where each starts.
+            let mut blobs: Vec<(u64, u32)> = Vec::new();
+            let h = reader.header();
+            walk(reader.source(), h.begin(), h.end(), &[], &mut |s| {
+                if let Step::Record(k) = s
+                    && k.class_name == "RBlob"
+                {
+                    blobs.push((k.seek_key.get(), k.nbytes));
+                }
+            });
+            let mut out = Vec::new();
+            for at in meta.blob_offsets() {
+                let i = blobs.partition_point(|&(seek, _)| seek <= at);
+                if let Some(&(seek, nbytes)) = i.checked_sub(1).and_then(|i| blobs.get(i))
+                    && at < seek.saturating_add(u64::from(nbytes))
+                    && !out.contains(&(FileOffset::new(seek), nbytes))
+                {
+                    out.push((FileOffset::new(seek), nbytes));
+                }
+            }
+            Ok(out)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// Commits an update.
 #[expect(clippy::too_many_lines, reason = "the commit protocol, step by step")]
 pub(super) fn commit(mut file: WritableFile) -> Result<()> {

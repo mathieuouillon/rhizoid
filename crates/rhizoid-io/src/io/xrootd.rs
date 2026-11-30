@@ -18,8 +18,12 @@
 //!   backoff, from the URL first given. The file must not change while it
 //!   is read: a reopened file must have the size and modification time
 //!   seen at first.
-//! - Authentication: none, or `unix`. GSI, Kerberos, tokens (`ztn`) and
-//!   TLS (`roots://`) are `Unsupported`.
+//! - Authentication: none, `unix`, or a bearer token (`ztn`). GSI and
+//!   Kerberos are `Unsupported`.
+//! - TLS (feature `xrootd-tls`): for `roots://`, for a server that says to
+//!   (`kXR_gotoTLS`) or requires it further on, and for a login by token.
+//!   It starts after the `kXR_protocol` answer, which is in the clear;
+//!   everything else, the login first, goes through it.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -45,13 +49,16 @@ const MAX_REQUEST: u64 = 16 << 20;
 pub(super) const MAX_WAITS: u32 = 10;
 
 /// How an XRootD source connects, waits and retries.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XrootdOptions {
     pub(super) retries: u32,
     pub(super) backoff: Duration,
     pub(super) timeout: Duration,
     pub(super) max_redirects: u32,
     pub(super) max_in_flight: usize,
+    pub(super) token: Option<String>,
+    #[cfg(feature = "xrootd-tls")]
+    pub(super) tls: Option<super::xrootd_tls::TlsConfig>,
 }
 
 impl Default for XrootdOptions {
@@ -64,6 +71,9 @@ impl Default for XrootdOptions {
             timeout: Duration::from_secs(60),
             max_redirects: 16,
             max_in_flight: 8,
+            token: None,
+            #[cfg(feature = "xrootd-tls")]
+            tls: None,
         }
     }
 }
@@ -106,6 +116,108 @@ impl XrootdOptions {
         self.max_in_flight = n.max(1);
         self
     }
+
+    /// The bearer token to log in with where a server asks for one (the
+    /// `ztn` protocol, which goes over TLS: feature `xrootd-tls`). The
+    /// default is to look where XRootD's own client does: `BEARER_TOKEN`,
+    /// the file `BEARER_TOKEN_FILE` names, then `bt_u<uid>` in
+    /// `XDG_RUNTIME_DIR` and in `/tmp`.
+    #[must_use]
+    pub fn token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
+    }
+
+    /// How TLS is set up: the certificates trusted, above all. The default
+    /// is the operating system's ([`TlsConfig::platform`]).
+    ///
+    /// [`TlsConfig::platform`]: super::TlsConfig::platform
+    #[cfg(feature = "xrootd-tls")]
+    #[must_use]
+    pub fn tls(mut self, config: super::TlsConfig) -> Self {
+        self.tls = Some(config);
+        self
+    }
+}
+
+/// The bearer token to log in with: the one given, or the one found where
+/// XRootD's client looks (`XrdSecProtocolztn`), in its order.
+fn find_token(options: &XrootdOptions) -> io::Result<Option<String>> {
+    if let Some(token) = &options.token {
+        return Ok(Some(token.trim().to_owned()).filter(|t| !t.is_empty()));
+    }
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    if let Some(token) = env("BEARER_TOKEN") {
+        return Ok(Some(token.trim().to_owned()));
+    }
+    let mut files = Vec::new();
+    if let Some(path) = env("BEARER_TOKEN_FILE") {
+        files.push(std::path::PathBuf::from(path));
+    }
+    if let Some(uid) = user_id() {
+        if let Some(dir) = env("XDG_RUNTIME_DIR") {
+            files.push(std::path::Path::new(&dir).join(format!("bt_u{uid}")));
+        }
+        files.push(std::path::PathBuf::from(format!("/tmp/bt_u{uid}")));
+    }
+    for path in files {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("the token file {}: {e}", path.display()),
+                ));
+            }
+        };
+        if !private(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "the token file {} can be read by others: it is not used",
+                    path.display()
+                ),
+            ));
+        }
+        if !text.trim().is_empty() {
+            return Ok(Some(text.trim().to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// The user's id, as the owner of the directories that are the user's own:
+/// what names the token files XRootD's client looks for.
+#[cfg(unix)]
+fn user_id() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    ["XDG_RUNTIME_DIR", "HOME"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find_map(|dir| std::fs::metadata(dir).ok())
+        .map(|m| m.uid())
+}
+
+#[cfg(not(unix))]
+fn user_id() -> Option<u32> {
+    None
+}
+
+/// Whether only its owner can read a token file, as XRootD requires.
+#[cfg(unix)]
+fn private(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    // Nothing for the group, nothing for the others.
+    std::fs::metadata(path).is_ok_and(|m| {
+        let mode = m.permissions().mode();
+        [0o070, 0o007].iter().all(|bits| mode & bits == 0)
+    })
+}
+
+#[cfg(not(unix))]
+fn private(_: &std::path::Path) -> bool {
+    true
 }
 
 /// Why an attempt failed.
@@ -400,13 +512,63 @@ impl Ticket {
 #[derive(Debug)]
 pub(super) struct Connection {
     demux: Arc<Demux>,
-    writer: Mutex<TcpStream>,
+    writer: Mutex<Wire>,
+}
+
+/// What requests are written to: the socket, or a TLS session over it.
+#[derive(Debug)]
+enum Wire {
+    Plain(TcpStream),
+    #[cfg(feature = "xrootd-tls")]
+    Tls(Arc<super::xrootd_tls::Shared>),
+}
+
+impl Wire {
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.write_all(bytes),
+            #[cfg(feature = "xrootd-tls")]
+            Self::Tls(shared) => shared.write_all(bytes),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Self::Plain(stream) => {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            #[cfg(feature = "xrootd-tls")]
+            Self::Tls(shared) => shared.shutdown(),
+        }
+    }
 }
 
 impl Connection {
+    /// Hands the connection to a thread that reads its responses.
     fn start(stream: TcpStream) -> io::Result<Self> {
         stream.set_read_timeout(None)?;
-        let mut reader = stream.try_clone()?;
+        let reader = stream.try_clone()?;
+        Self::spawn(Wire::Plain(stream), reader.try_clone()?, reader)
+    }
+
+    /// The same, once the connection is a TLS session with `host`.
+    #[cfg(feature = "xrootd-tls")]
+    fn start_tls(
+        stream: TcpStream,
+        host: &str,
+        config: &super::xrootd_tls::TlsConfig,
+    ) -> io::Result<Self> {
+        let socket = stream.try_clone()?;
+        let (shared, reader) = super::xrootd_tls::start(stream, host, config)?;
+        socket.set_read_timeout(None)?;
+        Self::spawn(Wire::Tls(shared), socket, reader)
+    }
+
+    fn spawn(
+        wire: Wire,
+        socket: TcpStream,
+        mut reader: impl Read + Send + 'static,
+    ) -> io::Result<Self> {
         let demux = Arc::new(Demux::default());
         let d = Arc::clone(&demux);
         std::thread::Builder::new()
@@ -418,12 +580,17 @@ impl Connection {
                     }
                 };
                 d.break_with(&e);
-                let _ = reader.shutdown(Shutdown::Both);
+                let _ = socket.shutdown(Shutdown::Both);
             })?;
         Ok(Self {
             demux,
-            writer: Mutex::new(stream),
+            writer: Mutex::new(wire),
         })
+    }
+
+    /// Whether the connection is encrypted.
+    fn is_tls(&self) -> bool {
+        !matches!(*lock(&self.writer), Wire::Plain(_))
     }
 
     /// Sends the request `build` makes with its stream id.
@@ -441,7 +608,7 @@ impl Connection {
         let bytes = build(sid);
         let mut w = lock(&self.writer);
         if let Err(e) = w.write_all(&bytes) {
-            let _ = w.shutdown(Shutdown::Both);
+            w.shutdown();
             drop(w);
             self.demux.break_with(&e);
             return Err(e);
@@ -454,7 +621,7 @@ impl Connection {
     }
 
     pub(super) fn shutdown(&self) {
-        let _ = lock(&self.writer).shutdown(Shutdown::Both);
+        lock(&self.writer).shutdown();
     }
 }
 
@@ -485,8 +652,27 @@ pub(super) fn transport(e: io::Error) -> Failure {
     }
 }
 
-/// Connects, shakes hands and checks the protocol answer.
-fn connect(url: &Url, options: &XrootdOptions) -> Result<Connection, Failure> {
+/// A server that asks for TLS of a client built without it.
+#[cfg(not(feature = "xrootd-tls"))]
+fn no_tls(url: &Url) -> Failure {
+    Failure::Fatal(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "{} requires TLS, which needs rhizoid-io's `xrootd-tls` feature",
+            url.endpoint()
+        ),
+    ))
+}
+
+/// Connects, shakes hands and checks the protocol answer; goes to TLS when
+/// the server says to, which it does when `want_tls` asks.
+fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connection, Failure> {
+    let want_tls = want_tls || url.tls;
+    let flags = if cfg!(feature = "xrootd-tls") {
+        proto::ABLE_TLS | if want_tls { proto::WANT_TLS } else { 0 }
+    } else {
+        0
+    };
     let addrs = url.endpoint().to_socket_addrs().map_err(Failure::Retry)?;
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
     let mut stream = None;
@@ -513,7 +699,7 @@ fn connect(url: &Url, options: &XrootdOptions) -> Result<Connection, Failure> {
         .set_write_timeout(Some(options.timeout))
         .map_err(transport)?;
     stream
-        .write_all(&proto::handshake_and_protocol([0, 1]))
+        .write_all(&proto::handshake_and_protocol([0, 1], flags))
         .map_err(transport)?;
     let (h, body) = read_frame(&mut stream).map_err(transport)?;
     proto::check_handshake(h, &body).map_err(Failure::Fatal)?;
@@ -521,11 +707,47 @@ fn connect(url: &Url, options: &XrootdOptions) -> Result<Connection, Failure> {
     if h.sid != [0, 1] {
         return Err(Failure::Fatal(invalid("unexpected answer to kXR_protocol")));
     }
-    match proto::classify(h.status, body, url) {
+    let tls = match proto::classify(h.status, body, url) {
         Outcome::Done(body) => proto::check_protocol(&body).map_err(Failure::Fatal)?,
         other => return Err(outcome_failure(other)),
+    };
+    match tls {
+        proto::Tls::Now => {
+            #[cfg(feature = "xrootd-tls")]
+            {
+                let config = match &options.tls {
+                    Some(config) => config.clone(),
+                    None => super::xrootd_tls::TlsConfig::platform().map_err(Failure::Fatal)?,
+                };
+                // A certificate that does not check will not on a retry.
+                Connection::start_tls(stream, &url.host, &config).map_err(|e| {
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        Failure::Fatal(e)
+                    } else {
+                        transport(e)
+                    }
+                })
+            }
+            #[cfg(not(feature = "xrootd-tls"))]
+            Err(no_tls(url))
+        }
+        // Asked for and not given: the server has no TLS.
+        _ if want_tls => Err(Failure::Fatal(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("{} does not offer TLS", url.endpoint()),
+        ))),
+        // Required further on, and not started: asked for, it is.
+        proto::Tls::Required => {
+            #[cfg(feature = "xrootd-tls")]
+            {
+                drop(stream);
+                connect(url, options, true)
+            }
+            #[cfg(not(feature = "xrootd-tls"))]
+            Err(no_tls(url))
+        }
+        proto::Tls::No => Connection::start(stream).map_err(transport),
     }
-    Connection::start(stream).map_err(transport)
 }
 
 pub(super) fn outcome_failure(o: Outcome) -> Failure {
@@ -579,26 +801,58 @@ impl Drop for Session {
     }
 }
 
-/// Logs in, authenticating with `unix` when the server asks for it.
-fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<(), Failure> {
+/// How a login ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Login {
+    Done,
+    /// The server takes a token, which goes over TLS only: the connection
+    /// must be made again, asking for it.
+    NeedsTls,
+}
+
+/// Logs in, authenticating when the server asks for it: with a bearer
+/// token (`ztn`) where there is one and the connection is encrypted, else
+/// with `unix`.
+fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login, Failure> {
     let user = url.user.as_deref().unwrap_or("rhizoid");
     let pid = std::process::id();
     let body = call(conn, url, options, |sid| proto::login(sid, pid, user))?;
     let protocols = proto::login_protocols(&body).map_err(Failure::Fatal)?;
     if protocols.is_empty() {
-        return Ok(());
+        return Ok(Login::Done);
     }
-    if !protocols.iter().any(|p| p == "unix") {
+    let offers = |name: &str| protocols.iter().any(|p| p == name);
+    if offers("ztn")
+        && cfg!(feature = "xrootd-tls")
+        && let Some(token) = find_token(options).map_err(Failure::Fatal)?
+    {
+        if !conn.is_tls() {
+            return Ok(Login::NeedsTls);
+        }
+        let request = |sid| proto::auth_ztn(sid, &token);
+        // Built once to refuse a token too long, then for each attempt.
+        request([0, 0]).map_err(Failure::Fatal)?;
+        return call(conn, url, options, |sid| request(sid).unwrap_or_default())
+            .map(|_| Login::Done);
+    }
+    if !offers("unix") {
+        let hint = if offers("ztn") && cfg!(feature = "xrootd-tls") {
+            "; no bearer token was found for ztn (XrootdOptions::token, BEARER_TOKEN)"
+        } else if offers("ztn") {
+            "; ztn (tokens) needs rhizoid-io's `xrootd-tls` feature"
+        } else {
+            ""
+        };
         return Err(Failure::Fatal(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "{} requires authentication by {}; only unix (and none) is supported",
+                "{} requires authentication by {}; unix and ztn (tokens) are supported{hint}",
                 url.endpoint(),
                 protocols.join(", ")
             ),
         )));
     }
-    call(conn, url, options, |sid| proto::auth_unix(sid, user)).map(drop)
+    call(conn, url, options, |sid| proto::auth_unix(sid, user)).map(|_| Login::Done)
 }
 
 /// Connects to `start`, follows redirects, logs in and opens the file.
@@ -606,8 +860,13 @@ pub(super) fn open_session(start: &Url, options: &XrootdOptions) -> Result<Sessi
     let mut url = start.clone();
     for _ in 0..=options.max_redirects {
         let attempt = (|| {
-            let conn = connect(&url, options)?;
-            login(&conn, &url, options)?;
+            let mut conn = connect(&url, options, false)?;
+            if login(&conn, &url, options)? == Login::NeedsTls {
+                conn = connect(&url, options, true)?;
+                if login(&conn, &url, options)? == Login::NeedsTls {
+                    return Err(Failure::Fatal(invalid("the connection did not go to TLS")));
+                }
+            }
             let path = url.open_path();
             let body = call(&conn, &url, options, |sid| proto::open(sid, &path))?;
             let (fh, info) = proto::parse_open(&body).map_err(Failure::Fatal)?;

@@ -674,7 +674,7 @@ fn narrow(x: f64) -> f32 {
     x as f32
 }
 
-fn write_scalar(w: &mut WBuffer, s: Scalar, v: Option<&Value>) -> Result<()> {
+pub(crate) fn write_scalar(w: &mut WBuffer, s: Scalar, v: Option<&Value>) -> Result<()> {
     let zero = Value::I32(0);
     let v = match v {
         None | Some(Value::Null) => &zero,
@@ -736,7 +736,7 @@ pub(super) fn write_packed(w: &mut WBuffer, packing: Packing, value: f64) {
 
 /// Writes an array member: `expected` values for fixed arrays (zeros when
 /// absent), all of them otherwise.
-fn write_array(
+pub(crate) fn write_array(
     w: &mut WBuffer,
     s: Scalar,
     v: Option<&Value>,

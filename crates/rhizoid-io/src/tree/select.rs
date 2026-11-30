@@ -403,6 +403,45 @@ impl Batch {
         self.len() == 0
     }
 
+    /// A batch of columns of yours, by name: for a
+    /// [`ColumnWriter`](super::ColumnWriter), or to convert.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for columns of different numbers of entries, or two
+    /// of one name.
+    pub fn from_columns<S: Into<String>>(
+        columns: impl IntoIterator<Item = (S, Column)>,
+    ) -> Result<Self> {
+        let columns: Vec<(String, Column)> =
+            columns.into_iter().map(|(n, c)| (n.into(), c)).collect();
+        let entries = columns.first().map_or(0, |(_, c)| c.len());
+        for (i, (name, column)) in columns.iter().enumerate() {
+            if column.len() != entries {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "column `{name}` has {} entries, the first has {entries}",
+                        column.len()
+                    ),
+                ));
+            }
+            if columns.iter().take(i).any(|(n, _)| n == name) {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("two columns named `{name}`"),
+                ));
+            }
+        }
+        let entries = u64::try_from(entries).unwrap_or(u64::MAX);
+        Ok(Self {
+            entries: core::iter::once(0..entries)
+                .filter(|r| !r.is_empty())
+                .collect(),
+            columns,
+        })
+    }
+
     /// The entry numbers held, as runs.
     pub fn entry_ranges(&self) -> &[Range<u64>] {
         &self.entries
@@ -864,6 +903,7 @@ macro_rules! sync_build {
 
 sync_build!(Tree);
 sync_build!(RNTuple);
+sync_build!(super::Chain);
 
 /// Reads one batch: every column over `runs`.
 pub(crate) fn read_batch<H: SyncReadable>(

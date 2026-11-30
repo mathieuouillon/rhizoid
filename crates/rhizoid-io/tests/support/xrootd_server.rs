@@ -2,7 +2,8 @@
 //! (`XProtocol.hh`): handshake, `kXR_protocol`, `kXR_login`, `kXR_auth`
 //! (`unix`), `kXR_open`, `kXR_stat`, `kXR_read`, `kXR_readv`, `kXR_close`.
 //! Switchable behaviours: a manager that redirects opens to a data server
-//! with a token, authentication required, TLS required, and injected
+//! with a token, authentication required (`unix`, or a bearer token by
+//! `ztn`), TLS offered or required (feature `xrootd-tls`), and injected
 //! faults (waits, asynchronous answers, transient errors, dropped
 //! connections, stalls, redirects while reading, a file that changes).
 
@@ -30,6 +31,60 @@ pub(crate) enum Auth {
     None,
     Unix,
     GsiOnly,
+    /// A bearer token ([`TOKEN`]), by `ztn`: over TLS only.
+    Ztn,
+}
+
+/// The bearer token the server takes.
+pub(crate) const TOKEN: &str = "a.bearer.token";
+
+/// A connection: the socket, or a TLS session over it.
+enum Conn {
+    Plain(TcpStream),
+    #[cfg(feature = "xrootd-tls")]
+    Tls(Box<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>),
+}
+
+impl Conn {
+    fn shutdown(&self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.shutdown(Shutdown::Both),
+            #[cfg(feature = "xrootd-tls")]
+            Self::Tls(s) => s.sock.shutdown(Shutdown::Both),
+        }
+    }
+
+    fn is_tls(&self) -> bool {
+        !matches!(self, Self::Plain(_))
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            #[cfg(feature = "xrootd-tls")]
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            #[cfg(feature = "xrootd-tls")]
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            #[cfg(feature = "xrootd-tls")]
+            Self::Tls(s) => s.flush(),
+        }
+    }
 }
 
 /// What the server does; change it while it runs.
@@ -38,6 +93,16 @@ pub(crate) struct Behaviour {
     pub(crate) auth: Mutex<Auth>,
     /// Flags `kXR_gotoTLS` in the protocol answer.
     pub(crate) tls_required: AtomicBool,
+    /// Flags `kXR_tlsLogin`: TLS is required to log in, and started only
+    /// for a client that asks for it.
+    pub(crate) tls_for_login: AtomicBool,
+    /// The certificate and key the server does TLS with, when it has TLS.
+    #[cfg(feature = "xrootd-tls")]
+    pub(crate) tls: Mutex<Option<Arc<rustls::ServerConfig>>>,
+    /// Connections that went to TLS.
+    pub(crate) tls_sessions: AtomicU64,
+    /// Tokens received by `kXR_auth`.
+    pub(crate) tokens: Mutex<Vec<String>>,
     /// Redirect every open to this port (with `?token=secret`).
     pub(crate) redirect_to: AtomicU16,
     /// Refuse opens without `token=secret` in the CGI.
@@ -148,6 +213,24 @@ impl Server {
     pub(crate) fn url(&self, name: &str) -> String {
         format!("root://127.0.0.1:{}//{name}", self.port)
     }
+
+    /// Gives the server TLS, with a certificate of its own for
+    /// `127.0.0.1`: the certificate, for a client to trust.
+    #[cfg(feature = "xrootd-tls")]
+    pub(crate) fn enable_tls(&self) -> rustls::pki_types::CertificateDer<'static> {
+        let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
+        let cert = made.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key)
+            .expect("server config");
+        *lock(&self.behaviour.tls) = Some(Arc::new(config));
+        cert
+    }
 }
 
 fn frame(sid: [u8; 2], status: u16, body: &[u8]) -> Vec<u8> {
@@ -192,12 +275,13 @@ fn data_frames(sid: [u8; 2], data: &[u8], part: usize) -> Vec<u8> {
     reason = "one request handler, read top to bottom"
 )]
 fn serve(
-    mut stream: TcpStream,
+    stream: TcpStream,
     files: &HashMap<String, Vec<u8>>,
     b: &Behaviour,
     port: u16,
 ) -> std::io::Result<()> {
     stream.set_nodelay(true)?;
+    let mut stream = Conn::Plain(stream);
     let mut hs = [0u8; 20];
     stream.read_exact(&mut hs)?;
     assert_eq!(&hs[12..], &[0, 0, 0, 4, 0, 0, 0x07, 0xDC], "handshake");
@@ -222,7 +306,7 @@ fn serve(
         let is_data = matches!(request, 3013 | 3025);
         if is_data {
             if take(&b.drop_next) {
-                stream.shutdown(Shutdown::Both)?;
+                stream.shutdown()?;
                 return Ok(());
             }
             if take(&b.stall_next) {
@@ -257,12 +341,46 @@ fn serve(
         let out = match request {
             3006 => {
                 let mut flags = 1u32; // kXR_isServer
-                if b.tls_required.load(Ordering::Relaxed) {
-                    flags |= 0x4000_0000;
+                // kXR_ableTLS and kXR_wantTLS, of the request.
+                let (able, want) = (params[4] & 0x02 != 0, params[4] & 0x04 != 0);
+                #[cfg(feature = "xrootd-tls")]
+                let config = lock(&b.tls).clone();
+                #[cfg(not(feature = "xrootd-tls"))]
+                let config: Option<()> = None;
+                if config.is_some() {
+                    flags |= 0x8000_0000; // kXR_haveTLS
+                }
+                if b.tls_for_login.load(Ordering::Relaxed) {
+                    flags |= 0x0400_0000; // kXR_tlsLogin
+                }
+                let goto =
+                    b.tls_required.load(Ordering::Relaxed) || (config.is_some() && able && want);
+                if goto {
+                    flags |= 0x4000_0000; // kXR_gotoTLS
                 }
                 let mut body = 0x520u32.to_be_bytes().to_vec();
                 body.extend_from_slice(&flags.to_be_bytes());
-                frame(sid, OK, &body)
+                // The answer goes out as the connection is; TLS starts
+                // after it.
+                stream.write_all(&frame(sid, OK, &body))?;
+                if goto {
+                    #[cfg(feature = "xrootd-tls")]
+                    if let (Some(config), Conn::Plain(plain)) = (config, &stream) {
+                        let session =
+                            rustls::ServerConnection::new(config).map_err(std::io::Error::other)?;
+                        let mut tls = rustls::StreamOwned::new(session, plain.try_clone()?);
+                        while tls.conn.is_handshaking() {
+                            tls.conn.complete_io(&mut tls.sock)?;
+                        }
+                        b.tls_sessions.fetch_add(1, Ordering::Relaxed);
+                        stream = Conn::Tls(Box::new(tls));
+                        continue;
+                    }
+                    // A server that asks for TLS and has none: it hangs up.
+                    stream.shutdown()?;
+                    return Ok(());
+                }
+                continue;
             }
             3007 => {
                 b.logins.fetch_add(1, Ordering::Relaxed);
@@ -271,8 +389,33 @@ fn serve(
                     Auth::None => logged_in = true,
                     Auth::Unix => body.extend_from_slice(b"&P=gsi,v:10400,c:ssl&P=unix\0"),
                     Auth::GsiOnly => body.extend_from_slice(b"&P=gsi,v:10400,c:ssl\0"),
+                    Auth::Ztn => {
+                        body.extend_from_slice(b"&P=gsi,v:10400,c:ssl&P=ztn,TLS:0:4096:\0");
+                    }
                 }
                 frame(sid, OK, &body)
+            }
+            // `ztn`: a header, the token's length with its NUL, the token.
+            3000 if &params[12..] == b"ztn\0" => {
+                let token = (data.len() > 10
+                    && data.starts_with(b"ztn\0\0T\0\0")
+                    && usize::from(u16::from_be_bytes([data[8], data[9]])) == data.len() - 10
+                    && data.ends_with(b"\0"))
+                .then(|| String::from_utf8_lossy(&data[10..data.len() - 1]).into_owned());
+                if !stream.is_tls() {
+                    error(sid, 3028, "ztn is for TLS connections")
+                } else if let Some(token) = token {
+                    let ok = token == TOKEN;
+                    lock(&b.tokens).push(token);
+                    if ok {
+                        logged_in = true;
+                        frame(sid, OK, &[])
+                    } else {
+                        error(sid, 3030, "the token is not valid")
+                    }
+                } else {
+                    error(sid, 3030, "malformed ztn credentials")
+                }
             }
             3000 => {
                 assert_eq!(&params[12..], b"unix");
@@ -407,7 +550,7 @@ fn serve(
         }
         stream.write_all(&out)?;
         if is_data && take(&b.hangup_after_next) {
-            stream.shutdown(Shutdown::Both)?;
+            stream.shutdown()?;
             return Ok(());
         }
     }

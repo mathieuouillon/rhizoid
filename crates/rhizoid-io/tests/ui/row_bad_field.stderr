@@ -4,7 +4,7 @@ error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
 5 |     pt: std::collections::HashMap<i32, f32>,
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashMap<i32, f32>`
   |
-  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` of numbers, `String`, or `Value`
+  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`
   = help: the following other types implement trait `NativeType`:
             bool
             f32
@@ -28,7 +28,7 @@ error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
 5 |     pt: std::collections::HashMap<i32, f32>,
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashMap<i32, f32>`
   |
-  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` of numbers, `String`, or `Value`
+  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`
   = help: the following other types implement trait `NativeType`:
             bool
             f32
@@ -52,7 +52,7 @@ error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
 5 |     pt: std::collections::HashMap<i32, f32>,
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashMap<i32, f32>`
   |
-  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` of numbers, `String`, or `Value`
+  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`
   = help: the following other types implement trait `NativeType`:
             bool
             f32

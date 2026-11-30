@@ -20,13 +20,18 @@
 //! ```
 
 mod basket;
+mod chain;
+mod columns;
 mod objects;
+pub(crate) use objects::OBJECTS;
 #[cfg(feature = "_fuzz")]
 pub(crate) use objects::fuzz_build;
 mod select;
 pub(crate) mod split;
 pub(crate) mod write;
 
+pub use chain::{Chain, ChainBranchReader};
+pub use columns::ColumnWriter;
 #[cfg(feature = "async")]
 pub(crate) use select::read_batch;
 pub(crate) use select::sealed;
@@ -71,7 +76,141 @@ struct Inner {
     entries: u64,
     branches: Vec<Branch>,
     clusters: Vec<Range<u64>>,
+    aliases: Vec<(String, String)>,
+    friends: Vec<Friend>,
+    index: Option<TreeIndex>,
     stats: Stats,
+}
+
+/// A tree read beside another, entry for entry (`TTree::AddFriend`): where
+/// the tree says its friend is. rhizoid does not open it: read both trees,
+/// over the same entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Friend {
+    name: String,
+    tree: String,
+    file: Option<String>,
+}
+
+impl Friend {
+    /// The name the friend goes by in formulas: its alias, or the tree's
+    /// own name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The friend tree's name.
+    pub fn tree(&self) -> &str {
+        &self.tree
+    }
+
+    /// The file the friend is in, as the tree recorded it; `None` for the
+    /// tree's own file.
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+}
+
+/// A tree's index (`TTree::BuildIndex`): the entry that holds each pair of
+/// values of two expressions, usually a run and an event number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeIndex {
+    major: String,
+    minor: String,
+    /// The values, sorted, and the entry of each.
+    keys: Vec<(i64, i64)>,
+    entries: Vec<u64>,
+}
+
+impl TreeIndex {
+    /// The expression of the first value (`"run"`).
+    pub fn major_name(&self) -> &str {
+        &self.major
+    }
+
+    /// The expression of the second value (`"event"`; `"0"` for none).
+    pub fn minor_name(&self) -> &str {
+        &self.minor
+    }
+
+    /// The number of entries indexed.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Whether no entry is indexed.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The entry whose values are `major` and `minor` (the first, if
+    /// several have them).
+    pub fn entry(&self, major: i64, minor: i64) -> Option<u64> {
+        let at = self.keys.partition_point(|&k| k < (major, minor));
+        (self.keys.get(at) == Some(&(major, minor)))
+            .then(|| self.entries.get(at).copied())
+            .flatten()
+    }
+
+    /// Every pair of values with its entry, in the order of the values.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = ((i64, i64), u64)> + '_ {
+        self.keys.iter().copied().zip(self.entries.iter().copied())
+    }
+
+    /// Decodes a `TTreeIndex` as its own streamer writes it: the names of
+    /// the two expressions, then the sorted values and their entries.
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        const BYTE_COUNT: u32 = 0x4000_0000;
+        let mut r = RBuffer::new(bytes, 0);
+        let version = if r.peek_u32()? & BYTE_COUNT != 0 {
+            r.skip(4)?;
+            r.read_i16()?
+        } else {
+            r.read_i16()?
+        };
+        // The base class (`TVirtualIndex`, a `TNamed`), by its length.
+        let base = r.read_u32()?;
+        if base & BYTE_COUNT == 0 {
+            return Err(Error::malformed("a tree index without its base class"));
+        }
+        r.skip(usize::try_from(base & !BYTE_COUNT).map_err(|_| Error::malformed("length"))?)?;
+        let major = r.read_string()?;
+        let minor = r.read_string()?;
+        let n = usize::try_from(r.read_i64()?)
+            .map_err(|_| Error::malformed("a negative number of index values"))?;
+        // A count from a file is a claim: the values must be there.
+        let arrays = if version > 1 { 3 } else { 2 };
+        if n.checked_mul(8 * arrays)
+            .is_none_or(|need| need > r.remaining())
+        {
+            return Err(Error::malformed("a tree index longer than its bytes"));
+        }
+        let longs =
+            |r: &mut RBuffer<'_>| -> Result<Vec<i64>> { (0..n).map(|_| r.read_i64()).collect() };
+        let first = longs(&mut r)?;
+        let keys: Vec<(i64, i64)> = if version > 1 {
+            first.into_iter().zip(longs(&mut r)?).collect()
+        } else {
+            // Before version 2 the two values share one number.
+            first
+                .into_iter()
+                .map(|v| (v >> 31, v & 0x7FFF_FFFF))
+                .collect()
+        };
+        let entries = longs(&mut r)?
+            .into_iter()
+            .map(|e| u64::try_from(e).map_err(|_| Error::malformed("a negative entry")))
+            .collect::<Result<Vec<u64>>>()?;
+        if !keys.is_sorted() {
+            return Err(Error::malformed("a tree index out of order"));
+        }
+        Ok(Self {
+            major,
+            minor,
+            keys,
+            entries,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -167,6 +306,14 @@ enum LeafField {
         scalar: Scalar,
         inner: usize,
         counter: usize,
+    },
+    /// `inner` numbers times the value of `counter`, a leaf of another
+    /// branch: as many as the entry's length bears out.
+    Outside {
+        name: String,
+        scalar: Scalar,
+        inner: usize,
+        counter: String,
     },
     /// A C string (`TLeafC`): a length byte (255, then an `i32`), the bytes.
     Text { name: String },
@@ -606,7 +753,9 @@ impl Branch {
     /// A leaf list (`x/D:y/I`): the leaves back to back in every entry,
     /// read as one object per entry with a member per leaf. A leaf may be
     /// an array counted by an earlier integer leaf of the list (`n/I:x[n]/F`),
-    /// or a C string (`name/C`).
+    /// or a C string (`name/C`). Arrays counted by a leaf of another branch
+    /// are read too, when the entry's length says how long they are: when
+    /// they share one counter, and only numbers follow them.
     fn interpret_leaf_list(&self) -> core::result::Result<(Interpretation, Codec), String> {
         let mut fields: Vec<LeafField> = Vec::with_capacity(self.leaves.len());
         for l in &self.leaves {
@@ -621,28 +770,28 @@ impl Branch {
                     len,
                 },
                 (_, Some(scalar), Some(count)) => {
-                    let counter = fields
-                        .iter()
-                        .position(|f| {
-                            matches!(f, LeafField::Values { name, scalar, len: 1 }
-                            if name == count && matches!(
-                                scalar,
-                                Scalar::I8 | Scalar::U8 | Scalar::I16 | Scalar::U16
-                                    | Scalar::I32 | Scalar::U32 | Scalar::I64 | Scalar::U64
-                            ))
-                        })
-                        .ok_or_else(|| {
-                            format!(
-                                "leaf {} of a leaf list is counted by {count}, not an earlier \
-                                 integer leaf of the list: not supported yet",
-                                l.name
-                            )
-                        })?;
-                    LeafField::Counted {
-                        name: l.name.clone(),
-                        scalar,
-                        inner: len,
-                        counter,
+                    let counter = fields.iter().position(|f| {
+                        matches!(f, LeafField::Values { name, scalar, len: 1 }
+                        if name == count && matches!(
+                            scalar,
+                            Scalar::I8 | Scalar::U8 | Scalar::I16 | Scalar::U16
+                                | Scalar::I32 | Scalar::U32 | Scalar::I64 | Scalar::U64
+                        ))
+                    });
+                    match counter {
+                        Some(counter) => LeafField::Counted {
+                            name: l.name.clone(),
+                            scalar,
+                            inner: len,
+                            counter,
+                        },
+                        // Counted by a leaf of another branch.
+                        None => LeafField::Outside {
+                            name: l.name.clone(),
+                            scalar,
+                            inner: len,
+                            counter: count.clone(),
+                        },
                     }
                 }
                 (_, None, _) => {
@@ -653,6 +802,27 @@ impl Branch {
                 }
             };
             fields.push(field);
+        }
+        // What an outside counter holds is not in the entry: its length
+        // gives it, if nothing else in the rest of the entry varies.
+        if let Some(first) = fields
+            .iter()
+            .position(|f| matches!(f, LeafField::Outside { .. }))
+        {
+            let LeafField::Outside { counter, name, .. } = &fields[first] else {
+                return Err("a leaf list out of step".to_owned());
+            };
+            let fits = fields[first..].iter().all(|f| match f {
+                LeafField::Values { .. } => true,
+                LeafField::Outside { counter: c, .. } => c == counter,
+                LeafField::Counted { .. } | LeafField::Text { .. } => false,
+            });
+            if !fits {
+                return Err(format!(
+                    "leaf {name} of a leaf list is counted by {counter}, a leaf of another \
+                     branch, and other leaves of variable size follow it: not supported yet"
+                ));
+            }
         }
         Ok((
             Interpretation::Objects {
@@ -815,6 +985,37 @@ impl Tree {
             b.resolve(&infos);
         }
         let clusters = clusters(tree, entries, &branches)?;
+        let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
+        let aliases = list(tree, "fAliases")
+            .iter()
+            .filter_map(Value::as_object)
+            .filter_map(|o| {
+                Some((
+                    o.str("fName").ok()?.to_owned(),
+                    o.str("fTitle").ok()?.to_owned(),
+                ))
+            })
+            .collect();
+        let friends = list(tree, "fFriends")
+            .iter()
+            .filter_map(Value::as_object)
+            .filter_map(|o| {
+                let base = named(o);
+                let file = base.str("fTitle").ok().filter(|f| !f.is_empty());
+                Some(Friend {
+                    name: base.str("fName").ok()?.to_owned(),
+                    tree: o.str("fTreeName").ok()?.to_owned(),
+                    file: file.map(str::to_owned),
+                })
+            })
+            .collect();
+        // An index this version cannot decode is as none: the tree reads.
+        let index = match tree.get("fTreeIndex") {
+            Some(Value::Opaque { class, bytes }) if class == "TTreeIndex" => {
+                TreeIndex::decode(bytes).ok()
+            }
+            _ => None,
+        };
         Ok(Self {
             file,
             inner: Arc::new(Inner {
@@ -824,6 +1025,9 @@ impl Tree {
                 entries,
                 branches,
                 clusters,
+                aliases,
+                friends,
+                index,
                 stats: Stats::default(),
             }),
         })
@@ -835,6 +1039,48 @@ impl Tree {
             inner: Arc::clone(&self.inner),
             file: self.file.with_source(source),
         }
+    }
+
+    /// The tree's aliases (`TTree::SetAlias`): names, and the formulas they
+    /// stand for, as ROOT's `TTreeFormula` reads them. rhizoid does not
+    /// evaluate them.
+    pub fn aliases(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
+        self.inner
+            .aliases
+            .iter()
+            .map(|(name, formula)| (name.as_str(), formula.as_str()))
+    }
+
+    /// The formula an alias stands for.
+    pub fn alias(&self, name: &str) -> Option<&str> {
+        self.aliases().find_map(|(n, f)| (n == name).then_some(f))
+    }
+
+    /// The trees this one names as its friends.
+    pub fn friends(&self) -> &[Friend] {
+        &self.inner.friends
+    }
+
+    /// The tree's index, if it has one: the entry of a run and an event.
+    pub fn index(&self) -> Option<&TreeIndex> {
+        self.inner.index.as_ref()
+    }
+
+    /// Where the baskets of every branch are that have a record of their
+    /// own, and how long each record is.
+    pub(crate) fn basket_records(&self) -> Vec<(FileOffset, u32)> {
+        fn gather(branches: &[Branch], out: &mut Vec<(FileOffset, u32)>) {
+            for b in branches {
+                out.extend(b.baskets.iter().filter_map(|k| match k.loc {
+                    Loc::Disk { seek, bytes } => Some((seek, bytes)),
+                    Loc::Embedded(_) => None,
+                }));
+                gather(&b.branches, out);
+            }
+        }
+        let mut out = Vec::new();
+        gather(&self.inner.branches, &mut out);
+        out
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -1700,6 +1946,99 @@ fn item_type<'a, 't>(
     parsed.ok_or_else(|| Error::malformed("entries of no type"))
 }
 
+/// The count a leaf of another branch holds for an entry, from the bytes
+/// its leaf list has left (`rest`, from the first leaf it counts): what the
+/// numbers of fixed size leave, shared out among the arrays it counts.
+fn outside_count(rest: &[LeafField], bytes: usize) -> Option<usize> {
+    let (mut fixed, mut per) = (0_usize, 0_usize);
+    for f in rest {
+        match f {
+            LeafField::Values { scalar, len, .. } => {
+                fixed = fixed.checked_add(len.checked_mul(scalar.size())?)?;
+            }
+            LeafField::Outside { scalar, inner, .. } => {
+                per = per.checked_add(inner.checked_mul(scalar.size())?)?;
+            }
+            LeafField::Counted { .. } | LeafField::Text { .. } => return None,
+        }
+    }
+    let varying = bytes.checked_sub(fixed)?;
+    (per > 0 && varying % per == 0).then(|| varying / per)
+}
+
+/// How many values the array of leaf `name` holds in this entry: its count,
+/// worked out from the bytes the entry has left, times its fixed dimensions.
+/// Every array of the list has the same counter, so each one asks again and
+/// gets the same count.
+fn outside_len(rest: &[LeafField], bytes: usize, name: &str, inner: usize) -> Result<usize> {
+    outside_count(rest, bytes)
+        .ok_or_else(|| {
+            Error::malformed(format!(
+                "the entry's length gives leaf {name} no whole count"
+            ))
+        })?
+        .checked_mul(inner)
+        .ok_or_else(|| Error::malformed(format!("a bad count for leaf {name}")))
+}
+
+/// Decodes one entry of a leaf list: an object with a member for each leaf.
+fn decode_leaf_list(reader: &mut RBuffer<'_>, fields: &[LeafField]) -> Result<Value> {
+    let mut obj = DynObject::new("leaf list");
+    // The values of the leaves read so far, for those they count.
+    let mut counts: Vec<Option<i64>> = Vec::with_capacity(fields.len());
+    for (i, f) in fields.iter().enumerate() {
+        let (name, v, count) = match f {
+            LeafField::Values { name, scalar, len } => {
+                let a = streamer::read_array(reader, *scalar, *len)?;
+                if *len == 1 {
+                    let v = a.get(0).unwrap_or(Value::Null);
+                    let n = v.as_i64();
+                    (name, v, n)
+                } else {
+                    (name, Value::Array(a), None)
+                }
+            }
+            LeafField::Counted {
+                name,
+                scalar,
+                inner,
+                counter,
+            } => {
+                let n = counts
+                    .get(*counter)
+                    .copied()
+                    .flatten()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| n.checked_mul(*inner))
+                    .ok_or_else(|| Error::malformed(format!("a bad count for leaf {name}")))?;
+                (
+                    name,
+                    Value::Array(streamer::read_array(reader, *scalar, n)?),
+                    None,
+                )
+            }
+            LeafField::Outside {
+                name,
+                scalar,
+                inner,
+                ..
+            } => {
+                let rest = fields.get(i..).unwrap_or_default();
+                let n = outside_len(rest, reader.remaining(), name, *inner)?;
+                (
+                    name,
+                    Value::Array(streamer::read_array(reader, *scalar, n)?),
+                    None,
+                )
+            }
+            LeafField::Text { name } => (name, Value::String(reader.read_string()?), None),
+        };
+        obj.set(name.as_str(), v);
+        counts.push(count);
+    }
+    Ok(Value::Object(Box::new(obj)))
+}
+
 /// Decodes entry `e` as one value, with a fresh class-tag map: class tags
 /// count from the start of the basket buffer, and ROOT resets the map for
 /// every entry.
@@ -1728,50 +2067,7 @@ fn decode_entry(
             class,
             *version,
         )?)),
-        Codec::LeafList(fields) => {
-            let mut obj = DynObject::new("leaf list");
-            // The values of the leaves read so far, for those they count.
-            let mut counts: Vec<Option<i64>> = Vec::with_capacity(fields.len());
-            for f in fields {
-                let (name, v, count) = match f {
-                    LeafField::Values { name, scalar, len } => {
-                        let a = streamer::read_array(&mut reader, *scalar, *len)?;
-                        if *len == 1 {
-                            let v = a.get(0).unwrap_or(Value::Null);
-                            let n = v.as_i64();
-                            (name, v, n)
-                        } else {
-                            (name, Value::Array(a), None)
-                        }
-                    }
-                    LeafField::Counted {
-                        name,
-                        scalar,
-                        inner,
-                        counter,
-                    } => {
-                        let n = counts
-                            .get(*counter)
-                            .copied()
-                            .flatten()
-                            .and_then(|n| usize::try_from(n).ok())
-                            .and_then(|n| n.checked_mul(*inner))
-                            .ok_or_else(|| {
-                                Error::malformed(format!("a bad count for leaf {name}"))
-                            })?;
-                        (
-                            name,
-                            Value::Array(streamer::read_array(&mut reader, *scalar, n)?),
-                            None,
-                        )
-                    }
-                    LeafField::Text { name } => (name, Value::String(reader.read_string()?), None),
-                };
-                obj.set(name.as_str(), v);
-                counts.push(count);
-            }
-            Value::Object(Box::new(obj))
-        }
+        Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields)?,
         Codec::NestedVar { scalar, .. } => {
             let counts = cx
                 .counts

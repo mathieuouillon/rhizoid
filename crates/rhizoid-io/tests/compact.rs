@@ -1,0 +1,363 @@
+//! Compacting a file: the copy holds what the file held, object for object
+//! and value for value, with no free space; ROOT's own files and uproot's
+//! compact too, and (with `RHIZOID_ROOT`) ROOT reads the copies as it reads
+//! the originals.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use rhizoid_io::objects::Named;
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{ErrorKind, File, Row};
+
+#[derive(Row, Clone, Debug, PartialEq)]
+struct Event {
+    run: i32,
+    #[row(count = "n")]
+    pt: Vec<f64>,
+}
+
+fn events(n: i32) -> Vec<Event> {
+    (0..n)
+        .map(|i| Event {
+            run: i,
+            pt: (0..i % 5).map(f64::from).collect(),
+        })
+        .collect()
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("rhizoid-compact-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&p).expect("temp dir");
+        Self(p)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn data(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name)
+}
+
+/// The sub-fields of an `RNTuple` field, by path, leaves and groups alike.
+fn field_paths(field: &rhizoid_io::ntuple::Field<'_>, prefix: &str, out: &mut Vec<String>) {
+    let path = format!("{prefix}{}", field.name());
+    for sub in field.fields() {
+        field_paths(&sub, &format!("{path}."), out);
+    }
+    out.push(path);
+}
+
+/// Everything a file holds, as text: its directories, its keys with their
+/// cycles, classes and titles, every object decoded, every branch of every
+/// tree and every field of every `RNTuple` read whole. What cannot be read
+/// is there as its error, which a faithful copy gives too.
+fn contents(file: &File) -> String {
+    let mut out = String::new();
+    for dir in file.root().walk() {
+        let dir = dir.expect("directory");
+        let _ = writeln!(out, "[{}]", dir.path());
+        for key in dir.keys() {
+            let path = format!("{};{}", key.name(), key.cycle());
+            let _ = writeln!(out, "{path} {} `{}`", key.class_name(), key.title());
+            if key.is_directory() {
+                continue;
+            }
+            if let Ok(tree) = dir.tree(&path) {
+                let _ = writeln!(out, "  {} entries", tree.len());
+                for branch in tree.readable_branches() {
+                    let column = tree.read(branch.name(), ..).map_err(|e| e.kind());
+                    let _ = writeln!(out, "  {}: {column:?}", branch.name());
+                }
+            } else if let Ok(ntuple) = dir.rntuple(&path) {
+                let _ = writeln!(out, "  {} entries", ntuple.len());
+                let mut paths = Vec::new();
+                for field in ntuple.fields() {
+                    field_paths(&field, "", &mut paths);
+                }
+                for field in paths {
+                    let column = ntuple.read(&field, ..).map_err(|e| e.kind());
+                    let _ = writeln!(out, "  {field}: {column:?}");
+                }
+            } else {
+                let object = dir.get_dyn(&path).map_err(|e| e.kind());
+                let _ = writeln!(out, "  {object:?}");
+            }
+        }
+    }
+    out
+}
+
+/// What ROOT reads from each of `files`: every key, every entry of every
+/// tree, the first and last entries of every `RNTuple`. `None` without
+/// `RHIZOID_ROOT`; `None` for a file ROOT gives up on, as it does on some
+/// of the fixtures, whose classes it has no dictionary for.
+fn root_reads(dir: &Path, files: &[PathBuf]) -> Option<Vec<Option<String>>> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let script = dir.join("read_all.C");
+    std::fs::write(
+        &script,
+        r#"#include <ROOT/RNTupleReader.hxx>
+#include <sstream>
+static void readall(TDirectory *d, const std::string &at) {
+  for (auto k : *d->GetListOfKeys()) {
+    auto key = static_cast<TKey *>(k);
+    std::string path = at + "/" + key->GetName();
+    printf("KEY %s;%d %s `%s`\n", path.c_str(), key->GetCycle(), key->GetClassName(), key->GetTitle());
+    if (std::string(key->GetClassName()) == "ROOT::RNTuple") {
+      if (key->GetCycle() != d->GetKey(key->GetName())->GetCycle()) continue;
+      auto reader = ROOT::RNTupleReader::Open(*d->Get<ROOT::RNTuple>(key->GetName()));
+      printf("  entries %llu\n", (unsigned long long)reader->GetNEntries());
+      std::ostringstream shown;
+      if (reader->GetNEntries() > 0) { reader->Show(0, shown); reader->Show(reader->GetNEntries() - 1, shown); }
+      printf("%s\n", shown.str().c_str());
+      continue;
+    }
+    auto o = key->ReadObj();
+    if (!o) { printf("  UNREADABLE\n"); continue; }
+    if (auto sub = dynamic_cast<TDirectory *>(o)) { readall(sub, path); continue; }
+    if (auto t = dynamic_cast<TTree *>(o)) {
+      Long64_t bytes = 0;
+      for (Long64_t i = 0; i < t->GetEntries(); ++i) { auto n = t->GetEntry(i); if (n <= 0) { printf("  BAD ENTRY %lld\n", i); break; } bytes += n; }
+      printf("  entries %lld bytes %lld\n", t->GetEntries(), bytes);
+      for (auto l : *t->GetListOfLeaves()) { auto leaf = static_cast<TLeaf *>(l); if (leaf->GetLen() > 0 && !leaf->IsA()->InheritsFrom("TLeafElement") && !leaf->IsA()->InheritsFrom("TLeafC")) printf("  %s last %.10g\n", leaf->GetName(), leaf->GetValue(0)); }
+    } else if (auto h = dynamic_cast<TH1 *>(o)) {
+      printf("  entries %g mean %.10g integral %.10g\n", h->GetEntries(), h->GetMean(), h->Integral());
+    } else if (auto n = dynamic_cast<TNamed *>(o)) {
+      printf("  named `%s`\n", n->GetTitle());
+    }
+  }
+}
+void read_all(const char *path) {
+  auto f = TFile::Open(path);
+  if (!f || f->IsZombie()) { printf("ZOMBIE\n"); return; }
+  printf("RECOVERED %d\n", f->TestBit(TFile::kRecovered) ? 1 : 0);
+  readall(f, "");
+  delete f;
+}
+"#,
+    )
+    .expect("macro");
+    let mut all = Vec::new();
+    for file in files {
+        let out = std::process::Command::new(&root)
+            .args(["-b", "-q", "-l"])
+            .arg(format!("{}(\"{}\")", script.display(), file.display()))
+            .output()
+            .expect("run root");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() || stderr.contains("Fatal in <") {
+            all.push(None);
+            continue;
+        }
+        assert!(
+            stdout.contains("RECOVERED 0"),
+            "{}: {stdout}",
+            file.display()
+        );
+        // Without the line that names the file.
+        all.push(Some(
+            stdout
+                .lines()
+                .filter(|line| !line.contains("Processing"))
+                .chain(stderr.lines().filter(|line| line.contains(" in <")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ));
+    }
+    Some(all)
+}
+
+/// A file that many updates left full of holes: objects replaced and
+/// removed, a tree and an `RNTuple` removed, a tree extended.
+fn worn(path: &Path) {
+    let small = TreeOptions::new().cluster_entries(50).basket_bytes(256);
+    rhizoid_io::create(path, |f| {
+        f.put("a", &Named::new("a", "first"))?;
+        f.put("b", &Named::new("b", "one"))?;
+        f.put("b", &Named::new("b", "two"))?;
+        for name in ["gone", "kept"] {
+            let mut t = f.tree_with::<Event>(name, small.clone())?;
+            t.extend(&events(1000))?;
+            t.finish()?;
+        }
+        for name in ["nt_gone", "nt_kept"] {
+            let mut nt = f.rntuple::<Event>(name)?;
+            nt.extend(&events(700))?;
+            nt.finish()?;
+        }
+        let deep = f.mkdir("dir/deep")?;
+        deep.put("note", &Named::new("note", "deep down"))?;
+        let mut t = deep.tree_with::<Event>("events", small.clone())?;
+        t.extend(&events(400))?;
+        t.finish()
+    })
+    .expect("create");
+    rhizoid_io::update(path, |f| {
+        f.remove("gone")?;
+        f.remove("nt_gone")?;
+        f.remove("a")
+    })
+    .expect("remove");
+    for i in 0..30 {
+        rhizoid_io::update(path, |f| {
+            if i > 0 {
+                f.remove("status")?;
+            }
+            f.put("status", &Named::new("status", format!("pass {i}")))
+        })
+        .expect("update");
+    }
+    rhizoid_io::update(path, |f| {
+        let mut t = f.mkdir("dir/deep")?.tree::<Event>("events")?;
+        t.extend(&events(250))?;
+        t.finish()
+    })
+    .expect("extend");
+}
+
+#[test]
+fn a_worn_file_compacts_to_what_it_holds() {
+    let dir = Dir::new("worn");
+    let (from, to) = (dir.0.join("worn.root"), dir.0.join("compact.root"));
+    worn(&from);
+    let before = File::open(&from).expect("open");
+    let report = before.check().expect("check");
+    assert!(report.is_ok() && report.gap_bytes > 10_000, "{report:?}");
+
+    let len = rhizoid_io::compact(&from, &to).expect("compact");
+    assert_eq!(len, std::fs::metadata(&to).expect("metadata").len());
+    let old_len = std::fs::metadata(&from).expect("metadata").len();
+    assert!(
+        len + report.gap_bytes / 2 < old_len,
+        "{len} bytes from {old_len}, with {} free",
+        report.gap_bytes
+    );
+
+    let after = File::open(&to).expect("open the copy");
+    let copied = after.check().expect("check");
+    assert!(copied.is_ok(), "{copied:?}");
+    assert_eq!((copied.gaps, copied.gap_bytes), (0, 0), "{copied:?}");
+    assert_eq!(contents(&after), contents(&before));
+    assert_eq!(after.title(), before.title());
+    assert_eq!(
+        after.header().compression_setting(),
+        before.header().compression_setting()
+    );
+    let rows: Vec<Event> = after
+        .tree("dir/deep/events")
+        .expect("tree")
+        .rows::<Event>()
+        .expect("rows")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    assert_eq!(rows, [events(400), events(250)].concat());
+    assert!(!after.contains("gone") && !after.contains("nt_gone"));
+
+    // The copy is a file like another: it is updated, and compacts again
+    // to the same size.
+    rhizoid_io::update(&to, |f| f.put("late", &Named::new("late", "after")))
+        .expect("update the copy");
+    // (A file holds its name, so the name has the same length.)
+    let again = dir.0.join("another.root");
+    rhizoid_io::compact(&from, &again).expect("compact again");
+    assert_eq!(std::fs::metadata(&again).expect("metadata").len(), len);
+
+    if let Some(read) = root_reads(&dir.0, &[from, again]) {
+        let original = read[0].as_deref().expect("ROOT reads the original");
+        assert_eq!(read[1].as_deref(), Some(original), "and the copy as it");
+        assert!(original.contains("KEY /dir/deep/events"), "{original}");
+        assert!(!original.contains("BAD") && !original.contains("UNREADABLE"));
+    }
+}
+
+/// Files of ROOT and of uproot: trees split and not, leaf lists, objects
+/// of user classes, `RNTuple`s of every column type, every codec.
+#[test]
+fn files_of_other_writers_compact() {
+    let dir = Dir::new("others");
+    let names: Vec<String> = std::fs::read_dir(data(""))
+        .expect("fixtures")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "root"))
+        .collect();
+    assert!(names.len() >= 15, "{names:?}");
+    let mut pairs = Vec::new();
+    for name in &names {
+        let (from, to) = (data(name), dir.0.join(name));
+        let len = match rhizoid_io::compact(&from, &to) {
+            Ok(len) => len,
+            Err(e) => {
+                assert_eq!(e.to_string(), "", "{name} does not compact");
+                continue;
+            }
+        };
+        let (before, after) = (
+            File::open(&from).expect("open"),
+            File::open(&to).expect("open the copy"),
+        );
+        let report = after.check().expect("check");
+        assert!(report.is_ok() && report.gaps == 0, "{name}: {report:?}");
+        assert_eq!(contents(&after), contents(&before), "{name}");
+        // A few bytes of bookkeeping may differ; the data does not grow.
+        let old_len = std::fs::metadata(&from).expect("metadata").len();
+        assert!(len < old_len + 2048, "{name}: {len} bytes from {old_len}");
+        // Every class description is kept.
+        let classes = |file: &File| {
+            let mut all: Vec<(String, i32)> = file
+                .streamer_infos()
+                .expect("infos")
+                .iter()
+                .map(|info| (info.class_name().to_owned(), info.class_version()))
+                .collect();
+            all.sort();
+            all
+        };
+        let (old, new) = (classes(&before), classes(&after));
+        for class in &old {
+            assert!(new.contains(class), "{name}: {class:?} was dropped");
+        }
+        pairs.push(from);
+        pairs.push(to);
+    }
+    if let Some(read) = root_reads(&dir.0, &pairs) {
+        let mut compared = 0;
+        for (pair, name) in read.chunks(2).zip(&names) {
+            // What ROOT reads of the original, it reads of the copy.
+            if let Some(original) = &pair[0] {
+                assert_eq!(pair[1].as_ref(), Some(original), "{name}");
+                assert!(!original.contains("UNREADABLE"), "{name}: {original}");
+                compared += 1;
+            }
+        }
+        assert!(compared >= 12, "ROOT read {compared} of the originals");
+    }
+}
+
+#[test]
+fn a_file_is_not_compacted_into_itself() {
+    let dir = Dir::new("itself");
+    let path = dir.0.join("f.root");
+    rhizoid_io::create(&path, |f| f.put("a", &Named::new("a", "kept"))).expect("create");
+    let err = rhizoid_io::compact(&path, &path).expect_err("itself");
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    let err =
+        rhizoid_io::compact(&path, dir.0.join("./f.root")).expect_err("itself, by another name");
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    let back: Named = File::open(&path).expect("open").get("a").expect("a");
+    assert_eq!(back.title(), "kept");
+
+    let err = rhizoid_io::compact(dir.0.join("missing.root"), dir.0.join("out.root"))
+        .expect_err("no such file");
+    assert_eq!(err.kind(), ErrorKind::Io);
+}

@@ -6,7 +6,7 @@ use arrow_array::Array as _;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Int32Type};
 use arrow_schema::DataType;
-use rhizoid_arrow::{RecordBatches, TreeExt, to_arrow};
+use rhizoid_arrow::{ChainExt, RNTupleExt, RecordBatches, TreeExt, to_arrow};
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::tree::BatchSize;
 use rhizoid_io::{ErrorKind, File};
@@ -98,7 +98,7 @@ fn composed_types_convert() {
             converted += 1;
         }
     }
-    assert_eq!(converted, 19);
+    assert_eq!(converted, 20);
     let point = arrow("point");
     assert_eq!(point.as_struct().column_names(), ["x", "n"]);
     let n = point.as_struct().column(1).as_primitive::<Int32Type>();
@@ -184,4 +184,197 @@ fn corpus_converts() {
     }
     assert!(ok > 4000, "only {ok} branches converted");
     assert!(unsupported.is_empty(), "{unsupported:#?}");
+}
+
+/// An `RNTuple` and a chain give record batches as a tree does.
+#[test]
+fn rntuples_and_chains_give_record_batches() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rhizoid-io/tests/data");
+    let file = File::open(fixture.join("uproot_rntuple.root")).expect("open");
+    let key = file
+        .keys()
+        .find(|k| k.class_name() == "ROOT::RNTuple")
+        .expect("an RNTuple")
+        .name()
+        .to_owned();
+    let nt = file.rntuple(&key).expect("rntuple");
+    let rows: usize =
+        RNTupleExt::record_batches(&nt, rhizoid_io::tree::Projection::all(), BatchSize::Cluster)
+            .expect("batches")
+            .map(|b| b.expect("batch").num_rows())
+            .sum();
+    assert_eq!(u64::try_from(rows).expect("rows"), nt.len());
+    let names: Vec<String> = nt.fields().iter().map(|f| f.name().to_owned()).collect();
+    let one = RecordBatches::from(
+        nt.reader()
+            .projection([names[0].as_str()])
+            .limit(3)
+            .build()
+            .expect("reader"),
+    )
+    .next()
+    .expect("a batch")
+    .expect("read");
+    assert_eq!((one.num_columns(), one.num_rows()), (1, 3));
+    assert_eq!(one.schema().field(0).name(), &names[0]);
+
+    // The same tree twice: twice its rows, in the same types.
+    let trees = fixture.join("uproot_trees.root");
+    let chain = rhizoid_io::tree::Chain::open([&trees, &trees], "events").expect("chain");
+    let batches: Vec<_> = chain
+        .record_batches(["i32", "jet_pt"], BatchSize::entries(500))
+        .expect("batches")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    assert_eq!(
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        2002
+    );
+    assert_eq!(batches[0].schema().field(0).data_type(), &DataType::Int32);
+    let first = batches[0].column(0).as_primitive::<Int32Type>().value(0);
+    let again = batches[2].column(0).as_primitive::<Int32Type>().value(1);
+    assert_eq!(first, again, "entry 1001 is entry 0 of the second tree");
+}
+
+/// Fifty rows of every type that is written: numbers, a fixed-size list,
+/// a list and strings.
+fn sample() -> arrow_array::RecordBatch {
+    use std::sync::Arc;
+
+    use arrow_array::builder::{FixedSizeListBuilder, Float32Builder, Float64Builder, ListBuilder};
+    use arrow_array::{BooleanArray, Int32Array, RecordBatch, StringArray, UInt64Array};
+    use arrow_schema::{Field, Schema};
+
+    let n = 50_i32;
+    let mut xyz = FixedSizeListBuilder::new(Float32Builder::new(), 3);
+    let mut pt = ListBuilder::new(Float64Builder::new());
+    for i in 0..n {
+        for k in 0..3 {
+            xyz.values()
+                .append_value(f32::from(i16::try_from(i * 3 + k).expect("small")));
+        }
+        xyz.append(true);
+        for k in 0..i % 4 {
+            pt.values().append_value(f64::from(i) + f64::from(k) / 4.0);
+        }
+        pt.append(true);
+    }
+    let columns: Vec<(&str, arrow_array::ArrayRef)> = vec![
+        (
+            "flag",
+            Arc::new(BooleanArray::from(
+                (0..n).map(|i| i % 3 == 0).collect::<Vec<_>>(),
+            )),
+        ),
+        (
+            "run",
+            Arc::new(Int32Array::from((0..n).collect::<Vec<_>>())),
+        ),
+        (
+            "id",
+            Arc::new(UInt64Array::from(
+                (0..n)
+                    .map(|i| u64::try_from(i).expect("id") << 33)
+                    .collect::<Vec<_>>(),
+            )),
+        ),
+        ("xyz", Arc::new(xyz.finish())),
+        ("pt", Arc::new(pt.finish())),
+        (
+            "label",
+            Arc::new(StringArray::from(
+                (0..n).map(|i| format!("e{i}")).collect::<Vec<_>>(),
+            )),
+        ),
+    ];
+    let schema = Arc::new(Schema::new(
+        columns
+            .iter()
+            .map(|(name, a)| Field::new(*name, a.data_type().clone(), false))
+            .collect::<Vec<_>>(),
+    ));
+    RecordBatch::try_new(schema, columns.into_iter().map(|(_, a)| a).collect()).expect("batch")
+}
+
+/// Record batches are written to a tree and to an `RNTuple`, and read back
+/// as the batches they were: every type, sliced arrays included.
+#[test]
+fn record_batches_are_written_and_read_back() {
+    let whole = sample();
+    let schema = whole.schema();
+    let dir = std::env::temp_dir().join(format!("rhizoid-arrow-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("f.root");
+    let fields = rhizoid_arrow::fields_of(&schema).expect("fields");
+    let fields: Vec<(&str, _)> = fields
+        .iter()
+        .map(|(n, i)| (n.as_str(), i.clone()))
+        .collect();
+    rhizoid_io::create(&path, |f| {
+        let mut tree = f.tree_columns("t", &fields)?;
+        let mut ntuple = f.rntuple_columns("nt", &fields)?;
+        // In slices: a sliced list keeps its values' offsets.
+        for (at, len) in [(0, 7), (7, 30), (37, 13)] {
+            let part = rhizoid_arrow::from_record_batch(&whole.slice(at, len))?;
+            tree.write(&part)?;
+            ntuple.write(&part)?;
+        }
+        tree.finish()?;
+        ntuple.finish()
+    })
+    .expect("write");
+
+    let file = File::open(&path).expect("open");
+    let names = ["flag", "run", "id", "xyz", "pt", "label"];
+    let tree = file.tree("t").expect("tree");
+    let back = tree
+        .record_batches(names, BatchSize::entries(1000))
+        .expect("batches")
+        .next()
+        .expect("one batch")
+        .expect("read");
+    let nt = file.rntuple("nt").expect("rntuple");
+    let from_nt = RNTupleExt::record_batches(&nt, names, BatchSize::entries(1000))
+        .expect("batches")
+        .next()
+        .expect("one batch")
+        .expect("read");
+    for (i, name) in names.iter().enumerate() {
+        // The same values; the list fields are named as Arrow names them.
+        assert_eq!(
+            back.column(i).to_data().child_data().len(),
+            whole.column(i).to_data().child_data().len()
+        );
+        let text = |b: &arrow_array::RecordBatch| format!("{:?}", b.column(i));
+        assert_eq!(text(&back), text(&whole), "tree {name}");
+        assert_eq!(text(&from_nt), text(&whole), "rntuple {name}");
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// What a ROOT column cannot hold is refused, by name.
+#[test]
+fn arrow_columns_root_cannot_hold_are_refused() {
+    use std::sync::Arc;
+
+    use arrow_array::{Int32Array, RecordBatch};
+    use arrow_schema::{Field, Schema};
+
+    let nulls = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, true)])),
+        vec![Arc::new(Int32Array::from(vec![Some(1), None]))],
+    )
+    .expect("batch");
+    let e = rhizoid_arrow::from_record_batch(&nulls).expect_err("nulls");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert!(e.to_string().contains('x'), "{e}");
+    let dates = Schema::new(vec![Field::new("d", DataType::Date32, false)]);
+    assert_eq!(
+        rhizoid_arrow::fields_of(&dates).expect_err("dates").kind(),
+        ErrorKind::Unsupported
+    );
 }

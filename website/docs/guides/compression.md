@@ -62,9 +62,13 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
   256 bytes or less are not compressed (baskets may be). Both are ROOT's rules.
 - Data that does not get smaller is stored as it is.
 - LZ4 blocks have an xxHash64 checksum, verified on reading.
-- The LZ4 and Zstandard encoders have one speed (Zstandard's is about its level
-  1); the level you give is recorded in the file. zlib, LZMA and the old
-  algorithm follow it.
+- The LZ4 encoder has one speed; the level you give is recorded in the file.
+  zlib, LZMA, Zstandard and the old algorithm follow it.
+- Zstandard's levels search harder for repeats as they rise, in pure Rust.
+  Level 1 compresses about as well as the C library's level 1, level 5 a
+  little better than its level 3, level 9 about as well as its level 5, and
+  much more slowly than level 5. ROOT asks the C library for twice the
+  level, so ROOT's own 505 still makes a file some 10 % smaller.
 - A file may mix settings: each block names its own.
 
 ## Baskets and compression

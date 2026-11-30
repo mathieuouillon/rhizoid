@@ -97,7 +97,11 @@
 //! - `xrootd`: files over XRootD (`root://`) — `File::open_url`,
 //!   `io::XrootdSource` and, with `async`, `io::AsyncXrootdSource`: the
 //!   protocol in pure Rust over TCP, no new dependency. Anonymous and
-//!   `unix` logins; GSI, Kerberos, tokens and TLS are `Unsupported`.
+//!   `unix` logins.
+//! - `xrootd-tls`: XRootD over TLS (`roots://`, and servers that require
+//!   it) and logins by bearer token (`ztn`), with rustls:
+//!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
+//!   GSI and Kerberos are `Unsupported`.
 //!
 //! [`io`] has the source adapters for any byte source: bounded
 //! [`io::Coalesce`], [`io::ReadCache`], [`io::Counted`]. Object stores
@@ -148,9 +152,11 @@ pub use crate::ntuple::RNTuple;
 pub use crate::streamer::{Array, DynObject, FromDyn, RootClass, ToDyn, Value};
 pub use crate::tree::Tree;
 pub use crate::user::{
-    __private, CountType, RootObject, RootScalar, RootType, Row, RowField, VecItem,
+    __private, Alternative, CountType, RootObject, RootScalar, RootType, Row, RowField, VecItem,
 };
-pub use crate::write::{DirWriter, FileWriter, UpdateOptions, WriteOptions, create, update};
+pub use crate::write::{
+    DirWriter, FileWriter, UpdateOptions, WriteOptions, compact, create, update,
+};
 /// `#[derive(RootObject)]`: a user class, read and written with its own
 /// description; see [`RootObject`](trait@RootObject).
 #[cfg(feature = "derive")]
@@ -159,6 +165,10 @@ pub use rhizoid_derive::RootObject;
 /// [`Row`](trait@Row).
 #[cfg(feature = "derive")]
 pub use rhizoid_derive::Row;
+/// `#[derive(Variant)]`: an enum as a `std::variant` field of an
+/// `RNTuple`; each of its variants holds one [`Alternative`].
+#[cfg(feature = "derive")]
+pub use rhizoid_derive::Variant;
 
 /// The examples of the repository's README, of this crate's and of
 /// `rhizoid-derive`'s (which cannot use `rhizoid-io` itself), compiled and

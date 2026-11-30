@@ -1,4 +1,5 @@
-//! `#[derive(RootObject)]` and `#[derive(Row)]` for **rhizoid-io**.
+//! `#[derive(RootObject)]`, `#[derive(Row)]` and `#[derive(Variant)]` for
+//! **rhizoid-io**.
 //!
 //! Use them through `rhizoid_io` (feature `derive`, on by default), which
 //! re-exports them next to the traits of the same names:
@@ -547,6 +548,21 @@ fn root_object(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
             }
 
             #[automatically_derived]
+            impl _p::Alternative for #ident {
+                fn __alternative(
+                    infos: &mut _p::Vec<_p::Arc<_p::StreamerInfo>>,
+                ) -> _p::AlternativeSpec {
+                    _p::class_alternative::<Self>(infos)
+                }
+                fn __alternative_value(&self) -> _p::Value {
+                    _p::Value::Object(_p::Box::new(_p::ToDyn::to_dyn(self)))
+                }
+                fn __from_alternative(value: &_p::Value) -> _rhizoid::Result<Self> {
+                    _p::alternative_object(value)
+                }
+            }
+
+            #[automatically_derived]
             impl _p::RowItem for #ident {
                 type Column = _p::Value;
                 fn __split_vecs(
@@ -722,6 +738,138 @@ fn row(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
                 }
                 fn __put(&self, out: &mut [_p::LeafBuffer]) {
                     #(#puts)*
+                }
+            }
+        };
+    })
+}
+
+/// Derives a row field for an enum: a `std::variant` field of an
+/// `RNTuple`, whose alternatives are the enum's variants, in order.
+///
+/// Each variant holds one value: a number, a `bool`, a `String`
+/// (`std::string`), or a type deriving `RootObject`.
+///
+/// ```ignore
+/// #[derive(Variant, Clone, Debug, PartialEq)]
+/// enum Shape {              // std::variant<float, std::string, Hit>
+///     Radius(f32),
+///     Named(String),
+///     Hit(Hit),
+/// }
+/// ```
+#[proc_macro_derive(Variant, attributes(variant))]
+pub fn derive_variant(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match variant(&input) {
+        Ok(t) | Err(t) => t.into(),
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "one generator, read top to bottom")]
+fn variant(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
+    let mut errors = Errors::default();
+    let ident = &input.ident;
+    if !input.generics.params.is_empty() {
+        errors.push(
+            input.generics.span(),
+            "#[derive(Variant)] does not support generics",
+        );
+    }
+    let Data::Enum(data) = &input.data else {
+        errors.push(ident.span(), "#[derive(Variant)] needs an enum");
+        errors.finish()?;
+        return Err(TokenStream2::new());
+    };
+    let mut krate = None::<LitStr>;
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("variant")) {
+        let parsed = attr.parse_nested_meta(|m| {
+            if m.path.is_ident("crate") {
+                krate = Some(m.value()?.parse()?);
+            } else {
+                errors.push(m.path.span(), "unknown attribute: expected crate");
+                skip_value(&m)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = parsed {
+            errors.0.push(e);
+        }
+    }
+    if data.variants.is_empty() {
+        errors.push(
+            ident.span(),
+            "#[derive(Variant)] needs at least one variant",
+        );
+    }
+    let mut alternatives: Vec<(&Ident, &Type)> = Vec::new();
+    for v in &data.variants {
+        match &v.fields {
+            Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                if let Some(field) = fields.unnamed.first() {
+                    alternatives.push((&v.ident, &field.ty));
+                }
+            }
+            _ => errors.push(
+                v.span(),
+                "a variant holds one value: write it as `Name(Type)`",
+            ),
+        }
+    }
+    errors.finish()?;
+    let krate = crate_tokens(krate.as_ref());
+    let name = ident.to_string();
+    let count = alternatives.len();
+    let specs = alternatives
+        .iter()
+        .map(|(_, ty)| quote!(<#ty as _p::Alternative>::__alternative(&mut infos)));
+    let puts = alternatives.iter().enumerate().map(|(i, (v, ty))| {
+        let index = u32::try_from(i).unwrap_or(u32::MAX);
+        quote!(Self::#v(value) => _p::variant_value(
+            #index,
+            <#ty as _p::Alternative>::__alternative_value(value),
+        ))
+    });
+    let takes = alternatives.iter().enumerate().map(|(i, (v, ty))| {
+        let index = u32::try_from(i).unwrap_or(u32::MAX);
+        quote!(#index => _p::Ok(Self::#v(<#ty as _p::Alternative>::__from_alternative(value)?)))
+    });
+    Ok(quote! {
+        #[doc(hidden)]
+        #[allow(unused_qualifications, clippy::all, clippy::pedantic)]
+        const _: () = {
+            #krate
+            use _rhizoid::__private as _p;
+
+            #[automatically_derived]
+            impl _p::RowField for #ident {
+                type Column = _p::Value;
+                fn __split(_: _p::Vec<_p::Value>) -> _p::Vec<Self> {
+                    _p::Vec::new()
+                }
+                fn __try_split(out: _p::Vec<_p::Value>) -> _rhizoid::Result<_p::Vec<Self>> {
+                    let mut entries = _p::Vec::with_capacity(out.len());
+                    for entry in &out {
+                        let (index, value) = _p::variant_parts(entry)?;
+                        entries.push(match index {
+                            #(#takes,)*
+                            other => _p::Err(_p::unknown_alternative(other, #name, #count)),
+                        }?);
+                    }
+                    _p::Ok(entries)
+                }
+                fn __shape() -> _p::Option<_rhizoid::tree::LeafShape> {
+                    _p::Some(_p::variant_shape())
+                }
+                fn __put(&self, out: &mut _rhizoid::tree::LeafBuffer) {
+                    out.put_object(match self {
+                        #(#puts,)*
+                    });
+                }
+                fn __class() -> _p::Option<_p::ClassSpec> {
+                    let mut infos = _p::Vec::new();
+                    let alternatives = _p::Vec::from([#(#specs),*]);
+                    _p::Some(_p::ClassSpec::variant(alternatives, infos))
                 }
             }
         };

@@ -627,6 +627,16 @@ fn root_reads_our_tree_as_its_own() {
             Some(Compression::zstd::<5>()),
         ),
         (
+            "root_zstd1.root",
+            TreeOptions::default(),
+            Some(Compression::zstd::<1>()),
+        ),
+        (
+            "root_zstd9.root",
+            TreeOptions::default(),
+            Some(Compression::zstd::<9>()),
+        ),
+        (
             "root_old.root",
             TreeOptions::default().cluster_entries(3),
             Some(old()),

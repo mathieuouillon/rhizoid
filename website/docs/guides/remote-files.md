@@ -85,8 +85,36 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 - Redirections (EOS managers send clients to storage nodes) and waits are
   followed.
 - Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
-- Anonymous and `unix` logins. GSI, Kerberos, tokens and `roots://` are refused
-  with an `Unsupported` error.
+- Anonymous and `unix` logins. GSI and Kerberos are refused with an `Unsupported`
+  error.
+
+### TLS and tokens
+
+With the `xrootd-tls` feature, `roots://` URLs are read over TLS, and so is a
+`root://` URL whose server requires it. A server that takes bearer tokens (the `ztn`
+protocol of WLCG and SciTokens) is logged in to with one, always over TLS:
+
+```rust,no_run
+use rhizoid_io::io::{XrootdOptions, XrootdSource};
+
+# #[cfg(feature = "xrootd-tls")] {
+let options = XrootdOptions::default().token(std::env::var("MY_TOKEN")?);
+let source = XrootdSource::with("roots://storage.example.org//store/run.root", options)?;
+let file = rhizoid_io::File::from_source(source)?;
+# let _ = file;
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Without `token`, the token is looked for where XRootD's own client looks: the
+`BEARER_TOKEN` variable, the file `BEARER_TOKEN_FILE` names, then `bt_u<uid>` in
+`XDG_RUNTIME_DIR` and in `/tmp`. A token file that others can read is refused.
+
+Certificates are checked with the operating system's trusted roots. Grid sites are
+often signed by authorities it does not know (IGTF): give them with
+`XrootdOptions::tls(TlsConfig::new(config))`, where `config` is a
+`rustls::ClientConfig` with those roots. A certificate that does not check is an
+error, and nothing is sent.
 
 ## Coalescing
 

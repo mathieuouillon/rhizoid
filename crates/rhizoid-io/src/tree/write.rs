@@ -58,10 +58,16 @@ pub enum LeafKind {
     Jagged,
     /// A string (`x/C`).
     String,
+    /// Any number of arrays of any number of values
+    /// (`std::vector<std::vector<T>>`): a branch of the collection, whole.
+    Nested,
     /// An object of a user class: a split branch.
     Object,
     /// A `std::vector` of objects of a user class: a split collection.
     Objects,
+    /// One of several types (`std::variant`): an `RNTuple` field; a tree
+    /// has no branch for it.
+    Variant,
 }
 
 /// A row field's type and layout in a tree. Not part of the API.
@@ -108,8 +114,11 @@ pub struct LeafBuffer {
     pub(crate) data: Vec<u8>,
     /// Where each entry starts in `data`, for jagged arrays and strings.
     pub(crate) starts: Vec<usize>,
-    /// The length of each jagged array or string.
+    /// The length of each jagged array or string; for nested arrays, how
+    /// many arrays each entry has.
     pub(crate) counts: Vec<usize>,
+    /// The length of each array of an entry of nested arrays.
+    pub(crate) inner: Vec<usize>,
     /// Objects, for fields of user classes.
     pub(crate) objects: Vec<Value>,
 }
@@ -139,6 +148,15 @@ impl LeafBuffer {
         self.put_fixed(v);
     }
 
+    /// Appends an entry of nested arrays.
+    pub fn put_nested<T: NativeType>(&mut self, v: &[Vec<T>]) {
+        self.counts.push(v.len());
+        for array in v {
+            self.inner.push(array.len());
+            self.put_fixed(array);
+        }
+    }
+
     /// Appends a string, as `TLeafC` stores it: a length byte (255 and a
     /// 4-byte length for long strings), then the bytes.
     pub fn put_string(&mut self, s: &str) {
@@ -160,6 +178,8 @@ impl LeafBuffer {
         (self.data.len(), self.starts.len(), self.counts.len())
     }
 
+    /// Takes back what was put after `mark`. (Nested arrays are in no
+    /// group of fields sharing a counter, which is what is taken back.)
     pub(crate) fn truncate(&mut self, (data, starts, counts): (usize, usize, usize)) {
         self.data.truncate(data);
         self.starts.truncate(starts);
@@ -170,10 +190,11 @@ impl LeafBuffer {
         self.data.clear();
         self.starts.clear();
         self.counts.clear();
+        self.inner.clear();
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        self.data.len() + 4 * self.starts.len()
+        self.data.len() + 4 * (self.starts.len() + self.inner.len())
     }
 }
 
@@ -272,6 +293,67 @@ impl TreeOptions {
         self.basket_bytes = bytes.max(1);
         self
     }
+}
+
+/// The version `std::vector<std::vector<T>>` has as a class, and the one
+/// ROOT writes before each object of it in a basket.
+const NESTED_CLASS_VERSION: i32 = 6;
+const NESTED_STREAMED_VERSION: u16 = 10;
+
+/// The class of a branch of nested arrays of `scalar`, as ROOT names it,
+/// and the checksum ROOT's collection proxy gives it (`TClass::GetCheckSum`,
+/// read from ROOT 6.40: it is of no formula of the name alone).
+fn nested_class(scalar: Scalar) -> (&'static str, u32) {
+    match scalar {
+        Scalar::Bool => ("vector<vector<bool> >", 723_642_738),
+        Scalar::I8 => ("vector<vector<char> >", 723_640_794),
+        Scalar::U8 => ("vector<vector<unsigned char> >", 1_634_559_415),
+        Scalar::I16 => ("vector<vector<short> >", 2_170_962_476),
+        Scalar::U16 => ("vector<vector<unsigned short> >", 608_751_043),
+        Scalar::I32 => ("vector<vector<int> >", 302_296_425),
+        Scalar::U32 => ("vector<vector<unsigned int> >", 4_220_325_614),
+        Scalar::I64 => ("vector<vector<Long64_t> >", 2_589_173_317),
+        Scalar::U64 => ("vector<vector<ULong64_t> >", 4_042_251_808),
+        Scalar::F32 => ("vector<vector<float> >", 2_219_069_760),
+        _ => ("vector<vector<double> >", 3_084_746_367),
+    }
+}
+
+/// The entries of a branch of nested arrays as ROOT streams them, and where
+/// each starts: a byte count and a version, the number of arrays, and each
+/// array's length and values.
+fn nested_entries(buf: &LeafBuffer, size: usize, name: &str) -> Result<(Vec<u8>, Vec<usize>)> {
+    const BYTE_COUNT: u32 = 0x4000_0000;
+    let too_long = || invalid(format!("{name}: too many values in an entry"));
+    let mut data = Vec::with_capacity(buf.data.len() + 4 * buf.inner.len() + 10 * buf.counts.len());
+    let mut starts = Vec::with_capacity(buf.counts.len());
+    let mut lengths = buf.inner.iter();
+    let mut values = buf.data.as_slice();
+    for &arrays in &buf.counts {
+        let start = data.len();
+        starts.push(start);
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&NESTED_STREAMED_VERSION.to_be_bytes());
+        data.extend_from_slice(&i32::try_from(arrays).map_err(|_| too_long())?.to_be_bytes());
+        for _ in 0..arrays {
+            let n = lengths.next().copied().unwrap_or(0);
+            data.extend_from_slice(&i32::try_from(n).map_err(|_| too_long())?.to_be_bytes());
+            let (head, tail) = values
+                .split_at_checked(n * size)
+                .ok_or_else(|| Error::malformed("nested arrays out of step"))?;
+            data.extend_from_slice(head);
+            values = tail;
+        }
+        // The count is of what follows it.
+        let count = u32::try_from(data.len() - start - 4)
+            .ok()
+            .filter(|c| c & BYTE_COUNT == 0)
+            .ok_or_else(too_long)?;
+        if let Some(slot) = data.get_mut(start..start + 4) {
+            slot.copy_from_slice(&(count | BYTE_COUNT).to_be_bytes());
+        }
+    }
+    Ok((data, starts))
 }
 
 /// Where a branch's values come from.
@@ -471,6 +553,15 @@ impl TreeState {
             if names[i + 1..].contains(name) {
                 return Err(invalid(format!("two fields are named `{name}`")));
             }
+            if shape.kind == LeafKind::Variant {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    format!(
+                        "field {name}: a tree has no branch for a std::variant; \
+                         write it to an RNTuple"
+                    ),
+                ));
+            }
             if matches!(shape.kind, LeafKind::Object | LeafKind::Objects) {
                 let spec = classes.get(i).cloned().flatten().ok_or_else(|| {
                     invalid(format!("field {name}: a class without its description"))
@@ -586,7 +677,23 @@ impl TreeState {
             }
             let (title, class) = {
                 let b = &self.branches[i];
-                (self.branch_title(b), b.shape.leaf().0)
+                if b.shape.kind == LeafKind::Nested {
+                    // The collection's class says what its arrays hold.
+                    let wanted = nested_class(b.shape.scalar).0;
+                    let found = o
+                        .get("fClassName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if found != wanted {
+                        return Err(mismatch(format!(
+                            "branch `{}` holds {found}, the rows write {wanted}",
+                            b.name
+                        )));
+                    }
+                    (self.branch_title(b), "TLeafElement")
+                } else {
+                    (self.branch_title(b), b.shape.leaf().0)
+                }
             };
             let leaves = list(o, "fLeaves");
             let leaf = leaves.first();
@@ -726,6 +833,26 @@ impl TreeState {
         result
     }
 
+    /// The buffers of the fields, for an entry put there by hand.
+    pub(crate) fn buffers(&mut self) -> &mut [LeafBuffer] {
+        &mut self.bufs
+    }
+
+    /// The number of entries so far.
+    pub(crate) fn entries(&self) -> u64 {
+        self.entries
+    }
+
+    /// Counts an entry put in the buffers, and writes the cluster if it
+    /// is full.
+    pub(crate) fn appended(&mut self, file: &mut WritableFile) -> Result<()> {
+        self.entries += 1;
+        if self.should_flush() {
+            self.flush(file, false)?;
+        }
+        Ok(())
+    }
+
     fn should_flush(&self) -> bool {
         let n = self.entries - self.cluster_start;
         if let Some(c) = self.cluster_entries {
@@ -743,6 +870,7 @@ impl TreeState {
     }
 
     /// Writes the buffered entries, each branch in one basket or more.
+    #[expect(clippy::too_many_lines, reason = "one arm for each kind of branch")]
     fn flush(&mut self, file: &mut WritableFile, last: bool) -> Result<()> {
         let n = self.entries - self.cluster_start;
         if n == 0 {
@@ -756,6 +884,7 @@ impl TreeState {
                 self.cut |= node.flush(file, self.dir, &self.name, entry, count, limit)?;
                 continue;
             }
+            let nested: (Vec<u8>, Vec<usize>);
             let (data, starts, size): (Cow<'_, [u8]>, Option<&[usize]>, i32) = match branch.source {
                 Source::Counts(f) => {
                     let buf = &self.bufs[f];
@@ -773,7 +902,10 @@ impl TreeState {
                     let (_, _, _, size) = branch.shape.leaf();
                     match branch.shape.kind {
                         // Split fields are flushed by their nodes.
-                        LeafKind::One | LeafKind::Object | LeafKind::Objects => (
+                        LeafKind::One
+                        | LeafKind::Object
+                        | LeafKind::Objects
+                        | LeafKind::Variant => (
                             buf.data.as_slice().into(),
                             None,
                             i32::try_from(size).unwrap_or(1),
@@ -788,6 +920,14 @@ impl TreeState {
                             Some(buf.starts.as_slice()),
                             OFFSETS_CAPACITY,
                         ),
+                        LeafKind::Nested => {
+                            nested = nested_entries(buf, size, &branch.name)?;
+                            (
+                                Cow::Borrowed(nested.0.as_slice()),
+                                Some(nested.1.as_slice()),
+                                OFFSETS_CAPACITY,
+                            )
+                        }
                         LeafKind::String => {
                             if let Some(&m) = buf.counts.iter().max() {
                                 if i32::try_from(m).is_err() {
@@ -864,9 +1004,14 @@ impl TreeState {
     fn branch_title(&self, b: &BranchState) -> String {
         let (_, letter, _, _) = b.shape.leaf();
         match b.shape.kind {
-            LeafKind::One | LeafKind::String | LeafKind::Object | LeafKind::Objects => {
+            LeafKind::One
+            | LeafKind::String
+            | LeafKind::Object
+            | LeafKind::Objects
+            | LeafKind::Variant => {
                 format!("{}/{letter}", b.name)
             }
+            LeafKind::Nested => b.name.clone(),
             LeafKind::Fixed(n) => format!("{}[{n}]/{letter}", b.name),
             LeafKind::Jagged => {
                 let count = b
@@ -879,16 +1024,35 @@ impl TreeState {
     }
 
     fn leaf(&self, b: &BranchState) -> Result<DynObject> {
+        if b.shape.kind == LeafKind::Nested {
+            // The leaf of a collection kept whole: it has no type of its
+            // own (`fID` and `fType` -1).
+            return Ok(DynObject::new("TLeafElement")
+                .with("fUniqueID", 0u32)
+                .with("fBits", 0u32)
+                .with("fName", b.name.as_str())
+                .with("fTitle", b.name.as_str())
+                .with("fLen", 1i32)
+                .with("fLenType", 0i32)
+                .with("fOffset", 0i32)
+                .with("fIsRange", false)
+                .with("fIsUnsigned", false)
+                .with("fLeafCount", Value::Null)
+                .with("fID", -1i32)
+                .with("fType", -1i32));
+        }
         let (class, _, unsigned, size) = b.shape.leaf();
         let (title, len) = match b.shape.kind {
-            LeafKind::One | LeafKind::Object | LeafKind::Objects => (b.name.clone(), 1),
+            LeafKind::One | LeafKind::Object | LeafKind::Objects | LeafKind::Variant => {
+                (b.name.clone(), 1)
+            }
             LeafKind::Fixed(n) => (format!("{}[{n}]", b.name), n),
             LeafKind::Jagged => {
                 let counter = b.counter.and_then(|c| self.branches.get(c));
                 let count = counter.map_or("", |c| c.name.as_str());
                 (format!("{}[{count}]", b.name), 1)
             }
-            LeafKind::String => (b.name.clone(), b.longest + 1),
+            LeafKind::String | LeafKind::Nested => (b.name.clone(), b.longest + 1),
         };
         let is_range = matches!(b.source, Source::Counts(_));
         let leaf_count = match b.counter.and_then(|c| self.branches.get(c)) {
@@ -919,8 +1083,11 @@ impl TreeState {
 
     fn branch(&self, b: &BranchState, compress: i32) -> Result<DynObject> {
         let title = self.branch_title(b);
-        let offsets = matches!(b.shape.kind, LeafKind::Jagged | LeafKind::String)
-            && matches!(b.source, Source::Field(_));
+        let nested = b.shape.kind == LeafKind::Nested;
+        let offsets = matches!(
+            b.shape.kind,
+            LeafKind::Jagged | LeafKind::String | LeafKind::Nested
+        ) && matches!(b.source, Source::Field(_));
         let entries = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
         let nbaskets = b.baskets.len();
         let max_baskets = (nbaskets + 1).max(MIN_MAX_BASKETS);
@@ -935,7 +1102,7 @@ impl TreeState {
         // fBasketEntry[fWriteBasket] holds the entry count.
         first[nbaskets] = entries;
         let n = |x: usize| i32::try_from(x).map_err(|_| invalid("too many baskets"));
-        Ok(DynObject::new("TBranch")
+        let object = DynObject::new(if nested { "TBranchElement" } else { "TBranch" })
             .with("fUniqueID", 0u32)
             .with("fBits", BRANCH_BITS)
             .with("fName", b.name.as_str())
@@ -967,7 +1134,25 @@ impl TreeState {
             .with("fBasketBytes", Array::I32(bytes))
             .with("fBasketEntry", Array::I64(first))
             .with("fBasketSeek", Array::I64(seeks))
-            .with("fFileName", ""))
+            .with("fFileName", "");
+        if !nested {
+            return Ok(object);
+        }
+        // A collection kept whole, as ROOT makes its branch: of the
+        // collection's class, with no member of a class to point at.
+        let (class, checksum) = nested_class(b.shape.scalar);
+        Ok(object
+            .with("fClassName", class)
+            .with("fParentName", "")
+            .with("fClonesName", "")
+            .with("fCheckSum", checksum)
+            .with("fClassVersion", NESTED_CLASS_VERSION)
+            .with("fID", -1i32)
+            .with("fType", 0i32)
+            .with("fStreamerType", -1i32)
+            .with("fMaximum", 0i32)
+            .with("fBranchCount", Value::Null)
+            .with("fBranchCount2", Value::Null))
     }
 
     /// The `TTree` object, with ROOT 6.42's values for what we do not set.

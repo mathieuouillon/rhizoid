@@ -124,11 +124,87 @@ options.update("f.root")?.scope(|f| f.put("b", &Named::new("b", "safe")))?;
 The copy is renamed over the original when it is complete, which is atomic on
 every filesystem. It needs room for a second copy while it runs.
 
+## Removing
+
+`remove` takes an object out of a directory: every cycle of a name, or one
+(`"h;2"`). What only it referred to becomes free space: a tree's baskets, an
+`RNTuple`'s pages, and everything in and under a directory.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::objects::Named;
+
+rhizoid_io::create("f.root", |f| {
+    f.put("draft", &Named::new("draft", "to go"))?;
+    f.mkdir("old")?.put("n", &Named::new("n", "to go too"))?;
+    f.put("kept", &Named::new("kept", "to stay"))
+})?;
+rhizoid_io::update("f.root", |f| {
+    f.remove("draft")?;
+    f.remove("old")
+})?;
+
+let file = rhizoid_io::File::open("f.root")?;
+assert!(!file.contains("draft") && !file.contains("old/n") && file.contains("kept"));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Like the rest of an update, nothing is removed until it is committed. A cycle of a
+tree that shares its baskets with one that stays (ROOT keeps the last as a backup)
+frees only what is its own. A directory this update has written to cannot be removed
+by it.
+
+## Compacting
+
+An update never makes a file shorter: what it removed or replaced stays as free
+space, which later updates fill. `compact` writes the file again without it:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::objects::Named;
+
+rhizoid_io::create("run.root", |f| f.put("status", &Named::new("status", "started")))?;
+for pass in 0..50 {
+    rhizoid_io::update("run.root", |f| {
+        f.remove("status")?;
+        f.put("status", &Named::new("status", format!("pass {pass}")))
+    })?;
+}
+
+let new_len = rhizoid_io::compact("run.root", "run.compact.root")?;
+assert!(new_len <= std::fs::metadata("run.root")?.len());
+std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- The old file is only read. The new one is whole when `compact` returns; rename
+  it over the old one to replace it.
+- Nothing is decompressed: records are copied as they are stored, so it is fast,
+  and every object, basket and page keeps its bytes. Only what names a place in
+  the file is rewritten: a tree's list of baskets, an `RNTuple`'s anchor, footer
+  and page lists.
+- Objects keep their names, cycles, titles and times, and the file its class
+  descriptions. Records that no key refers to any more are left behind, with the
+  free space.
+- Files of ROOT and of uproot compact too. A tree whose baskets are in another
+  file, and an `RNTuple` with attribute sets, are refused (`Unsupported`).
+
+From a shell: `rhizoid compact run.root run.compact.root`.
+
 ## What an update cannot do
 
-- It does not delete or overwrite objects. New cycles hide old ones.
+- It does not overwrite an object in place: write a new cycle, and remove the old.
 - It does not shrink a file. What it replaced is listed as free inside the
-  file, and later updates (ROOT's included) write into that space.
+  file, and later updates (ROOT's included) write into that space;
+  [`compact`](#compacting) writes a copy without it.
 - It does not keep a `File` opened before it valid: open the file again
   after an update.
 - It does not repair a file that was not closed (`Unsupported`). Read it,
