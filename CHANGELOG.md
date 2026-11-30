@@ -2,7 +2,7 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.4.0 — 2026-11-30
 
 ### Added
 
