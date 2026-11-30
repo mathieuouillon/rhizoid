@@ -96,3 +96,32 @@ pub fn xrootd_responses(data: &[u8]) {
     crate::io::xrootd_proto::fuzz_parsers(data);
     crate::io::xrootd::fuzz_stream(data);
 }
+
+#[cfg(test)]
+mod tests {
+    /// Inputs from a fixed sequence, some short and some long.
+    fn inputs() -> impl Iterator<Item = Vec<u8>> {
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        (0..200_usize).map(move |i| {
+            let mut byte = || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()[3]
+            };
+            (0..8 + 3 * i).map(|_| byte()).collect()
+        })
+    }
+
+    /// The nested structures of the fuzz target, a few on every run: they
+    /// read or fail, within their budget.
+    #[test]
+    fn nested_structures_read_or_fail() {
+        for input in inputs() {
+            super::nested_objects(&input);
+            super::nested_ntuple(&input);
+        }
+        super::nested_objects(&[]);
+        super::nested_ntuple(&[]);
+    }
+}
