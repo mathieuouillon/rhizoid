@@ -17,6 +17,15 @@ All notable changes, per release.
 - **Tests:** a fuzz target (`write_nested`) for rows of nested types,
   read back whole and from any entry.
 
+### Fixes
+
+- **Writing over XRootD with TLS failed on large writes:** a request
+  larger than what the TLS session buffers (a write of a few megabytes,
+  so any file of some size sent to a `roots://` server) ended in "failed
+  to write whole buffer". It is now encrypted and sent in turns. Found by
+  writing to a real server with TLS; the test server's writes had been
+  small.
+
 ## 1.4.0 — 2026-11-30
 
 ### Added

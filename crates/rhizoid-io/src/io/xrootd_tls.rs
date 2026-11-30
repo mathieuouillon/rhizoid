@@ -211,8 +211,22 @@ impl Shared {
     /// Encrypts and sends `bytes`.
     pub(super) fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         let mut session = self.session();
-        session.writer().write_all(bytes)?;
-        self.flush(&mut session)
+        // The session holds only so much plaintext at once: a write of
+        // megabytes goes in as many turns as it takes, each sent before
+        // the next is taken.
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let taken = session.writer().write(rest)?;
+            self.flush(&mut session)?;
+            if taken == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "the TLS session takes no more data",
+                ));
+            }
+            rest = rest.get(taken..).unwrap_or_default();
+        }
+        Ok(())
     }
 
     /// Says the session is over, as TLS asks, and closes the socket.
