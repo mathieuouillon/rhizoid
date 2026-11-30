@@ -9,7 +9,7 @@ use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
 use rhizoid_io::objects::Object;
-use rhizoid_io::{File, ReadOptions, RootObject, Row, WritableFile, WriteOptions};
+use rhizoid_io::{File, RootObject, Row, WriteOptions};
 
 /// A user class, split in trees as ROOT splits it.
 #[derive(RootObject, Clone, Debug, Default)]
@@ -98,12 +98,10 @@ fuzz_target!(|input: Input| {
         .collect();
     let wide: Vec<Wide> = input.wide.into_iter().take(64).collect();
     let sink = Shared::default();
-    let mut file = WritableFile::to_sink(
-        Box::new(sink.clone()),
-        "fuzz.root",
-        WriteOptions::default().reproducible(true),
-    )
-    .expect("create");
+    let file = WriteOptions::default()
+        .reproducible(true)
+        .to_sink(Box::new(sink.clone()), "fuzz.root")
+        .expect("create");
     let mut t = file.tree::<Split>("split").expect("split tree");
     t.extend(&split).expect("fill");
     t.finish().expect("finish");
@@ -116,9 +114,9 @@ fuzz_target!(|input: Input| {
         w.extend(&wide).expect("fill");
         w.finish().expect("finish");
     }
-    file.close().expect("close");
+    file.finish().expect("close");
 
-    let file = File::from_source(sink.bytes(), ReadOptions::default()).expect("open");
+    let file = File::from_source(sink.bytes()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let back: Vec<Split> = file
         .tree("split")

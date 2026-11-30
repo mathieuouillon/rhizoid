@@ -52,16 +52,24 @@ pub type RNTupleStream<S = Arc<dyn AsyncReadAt>> = BatchStream<AsyncRNTuple<S>>;
 impl<S: AsyncSource> ReaderBuilder<AsyncTree<S>> {
     /// The reader: a [`Stream`] of batches, each fetched in one request
     /// and then decoded.
-    pub fn build(self) -> TreeStream<S> {
-        BatchStream::new(self)
+    ///
+    /// # Errors
+    ///
+    /// The error of the first step of the builder that failed.
+    pub fn build(self) -> Result<TreeStream<S>> {
+        Ok(BatchStream::new(self.checked()?))
     }
 }
 
 impl<S: AsyncSource> ReaderBuilder<AsyncRNTuple<S>> {
     /// The reader: a [`Stream`] of batches, each fetched in one request
     /// and then decoded.
-    pub fn build(self) -> RNTupleStream<S> {
-        BatchStream::new(self)
+    ///
+    /// # Errors
+    ///
+    /// The error of the first step of the builder that failed.
+    pub fn build(self) -> Result<RNTupleStream<S>> {
+        Ok(BatchStream::new(self.checked()?))
     }
 }
 

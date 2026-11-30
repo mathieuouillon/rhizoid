@@ -22,7 +22,7 @@ files are of course unchanged (`TH1D`, `fEntries`).
 | One branch | `SetBranchAddress` and a loop | `t["x"].array()` | `t.branch::<f32>("x")?.read(..)?` |
 | Some entries | a loop from `a` to `b` | `entry_start=a, entry_stop=b` | `.read(a..b)?` |
 | Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.branch::<Jagged<f32>>("x")?` |
-| Several branches | `TTreeReader` | `t.iterate([...])` | `t.reader().projection([...])?.build()` |
+| Several branches | `TTreeReader` | `t.iterate([...])` | `t.reader().projection([...]).build()?` |
 | Rows | `TTreeReader` | – | `t.rows::<Event>()?` |
 | RNTuple | `RNTupleReader::Open` | `f["nt"]` | `f.rntuple("nt")?` |
 | Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…")?` |

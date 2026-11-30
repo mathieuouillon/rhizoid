@@ -24,17 +24,13 @@ struct Event {
 }
 
 let input = File::open("events.root")?.tree("events")?;
-rhizoid_io::create_with(
-    "events_nt.root",
-    WriteOptions::default().compression(Compression::zstd::<5>()),
-    |f| {
+WriteOptions::new().compression(Compression::zstd::<5>()).create("events_nt.root")?.scope(|f| {
         let mut out = f.rntuple::<Event>("events")?;
         for event in input.rows::<Event>()? {
             out.fill(&event?)?;
         }
         out.finish()
-    },
-)?;
+    })?;
 
 // Entry by entry, the same.
 let nt = File::open("events_nt.root")?.rntuple("events")?;

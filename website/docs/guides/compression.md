@@ -21,7 +21,7 @@ for c in [
     Compression::lzma::<7>(),
     Compression::new(Algorithm::OldRoot, 1)?,   // chosen at run time
 ] {
-    rhizoid_io::create_with("c.root", WriteOptions::default().compression(c), |f| f.put("h", &h))?;
+    WriteOptions::new().compression(c).create("c.root")?.scope(|f| f.put("h", &h))?;
     println!("{:>4}: {} bytes", c.setting(), std::fs::metadata("c.root")?.len());
 }
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -86,19 +86,15 @@ use rhizoid_io::{Compression, Row, WriteOptions};
 #[derive(Row)]
 struct Event { x: f64 }
 
-rhizoid_io::create_with(
-    "archive.root",
-    WriteOptions::default().compression(Compression::lzma::<7>()),
-    |f| {
+WriteOptions::new().compression(Compression::lzma::<7>()).create("archive.root")?.scope(|f| {
         // Read whole, from tape: large baskets, for the best ratio.
-        let options = TreeOptions::default().basket_bytes(4 << 20);
+        let options = TreeOptions::new().basket_bytes(4 << 20);
         let mut t = f.tree_with::<Event>("t", options)?;
         for i in 0..1000 {
             t.fill(&Event { x: f64::from(i) })?;
         }
         t.finish()
-    },
-)?;
+    })?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

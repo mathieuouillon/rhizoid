@@ -19,7 +19,7 @@ fn fixture() -> PathBuf {
 fn reads_uproot_rntuple() {
     let file = File::open(fixture()).expect("open");
     let nt = file.rntuple("events").expect("rntuple");
-    assert_eq!(nt.num_entries(), 500);
+    assert_eq!(nt.len(), 500);
     assert_eq!(nt.clusters(), [0..300, 300..500]);
     assert_eq!(nt.format_version()[0], 1);
 
@@ -190,7 +190,7 @@ fn compare_file(python: &str, path: &Path, t: &mut Tally) {
                 t.unsupported.push(format!("{label}: {e}"));
                 continue;
             }
-            let col = match nt.read(field.name(), 0..nt.num_entries().min(300)) {
+            let col = match nt.read(field.name(), 0..nt.len().min(300)) {
                 Ok(c) => c,
                 Err(e) => {
                     t.differs.push(format!("{label}: read failed: {e}"));
@@ -293,7 +293,7 @@ mod corrupted {
                     *b ^= v | 1;
                 }
             }
-            let Ok(file) = File::from_source(bytes, rhizoid_io::ReadOptions::default()) else {
+            let Ok(file) = File::from_source(bytes) else {
                 return Ok(());
             };
             let Ok(nt) = file.rntuple("events") else { return Ok(()) };

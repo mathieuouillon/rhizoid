@@ -32,13 +32,13 @@ let kept = rhizoid_io::create("skim.root", |f| {
             out.fill(&event)?;
         }
     }
-    let kept = out.entries();
+    let kept = out.len();
     out.finish()?;
     Ok::<u64, rhizoid_io::Error>(kept)
 })?;
 
 assert_eq!(kept, 500);
-assert_eq!(File::open("skim.root")?.tree("events")?.num_entries(), 500);
+assert_eq!(File::open("skim.root")?.tree("events")?.len(), 500);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -66,7 +66,7 @@ let passing: Vec<u64> = (0_u64..).zip(&x).filter(|(_, x)| **x >= 245.0).map(|(i,
 
 rhizoid_io::create("skim.root", |f| {
     let mut out = f.tree::<Event>("events")?;
-    let rows = input.reader().selection(EntrySelection::from_entry_list(&passing))?.rows::<Event>()?;
+    let rows = input.reader().selection(EntrySelection::from_entry_list(&passing)).rows::<Event>()?;
     for event in rows {
         out.fill(&event?)?;
     }
@@ -74,7 +74,7 @@ rhizoid_io::create("skim.root", |f| {
 })?;
 
 println!("{} events, {} baskets read", passing.len(), input.read_stats().baskets);
-assert_eq!(File::open("skim.root")?.tree("events")?.num_entries(), passing.len() as u64);
+assert_eq!(File::open("skim.root")?.tree("events")?.len(), passing.len() as u64);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

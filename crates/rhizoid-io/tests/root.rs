@@ -17,7 +17,7 @@ use rhizoid_io::objects::{
     Axis, Cell, ErrorMode, Function1, Graph, GraphAsymErrors, GraphErrors, Hist1, Hist2, Hist3,
     HistStats, Named, Profile1, Profile2, Profile3, StringObject,
 };
-use rhizoid_io::{File, FileScope};
+use rhizoid_io::{File, FileWriter};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -447,7 +447,7 @@ fn axis(n: u32, lo: f64, hi: f64, title: &str) -> Axis {
     clippy::too_many_lines,
     reason = "one object per class, read top to bottom"
 )]
-fn write_every_class(f: &FileScope<'_>, longs: bool) -> rhizoid_io::Result<()> {
+fn write_every_class(f: &FileWriter, longs: bool) -> rhizoid_io::Result<()> {
     let mut v = Values(0x2545_f491);
     let var = || {
         Axis::variable(&[0.0, 0.5, 2.0, 2.5])

@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{Compression, File, Row, WritableFile, WriteOptions};
+use rhizoid_io::{Compression, File, Row, WriteOptions};
 
 /// Entries in the generated files.
 const ENTRIES: u64 = 1_000_000;
@@ -68,10 +68,11 @@ fn files() -> [(&'static str, PathBuf); 3] {
         } else {
             Compression::zlib::<1>()
         };
-        rhizoid_io::create_with(
-            path,
-            WriteOptions::default().compression(compression),
-            |f| {
+        WriteOptions::default()
+            .compression(compression)
+            .create(path)
+            .expect("open")
+            .scope(|f| {
                 if *name == "rntuple" {
                     let mut w = f.rntuple::<Event>("events")?;
                     (0..ENTRIES).try_for_each(|i| w.fill(&event(i)))?;
@@ -81,9 +82,8 @@ fn files() -> [(&'static str, PathBuf); 3] {
                     (0..ENTRIES).try_for_each(|i| w.fill(&event(i)))?;
                     w.finish()
                 }
-            },
-        )
-        .expect("write bench data");
+            })
+            .expect("write bench data");
     }
     files
 }
@@ -159,23 +159,25 @@ fn write(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("tree", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let mut f = WritableFile::to_sink(Box::new(Vec::new()), "bench.root", options)
+                let f = options
+                    .to_sink(Box::new(Vec::new()), "bench.root")
                     .expect("create");
                 let mut w = f.tree::<Event>("events").expect("tree");
                 w.extend(&rows).expect("fill");
                 w.finish().expect("finish");
-                f.close().expect("close");
+                f.finish().expect("close");
             });
         });
         g.bench_function(BenchmarkId::new("rntuple", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let mut f = WritableFile::to_sink(Box::new(Vec::new()), "bench.root", options)
+                let f = options
+                    .to_sink(Box::new(Vec::new()), "bench.root")
                     .expect("create");
                 let mut w = f.rntuple::<Event>("events").expect("rntuple");
                 w.extend(&rows).expect("fill");
                 w.finish().expect("finish");
-                f.close().expect("close");
+                f.finish().expect("close");
             });
         });
     }

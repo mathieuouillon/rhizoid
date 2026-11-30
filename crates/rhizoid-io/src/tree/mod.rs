@@ -9,7 +9,7 @@
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
 //! let file = rhizoid_io::File::open(path)?;
 //! let tree = file.tree("events")?;
-//! assert_eq!(tree.num_entries(), 1001);
+//! assert_eq!(tree.len(), 1001);
 //!
 //! let f32s: Vec<f32> = tree.branch::<f32>("f32")?.read(..)?;
 //! let jets = tree.branch::<Jagged<f32>>("jet_pt")?.read(0..10)?;
@@ -722,8 +722,13 @@ impl Branch {
     }
 
     /// The number of entries.
-    pub fn num_entries(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.entries
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The number of baskets on disk.
@@ -855,7 +860,7 @@ impl Tree {
         };
         add(branch);
         if let Codec::NestedVar { counts, .. } = &branch.codec
-            && let Some(c) = self.get_branch(counts)
+            && let Some(c) = self.find_branch(counts)
         {
             add(c);
         }
@@ -879,8 +884,13 @@ impl Tree {
     }
 
     /// The number of entries.
-    pub fn num_entries(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.inner.entries
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The top-level branches.
@@ -898,7 +908,7 @@ impl Tree {
     }
 
     /// A branch by name, searched at every level.
-    pub fn get_branch(&self, name: &str) -> Option<&Branch> {
+    pub fn find_branch(&self, name: &str) -> Option<&Branch> {
         self.inner.branches.iter().find_map(|b| b.find(name))
     }
 
@@ -920,7 +930,7 @@ impl Tree {
     }
 
     fn branch_or_err(&self, name: &str) -> Result<&Branch> {
-        self.get_branch(name).ok_or_else(|| {
+        self.find_branch(name).ok_or_else(|| {
             Error::new(
                 ErrorKind::NotFound,
                 format!("tree `{}` has no branch `{name}`", self.inner.path),
@@ -1051,7 +1061,7 @@ impl Tree {
         runs: &[Range<u64>],
     ) -> Result<std::collections::VecDeque<Vec<usize>>> {
         let branch = self
-            .get_branch(name)
+            .find_branch(name)
             .ok_or_else(|| Error::malformed(format!("no count branch `{name}`")))?;
         let Column::Jagged { offsets, values } = self.read_runs(branch, runs)? else {
             return Err(Error::malformed(format!(

@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::tree::{Branch, TreeOptions};
-use rhizoid_io::{Compression, ErrorKind, File, ReadOptions, Row, WritableFile, WriteOptions};
+use rhizoid_io::{Compression, ErrorKind, File, FileWriter, Row, WriteOptions};
 
 mod support;
 
@@ -98,16 +98,16 @@ fn write_every(path: &Path, options: TreeOptions) {
 }
 
 fn write_every_with(path: &Path, options: TreeOptions, compression: Compression) {
-    rhizoid_io::create_with(
-        path,
-        WriteOptions::default().compression(compression),
-        |f| {
+    WriteOptions::default()
+        .compression(compression)
+        .create(path)
+        .expect("open")
+        .scope(|f| {
             let mut t = f.tree_with::<Every>("t", options.title("every leaf type"))?;
             t.extend(&rows())?;
             t.finish()
-        },
-    )
-    .expect("write");
+        })
+        .expect("write");
 }
 
 /// ROOT's old algorithm (306).
@@ -123,7 +123,7 @@ fn every_leaf_type_reads_back_as_written() {
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     let tree = file.tree("t").expect("tree");
-    assert_eq!(tree.num_entries(), 20);
+    assert_eq!(tree.len(), 20);
     let read: Vec<Every> = tree
         .rows::<Every>()
         .expect("rows")
@@ -303,7 +303,7 @@ fn fields_can_share_a_counter() {
         let e = t.fill(&bad).expect_err("lengths differ");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         assert!(e.to_string().contains("share a counter"), "{e}");
-        assert_eq!(t.entries(), 3);
+        assert_eq!(t.len(), 3);
         t.finish()
     })
     .expect("write");
@@ -330,16 +330,19 @@ fn fields_can_share_a_counter() {
 #[test]
 fn tuples_name_their_branches() {
     let path = out("tuples.root");
-    let mut f = WritableFile::create(&path).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     {
         let mut t = f
-            .tree_of::<(i32, Vec<f64>, String), 3>("t", ["run", "e", "label"])
+            .tree_with::<(i32, Vec<f64>, String)>(
+                "t",
+                TreeOptions::new().branch_names(["run", "e", "label"]),
+            )
             .expect("tree");
         t.fill(&(1, vec![0.5], "a".to_owned())).expect("fill");
         t.fill(&(2, vec![], "bb".to_owned())).expect("fill");
         // Dropped unfinished: finished when the file closes.
     }
-    f.close().expect("close");
+    f.finish().expect("close");
     let tree = File::open(&path).expect("open").tree("t").expect("tree");
     let read: Vec<(i32, Vec<f64>, String)> = tree
         .rows_of::<(i32, Vec<f64>, String), 3>(["run", "e", "label"])
@@ -357,15 +360,16 @@ fn empty_trees_and_long_strings() {
     let path = out("edge.root");
     let long = "x".repeat(300);
     rhizoid_io::create(&path, |f| {
-        f.tree_of::<(f32,), 1>("empty", ["x"])?.finish()?;
-        let mut t = f.tree_of::<(String,), 1>("strings", ["s"])?;
+        f.tree_with::<(f32,)>("empty", TreeOptions::new().branch_names(["x"]))?
+            .finish()?;
+        let mut t = f.tree_with::<(String,)>("strings", TreeOptions::new().branch_names(["s"]))?;
         t.fill(&(long.clone(),))?;
         t.fill(&(String::new(),))?;
         t.finish()
     })
     .expect("write");
     let file = File::open(&path).expect("open");
-    assert_eq!(file.tree("empty").expect("tree").num_entries(), 0);
+    assert_eq!(file.tree("empty").expect("tree").len(), 0);
     let s: Vec<(String,)> = file
         .tree("strings")
         .expect("tree")
@@ -383,18 +387,20 @@ fn what_cannot_be_written_is_refused() {
         let e = f.tree::<(i32,)>("t").expect_err("tuple without names");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .tree_of::<(rhizoid_io::Value,), 1>("t", ["v"])
+            .tree_with::<(rhizoid_io::Value,)>("t", TreeOptions::new().branch_names(["v"]))
             .expect_err("objects");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         let e = f
-            .tree_of::<(i32, i32), 2>("t", ["a", "a"])
+            .tree_with::<(i32, i32)>("t", TreeOptions::new().branch_names(["a", "a"]))
             .expect_err("duplicate");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .tree_of::<(i32, Vec<i32>), 2>("t", ["n_x", "x"])
+            .tree_with::<(i32, Vec<i32>)>("t", TreeOptions::new().branch_names(["n_x", "x"]))
             .expect_err("counter is a field");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
-        let e = f.tree_of::<(i32,), 1>("t", ["a/b"]).expect_err("bad name");
+        let e = f
+            .tree_with::<(i32,)>("t", TreeOptions::new().branch_names(["a/b"]))
+            .expect_err("bad name");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         Ok::<_, rhizoid_io::Error>(())
     })
@@ -737,7 +743,7 @@ fn baskets_are_bounded_within_clusters() {
                 .iter()
                 .map(|c| (c.end - c.start).div_ceil(per))
                 .sum();
-            let i32s = tree.get_branch("i32").expect("i32");
+            let i32s = tree.find_branch("i32").expect("i32");
             assert_eq!(
                 u64::try_from(i32s.num_baskets()).expect("n"),
                 want,
@@ -854,21 +860,16 @@ fn the_byte_budget_counts_values_and_starts() {
 #[test]
 fn finish_writes_the_tree_at_once() {
     let sink = support::accounting::Shared::default();
-    let mut f = WritableFile::to_sink(
-        Box::new(sink.clone()),
-        "finish.root",
-        WriteOptions::default(),
-    )
-    .expect("create");
+    let f = FileWriter::to_sink(Box::new(sink.clone()), "finish.root").expect("create");
     let mut t = f.tree::<Every>("t").expect("tree");
-    assert_eq!(t.entries(), 0);
+    assert_eq!(t.len(), 0);
     t.extend(&rows()).expect("fill");
-    assert_eq!(t.entries(), 20);
+    assert_eq!(t.len(), 20);
     let before = sink.len();
     t.finish().expect("finish");
     assert!(sink.len() > before, "finish wrote nothing");
-    f.close().expect("close");
-    let file = File::from_source(sink.bytes(), ReadOptions::default()).expect("open");
+    f.finish().expect("close");
+    let file = File::from_source(sink.bytes()).expect("open");
     let read: Vec<Every> = file
         .tree("t")
         .expect("tree")

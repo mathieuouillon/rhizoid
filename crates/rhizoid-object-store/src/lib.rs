@@ -9,8 +9,8 @@
 //!
 //! let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 //! let source = ObjectStoreSource::open(store, "uproot_trees.root")?;   // coalesced and cached
-//! let file = rhizoid_io::File::from_source(source, rhizoid_io::ReadOptions::default())?;
-//! assert_eq!(file.tree("events")?.num_entries(), 1001);
+//! let file = rhizoid_io::File::from_source(source)?;
+//! assert_eq!(file.tree("events")?.len(), 1001);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!

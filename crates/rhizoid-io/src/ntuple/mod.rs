@@ -17,7 +17,7 @@
 //! let ntuple = file.rntuple("events")?;
 //! let x: Vec<f64> = ntuple.field::<f64>("x")?.read(..)?;
 //! let jets = ntuple.field::<Jagged<f32>>("jet_pt")?.read(0..10)?;
-//! assert_eq!(x.len(), usize::try_from(ntuple.num_entries()).unwrap_or_default());
+//! assert_eq!(x.len(), usize::try_from(ntuple.len()).unwrap_or_default());
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
 
@@ -448,7 +448,7 @@ impl SyncReadable for RNTuple {
         RNTuple::with_source(self, source)
     }
     fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        self.get_field(name)
+        self.find_field(name)
             .map(|f| RNTuple::plan(self, f.id, runs))
             .unwrap_or_default()
     }
@@ -739,8 +739,13 @@ impl RNTuple {
     }
 
     /// The number of entries.
-    pub fn num_entries(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.inner.entries
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The entry ranges of the clusters.
@@ -760,7 +765,7 @@ impl RNTuple {
 
     /// A field by name; sub-fields of records by dotted path
     /// (`"jet.pt"`).
-    pub fn get_field(&self, path: &str) -> Option<Field<'_>> {
+    pub fn find_field(&self, path: &str) -> Option<Field<'_>> {
         let m = &self.inner.model;
         let mut level: &[u32] = &m.top;
         let mut found = None;
@@ -777,7 +782,7 @@ impl RNTuple {
     }
 
     fn field_or_err(&self, path: &str) -> Result<Field<'_>> {
-        let f = self.get_field(path).ok_or_else(|| {
+        let f = self.find_field(path).ok_or_else(|| {
             Error::new(
                 ErrorKind::NotFound,
                 format!("RNTuple `{}` has no field `{path}`", self.inner.path),
@@ -1732,7 +1737,7 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
         .collect();
     let limits = crate::ReadLimits::untrusted().max_object_bytes(1 << 20);
     let options = crate::ReadOptions::default().limits(limits);
-    let Ok(file) = File::from_source(bytes, options) else {
+    let Ok(file) = options.open_source(bytes) else {
         return;
     };
     let schema = format::Schema {
@@ -1762,7 +1767,7 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
         .map(|f| f.name().to_owned())
         .collect();
     for name in names {
-        let some = ntuple.num_entries().min(64);
+        let some = ntuple.len().min(64);
         for read in [ntuple.read(&name, 0..some), ntuple.read(&name, ..)] {
             if let Ok(Column::Objects(values)) = read {
                 let takes: usize = values.iter().map(|v| streamer::weight(v).bytes).sum();
@@ -1836,7 +1841,7 @@ mod tests {
                     ntuple: &nt,
                     left: Cell::new(left),
                 };
-                let out = reading.column(field.id, 0..nt.num_entries());
+                let out = reading.column(field.id, 0..nt.len());
                 out.map(|_| left - reading.left.get())
             };
             let takes = within(u64::MAX).expect("read");
@@ -1924,7 +1929,7 @@ mod tests {
                 ntuple: &ntuple,
                 left: Cell::new(u64::MAX),
             };
-            let id = ntuple.get_field(name).expect(name).id;
+            let id = ntuple.find_field(name).expect(name).id;
             reading.column(id, range).expect(name);
             usize::try_from(u64::MAX - reading.left.get()).expect("small")
         };

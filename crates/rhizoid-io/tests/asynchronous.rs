@@ -15,7 +15,7 @@ use rhizoid_io::asynchronous::{AsyncReadable, AsyncSource, BatchStream};
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::io::{Coalesce, Counted, Inline};
 use rhizoid_io::tree::{Batch, BatchSize, EntrySelection};
-use rhizoid_io::{AsyncFile, Compression, File, ReadOptions, Row, Value, WriteOptions};
+use rhizoid_io::{AsyncFile, Compression, File, Row, Value, WriteOptions};
 
 const FIXTURES: [&str; 3] = [
     "uproot_trees.root",
@@ -88,7 +88,7 @@ fn fingerprint(file: &File) -> Vec<String> {
             c if is_tree(c) => {
                 let tree = file.tree(&name).expect("tree");
                 for b in tree.readable_branches() {
-                    let col = tree.read(b.name(), 0..b.num_entries().min(ENTRIES));
+                    let col = tree.read(b.name(), 0..b.len().min(ENTRIES));
                     out.push(format!(
                         "{}: {:?}",
                         b.name(),
@@ -99,7 +99,7 @@ fn fingerprint(file: &File) -> Vec<String> {
             "ROOT::RNTuple" => {
                 let nt = file.rntuple(&name).expect("rntuple");
                 for f in nt.fields() {
-                    let col = nt.read(f.name(), 0..nt.num_entries().min(ENTRIES));
+                    let col = nt.read(f.name(), 0..nt.len().min(ENTRIES));
                     out.push(format!(
                         "{}: {:?}",
                         f.name(),
@@ -127,7 +127,7 @@ async fn fingerprint_async<S: AsyncSource>(file: &AsyncFile<S>) -> Vec<String> {
             c if is_tree(c) => {
                 let tree = file.tree(&name).await.expect("tree");
                 for b in tree.readable_branches() {
-                    let col = tree.read(b.name(), 0..b.num_entries().min(ENTRIES)).await;
+                    let col = tree.read(b.name(), 0..b.len().min(ENTRIES)).await;
                     out.push(format!(
                         "{}: {:?}",
                         b.name(),
@@ -138,7 +138,7 @@ async fn fingerprint_async<S: AsyncSource>(file: &AsyncFile<S>) -> Vec<String> {
             "ROOT::RNTuple" => {
                 let nt = file.rntuple(&name).await.expect("rntuple");
                 for f in nt.fields() {
-                    let col = nt.read(f.name(), 0..nt.num_entries().min(ENTRIES)).await;
+                    let col = nt.read(f.name(), 0..nt.len().min(ENTRIES)).await;
                     out.push(format!(
                         "{}: {:?}",
                         f.name(),
@@ -207,16 +207,19 @@ struct Jets {
 fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
     let path = std::env::temp_dir().join(format!("rhizoid-async-{}.root", std::process::id()));
     let options = WriteOptions::default().compression(Compression::NONE);
-    rhizoid_io::create_with(&path, options, |f| {
-        let mut w = f.tree::<Jets>("t")?;
-        w.extend(&[
-            Jets { pt: vec![1.0, 2.0] },
-            Jets { pt: vec![] },
-            Jets { pt: vec![3.0] },
-        ])?;
-        w.finish()
-    })
-    .expect("write");
+    options
+        .create(&path)
+        .expect("open")
+        .scope(|f| {
+            let mut w = f.tree::<Jets>("t")?;
+            w.extend(&[
+                Jets { pt: vec![1.0, 2.0] },
+                Jets { pt: vec![] },
+                Jets { pt: vec![3.0] },
+            ])?;
+            w.finish()
+        })
+        .expect("write");
     let mut bytes = std::fs::read(&path).expect("read");
     let tree: rhizoid_io::DynObject = File::open(&path).expect("open").get("t").expect("t");
     std::fs::remove_file(&path).expect("remove");
@@ -240,7 +243,7 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
         .expect("in the tree object");
     bytes[at..at + 8].copy_from_slice(&1_000_000_i64.to_be_bytes());
 
-    let sync = File::from_source(bytes.clone(), ReadOptions::default()).expect("open");
+    let sync = File::from_source(bytes.clone()).expect("open");
     let t = sync.tree("t").expect("tree");
     let want = t
         .branch::<Jagged<f32>>("pt")
@@ -256,9 +259,9 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
         block_on(t.read("n", ..)).expect_err("the counter").kind(),
         counter
     );
-    let mut batches = t.reader().projection(["pt"]).expect("pt").build();
+    let mut batches = t.reader().projection(["pt"]).build().expect("reader");
     let batch = next(&mut batches).expect("a batch").expect("read");
-    assert_eq!(batch.num_entries(), 3);
+    assert_eq!(batch.len(), 3);
 }
 
 /// Recovering a file walks its records, however small: the walk reads ahead
@@ -271,7 +274,7 @@ fn recovery_takes_few_requests() {
     // The first record, then 20000 gaps of one byte.
     let mut bytes = whole[..first].to_vec();
     bytes.resize(first + 20_000, 0xFF);
-    let sync = File::from_source(bytes.clone(), ReadOptions::default()).expect("sync");
+    let sync = File::from_source(bytes.clone()).expect("sync");
     let source = Counted::new(bytes);
     let stats = source.stats_handle();
     let file = block_on(File::open_async(source)).expect("async");
@@ -304,7 +307,7 @@ fn a_column_is_one_request() {
                 let tree = block_on(file.tree(&k.1)).expect("tree");
                 for b in tree.readable_branches() {
                     let before = stats().calls;
-                    let n = b.num_entries().min(ENTRIES);
+                    let n = b.len().min(ENTRIES);
                     if block_on(tree.read(b.name(), 0..n)).is_ok() {
                         let calls = stats().calls - before;
                         assert!(calls <= 1, "{name}: {} took {calls} requests", b.name());
@@ -314,7 +317,7 @@ fn a_column_is_one_request() {
                 let nt = block_on(file.rntuple(&k.1)).expect("rntuple");
                 for f in nt.fields() {
                     let before = stats().calls;
-                    let n = nt.num_entries().min(ENTRIES);
+                    let n = nt.len().min(ENTRIES);
                     if block_on(nt.read(f.name(), 0..n)).is_ok() {
                         let calls = stats().calls - before;
                         assert!(calls <= 1, "{name}: {} took {calls} requests", f.name());
@@ -347,32 +350,24 @@ fn streams_match_the_sync_reader() {
             if is_tree(&class) {
                 let tree = sync.tree(&key).expect("tree");
                 let atree = block_on(file.tree(&key)).expect("tree");
-                let n = tree.num_entries();
+                let n = tree.len();
                 let selection =
                     EntrySelection::from_ranges([0..n.min(150), n / 2..n.min(n / 2 + 300)]);
                 for size in sizes {
-                    let builder = || {
-                        tree.reader()
-                            .selection(selection.clone())
-                            .expect("sel")
-                            .batch_size(size)
-                    };
-                    let abuilder = || {
-                        atree
-                            .reader()
-                            .selection(selection.clone())
-                            .expect("sel")
-                            .batch_size(size)
-                    };
-                    let expected: Vec<String> =
-                        builder().build().map(|b| format!("{b:?}")).collect();
-                    let mut stream = abuilder().build();
+                    let builder = || tree.reader().selection(selection.clone()).batch_size(size);
+                    let abuilder = || atree.reader().selection(selection.clone()).batch_size(size);
+                    let expected: Vec<String> = builder()
+                        .build()
+                        .expect("reader")
+                        .map(|b| format!("{b:?}"))
+                        .collect();
+                    let mut stream = abuilder().build().expect("reader");
                     let mut got = Vec::new();
                     while let Some(b) = next(&mut stream) {
                         got.push(format!("{b:?}"));
                     }
                     assert_eq!(got, expected, "{name}:{key} stream");
-                    let mut stream = abuilder().build();
+                    let mut stream = abuilder().build().expect("reader");
                     let mut got = Vec::new();
                     while let Some(c) = block_on(stream.next_cluster()).expect("fetch") {
                         got.push(format!("{:?}", c.decode()));
@@ -382,31 +377,24 @@ fn streams_match_the_sync_reader() {
             } else if class == "ROOT::RNTuple" {
                 let nt = sync.rntuple(&key).expect("rntuple");
                 let ant = block_on(file.rntuple(&key)).expect("rntuple");
-                let n = nt.num_entries();
+                let n = nt.len();
                 let selection =
                     EntrySelection::from_ranges([0..n.min(150), n / 2..n.min(n / 2 + 300)]);
                 for size in sizes {
-                    let builder = || {
-                        nt.reader()
-                            .selection(selection.clone())
-                            .expect("sel")
-                            .batch_size(size)
-                    };
-                    let abuilder = || {
-                        ant.reader()
-                            .selection(selection.clone())
-                            .expect("sel")
-                            .batch_size(size)
-                    };
-                    let expected: Vec<String> =
-                        builder().build().map(|b| format!("{b:?}")).collect();
-                    let mut stream = abuilder().build();
+                    let builder = || nt.reader().selection(selection.clone()).batch_size(size);
+                    let abuilder = || ant.reader().selection(selection.clone()).batch_size(size);
+                    let expected: Vec<String> = builder()
+                        .build()
+                        .expect("reader")
+                        .map(|b| format!("{b:?}"))
+                        .collect();
+                    let mut stream = abuilder().build().expect("reader");
                     let mut got = Vec::new();
                     while let Some(b) = next(&mut stream) {
                         got.push(format!("{b:?}"));
                     }
                     assert_eq!(got, expected, "{name}:{key} stream");
-                    let mut stream = abuilder().build();
+                    let mut stream = abuilder().build().expect("reader");
                     let mut got = Vec::new();
                     while let Some(c) = block_on(stream.next_cluster()).expect("fetch") {
                         got.push(format!("{:?}", c.decode()));
@@ -512,7 +500,7 @@ fn every_async_accessor_matches_sync() {
                         s.tree(&key).expect("tree"),
                     );
                     assert_eq!((t.name(), t.title()), (st.name(), st.title()));
-                    assert_eq!(t.num_entries(), st.num_entries());
+                    assert_eq!(t.len(), st.len());
                     assert_eq!(t.clusters(), st.clusters());
                     let names = |b: &[rhizoid_io::tree::Branch]| -> Vec<String> {
                         b.iter().map(|b| b.name().to_owned()).collect()
@@ -531,7 +519,7 @@ fn every_async_accessor_matches_sync() {
                         readable
                     );
                     if let Some(first) = readable.first() {
-                        assert!(t.get_branch(first).is_some());
+                        assert!(t.find_branch(first).is_some());
                         assert_eq!(
                             block_on(t.read(first, ..)).expect("read"),
                             st.read(first, ..).expect("read"),
@@ -550,7 +538,7 @@ fn every_async_accessor_matches_sync() {
                         (sn.name(), sn.description(), sn.written_by())
                     );
                     assert_eq!(n.format_version(), sn.format_version());
-                    assert_eq!(n.num_entries(), sn.num_entries());
+                    assert_eq!(n.len(), sn.len());
                     assert_eq!(n.clusters(), sn.clusters());
                     let fields: Vec<(String, String)> = sn
                         .fields()
@@ -566,7 +554,7 @@ fn every_async_accessor_matches_sync() {
                     );
                     if let Some((first, ty)) = fields.first() {
                         assert_eq!(
-                            n.get_field(first).map(|f| f.type_name().to_owned()),
+                            n.find_field(first).map(|f| f.type_name().to_owned()),
                             Some(ty.clone())
                         );
                         assert_eq!(
@@ -598,7 +586,7 @@ fn async_handles_are_send() {
     let read = tree.read("f32", ..);
     send(&read);
     block_on(read).expect("read");
-    let mut stream = tree.reader().build();
+    let mut stream = tree.reader().build().expect("reader");
     let cluster = stream.next_cluster();
     send(&cluster);
     let reader = block_on(cluster).expect("fetch").expect("one cluster");
@@ -606,7 +594,7 @@ fn async_handles_are_send() {
     let batch = std::thread::spawn(move || reader.decode())
         .join()
         .expect("thread");
-    assert!(batch.expect("decode").num_entries() > 0);
+    assert!(!batch.expect("decode").is_empty());
 }
 
 mod broken {
@@ -634,7 +622,7 @@ mod broken {
                 }
             }
             bytes.truncate(bytes.len().saturating_sub(cut));
-            let sync = File::from_source(bytes.clone(), ReadOptions::default())
+            let sync = File::from_source(bytes.clone())
                 .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
             let r#async = block_on(File::open_async(bytes))
                 .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));

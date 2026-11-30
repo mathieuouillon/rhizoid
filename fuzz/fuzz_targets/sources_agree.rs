@@ -48,7 +48,7 @@ fn fingerprint(file: &File) -> String {
         if matches!(class.as_str(), "TTree" | "TNtuple" | "TNtupleD")
             && let Ok(t) = file.tree(&path)
         {
-            let n = t.num_entries().min(MAX_ENTRIES);
+            let n = t.len().min(MAX_ENTRIES);
             for b in t.readable_branches() {
                 let _ = writeln!(
                     s,
@@ -81,7 +81,7 @@ async fn fingerprint_async(file: &AsyncFile) -> String {
         if matches!(class.as_str(), "TTree" | "TNtuple" | "TNtupleD")
             && let Ok(t) = file.tree(&path).await
         {
-            let n = t.num_entries().min(MAX_ENTRIES);
+            let n = t.len().min(MAX_ENTRIES);
             let names: Vec<String> = t
                 .readable_branches()
                 .iter()
@@ -97,7 +97,8 @@ async fn fingerprint_async(file: &AsyncFile) -> String {
 }
 
 fn open(source: impl ReadAt + 'static) -> Option<String> {
-    File::from_source(source, untrusted())
+    untrusted()
+        .open_source(source)
         .ok()
         .map(|f| fingerprint(&f))
 }
@@ -114,7 +115,7 @@ fuzz_target!(|data: &[u8]| {
         plain,
         "through the coalescing source"
     );
-    let async_file = block_on(File::open_async_with(data.to_vec(), untrusted()));
+    let async_file = block_on(untrusted().open_async(data.to_vec()));
     let fingerprint = async_file.ok().map(|f| block_on(fingerprint_async(&f)));
     // The async API stops reads that need too many dependent requests.
     let too_many = fingerprint

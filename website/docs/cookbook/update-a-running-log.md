@@ -25,7 +25,7 @@ fn append(path: &str, samples: &[Sample]) -> rhizoid_io::Result<()> {
     })
 }
 
-rhizoid_io::create_with("log.root", WriteOptions::default(), |f| {
+WriteOptions::new().create("log.root")?.scope(|f| {
     f.tree::<Sample>("samples")?.finish()
 })?;
 
@@ -36,7 +36,7 @@ for minute in 0..5_u64 {
 }
 
 let tree = File::open("log.root")?.tree("samples")?;
-assert_eq!(tree.num_entries(), 300);
+assert_eq!(tree.len(), 300);
 let times = tree.branch::<u64>("time")?.read(..)?;
 assert!(times.windows(2).all(|w| w[0] < w[1]));
 # std::env::set_current_dir(std::env::temp_dir())?;

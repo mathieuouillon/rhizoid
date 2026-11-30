@@ -72,10 +72,9 @@ fn readers_with_selections_convert_too() {
     let reader = tree
         .reader()
         .projection("f64")
-        .expect("p")
         .selection(10..20)
-        .expect("s")
-        .build();
+        .build()
+        .expect("reader");
     let batches: Vec<_> = RecordBatches::from(reader)
         .collect::<rhizoid_io::Result<_>>()
         .expect("read");
@@ -149,9 +148,7 @@ fn corpus_converts() {
         for name in ntuples {
             let nt = file.rntuple(&name).expect("rntuple");
             for f in nt.fields() {
-                let col = nt
-                    .read(f.name(), 0..nt.num_entries().min(50))
-                    .expect("read");
+                let col = nt.read(f.name(), 0..nt.len().min(50)).expect("read");
                 match to_arrow(&col) {
                     Ok(a) => {
                         assert_eq!(a.len(), col.len(), "{}", f.name());
@@ -164,7 +161,7 @@ fn corpus_converts() {
         for name in names {
             let tree = file.tree(&name).expect("tree");
             for b in tree.readable_branches() {
-                let col = match tree.read(b.name(), 0..b.num_entries().min(50)) {
+                let col = match tree.read(b.name(), 0..b.len().min(50)) {
                     Ok(c) => c,
                     Err(e) if e.kind() == ErrorKind::Unsupported => {
                         unsupported.push(format!("{}: {e}", b.name()));

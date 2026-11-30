@@ -72,7 +72,7 @@ of a tree or of an `RNTuple`:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data/uproot_rntuple.root"), "nt.root")?;
 let nt = rhizoid_io::File::open("nt.root")?.rntuple("events")?;
-for batch in nt.reader().projection(["x", "label"])?.build() {
+for batch in nt.reader().projection(["x", "label"]).build()? {
     let rb = rhizoid_arrow::to_record_batch(&batch?)?;
     assert_eq!(rb.num_columns(), 2);
 }

@@ -10,10 +10,10 @@
 //!
 //! // Entries 0..10 and 590..610 of two branches, one batch per cluster.
 //! let selection = EntrySelection::from_ranges([0..10, 590..610]);
-//! for batch in tree.reader().projection(["f32", "jet_pt"])?.selection(selection)?.build() {
+//! for batch in tree.reader().projection(["f32", "jet_pt"]).selection(selection).build()? {
 //!     let batch = batch?;
 //!     let f32s: Vec<f32> = batch.get::<f32>("f32")?;
-//!     assert_eq!(f32s.len(), batch.num_entries());
+//!     assert_eq!(f32s.len(), batch.len());
 //! }
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
@@ -391,11 +391,16 @@ pub struct Batch {
 
 impl Batch {
     /// The number of entries.
-    pub fn num_entries(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.entries
             .iter()
             .map(|r| usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
             .sum()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The entry numbers held, as runs.
@@ -439,8 +444,9 @@ impl Batch {
 
 /// Configures a read of several columns (branches of a [`Tree`], fields of
 /// an [`RNTuple`]) over a selection of entries; made by [`Tree::reader`]
-/// and [`RNTuple::reader`], and by their async twins. Projection and
-/// selection are checked when they are set.
+/// and [`RNTuple::reader`], and by their async twins. Its steps never fail:
+/// a projection or a selection the tree does not bear out is reported by
+/// the call that ends the chain (`build`, `rows`, `par_batches`).
 ///
 /// One builder serves sync and async reading (as parquet's
 /// `ArrowReaderBuilder` does): the setters exist once, and `build` gives an
@@ -454,6 +460,8 @@ pub struct ReaderBuilder<H> {
     batch_size: BatchSize,
     offset: u64,
     limit: Option<u64>,
+    /// The first step that failed, reported when the reader is built.
+    failed: Option<Arc<Error>>,
 }
 
 /// The reader builder of a [`Tree`] (or, with `H`, of an async tree).
@@ -507,7 +515,7 @@ impl sealed::Sealed for Tree {}
 
 impl Readable for Tree {
     fn num_entries_(&self) -> u64 {
-        self.num_entries()
+        self.len()
     }
     fn clusters_(&self) -> &[Range<u64>] {
         self.clusters()
@@ -552,7 +560,7 @@ impl SyncReadable for Tree {
         Tree::with_source(self, source)
     }
     fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        self.get_branch(name)
+        self.find_branch(name)
             .map(|b| Tree::plan(self, b, runs))
             .unwrap_or_default()
     }
@@ -583,42 +591,62 @@ impl<H: Readable> ReaderBuilder<H> {
             batch_size: BatchSize::Cluster,
             offset: 0,
             limit: None,
+            failed: None,
+        }
+    }
+
+    /// Applies a step that may fail, unless one has failed already: its
+    /// error is kept for the end of the chain.
+    fn step(mut self, step: impl FnOnce(&mut Self) -> Result<()>) -> Self {
+        if self.failed.is_none()
+            && let Err(e) = step(&mut self)
+        {
+            self.failed = Some(Arc::new(e));
+        }
+        self
+    }
+
+    /// The builder, or the error of the first step that failed.
+    pub(crate) fn checked(self) -> Result<Self> {
+        match &self.failed {
+            Some(e) => Err(e.replicate()),
+            None => Ok(self),
         }
     }
 
     /// Which columns to read: branch names for a tree (a group stands for
     /// its sub-branches), field names for an `RNTuple`.
     ///
-    /// # Errors
-    ///
-    /// `NotFound` for an unknown column; `Unsupported` for one this version
-    /// cannot read.
-    pub fn projection(mut self, projection: impl Into<Projection>) -> Result<Self> {
-        let Some(names) = projection.into().names else {
-            self.columns = self.handle.every_column();
-            return Ok(self);
-        };
-        let mut out: Vec<String> = Vec::new();
-        for name in &names {
-            for c in self.handle.expand(name)? {
-                if !out.contains(&c) {
-                    out.push(c);
+    /// An unknown column (`NotFound`), or one this version cannot read
+    /// (`Unsupported`), is reported when the reader is built.
+    pub fn projection(self, projection: impl Into<Projection>) -> Self {
+        let projection = projection.into();
+        self.step(|b| {
+            let Some(names) = projection.names else {
+                b.columns = b.handle.every_column();
+                return Ok(());
+            };
+            let mut out: Vec<String> = Vec::new();
+            for name in &names {
+                for c in b.handle.expand(name)? {
+                    if !out.contains(&c) {
+                        out.push(c);
+                    }
                 }
             }
-        }
-        self.columns = out;
-        Ok(self)
+            b.columns = out;
+            Ok(())
+        })
     }
 
-    /// Which entries to read.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` if it selects entries the tree or `RNTuple` does not
-    /// have.
-    pub fn selection(mut self, selection: impl Into<EntrySelection>) -> Result<Self> {
-        self.selection = selection.into().resolve(self.handle.num_entries_())?;
-        Ok(self)
+    /// Which entries to read. A selection of entries the tree or `RNTuple`
+    /// does not have (`InvalidInput`) is reported when the reader is built.
+    pub fn selection(self, selection: impl Into<EntrySelection>) -> Self {
+        let selection = selection.into();
+        self.step(|b| {
+            b.selection = selection.resolve(b.handle.num_entries_())?;
+            Ok(())
+        })
     }
 
     /// How many entries a batch holds. The default is one cluster.
@@ -648,28 +676,31 @@ impl<H: Readable> ReaderBuilder<H> {
     /// each field can read its column. For tuples, see
     /// [`with_row_names`](Self::with_row_names).
     ///
-    /// # Errors
-    ///
-    /// `NotFound` for a missing column; `TypeMismatch` if a field cannot
-    /// read its column; `InvalidInput` if `R` names no columns (a tuple).
-    pub fn with_row<R: Row>(self) -> Result<Self> {
+    /// Reported when the reader is built: `NotFound` for a missing column;
+    /// `TypeMismatch` if a field cannot read its column; `InvalidInput` if
+    /// `R` names no columns (a tuple).
+    pub fn with_row<R: Row>(self) -> Self {
         let names = R::__names();
         if names.is_empty() {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "a tuple row names no columns: use `rows_of` with the names",
-            ));
+            return self.step(|_| {
+                Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "a tuple row names no columns: use `rows_of` with the names",
+                ))
+            });
         }
         self.with_row_names::<R>(&names)
     }
 
     /// As [`with_row`](Self::with_row), with the columns named here.
     ///
-    /// # Errors
-    ///
-    /// As [`with_row`](Self::with_row), and `InvalidInput` if there are
-    /// not as many names as fields.
-    pub fn with_row_names<R: Row>(mut self, names: &[&str]) -> Result<Self> {
+    /// Reported when the reader is built: as [`with_row`](Self::with_row),
+    /// and `InvalidInput` if there are not as many names as fields.
+    pub fn with_row_names<R: Row>(self, names: &[&str]) -> Self {
+        self.step(|b| b.set_row_names::<R>(names))
+    }
+
+    fn set_row_names<R: Row>(&mut self, names: &[&str]) -> Result<()> {
         if names.len() != R::__WIDTH {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -700,7 +731,7 @@ impl<H: Readable> ReaderBuilder<H> {
             })?;
         }
         self.columns = columns;
-        Ok(self)
+        Ok(())
     }
 
     /// The handle, the columns and the runs of each batch.
@@ -772,13 +803,20 @@ macro_rules! sync_build {
     ($handle:ty) => {
         impl ReaderBuilder<$handle> {
             /// The reader: an iterator of batches, read on demand.
-            pub fn build(self) -> Reader<$handle> {
-                let (handle, columns, plan) = self.into_plan();
-                Reader {
+            ///
+            /// # Errors
+            ///
+            /// The error of the first step that failed: `NotFound` or
+            /// `Unsupported` for a column of the projection,
+            /// `InvalidInput` for a selection of entries that are not
+            /// there, `TypeMismatch` for a row that cannot read a column.
+            pub fn build(self) -> Result<Reader<$handle>> {
+                let (handle, columns, plan) = self.checked()?.into_plan();
+                Ok(Reader {
                     handle,
                     columns,
                     plan: plan.into_iter(),
-                }
+                })
             }
 
             /// Typed rows: the columns `R` names, entry by entry, read one
@@ -788,7 +826,7 @@ macro_rules! sync_build {
             ///
             /// As [`with_row`](Self::with_row).
             pub fn rows<R: Row>(self) -> Result<Rows<$handle, R>> {
-                Ok(Rows::new(self.with_row::<R>()?.build()))
+                Ok(Rows::new(self.with_row::<R>().build()?))
             }
 
             /// Typed rows of a tuple of fields, read from the named columns:
@@ -801,19 +839,24 @@ macro_rules! sync_build {
                 self,
                 names: [&str; N],
             ) -> Result<Rows<$handle, R>> {
-                Ok(Rows::new(self.with_row_names::<R>(&names)?.build()))
+                Ok(Rows::new(self.with_row_names::<R>(&names).build()?))
             }
 
             /// The batches, read in parallel on the current rayon pool, in
             /// order.
+            ///
+            /// # Errors
+            ///
+            /// As [`build`](Self::build).
             #[cfg(feature = "rayon")]
             pub fn par_batches(
                 self,
-            ) -> impl rayon::iter::IndexedParallelIterator<Item = Result<Batch>> {
+            ) -> Result<impl rayon::iter::IndexedParallelIterator<Item = Result<Batch>>> {
                 use rayon::iter::{IntoParallelIterator, ParallelIterator};
-                let (handle, columns, plan) = self.into_plan();
-                plan.into_par_iter()
-                    .map(move |runs| read_batch(&handle, &columns, runs))
+                let (handle, columns, plan) = self.checked()?.into_plan();
+                Ok(plan
+                    .into_par_iter()
+                    .map(move |runs| read_batch(&handle, &columns, runs)))
             }
         }
     };

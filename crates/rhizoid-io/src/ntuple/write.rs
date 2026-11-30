@@ -45,6 +45,7 @@ fn too_large() -> Error {
 #[derive(Clone, Debug)]
 pub struct RNTupleOptions {
     description: String,
+    names: Option<Vec<String>>,
     cluster_bytes: usize,
     page_bytes: usize,
 }
@@ -53,6 +54,7 @@ impl Default for RNTupleOptions {
     fn default() -> Self {
         Self {
             description: String::new(),
+            names: None,
             cluster_bytes: 64 << 20,
             page_bytes: 1 << 20,
         }
@@ -60,6 +62,26 @@ impl Default for RNTupleOptions {
 }
 
 impl RNTupleOptions {
+    /// The default options: no description, clusters of 64 MiB, pages of
+    /// 1 MiB, the fields named after the row's.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Names the fields, one for each field of the row, in order: what a
+    /// tuple row needs, having no field names.
+    #[must_use]
+    pub fn field_names<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+        self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// The field names given, taken out.
+    pub(crate) fn take_names(&mut self) -> Option<Vec<String>> {
+        self.names.take()
+    }
+
     /// Sets the description. The default is empty.
     #[must_use]
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -832,8 +854,8 @@ fn anchor(header: Written, footer: Written) -> Vec<u8> {
 }
 
 /// Writes rows of `R` to an `RNTuple`, from
-/// [`FileScope::rntuple`](crate::FileScope::rntuple) or
-/// [`WritableFile::rntuple`](crate::WritableFile::rntuple).
+/// [`FileWriter::rntuple`](crate::FileWriter::rntuple) or
+/// [`FileWriter::rntuple`](crate::FileWriter::rntuple).
 ///
 /// Entries are buffered and written a cluster at a time; with the `rayon`
 /// feature, a cluster's pages are compressed in parallel. The `RNTuple` is
@@ -859,7 +881,7 @@ fn anchor(header: Written, footer: Written) -> Vec<u8> {
 ///     w.finish()
 /// })?;
 /// let ntuple = rhizoid_io::File::open(&path)?.rntuple("Events")?;
-/// assert_eq!(ntuple.num_entries(), 3);
+/// assert_eq!(ntuple.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
 pub struct RNTupleWriter<'a, R> {
@@ -926,8 +948,14 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
 
     /// The number of entries appended.
     #[must_use]
-    pub fn entries(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.state.as_ref().map_or(0, |s| s.entries)
+    }
+
+    /// Whether no entries were appended.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Writes the last cluster, the page list, the footer and the anchor.
@@ -974,18 +1002,19 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("pages.root");
         let n: u64 = 20_000;
-        let mut f = WritableFile::create(&path).expect("create");
-        let names = ["i", "b", "x"].map(str::to_owned);
-        let options = RNTupleOptions::default().page_bytes(1000);
-        let mut w =
-            RNTupleWriter::<(i32, bool, f64)>::new(Target::file(&mut f, 0), "t", &names, options)
-                .expect("rntuple");
+        let f = crate::FileWriter::create(&path).expect("create");
+        let options = RNTupleOptions::new()
+            .page_bytes(1000)
+            .field_names(["i", "b", "x"]);
+        let mut w = f
+            .rntuple_with::<(i32, bool, f64)>("t", options)
+            .expect("rntuple");
         for i in 0..n {
             w.fill(&(i32::try_from(i).unwrap_or(0), i % 3 == 0, 0.5))
                 .expect("fill");
         }
         w.finish().expect("finish");
-        f.close().expect("close");
+        f.finish().expect("close");
         let m = meta(&path);
         assert_eq!(m.clusters.len(), 1);
         let columns = &m.header.schema.columns;
@@ -1174,12 +1203,12 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("ours.root");
         crate::create(&path, |f| {
-            let mut w = f.rntuple_of::<Every, 14>(
+            let mut w = f.rntuple_with::<Every>(
                 "t",
-                [
+                RNTupleOptions::new().field_names([
                     "b", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "xyz",
                     "jag", "str",
-                ],
+                ]),
             )?;
             for i in 0..20 {
                 w.fill(&every(i))?;

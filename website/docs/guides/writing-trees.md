@@ -28,7 +28,7 @@ struct Event {
 }
 
 rhizoid_io::create("out.root", |f| {
-    let mut t = f.tree_with::<Event>("events", TreeOptions::default().title("simulated"))?;
+    let mut t = f.tree_with::<Event>("events", TreeOptions::new().title("simulated"))?;
     for i in 0..100_u16 {
         t.fill(&Event {
             run: 7,
@@ -39,7 +39,7 @@ rhizoid_io::create("out.root", |f| {
             label: format!("event {i}"),
         })?;
     }
-    println!("{} entries", t.entries());
+    println!("{} entries", t.len());
     t.finish()
 })?;
 
@@ -87,8 +87,8 @@ rhizoid_io::create("two.root", |f| {
 })?;
 
 let file = File::open("two.root")?;
-assert_eq!(file.tree("Runs")?.num_entries(), 3);
-assert_eq!(file.tree("data/Events")?.num_entries(), 30);
+assert_eq!(file.tree("Runs")?.len(), 3);
+assert_eq!(file.tree("data/Events")?.len(), 30);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

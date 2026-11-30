@@ -4,6 +4,59 @@ All notable changes, per release.
 
 ## Unreleased
 
+### The API, revised
+
+Breaking changes, in a 1.x release: nothing is on crates.io yet. Each
+replaces several ways of doing one thing by one, named as the standard
+library names it.
+
+- **One writer, `FileWriter`,** replaces `WritableFile` and `FileScope`.
+  Its methods take `&self`, so trees and `RNTuple`s are filled side by side
+  without a closure; `mkdir` gives a `DirWriter` as it did in `create`.
+  `DirId` and `put_in` are gone, and `close()` is `finish()`, as for a
+  tree. `create(path, |f| …)` and `update(path, |f| …)` are unchanged, and
+  `FileWriter::scope` is what they do, for a file opened with options.
+
+  | Before | Now |
+  |---|---|
+  | `WritableFile::create(p)` … `f.close()` | `FileWriter::create(p)` … `f.finish()` |
+  | `let d = f.mkdir("a")?; f.put_in(d, "n", &o)` | `f.mkdir("a")?.put("n", &o)` |
+  | `create_with(p, options, body)` | `options.create(p)?.scope(body)` |
+  | `update_with(p, options, body)` | `options.update(p)?.scope(body)` |
+  | `WritableFile::to_sink(sink, name, options)` | `options.to_sink(sink, name)` |
+  | `WritableFile::update_in(source, sink, options)` | `options.update_in(source, sink)` |
+
+- **Options open what they describe,** as `std::fs::OpenOptions` does, and
+  the `_with` functions are gone. Every options type has `new()`.
+
+  | Before | Now |
+  |---|---|
+  | `File::open_with(p, options)` | `options.open(p)` |
+  | `File::from_source(source, ReadOptions::default())` | `File::from_source(source)` |
+  | `File::from_source(source, options)` | `options.open_source(source)` |
+  | `File::open_url_with(url, options)` | `options.open_url(url)` |
+  | `File::open_async_with(source, options)` | `options.open_async(source)` |
+  | `AsyncFile::from_source(source, options)` | `AsyncFile::from_source(source)`, or `options.open_async(source)` |
+
+- **Tuple rows are named in the options:** `tree_of` and `rntuple_of` are
+  `tree_with(name, TreeOptions::new().branch_names([…]))` and
+  `rntuple_with(name, RNTupleOptions::new().field_names([…]))`.
+- **`len()` and `is_empty()`** replace `num_entries()` on `Tree`, `Branch`,
+  `RNTuple`, `Batch` and their async twins, and `entries()` on
+  `TreeWriter` and `RNTupleWriter`. (A histogram's `entries()` is a stored
+  statistic, and stays.)
+- **`find_branch` and `find_field`** replace `get_branch` and `get_field`.
+- **The steps of a reader builder do not fail:** `projection`, `selection`,
+  `with_row` and `with_row_names` return the builder, and `build()` (now a
+  `Result`, as `par_batches()` is) reports the first that failed:
+  `tree.reader().projection(["x"]).selection(..10).build()?`.
+- **Added:** `Hist1::get(i)`, `Hist2::get(ix, iy)` and `Hist3::get(ix, iy,
+  iz)`, one in-range cell; `Directory::walk()`, a directory and every
+  directory under it; `File::contains(path)` and `Directory::contains`.
+
+### Fixes
+
+
 - **Fixed — a crafted file that exhausted the reader on `File::open`:** an
   unclosed file whose tail is gap markers was recovered a step for each
   marker, each kept: a 32 MB file took 3.6 GB and ten seconds. A gap shorter

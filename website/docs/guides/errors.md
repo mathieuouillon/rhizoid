@@ -45,7 +45,7 @@ let offset = {
 let mut bytes = std::fs::read("hists.root")?;
 bytes[offset] ^= 0xFF;
 
-let file = File::from_source(bytes, rhizoid_io::ReadOptions::default())?;
+let file = File::from_source(bytes)?;
 let e = file.get_dyn("h1d").unwrap_err();
 println!("{e}");                                   // names the object
 println!("{:?} {:?}", e.object_path(), e.offset());

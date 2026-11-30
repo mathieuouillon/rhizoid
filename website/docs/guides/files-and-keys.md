@@ -30,9 +30,9 @@ several times.
 | To open | Use |
 |---|---|
 | a local path | `File::open(path)` |
-| with options | `File::open_with(path, options)` |
+| with options | `options.open(path)` |
 | a URL (`https://`, `root://`) | `File::open_url(url)`, [remote files](remote-files.md) |
-| bytes, or your own source | `File::from_source(source, options)` |
+| bytes, or your own source | `options.open_source(source)` |
 | asynchronously | `File::open_async(source)`, [async](async.md) |
 
 Bytes in memory are a source, so a file that arrived in a message needs no
@@ -46,7 +46,7 @@ temporary file:
 use rhizoid_io::{File, ReadOptions};
 
 let bytes: Vec<u8> = std::fs::read("run.root")?;
-let file = File::from_source(bytes, ReadOptions::default())?;
+let file = File::from_source(bytes)?;
 assert!(file.keys().count() > 0);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -139,11 +139,11 @@ use rhizoid_io::{Compression, WriteOptions};
 
 let h = Hist1::<f32>::new("h", "", Axis::uniform(10, 0.0, 1.0)?);
 
-let options = WriteOptions::default()
+let options = WriteOptions::new()
     .title("calibration, run 2")
     .compression(Compression::zstd::<5>());
 
-rhizoid_io::create_with("calib.root", options, |f| {
+options.create("calib.root")?.scope(|f| {
     f.put("h", &h)?;
     let dir = f.mkdir("run2/ecal")?;        // makes `run2` too
     assert_eq!(dir.path(), "run2/ecal");
@@ -186,24 +186,36 @@ assert_eq!(rhizoid_io::File::open("half.root")?.keys().count(), 1);
 
 ### Without a closure
 
-[`WritableFile`](pathname:///rhizoid/api/rhizoid_io/struct.WritableFile.html)
-is the same thing as a value, for a writer kept in a struct. You must call
-`close`: a dropped `WritableFile` is a file that was not closed.
+[`FileWriter`](pathname:///rhizoid/api/rhizoid_io/struct.FileWriter.html)
+is what the closure is given, and it can be held as a value: for a writer
+kept in a struct, or one that outlives a function. Its methods take `&self`,
+so several trees are filled side by side. You must call `finish`: a dropped
+`FileWriter` is a file that was not closed (or an update that was not
+committed).
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::WritableFile;
+use rhizoid_io::FileWriter;
 use rhizoid_io::objects::Named;
 
-let mut out = WritableFile::create("plain.root")?;
+let out = FileWriter::create("plain.root")?;
 out.put("a", &Named::new("a", "top"))?;
 let sub = out.mkdir("sub")?;
-out.put_in(sub, "b", &Named::new("b", "below"))?;
-out.close()?;
+sub.put("b", &Named::new("b", "below"))?;
+out.finish()?;
 
-assert!(rhizoid_io::File::open("plain.root")?.get_dyn("sub/b").is_ok());
+let file = rhizoid_io::File::open("plain.root")?;
+assert!(file.contains("sub/b") && !file.contains("sub/c"));
+
+// Every directory, parents first.
+for dir in file.root().walk() {
+    let dir = dir?;
+    for key in dir.keys() {
+        println!("{}/{} ({})", dir.path(), key.name(), key.class_name());
+    }
+}
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -223,7 +235,7 @@ use rhizoid_io::WriteOptions;
 use rhizoid_io::objects::Named;
 
 for name in ["one.root", "two.root"] {
-    rhizoid_io::create_with(name, WriteOptions::default().reproducible(true), |f| {
+    WriteOptions::new().reproducible(true).create(name)?.scope(|f| {
         f.put("n", &Named::new("n", "same"))
     })?;
 }
@@ -272,9 +284,9 @@ recovers it by walking the records, and says so:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{DiagnosticKind, File, ReadOptions, Strictness, WritableFile};
+use rhizoid_io::{DiagnosticKind, File, ReadOptions, Strictness, FileWriter};
 
-let mut out = WritableFile::create("killed.root")?;
+let out = FileWriter::create("killed.root")?;
 out.put("n", &Named::new("n", "saved"))?;
 drop(out);                                   // not closed
 
@@ -286,8 +298,8 @@ for d in file.diagnostics() {
 assert!(!file.diagnostics().is_empty());
 
 // Strict mode refuses what lenient mode repairs.
-let strict = ReadOptions::default().strictness(Strictness::Strict);
-assert!(File::open_with("killed.root", strict).is_err());
+let strict = ReadOptions::new().strictness(Strictness::Strict);
+assert!(strict.open("killed.root").is_err());
 # let _ = DiagnosticKind::Recovered;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

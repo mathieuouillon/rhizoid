@@ -6,24 +6,24 @@
 
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::rows::{Event, Input, same, write};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 fuzz_target!(|input: Input| {
     let Some((rows, bytes)) = write(&input) else {
         return;
     };
-    let file = File::from_source(bytes, ReadOptions::default()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     assert!(file.check().expect("check").is_ok());
     let back: Vec<Event> = if input.rntuple {
         let nt = file.rntuple("t").expect("rntuple");
-        assert_eq!(nt.num_entries(), rows.len() as u64);
+        assert_eq!(nt.len(), rows.len() as u64);
         nt.rows::<Event>()
             .expect("rows")
             .map(|r| r.expect("row"))
             .collect()
     } else {
         let tree = file.tree("t").expect("tree");
-        assert_eq!(tree.num_entries(), rows.len() as u64);
+        assert_eq!(tree.len(), rows.len() as u64);
         tree.rows::<Event>()
             .expect("rows")
             .map(|r| r.expect("row"))

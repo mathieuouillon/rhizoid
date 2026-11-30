@@ -236,11 +236,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             file: path,
             reproducible,
         } => {
-            rhizoid_io::create_with(
-                &path,
-                WriteOptions::default().reproducible(reproducible),
-                |_f| Ok::<_, rhizoid_io::Error>(()),
-            )?;
+            WriteOptions::new()
+                .reproducible(reproducible)
+                .create(&path)?
+                .finish()?;
             writeln!(out, "wrote {}", path.display())?;
         }
     }
@@ -321,7 +320,7 @@ fn show_tree(out: &mut impl Write, target: &str) -> Result<()> {
         "{} \"{}\": {} entries, {} clusters",
         tree.name(),
         tree.title(),
-        tree.num_entries(),
+        tree.len(),
         tree.clusters().len()
     )?;
     let header = [
@@ -368,7 +367,7 @@ fn show_rntuple(out: &mut impl Write, target: &str) -> Result<()> {
         "{} \"{}\": {} entries, {} clusters, format {version}, written by {}",
         nt.name(),
         nt.description(),
-        nt.num_entries(),
+        nt.len(),
         nt.clusters().len(),
         nt.written_by()
     )?;
@@ -406,7 +405,7 @@ fn scan(
         } else {
             branches
         };
-        (nt.num_entries(), names, Box::new(move |n, r| nt.read(n, r)))
+        (nt.len(), names, Box::new(move |n, r| nt.read(n, r)))
     } else {
         let tree = file.tree(&name)?;
         let names = if branches.is_empty() {
@@ -417,11 +416,7 @@ fn scan(
         } else {
             branches
         };
-        (
-            tree.num_entries(),
-            names,
-            Box::new(move |n, r| tree.read(n, r)),
-        )
+        (tree.len(), names, Box::new(move |n, r| tree.read(n, r)))
     };
     let end = start.saturating_add(count).min(total);
     let start = start.min(end);
@@ -449,7 +444,7 @@ fn describe(out: &mut impl Write, b: &Branch, depth: usize) -> Result<()> {
     let row = branch_row([
         format!("{}{}", "  ".repeat(depth), b.name()),
         ty,
-        b.num_entries().to_string(),
+        b.len().to_string(),
         b.num_baskets().to_string(),
         b.uncompressed_bytes().to_string(),
         b.compressed_bytes().to_string(),

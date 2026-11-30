@@ -530,6 +530,11 @@ impl<T: Cell> Hist1<T> {
         self.0.values.get(1..=n).unwrap_or_default()
     }
 
+    /// The content of in-range bin `i` (from 0), or `None` past the last.
+    pub fn get(&self, i: usize) -> Option<T> {
+        self.values().get(i).copied()
+    }
+
     /// The `nbins + 1` bin edges.
     pub fn edges(&self) -> Vec<f64> {
         self.0.axes[0].edges()
@@ -561,9 +566,20 @@ impl<T: Cell> Hist2<T> {
     }
 
     /// The in-range cells, `x` fastest: cell `(ix, iy)` (from 0) is at
-    /// `ix + nx·iy`.
+    /// `ix + nx·iy`. They are copied out of the stored cells, which have
+    /// under- and overflow on every side; [`get`](Self::get) reads one.
     pub fn values(&self) -> Vec<T> {
         self.0.in_range(&self.0.values)
+    }
+
+    /// The content of in-range cell `(ix, iy)` (from 0), or `None` outside
+    /// the axes.
+    pub fn get(&self, ix: usize, iy: usize) -> Option<T> {
+        let (nx, ny) = (nbins(&self.0.axes[0]), nbins(&self.0.axes[1]));
+        if ix >= nx || iy >= ny {
+            return None;
+        }
+        self.0.values.get((iy + 1) * (nx + 2) + ix + 1).copied()
     }
 }
 
@@ -607,9 +623,24 @@ impl<T: Cell> Hist3<T> {
         &mut self.0.axes[2]
     }
 
-    /// The in-range cells, `x` fastest, then `y`, then `z`.
+    /// The in-range cells, `x` fastest, then `y`, then `z`. They are
+    /// copied out of the stored cells, which have under- and overflow on
+    /// every side; [`get`](Self::get) reads one.
     pub fn values(&self) -> Vec<T> {
         self.0.in_range(&self.0.values)
+    }
+
+    /// The content of in-range cell `(ix, iy, iz)` (from 0), or `None`
+    /// outside the axes.
+    pub fn get(&self, ix: usize, iy: usize, iz: usize) -> Option<T> {
+        let [nx, ny, nz] = [0, 1, 2].map(|a| nbins(&self.0.axes[a]));
+        if ix >= nx || iy >= ny || iz >= nz {
+            return None;
+        }
+        self.0
+            .values
+            .get(((iz + 1) * (ny + 2) + iy + 1) * (nx + 2) + ix + 1)
+            .copied()
     }
 }
 
@@ -686,6 +717,10 @@ mod tests {
         let h = h.with_values_flow(cells).expect("cells");
         // Row by = 1 starts at 5; in-range x are 1..=3.
         assert_eq!(h.values(), [6.0, 7.0, 8.0, 11.0, 12.0, 13.0]);
+        assert_eq!(h.get(0, 0), Some(6.0));
+        assert_eq!(h.get(2, 1), Some(13.0));
+        assert_eq!(h.get(3, 0), None);
+        assert_eq!(h.get(0, 2), None);
         assert!(h.clone().with_values_flow(vec![0.0; 3]).is_err());
         assert!(h.clone().with_sumw2(vec![1.0; 2]).is_err());
         assert!(h.with_sumw2(Vec::new()).is_ok());
@@ -700,6 +735,10 @@ mod tests {
             .expect("cells");
         // Strides 1, 4, 16; in-range indices 1..=2 on each axis.
         assert_eq!(h.values(), [21, 22, 25, 26, 37, 38, 41, 42]);
+        let cells: Vec<Option<i64>> = (0..8).map(|i| h.get(i % 2, (i / 2) % 2, i / 4)).collect();
+        assert_eq!(cells, h.values().into_iter().map(Some).collect::<Vec<_>>());
+        assert_eq!(h.get(2, 0, 0), None);
+        assert_eq!(h.get(0, 0, 2), None);
     }
 
     #[test]

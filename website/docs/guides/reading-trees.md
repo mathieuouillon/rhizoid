@@ -16,7 +16,7 @@ use rhizoid_io::File;
 let file = File::open("events.root")?;
 let tree = file.tree("events")?;
 
-println!("{}: {} entries, {} clusters", tree.name(), tree.num_entries(), tree.clusters().len());
+println!("{}: {} entries, {} clusters", tree.name(), tree.len(), tree.clusters().len());
 for b in tree.branches() {
     match b.interpretation() {
         Ok(i) => println!("{:10} {i:20} {} -> {} bytes", b.name(), b.uncompressed_bytes(), b.compressed_bytes()),

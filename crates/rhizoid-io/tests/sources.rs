@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use rhizoid_io::File;
 use rhizoid_io::io::{
     Coalesce, Counted, FileOffset, HttpOptions, HttpPool, HttpSource, ReadAt, ReadCache,
 };
-use rhizoid_io::{File, ReadOptions};
 use support::server::Server;
 
 const FIXTURES: [&str; 3] = [
@@ -40,7 +40,7 @@ fn fingerprint(file: &File, entries: u64) -> Vec<String> {
             "TTree" | "TNtuple" | "TNtupleD" => {
                 let tree = file.tree(&name).expect("tree");
                 for b in tree.readable_branches() {
-                    let col = tree.read(b.name(), 0..b.num_entries().min(entries));
+                    let col = tree.read(b.name(), 0..b.len().min(entries));
                     out.push(format!(
                         "{}: {:?}",
                         b.name(),
@@ -51,7 +51,7 @@ fn fingerprint(file: &File, entries: u64) -> Vec<String> {
             "ROOT::RNTuple" => {
                 let nt = file.rntuple(&name).expect("rntuple");
                 for f in nt.fields() {
-                    let col = nt.read(f.name(), 0..nt.num_entries().min(entries));
+                    let col = nt.read(f.name(), 0..nt.len().min(entries));
                     out.push(format!(
                         "{}: {:?}",
                         f.name(),
@@ -74,7 +74,7 @@ fn at(a: u64, b: u64) -> core::ops::Range<FileOffset> {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source, ReadOptions::default()).expect("open")
+    File::from_source(source).expect("open")
 }
 
 fn fast() -> HttpOptions {

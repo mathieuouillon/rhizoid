@@ -42,7 +42,7 @@ let options = HttpOptions::default()
     .multi_range(false);          // for servers that mishandle multi-range requests
 
 let source = HttpSource::with("https://example.org/events.root", pool, options)?;
-let file = File::from_source(ReadCache::new(Coalesce::new(source)), ReadOptions::default())?;
+let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 # drop(file);
 # Ok(())
 # }
@@ -74,7 +74,7 @@ let options = XrootdOptions::default()
     .retries(3)
     .max_redirects(16);
 let source = XrootdSource::with("root://eospublic.cern.ch//eos/opendata/f.root", options)?;
-let file = File::from_source(ReadCache::new(Coalesce::new(source)), ReadOptions::default())?;
+let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 # drop(file);
 # Ok(())
 # }
@@ -121,7 +121,7 @@ use rhizoid_io::{File, ReadOptions};
 
 let source = Counted::new(std::fs::read("events.root")?);
 let stats = source.stats_handle();
-let file = File::from_source(Coalesce::new(source), ReadOptions::default())?;
+let file = File::from_source(Coalesce::new(source))?;
 
 let before = stats();
 file.tree("events")?.branch::<f32>("f32")?.read(..)?;
@@ -164,8 +164,8 @@ impl ReadAt for Halves {
 # let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"))?;
 let (a, b) = data.split_at(data.len() / 2);
 let source = Halves { first: a.to_vec(), second: b.to_vec() };
-let file = rhizoid_io::File::from_source(source, rhizoid_io::ReadOptions::default())?;
-assert_eq!(file.tree("events")?.num_entries(), 1001);
+let file = rhizoid_io::File::from_source(source)?;
+assert_eq!(file.tree("events")?.len(), 1001);
 # let _ = Arc::new(0);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```

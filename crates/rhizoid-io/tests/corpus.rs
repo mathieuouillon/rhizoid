@@ -153,7 +153,7 @@ fn compare_branch(
             return Outcome::Unsupported(why.split(" (").next().unwrap_or_default().to_owned());
         }
     };
-    let col = match tree.read(b.name(), 0..ENTRY_STOP.min(b.num_entries())) {
+    let col = match tree.read(b.name(), 0..ENTRY_STOP.min(b.len())) {
         Ok(c) => c,
         Err(e) => return Outcome::Differs(format!("read failed: {e}")),
     };
@@ -231,9 +231,7 @@ fn compare_file(python: &str, path: &Path, total: &mut Tally) -> Option<String> 
                 // uproot does not list it: we must still read it.
                 let read = b.interpretation().is_ok()
                     && !b.is_group()
-                    && tree
-                        .read(b.name(), 0..ENTRY_STOP.min(b.num_entries()))
-                        .is_err();
+                    && tree.read(b.name(), 0..ENTRY_STOP.min(b.len())).is_err();
                 if read {
                     t.differs.push(format!(
                         "{tname}:{}: read failed (uproot does not list it)",

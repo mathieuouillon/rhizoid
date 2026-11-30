@@ -8,7 +8,7 @@
 
 #![cfg(feature = "async")]
 
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 const FIXTURES: [(&str, &[u8]); 3] = [
     (
@@ -92,7 +92,7 @@ fn native_digests_match_the_record() {
     use std::fmt::Write as _;
     let mut record = String::new();
     for (name, bytes) in FIXTURES {
-        let file = File::from_source(bytes.to_vec(), ReadOptions::default()).expect("open");
+        let file = File::from_source(bytes.to_vec()).expect("open");
         let d = digest(&fingerprint(&file));
         writeln!(record, "{name} {d}").expect("write");
         if std::env::var_os("RHIZOID_BLESS").is_none() {
@@ -159,7 +159,7 @@ mod wasm {
     #[wasm_bindgen_test]
     fn sync_reads_decode_as_natively() {
         for (name, bytes) in FIXTURES {
-            let file = File::from_source(bytes.to_vec(), ReadOptions::default()).expect("open");
+            let file = File::from_source(bytes.to_vec()).expect("open");
             assert_eq!(
                 Some(digest(&fingerprint(&file)).as_str()),
                 recorded(name),
@@ -183,12 +183,17 @@ mod wasm {
     #[wasm_bindgen_test]
     async fn batches_stream_on_wasm() {
         let (_, bytes) = FIXTURES[0];
-        let sync = File::from_source(bytes.to_vec(), ReadOptions::default()).expect("open");
+        let sync = File::from_source(bytes.to_vec()).expect("open");
         let file = File::open_local_async(bytes.to_vec()).await.expect("open");
         let tree = sync.tree("events").expect("tree");
         let atree = file.tree("events").await.expect("tree");
-        let expected: Vec<String> = tree.reader().build().map(|b| format!("{b:?}")).collect();
-        let mut stream = atree.reader().build();
+        let expected: Vec<String> = tree
+            .reader()
+            .build()
+            .expect("reader")
+            .map(|b| format!("{b:?}"))
+            .collect();
+        let mut stream = atree.reader().build().expect("reader");
         let mut got = Vec::new();
         while let Some(cluster) = stream.next_cluster().await.expect("fetch") {
             got.push(format!("{:?}", cluster.decode()));

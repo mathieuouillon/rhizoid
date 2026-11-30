@@ -20,7 +20,7 @@ struct Event {
 fn main() -> Result<()> {
     let path = std::env::temp_dir().join("rhizoid-example-parallel.root");
     rhizoid_io::create(&path, |f| {
-        let options = TreeOptions::default().cluster_entries(50_000);
+        let options = TreeOptions::new().cluster_entries(50_000);
         let mut t = f.tree_with::<Event>("t", options)?;
         for i in 0..1_000_000_u32 {
             t.fill(&Event {
@@ -38,8 +38,8 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let all = tree
         .reader()
-        .projection(["x"])?
-        .par_batches()
+        .projection(["x"])
+        .par_batches()?
         .map(|batch| Ok(batch?.get::<f64>("x")?.iter().sum::<f64>()))
         .sum::<Result<f64>>()?;
     println!("in parallel: {all:.1} in {:?}", start.elapsed());

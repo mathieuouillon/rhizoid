@@ -69,7 +69,7 @@ let runs: Vec<i32> = tree.branch::<i32>("run")?.read(..)?;
 assert_eq!(runs, [1, 2]);
 let first = tree.rows::<Event>()?.next().expect("a row")?;
 assert_eq!(first.muon_pt, [41.5, 20.25]);
-assert_eq!(file.rntuple("EventsNT")?.num_entries(), 1);
+assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```

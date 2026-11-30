@@ -49,7 +49,7 @@ fn reads_every_leaf_type() {
     let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     assert_eq!(
-        (tree.name(), tree.title(), tree.num_entries()),
+        (tree.name(), tree.title(), tree.len()),
         ("events", "test events", 1001)
     );
     assert_eq!(tree.clusters(), [0..600, 600..1000, 1000..1001]);
@@ -251,7 +251,7 @@ fn wrong_types_names_and_ranges_are_errors() {
         ErrorKind::NotFound
     );
 
-    let branch = tree.get_branch("jet_pt").expect("branch");
+    let branch = tree.find_branch("jet_pt").expect("branch");
     assert_eq!(
         branch.interpretation().expect("i"),
         &Interpretation::Jagged {
@@ -260,14 +260,14 @@ fn wrong_types_names_and_ranges_are_errors() {
         }
     );
     assert_eq!(branch.leaves()[0].count_leaf(), Some("njet_pt"));
-    assert!(tree.get_branch("njet_pt").expect("counter").leaves()[0].is_counter());
+    assert!(tree.find_branch("njet_pt").expect("counter").leaves()[0].is_counter());
 }
 
 #[test]
 fn empty_trees_read_as_empty() {
     let file = File::open(fixture()).expect("open");
     let tree = file.tree("empty").expect("tree");
-    assert_eq!(tree.num_entries(), 0);
+    assert_eq!(tree.len(), 0);
     assert_eq!(tree.clusters(), []);
     assert_eq!(
         tree.branch::<f64>("x").expect("x").read(..).expect("read"),
@@ -370,7 +370,7 @@ mod corrupted {
                     *b ^= v | 1;
                 }
             }
-            let Ok(file) = File::from_source(bytes, rhizoid_io::ReadOptions::default()) else {
+            let Ok(file) = File::from_source(bytes) else {
                 return Ok(());
             };
             let Ok(tree) = file.tree("events") else { return Ok(()) };
@@ -391,13 +391,11 @@ mod reader {
     fn batches_follow_clusters_projection_and_selection() {
         let file = File::open(fixture()).expect("open");
         let tree = file.tree("events").expect("tree");
-        let reader = tree
-            .reader()
-            .projection(["f32", "jet_pt"])
-            .expect("projection");
+        let reader = tree.reader().projection(["f32", "jet_pt"]);
         assert_eq!(reader.columns(), ["f32", "jet_pt"]);
         let batches: Vec<_> = reader
             .build()
+            .expect("reader")
             .collect::<rhizoid_io::Result<_>>()
             .expect("read");
         assert_eq!(batches.len(), 3, "one batch per cluster");
@@ -421,13 +419,12 @@ mod reader {
         let batches: Vec<_> = tree
             .reader()
             .projection("i32")
-            .expect("p")
             .selection(&sel)
-            .expect("s")
             .offset(2)
             .limit(7)
             .batch_size(BatchSize::entries(4))
             .build()
+            .expect("reader")
             .collect::<rhizoid_io::Result<_>>()
             .expect("read");
         let ranges: Vec<_> = batches.iter().map(|b| b.entry_ranges().to_vec()).collect();
@@ -437,6 +434,7 @@ mod reader {
         assert_eq!(
             tree.reader()
                 .selection(990..1002)
+                .build()
                 .expect_err("beyond")
                 .kind(),
             ErrorKind::InvalidInput
@@ -444,6 +442,9 @@ mod reader {
         assert_eq!(
             tree.reader()
                 .projection(["nope"])
+                // The first step that failed is the one reported.
+                .selection(990..1002)
+                .build()
                 .expect_err("absent")
                 .kind(),
             ErrorKind::NotFound
@@ -477,11 +478,13 @@ mod reader {
         let seq: Vec<_> = tree
             .reader()
             .build()
+            .expect("reader")
             .collect::<rhizoid_io::Result<_>>()
             .expect("seq");
         let par: Vec<_> = tree
             .reader()
             .par_batches()
+            .expect("reader")
             .collect::<rhizoid_io::Result<_>>()
             .expect("par");
         assert_eq!(seq, par);

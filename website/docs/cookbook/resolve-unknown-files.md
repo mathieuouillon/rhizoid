@@ -25,9 +25,9 @@ fn explore(dir: &Directory, depth: usize) -> Result<()> {
             }
             "TTree" | "TNtuple" | "TNtupleD" => {
                 let tree = dir.tree(&name)?;
-                println!("{:deep$}{} entries", "", tree.num_entries());
+                println!("{:deep$}{} entries", "", tree.len());
                 for b in tree.readable_branches() {
-                    let first = tree.read(b.name(), 0..tree.num_entries().min(1))?;
+                    let first = tree.read(b.name(), 0..tree.len().min(1))?;
                     println!("{:deep$}{}: {} = {first:?}", "", b.name(), b.interpretation()?);
                 }
             }

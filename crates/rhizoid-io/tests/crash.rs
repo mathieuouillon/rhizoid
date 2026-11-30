@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::{Directory, File, FileOffset, Row, UpdateOptions, WritableFile, WriteAt};
+use rhizoid_io::{Directory, File, FileOffset, FileWriter, Row, UpdateOptions, WriteAt};
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -100,13 +100,13 @@ fn base() -> Vec<u8> {
 }
 
 /// The update under test: something of every kind.
-fn first_update(f: &mut WritableFile) -> rhizoid_io::Result<()> {
+fn first_update(f: &mut FileWriter) -> rhizoid_io::Result<()> {
     f.put("added", &Named::new("added", "at the top"))?;
     f.put("n", &Named::new("n", "top, cycle 2"))?;
     let b = f.mkdir("a/b")?;
-    f.put_in(b, "u", &Named::new("u", "updated a/b"))?;
+    b.put("u", &Named::new("u", "updated a/b"))?;
     let ef = f.mkdir("e/f")?;
-    f.put_in(ef, "u", &Named::new("u", "new e/f"))?;
+    ef.put("u", &Named::new("u", "new e/f"))?;
     // A class the file has no description of: the StreamerInfo grows.
     let h = Hist1::<f64>::new("h", "histogram", Axis::uniform(3, 0.0, 3.0)?)
         .with_values_flow(vec![0.0, 1.0, 2.0, 3.0, 0.0])?;
@@ -153,7 +153,9 @@ fn content(bytes: &[u8]) -> Result<String, String> {
         Ok(())
     }
     let options = rhizoid_io::ReadOptions::default().strictness(rhizoid_io::Strictness::Strict);
-    let file = File::from_source(bytes.to_vec(), options).map_err(|e| e.to_string())?;
+    let file = options
+        .open_source(bytes.to_vec())
+        .map_err(|e| e.to_string())?;
     if !file.diagnostics().is_empty() {
         return Err(format!("diagnostics: {:?}", file.diagnostics()));
     }
@@ -189,18 +191,16 @@ impl WriteAt for Mem {
 /// A second update of `bytes`: adds `second` and a subdirectory.
 fn second_update(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let data = Arc::new(Mutex::new(bytes.to_vec()));
-    let mut f = WritableFile::update_in(
-        bytes.to_vec(),
-        Box::new(Mem(Arc::clone(&data))),
-        UpdateOptions::default().reproducible(true),
-    )
-    .map_err(|e| e.to_string())?;
+    let f = UpdateOptions::default()
+        .reproducible(true)
+        .update_in(bytes.to_vec(), Box::new(Mem(Arc::clone(&data))))
+        .map_err(|e| e.to_string())?;
     f.put("second", &Named::new("second", "after a crash"))
         .map_err(|e| e.to_string())?;
     let g = f.mkdir("a/g").map_err(|e| e.to_string())?;
-    f.put_in(g, "s", &Named::new("s", "second in a/g"))
+    g.put("s", &Named::new("s", "second in a/g"))
         .map_err(|e| e.to_string())?;
-    f.close().map_err(|e| e.to_string())?;
+    f.finish().map_err(|e| e.to_string())?;
     let out = data.lock().unwrap_or_else(PoisonError::into_inner).clone();
     Ok(out)
 }
@@ -293,10 +293,11 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
         data: Arc::clone(&data),
         log: Arc::clone(&log),
     };
-    let mut f = WritableFile::update_in(base.clone(), Box::new(sink), UpdateOptions::default())
+    let mut f = UpdateOptions::new()
+        .update_in(base.clone(), Box::new(sink))
         .expect("open");
     first_update(&mut f).expect("update");
-    f.close().expect("commit");
+    f.finish().expect("commit");
     let new = data.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let log = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
 
@@ -314,7 +315,7 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
     // The commit's order: data synced, the header alone, synced, the root
     // directory record alone, synced.
     let header = FileOffset::new(0);
-    let file = File::from_source(base.clone(), rhizoid_io::ReadOptions::default()).expect("open");
+    let file = File::from_source(base.clone()).expect("open");
     let record_at = file.header().begin().get() + u64::from(file.header().nbytes_name());
     let epochs: Vec<&[Op]> = log.split(|op| matches!(op, Op::Sync)).collect();
     let alone = |at: u64| {

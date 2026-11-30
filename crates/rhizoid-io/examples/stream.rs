@@ -16,18 +16,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     runtime.block_on(async {
         let file = File::open_async(bytes).await?;
         let tree = file.tree("events").await?;
-        let mut stream = tree.reader().projection(["f32", "jet_pt"])?.build();
+        let mut stream = tree.reader().projection(["f32", "jet_pt"]).build()?;
         let mut decoding = Vec::new();
         while let Some(cluster) = stream.next_cluster().await? {
             decoding.push(tokio::task::spawn_blocking(move || cluster.decode()));
         }
         for task in decoding {
             let batch = task.await??;
-            println!(
-                "{:?}: {} entries",
-                batch.entry_ranges(),
-                batch.num_entries()
-            );
+            println!("{:?}: {} entries", batch.entry_ranges(), batch.len());
         }
         Ok(())
     })

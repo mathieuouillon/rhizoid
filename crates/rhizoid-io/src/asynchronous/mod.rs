@@ -377,7 +377,8 @@ impl<S> fmt::Debug for AsyncFile<S> {
 }
 
 impl File {
-    /// Opens a file from an async source, with default options.
+    /// Opens a file from an async source, with the default options; see
+    /// [`ReadOptions::open_async`] for others.
     ///
     /// The header and the root directory are fetched first, in one request
     /// when they fit in the first 4 KiB, as ROOT writes them.
@@ -386,23 +387,12 @@ impl File {
     ///
     /// As [`File::open`], plus the source's errors.
     pub async fn open_async(source: impl AsyncReadAt + 'static) -> Result<AsyncFile> {
-        Self::open_async_with(source, ReadOptions::default()).await
-    }
-
-    /// [`File::open_async`] with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`File::open_async`].
-    pub async fn open_async_with(
-        source: impl AsyncReadAt + 'static,
-        options: ReadOptions,
-    ) -> Result<AsyncFile> {
-        AsyncFile::from_source(Arc::new(source) as Arc<dyn AsyncReadAt>, options).await
+        ReadOptions::new().open_async(source).await
     }
 
     /// Opens a file from a source whose futures are not `Send` (the
-    /// browser's `fetch`, single-threaded runtimes).
+    /// browser's `fetch`, single-threaded runtimes), with the default
+    /// options; see [`ReadOptions::open_local_async`] for others.
     ///
     /// # Errors
     ///
@@ -410,19 +400,32 @@ impl File {
     pub async fn open_local_async(
         source: impl LocalAsyncReadAt + 'static,
     ) -> Result<LocalAsyncFile> {
-        Self::open_local_async_with(source, ReadOptions::default()).await
+        ReadOptions::new().open_local_async(source).await
     }
+}
 
-    /// [`File::open_local_async`] with options.
+impl ReadOptions {
+    /// Opens a file from an async source with these options, as
+    /// [`File::open_async`] does with the default ones.
     ///
     /// # Errors
     ///
     /// As [`File::open_async`].
-    pub async fn open_local_async_with(
+    pub async fn open_async(self, source: impl AsyncReadAt + 'static) -> Result<AsyncFile> {
+        AsyncFile::from_shared(Arc::new(source) as Arc<dyn AsyncReadAt>, self).await
+    }
+
+    /// Opens a file from a source whose futures are not `Send` with these
+    /// options, as [`File::open_local_async`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`File::open_async`].
+    pub async fn open_local_async(
+        self,
         source: impl LocalAsyncReadAt + 'static,
-        options: ReadOptions,
     ) -> Result<LocalAsyncFile> {
-        AsyncFile::from_source(Rc::new(source) as Rc<dyn LocalAsyncReadAt>, options).await
+        AsyncFile::from_shared(Rc::new(source) as Rc<dyn LocalAsyncReadAt>, self).await
     }
 }
 
@@ -430,12 +433,17 @@ impl File {
 const FIRST_FETCH: u64 = 4096;
 
 impl<S: AsyncSource> AsyncFile<S> {
-    /// Opens a file from a shared async source.
+    /// Opens a file from a shared async source, with the default options.
     ///
     /// # Errors
     ///
     /// As [`File::open_async`].
-    pub async fn from_source(source: S, options: ReadOptions) -> Result<Self> {
+    pub async fn from_source(source: S) -> Result<Self> {
+        Self::from_shared(source, ReadOptions::new()).await
+    }
+
+    /// Opens a file from a shared async source.
+    pub(crate) async fn from_shared(source: S, options: ReadOptions) -> Result<Self> {
         let len = source.total_len().await?;
         let first = vec![FileOffset::new(0)..FileOffset::new(len.min(FIRST_FETCH))];
         let file = drive(&source, len, first, |s| File::from_arc(s, options.clone())).await?;

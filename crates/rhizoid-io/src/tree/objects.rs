@@ -100,8 +100,8 @@ fn item_at(column: &Column, entry: usize, k: usize, n: usize, scalar: bool) -> V
 impl Tree {
     /// The branch a typed row's object field reads: `name`, or `name.`.
     fn objects_branch(&self, name: &str) -> Result<&Branch> {
-        self.get_branch(name)
-            .or_else(|| self.get_branch(&format!("{name}.")))
+        self.find_branch(name)
+            .or_else(|| self.find_branch(&format!("{name}.")))
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::NotFound,
@@ -474,9 +474,7 @@ mod tests {
         let limits = crate::ReadLimits::default();
         let limits = limits.max_object_bytes(u64::try_from(most).expect("small"));
         let options = crate::ReadOptions::default().limits(limits);
-        let tree = crate::File::open_with(path, options)
-            .expect("open")
-            .tree("t");
+        let tree = options.open(path).expect("open").tree("t");
         let tree = tree.expect("tree");
         assert!(tree.bound(1000).is_ok());
         let e = tree.bound(1001).expect_err("one more");

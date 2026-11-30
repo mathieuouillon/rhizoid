@@ -35,7 +35,7 @@ fn main() -> rhizoid_io::Result<()> {
             t.extend(&samples(hour))?;
             t.finish()
         })?;
-        let n = File::open(&path)?.tree("samples")?.num_entries();
+        let n = File::open(&path)?.tree("samples")?.len();
         println!("hour {hour}: {n} entries");
     }
 

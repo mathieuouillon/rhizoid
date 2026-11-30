@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{
-    Array, Directory, DynObject, ErrorKind, File, Row, UpdateOptions, Value, WritableFile,
+    Array, Directory, DynObject, ErrorKind, File, FileWriter, Row, UpdateOptions, Value,
 };
 
 mod support;
@@ -182,8 +182,8 @@ fn a_failed_update_changes_nothing() {
     let after = std::fs::read(&path).expect("read");
     assert_eq!(after, original);
     assert_eq!(dump(&path), before);
-    // Dropping an uncommitted WritableFile does the same.
-    let mut w = WritableFile::update(&path).expect("open");
+    // Dropping an uncommitted FileWriter does the same.
+    let w = FileWriter::update(&path).expect("open");
     w.put("y", &Named::new("y", "dropped")).expect("put");
     drop(w);
     assert_eq!(dump(&path), before);
@@ -547,23 +547,25 @@ fn freed_space_is_listed_and_marked() {
 #[test]
 fn updates_lock_the_file() {
     let path = copy_of("root_dirs.root", "locked.root");
-    let first = WritableFile::update(&path).expect("first");
-    let e = WritableFile::update(&path).expect_err("second");
+    let first = FileWriter::update(&path).expect("first");
+    let e = FileWriter::update(&path).expect_err("second");
     assert!(e.to_string().contains("locked"), "{e}");
     drop(first);
-    WritableFile::update(&path)
+    FileWriter::update(&path)
         .expect("free again")
-        .close()
+        .finish()
         .expect("close");
 }
 
 #[test]
 fn copy_on_write_replaces_the_file() {
     let path = copy_of("root_dirs.root", "cow.root");
-    rhizoid_io::update_with(&path, UpdateOptions::default().copy_on_write(true), |f| {
-        f.put("cow", &Named::new("cow", "copied"))
-    })
-    .expect("update");
+    UpdateOptions::default()
+        .copy_on_write(true)
+        .update(&path)
+        .expect("open")
+        .scope(|f| f.put("cow", &Named::new("cow", "copied")))
+        .expect("update");
     assert!(dump(&path).contains("NAMED cow copied"));
     let leftovers: Vec<_> = std::fs::read_dir(path.parent().expect("dir"))
         .expect("list")
@@ -630,18 +632,22 @@ fn copy_on_write_keeps_permissions_and_cleans_up() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let before = dump(&path);
-    rhizoid_io::update_with(&path, options, |f| {
-        f.put("x", &Named::new("x", "never committed"))?;
-        Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
-    })
-    .expect_err("body error");
+    options
+        .update(&path)
+        .expect("open")
+        .scope(|f| {
+            f.put("x", &Named::new("x", "never committed"))?;
+            Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
+        })
+        .expect_err("body error");
     assert!(!copy.exists(), "the copy of a failed update is left");
     assert_eq!(dump(&path), before);
 
-    rhizoid_io::update_with(&path, options, |f| {
-        f.put("x", &Named::new("x", "committed"))
-    })
-    .expect("update");
+    options
+        .update(&path)
+        .expect("open")
+        .scope(|f| f.put("x", &Named::new("x", "committed")))
+        .expect("update");
     assert!(!copy.exists());
     assert!(dump(&path).contains("NAMED x committed"));
     #[cfg(unix)]
@@ -668,10 +674,12 @@ fn records_across_sectors_need_copy_on_write() {
         .expect_err("not atomic in place");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert!(e.to_string().contains("copy_on_write"), "{e}");
-    rhizoid_io::update_with(&path, UpdateOptions::default().copy_on_write(true), |f| {
-        f.put("m", &Named::new("m", "x"))
-    })
-    .expect("copy on write");
+    UpdateOptions::default()
+        .copy_on_write(true)
+        .update(&path)
+        .expect("open")
+        .scope(|f| f.put("m", &Named::new("m", "x")))
+        .expect("copy on write");
     assert!(dump(&path).contains("NAMED m x"));
 }
 

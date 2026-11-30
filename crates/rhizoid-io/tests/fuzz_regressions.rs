@@ -25,7 +25,7 @@ const MAX_ENTRIES: u64 = 4096;
 
 fn read_everything(data: Vec<u8>) {
     let options = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(8 << 20));
-    let Ok(file) = File::from_source(data, options) else {
+    let Ok(file) = options.open_source(data) else {
         return;
     };
     let _ = file.diagnostics();
@@ -65,7 +65,7 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
         if matches!(class.as_str(), "TTree" | "TNtuple" | "TNtupleD")
             && let Ok(tree) = file.tree(&path)
         {
-            let n = tree.num_entries().min(MAX_ENTRIES);
+            let n = tree.len().min(MAX_ENTRIES);
             for b in tree.readable_branches() {
                 let _ = tree.read(b.name(), 0..n);
             }
@@ -73,7 +73,7 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
         if class == "ROOT::RNTuple"
             && let Ok(nt) = file.rntuple(&path)
         {
-            let n = nt.num_entries().min(MAX_ENTRIES);
+            let n = nt.len().min(MAX_ENTRIES);
             for f in nt.fields() {
                 let _ = nt.read(f.name(), 0..n);
                 // A whole read too: the entry count is the file's claim.
@@ -124,8 +124,8 @@ fn every_fuzz_finding_reads_the_same_async() {
         let path = entry.expect("entry").path();
         let data = std::fs::read(&path).expect("read");
         let (Ok(sync), Ok(file)) = (
-            File::from_source(data.clone(), options()),
-            block_on(File::open_async_with(data, options())),
+            options().open_source(data.clone()),
+            block_on(options().open_async(data)),
         ) else {
             continue;
         };
@@ -134,7 +134,7 @@ fn every_fuzz_finding_reads_the_same_async() {
             let (Ok(tree), Ok(atree)) = (sync.tree(&key), block_on(file.tree(&key))) else {
                 continue;
             };
-            let n = tree.num_entries().min(1024);
+            let n = tree.len().min(1024);
             for b in tree.readable_branches() {
                 let want = tree.read(b.name(), 0..n).map_err(|e| e.kind());
                 let got = block_on(atree.read(b.name(), 0..n)).map_err(|e| e.kind());

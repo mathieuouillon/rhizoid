@@ -254,13 +254,16 @@ fn split_tree_object_matches_roots() {
     // ROOT's level, which `fCompress` holds.
     let options =
         rhizoid_io::WriteOptions::default().compression(rhizoid_io::Compression::zlib::<1>());
-    rhizoid_io::create_with(&path, options, |f| {
-        let options = rhizoid_io::tree::TreeOptions::default().title("user classes");
-        let mut t = f.tree_with::<Rec>("t", options)?;
-        t.extend(&rows())?;
-        t.finish()
-    })
-    .expect("write");
+    options
+        .create(&path)
+        .expect("open")
+        .scope(|f| {
+            let options = rhizoid_io::tree::TreeOptions::default().title("user classes");
+            let mut t = f.tree_with::<Rec>("t", options)?;
+            t.extend(&rows())?;
+            t.finish()
+        })
+        .expect("write");
     let dump = |p: &Path| -> Vec<String> {
         let f = File::open(p).expect("open");
         let t: rhizoid_io::DynObject = f.get("t").expect("tree object");
@@ -297,16 +300,16 @@ struct One {
 #[test]
 fn collections_larger_than_their_members_are_refused() {
     let path = out("count.root");
-    rhizoid_io::create_with(
-        &path,
-        rhizoid_io::WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-        |f| {
+    rhizoid_io::WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("open")
+        .scope(|f| {
             let mut t = f.tree::<Rec>("t")?;
             t.extend(&rows())?;
             t.finish()
-        },
-    )
-    .expect("write");
+        })
+        .expect("write");
     let mut bytes = std::fs::read(&path).expect("read");
     // The sizes of `hits`, entry by entry.
     let sizes: Vec<u8> = (0..5_u32).flat_map(u32::to_be_bytes).collect();
@@ -320,7 +323,7 @@ fn collections_larger_than_their_members_are_refused() {
     for at in found {
         bytes[at + 16..at + 20].copy_from_slice(&0x4000_0000_u32.to_be_bytes());
     }
-    let file = File::from_source(bytes, rhizoid_io::ReadOptions::default()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     let tree = file.tree("t").expect("tree");
     let read: Result<Vec<Rec>, _> = tree.rows::<Rec>().expect("rows").collect();
     let e = read.expect_err("too many");

@@ -54,7 +54,7 @@ impl Filler {
 
 let mut filler = Filler::new(50, 0.0, 250.0);
 let tree = File::open("events.root")?.tree("events")?;
-for batch in tree.reader().projection(["f32"])?.build() {
+for batch in tree.reader().projection(["f32"]).build()? {
     for x in batch?.get::<f32>("f32")? {
         filler.fill(f64::from(x), 1.0);
     }

@@ -42,10 +42,10 @@ let names: Vec<String> = tree
 
 let mut out = std::io::BufWriter::new(std::fs::File::create("events.csv")?);
 writeln!(out, "{}", names.join(","))?;
-for batch in tree.reader().projection(names)?.build() {
+for batch in tree.reader().projection(names).build()? {
     let batch = batch?;
     let columns: Vec<&Column> = batch.columns().map(|(_, c)| c).collect();
-    for entry in 0..batch.num_entries() {
+    for entry in 0..batch.len() {
         let cells: Vec<String> = columns.iter().map(|c| cell(c, entry)).collect();
         writeln!(out, "{}", cells.join(","))?;
     }

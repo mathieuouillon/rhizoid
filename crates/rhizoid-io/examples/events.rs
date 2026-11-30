@@ -54,7 +54,7 @@ fn main() -> rhizoid_io::Result<()> {
     // Batches of several columns, from the RNTuple.
     let nt = file.rntuple("EventsNT")?;
     let mut muons = 0;
-    for batch in nt.reader().projection(["run", "Muon_pt"])?.build() {
+    for batch in nt.reader().projection(["run", "Muon_pt"]).build()? {
         muons += batch?.get::<Jagged<f32>>("Muon_pt")?.values().len();
     }
     println!("{muons} muons");

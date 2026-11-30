@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::{
-    DiagnosticKind, ErrorKind, File, ReadOptions, Strictness, WritableFile, WriteOptions,
+    DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Strictness, WriteOptions,
 };
 
 struct TempDir(PathBuf);
@@ -30,11 +30,15 @@ impl Drop for TempDir {
 fn empty_file_round_trips() {
     let dir = TempDir::new("empty");
     let path = dir.path("empty.root");
-    rhizoid_io::create_with(&path, WriteOptions::default().title("a title"), |f| {
-        assert_eq!(f.name(), "empty.root");
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("write");
+    WriteOptions::default()
+        .title("a title")
+        .create(&path)
+        .expect("open")
+        .scope(|f| {
+            assert_eq!(f.name(), "empty.root");
+            Ok::<(), rhizoid_io::Error>(())
+        })
+        .expect("write");
 
     let file = File::open(&path).expect("open");
     assert_eq!(file.name(), "empty.root");
@@ -70,7 +74,7 @@ fn closure_error_is_returned_and_file_is_still_closed() {
 }
 
 fn unclosed(path: &Path) {
-    let w = WritableFile::create(path).expect("create");
+    let w = FileWriter::create(path).expect("create");
     drop(w); // no I/O in Drop: the header still says "not closed"
 }
 
@@ -91,7 +95,9 @@ fn strict_mode_refuses_unclosed_files() {
     let dir = TempDir::new("strict");
     let path = dir.path("u.root");
     unclosed(&path);
-    let e = File::open_with(&path, ReadOptions::default().strictness(Strictness::Strict))
+    let e = ReadOptions::default()
+        .strictness(Strictness::Strict)
+        .open(&path)
         .expect_err("strict");
     assert_eq!(e.kind(), ErrorKind::Strict);
 }
