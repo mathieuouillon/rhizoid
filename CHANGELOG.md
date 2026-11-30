@@ -16,6 +16,8 @@ All notable changes, per release.
     8 times the object limit plus 64 times the file's size
     (`LimitExceeded`: read fewer entries at a time, or raise
     `ReadLimits::max_object_bytes`);
+  - xz streams whose footer overflowed a sum in lzma-rs (a panic in builds
+    with overflow checks only; found by fuzzing);
   - split collections whose size their members do not bear out, and split
     objects of entries no basket holds;
   - classes described as their own bases, in split collections;

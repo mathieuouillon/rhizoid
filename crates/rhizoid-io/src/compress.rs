@@ -337,7 +337,7 @@ fn xz_output(stream: &[u8]) -> Option<usize> {
         // A block header, with its own size; the index starts with 0.
         let header = usize::from(*stream.get(at)?);
         if header == 0 {
-            return Some(total);
+            return xz_footer(stream, at).then_some(total);
         }
         at = at.checked_add((header + 1) * 4)?;
         let start = at;
@@ -367,6 +367,35 @@ fn xz_output(stream: &[u8]) -> Option<usize> {
             .checked_add((at - start).next_multiple_of(4))?
             .checked_add(check)?;
     }
+}
+
+/// Whether an `.xz` stream whose index starts at `at` ends as it should: the
+/// decoder overflows on a footer that says the index is the longest.
+fn xz_footer(stream: &[u8], at: usize) -> bool {
+    let footer = || -> Option<&[u8]> {
+        let mut end = at + 1;
+        // Numbers of up to 9 bytes, 7 bits each.
+        let mut number = || -> Option<u64> {
+            let mut n = 0;
+            for i in 0..9 {
+                let b = *stream.get(end)?;
+                end += 1;
+                n |= u64::from(b & 0x7F) << (7 * i);
+                if b < 0x80 {
+                    return Some(n);
+                }
+            }
+            None
+        };
+        for _ in 0..number()? {
+            number()?;
+            number()?;
+        }
+        // Padding, then the index's checksum and the footer's.
+        let end = at + (end - at).next_multiple_of(4) + 8;
+        stream.get(end..end + 4)
+    };
+    footer().is_some_and(|size| size != [0xFF; 4])
 }
 
 /// Compresses an object's data with ROOT's policy: nothing at level 0
@@ -521,9 +550,15 @@ mod tests {
             for data in [sample(n), noise] {
                 let xz = lzma_encode(&data, 1).expect("xz");
                 assert_eq!(xz_output(&xz), Some(n));
-                for cut in [0, 5, 7, 12, 13, xz.len() / 2] {
+                for cut in [0, 5, 7, 12, 13, xz.len() / 2, xz.len() - 5] {
                     assert_eq!(xz_output(&xz[..cut]), None, "{n} bytes cut at {cut}");
                 }
+                // The footer's index size, before its flags and magic.
+                let mut xz = xz;
+                let at = xz.len() - 8;
+                xz[at..at + 4].fill(0xFF);
+                assert_eq!(xz_output(&xz), None);
+                assert!(xz_decode(&xz, n, &mut Vec::new()).is_err());
             }
         }
     }
