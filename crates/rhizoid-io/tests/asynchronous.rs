@@ -261,6 +261,26 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
     assert_eq!(batch.num_entries(), 3);
 }
 
+/// Recovering a file walks its records, however small: the walk reads ahead
+/// instead of taking a request for each.
+#[test]
+fn recovery_takes_few_requests() {
+    let whole = std::fs::read(data("uproot_trees.root")).expect("read");
+    let size = i32::from_be_bytes([whole[100], whole[101], whole[102], whole[103]]);
+    let first = 100 + usize::try_from(size).expect("size");
+    // The first record, then 20000 gaps of one byte.
+    let mut bytes = whole[..first].to_vec();
+    bytes.resize(first + 20_000, 0xFF);
+    let sync = File::from_source(bytes.clone(), ReadOptions::default()).expect("sync");
+    let source = Counted::new(bytes);
+    let stats = source.stats_handle();
+    let file = block_on(File::open_async(source)).expect("async");
+    assert_eq!(file.keys().count(), sync.keys().count());
+    assert_eq!(file.diagnostics().len(), sync.diagnostics().len());
+    let calls = stats().calls;
+    assert!(calls < 40, "{calls} requests");
+}
+
 /// After opening a tree or `RNTuple`, reading a column takes one request
 /// (none when every basket is inside the tree object).
 #[test]

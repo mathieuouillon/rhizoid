@@ -65,6 +65,7 @@ All of these were real, in this code, and each has a test:
 | fuzzing | RNTuple offsets, indices and ranges that overflow 64 bits | 1.2.0 |
 | review | unlimited recursion on deep RNTuple schemas and types | 1.2.1 |
 | fuzzing | key lists of any claimed size; xz and Zstandard blocks longer than declared | 1.2.2 |
+| fuzzing | opening a file of thousands of tiny gaps asynchronously took seconds per kilobyte | 1.2.2 |
 | review | references expanding without bound | 1.2.2 |
 | review | objects and fields that expand when decoded: long class names, packed or repeated pages | 1.2.2 |
 | review | a class that is its own base, in a split collection | 1.2.2 |

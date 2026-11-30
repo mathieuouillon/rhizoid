@@ -87,6 +87,8 @@ sequenceDiagram
 - Column reads compute their ranges from metadata first, so they run once.
 - Metadata that depends on metadata takes a round per dependent read, as the sync API
   takes a read.
+- After 16 rounds it fetches at least 64 KiB at each place: recovering an unclosed file
+  walks every record, however small.
 - At most 4096 rounds, so a hostile file cannot loop.
 
 Cancellation is free: dropping the future drops the bytes. Nothing holds a lock across

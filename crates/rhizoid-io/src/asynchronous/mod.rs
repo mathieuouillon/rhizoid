@@ -288,6 +288,21 @@ pub(crate) fn detached() -> Arc<dyn ReadAt> {
 /// The most fetch-and-decode rounds one read may take.
 const MAX_ROUNDS: usize = 4096;
 
+/// After this many rounds, a read fetches ahead: at least this much at each
+/// place. Few reads take as many; the walk that recovers a file takes one or
+/// two per record, which may be tiny, and each round starts it again.
+const AHEAD_AFTER: usize = 16;
+const AHEAD: u64 = 64 << 10;
+
+/// `ranges`, each at least [`AHEAD`] long or to the end of the file.
+fn ahead(mut ranges: Vec<Range<FileOffset>>, len: u64) -> Vec<Range<FileOffset>> {
+    for r in &mut ranges {
+        let far = r.start.get().saturating_add(AHEAD).min(len);
+        r.end = r.end.max(FileOffset::new(far));
+    }
+    ranges
+}
+
 /// Runs `run` against the bytes fetched so far, fetching what it missed
 /// and running it again, until it needs nothing more. `first` is fetched
 /// before the first run.
@@ -299,7 +314,7 @@ pub(crate) async fn drive<S: AsyncSource, T>(
 ) -> Result<T> {
     let store = Arc::new(Prefetched::new(len));
     let mut next = normalize(within(first, len));
-    for _ in 0..MAX_ROUNDS {
+    for round in 0..MAX_ROUNDS {
         if !next.is_empty() {
             let bytes = source.fetch(next.clone()).await?;
             store.insert(&next, bytes)?;
@@ -309,7 +324,11 @@ pub(crate) async fn drive<S: AsyncSource, T>(
             None => return out,
             Some(missing) => {
                 drop(out);
-                next = normalize(missing);
+                next = normalize(if round < AHEAD_AFTER {
+                    missing
+                } else {
+                    ahead(missing, len)
+                });
             }
         }
     }

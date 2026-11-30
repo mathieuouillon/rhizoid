@@ -23,6 +23,9 @@ All notable changes, per release.
     fields nested thousands deep.
 - **Fixed:** an update with `copy_on_write` of a file given by its bare name
   (`f.root`) reported an error on Unix, though it had been applied.
+- **Fixed:** opening an unclosed file asynchronously took a request or two per
+  record, and failed past 4096 of them; after a few requests a read now
+  fetches ahead.
 - **Documentation:** a site, <https://mathieuouillon.github.io/rhizoid/>, whose
   examples are tests, and example programs (`crates/rhizoid-io/examples`).
 - **Project:** the nightly benchmarks the last tag and the commit on one
