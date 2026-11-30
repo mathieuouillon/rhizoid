@@ -1,6 +1,7 @@
 // @ts-check
 import { themes } from 'prism-react-renderer';
 import rustdoc from './src/rustdoc.mjs';
+import search from './src/search/plugin.mjs';
 
 const repository = 'https://github.com/mathieuouillon/rhizoid';
 
@@ -24,6 +25,7 @@ export default {
     hooks: { onBrokenMarkdownLinks: 'throw', onBrokenMarkdownImages: 'throw' },
   },
   themes: ['@docusaurus/theme-mermaid'],
+  plugins: [search],
   presets: [
     [
       'classic',
@@ -49,7 +51,6 @@ export default {
         title: 'rhizoid',
         logo: { alt: '', src: 'img/mark.svg' },
         items: [
-          { to: '/getting-started/quick-start/', label: 'Quick start', position: 'left' },
           { to: '/guides/reading-trees/', label: 'Guides', position: 'left' },
           { to: '/cookbook/skim/', label: 'Cookbook', position: 'left' },
           { to: '/internals/architecture/', label: 'How it works', position: 'left' },

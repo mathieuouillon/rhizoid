@@ -23,6 +23,19 @@
   --docusaurus-highlighted-code-line-bg: rgba(255, 255, 255, 0.1);
 }
 
+/* The navigation bar stays on one line. */
+.navbar__item,
+.navbar__title {
+  white-space: nowrap;
+}
+.navbar__brand {
+  flex-shrink: 0;
+}
+.navbar__brand,
+.navbar__title {
+  overflow: visible;
+}
+
 /* Wide tables scroll inside themselves, not the page. */
 .markdown table {
   display: block;
