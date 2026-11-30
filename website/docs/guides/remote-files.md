@@ -124,7 +124,11 @@ say it in the program:
 | `TlsConfig::from_env()` | what the variables name, else the operating system's: the default |
 | `TlsConfig::new(config)` | whatever your `rustls::ClientConfig` does |
 
-Give it with `XrootdOptions::tls`. Revocation lists (`*.r0`) are not read. A
+Give it with `XrootdOptions::tls`. Revocation lists (`*.r0`) are not read.
+
+An XRootD server may send its own certificate and none of the chain above it, as
+`eospublic.cern.ch` does: then the intermediate authority must be among those
+trusted, with the root. A grid certificate directory holds both. A
 certificate that does not check is an error, and nothing is sent.
 
 ## Writing
