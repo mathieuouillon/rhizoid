@@ -33,8 +33,8 @@ input file, or the code that builds it, and the rhizoid version. Do not
 open a public issue for it.
 
 You will get an answer within a week. A fix is released as a patch
-version of each supported release line, with an advisory once users have
-had time to update.
+version of each supported release line, and listed in the
+[changelog](CHANGELOG.md), which says what a crafted file could do.
 
 ## Supported versions
 
