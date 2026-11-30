@@ -12,7 +12,8 @@
 //! | LZ4, 4xx | `L4` 1 | XXH64 of the block (big-endian, seed 0), then an LZ4 block |
 //! | Zstandard, 5xx | `ZS` 1 | zstd frame |
 //!
-//! Every codec is pure Rust, decoded and encoded.
+//! Every codec is pure Rust, decoded and encoded; with the `zstd-c`
+//! feature, Zstandard is encoded by the C library.
 
 mod matcher;
 
@@ -98,7 +99,8 @@ impl Compression {
     /// Higher levels search harder for repeats, in pure Rust: level 1
     /// compresses about as well as the C library's own level 1, and the
     /// levels from 5 up about as well as its level 3 to 5. ROOT's level 5
-    /// (the C library's 10) still makes somewhat smaller files.
+    /// is the C library's 10, which makes smaller files: the `zstd-c`
+    /// feature writes with that library, at those levels.
     pub const fn zstd<const L: u8>() -> Self {
         const { assert!(L >= 1 && L <= 9, "zstd level must be in 1..=9") };
         Self {
@@ -329,7 +331,8 @@ fn xz_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
 /// If what comes back is not `block`: the fuzz target's finding.
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_zstd(level: u8, block: &[u8]) {
-    let frame = zstd_encode(block, level);
+    // The pure-Rust encoder, whatever writes the files of this build.
+    let frame = matcher::compress(block, level);
     let mut back = Vec::new();
     let decoded = zstd_decode(&frame, block.len(), &mut back);
     assert!(decoded.is_ok(), "level {level}: {decoded:?}");
@@ -437,8 +440,18 @@ fn lzma_encode(block: &[u8], level: u8) -> Result<Vec<u8>> {
 
 /// A zstd frame. ruzstd writes it, with matches found as hard as `level`
 /// says.
+#[cfg(not(feature = "zstd-c"))]
 fn zstd_encode(block: &[u8], level: u8) -> Vec<u8> {
     matcher::compress(block, level)
+}
+
+/// A zstd frame, from the C library at the level ROOT asks it for: twice
+/// ROOT's (`R__zipZSTD`). If the library refuses, which it has no reason
+/// to, the pure-Rust encoder writes the frame.
+#[cfg(feature = "zstd-c")]
+fn zstd_encode(block: &[u8], level: u8) -> Vec<u8> {
+    zstd::bulk::compress(block, 2 * i32::from(level))
+        .unwrap_or_else(|_| matcher::compress(block, level))
 }
 
 fn lz4_encode(block: &[u8]) -> Vec<u8> {

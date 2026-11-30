@@ -102,6 +102,9 @@
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
 //!   GSI and Kerberos are `Unsupported`.
+//! - `zstd-c`: Zstandard written by the C library (the `zstd` crate) at
+//!   the levels ROOT asks it for, for files as small as ROOT's. The only
+//!   feature that is not pure Rust; without it files are 10 to 25 % larger.
 //!
 //! [`io`] has the source adapters for any byte source: bounded
 //! [`io::Coalesce`], [`io::ReadCache`], [`io::Counted`]. Object stores

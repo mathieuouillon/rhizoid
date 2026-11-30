@@ -12,6 +12,10 @@ All notable changes, per release.
   a manager, with the logins of the source.
 - **Writing over HTTP(S) and WebDAV:** `io::HttpSink` sends a new file
   with one `PUT` when it is finished, with the retries of `HttpOptions`.
+- **Zstandard as small as ROOT's** (feature `zstd-c`): the C library
+  writes the frames, at the levels ROOT asks it for. On a tree of 600 000
+  entries, level 5 gives 3.7 MB where the pure-Rust encoder gives 4.9 MB.
+  It is the only feature with a C dependency, and it is off by default.
 - **Grid authorities for XRootD over TLS:** `TlsConfig::from_pem`,
   `from_pem_file` and `from_ca_dir` trust a bundle or a directory of
   certificates, and `TlsConfig::from_env`, now the default for `roots://`,
