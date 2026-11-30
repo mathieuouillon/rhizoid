@@ -322,6 +322,20 @@ fn xz_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+/// Compresses `block` as Zstandard at `level` and decompresses it again.
+///
+/// # Panics
+///
+/// If what comes back is not `block`: the fuzz target's finding.
+#[cfg(feature = "_fuzz")]
+pub(crate) fn fuzz_zstd(level: u8, block: &[u8]) {
+    let frame = zstd_encode(block, level);
+    let mut back = Vec::new();
+    let decoded = zstd_decode(&frame, block.len(), &mut back);
+    assert!(decoded.is_ok(), "level {level}: {decoded:?}");
+    assert!(back == block, "level {level}: {} bytes differ", block.len());
+}
+
 /// The setting that compresses as `stored` was: its algorithm, by the tag
 /// of its first block, at the level ROOT recommends for it (a block does
 /// not say which it was made at). `None` for data that is not compressed.

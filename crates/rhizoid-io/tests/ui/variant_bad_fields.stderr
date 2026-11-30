@@ -1,0 +1,17 @@
+error: a variant holds one value: write it as `Name(Type)`
+ --> tests/ui/variant_bad_fields.rs:5:5
+  |
+5 |     Empty,
+  |     ^^^^^
+
+error: a variant holds one value: write it as `Name(Type)`
+ --> tests/ui/variant_bad_fields.rs:6:5
+  |
+6 |     Point(f32, f32),
+  |     ^^^^^
+
+error: a variant holds one value: write it as `Name(Type)`
+ --> tests/ui/variant_bad_fields.rs:7:5
+  |
+7 |     Named { name: String },
+  |     ^^^^^

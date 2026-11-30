@@ -97,6 +97,29 @@ pub fn xrootd_responses(data: &[u8]) {
     crate::io::xrootd::fuzz_stream(data);
 }
 
+/// The Zstandard match finder: the first byte picks the level, and the
+/// rest is compressed and read back.
+pub fn zstd_levels(data: &[u8]) {
+    if let Some((level, block)) = data.split_first() {
+        crate::compress::fuzz_zstd(level % 9 + 1, block);
+    }
+}
+
+/// A file copied without its free space, into memory: every offset the
+/// copy follows is the file's claim.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn compact(data: &[u8]) {
+    let limits = crate::ReadLimits::untrusted().max_object_bytes(8 << 20);
+    let options = crate::ReadOptions::default().limits(limits);
+    let Ok(file) = options.open_source(data.to_vec()) else {
+        return;
+    };
+    let _ = crate::write::copy(&file, |options| {
+        let sink = Box::new(crate::io::MemorySink::new());
+        crate::write::WritableFile::to_sink(sink, "copy.root", options)
+    });
+}
+
 #[cfg(test)]
 mod tests {
     /// Inputs from a fixed sequence, some short and some long.
@@ -123,5 +146,42 @@ mod tests {
         }
         super::nested_objects(&[]);
         super::nested_ntuple(&[]);
+    }
+
+    /// The match finder's target, on every run: bytes of little and of
+    /// much repetition, at the level their first byte picks.
+    #[test]
+    fn what_zstandard_compresses_reads_back() {
+        for (i, mut input) in inputs().enumerate() {
+            if i % 2 == 0 {
+                // Repeats, which noise has none of.
+                let half = input.len() / 2;
+                input.copy_within(..half, half);
+            }
+            super::zstd_levels(&input);
+        }
+        super::zstd_levels(&[]);
+        super::zstd_levels(&[4]);
+    }
+
+    /// The compaction target, on every run: bytes that are no file, and
+    /// files cut short or damaged, are copied or refused.
+    #[test]
+    fn damaged_files_compact_or_fail() {
+        for input in inputs().take(20) {
+            super::compact(&input);
+        }
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        for name in ["root_tree.root", "root_ntuple.root", "uproot_trees.root"] {
+            let whole = std::fs::read(fixtures.join(name)).expect("fixture");
+            super::compact(&whole);
+            super::compact(&whole[..whole.len() / 2]);
+            // One byte changed at a time, across the file.
+            for at in (0..whole.len()).step_by(whole.len() / 97 + 1) {
+                let mut damaged = whole.clone();
+                damaged[at] ^= 0x5A;
+                super::compact(&damaged);
+            }
+        }
     }
 }

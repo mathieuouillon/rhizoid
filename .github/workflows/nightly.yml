@@ -136,6 +136,8 @@ jobs:
           - sources_agree
           - xrootd_responses
           - nested
+          - compact
+          - zstd_levels
     runs-on: ubuntu-latest
     name: fuzz ${{ matrix.target }}
     steps:

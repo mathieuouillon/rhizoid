@@ -117,6 +117,8 @@ library names it.
   taken back once the file is finished: for writing where there is no
   filesystem, and from async code, where the bytes are then uploaded with
   `.await`.
+- **Tests:** fuzz targets for `compact` and for the Zstandard match
+  finder, and compile-time tests of what `#[derive(Variant)]` refuses.
 - **Project:** mutation testing runs at night, on what changed since the
   last release, instead of on every pull request.
 
