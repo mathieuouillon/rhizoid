@@ -72,6 +72,4 @@ exclude_re = [
     "streamer/mod\\.rs:\\d+:\\d+: replace << with >>$",
     # Nothing to add before the first element: zero elements of zeros.
     "replace > with >= in Reading<'_>::values_of",
-    "replace fuzz_(stream|parsers|basket) with \\(\\)",
-    "in fuzz_parsers$",
 ]

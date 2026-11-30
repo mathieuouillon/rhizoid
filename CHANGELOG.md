@@ -2,7 +2,7 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.2.3 — 2026-11-30
 
 - **Changed:** LZMA is read by lzma-rust2, which wrote it already, instead of
   lzma-rs: 1.6 times as fast on ROOT's libraries, in bounded memory, and
@@ -10,7 +10,12 @@ All notable changes, per release.
   are refused.
 - **Fixed:** split objects count against a read's budget: their classes'
   names, and bases many times over, could take far more than the file.
-- **Project:** a fuzz target that builds nested structures.
+- **Fixed:** the type of a nested collection was parsed again for each of its
+  elements: a long type name and many elements took minutes (found by the new
+  fuzz target).
+- **Project:** a fuzz target that builds nested structures, and tests of what
+  every read counts, to the byte.
+- **Documentation:** the site has a search.
 
 ## 1.2.2 — 2026-11-30
 

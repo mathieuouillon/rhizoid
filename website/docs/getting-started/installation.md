@@ -10,7 +10,7 @@ rhizoid is not on crates.io yet. Depend on a tag of the repository:
 
 ```toml title="Cargo.toml"
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.2" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.3" }
 ```
 
 It needs **Rust 1.89** or later, and nothing else: no ROOT, no C or C++
@@ -29,7 +29,7 @@ compiler, no system library. Every codec is Rust too.
 ```toml title="Cargo.toml"
 [dependencies.rhizoid-io]
 git = "https://github.com/mathieuouillon/rhizoid"
-tag = "v1.2.2"
+tag = "v1.2.3"
 features = ["http", "xrootd", "rayon"]
 ```
 
@@ -41,9 +41,9 @@ would make a file unreadable.
 ```toml title="Cargo.toml"
 [dependencies]
 # Trees as Apache Arrow record batches.
-rhizoid-arrow = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.2" }
+rhizoid-arrow = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.3" }
 # Files in S3, GCS and Azure.
-rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.2", features = ["aws"] }
+rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.2.3", features = ["aws"] }
 ```
 
 Keep every rhizoid crate on the same tag. `rhizoid-arrow` and
@@ -53,7 +53,7 @@ so their own version numbers follow those crates.
 ## The command
 
 ```bash
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.2.2 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.2.3 rhizoid-cli
 rhizoid --help
 ```
 
