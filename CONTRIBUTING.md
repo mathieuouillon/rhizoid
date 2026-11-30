@@ -67,8 +67,10 @@ named after what it hit, with the fix; it is then replayed on every CI run.
 
 ### Mutation testing
 
-`cargo install cargo-mutants`. CI mutates the lines a pull request
-changes, and fails on a mutant no test catches. Locally, for one file:
+`cargo install cargo-mutants`. Every night, CI mutates the lines changed
+since the last release, and fails on a mutant no test catches (it takes
+too long for a pull request; the nightly workflow can be run by hand on a
+branch). Locally, for one file:
 
 ```text
 cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs

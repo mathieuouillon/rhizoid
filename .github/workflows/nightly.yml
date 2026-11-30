@@ -12,6 +12,8 @@
 #   (tests/coverage.rs), and the data-driven cases against every source,
 #   corpus included; the reports are kept as artifacts;
 # - crash: the update crash harness in release mode;
+# - mutants: the lines changed since the last release, mutated (half an
+#   hour for a large change: too slow for a pull request);
 # - timings: `cargo build --timings` for rhizoid-io (an alert, not a gate).
 name: nightly
 
@@ -250,3 +252,32 @@ jobs:
         with:
           name: cargo-timings
           path: target/cargo-timings/cargo-timing.html
+
+  # Mutation testing of what changed since the last release: a mutant no
+  # test catches fails the job. Run by hand on a branch (workflow_dispatch)
+  # before a release, or wait for the night after the merge.
+  mutants:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Mutate the lines changed since the last release
+        run: |
+          latest=$(git tag --list 'v*' --sort=-version:refname | head -1)
+          if [ -z "$latest" ]; then echo "no release tag yet"; exit 0; fi
+          git diff "$latest"... -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
+          if [ ! -s changed.diff ]; then echo "no library code changed since $latest"; exit 0; fi
+          cargo mutants --workspace --in-diff changed.diff --jobs 2 --no-shuffle
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: mutants
+          path: mutants.out
