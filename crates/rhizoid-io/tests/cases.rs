@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
-use rhizoid_io::{File, ReadOptions, Value};
+use rhizoid_io::{File, Value};
 
 /// A value of the TOML subset the cases use.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,12 +190,12 @@ fn outcome(file: &rhizoid_io::Result<File>, case: &BTreeMap<String, Toml>) -> St
         let (col, total) = if let Some(tree) = text(case, "tree") {
             let t = file.tree(tree)?;
             let branch = text(case, "branch").expect("branch");
-            let n = t.num_entries();
+            let n = t.len();
             (t.read(branch, range(case).unwrap_or(0..n))?, n)
         } else {
             let nt = file.rntuple(text(case, "rntuple").expect(CHECKS))?;
             let field = text(case, "field").expect("field");
-            let n = nt.num_entries();
+            let n = nt.len();
             (nt.read(field, range(case).unwrap_or(0..n))?, n)
         };
         let _ = total;
@@ -246,12 +246,12 @@ mod asynchronous {
                 let col = if let Some(tree) = text(case, "tree") {
                     let t = file.tree(tree).await?;
                     let branch = text(case, "branch").expect("branch");
-                    let n = t.num_entries();
+                    let n = t.len();
                     t.read(branch, range(case).unwrap_or(0..n)).await?
                 } else {
                     let nt = file.rntuple(text(case, "rntuple").expect(CHECKS)).await?;
                     let field = text(case, "field").expect("field");
-                    let n = nt.num_entries();
+                    let n = nt.len();
                     nt.read(field, range(case).unwrap_or(0..n)).await?
                 };
                 Ok::<_, rhizoid_io::Error>(summary(&values(&col)))
@@ -359,13 +359,7 @@ fn every_case_through_every_source() {
             expect(unused_mut, reason = "the other sources are features")
         )]
         let mut outcomes: Vec<(&str, String)> = vec![
-            (
-                "memory",
-                outcome(
-                    &File::from_source(bytes.clone(), ReadOptions::default()),
-                    case,
-                ),
-            ),
+            ("memory", outcome(&File::from_source(bytes.clone()), case)),
             ("file", outcome(&File::open(path), case)),
         ];
         #[cfg(feature = "http")]

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use rhizoid_io::columnar::Column;
-use rhizoid_io::{DiagnosticKind, DynObject, ErrorKind, File, Value, WritableFile};
+use rhizoid_io::{DiagnosticKind, DynObject, ErrorKind, File, FileWriter, Value};
 
 fn fixture() -> File {
     File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_members.root"))
@@ -157,7 +157,7 @@ fn tref_and_tmap_are_read_not_written() {
     let file = fixture();
     let m = file.get_dyn("members").expect("members");
     let path = std::env::temp_dir().join(format!("rhizoid-members-{}.root", std::process::id()));
-    let mut out = WritableFile::create(&path).expect("create");
+    let out = FileWriter::create(&path).expect("create");
     for member in ["fRef", "fTable"] {
         let e = out.put("x", object(&m, member)).expect_err(member);
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");

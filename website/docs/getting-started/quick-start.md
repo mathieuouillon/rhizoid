@@ -70,7 +70,7 @@ use rhizoid_io::columnar::Jagged;
 
 let file = File::open("events.root")?;
 let tree = file.tree("Events")?;
-assert_eq!(tree.num_entries(), 3);
+assert_eq!(tree.len(), 3);
 
 // A whole branch, as a Vec.
 let met: Vec<f32> = tree.branch::<f32>("met")?.read(..)?;

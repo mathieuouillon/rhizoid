@@ -74,8 +74,13 @@ impl<S: AsyncSource> AsyncTree<S> {
     }
 
     /// The number of entries.
-    pub fn num_entries(&self) -> u64 {
-        self.tree.num_entries()
+    pub fn len(&self) -> u64 {
+        self.tree.len()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The top-level branches.
@@ -89,8 +94,8 @@ impl<S: AsyncSource> AsyncTree<S> {
     }
 
     /// A branch by name, at any depth.
-    pub fn get_branch(&self, name: &str) -> Option<&Branch> {
-        self.tree.get_branch(name)
+    pub fn find_branch(&self, name: &str) -> Option<&Branch> {
+        self.tree.find_branch(name)
     }
 
     /// The entry ranges of the clusters.
@@ -239,8 +244,13 @@ impl<S: AsyncSource> AsyncRNTuple<S> {
     }
 
     /// The number of entries.
-    pub fn num_entries(&self) -> u64 {
-        self.ntuple.num_entries()
+    pub fn len(&self) -> u64 {
+        self.ntuple.len()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The entry ranges of the clusters.
@@ -254,8 +264,8 @@ impl<S: AsyncSource> AsyncRNTuple<S> {
     }
 
     /// A field by name; sub-fields of records by dotted path.
-    pub fn get_field(&self, path: &str) -> Option<Field<'_>> {
-        self.ntuple.get_field(path)
+    pub fn find_field(&self, path: &str) -> Option<Field<'_>> {
+        self.ntuple.find_field(path)
     }
 
     /// Opens a field for typed reading; the type is checked here, once.

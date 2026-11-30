@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use arbitrary::Arbitrary;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Algorithm, Compression, Row, WritableFile, WriteOptions};
+use rhizoid_io::{Algorithm, Compression, Row, WriteOptions};
 
 use crate::Shared;
 
@@ -100,8 +100,9 @@ pub fn write(input: &Input) -> Option<(Vec<Event>, Vec<u8>)> {
     let options = WriteOptions::default()
         .compression(compression)
         .reproducible(true);
-    let mut file =
-        WritableFile::to_sink(Box::new(sink.clone()), "fuzz.root", options).expect("create");
+    let file = options
+        .to_sink(Box::new(sink.clone()), "fuzz.root")
+        .expect("create");
     if input.rntuple {
         let options = RNTupleOptions::default()
             .cluster_bytes(usize::from(input.cluster_bytes).max(1))
@@ -118,7 +119,7 @@ pub fn write(input: &Input) -> Option<(Vec<Event>, Vec<u8>)> {
         w.extend(&rows).expect("fill");
         w.finish().expect("finish");
     }
-    file.close().expect("close");
+    file.finish().expect("close");
     Some((rows, sink.bytes()))
 }
 

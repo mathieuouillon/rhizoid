@@ -472,9 +472,9 @@ impl TreeExt for Tree {
     ) -> Result<RecordBatches> {
         Ok(self
             .reader()
-            .projection(projection)?
+            .projection(projection)
             .batch_size(size)
-            .build()
+            .build()?
             .into())
     }
 }

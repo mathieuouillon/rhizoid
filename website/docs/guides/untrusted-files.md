@@ -15,11 +15,11 @@ length field claims.
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "upload.root")?;
 use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Strictness};
 
-let options = ReadOptions::default()
+let options = ReadOptions::new()
     .limits(ReadLimits::untrusted())          // 64 MiB per object
     .strictness(Strictness::Strict);
 
-match File::open_with("upload.root", options) {
+match options.open("upload.root") {
     Ok(file) => println!("{} keys", file.keys().count()),
     Err(e) if e.kind() == ErrorKind::LimitExceeded => println!("too large: {e}"),
     Err(e) => println!("refused: {e}"),
@@ -42,7 +42,7 @@ that goes past it fails with `LimitExceeded`: read fewer entries at a time.
 Limits are per object and per read. A program that keeps the results of many reads
 decides how much that is: read in
 [batches](selections-and-batches.md) rather than with `..`, check
-`tree.num_entries()` first, and give the work a time limit if it serves strangers.
+`tree.len()` first, and give the work a time limit if it serves strangers.
 
 ## What is checked
 

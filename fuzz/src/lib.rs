@@ -24,7 +24,7 @@ pub fn untrusted() -> ReadOptions {
 /// `RNTuple`'s fields, and the integrity check. Errors are fine; a panic,
 /// a hang or an unbounded allocation is a bug.
 pub fn read_everything(data: &[u8]) {
-    let Ok(file) = File::from_source(data.to_vec(), untrusted()) else {
+    let Ok(file) = untrusted().open_source(data.to_vec()) else {
         return;
     };
     let _ = file.diagnostics();
@@ -76,7 +76,7 @@ fn walk(file: &File, dir: &Directory, depth: usize, budget: &mut usize) {
 
 fn read_tree(file: &File, path: &str) {
     let Ok(tree) = file.tree(path) else { return };
-    let n = tree.num_entries().min(MAX_ENTRIES);
+    let n = tree.len().min(MAX_ENTRIES);
     let names: Vec<String> = tree
         .readable_branches()
         .iter()
@@ -85,8 +85,8 @@ fn read_tree(file: &File, path: &str) {
     for name in &names {
         let _ = tree.read(name, 0..n);
     }
-    if let Ok(reader) = tree.reader().projection(names) {
-        for batch in reader.build().take(4) {
+    if let Ok(reader) = tree.reader().projection(names).build() {
+        for batch in reader.take(4) {
             if batch.is_err() {
                 break;
             }
@@ -96,7 +96,7 @@ fn read_tree(file: &File, path: &str) {
 
 fn read_rntuple(file: &File, path: &str) {
     let Ok(nt) = file.rntuple(path) else { return };
-    let n = nt.num_entries().min(MAX_ENTRIES);
+    let n = nt.len().min(MAX_ENTRIES);
     let fields: Vec<String> = nt.fields().iter().map(|f| f.name().to_owned()).collect();
     for name in &fields {
         let _ = nt.read(name, 0..n);

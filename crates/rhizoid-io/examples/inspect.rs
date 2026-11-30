@@ -17,14 +17,14 @@ fn inspect(dir: &Directory, depth: usize) -> Result<()> {
             "TDirectory" | "TDirectoryFile" if depth < 64 => inspect(&dir.subdir(&name)?, deeper)?,
             "TTree" | "TNtuple" | "TNtupleD" => {
                 let tree = dir.tree(&name)?;
-                println!("{:deeper$}{} entries", "", tree.num_entries());
+                println!("{:deeper$}{} entries", "", tree.len());
                 for b in tree.readable_branches() {
                     println!("{:deeper$}{}: {}", "", b.name(), b.interpretation()?);
                 }
             }
             "ROOT::RNTuple" => {
                 let nt = dir.rntuple(&name)?;
-                println!("{:deeper$}{} entries", "", nt.num_entries());
+                println!("{:deeper$}{} entries", "", nt.len());
                 for f in nt.fields() {
                     println!("{:deeper$}{}: {}", "", f.name(), f.type_name());
                 }

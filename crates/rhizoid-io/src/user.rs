@@ -24,7 +24,7 @@ use crate::streamer::{
 use crate::tree::{LeafBuffer, LeafKind, LeafShape};
 
 /// A class with a description of its own: what `#[derive(RootObject)]`
-/// implements. [`FileScope::put`](crate::FileScope::put) writes it with
+/// implements. [`FileWriter::put`](crate::FileWriter::put) writes it with
 /// that description, [`File::get`](crate::File::get) reads it back from
 /// any version of the class.
 pub trait RootObject: RootClass + FromDyn + ToDyn {

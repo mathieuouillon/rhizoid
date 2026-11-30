@@ -41,12 +41,12 @@ use rhizoid_io::File;
 // Bytes in memory are an async source too.
 let file = File::open_async(bytes).await?;
 let tree = file.tree("events").await?;
-let mut stream = tree.reader().projection(["f32", "jet_pt"])?.build();
+let mut stream = tree.reader().projection(["f32", "jet_pt"]).build()?;
 
 let mut entries = 0;
 while let Some(cluster) = stream.next_cluster().await? {     // the bytes are here
     let batch = tokio::task::spawn_blocking(move || cluster.decode()).await??;
-    entries += batch.num_entries();
+    entries += batch.len();
 }
 assert_eq!(entries, 1001);
 # Ok(())

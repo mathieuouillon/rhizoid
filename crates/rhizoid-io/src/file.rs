@@ -72,6 +72,69 @@ pub struct ReadOptions {
 }
 
 impl ReadOptions {
+    /// The default options: lenient, with the default limits.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Opens a local file with these options, as [`File::open`] does with
+    /// the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`File::open`].
+    pub fn open(self, path: impl AsRef<Path>) -> Result<File> {
+        let f = std::fs::File::open(path.as_ref())?;
+        File::from_arc(Arc::new(f), self)
+    }
+
+    /// Opens any [`ReadAt`] source with these options, as
+    /// [`File::from_source`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`File::open`].
+    pub fn open_source(self, source: impl ReadAt + 'static) -> Result<File> {
+        File::from_arc(Arc::new(source), self)
+    }
+
+    /// Opens a remote file with these options, as [`File::open_url`] does
+    /// with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`File::open_url`].
+    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    pub fn open_url(self, url: &str) -> Result<File> {
+        let scheme = url
+            .split_once("://")
+            .map(|(s, _)| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match scheme.as_str() {
+            #[cfg(feature = "http")]
+            "http" | "https" => self.open_source(crate::io::HttpSource::open(url)?),
+            #[cfg(feature = "xrootd")]
+            "root" | "xroot" | "roots" | "xroots" => {
+                self.open_source(crate::io::XrootdSource::open(url)?)
+            }
+            #[cfg(not(feature = "http"))]
+            "http" | "https" => Err(Error::new(
+                ErrorKind::Unsupported,
+                "http(s):// URLs need rhizoid-io's `http` feature",
+            )),
+            #[cfg(not(feature = "xrootd"))]
+            "root" | "xroot" | "roots" | "xroots" => Err(Error::new(
+                ErrorKind::Unsupported,
+                "root:// URLs need rhizoid-io's `xrootd` feature",
+            )),
+            _ => Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("not a URL rhizoid can open (http, https, root): {url:?}"),
+            )),
+        }
+    }
+
     /// Sets the strictness. The default is [`Strictness::Lenient`].
     #[must_use]
     pub fn strictness(mut self, s: Strictness) -> Self {
@@ -206,7 +269,8 @@ impl fmt::Debug for File {
 }
 
 impl File {
-    /// Opens a local file with default options.
+    /// Opens a local file, with the default options; see
+    /// [`ReadOptions::open`] for others.
     ///
     /// # Errors
     ///
@@ -214,23 +278,11 @@ impl File {
     /// directory cannot be decoded. Unclosed or truncated files are recovered
     /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with(path, ReadOptions::default())
+        ReadOptions::new().open(path)
     }
 
-    /// Opens a local file with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`File::open`].
-    pub fn open_with(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self> {
-        fn inner(path: &Path, options: ReadOptions) -> Result<File> {
-            let f = std::fs::File::open(path)?;
-            File::from_source(f, options)
-        }
-        inner(path.as_ref(), options)
-    }
-
-    /// Opens a remote file, with coalesced reads and a metadata cache:
+    /// Opens a remote file, with coalesced reads and a metadata cache, and
+    /// the default options (see [`ReadOptions::open_url`] for others):
     ///
     /// - `http://` and `https://` (feature `http`):
     ///   [`HttpSource::open`](crate::io::HttpSource::open);
@@ -243,51 +295,18 @@ impl File {
     /// whose feature is not enabled, or another scheme.
     #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
     pub fn open_url(url: &str) -> Result<Self> {
-        Self::open_url_with(url, ReadOptions::default())
+        ReadOptions::new().open_url(url)
     }
 
-    /// [`File::open_url`] with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`File::open_url`].
-    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
-    pub fn open_url_with(url: &str, options: ReadOptions) -> Result<Self> {
-        let scheme = url
-            .split_once("://")
-            .map(|(s, _)| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        match scheme.as_str() {
-            #[cfg(feature = "http")]
-            "http" | "https" => Self::from_source(crate::io::HttpSource::open(url)?, options),
-            #[cfg(feature = "xrootd")]
-            "root" | "xroot" | "roots" | "xroots" => {
-                Self::from_source(crate::io::XrootdSource::open(url)?, options)
-            }
-            #[cfg(not(feature = "http"))]
-            "http" | "https" => Err(Error::new(
-                ErrorKind::Unsupported,
-                "http(s):// URLs need rhizoid-io's `http` feature",
-            )),
-            #[cfg(not(feature = "xrootd"))]
-            "root" | "xroot" | "roots" | "xroots" => Err(Error::new(
-                ErrorKind::Unsupported,
-                "root:// URLs need rhizoid-io's `xrootd` feature",
-            )),
-            _ => Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("not a URL rhizoid can open (http, https, root): {url:?}"),
-            )),
-        }
-    }
-
-    /// Opens any [`ReadAt`] source.
+    /// Opens any [`ReadAt`] source (bytes in memory, a file, a source of
+    /// yours), with the default options; see [`ReadOptions::open_source`]
+    /// for others.
     ///
     /// # Errors
     ///
     /// As [`File::open`].
-    pub fn from_source(source: impl ReadAt + 'static, options: ReadOptions) -> Result<Self> {
-        Self::from_arc(Arc::new(source), options)
+    pub fn from_source(source: impl ReadAt + 'static) -> Result<Self> {
+        ReadOptions::new().open_source(source)
     }
 
     pub(crate) fn from_arc(source: Arc<dyn ReadAt>, options: ReadOptions) -> Result<Self> {
@@ -423,6 +442,12 @@ impl File {
         self.max_object_bytes()
             .saturating_mul(OBJECTS_PER_READ)
             .saturating_add(self.inner.len.saturating_mul(DECODED_PER_BYTE))
+    }
+
+    /// Whether the file has an object or a directory at `path`
+    /// (`"dir/sub/name"`, optionally `";cycle"`).
+    pub fn contains(&self, path: &str) -> bool {
+        self.root().contains(path)
     }
 
     /// Opens an `RNTuple` by path (its anchor key, class `ROOT::RNTuple`).
@@ -888,6 +913,44 @@ impl Directory {
         Ok(dir)
     }
 
+    /// Whether this directory has an object or a directory at `path`,
+    /// relative to it (`"sub/name"`, optionally `";cycle"`). A directory on
+    /// the way that cannot be read counts as not there.
+    pub fn contains(&self, path: &str) -> bool {
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((dir, name)) => match self.subdir(dir) {
+                Ok(dir) => (dir, name),
+                Err(_) => return false,
+            },
+            None => (self.clone(), path),
+        };
+        split_cycle(name).is_ok_and(|(name, cycle)| dir.key(name, cycle).is_some())
+    }
+
+    /// This directory and every directory under it, parents before
+    /// children, in the order of their keys: to list or read a whole file.
+    ///
+    /// ```
+    /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_dirs.root");
+    /// let file = rhizoid_io::File::open(path)?;
+    /// for dir in file.root().walk() {
+    ///     let dir = dir?;
+    ///     for key in dir.keys().filter(|k| !k.is_directory()) {
+    ///         println!("{}/{} ({})", dir.path(), key.name(), key.class_name());
+    ///     }
+    /// }
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// A directory that cannot be read is an `Err` item, and the walk goes
+    /// on with the others. A crafted file cannot make it endless: a
+    /// directory is not entered inside itself, nor more than 256 deep.
+    pub fn walk(&self) -> Walk {
+        Walk {
+            pending: vec![Ok((self.clone(), Vec::new()))],
+        }
+    }
+
     /// Reads the keys of the subdirectory under `key` (`full` is its path).
     fn read_subdir_keys(&self, key: &KeyHeader, full: &str) -> Result<Vec<KeyHeader>> {
         let data = self.file.read_object(key, full)?;
@@ -1041,6 +1104,52 @@ impl Directory {
         self.file.read_object(key.0, &full)
     }
 }
+
+/// The deepest directory [`Directory::walk`] enters.
+const MAX_WALK_DEPTH: usize = 256;
+
+/// The directories of a walk still to give, last first: each with where
+/// the keys of the directories above it are, down from where the walk
+/// started.
+type Pending = Result<(Directory, Vec<FileOffset>)>;
+
+/// A directory and every directory under it; made by [`Directory::walk`].
+#[derive(Debug)]
+pub struct Walk {
+    pending: Vec<Pending>,
+}
+
+impl Iterator for Walk {
+    type Item = Result<Directory>;
+
+    fn next(&mut self) -> Option<Result<Directory>> {
+        let (dir, above) = match self.pending.pop()? {
+            Ok(next) => next,
+            Err(e) => return Some(Err(e)),
+        };
+        let mut children: Vec<Pending> = Vec::new();
+        for key in dir.keys().filter(KeyInfo::is_directory) {
+            // The highest cycle of a name is the directory; and none is
+            // entered inside itself.
+            let latest = dir.key(key.name(), None).map(|k| k.offset());
+            if latest != Some(key.offset())
+                || above.contains(&key.offset())
+                || above.len() >= MAX_WALK_DEPTH
+            {
+                continue;
+            }
+            children.push(dir.subdir(key.name()).map(|child| {
+                let mut chain = above.clone();
+                chain.push(key.offset());
+                (child, chain)
+            }));
+        }
+        self.pending.extend(children.into_iter().rev());
+        Some(Ok(dir))
+    }
+}
+
+impl core::iter::FusedIterator for Walk {}
 
 fn split_cycle(part: &str) -> Result<(&str, Option<u16>)> {
     match part.split_once(';') {

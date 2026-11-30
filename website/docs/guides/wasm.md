@@ -31,7 +31,7 @@ async fn sum(url: &str, tree: &str, branch: &str) -> Result<f64, Box<dyn std::er
 ```
 
 For a file the user picked, read it into bytes and open those:
-`File::from_source(bytes, ReadOptions::default())` is synchronous and needs no
+`File::from_source(bytes)` is synchronous and needs no
 feature at all.
 
 ## What the server must allow
@@ -45,4 +45,4 @@ and the source reports that it cannot check the answers.
 
 There are no threads (no `rayon`) and no raw sockets (no `xrootd`) in a browser.
 `update` needs a filesystem; writing a new file into memory works, with
-`WritableFile::to_sink`.
+`FileWriter::to_sink`.

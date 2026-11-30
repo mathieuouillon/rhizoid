@@ -94,6 +94,9 @@ let h = Hist2::<f64>::new("h2", "", x, y).with_values_flow(cells)?;
 let at = |i: usize, j: usize| h.values_flow()[i + (3 + 2) * j];
 assert_eq!(at(1, 1), 6.0);                                    // the first bin
 assert_eq!(h.values(), [6.0, 7.0, 8.0, 11.0, 12.0, 13.0]);    // in range
+assert_eq!(h.get(0, 0), Some(6.0));                           // one cell, from 0
+assert_eq!(h.get(2, 1), Some(13.0));
+assert_eq!(h.get(3, 0), None);                                // outside the axes
 # Ok::<(), rhizoid_io::Error>(())
 ```
 

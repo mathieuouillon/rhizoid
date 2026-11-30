@@ -82,13 +82,17 @@ fn every_codec_we_write_reads_back() {
         Compression::NONE,
     ] {
         let path = dir.join(format!("w{}.root", setting.setting()));
-        rhizoid_io::create_with(&path, WriteOptions::default().compression(setting), |f| {
-            f.put("n", &Named::new("n", title()))?;
-            let mut t = f.tree::<Row>("t")?;
-            t.extend(&rows)?;
-            t.finish()
-        })
-        .expect("write");
+        WriteOptions::default()
+            .compression(setting)
+            .create(&path)
+            .expect("open")
+            .scope(|f| {
+                f.put("n", &Named::new("n", title()))?;
+                let mut t = f.tree::<Row>("t")?;
+                t.extend(&rows)?;
+                t.finish()
+            })
+            .expect("write");
         let file = File::open(&path).expect("open");
         assert_eq!(
             file.header().compression_setting(),
@@ -115,12 +119,12 @@ fn updates_keep_the_file_s_codec() {
         let bytes = std::fs::read(&path).expect("read");
         bytes.windows(3).filter(|w| w == tag).count()
     };
-    rhizoid_io::create_with(
-        &path,
-        WriteOptions::default().compression(Compression::zstd::<5>()),
-        |f| f.put("a", &Named::new("a", title())),
-    )
-    .expect("write");
+    WriteOptions::default()
+        .compression(Compression::zstd::<5>())
+        .create(&path)
+        .expect("open")
+        .scope(|f| f.put("a", &Named::new("a", title())))
+        .expect("write");
     let before = blocks(b"ZS\x01");
     rhizoid_io::update(&path, |f| f.put("b", &Named::new("b", title()))).expect("update");
     assert!(blocks(b"ZS\x01") > before, "the new record is Zstandard");

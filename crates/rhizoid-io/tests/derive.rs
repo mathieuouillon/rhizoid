@@ -359,7 +359,6 @@ fn rows_of_a_tree() {
     let pairs: Vec<(f64, Vec<i32>)> = tree
         .reader()
         .selection(10..20)
-        .expect("selection")
         .rows_of::<(f64, Vec<i32>), 2>(["f64", "jet_q"])
         .expect("rows")
         .collect::<Result<_, _>>()

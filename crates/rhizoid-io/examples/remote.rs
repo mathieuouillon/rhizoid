@@ -11,17 +11,17 @@ use rhizoid_io::{File, ReadOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::args().nth(1).ok_or("usage: remote URL")?;
-    let options = ReadOptions::default();
+    let options = ReadOptions::new();
     let (file, calls): (File, Box<dyn Fn() -> rhizoid_io::io::SourceStats>) =
         if url.starts_with("root://") {
             let source = Counted::new(XrootdSource::new(&url)?);
             let stats = source.stats_handle();
-            let file = File::from_source(ReadCache::new(Coalesce::new(source)), options)?;
+            let file = options.open_source(ReadCache::new(Coalesce::new(source)))?;
             (file, Box::new(stats))
         } else {
             let source = Counted::new(HttpSource::new(url.as_str())?);
             let stats = source.stats_handle();
-            let file = File::from_source(ReadCache::new(Coalesce::new(source)), options)?;
+            let file = options.open_source(ReadCache::new(Coalesce::new(source)))?;
             (file, Box::new(stats))
         };
     for key in file.keys() {

@@ -12,7 +12,7 @@
 //! - **Data models** of common classes live in [`objects`] (histograms of
 //!   every dimension and cell type, profiles, graphs, functions, axes,
 //!   strings), read with [`File::get`] and written with
-//!   [`FileScope::put`]. Like uproot's, they hold what the file stores and
+//!   [`FileWriter::put`]. Like uproot's, they hold what the file stores and
 //!   do not fill or compute.
 //! - **User classes**: `#[derive(RootObject)]` gives a struct its own class
 //!   description (checksum included, as ROOT computes it); it is written
@@ -20,8 +20,8 @@
 //!   ([`RootObject`](trait@RootObject)).
 //! - **Typed rows**: `#[derive(Row)]`, or a tuple, reads a tree or an
 //!   `RNTuple` entry by entry (`tree.rows::<Event>()`), and writes a flat
-//!   `TTree` ([`FileScope::tree`], [`tree::TreeWriter`]) or an `RNTuple`
-//!   ([`FileScope::rntuple`], [`ntuple::RNTupleWriter`]): numbers, `bool`,
+//!   `TTree` ([`FileWriter::tree`], [`tree::TreeWriter`]) or an `RNTuple`
+//!   ([`FileWriter::rntuple`], [`ntuple::RNTupleWriter`]): numbers, `bool`,
 //!   fixed arrays, variable-size arrays, strings, laid out as ROOT lays
 //!   them out. In trees, a field of a `#[derive(RootObject)]` class, or a
 //!   `Vec` of one, is a split branch (`TBranchElement`), written as ROOT
@@ -38,7 +38,7 @@
 //!   it builds for WASM, where `File::open_local_async` reads through the
 //!   browser's `fetch`.
 //!
-//! - **Directories and updates**: [`FileScope::mkdir`] writes into
+//! - **Directories and updates**: [`FileWriter::mkdir`] writes into
 //!   subdirectories; [`update`] adds objects, directories, trees (extending
 //!   an existing tree) and `RNTuple`s to an existing file, all or nothing:
 //!   the file reads as it was until the update is complete, even after a
@@ -141,17 +141,16 @@ pub use crate::compress::{Algorithm, Compression};
 pub use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 pub use crate::core::header::FileHeader;
 pub use crate::core::time::{Datime, Uuid};
-pub use crate::file::{CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness};
+pub use crate::file::{
+    CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness, Walk,
+};
 pub use crate::ntuple::RNTuple;
 pub use crate::streamer::{Array, DynObject, FromDyn, RootClass, ToDyn, Value};
 pub use crate::tree::Tree;
 pub use crate::user::{
     __private, CountType, RootObject, RootScalar, RootType, Row, RowField, VecItem,
 };
-pub use crate::write::{
-    DirId, DirWriter, FileScope, UpdateOptions, WritableFile, WriteOptions, create, create_with,
-    update, update_with,
-};
+pub use crate::write::{DirWriter, FileWriter, UpdateOptions, WriteOptions, create, update};
 /// `#[derive(RootObject)]`: a user class, read and written with its own
 /// description; see [`RootObject`](trait@RootObject).
 #[cfg(feature = "derive")]

@@ -116,8 +116,10 @@ cd website && npm ci --ignore-scripts && npm start
 
 The 1.x crates follow semver: no breaking change in a minor release
 (`cargo-semver-checks` guards it). Add, deprecate, then remove at the next
-major. `rhizoid-arrow` and `rhizoid-object-store` follow their dependency's
-majors. Note user-visible changes in `CHANGELOG.md` under the next version.
+major. One exception was made on purpose: the API was revised after
+1.2.3, before anything was on crates.io, and the check treats changes since
+that tag as a major release until the next one is tagged. `rhizoid-arrow`
+and `rhizoid-object-store` follow their dependency's majors. Note user-visible changes in `CHANGELOG.md` under the next version.
 
 ## Releases
 

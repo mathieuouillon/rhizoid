@@ -6,7 +6,7 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
 use rhizoid_io::objects::{Axis, Hist1, Hist2, Histogram};
-use rhizoid_io::{File, ReadOptions, WritableFile, WriteOptions};
+use rhizoid_io::{File, WriteOptions};
 
 #[derive(Arbitrary, Debug)]
 enum AxisSpec {
@@ -60,12 +60,10 @@ fn same_axes(a: &[Axis], b: &[Axis]) {
 fuzz_target!(|input: Input| {
     let Some(x) = axis(&input.x) else { return };
     let sink = Shared::default();
-    let mut file = WritableFile::to_sink(
-        Box::new(sink.clone()),
-        "fuzz.root",
-        WriteOptions::default().reproducible(true),
-    )
-    .expect("create");
+    let file = WriteOptions::default()
+        .reproducible(true)
+        .to_sink(Box::new(sink.clone()), "fuzz.root")
+        .expect("create");
     if input.two_d {
         let Some(y) = axis(&input.y) else { return };
         #[allow(clippy::cast_possible_truncation)]
@@ -78,8 +76,8 @@ fuzz_target!(|input: Input| {
         if file.put(&input.name, &h).is_err() {
             return;
         }
-        file.close().expect("close");
-        let file = File::from_source(sink.bytes(), ReadOptions::default()).expect("open");
+        file.finish().expect("close");
+        let file = File::from_source(sink.bytes()).expect("open");
         let back: Hist2<f32> = file.get(&input.name).expect("read back");
         assert_eq!(bits(&back.values_flow_f64()), bits(&h.values_flow_f64()));
         same_axes(back.axes(), h.axes());
@@ -92,8 +90,8 @@ fuzz_target!(|input: Input| {
         if file.put(&input.name, &h).is_err() {
             return;
         }
-        file.close().expect("close");
-        let file = File::from_source(sink.bytes(), ReadOptions::default()).expect("open");
+        file.finish().expect("close");
+        let file = File::from_source(sink.bytes()).expect("open");
         let back: Hist1<f64> = file.get(&input.name).expect("read back");
         assert_eq!(bits(back.values_flow()), bits(h.values_flow()));
         assert_eq!(bits(&back.edges()), bits(&h.edges()));

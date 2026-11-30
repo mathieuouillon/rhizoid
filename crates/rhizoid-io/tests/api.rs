@@ -204,7 +204,7 @@ fn read_limits_refuse_large_objects() {
     let big = Hist1::<f64>::new("big", "", Axis::uniform(10_000, 0.0, 1.0).expect("axis"));
     rhizoid_io::create(&path, |f| f.put("big", &big)).expect("write");
     let tight = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(1024));
-    let file = File::open_with(&path, tight).expect("open");
+    let file = tight.open(&path).expect("open");
     assert_eq!(kind(file.get_dyn("big")), ErrorKind::LimitExceeded);
     // The default limits read it.
     let file = File::open(&path).expect("open");
@@ -237,7 +237,7 @@ fn read_limits_bound_what_a_read_decodes_to() {
     .expect("write");
     // 16 MB each, in a file of some hundred kB; 8 times 1 MiB at once.
     let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(1 << 20));
-    let file = File::open_with(&path, tight).expect("open");
+    let file = tight.open(&path).expect("open");
     assert!(file.len() < 120_000, "{}", file.len());
     let tree = file.tree("t").expect("tree");
     let nt = file.rntuple("nt").expect("nt");
@@ -288,8 +288,8 @@ fn empty_writers_and_edge_strings_round_trip() {
     .expect("write");
     let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
-    assert_eq!(file.tree("empty_tree").expect("tree").num_entries(), 0);
-    assert_eq!(file.rntuple("empty_nt").expect("nt").num_entries(), 0);
+    assert_eq!(file.tree("empty_tree").expect("tree").len(), 0);
+    assert_eq!(file.rntuple("empty_nt").expect("nt").len(), 0);
     assert_eq!(
         file.tree("empty_tree")
             .expect("tree")
@@ -323,17 +323,21 @@ fn reproducible_files_are_byte_identical() {
     let write = |sub: &str| {
         std::fs::create_dir_all(dir.path(sub)).expect("mkdir");
         let path = dir.path(sub).join("same.root");
-        rhizoid_io::create_with(&path, WriteOptions::default().reproducible(true), |f| {
-            f.put("h", &hist("h", 1.0))?;
-            f.mkdir("d")?.put("n", &Named::new("n", "t"))?;
-            let mut t = f.tree::<Event>("t")?;
-            t.extend(&events(100))?;
-            t.finish()?;
-            let mut nt = f.rntuple::<Event>("nt")?;
-            nt.extend(&events(100))?;
-            nt.finish()
-        })
-        .expect("write");
+        WriteOptions::default()
+            .reproducible(true)
+            .create(&path)
+            .expect("open")
+            .scope(|f| {
+                f.put("h", &hist("h", 1.0))?;
+                f.mkdir("d")?.put("n", &Named::new("n", "t"))?;
+                let mut t = f.tree::<Event>("t")?;
+                t.extend(&events(100))?;
+                t.finish()?;
+                let mut nt = f.rntuple::<Event>("nt")?;
+                nt.extend(&events(100))?;
+                nt.finish()
+            })
+            .expect("write");
         std::fs::read(path).expect("read")
     };
     let (a, b) = (write("a"), write("b"));
@@ -444,28 +448,49 @@ fn public_types_are_send_and_sync() {
     send_sync::<Axis>();
     send_sync::<Graph>();
     send_sync::<Named>();
-    send::<rhizoid_io::WritableFile>();
+    send::<rhizoid_io::FileWriter>();
 }
 
-/// A directory handle belongs to the file that made it.
+/// A file's writers share it: directories, and several trees filled side
+/// by side, without a closure.
 #[test]
-fn a_directory_of_one_file_is_refused_by_another() {
-    let mut a =
-        rhizoid_io::WritableFile::to_sink(Box::new(Vec::new()), "a.root", WriteOptions::default())
-            .expect("a");
-    let mut b =
-        rhizoid_io::WritableFile::to_sink(Box::new(Vec::new()), "b.root", WriteOptions::default())
-            .expect("b");
-    let sub = a.mkdir("sub").expect("mkdir");
-    a.put_in(sub, "n", &Named::new("n", "in a"))
-        .expect("its own directory");
-    assert_eq!(
-        kind(b.put_in(sub, "n", &Named::new("n", "t"))),
-        ErrorKind::InvalidInput
-    );
-    // The root is every file's.
-    a.put_in(rhizoid_io::DirId::ROOT, "top", &Named::new("top", "t"))
-        .expect("root of a");
-    b.put_in(rhizoid_io::DirId::ROOT, "top", &Named::new("top", "t"))
-        .expect("root of b");
+fn writers_share_their_file() {
+    #[derive(Row, Debug, PartialEq)]
+    struct A {
+        x: i32,
+    }
+    #[derive(Row, Debug, PartialEq)]
+    struct B {
+        y: f32,
+    }
+    let dir = TempDir::new("shared");
+    let path = dir.path("shared.root");
+    let file = rhizoid_io::FileWriter::create(&path).expect("create");
+    let sub = file.mkdir("sub").expect("mkdir");
+    let mut a = file.tree::<A>("a").expect("a");
+    let mut b = sub.tree::<B>("b").expect("b");
+    for i in 0..3_u8 {
+        a.fill(&A { x: i32::from(i) }).expect("fill");
+        b.fill(&B { y: f32::from(i) }).expect("fill");
+        sub.put(&format!("n{i}"), &Named::new("n", "t"))
+            .expect("put");
+    }
+    assert_eq!((a.len(), b.len()), (3, 3));
+    assert!(!a.is_empty());
+    a.finish().expect("a");
+    // `b` is finished with the file.
+    drop(b);
+    file.finish().expect("finish");
+
+    let file = File::open(&path).expect("open");
+    assert_eq!(file.tree("a").expect("a").len(), 3);
+    assert_eq!(file.tree("sub/b").expect("b").len(), 3);
+    assert!(file.contains("sub/n2") && file.contains("sub") && !file.contains("sub/n3"));
+    assert!(file.contains("a;1") && !file.contains("a;2") && !file.contains("nowhere/a"));
+    let paths: Vec<String> = file
+        .root()
+        .walk()
+        .map(|d| d.expect("dir").path().to_owned())
+        .collect();
+    assert_eq!(paths, ["", "sub"]);
 }

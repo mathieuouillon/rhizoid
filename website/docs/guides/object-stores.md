@@ -20,8 +20,8 @@ let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 
 // Coalesced and cached, as remote files are best read.
 let source = ObjectStoreSource::open(store, "uproot_trees.root")?;
-let file = File::from_source(source, ReadOptions::default())?;
-assert_eq!(file.tree("events")?.num_entries(), 1001);
+let file = File::from_source(source)?;
+assert_eq!(file.tree("events")?.len(), 1001);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -34,7 +34,7 @@ use rhizoid_object_store::ObjectStoreSource;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let source = ObjectStoreSource::from_url("s3://my-bucket/run/events.root")?;
-let file = File::from_source(source, ReadOptions::default())?;
+let file = File::from_source(source)?;
 # drop(file);
 # Ok(())
 # }

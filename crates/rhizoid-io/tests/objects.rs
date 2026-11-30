@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Axis, Hist1, Hist2, StringObject};
-use rhizoid_io::{DynObject, ErrorKind, File, Value, WritableFile, WriteOptions};
+use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, Value, WriteOptions};
 
 struct TempDir(PathBuf);
 
@@ -198,7 +198,7 @@ fn objects_read_from_a_file_are_written_back_unchanged() {
     let source = File::open(fixture()).expect("open");
     let dir = TempDir::new("copy");
     let path = dir.path("copy.root");
-    let mut out = WritableFile::create(&path).expect("create");
+    let out = FileWriter::create(&path).expect("create");
     for name in ["h_d", "h_f", "h_i", "h2_d", "h2_f", "note"] {
         out.put(name, &source.get_dyn(name).expect("read"))
             .expect("put");
@@ -207,7 +207,7 @@ fn objects_read_from_a_file_are_written_back_unchanged() {
     let mut h: Hist1<f64> = source.get("h_d").expect("typed");
     h.set_title("retitled");
     out.put("typed", &h).expect("put typed");
-    out.close().expect("close");
+    out.finish().expect("close");
 
     let copy = File::open(&path).expect("open copy");
     for name in ["h_d", "h_f", "h_i", "h2_d", "h2_f", "note"] {
@@ -229,10 +229,12 @@ fn reproducible_object_files_are_byte_identical() {
         std::fs::create_dir_all(dir.path(sub)).expect("dir");
         let path = dir.path(sub).join("h.root");
         let h = Hist1::<f64>::new("h", "t", Axis::uniform(10, 0.0, 1.0).expect("x"));
-        rhizoid_io::create_with(&path, WriteOptions::default().reproducible(true), |f| {
-            f.put("h", &h)
-        })
-        .expect("write");
+        WriteOptions::default()
+            .reproducible(true)
+            .create(&path)
+            .expect("open")
+            .scope(|f| f.put("h", &h))
+            .expect("write");
         std::fs::read(path).expect("read")
     };
     assert_eq!(write("a"), write("b"));
@@ -241,7 +243,7 @@ fn reproducible_object_files_are_byte_identical() {
 #[test]
 fn put_rejects_what_it_cannot_write() {
     let dir = TempDir::new("reject");
-    let mut out = WritableFile::create(dir.path("x.root")).expect("create");
+    let out = FileWriter::create(dir.path("x.root")).expect("create");
     let unknown = DynObject::new("MyClass").with("fX", 1);
     assert_eq!(
         out.put("x", &unknown).expect_err("unknown class").kind(),
@@ -289,7 +291,7 @@ fn put_rejects_what_it_cannot_write() {
     }
     // A failed put leaves the file writable.
     out.put("ok", &note).expect("put");
-    out.close().expect("close");
+    out.finish().expect("close");
     let file = File::open(dir.path("x.root")).expect("open");
     assert_eq!(file.keys().count(), 1);
 }
@@ -439,7 +441,7 @@ mod corrupted {
                     *b ^= v | 1;
                 }
             }
-            let Ok(file) = File::from_source(bytes, rhizoid_io::ReadOptions::default()) else {
+            let Ok(file) = File::from_source(bytes) else {
                 return Ok(());
             };
             let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();

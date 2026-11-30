@@ -15,7 +15,7 @@ use rhizoid_object_store::ObjectStoreSource;
 // `azure` feature in your own Cargo.toml.
 let store = LocalFileSystem::new_with_prefix("/data")?;
 let source = ObjectStoreSource::new(Arc::new(store), "events.root")?;
-let file = rhizoid_io::File::from_source(source, rhizoid_io::ReadOptions::default())?;
+let file = rhizoid_io::File::from_source(source)?;
 for key in file.keys() {
     println!("{} ({})", key.name(), key.class_name());
 }

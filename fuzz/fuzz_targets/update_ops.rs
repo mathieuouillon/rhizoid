@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, FileScope, Row, UpdateOptions};
+use rhizoid_io::{File, FileWriter, Row, UpdateOptions};
 
 /// Directories, from the top one: names never collide with keys.
 const DIRS: [&str; 4] = ["", "d0", "d1", "d0/d2"];
@@ -55,7 +55,7 @@ fn full(dir: usize, name: &str) -> String {
 }
 
 /// Applies a step's operations to the file, and to `model` as it goes.
-fn apply(f: &FileScope<'_>, ops: &[Op], model: &mut Model) -> rhizoid_io::Result<()> {
+fn apply(f: &FileWriter, ops: &[Op], model: &mut Model) -> rhizoid_io::Result<()> {
     let mut trees_this_step = Vec::new();
     for op in ops.iter().take(8) {
         match op {
@@ -142,15 +142,17 @@ fuzz_target!(|steps: Vec<Step>| {
     for step in steps.iter().take(4) {
         let mut next = model.clone();
         let options = UpdateOptions::default().copy_on_write(step.copy_on_write);
-        let result = rhizoid_io::update_with(&path, options, |f| {
-            apply(f, &step.ops, &mut next)?;
-            if step.fail {
-                return Err(rhizoid_io::Error::new(
-                    rhizoid_io::ErrorKind::Other,
-                    "abandoned",
-                ));
-            }
-            Ok(())
+        let result = options.update(&path).and_then(|file| {
+            file.scope(|f| {
+                apply(f, &step.ops, &mut next)?;
+                if step.fail {
+                    return Err(rhizoid_io::Error::new(
+                        rhizoid_io::ErrorKind::Other,
+                        "abandoned",
+                    ));
+                }
+                Ok(())
+            })
         });
         match result {
             Ok(()) => model = next,

@@ -131,7 +131,7 @@ fn push_values(v: &Value, out: &mut Vec<f64>) {
 /// Our reading of a branch: its values, flattened.
 fn ours(file: &File, tree: &str, branch: &str) -> Result<Vec<f64>, String> {
     let t = file.tree(tree).map_err(|e| e.to_string())?;
-    let n = t.num_entries();
+    let n = t.len();
     let stop = entry_cap().map_or(n, |cap| cap.min(n));
     let col = t.read(branch, 0..stop).map_err(|e| e.to_string())?;
     let mut out = Vec::new();

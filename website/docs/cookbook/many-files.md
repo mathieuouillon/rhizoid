@@ -92,7 +92,7 @@ rhizoid_io::create("all.root", |f| {
     }
     out.finish()
 })?;
-assert_eq!(File::open("all.root")?.tree("events")?.num_entries(), 20);
+assert_eq!(File::open("all.root")?.tree("events")?.len(), 20);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

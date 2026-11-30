@@ -247,9 +247,9 @@ fn ranges_read_as_parts_of_the_whole() {
         for batch in nt
             .reader()
             .projection(["var", "size32"])
-            .expect("projection")
             .batch_size(size)
             .build()
+            .expect("reader")
         {
             let batch = batch.expect("batch");
             for (name, column) in batch.columns() {
@@ -297,7 +297,7 @@ fn we_read_the_types_this_root_writes() {
         let Ok(how) = f.interpretation() else {
             continue;
         };
-        let theirs = made.get_field(name).expect(name).interpretation();
+        let theirs = made.find_field(name).expect(name).interpretation();
         assert_eq!(format!("{:?}", theirs.expect(name)), format!("{how:?}"));
         let read = |nt: &RNTuple| entries(&nt.read(name, ..).expect(name));
         assert_eq!(read(&made), read(&fixture), "{name}");
@@ -339,7 +339,7 @@ fn what_cannot_be_read_says_why() {
 fn fields_say_how_they_read() {
     let nt = open();
     let how = |name: &str| {
-        nt.get_field(name)
+        nt.find_field(name)
             .expect(name)
             .interpretation()
             .expect(name)

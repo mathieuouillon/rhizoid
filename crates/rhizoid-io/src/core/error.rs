@@ -119,6 +119,17 @@ impl Error {
         Self::new(ErrorKind::Malformed, message)
     }
 
+    /// This error again, without its source: for an error kept until it
+    /// can be returned, in a value that is cloned.
+    pub(crate) fn replicate(&self) -> Self {
+        Self(Box::new(Inner {
+            kind: self.0.kind,
+            message: self.0.message.clone(),
+            context: self.0.context.clone(),
+            source: None,
+        }))
+    }
+
     /// Returns what went wrong.
     pub fn kind(&self) -> ErrorKind {
         self.0.kind

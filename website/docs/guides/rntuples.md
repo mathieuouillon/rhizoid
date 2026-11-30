@@ -42,7 +42,7 @@ rhizoid_io::create("nt.root", |f| {
 })?;
 
 let nt = File::open("nt.root")?.rntuple("Events")?;
-assert_eq!(nt.num_entries(), 1000);
+assert_eq!(nt.len(), 1000);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -107,10 +107,10 @@ let ids = nt.read("ids", 0..10)?;
 assert_eq!(ids.len(), 10);
 
 // Batches, one per cluster.
-for batch in nt.reader().projection(["x", "label"])?.build() {
+for batch in nt.reader().projection(["x", "label"]).build()? {
     let batch = batch?;
     let labels = batch.get::<String>("label")?;
-    assert_eq!(labels.len(), batch.num_entries());
+    assert_eq!(labels.len(), batch.len());
 }
 
 // Rows.

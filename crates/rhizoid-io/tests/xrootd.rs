@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use rhizoid_io::columnar::Column;
 use rhizoid_io::io::{FileOffset, ReadAt, XrootdOptions, XrootdSource};
-use rhizoid_io::{Array, File, ReadOptions};
+use rhizoid_io::{Array, File};
 use support::xrootd_server::{Auth, Server};
 
 const FIXTURES: [&str; 4] = [
@@ -58,7 +58,7 @@ fn fast() -> XrootdOptions {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source, ReadOptions::default()).expect("open")
+    File::from_source(source).expect("open")
 }
 
 /// Keys, objects and the first entries of every readable column, as text.
@@ -712,7 +712,7 @@ fn eospublic() {
                UL2016_MiniAODv2_NanoAODv9-v1/260000/D0EF4579-C811-5B47-A066-4C6013CEA1AA.root";
     let file = File::open_url(url).expect("open");
     let tree = file.tree("Events").expect("Events");
-    let n = tree.num_entries();
+    let n = tree.len();
     assert!(n > 0);
     let run = tree.read("run", ..).expect("run");
     let Column::Values(Array::U32(runs)) = run else {
@@ -774,7 +774,7 @@ fn root_reads_from_the_test_server() {
         return;
     }
     let local = File::open(data("root_tree.root")).expect("local");
-    let entries = local.tree("t").expect("tree").num_entries();
+    let entries = local.tree("t").expect("tree").len();
     assert!(
         text.contains(&format!("ENTRIES {entries} READ")),
         "ROOT read from the test server:\n{text}"

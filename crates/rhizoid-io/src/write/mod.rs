@@ -1,8 +1,8 @@
-//! Writing files: [`create`], [`update`], [`WritableFile`].
+//! Writing files: [`FileWriter`], [`create`], [`update`].
 //!
-//! Objects are written with [`put`](FileScope::put), flat trees with
-//! [`tree`](FileScope::tree), `RNTuple`s with [`rntuple`](FileScope::rntuple),
-//! into the root directory or a subdirectory ([`mkdir`](FileScope::mkdir)).
+//! Objects are written with [`put`](FileWriter::put), flat trees with
+//! [`tree`](FileWriter::tree), `RNTuple`s with [`rntuple`](FileWriter::rntuple),
+//! into the root directory or a subdirectory ([`mkdir`](FileWriter::mkdir)).
 //! [`update`] adds to an existing file with one commit point: the file
 //! reads as before until the update is complete.
 
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use rhizoid_source::{FileOffset, WriteAt};
 
-pub use scope::{DirWriter, FileScope, create, create_with, update, update_with};
+pub use scope::{DirWriter, FileWriter, create, update};
 pub use update::UpdateOptions;
 
 use crate::compress::{self, Compression};
@@ -28,10 +28,8 @@ use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::time::{Datime, Uuid};
 use crate::ntuple::write::NTupleState;
-use crate::ntuple::{RNTupleOptions, RNTupleWriter};
-use crate::streamer::{self, DynObject, Encoder, StreamerInfo, StreamerSet, ToDyn, Value};
-use crate::tree::write::{BASKET_SIZE, Target, TreeState};
-use crate::tree::{TreeOptions, TreeWriter};
+use crate::streamer::{self, DynObject, Encoder, StreamerInfo, StreamerSet, Value};
+use crate::tree::write::{BASKET_SIZE, TreeState};
 use crate::user::Row;
 
 /// The basket header after the key: version, `fBufferSize`,
@@ -72,6 +70,32 @@ pub struct WriteOptions {
 }
 
 impl WriteOptions {
+    /// The default options: zlib level 2, the time and a random UUID, no
+    /// title.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates (or truncates) the file at `path` with these options, as
+    /// [`FileWriter::create`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors creating or writing the file.
+    pub fn create(self, path: impl AsRef<Path>) -> Result<FileWriter> {
+        WritableFile::create(path.as_ref(), self).map(FileWriter::from_file)
+    }
+
+    /// Starts a file in any [`WriteAt`] sink, under the given file name.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors of the sink.
+    pub fn to_sink(self, sink: Box<dyn WriteAt>, name: impl Into<String>) -> Result<FileWriter> {
+        WritableFile::to_sink(sink, name, self).map(FileWriter::from_file)
+    }
+
     /// Sets the default compression. The default is zlib level 2, which
     /// compresses as well as ROOT's default (level 1 of the C zlib).
     #[must_use]
@@ -136,33 +160,10 @@ impl DirState {
     }
 }
 
-/// A handle on a directory of a [`WritableFile`], from
-/// [`mkdir`](WritableFile::mkdir). It belongs to the file that made it:
-/// another file refuses it ([`DirId::ROOT`] excepted, every file's root).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct DirId {
-    /// The [`WritableFile`]'s id; 0 for any file.
-    file: u64,
-    index: usize,
-}
-
-impl DirId {
-    /// The root directory, of whichever file it is used with.
-    pub const ROOT: Self = Self { file: 0, index: 0 };
-}
-
-/// A new id for each [`WritableFile`], for its [`DirId`]s (0 is none).
-pub(crate) fn next_file_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// A file being written. Finish it with [`close`](WritableFile::close):
-/// dropping it performs no I/O. A new file dropped unclosed reads as "not
-/// closed", which readers (ROOT, and this crate) recover; an update dropped
-/// uncommitted leaves the file as it was.
-#[must_use = "a WritableFile must be closed with `close()` to be valid"]
-pub struct WritableFile {
+/// A file being written, behind [`FileWriter`](super::FileWriter): its
+/// methods take `&mut self`, and the writer shares it. Dropping it performs
+/// no I/O.
+pub(crate) struct WritableFile {
     sink: Box<dyn WriteAt>,
     options: WriteOptions,
     name: String,
@@ -181,8 +182,6 @@ pub struct WritableFile {
     pending_ntuples: Vec<NTupleState>,
     /// The file as it was, in update mode.
     update: Option<Box<update::UpdateState>>,
-    /// Ties this file's [`DirId`]s to it.
-    pub(crate) id: u64,
 }
 
 impl fmt::Debug for WritableFile {
@@ -207,53 +206,23 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 impl WritableFile {
-    /// Creates (or truncates) a file with default options.
-    ///
-    /// # Errors
-    ///
-    /// I/O errors creating or writing the file.
-    pub fn create(path: impl AsRef<Path>) -> Result<Self> {
-        Self::create_with(path, WriteOptions::default())
+    /// Creates (or truncates) a file.
+    pub(crate) fn create(path: &Path, options: WriteOptions) -> Result<Self> {
+        let f = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        Self::to_sink(Box::new(f), name, options)
     }
 
-    /// Creates (or truncates) a file with options.
-    ///
-    /// # Errors
-    ///
-    /// I/O errors creating or writing the file.
-    pub fn create_with(path: impl AsRef<Path>, options: WriteOptions) -> Result<Self> {
-        fn inner(path: &Path, options: WriteOptions) -> Result<WritableFile> {
-            let f = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(path)?;
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            WritableFile::to_sink(Box::new(f), name, options)
-        }
-        inner(path.as_ref(), options)
-    }
-
-    /// Opens an existing file to add to it; see [`update`]. Nothing is
-    /// changed until [`close`](Self::close) commits.
-    ///
-    /// # Errors
-    ///
-    /// As [`update`].
-    pub fn update(path: impl AsRef<Path>) -> Result<Self> {
-        Self::update_with(path, UpdateOptions::default())
-    }
-
-    /// [`update`](Self::update) with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`update`].
-    pub fn update_with(path: impl AsRef<Path>, options: UpdateOptions) -> Result<Self> {
-        update::open(path.as_ref(), options)
+    /// Opens an existing file to add to it.
+    pub(crate) fn update(path: &Path, options: UpdateOptions) -> Result<Self> {
+        update::open(path, options)
     }
 
     /// Updates a file read through `source` and written through `sink`,
@@ -264,12 +233,12 @@ impl WritableFile {
     /// # Errors
     ///
     /// As [`update`].
-    pub fn update_in(
+    pub(crate) fn update_in(
         source: impl rhizoid_source::ReadAt + 'static,
         sink: Box<dyn WriteAt>,
         options: UpdateOptions,
     ) -> Result<Self> {
-        let reader = crate::File::from_source(source, update::strict())?;
+        let reader = update::strict().open_source(source)?;
         update::open_sink(reader, sink, options, false)
     }
 
@@ -278,7 +247,7 @@ impl WritableFile {
     /// # Errors
     ///
     /// I/O errors of the sink.
-    pub fn to_sink(
+    pub(crate) fn to_sink(
         sink: Box<dyn WriteAt>,
         name: impl Into<String>,
         options: WriteOptions,
@@ -342,7 +311,6 @@ impl WritableFile {
             pending: Vec::new(),
             pending_ntuples: Vec::new(),
             update: None,
-            id: next_file_id(),
         };
         let mut w = WBuffer::new();
         key.encode(&mut w)?;
@@ -396,62 +364,6 @@ impl WritableFile {
         } else {
             Datime::now()
         }
-    }
-
-    /// Writes an object into the root directory under `name`. Writing the
-    /// same name again adds a new cycle (`h;2` next to `h;1`), as ROOT does.
-    ///
-    /// The key's title is the object's title (`fTitle`), when it has one.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidPath` for an empty name or one with `/` or `;`;
-    /// `Unsupported` if the object's class has no known description;
-    /// `InvalidInput` if a member does not fit it; I/O errors.
-    pub fn put<T: ToDyn + ?Sized>(&mut self, name: &str, object: &T) -> Result<()> {
-        self.put_dyn(DirId::ROOT.index, name, &object.to_dyn())
-    }
-
-    /// Writes an object into a directory from [`mkdir`](Self::mkdir).
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` for a [`DirId`] of another file; as [`put`](Self::put).
-    pub fn put_in<T: ToDyn + ?Sized>(&mut self, dir: DirId, name: &str, object: &T) -> Result<()> {
-        let index = self.dir_index(dir)?;
-        self.put_dyn(index, name, &object.to_dyn())
-    }
-
-    /// The directory a [`DirId`] names in this file.
-    fn dir_index(&self, dir: DirId) -> Result<usize> {
-        if dir.file != 0 && dir.file != self.id {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "this directory belongs to another file",
-            ));
-        }
-        if dir.index >= self.dirs.len() {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "no such directory in this file",
-            ));
-        }
-        Ok(dir.index)
-    }
-
-    /// Creates a directory and the missing ones above it (`"a/b"`), as
-    /// `std::fs::create_dir_all` does, or finds it if it exists.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidPath` for an empty component or one with `;`; `ClassMismatch`
-    /// if a component names an object that is not a directory; I/O errors.
-    pub fn mkdir(&mut self, path: &str) -> Result<DirId> {
-        let index = self.mkdir_in(DirId::ROOT.index, path)?;
-        Ok(DirId {
-            file: self.id,
-            index,
-        })
     }
 
     pub(crate) fn mkdir_in(&mut self, from: usize, path: &str) -> Result<usize> {
@@ -601,102 +513,18 @@ impl WritableFile {
         }
     }
 
+    /// Whether this file is an update of an existing one.
+    pub(crate) fn is_update(&self) -> bool {
+        self.update.is_some()
+    }
+
     /// The reader of the file as it was, in update mode.
     pub(crate) fn reader(&self) -> Option<&crate::File> {
         self.update.as_ref().map(|u| &u.reader)
     }
 
-    /// Starts a tree of `R` rows, a `#[derive(Row)]` type; see [`TreeWriter`].
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` for a tuple row (use [`tree_of`](Self::tree_of)),
-    /// bad or duplicate branch names; `Unsupported` for fields that cannot
-    /// be written (`Value`).
-    pub fn tree<R: Row>(&mut self, name: &str) -> Result<TreeWriter<'_, R>> {
-        self.tree_with(name, TreeOptions::default())
-    }
-
-    /// [`tree`](Self::tree) with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`tree`](Self::tree).
-    pub fn tree_with<R: Row>(
-        &mut self,
-        name: &str,
-        options: TreeOptions,
-    ) -> Result<TreeWriter<'_, R>> {
-        let names = row_names::<R>()?;
-        TreeWriter::new(Target::file(self, 0), name, &names, options)
-    }
-
-    /// Starts a tree of tuple rows, naming the branches:
-    /// `tree_of::<(i32, Vec<f32>), 2>("t", ["run", "pt"])`.
-    ///
-    /// # Errors
-    ///
-    /// As [`tree`](Self::tree).
-    pub fn tree_of<R: Row, const N: usize>(
-        &mut self,
-        name: &str,
-        names: [&str; N],
-    ) -> Result<TreeWriter<'_, R>> {
-        let names = names.map(str::to_owned);
-        TreeWriter::new(Target::file(self, 0), name, &names, TreeOptions::default())
-    }
-
     pub(crate) fn defer_tree(&mut self, tree: TreeState) {
         self.pending.push(tree);
-    }
-
-    /// Starts an `RNTuple` of `R` entries, a `#[derive(Row)]` type; see
-    /// [`RNTupleWriter`]. In update mode, an `RNTuple` of that name the
-    /// file has is continued: the entries follow its own.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` for a tuple row (use [`rntuple_of`](Self::rntuple_of))
-    /// or bad or duplicate field names, or for an `RNTuple` the file has
-    /// with other fields; `Unsupported` for fields that cannot be written
-    /// (`Value`), or for an `RNTuple` the file has with a schema extension;
-    /// I/O errors writing the header.
-    pub fn rntuple<R: Row>(&mut self, name: &str) -> Result<RNTupleWriter<'_, R>> {
-        self.rntuple_with(name, RNTupleOptions::default())
-    }
-
-    /// [`rntuple`](Self::rntuple) with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`rntuple`](Self::rntuple).
-    pub fn rntuple_with<R: Row>(
-        &mut self,
-        name: &str,
-        options: RNTupleOptions,
-    ) -> Result<RNTupleWriter<'_, R>> {
-        let names = row_names::<R>()?;
-        RNTupleWriter::new(Target::file(self, 0), name, &names, options)
-    }
-
-    /// Starts an `RNTuple` of tuple entries, naming the fields:
-    /// `rntuple_of::<(i32, Vec<f32>), 2>("t", ["run", "pt"])`.
-    ///
-    /// # Errors
-    ///
-    /// As [`rntuple`](Self::rntuple).
-    pub fn rntuple_of<R: Row, const N: usize>(
-        &mut self,
-        name: &str,
-        names: [&str; N],
-    ) -> Result<RNTupleWriter<'_, R>> {
-        let names = names.map(str::to_owned);
-        RNTupleWriter::new(
-            Target::file(self, 0),
-            name,
-            &names,
-            RNTupleOptions::default(),
-        )
     }
 
     pub(crate) fn defer_ntuple(&mut self, ntuple: NTupleState) {
@@ -1066,7 +894,7 @@ impl WritableFile {
     ///
     /// I/O errors of the sink. On error a new file stays marked "not
     /// closed", and an update is not committed.
-    pub fn close(mut self) -> Result<()> {
+    pub(crate) fn close(mut self) -> Result<()> {
         self.finish_pending()?;
         if self.update.is_some() {
             return update::commit(self);
@@ -1172,7 +1000,7 @@ fn row_names<R: Row>() -> Result<Vec<String>> {
     if names.is_empty() {
         return Err(Error::new(
             ErrorKind::InvalidInput,
-            "a tuple row needs branch names: use `tree_of`",
+            "a tuple row needs names: `TreeOptions::branch_names` or `RNTupleOptions::field_names`",
         ));
     }
     Ok(names.into_iter().map(str::to_owned).collect())

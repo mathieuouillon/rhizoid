@@ -100,12 +100,12 @@ use rhizoid_io::columnar::Jagged;
 
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
 let mut entries = 0;
-for batch in tree.reader().projection(["f32", "jet_pt"])?.build() {
+for batch in tree.reader().projection(["f32", "jet_pt"]).build()? {
     let batch = batch?;
     let x: Vec<f32> = batch.get::<f32>("f32")?;
     let jets = batch.get::<Jagged<f32>>("jet_pt")?;
     assert_eq!(x.len(), jets.len());
-    entries += batch.num_entries();
+    entries += batch.len();
 }
 assert_eq!(entries, 1001);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -138,13 +138,13 @@ use rhizoid_io::tree::{BatchSize, EntrySelection};
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
 let sizes: Vec<usize> = tree
     .reader()
-    .projection(["f32"])?
-    .selection(EntrySelection::from_ranges([0..250, 500..750]))?
+    .projection(["f32"])
+    .selection(EntrySelection::from_ranges([0..250, 500..750]))
     .offset(100)
     .limit(300)
     .batch_size(BatchSize::entries(128))
-    .build()
-    .map(|b| b.map(|b| b.num_entries()))
+    .build()?
+    .map(|b| b.map(|b| b.len()))
     .collect::<Result<_, _>>()?;
 assert_eq!(sizes, [128, 128, 44]);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -169,8 +169,8 @@ use rayon::iter::ParallelIterator;
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
 let sum: f64 = tree
     .reader()
-    .projection(["f32"])?
-    .par_batches()
+    .projection(["f32"])
+    .par_batches()?
     .map(|batch| {
         let x = batch?.get::<f32>("f32")?;
         Ok(x.iter().map(|v| f64::from(*v)).sum::<f64>())

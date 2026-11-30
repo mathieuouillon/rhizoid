@@ -86,7 +86,7 @@ rhizoid_io::create("muons.root", |f| {
 })?;
 
 let tree = File::open("muons.root")?.tree("Events")?;
-assert_eq!(tree.num_entries(), 1);
+assert_eq!(tree.len(), 1);
 assert_eq!(tree.branch::<i32>("nMuon")?.read(..)?, [2]);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -119,7 +119,7 @@ And when writing:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 rhizoid_io::create("pairs.root", |f| {
-    let mut t = f.tree_of::<(i32, f64), 2>("t", ["run", "x"])?;
+    let mut t = f.tree_with::<(i32, f64)>("t", rhizoid_io::tree::TreeOptions::new().branch_names(["run", "x"]))?;
     for i in 0..10 {
         t.fill(&(1, f64::from(i)))?;
     }
@@ -145,7 +145,7 @@ use rhizoid_io::Row;
 struct E { i32: i32 }
 
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
-let rows: Vec<E> = tree.reader().selection(100..)?.limit(5).rows::<E>()?.collect::<Result<_, _>>()?;
+let rows: Vec<E> = tree.reader().selection(100..).limit(5).rows::<E>()?.collect::<Result<_, _>>()?;
 assert_eq!(rows.len(), 5);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

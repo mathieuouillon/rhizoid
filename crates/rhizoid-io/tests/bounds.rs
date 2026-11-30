@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rhizoid_io::objects::Named;
-use rhizoid_io::{DiagnosticKind, ErrorKind, File, FileOffset, ReadAt, ReadOptions, WritableFile};
+use rhizoid_io::{DiagnosticKind, ErrorKind, File, FileOffset, FileWriter, ReadAt, ReadOptions};
 
 /// A file of one object, in memory.
 fn small() -> Vec<u8> {
@@ -21,11 +21,11 @@ fn small() -> Vec<u8> {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("small.root");
-    let mut f = WritableFile::create(&path).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     f.put("n", &Named::new("n", "t")).expect("put");
     let d = f.mkdir("a/b").expect("mkdir");
-    f.put_in(d, "m", &Named::new("m", "deep")).expect("put");
-    f.close().expect("close");
+    d.put("m", &Named::new("m", "deep")).expect("put");
+    f.finish().expect("close");
     let bytes = std::fs::read(&path).expect("read");
     std::fs::remove_dir_all(&dir).ok();
     bytes
@@ -83,7 +83,7 @@ fn a_tail_of_gap_markers_costs_a_few_reads() {
         bytes[12..16].copy_from_slice(&0x7FFF_FFF0_u32.to_be_bytes());
         let len = u64::try_from(bytes.len()).expect("len");
         let (source, reads, asked) = counting(bytes);
-        let file = File::from_source(source, ReadOptions::default()).expect("recovered");
+        let file = File::from_source(source).expect("recovered");
         assert_eq!(file.diagnostics()[0].kind(), DiagnosticKind::Recovered);
         assert!(file.keys().any(|k| k.name() == "n"), "{marker:?}");
         // The walker reads ahead 64 KiB at a time: no read for each marker.
@@ -109,7 +109,7 @@ fn sizes_past_the_end_are_not_asked_of_the_source() {
     bytes[at..at + 4].copy_from_slice(&0x7FFF_FFFF_u32.to_be_bytes());
     let len = u64::try_from(bytes.len()).expect("len");
     let (source, _, asked) = counting(bytes.clone());
-    let file = File::from_source(source, ReadOptions::default()).expect("recovered");
+    let file = File::from_source(source).expect("recovered");
     assert_eq!(file.diagnostics()[0].kind(), DiagnosticKind::Recovered);
     assert!(
         asked.load(Ordering::Relaxed) < 64 * len,
@@ -117,7 +117,7 @@ fn sizes_past_the_end_are_not_asked_of_the_source() {
     );
 
     let strict = ReadOptions::default().strictness(rhizoid_io::Strictness::Strict);
-    let e = File::from_source(bytes, strict).expect_err("strict");
+    let e = strict.open_source(bytes).expect_err("strict");
     assert_eq!(e.kind(), ErrorKind::Strict);
     assert!(e.to_string().contains("past the end of the file"), "{e}");
 }
@@ -127,7 +127,7 @@ fn sizes_past_the_end_are_not_asked_of_the_source() {
 #[test]
 fn directories_are_read_once() {
     let (source, reads, _) = counting(small());
-    let file = File::from_source(source, ReadOptions::default()).expect("open");
+    let file = File::from_source(source).expect("open");
     let first: Named = file.get("a/b/m").expect("first");
     let after_first = reads.load(Ordering::Relaxed);
     for _ in 0..10 {
@@ -147,7 +147,7 @@ fn keys_are_found_by_name_and_cycle() {
     let dir = std::env::temp_dir().join(format!("rhizoid-bounds-keys-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("cycles.root");
-    let mut f = WritableFile::create(&path).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     for (name, title) in [
         ("b", "b1"),
         ("a", "a1"),
@@ -157,7 +157,7 @@ fn keys_are_found_by_name_and_cycle() {
     ] {
         f.put(name, &Named::new(name, title)).expect("put");
     }
-    f.close().expect("close");
+    f.finish().expect("close");
     let file = File::open(&path).expect("open");
     let title = |p: &str| file.get::<Named>(p).map(|n| n.title().to_owned());
     assert_eq!(title("b").expect("b"), "b3");
@@ -190,7 +190,7 @@ fn check_counts_records_and_finds_damage() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let write = |name: &str, ntuple: bool| {
         let path = dir.join(name);
-        let mut f = WritableFile::create(&path).expect("create");
+        let f = FileWriter::create(&path).expect("create");
         let axis = rhizoid_io::objects::Axis::uniform(2000, 0.0, 1.0).expect("axis");
         let big = rhizoid_io::objects::Hist1::<f64>::new("big", "zeros", axis);
         f.put("big", &big).expect("put");
@@ -201,11 +201,11 @@ fn check_counts_records_and_finds_damage() {
             }
             w.finish().expect("finish");
         }
-        f.close().expect("close");
+        f.finish().expect("close");
         std::fs::read(&path).expect("read")
     };
     let check = |bytes: Vec<u8>| {
-        File::from_source(bytes, ReadOptions::default())
+        File::from_source(bytes)
             .expect("open")
             .check()
             .expect("check")
@@ -224,7 +224,7 @@ fn check_counts_records_and_finds_damage() {
     assert!(with_ntuple.compressed >= 1, "{with_ntuple:?}");
 
     // A byte of the compressed histogram, changed.
-    let file = File::from_source(bytes.clone(), ReadOptions::default()).expect("open");
+    let file = File::from_source(bytes.clone()).expect("open");
     let key = file.keys().find(|k| k.name() == "big").expect("big");
     let last = usize::try_from(key.offset().get() + u64::from(key.stored_len())).expect("fits") - 4;
     let mut damaged = bytes;

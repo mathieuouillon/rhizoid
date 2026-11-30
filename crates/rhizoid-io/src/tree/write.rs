@@ -181,6 +181,7 @@ impl LeafBuffer {
 #[derive(Clone, Debug)]
 pub struct TreeOptions {
     title: String,
+    names: Option<Vec<String>>,
     cluster_entries: Option<u64>,
     cluster_bytes: usize,
     basket_bytes: usize,
@@ -190,6 +191,7 @@ impl Default for TreeOptions {
     fn default() -> Self {
         Self {
             title: String::new(),
+            names: None,
             cluster_entries: None,
             cluster_bytes: 30_000_000,
             basket_bytes: 128_000,
@@ -198,6 +200,41 @@ impl Default for TreeOptions {
 }
 
 impl TreeOptions {
+    /// The default options: no title, clusters of 30 MB, baskets of
+    /// 128000 bytes, the branches named after the row's fields.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Names the branches, one for each field of the row, in order: what a
+    /// tuple row needs, having no field names.
+    ///
+    /// ```
+    /// use rhizoid_io::tree::TreeOptions;
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-names-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("t.root");
+    /// rhizoid_io::create(&path, |f| {
+    ///     let options = TreeOptions::new().branch_names(["run", "pt"]);
+    ///     let mut t = f.tree_with::<(i32, Vec<f32>)>("t", options)?;
+    ///     t.fill(&(1, vec![41.5, 20.25]))?;
+    ///     t.finish()
+    /// })?;
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn branch_names<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+        self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// The branch names given, taken out.
+    pub(crate) fn take_names(&mut self) -> Option<Vec<String>> {
+        self.names.take()
+    }
+
     /// Sets the tree's title. The default is empty.
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -1047,20 +1084,12 @@ pub(crate) struct Target<'a> {
 
 enum Access<'a> {
     Scope(&'a Mutex<Option<WritableFile>>),
-    File(&'a mut WritableFile),
 }
 
 impl<'a> Target<'a> {
     pub(crate) fn scope(file: &'a Mutex<Option<WritableFile>>, dir: usize) -> Self {
         Self {
             access: Access::Scope(file),
-            dir,
-        }
-    }
-
-    pub(crate) fn file(file: &'a mut WritableFile, dir: usize) -> Self {
-        Self {
-            access: Access::File(file),
             dir,
         }
     }
@@ -1072,7 +1101,6 @@ impl<'a> Target<'a> {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_mut()
                 .ok_or_else(|| Error::malformed("file already closed"))?),
-            Access::File(file) => f(file),
         }
     }
 }
@@ -1105,8 +1133,8 @@ fn existing_tree(
 }
 
 /// Writes rows of `R` to a flat `TTree`, from
-/// [`FileScope::tree`](crate::FileScope::tree) or
-/// [`WritableFile::tree`](crate::WritableFile::tree).
+/// [`FileWriter::tree`](crate::FileWriter::tree) or
+/// [`DirWriter::tree`](crate::DirWriter::tree).
 ///
 /// Rows are buffered and written a cluster at a time. The tree is complete
 /// once [`finish`](Self::finish) returns; a writer dropped unfinished is
@@ -1135,7 +1163,7 @@ fn existing_tree(
 ///     t.finish()
 /// })?;
 /// let tree = rhizoid_io::File::open(&path)?.tree("hits")?;
-/// assert_eq!(tree.num_entries(), 3);
+/// assert_eq!(tree.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
 pub struct TreeWriter<'a, R> {
@@ -1235,8 +1263,14 @@ impl<'a, R: Row> TreeWriter<'a, R> {
 
     /// The number of rows appended.
     #[must_use]
-    pub fn entries(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.state.as_ref().map_or(0, |s| s.entries)
+    }
+
+    /// Whether no rows were appended.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Writes the last cluster and the tree object.

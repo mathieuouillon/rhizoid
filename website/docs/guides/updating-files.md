@@ -114,8 +114,8 @@ use rhizoid_io::UpdateOptions;
 use rhizoid_io::objects::Named;
 
 # rhizoid_io::create("f.root", |f| f.put("a", &Named::new("a", "first")))?;
-let options = UpdateOptions::default().copy_on_write(true);
-rhizoid_io::update_with("f.root", options, |f| f.put("b", &Named::new("b", "safe")))?;
+let options = UpdateOptions::new().copy_on_write(true);
+options.update("f.root")?.scope(|f| f.put("b", &Named::new("b", "safe")))?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

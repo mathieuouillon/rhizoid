@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{ErrorKind, File, ReadOptions, Row, WritableFile, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Row, WriteOptions};
 
 mod support;
 
@@ -118,7 +118,7 @@ fn every_field_type_reads_back_as_written() {
     let keys: Vec<String> = file.keys().map(|k| k.class_name().to_owned()).collect();
     assert_eq!(keys, ["ROOT::RNTuple"]);
     let ntuple = file.rntuple("t").expect("rntuple");
-    assert_eq!(ntuple.num_entries(), 20);
+    assert_eq!(ntuple.len(), 20);
     assert_eq!(ntuple.clusters().len(), 1);
     assert_eq!(ntuple.clusters()[0], 0..20);
     assert!(
@@ -169,16 +169,19 @@ fn clusters_and_pages_split_by_size() {
 #[test]
 fn tuples_name_their_fields_and_dropped_writers_finish() {
     let path = out("tuples.root");
-    let mut f = WritableFile::create(&path).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     {
         let mut w = f
-            .rntuple_of::<(i32, Vec<f64>, String), 3>("t", ["run", "e", "label"])
+            .rntuple_with::<(i32, Vec<f64>, String)>(
+                "t",
+                RNTupleOptions::new().field_names(["run", "e", "label"]),
+            )
             .expect("rntuple");
         w.fill(&(1, vec![0.5], "a".to_owned())).expect("fill");
         w.fill(&(2, vec![], "bb".to_owned())).expect("fill");
         // Dropped unfinished: finished when the file closes.
     }
-    f.close().expect("close");
+    f.finish().expect("close");
     let ntuple = File::open(&path)
         .expect("open")
         .rntuple("t")
@@ -199,12 +202,17 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
     let path = out("edge.root");
     let long = "x".repeat(300);
     rhizoid_io::create(&path, |f| {
-        f.rntuple_of::<(f32,), 1>("empty", ["x"])?.finish()?;
-        let mut w = f.rntuple_of::<(String,), 1>("strings", ["s"])?;
+        f.rntuple_with::<(f32,)>("empty", RNTupleOptions::new().field_names(["x"]))?
+            .finish()?;
+        let mut w =
+            f.rntuple_with::<(String,)>("strings", RNTupleOptions::new().field_names(["s"]))?;
         w.fill(&(long.clone(),))?;
         w.fill(&(String::new(),))?;
         // A tree and an RNTuple written at once.
-        let mut t = f.tree_of::<(i32,), 1>("tree", ["x"])?;
+        let mut t = f.tree_with::<(i32,)>(
+            "tree",
+            rhizoid_io::tree::TreeOptions::new().branch_names(["x"]),
+        )?;
         t.fill(&(7,))?;
         w.finish()?;
         t.finish()
@@ -212,7 +220,7 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
     .expect("write");
     let file = File::open(&path).expect("open");
     let empty = file.rntuple("empty").expect("rntuple");
-    assert_eq!(empty.num_entries(), 0);
+    assert_eq!(empty.len(), 0);
     let s: Vec<(String,)> = file
         .rntuple("strings")
         .expect("rntuple")
@@ -221,7 +229,7 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
         .map(Result::unwrap)
         .collect();
     assert_eq!(s, [(long,), (String::new(),)]);
-    assert_eq!(file.tree("tree").expect("tree").num_entries(), 1);
+    assert_eq!(file.tree("tree").expect("tree").len(), 1);
 }
 
 #[test]
@@ -231,15 +239,15 @@ fn what_cannot_be_written_is_refused() {
         let e = f.rntuple::<(i32,)>("t").expect_err("tuple without names");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .rntuple_of::<(rhizoid_io::Value,), 1>("t", ["v"])
+            .rntuple_with::<(rhizoid_io::Value,)>("t", RNTupleOptions::new().field_names(["v"]))
             .expect_err("objects");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         let e = f
-            .rntuple_of::<(i32, i32), 2>("t", ["a", "a"])
+            .rntuple_with::<(i32, i32)>("t", RNTupleOptions::new().field_names(["a", "a"]))
             .expect_err("duplicate");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .rntuple_of::<(i32,), 1>("t", ["a.b"])
+            .rntuple_with::<(i32,)>("t", RNTupleOptions::new().field_names(["a.b"]))
             .expect_err("bad name");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         Ok::<_, rhizoid_io::Error>(())
@@ -478,11 +486,16 @@ fn root_reads_edge_cases() {
     };
     let path = out("root_edge.root");
     rhizoid_io::create(&path, |f| {
-        f.rntuple_of::<(f32,), 1>("empty", ["x"])?.finish()?;
-        let mut w = f.rntuple_of::<(String,), 1>("strings", ["s"])?;
+        f.rntuple_with::<(f32,)>("empty", RNTupleOptions::new().field_names(["x"]))?
+            .finish()?;
+        let mut w =
+            f.rntuple_with::<(String,)>("strings", RNTupleOptions::new().field_names(["s"]))?;
         w.fill(&("x".repeat(300),))?;
         w.fill(&(String::new(),))?;
-        let mut t = f.tree_of::<(i32,), 1>("tree", ["x"])?;
+        let mut t = f.tree_with::<(i32,)>(
+            "tree",
+            rhizoid_io::tree::TreeOptions::new().branch_names(["x"]),
+        )?;
         t.fill(&(7,))?;
         w.finish()?;
         t.finish()
@@ -561,21 +574,16 @@ fn root_reads_a_large_ntuple() {
 #[test]
 fn finish_writes_the_ntuple_at_once() {
     let sink = support::accounting::Shared::default();
-    let mut f = WritableFile::to_sink(
-        Box::new(sink.clone()),
-        "finish.root",
-        WriteOptions::default(),
-    )
-    .expect("create");
+    let f = FileWriter::to_sink(Box::new(sink.clone()), "finish.root").expect("create");
     let mut w = f.rntuple::<Every>("t").expect("rntuple");
-    assert_eq!(w.entries(), 0);
+    assert_eq!(w.len(), 0);
     w.extend(&rows()).expect("fill");
-    assert_eq!(w.entries(), 20);
+    assert_eq!(w.len(), 20);
     let before = sink.len();
     w.finish().expect("finish");
     assert!(sink.len() > before, "finish wrote nothing");
-    f.close().expect("close");
-    let file = File::from_source(sink.bytes(), ReadOptions::default()).expect("open");
+    f.finish().expect("close");
+    let file = File::from_source(sink.bytes()).expect("open");
     let read: Vec<Every> = file
         .rntuple("t")
         .expect("rntuple")
@@ -623,21 +631,20 @@ fn ntuples_are_extended() {
 fn damaged_pages_are_refused() {
     const MARK: &str = "a page to damage";
     let path = out("damaged.root");
-    let mut f = WritableFile::create_with(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-    )
-    .expect("create");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create");
     {
         let mut w = f
-            .rntuple_of::<(String,), 1>("t", ["label"])
+            .rntuple_with::<(String,)>("t", RNTupleOptions::new().field_names(["label"]))
             .expect("rntuple");
         for _ in 0..4 {
             w.fill(&(MARK.to_owned(),)).expect("fill");
         }
         w.finish().expect("finish");
     }
-    f.close().expect("close");
+    f.finish().expect("close");
     let read = |p: &Path| {
         File::open(p)
             .expect("open")
@@ -674,16 +681,16 @@ struct Jets {
 fn offsets_past_the_last_element_are_refused() {
     let path = out("offsets.root");
     let rows = [Jets { pt: vec![1.0; 7] }, Jets { pt: vec![2.0; 13] }];
-    rhizoid_io::create_with(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-        |f| {
+    WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("open")
+        .scope(|f| {
             let mut w = f.rntuple_with::<Jets>("t", RNTupleOptions::default().cluster_bytes(1))?;
             w.extend(&rows)?;
             w.finish()
-        },
-    )
-    .expect("write");
+        })
+        .expect("write");
     let read = |p: &Path| {
         File::open(p)
             .expect("open")
@@ -721,12 +728,15 @@ fn backward_offsets_are_refused() {
     let path = out("backward.root");
     let rows = [Jets { pt: vec![1.0; 7] }, Jets { pt: vec![2.0; 13] }];
     let options = WriteOptions::default().compression(rhizoid_io::Compression::NONE);
-    rhizoid_io::create_with(&path, options, |f| {
-        let mut w = f.rntuple::<Jets>("t")?;
-        w.extend(&rows)?;
-        w.finish()
-    })
-    .expect("write");
+    options
+        .create(&path)
+        .expect("open")
+        .scope(|f| {
+            let mut w = f.rntuple::<Jets>("t")?;
+            w.extend(&rows)?;
+            w.finish()
+        })
+        .expect("write");
     // The offset page: deltas 7 and 13, byte-split, then its checksum.
     let split = |a: u64, b: u64| -> Vec<u8> {
         a.to_le_bytes()
@@ -749,7 +759,7 @@ fn backward_offsets_are_refused() {
         .position(|w| w == page)
         .expect("the offset page");
     bytes[at..at + page.len()].copy_from_slice(&damaged);
-    let file = File::from_source(bytes, ReadOptions::default()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     let nt = file.rntuple("t").expect("rntuple");
     for part in [0..2, 1..2] {
         let e = nt.read("pt", part.clone()).expect_err("backwards");

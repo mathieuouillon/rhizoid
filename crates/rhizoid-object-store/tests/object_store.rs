@@ -12,7 +12,7 @@ use object_store::ObjectStoreExt as _;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use rhizoid_io::io::ReadAt;
-use rhizoid_io::{File, FileOffset, ReadOptions};
+use rhizoid_io::{File, FileOffset};
 use rhizoid_object_store::ObjectStoreSource;
 
 const FIXTURES: [&str; 2] = ["uproot_trees.root", "uproot_hists.root"];
@@ -79,7 +79,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source, ReadOptions::default()).expect("open")
+    File::from_source(source).expect("open")
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn local_store_reads_like_a_local_file() {
             .trim_start_matches('/')
     );
     let from_url = open(ObjectStoreSource::from_url(&url).expect("file url"));
-    assert_eq!(from_url.tree("events").expect("tree").num_entries(), 1001);
+    assert_eq!(from_url.tree("events").expect("tree").len(), 1001);
     let e = ObjectStoreSource::new(store, "missing.root").expect_err("absent");
     assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
 }

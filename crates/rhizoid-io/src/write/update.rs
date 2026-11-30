@@ -51,6 +51,39 @@ pub struct UpdateOptions {
 }
 
 impl UpdateOptions {
+    /// The default options: in place, the file's own compression.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Opens the file at `path` to add to it with these options, as
+    /// [`FileWriter::update`](super::FileWriter::update) does with the
+    /// default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`update`](super::update).
+    pub fn update(self, path: impl AsRef<Path>) -> Result<super::FileWriter> {
+        WritableFile::update(path.as_ref(), self).map(super::FileWriter::from_file)
+    }
+
+    /// Updates a file read through `source` and written through `sink`,
+    /// which must be the same bytes (an in-memory file, a test double).
+    /// The sink must support [`WriteAt::sync`]; nothing is locked, and
+    /// `copy_on_write` does not apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`update`](super::update).
+    pub fn update_in(
+        self,
+        source: impl rhizoid_source::ReadAt + 'static,
+        sink: Box<dyn WriteAt>,
+    ) -> Result<super::FileWriter> {
+        WritableFile::update_in(source, sink, self).map(super::FileWriter::from_file)
+    }
+
     /// Applies the update to a copy of the file, then renames the copy over
     /// the original (and, on POSIX, syncs the directory). For irreplaceable
     /// files, and for storage that does not write 512-byte sectors
@@ -234,7 +267,7 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
             let mut sink = create_copy(&copy, &original)?;
             std::io::copy(&mut &original, &mut sink)?;
             sink.sync_all()?;
-            let reader = crate::File::open_with(&copy, strict())?;
+            let reader = strict().open(&copy)?;
             open_sink(reader, Box::new(sink), options, true)
         })();
         let mut file = match prepared {
@@ -253,7 +286,7 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
     // Reads and writes go through the locked handle: Windows' locks keep
     // every other handle out.
     let len = original.metadata()?.len();
-    let reader = crate::File::from_source(original.try_clone()?, strict())?;
+    let reader = strict().open_source(original.try_clone()?)?;
     let sink = original.try_clone()?;
     let mut file = open_sink(reader, Box::new(sink), options, false)?;
     if let Some(u) = file.update.as_mut() {
@@ -366,7 +399,6 @@ pub(crate) fn open_sink(
         sources: Vec::new(),
         pending: Vec::new(),
         pending_ntuples: Vec::new(),
-        id: super::next_file_id(),
         update: Some(Box::new(UpdateState {
             free_record: (header.seek_free, header.nbytes_free),
             old_end: header.end,
@@ -773,6 +805,7 @@ mod tests {
     use rhizoid_source::ReadAt;
 
     use super::*;
+    use crate::FileWriter;
 
     #[cfg(unix)]
     #[test]
@@ -858,12 +891,11 @@ mod tests {
     /// A file named `name`: an object at the top and one in `d`.
     fn base(name: &str) -> Vec<u8> {
         let sink = Shared::default();
-        let mut w = WritableFile::to_sink(Box::new(sink.clone()), name, WriteOptions::default())
-            .expect("create");
+        let w = FileWriter::to_sink(Box::new(sink.clone()), name).expect("create");
         w.put("n", &Named::new("n", "top")).expect("put");
         let d = w.mkdir("d").expect("mkdir");
-        w.put_in(d, "m", &Named::new("m", "in d")).expect("put");
-        w.close().expect("close");
+        d.put("m", &Named::new("m", "in d")).expect("put");
+        w.finish().expect("close");
         sink.bytes()
     }
 
@@ -871,17 +903,17 @@ mod tests {
     fn update(
         bytes: &[u8],
         options: UpdateOptions,
-        change: impl FnOnce(&mut WritableFile) -> Result<()>,
+        change: impl FnOnce(&FileWriter) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let sink = Shared::with(bytes);
-        let mut w = WritableFile::update_in(bytes.to_vec(), Box::new(sink.clone()), options)?;
-        change(&mut w)?;
-        w.close()?;
+        let w = options.update_in(bytes.to_vec(), Box::new(sink.clone()))?;
+        change(&w)?;
+        w.finish()?;
         Ok(sink.bytes())
     }
 
     fn open(bytes: Vec<u8>) -> File {
-        File::from_source(bytes, ReadOptions::default()).expect("open")
+        File::from_source(bytes).expect("open")
     }
 
     fn big() -> Hist1<f64> {
@@ -912,11 +944,7 @@ mod tests {
     fn a_damaged_file_is_not_updated() {
         // Never closed: its header does not describe it (it needs recovery).
         let sink = Shared::default();
-        drop(WritableFile::to_sink(
-            Box::new(sink.clone()),
-            "open.root",
-            WriteOptions::default(),
-        ));
+        drop(FileWriter::to_sink(Box::new(sink.clone()), "open.root"));
         let e = update(&sink.bytes(), UpdateOptions::default(), |_| Ok(())).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Strict, "{e}");
     }
@@ -933,16 +961,13 @@ mod tests {
             }
         }
         let bytes = base("nosync.root");
-        let e = WritableFile::update_in(
-            bytes.clone(),
-            Box::new(NoSync(bytes)),
-            UpdateOptions::default(),
-        )
-        .and_then(|mut w| {
-            w.put("k", &Named::new("k", "t"))?;
-            w.close()
-        })
-        .expect_err("no durability barrier");
+        let e = UpdateOptions::new()
+            .update_in(bytes.clone(), Box::new(NoSync(bytes)))
+            .and_then(|w| {
+                w.put("k", &Named::new("k", "t"))?;
+                w.finish()
+            })
+            .expect_err("no durability barrier");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert!(e.to_string().contains("sync"), "{e}");
     }
@@ -979,10 +1004,10 @@ mod tests {
     #[test]
     fn the_free_list_is_exact() {
         let b0 = base("free.root");
-        let change = |w: &mut WritableFile| {
+        let change = |w: &FileWriter| {
             w.put("n", &Named::new("n", "again"))?;
             let d = w.mkdir("d")?;
-            w.put_in(d, "m", &Named::new("m", "again"))
+            d.put("m", &Named::new("m", "again"))
         };
         let b1 = update(&b0, UpdateOptions::default(), change).expect("first update");
         let f1 = open(b1.clone());
@@ -1050,7 +1075,7 @@ mod tests {
 
     #[test]
     fn class_descriptions_join_without_duplicates() {
-        let hist = |w: &mut WritableFile| {
+        let hist = |w: &FileWriter| {
             w.put(
                 "h",
                 &Hist1::<f64>::new("h", "t", Axis::uniform(2, 0.0, 1.0).expect("axis")),

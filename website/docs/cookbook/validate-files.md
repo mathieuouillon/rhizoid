@@ -23,7 +23,7 @@ use rhizoid_io::{File, ReadOptions, Result, Strictness};
 /// Why a file is not sound, if it is not.
 fn problem(path: &Path) -> Result<Option<String>> {
     // Strict: an unclosed file is a problem here, not something to recover.
-    let file = File::open_with(path, ReadOptions::default().strictness(Strictness::Strict))?;
+    let file = ReadOptions::new().strictness(Strictness::Strict).open(path)?;
     let report = file.check()?;
     if let Some((offset, error)) = report.errors.first() {
         return Ok(Some(format!("record at {offset}: {error}")));
@@ -35,7 +35,7 @@ fn problem(path: &Path) -> Result<Option<String>> {
         let tree = file.tree(key.name())?;
         for branch in tree.readable_branches() {
             let column = tree.read(branch.name(), ..)?;
-            if column.len() as u64 != branch.num_entries() {
+            if column.len() as u64 != branch.len() {
                 return Ok(Some(format!("branch {} is short", branch.name())));
             }
         }
