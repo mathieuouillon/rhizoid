@@ -300,6 +300,16 @@ pub(super) fn strict() -> ReadOptions {
     ReadOptions::default().strictness(Strictness::Strict)
 }
 
+/// Whether the records bear a free segment out: it lies inside one of
+/// `gaps` (each from its start to past its end, in file order).
+fn borne_out(gaps: &[(u64, u64)], s: &FreeSegment) -> bool {
+    // The gap a segment starts in is found by bisection.
+    gaps.partition_point(|&(a, _)| a <= s.first.get())
+        .checked_sub(1)
+        .and_then(|i| gaps.get(i))
+        .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
+}
+
 /// Opens a file for update from a reader of its current bytes and a sink
 /// writing to the same file. (Tests drive the crash harness through it.)
 pub(crate) fn open_sink(
@@ -344,18 +354,10 @@ pub(crate) fn open_sink(
         }
         Step::Record(k) => at = at.saturating_add(u64::from(k.nbytes)),
     });
-    // Gaps come in file order: the one a segment starts in is found by
-    // bisection.
-    let in_a_gap = |s: &FreeSegment| {
-        gaps.partition_point(|&(a, _)| a <= s.first.get())
-            .checked_sub(1)
-            .and_then(|i| gaps.get(i))
-            .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
-    };
     let free = old_free
         .iter()
         .filter(|s| s.last < header.end)
-        .filter(|s| in_a_gap(s))
+        .filter(|s| borne_out(&gaps, s))
         .copied()
         .collect();
 
@@ -816,6 +818,47 @@ mod tests {
     use crate::core::time::Datime;
     use crate::objects::{Axis, Graph, Hist1, Named};
 
+    fn seg(first: u64, last: u64) -> FreeSegment {
+        FreeSegment {
+            first: FileOffset::new(first),
+            last: FileOffset::new(last),
+        }
+    }
+
+    /// A free segment is kept only inside a gap the records show.
+    #[test]
+    fn free_segments_are_borne_out_by_gaps() {
+        let gaps = [(100, 200), (500, 510)];
+        assert!(borne_out(&gaps, &seg(100, 199)));
+        assert!(borne_out(&gaps, &seg(150, 160)));
+        assert!(borne_out(&gaps, &seg(500, 509)));
+        // One byte past its gap, before it, between two, or inverted.
+        assert!(!borne_out(&gaps, &seg(100, 200)));
+        assert!(!borne_out(&gaps, &seg(99, 150)));
+        assert!(!borne_out(&gaps, &seg(300, 310)));
+        assert!(!borne_out(&gaps, &seg(190, 505)));
+        assert!(!borne_out(&gaps, &seg(160, 150)));
+        assert!(!borne_out(&[], &seg(100, 199)));
+    }
+
+    /// A file renamed over the one held is another file.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (path, other) = (dir.join("f.root"), dir.join("g.root"));
+        std::fs::write(&path, b"one").expect("write");
+        std::fs::write(&other, b"two").expect("write");
+        let held = std::fs::File::open(&path).expect("open");
+        assert!(still_there(&held, &path).expect("stat"));
+        // On the same device, with another inode.
+        std::fs::rename(&other, &path).expect("rename");
+        assert!(!still_there(&held, &path).expect("stat"));
+        assert!(lock(&path).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// An in-memory sink that can sync, whose bytes stay readable.
     #[derive(Clone, Default)]
     struct Shared(Arc<Mutex<Vec<u8>>>);
@@ -1059,5 +1102,77 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), n, "a description twice");
+    }
+
+    /// `base`, updated once: a file with free space inside it.
+    fn with_gaps() -> Vec<u8> {
+        let options = UpdateOptions::default().reproducible(true);
+        update(&base("gaps.root"), options, |w| {
+            w.put("x", &Named::new("x", "t"))
+        })
+        .expect("update")
+    }
+
+    fn updating(bytes: &[u8]) -> (WritableFile, Shared) {
+        let sink = Shared::with(bytes);
+        let w = WritableFile::update_in(
+            bytes.to_vec(),
+            Box::new(sink.clone()),
+            UpdateOptions::default().reproducible(true),
+        )
+        .expect("open");
+        (w, sink)
+    }
+
+    /// A free segment is taken whole, or with room left for a gap marker,
+    /// by a record whose key has its form; what is written there is not
+    /// the old file's.
+    #[test]
+    fn free_space_is_taken_whole_or_with_room_for_a_marker() {
+        let (mut w, _sink) = updating(&with_gaps());
+        let u = w.update.as_mut().expect("an update");
+        assert!(!u.free.is_empty(), "the first update freed something");
+        let old_end = u.old_end;
+        assert!(old_end.get() > 1100, "{old_end}");
+        u.free = vec![seg(1000, 1099)];
+        // Two bytes would be left, or more than there are; or the key
+        // would have the large form.
+        assert_eq!(u.take_free(98, false), None);
+        assert_eq!(u.take_free(101, false), None);
+        assert_eq!(u.take_free(40, true), None);
+        assert_eq!(u.take_free(40, false), Some((FileOffset::new(1000), 60)));
+        assert_eq!(u.free, [seg(1040, 1099)]);
+        assert_eq!(u.take_free(60, false), Some((FileOffset::new(1040), 0)));
+        assert_eq!(u.free, []);
+
+        assert!(w.is_old(FileOffset::new(100)));
+        assert!(!w.is_old(FileOffset::new(1000)), "written by this session");
+        assert!(!w.is_old(old_end), "past the old end");
+    }
+
+    /// A record written into free space is followed by a marker of what is
+    /// left of the segment, before anything is committed.
+    #[test]
+    fn what_is_left_of_a_free_segment_is_marked() {
+        let (mut w, sink) = updating(&with_gaps());
+        let before = w.update.as_ref().expect("an update").free.clone();
+        let small = crate::ToDyn::to_dyn(&Named::new("s", "small"));
+        w.put_dyn(0, "s", &small).expect("put");
+        let u = w.update.as_ref().expect("an update");
+        assert_eq!(u.reused.len(), 1, "the object went into free space");
+        let at = u.reused[0];
+        let whole = before
+            .iter()
+            .find(|s| s.first == at)
+            .expect("the segment taken");
+        let left = u
+            .free
+            .iter()
+            .find(|s| s.last == whole.last)
+            .expect("what is left of it");
+        assert!(left.first > at);
+        let len = i32::try_from(left.last.get() - left.first.get() + 1).expect("small");
+        let marker = usize::try_from(left.first.get()).expect("small");
+        assert_eq!(sink.bytes()[marker..marker + 4], (-len).to_be_bytes());
     }
 }

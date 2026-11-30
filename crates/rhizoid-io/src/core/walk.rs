@@ -280,6 +280,18 @@ mod tests {
         ));
     }
 
+    /// A record cut short by the end of the walk is still a step: its key
+    /// is read from the bytes there are.
+    #[test]
+    fn a_record_past_the_end_is_read_as_far_as_it_goes() {
+        let mut file = vec![0u8; 100];
+        file.extend_from_slice(&record(100, 40));
+        let cut = FileOffset::new(u64::try_from(file.len()).expect("small") - 5);
+        let (steps, err) = walk_all(&file, FileOffset::new(100), cut, &[]);
+        assert!(err.is_none(), "{err:?}");
+        assert!(matches!(steps[..], [Step::Record(_)]));
+    }
+
     /// Free segments in any order, overlapping or not, are skipped.
     #[test]
     fn free_segments_need_no_order() {

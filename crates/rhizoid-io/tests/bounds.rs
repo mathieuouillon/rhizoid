@@ -177,3 +177,60 @@ fn keys_are_found_by_name_and_cycle() {
     assert!(root.key("aa", None).is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `check` counts every record, reads the compressed ones through, and
+/// takes an `RNTuple`'s blobs as they are: damage in an object is found.
+#[test]
+fn check_counts_records_and_finds_damage() {
+    #[derive(rhizoid_io::Row)]
+    struct Entry {
+        x: i32,
+    }
+    let dir = std::env::temp_dir().join(format!("rhizoid-bounds-check-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let write = |name: &str, ntuple: bool| {
+        let path = dir.join(name);
+        let mut f = WritableFile::create(&path).expect("create");
+        let axis = rhizoid_io::objects::Axis::uniform(2000, 0.0, 1.0).expect("axis");
+        let big = rhizoid_io::objects::Hist1::<f64>::new("big", "zeros", axis);
+        f.put("big", &big).expect("put");
+        if ntuple {
+            let mut w = f.rntuple::<Entry>("nt").expect("rntuple");
+            for x in 0..100 {
+                w.fill(&Entry { x }).expect("fill");
+            }
+            w.finish().expect("finish");
+        }
+        f.close().expect("close");
+        std::fs::read(&path).expect("read")
+    };
+    let check = |bytes: Vec<u8>| {
+        File::from_source(bytes, ReadOptions::default())
+            .expect("open")
+            .check()
+            .expect("check")
+    };
+    let plain = check(write("plain.root", false));
+    assert!(plain.is_ok(), "{plain:?}");
+    // The histogram of zeros, at least, is compressed.
+    assert!(plain.compressed >= 1, "{plain:?}");
+
+    // An RNTuple adds its anchor and its blobs: header, pages, page list,
+    // footer.
+    let bytes = write("ntuple.root", true);
+    let with_ntuple = check(bytes.clone());
+    assert!(with_ntuple.is_ok(), "{with_ntuple:?}");
+    assert!(with_ntuple.records >= plain.records + 5, "{with_ntuple:?}");
+    assert!(with_ntuple.compressed >= 1, "{with_ntuple:?}");
+
+    // A byte of the compressed histogram, changed.
+    let file = File::from_source(bytes.clone(), ReadOptions::default()).expect("open");
+    let key = file.keys().find(|k| k.name() == "big").expect("big");
+    let last = usize::try_from(key.offset().get() + u64::from(key.stored_len())).expect("fits") - 4;
+    let mut damaged = bytes;
+    damaged[last] ^= 0xFF;
+    let report = check(damaged);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].0, key.offset());
+    std::fs::remove_dir_all(&dir).ok();
+}
