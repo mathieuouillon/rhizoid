@@ -6,6 +6,12 @@ All notable changes, per release.
 
 ### Added
 
+- **Writing over XRootD:** `io::XrootdSink` writes a new file to a
+  `root://` or `roots://` server as it is produced (`kXR_open` of a new
+  file, `kXR_write`, `kXR_sync`, `kXR_close`), following the redirect of
+  a manager, with the logins of the source.
+- **Writing over HTTP(S) and WebDAV:** `io::HttpSink` sends a new file
+  with one `PUT` when it is finished, with the retries of `HttpOptions`.
 - **Grid authorities for XRootD over TLS:** `TlsConfig::from_pem`,
   `from_pem_file` and `from_ca_dir` trust a bundle or a directory of
   certificates, and `TlsConfig::from_env`, now the default for `roots://`,

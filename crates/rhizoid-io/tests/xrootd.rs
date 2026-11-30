@@ -1030,3 +1030,164 @@ fn root_reads_from_the_test_server() {
     );
     assert!(server.behaviour.opens.load(Ordering::Relaxed) >= 1);
 }
+
+/// New files written over XRootD: what the server holds when the writer is
+/// finished is the file, byte for byte what a local write gives.
+mod writing {
+    use rhizoid_io::io::{WriteAt, XrootdSink};
+    use rhizoid_io::objects::Named;
+    use rhizoid_io::{FileWriter, WriteOptions};
+
+    use super::*;
+
+    /// A file of an object, a directory and a tree of several baskets.
+    fn fill(file: &FileWriter) -> rhizoid_io::Result<()> {
+        file.put("note", &Named::new("note", "over the wire"))?;
+        let options = rhizoid_io::tree::TreeOptions::new()
+            .branch_names(["run", "pt"])
+            .basket_bytes(512);
+        let mut tree = file
+            .mkdir("data")?
+            .tree_with::<(i32, Vec<f32>)>("events", options)?;
+        for i in 0..2000_u16 {
+            let pt = (0..i % 5).map(|k| f32::from(i) + f32::from(k)).collect();
+            tree.fill(&(i32::from(i), pt))?;
+        }
+        tree.finish()
+    }
+
+    fn written(server: &Server, path: &str) -> Vec<u8> {
+        server
+            .behaviour
+            .written
+            .lock()
+            .expect("written")
+            .get(path)
+            .cloned()
+            .expect("the file was opened for writing")
+    }
+
+    #[test]
+    fn a_file_written_to_a_server_is_the_file_written_locally() {
+        let server = server();
+        let b = &server.behaviour;
+        let url = server.url("out/deep/new.root");
+        let sink = XrootdSink::with(&url, fast()).expect("open for writing");
+        assert_eq!(sink.url(), url);
+        let file = WriteOptions::new()
+            .reproducible(true)
+            .to_sink(Box::new(sink), "new.root")
+            .expect("writer");
+        fill(&file).expect("fill");
+        let closes = b.closes.load(Ordering::Relaxed);
+        file.finish().expect("finish");
+        assert!(b.writes.load(Ordering::Relaxed) > 20, "written as it goes");
+        assert_eq!(b.syncs.load(Ordering::Relaxed), 1, "synced at the end");
+        assert_eq!(b.closes.load(Ordering::Relaxed), closes + 1, "and closed");
+
+        let local = rhizoid_io::io::MemorySink::new();
+        let file = WriteOptions::new()
+            .reproducible(true)
+            .to_sink(Box::new(local.clone()), "new.root")
+            .expect("writer");
+        fill(&file).expect("fill");
+        file.finish().expect("finish");
+        let remote = written(&server, "/out/deep/new.root");
+        assert_eq!(remote, local.take());
+
+        let back = open(remote);
+        assert!(back.check().expect("check").is_ok());
+        assert_eq!(back.tree("data/events").expect("tree").len(), 2000);
+    }
+
+    #[test]
+    fn create_names_the_file_after_its_path() {
+        let server = server();
+        let file = XrootdSink::create(&server.url("runs/run7.root")).expect("create");
+        assert_eq!(file.name(), "run7.root");
+        file.put("note", &Named::new("note", "kept")).expect("put");
+        file.finish().expect("finish");
+        let back = open(written(&server, "/runs/run7.root"));
+        assert_eq!(back.get::<Named>("note").expect("note").title(), "kept");
+        // Written again, it replaces what was there.
+        let file = XrootdSink::create(&server.url("runs/run7.root")).expect("create");
+        file.finish().expect("finish");
+        assert_eq!(open(written(&server, "/runs/run7.root")).keys().count(), 0);
+    }
+
+    #[test]
+    fn large_writes_are_sent_in_parts_at_their_offsets() {
+        let server = server();
+        let b = &server.behaviour;
+        let mut sink = XrootdSink::with(&server.url("big.bin"), fast()).expect("open");
+        let bytes: Vec<u8> = (0..20_000_000_u32)
+            .map(|i| i.to_le_bytes()[0] ^ 0x5A)
+            .collect();
+        sink.write_all_at(FileOffset::new(1000), &bytes)
+            .expect("write");
+        assert_eq!(b.writes.load(Ordering::Relaxed), 3, "8 MiB at a time");
+        sink.write_all_at(FileOffset::new(0), &[7; 1000])
+            .expect("the head");
+        sink.flush().expect("flush");
+        sink.sync().expect("sync");
+        drop(sink);
+        let got = written(&server, "/big.bin");
+        assert_eq!(got.len(), 1000 + bytes.len());
+        assert!(got[..1000].iter().all(|&x| x == 7));
+        assert!(got[1000..] == bytes[..]);
+    }
+
+    #[test]
+    fn what_a_server_refuses_is_an_error() {
+        let server = server();
+        let b = &server.behaviour;
+        let err = XrootdSink::with(&server.url("readonly/f.root"), fast()).expect_err("refused");
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied, "{err}");
+        assert!(XrootdSink::new("https://example.org/f.root").is_err());
+
+        // A write the server cannot take ends the file: it is not sent again.
+        let file = XrootdSink::create(&server.url("full.root")).expect("create");
+        let writes = b.writes.load(Ordering::Relaxed);
+        b.full_next.store(1, Ordering::Relaxed);
+        let err = file
+            .put("note", &Named::new("note", "too much"))
+            .expect_err("no space");
+        assert!(err.to_string().contains("no space"), "{err}");
+        assert!(err.to_string().contains("full.root"), "{err}");
+        assert_eq!(b.writes.load(Ordering::Relaxed), writes + 1);
+
+        // A connection lost while writing is an error too, with no retry
+        // that would open, and empty, the file again.
+        let mut sink = XrootdSink::with(&server.url("lost.bin"), fast()).expect("open");
+        let opens = b.opens.load(Ordering::Relaxed);
+        b.drop_writes.store(true, Ordering::Relaxed);
+        assert!(sink.write_all_at(FileOffset::new(0), b"abc").is_err());
+        assert!(sink.write_all_at(FileOffset::new(3), b"def").is_err());
+        b.drop_writes.store(false, Ordering::Relaxed);
+        assert_eq!(b.opens.load(Ordering::Relaxed), opens);
+    }
+
+    /// A manager sends the open to a data server, where the file is written.
+    #[test]
+    fn opens_for_writing_follow_redirects() {
+        let data_server = server();
+        let manager = server();
+        manager
+            .behaviour
+            .redirect_to
+            .store(data_server.port(), Ordering::Relaxed);
+        let file = XrootdSink::create(&manager.url("moved.root")).expect("create");
+        file.put("note", &Named::new("note", "there")).expect("put");
+        file.finish().expect("finish");
+        let back = open(written(&data_server, "/moved.root"));
+        assert_eq!(back.get::<Named>("note").expect("note").title(), "there");
+        assert!(
+            manager
+                .behaviour
+                .written
+                .lock()
+                .expect("written")
+                .is_empty()
+        );
+    }
+}

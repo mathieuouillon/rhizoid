@@ -761,7 +761,7 @@ pub(super) fn outcome_failure(o: Outcome) -> Failure {
 }
 
 /// One control request, waits honoured: the body of its `kXR_ok`.
-fn call(
+pub(super) fn call(
     conn: &Connection,
     url: &Url,
     options: &XrootdOptions,
@@ -855,8 +855,13 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
     call(conn, url, options, |sid| proto::auth_unix(sid, user)).map(|_| Login::Done)
 }
 
-/// Connects to `start`, follows redirects, logs in and opens the file.
-pub(super) fn open_session(start: &Url, options: &XrootdOptions) -> Result<Session, Failure> {
+/// Connects to `start` and logs in, then does what `open` does there,
+/// following where it is redirected.
+pub(super) fn opened<T>(
+    start: &Url,
+    options: &XrootdOptions,
+    open: impl Fn(Connection, &Url) -> Result<T, Failure>,
+) -> Result<T, Failure> {
     let mut url = start.clone();
     for _ in 0..=options.max_redirects {
         let attempt = (|| {
@@ -867,21 +872,7 @@ pub(super) fn open_session(start: &Url, options: &XrootdOptions) -> Result<Sessi
                     return Err(Failure::Fatal(invalid("the connection did not go to TLS")));
                 }
             }
-            let path = url.open_path();
-            let body = call(&conn, &url, options, |sid| proto::open(sid, &path))?;
-            let (fh, info) = proto::parse_open(&body).map_err(Failure::Fatal)?;
-            let info = if let Some(s) = info {
-                s
-            } else {
-                let body = call(&conn, &url, options, |sid| proto::stat(sid, fh))?;
-                proto::parse_stat(&body).map_err(Failure::Fatal)?
-            };
-            Ok(Session {
-                conn,
-                fh,
-                stat: info.check_file().map_err(Failure::Fatal)?,
-                url: url.clone(),
-            })
+            open(conn, &url)
         })();
         match attempt {
             Err(Failure::Redirect(to)) => url = to,
@@ -893,6 +884,27 @@ pub(super) fn open_session(start: &Url, options: &XrootdOptions) -> Result<Sessi
         options.max_redirects,
         start.display()
     ))))
+}
+
+/// Connects to `start`, follows redirects, logs in and opens the file.
+pub(super) fn open_session(start: &Url, options: &XrootdOptions) -> Result<Session, Failure> {
+    opened(start, options, |conn, url| {
+        let path = url.open_path();
+        let body = call(&conn, url, options, |sid| proto::open(sid, &path))?;
+        let (fh, info) = proto::parse_open(&body).map_err(Failure::Fatal)?;
+        let info = if let Some(s) = info {
+            s
+        } else {
+            let body = call(&conn, url, options, |sid| proto::stat(sid, fh))?;
+            proto::parse_stat(&body).map_err(Failure::Fatal)?
+        };
+        Ok(Session {
+            conn,
+            fh,
+            stat: info.check_file().map_err(Failure::Fatal)?,
+            url: url.clone(),
+        })
+    })
 }
 
 /// One request of a read.

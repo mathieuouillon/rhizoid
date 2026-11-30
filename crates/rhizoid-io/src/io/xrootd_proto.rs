@@ -26,7 +26,9 @@ const PROTOCOL: u16 = 3006;
 const LOGIN: u16 = 3007;
 const OPEN: u16 = 3010;
 const READ: u16 = 3013;
+const SYNC: u16 = 3016;
 const STAT: u16 = 3017;
+const WRITE: u16 = 3019;
 const READV: u16 = 3025;
 
 // Response status codes (`XResponseType`).
@@ -136,6 +138,33 @@ pub(super) fn open(sid: StreamId, path: &str) -> Vec<u8> {
     // mode (p[0..2]) 0; options: kXR_open_read | kXR_retstat.
     p[2..4].copy_from_slice(&(0x0010u16 | 0x0400).to_be_bytes());
     frame(sid, OPEN, p, path.as_bytes())
+}
+
+/// `kXR_open` of a new file for writing: it replaces one that is there
+/// (`kXR_delete`), its directories are made (`kXR_mkpath`), and it is
+/// readable by all and writable by its owner.
+pub(super) fn open_new(sid: StreamId, path: &str) -> Vec<u8> {
+    let mut p = [0u8; 16];
+    // kXR_ur | kXR_uw | kXR_gr | kXR_or: the bits of 0644.
+    p[..2].copy_from_slice(&0o644u16.to_be_bytes());
+    // kXR_delete | kXR_open_updt | kXR_mkpath.
+    p[2..4].copy_from_slice(&(0x0002u16 | 0x0020 | 0x0100).to_be_bytes());
+    frame(sid, OPEN, p, path.as_bytes())
+}
+
+/// `kXR_write` of `data` at `offset`.
+pub(super) fn write(sid: StreamId, fh: FileHandle, offset: u64, data: &[u8]) -> Vec<u8> {
+    let mut p = [0u8; 16];
+    p[..4].copy_from_slice(&fh);
+    p[4..12].copy_from_slice(&offset.to_be_bytes());
+    frame(sid, WRITE, p, data)
+}
+
+/// `kXR_sync`: what was written is on the server's storage.
+pub(super) fn sync(sid: StreamId, fh: FileHandle) -> Vec<u8> {
+    let mut p = [0u8; 16];
+    p[..4].copy_from_slice(&fh);
+    frame(sid, SYNC, p, &[])
 }
 
 /// `kXR_stat` of an open file, by handle.

@@ -74,4 +74,6 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | XRootD with GSI, Kerberos | no |
 | S3, GCS, Azure | with `rhizoid-object-store` |
 | Writing to S3, GCS, Azure | new files, with `rhizoid-object-store` |
-| WebDAV writing, XRootD writing | no |
+| Writing over XRootD | new files: `io::XrootdSink` |
+| Writing over HTTP(S), WebDAV | new files, with one `PUT`: `io::HttpSink` |
+| Updating a remote file in place | no |

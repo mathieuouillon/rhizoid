@@ -36,7 +36,7 @@ use super::{Coalesce, ReadCache};
 /// pool: create one and pass it to the sources that should share it.
 #[derive(Clone, Debug)]
 pub struct HttpPool {
-    client: Client,
+    pub(super) client: Client,
     permits: Arc<Permits>,
 }
 
@@ -46,7 +46,7 @@ struct Permits {
     freed: Condvar,
 }
 
-struct Permit<'a>(&'a Permits);
+pub(super) struct Permit<'a>(&'a Permits);
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
@@ -100,7 +100,7 @@ impl HttpPool {
         }
     }
 
-    fn acquire(&self) -> Permit<'_> {
+    pub(super) fn acquire(&self) -> Permit<'_> {
         let p = &*self.permits;
         let mut free = p.free.lock().unwrap_or_else(PoisonError::into_inner);
         while *free == 0 {
@@ -109,6 +109,33 @@ impl HttpPool {
         *free -= 1;
         Permit(p)
     }
+}
+
+/// Runs `attempt` until it succeeds, fails for good, or the retries of
+/// `options` run out.
+pub(super) fn retrying<T>(
+    options: &HttpOptions,
+    url: &str,
+    mut attempt: impl FnMut() -> Result<T, Failure>,
+) -> io::Result<T> {
+    let mut wait = options.backoff;
+    for n in 0..=options.retries {
+        match attempt() {
+            Ok(v) => return Ok(v),
+            Err(Failure::Fatal(e)) => return Err(e),
+            Err(Failure::Retry(e, after)) => {
+                if n == options.retries {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("{e} (after {} retries) for {url}", options.retries),
+                    ));
+                }
+                std::thread::sleep(after.unwrap_or(wait).max(wait));
+                wait = wait.saturating_mul(2);
+            }
+        }
+    }
+    Err(io::Error::other("no attempt was made"))
 }
 
 /// A file served over HTTP(S), read with `Range` requests.
@@ -169,28 +196,8 @@ impl HttpSource {
     }
 
     /// Runs `attempt` with retries.
-    fn retrying<T>(&self, mut attempt: impl FnMut() -> Result<T, Failure>) -> io::Result<T> {
-        let mut wait = self.options.backoff;
-        for n in 0..=self.options.retries {
-            match attempt() {
-                Ok(v) => return Ok(v),
-                Err(Failure::Fatal(e)) => return Err(e),
-                Err(Failure::Retry(e, after)) => {
-                    if n == self.options.retries {
-                        return Err(io::Error::new(
-                            e.kind(),
-                            format!(
-                                "{} (after {} retries) for {}",
-                                e, self.options.retries, self.url
-                            ),
-                        ));
-                    }
-                    std::thread::sleep(after.unwrap_or(wait).max(wait));
-                    wait = wait.saturating_mul(2);
-                }
-            }
-        }
-        Err(io::Error::other("no attempt was made"))
+    fn retrying<T>(&self, attempt: impl FnMut() -> Result<T, Failure>) -> io::Result<T> {
+        retrying(&self.options, &self.url, attempt)
     }
 
     fn request(&self, method: reqwest::Method) -> RequestBuilder {

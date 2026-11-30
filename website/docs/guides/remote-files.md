@@ -127,6 +127,41 @@ say it in the program:
 Give it with `XrootdOptions::tls`. Revocation lists (`*.r0`) are not read. A
 certificate that does not check is an error, and nothing is sent.
 
+## Writing
+
+New files are written to a server through a sink; updating a remote file in place
+is not supported.
+
+```rust,no_run
+use rhizoid_io::io::{HttpSink, XrootdSink};
+use rhizoid_io::objects::Named;
+
+// XRootD: written as it is produced; closed when the writer is finished.
+let file = XrootdSink::create("root://storage.example.org//store/user/run.root")?;
+file.put("note", &Named::new("note", "over XRootD"))?;
+file.finish()?;
+
+// HTTP(S), WebDAV: kept in memory, then sent with one PUT.
+let file = HttpSink::create("https://storage.example.org/store/user/run.root")?;
+file.put("note", &Named::new("note", "over HTTP"))?;
+file.finish()?;      // sent here
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| | `XrootdSink` (`xrootd`) | `HttpSink` (`http`) |
+|---|---|---|
+| Sent | as it is written, in requests of at most 8 MiB | whole, at `finish` |
+| Memory | what one write holds | the file |
+| A file there already | replaced when the sink is opened | replaced when the file is sent |
+| Missing directories | made | as the server decides |
+| A failure half way | an error; the server's file is then incomplete | nothing was sent |
+| Sent again after a passing failure | no: a write is not repeated on another connection | yes: a `PUT` gives the same file however often it is sent |
+| Logins | `unix`, or a bearer token over TLS | what the pool's client carries (`HttpPool::with_client`) |
+
+For other options, make the sink (`XrootdSink::with`, `HttpSink::with`) and give
+it to `WriteOptions::to_sink`. Object stores have
+[their own sink](object-stores.md).
+
 ## Coalescing
 
 A tree's baskets are interleaved, so reading two branches means many small
