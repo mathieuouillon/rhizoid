@@ -50,8 +50,15 @@ time underneath, so iterating is not one read per entry.
 | a `RootObject` type | a split or unsplit object, a record | a split branch | a record of its members |
 | `Vec` of a `RootObject` type | a collection of objects | a split collection | a collection of records |
 | an enum deriving `Variant` | a `std::variant` of an RNTuple | – | a `std::variant` of its variants |
+| `Vec<String>`, `Vec<[T; N]>`, `Vec<Vec<String>>` | collections of an RNTuple | – | `std::vector<std::string>`, `std::vector<std::array<T,N>>`, … |
+| `Option<T>` | a `std::optional` of an RNTuple | – | `std::optional<T>` |
+| `BTreeMap<K, V>`, `HashMap<K, V>` | a map of an RNTuple | – | `std::map<K,V>`, `std::unordered_map<K,V>` |
+| `Vec` of an `Option`, of a map, of a `Variant` enum | collections of these | – | `std::vector` of these |
 | `Value` | any object | – | – |
 
+In an `Option`, a map or a variant, `T`, `K` and `V` are numbers, `bool`, `String`,
+`RootObject` types, `Variant` enums, and `Vec`, `[T; N]`, `Option` and maps of
+these, to any depth: `Option<Vec<Option<Hit>>>`, `BTreeMap<String, Vec<f32>>`.
 Anything else is a compile error that says what a field can be.
 
 ROOT reads a tree's branch of `std::vector<std::vector<T>>` once it has a dictionary

@@ -823,6 +823,9 @@ fn variant(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
     let specs = alternatives
         .iter()
         .map(|(_, ty)| quote!(<#ty as _p::Alternative>::__alternative(&mut infos)));
+    let inner_specs = alternatives
+        .iter()
+        .map(|(_, ty)| quote!(<#ty as _p::Alternative>::__alternative(infos)));
     let puts = alternatives.iter().enumerate().map(|(i, (v, ty))| {
         let index = u32::try_from(i).unwrap_or(u32::MAX);
         quote!(Self::#v(value) => _p::variant_value(
@@ -870,6 +873,49 @@ fn variant(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
                     let mut infos = _p::Vec::new();
                     let alternatives = _p::Vec::from([#(#specs),*]);
                     _p::Some(_p::ClassSpec::variant(alternatives, infos))
+                }
+            }
+
+            // A variant among the alternatives of another, and in the
+            // collections, optional values and maps of a row.
+            #[automatically_derived]
+            impl _p::Alternative for #ident {
+                fn __alternative(
+                    infos: &mut _p::Vec<_p::Arc<_p::StreamerInfo>>,
+                ) -> _p::AlternativeSpec {
+                    _p::AlternativeSpec::Variant(_p::Vec::from([#(#inner_specs),*]))
+                }
+                fn __alternative_value(&self) -> _p::Value {
+                    let mut out = _rhizoid::tree::LeafBuffer::default();
+                    <Self as _p::RowField>::__put(self, &mut out);
+                    _p::taken(out)
+                }
+                fn __from_alternative(value: &_p::Value) -> _rhizoid::Result<Self> {
+                    let mut all = <Self as _p::RowField>::__try_split(_p::Vec::from([value.clone()]))?;
+                    all.pop().ok_or_else(|| _p::unknown_alternative(0, #name, #count))
+                }
+            }
+
+            #[automatically_derived]
+            impl _p::RowItem for #ident {
+                type Column = _p::Value;
+                fn __split_vecs(
+                    out: _p::Vec<_p::Value>,
+                ) -> _rhizoid::Result<_p::Vec<_p::Vec<Self>>> {
+                    out.iter()
+                        .map(<_p::Vec<Self> as _p::Alternative>::__from_alternative)
+                        .collect()
+                }
+                fn __vec_shape() -> _p::Option<_rhizoid::tree::LeafShape> {
+                    _p::Some(_p::typed_shape())
+                }
+                fn __put_vec(v: &[Self], out: &mut _rhizoid::tree::LeafBuffer) {
+                    out.put_object(_p::Value::List(
+                        v.iter().map(_p::Alternative::__alternative_value).collect(),
+                    ));
+                }
+                fn __item_class() -> _p::Option<_p::ClassSpec> {
+                    _p::Some(_p::ClassSpec::of_type::<_p::Vec<Self>>())
                 }
             }
         };

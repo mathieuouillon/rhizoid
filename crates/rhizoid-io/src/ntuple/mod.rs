@@ -269,19 +269,38 @@ impl Model {
             .unwrap_or(&MISSING)
     }
 
-    /// The first column of a field's subtree: its elements are the field's.
-    fn principal(&self, f: u32, depth: usize) -> Option<&Alternatives> {
+    /// The first column of a field, or of the first field under it that has
+    /// one, with how many elements that column has for one element of the
+    /// field: a `std::array<T, N>` has no column of its own, and its items'
+    /// column has `N` for each.
+    fn principal_per_element(&self, f: u32, depth: usize) -> Option<(&Alternatives, u64)> {
         let i = usize::try_from(f).ok()?;
         if let Some(c) = self.field_columns.get(i)?.first() {
-            return Some(c);
+            let per = match self.kind_of(f) {
+                Kind::Fixed { n, .. } => (*n).max(1),
+                _ => 1,
+            };
+            return Some((c, per));
         }
         if depth > MAX_DEPTH {
             return None;
         }
-        self.children
-            .get(i)?
-            .iter()
-            .find_map(|&c| self.principal(c, depth + 1))
+        let times = match self.kind_of(f) {
+            Kind::Repeated { n, .. } => (*n).max(1),
+            _ => 1,
+        };
+        self.children.get(i)?.iter().find_map(|&c| {
+            let (column, per) = self.principal_per_element(c, depth + 1)?;
+            Some((column, per.checked_mul(times)?))
+        })
+    }
+
+    /// The index, among all the elements of field `f`, of its first in
+    /// `cluster`: what a collection's offsets and a variant's indices are
+    /// counted from.
+    fn first_in_cluster(&self, f: u32, cluster: usize) -> Option<u64> {
+        let (column, per) = self.principal_per_element(f, 0)?;
+        Some(self.first_element(column, cluster)? / per)
     }
 
     /// Whether a field lies more than [`MAX_DEPTH`] fields deep.
@@ -453,7 +472,20 @@ impl Readable for RNTuple {
             .collect()
     }
     fn interpretation_of(&self, name: &str) -> Result<Interpretation> {
-        self.interpretation_at(self.target(whole(name))?)
+        let target = self.target(whole(name))?;
+        let interpretation = self.interpretation_at(target)?;
+        // A typed row reads such a field as values, whatever columns the
+        // field would read as on its own.
+        if name.starts_with(crate::tree::OBJECTS) {
+            let class = self
+                .inner
+                .model
+                .fields
+                .get(usize::try_from(target.id).unwrap_or(usize::MAX))
+                .map_or_else(String::new, |field| field.type_name.clone());
+            return Ok(Interpretation::Objects { class });
+        }
+        Ok(interpretation)
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         self.interpretation_at(self.target(whole(name))?)?;
@@ -476,13 +508,7 @@ pub(crate) fn tagged(index: u32, value: Value) -> Value {
 
 /// The alternative an entry of a variant field holds, and its value.
 pub(crate) fn untagged(entry: &Value) -> Result<(u32, &Value)> {
-    let parts = entry
-        .as_object()
-        .filter(|o| o.class() == TAGGED)
-        .and_then(|o| {
-            let index = o.get("index")?.as_i64()?;
-            Some((u32::try_from(index).ok()?, o.get("value")?))
-        });
+    let parts = entry.as_object().and_then(|o| untagged_object(o).ok());
     match (parts, entry) {
         (Some(parts), _) => Ok(parts),
         (None, Value::Null) => Err(Error::new(
@@ -491,6 +517,22 @@ pub(crate) fn untagged(entry: &Value) -> Result<(u32, &Value)> {
         )),
         (None, other) => Err(other.mismatch("an entry of a variant")),
     }
+}
+
+/// As [`untagged`], of the object an entry is.
+pub(crate) fn untagged_object(entry: &DynObject) -> Result<(u32, &Value)> {
+    Some(entry)
+        .filter(|o| o.class() == TAGGED)
+        .and_then(|o| {
+            let index = o.get("index")?.as_i64()?;
+            Some((u32::try_from(index).ok()?, o.get("value")?))
+        })
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::TypeMismatch,
+                format!("an object of {}, not an entry of a variant", entry.class()),
+            )
+        })
 }
 
 /// The field a column of a typed row names. A row field of a user class
@@ -1178,8 +1220,11 @@ impl Reading<'_> {
         range: &Range<u64>,
     ) -> Result<(u64, Vec<u64>)> {
         let m = &self.inner.model;
-        if let Some(target) = children.iter().find_map(|&c| m.principal(c, 0)) {
-            return self.spans_of(index, target, range);
+        if let Some(&item) = children
+            .iter()
+            .find(|&&c| m.principal_per_element(c, 0).is_some())
+        {
+            return self.spans_of(index, &|cluster| m.first_in_cluster(item, cluster), range);
         }
         // Items without columns: nothing says where a cluster's start, and
         // nothing needs it.
@@ -1198,22 +1243,21 @@ impl Reading<'_> {
     }
 
     /// `(start, ends)` of elements `range`: global offsets, those stored
-    /// counted from the first element of `target` (the items' column) in
-    /// each cluster. Elements in no page (a deferred column) are empty.
+    /// counted from the first of the items in each cluster, which `first`
+    /// gives. Elements in no page (a deferred column) are empty.
     fn spans_of(
         &self,
         index: &[u32],
-        target: &[u32],
+        first: &dyn Fn(usize) -> Option<u64>,
         range: &Range<u64>,
     ) -> Result<(u64, Vec<u64>)> {
-        let m = &self.inner.model;
         let from = range.start.saturating_sub(1);
         let n = self.elements(range.end - from, size_of::<u64>())?;
         let mut ends = Vec::with_capacity(n);
         let mut last = 0;
         for part in self.offsets(index, &(from..range.end))? {
             ends.resize(part.at, last);
-            let base = m.first_element(target, part.cluster).unwrap_or(0);
+            let base = first(part.cluster).unwrap_or(0);
             for &local in part.locals() {
                 let end = base
                     .checked_add(local)
@@ -1259,6 +1303,9 @@ impl Reading<'_> {
     /// What `target` reads over entries `range`.
     fn at(&self, target: Target, range: Range<u64>) -> Result<Column> {
         let Some(collection) = target.via else {
+            if self.tagged {
+                return Ok(Column::Objects(self.values(target.id, &range)?));
+            }
             return self.column(target.id, range);
         };
         let Kind::Collection { index, children } = self.inner.model.kind_of(collection) else {
@@ -1341,7 +1388,11 @@ impl Reading<'_> {
         bytes: &[u32],
         range: &Range<u64>,
     ) -> Result<Vec<Value>> {
-        let (start, ends) = self.spans_of(index, bytes, range)?;
+        let (start, ends) = self.spans_of(
+            index,
+            &|cluster| self.inner.model.first_element(bytes, cluster),
+            range,
+        )?;
         let end = ends.last().copied().unwrap_or(start);
         let Array::U8(data) = self.values_of(bytes, &(start..end))? else {
             return Err(Error::malformed("streamed bytes of another type"));
@@ -1377,7 +1428,11 @@ impl Reading<'_> {
         self.spend(range.end - range.start, size_of::<String>())?;
         let mut out = Vec::with_capacity(to_usize(range.end - range.start)?.min(1 << 16));
         // The offsets point into the string's own characters column.
-        let (start, ends) = self.spans_of(index, chars, range)?;
+        let (start, ends) = self.spans_of(
+            index,
+            &|cluster| self.inner.model.first_element(chars, cluster),
+            range,
+        )?;
         let end = ends.last().copied().unwrap_or(start);
         let Array::U8(bytes) = self.values_of(chars, &(start..end))? else {
             return Err(Error::malformed("string characters of another type"));
@@ -1543,10 +1598,7 @@ impl Reading<'_> {
                         alternatives.len()
                     )));
                 };
-                let base = m
-                    .principal(field, 0)
-                    .and_then(|p| m.first_element(p, seg.cluster))
-                    .unwrap_or(0);
+                let base = m.first_in_cluster(field, seg.cluster).unwrap_or(0);
                 if let Some(slot) = picks.get_mut(to_usize(g - range.start)?) {
                     let g = base
                         .checked_add(index)
@@ -2163,7 +2215,7 @@ mod tests {
             let deep = MAX_DEPTH + 1;
             assert!(matches!(m.kinds[deep], Kind::Unsupported(_)), "{role}");
             assert!(!matches!(m.kinds[0], Kind::Unsupported(ref w) if w.contains("deep")));
-            assert!(m.principal(0, 0).is_none(), "{role}");
+            assert!(m.principal_per_element(0, 0).is_none(), "{role}");
         }
         let e = chain(50_000, LEAF).interpretation(0).expect_err("too deep");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
@@ -2171,7 +2223,7 @@ mod tests {
         let depth = u32::try_from(MAX_DEPTH).expect("small") + 1;
         let m = chain(depth, LEAF);
         assert!(m.interpretation(0).is_ok(), "{:?}", m.interpretation(0));
-        assert_eq!(m.principal(0, 0), Some(&vec![0]));
+        assert_eq!(m.principal_per_element(0, 0), Some((&vec![0], 1)));
         let e = chain(depth + 1, LEAF).interpretation(0);
         assert_eq!(e.expect_err("one deeper").kind(), ErrorKind::Unsupported);
     }

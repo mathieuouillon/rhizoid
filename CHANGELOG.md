@@ -12,6 +12,14 @@ All notable changes, per release.
   a manager, with the logins of the source.
 - **Writing over HTTP(S) and WebDAV:** `io::HttpSink` sends a new file
   with one `PUT` when it is finished, with the retries of `HttpOptions`.
+- **More nested types in `RNTuple` rows:** `Option<T>` (`std::optional`),
+  `BTreeMap` and `HashMap` (`std::map`, `std::unordered_map`),
+  `Vec<String>`, `Vec<[T; N]>`, and `Vec` of options, maps and `Variant`
+  enums, with numbers, strings, `RootObject` types, enums and these same
+  types inside, to any depth. They are written as the fields ROOT makes
+  for the C++ types, read back as the rows written, and read by ROOT.
+  Classes, variants and these types now go through one writer, which
+  walks each entry once.
 - **Zstandard as small as ROOT's** (feature `zstd-c`): the C library
   writes the frames, at the levels ROOT asks it for. On a tree of 600 000
   entries, level 5 gives 3.7 MB where the pure-Rust encoder gives 4.9 MB.
@@ -21,6 +29,15 @@ All notable changes, per release.
   certificates, and `TlsConfig::from_env`, now the default for `roots://`,
   trusts what `X509_CERT_FILE` or `X509_CERT_DIR` names when one is set,
   as XRootD's own client does.
+
+### Fixes
+
+- **Collections of fixed arrays read wrong past the first cluster:** in an
+  `RNTuple`, the items of a `std::vector<std::array<T, N>>` (and of an
+  optional array, and an array among a variant's alternatives) were found
+  from the wrong place in every cluster after the first, because the
+  place was counted in numbers where the offsets count arrays. Entries
+  then read other entries' arrays. Found by writing them.
 
 ## 1.3.0 — 2026-11-30
 

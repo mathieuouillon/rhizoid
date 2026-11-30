@@ -1,10 +1,10 @@
-error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
+error[E0277]: `HashSet<i32>` cannot be a field of a row
  --> tests/ui/row_bad_field.rs:5:9
   |
-5 |     pt: std::collections::HashMap<i32, f32>,
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashMap<i32, f32>`
+5 |     pt: std::collections::HashSet<i32>,
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashSet<i32>`
   |
-  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`
+  = note: row fields can be numbers, `bool`, `String`, `[T; N]`, `Vec`, `Option`, `BTreeMap` and `HashMap` of these, types deriving `RootObject` or `Variant`, or `Value`
   = help: the following other types implement trait `NativeType`:
             bool
             f32
@@ -15,20 +15,20 @@ error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
             i8
             u16
           and $N others
-  = note: required for `HashMap<i32, f32>` to implement `RowField`
+  = note: required for `HashSet<i32>` to implement `RowField`
 note: required by a bound in `_rhizoid::__private::row_check`
  --> src/user.rs
   |
   | pub fn row_check<F: RowField>(i: &Interpretation) -> core::result::Result<(), String> {
   |                     ^^^^^^^^ required by this bound in `row_check`
 
-error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
+error[E0277]: `HashSet<i32>` cannot be a field of a row
  --> tests/ui/row_bad_field.rs:5:9
   |
-5 |     pt: std::collections::HashMap<i32, f32>,
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashMap<i32, f32>`
+5 |     pt: std::collections::HashSet<i32>,
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashSet<i32>`
   |
-  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`
+  = note: row fields can be numbers, `bool`, `String`, `[T; N]`, `Vec`, `Option`, `BTreeMap` and `HashMap` of these, types deriving `RootObject` or `Variant`, or `Value`
   = help: the following other types implement trait `NativeType`:
             bool
             f32
@@ -39,20 +39,20 @@ error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
             i8
             u16
           and $N others
-  = note: required for `HashMap<i32, f32>` to implement `RowField`
+  = note: required for `HashSet<i32>` to implement `RowField`
 note: required by a bound in `_rhizoid::__private::row_field`
  --> src/user.rs
   |
   | pub fn row_field<F: RowField>(c: Column) -> Result<std::vec::IntoIter<F>> {
   |                     ^^^^^^^^ required by this bound in `row_field`
 
-error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
+error[E0277]: `HashSet<i32>` cannot be a field of a row
  --> tests/ui/row_bad_field.rs:5:9
   |
-5 |     pt: std::collections::HashMap<i32, f32>,
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashMap<i32, f32>`
+5 |     pt: std::collections::HashSet<i32>,
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NativeType` is not implemented for `HashSet<i32>`
   |
-  = note: row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`
+  = note: row fields can be numbers, `bool`, `String`, `[T; N]`, `Vec`, `Option`, `BTreeMap` and `HashMap` of these, types deriving `RootObject` or `Variant`, or `Value`
   = help: the following other types implement trait `NativeType`:
             bool
             f32
@@ -63,4 +63,4 @@ error[E0277]: `HashMap<i32, f32>` cannot be a field of a row
             i8
             u16
           and $N others
-  = note: required for `HashMap<i32, f32>` to implement `RowField`
+  = note: required for `HashSet<i32>` to implement `RowField`

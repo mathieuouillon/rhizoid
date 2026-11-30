@@ -241,8 +241,9 @@ when its writer is made, with the member's name.
 ### Variants
 
 An enum that derives `Variant` is a `std::variant` field: its variants are the
-alternatives, in order, and each holds one value, a number, a `bool`, a `String`
-(`std::string`) or a `RootObject` type.
+alternatives, in order, and each holds one value: a number, a `bool`, a `String`
+(`std::string`), a `RootObject` type, another `Variant` enum, or a `Vec`, an
+array, an `Option` or a map of these.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

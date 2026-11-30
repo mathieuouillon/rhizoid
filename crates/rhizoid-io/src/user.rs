@@ -12,14 +12,15 @@
 //!   [`RowField`]s.
 
 use core::fmt;
+use core::hash::{BuildHasher, Hash};
 use std::sync::Arc;
 
 use crate::columnar::{Column, ColumnType, Interpretation, Jagged, NativeType};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::objects::{Named, Object};
 use crate::streamer::{
-    self, Array, FromDyn, RootClass, Scalar, StreamerElement, StreamerInfo, StreamerSet, ToDyn,
-    Value,
+    self, Array, DynObject, FromDyn, RootClass, Scalar, StreamerElement, StreamerInfo, StreamerSet,
+    ToDyn, Value,
 };
 use crate::tree::{LeafBuffer, LeafKind, LeafShape};
 
@@ -426,7 +427,7 @@ pub trait Row: Sized {
 /// columns of objects.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a field of a row",
-    note = "row fields can be numbers, `bool`, `[T; N]`, `Vec<T>` and `Vec<Vec<T>>` of numbers, `String`, or `Value`"
+    note = "row fields can be numbers, `bool`, `String`, `[T; N]`, `Vec`, `Option`, `BTreeMap` and `HashMap` of these, types deriving `RootObject` or `Variant`, or `Value`"
 )]
 pub trait RowField: Sized {
     /// The column type read.
@@ -464,6 +465,9 @@ pub struct ClassSpec {
     /// For a variant field: what it may hold, in order. The descriptions
     /// are then those of the classes among them.
     pub(crate) alternatives: Option<Vec<AlternativeSpec>>,
+    /// For a field described by its type (collections, optional values,
+    /// maps): the type.
+    pub(crate) shape: Option<AlternativeSpec>,
 }
 
 impl ClassSpec {
@@ -475,6 +479,19 @@ impl ClassSpec {
         Self {
             infos,
             alternatives: None,
+            shape: None,
+        }
+    }
+
+    /// The spec of a field of the type `T`.
+    #[must_use]
+    pub fn of_type<T: Alternative>() -> Self {
+        let mut infos = Vec::new();
+        let shape = T::__alternative(&mut infos);
+        Self {
+            infos,
+            alternatives: None,
+            shape: Some(shape),
         }
     }
 
@@ -485,6 +502,7 @@ impl ClassSpec {
         Self {
             infos,
             alternatives: Some(alternatives),
+            shape: None,
         }
     }
 }
@@ -499,14 +517,31 @@ pub enum AlternativeSpec {
     String,
     /// An object of a user class, by its name.
     Class(String),
+    /// A `std::vector` of it.
+    Vec(Box<AlternativeSpec>),
+    /// A `std::array` of so many of it.
+    Array(usize, Box<AlternativeSpec>),
+    /// A `std::optional` of it.
+    Optional(Box<AlternativeSpec>),
+    /// A `std::map` (or, not `ordered`, a `std::unordered_map`) from the
+    /// first to the second.
+    Map {
+        key: Box<AlternativeSpec>,
+        value: Box<AlternativeSpec>,
+        ordered: bool,
+    },
+    /// A `std::variant` of these.
+    Variant(Vec<AlternativeSpec>),
 }
 
 /// What a variant of an enum deriving [`Variant`](macro@crate::Variant)
-/// may hold: a number, a `bool`, a `String`, or a
-/// [`RootObject`](macro@crate::RootObject) type.
+/// may hold, and what the collections, optional values and maps of an
+/// `RNTuple` row may be made of: a number, a `bool`, a `String`, a type
+/// deriving [`RootObject`](macro@crate::RootObject) or `Variant`, and
+/// `Vec`, `[T; N]`, `Option`, `BTreeMap` and `HashMap` of these.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be an alternative of a variant",
-    note = "alternatives can be numbers, `bool`, `String`, or types deriving `RootObject`"
+    note = "alternatives can be numbers, `bool`, `String`, types deriving `RootObject` or `Variant`, and `Vec`, arrays, `Option` and maps of these"
 )]
 pub trait Alternative: Sized {
     /// What it is; a class adds its descriptions to `infos`.
@@ -558,6 +593,180 @@ impl Alternative for String {
         }
     }
 }
+
+/// The items of a collection read from an `RNTuple`: a list, or an array
+/// when they are numbers.
+fn items_of(value: &Value) -> Result<Vec<Value>> {
+    match value {
+        Value::List(items) => Ok(items.clone()),
+        Value::Array(array) => Ok((0..array.len()).filter_map(|i| array.get(i)).collect()),
+        Value::Null => Ok(Vec::new()),
+        other => Err(not_the_alternative(other, "a collection")),
+    }
+}
+
+impl<T: Alternative> Alternative for Vec<T> {
+    fn __alternative(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+        AlternativeSpec::Vec(Box::new(T::__alternative(infos)))
+    }
+    fn __alternative_value(&self) -> Value {
+        Value::List(self.iter().map(T::__alternative_value).collect())
+    }
+    fn __from_alternative(value: &Value) -> Result<Self> {
+        items_of(value)?.iter().map(T::__from_alternative).collect()
+    }
+}
+
+impl<T: Alternative, const N: usize> Alternative for [T; N] {
+    fn __alternative(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+        AlternativeSpec::Array(N, Box::new(T::__alternative(infos)))
+    }
+    fn __alternative_value(&self) -> Value {
+        Value::List(self.iter().map(T::__alternative_value).collect())
+    }
+    fn __from_alternative(value: &Value) -> Result<Self> {
+        let items: Vec<T> = Vec::__from_alternative(value)?;
+        let found = items.len();
+        items.try_into().map_err(|_| {
+            Error::new(
+                ErrorKind::TypeMismatch,
+                format!("an array of {found} values, where the row has {N}"),
+            )
+        })
+    }
+}
+
+impl<T: Alternative> Alternative for Option<T> {
+    fn __alternative(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+        AlternativeSpec::Optional(Box::new(T::__alternative(infos)))
+    }
+    fn __alternative_value(&self) -> Value {
+        self.as_ref().map_or(Value::Null, T::__alternative_value)
+    }
+    /// Read, an optional value is a collection of none or one.
+    fn __from_alternative(value: &Value) -> Result<Self> {
+        let items = items_of(value)?;
+        match items.as_slice() {
+            [] => Ok(None),
+            [one] => T::__from_alternative(one).map(Some),
+            more => Err(Error::new(
+                ErrorKind::TypeMismatch,
+                format!("an optional value of {} values", more.len()),
+            )),
+        }
+    }
+}
+
+/// The class of the object a pair is written as and read as.
+const PAIR: &str = "std::pair";
+
+/// A key and its value, as the object a map's item is.
+fn pair_value<K: Alternative, V: Alternative>(key: &K, value: &V) -> Value {
+    Value::Object(Box::new(
+        DynObject::new(PAIR)
+            .with("_0", key.__alternative_value())
+            .with("_1", value.__alternative_value()),
+    ))
+}
+
+/// The key and the value of a map's item.
+fn pair_from<K: Alternative, V: Alternative>(item: &Value) -> Result<(K, V)> {
+    let parts = item
+        .as_object()
+        .and_then(|pair| Some((pair.get("_0")?, pair.get("_1")?)));
+    match parts {
+        Some((key, value)) => Ok((K::__from_alternative(key)?, V::__from_alternative(value)?)),
+        None => Err(not_the_alternative(item, "a key and a value")),
+    }
+}
+
+macro_rules! map_alternatives {
+    ($([$($generics:tt)*] $map:ty, $ordered:literal);* $(;)?) => {$(
+        impl<$($generics)*> Alternative for $map {
+            fn __alternative(infos: &mut Vec<Arc<StreamerInfo>>) -> AlternativeSpec {
+                AlternativeSpec::Map {
+                    key: Box::new(K::__alternative(infos)),
+                    value: Box::new(V::__alternative(infos)),
+                    ordered: $ordered,
+                }
+            }
+            fn __alternative_value(&self) -> Value {
+                Value::List(self.iter().map(|(k, v)| pair_value(k, v)).collect())
+            }
+            fn __from_alternative(value: &Value) -> Result<Self> {
+                items_of(value)?.iter().map(pair_from).collect()
+            }
+        }
+    )*};
+}
+
+map_alternatives!(
+    [K: Alternative + Ord, V: Alternative] std::collections::BTreeMap<K, V>, true;
+    [K: Alternative + Eq + Hash, V: Alternative, S: BuildHasher + Default]
+        std::collections::HashMap<K, V, S>, false;
+);
+
+/// Row fields and `Vec` items described by their type: written to an
+/// `RNTuple` as that type, and read back from what the field holds.
+macro_rules! typed_fields {
+    ($([$($generics:tt)*] $ty:ty),* $(,)?) => {$(
+        impl<$($generics)*> RowField for $ty {
+            type Column = Value;
+            fn __split(_: Vec<Value>) -> Vec<Self> {
+                Vec::new()
+            }
+            fn __try_split(out: Vec<Value>) -> Result<Vec<Self>> {
+                out.iter().map(Self::__from_alternative).collect()
+            }
+            fn __shape() -> Option<LeafShape> {
+                Some(LeafShape::new(Scalar::I32, LeafKind::Generic))
+            }
+            fn __put(&self, out: &mut LeafBuffer) {
+                out.put_object(self.__alternative_value());
+            }
+            fn __class() -> Option<ClassSpec> {
+                Some(ClassSpec::of_type::<Self>())
+            }
+        }
+    )*};
+}
+
+macro_rules! typed_items {
+    ($([$($generics:tt)*] $ty:ty),* $(,)?) => {$(
+        impl<$($generics)*> RowItem for $ty {
+            type Column = Value;
+            fn __split_vecs(out: Vec<Value>) -> Result<Vec<Vec<Self>>> {
+                out.iter().map(Vec::<Self>::__from_alternative).collect()
+            }
+            fn __vec_shape() -> Option<LeafShape> {
+                Some(LeafShape::new(Scalar::I32, LeafKind::Generic))
+            }
+            fn __put_vec(v: &[Self], out: &mut LeafBuffer) {
+                out.put_object(Value::List(v.iter().map(Self::__alternative_value).collect()));
+            }
+            fn __item_class() -> Option<ClassSpec> {
+                Some(ClassSpec::of_type::<Vec<Self>>())
+            }
+        }
+    )*};
+}
+
+typed_fields!(
+    [T: Alternative] Option<T>,
+    [K: Alternative + Ord, V: Alternative] std::collections::BTreeMap<K, V>,
+    [K: Alternative + Eq + Hash, V: Alternative, S: BuildHasher + Default]
+        std::collections::HashMap<K, V, S>,
+);
+
+typed_items!(
+    [T: Alternative, const N: usize] [T; N],
+    [] String,
+    [] Vec<String>,
+    [T: Alternative] Option<T>,
+    [K: Alternative + Ord, V: Alternative] std::collections::BTreeMap<K, V>,
+    [K: Alternative + Eq + Hash, V: Alternative, S: BuildHasher + Default]
+        std::collections::HashMap<K, V, S>,
+);
 
 /// The error for an alternative of another type than the enum's variant.
 fn not_the_alternative(found: &Value, wanted: &str) -> Error {
@@ -825,6 +1034,18 @@ pub mod __private {
         RootScalar, RootType, Row, RowField, RowItem, VecItem, missing_column, row_check,
         row_field,
     };
+
+    /// The shape of a field written by its type.
+    #[must_use]
+    pub fn typed_shape() -> LeafShape {
+        LeafShape::new(Scalar::I32, crate::tree::LeafKind::Generic)
+    }
+
+    /// The one value put in a buffer.
+    #[must_use]
+    pub fn taken(mut buffer: LeafBuffer) -> Value {
+        buffer.objects.pop().unwrap_or(Value::Null)
+    }
 
     /// The shape of a variant field.
     #[must_use]
