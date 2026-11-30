@@ -5,7 +5,7 @@
 
 #![cfg(feature = "derive")]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
@@ -253,7 +253,8 @@ fn nested_types_are_extended_and_refused_by_trees() {
         nt.finish()?;
         let err = f.tree::<Plain>("tree").map(|_| ()).expect_err("a tree");
         assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
-        assert!(err.to_string().contains("names"), "{err}");
+        // Collections of strings go to a tree; an optional value does not.
+        assert!(err.to_string().contains("maybe"), "{err}");
         Ok::<_, rhizoid_io::Error>(())
     })
     .expect("write");
@@ -405,6 +406,173 @@ void read(const char *path) {
     assert!(stdout.contains("ENTRIES 80"), "{stdout}\n{stderr}");
     for (i, row) in rows.iter().enumerate() {
         let line = shown(i, row);
+        assert!(stdout.contains(&line), "{line} in\n{stdout}");
+    }
+}
+
+/// Sets, pairs and tuples.
+#[derive(Row, Clone, Debug, PartialEq)]
+struct Tuples {
+    ids: BTreeSet<i32>,
+    tags: HashSet<String>,
+    pair: (i32, String),
+    triple: (f32, Vec<i16>, Option<u8>),
+    pairs: Vec<(String, f64)>,
+    by_pair: BTreeMap<(i32, i32), BTreeSet<String>>,
+}
+
+fn tuples(i: i32) -> Tuples {
+    Tuples {
+        ids: (0..i % 5).map(|k| i * k - 7).collect(),
+        tags: (0..i % 3).map(|k| format!("t{}", i + k)).collect(),
+        pair: (i, format!("p{i}")),
+        triple: (
+            0.5 * f32::from(small(i)),
+            (0..i % 4).map(small).collect(),
+            (i % 2 == 0).then(|| u8::try_from(i % 200).expect("small")),
+        ),
+        pairs: (0..i % 3)
+            .map(|k| (format!("k{k}"), f64::from(i * k)))
+            .collect(),
+        by_pair: (0..i % 3)
+            .map(|k| ((i, k), (0..k).map(|j| format!("s{j}")).collect()))
+            .collect(),
+    }
+}
+
+#[test]
+fn sets_pairs_and_tuples_round_trip() {
+    let dir = Dir::new("tuples");
+    let path = dir.0.join("tuples.root");
+    let rows: Vec<Tuples> = (0..500).map(tuples).collect();
+    rhizoid_io::create(&path, |f| {
+        let options = RNTupleOptions::new().cluster_bytes(8000).page_bytes(256);
+        let mut nt = f.rntuple_with::<Tuples>("tuples", options)?;
+        nt.extend(&rows)?;
+        nt.finish()
+    })
+    .expect("write");
+    let file = File::open(&path).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let nt = file.rntuple("tuples").expect("rntuple");
+    assert!(nt.clusters().len() > 3);
+    let back: Vec<Tuples> = nt
+        .rows()
+        .expect("rows")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    assert_eq!(back, rows);
+    let expected = [
+        ("ids", "std::set<std::int32_t>"),
+        ("tags", "std::unordered_set<std::string>"),
+        ("pair", "std::pair<std::int32_t,std::string>"),
+        (
+            "triple",
+            "std::tuple<float,std::vector<std::int16_t>,std::optional<std::uint8_t>>",
+        ),
+        ("pairs", "std::vector<std::pair<std::string,double>>"),
+        (
+            "by_pair",
+            "std::map<std::pair<std::int32_t,std::int32_t>,std::set<std::string>>",
+        ),
+    ];
+    let found = types(&file, "tuples");
+    assert_eq!(found.len(), expected.len());
+    for ((name, ty), (want_name, want_ty)) in found.iter().zip(expected) {
+        assert_eq!((name.as_str(), ty.as_str()), (want_name, want_ty));
+    }
+    // A tuple's members are fields like others.
+    let seconds = nt
+        .field::<String>("pair._1")
+        .expect("pair._1")
+        .read(..3)
+        .expect("read");
+    assert_eq!(seconds, ["p0", "p1", "p2"]);
+}
+
+/// ROOT reads sets, pairs and tuples through views of their C++ types.
+#[test]
+fn root_reads_sets_pairs_and_tuples() {
+    let Ok(root) = std::env::var("RHIZOID_ROOT") else {
+        return;
+    };
+    let dir = Dir::new("root-tuples");
+    let path = dir.0.join("tuples.root");
+    let rows: Vec<Tuples> = (0..60).map(tuples).collect();
+    rhizoid_io::create(&path, |f| {
+        let mut nt = f.rntuple::<Tuples>("tuples")?;
+        nt.extend(&rows)?;
+        nt.finish()
+    })
+    .expect("write");
+    let script = dir.0.join("read.C");
+    std::fs::write(
+        &script,
+        r#"#include <ROOT/RNTupleReader.hxx>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+void read(const char *path) {
+  gInterpreter->GenerateDictionary("std::set<int>", "set");
+  auto reader = ROOT::RNTupleReader::Open("tuples", path);
+  printf("ENTRIES %llu\n", (unsigned long long)reader->GetNEntries());
+  auto ids = reader->GetView<std::set<std::int32_t>>("ids");
+  auto pair = reader->GetView<std::pair<std::int32_t, std::string>>("pair");
+  auto triple = reader->GetView<std::tuple<float, std::vector<std::int16_t>, std::optional<std::uint8_t>>>("triple");
+  auto pairs = reader->GetView<std::vector<std::pair<std::string, double>>>("pairs");
+  for (auto i : reader->GetEntryRange()) {
+    printf("ROW %llu ids", (unsigned long long)i);
+    for (auto x : ids(i)) printf(" %d", x);
+    printf(" pair %d %s", pair(i).first, pair(i).second.c_str());
+    const auto &t = triple(i);
+    printf(" triple %g [", std::get<0>(t));
+    for (auto x : std::get<1>(t)) printf("%d,", x);
+    printf("]"); if (std::get<2>(t)) printf(" %d", (int)*std::get<2>(t)); else printf(" -");
+    printf(" pairs"); for (auto &[k, v] : pairs(i)) printf(" %s=%g", k.c_str(), v);
+    printf("\n");
+  }
+}
+"#,
+    )
+    .expect("macro");
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .current_dir(&dir.0)
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(!stderr.contains("Error in <"), "{stderr}");
+    assert!(stdout.contains("ENTRIES 60"), "{stdout}\n{stderr}");
+    for (i, row) in rows.iter().enumerate() {
+        use std::fmt::Write as _;
+        let mut line = format!("ROW {i} ids");
+        for id in &row.ids {
+            let _ = write!(line, " {id}");
+        }
+        let _ = write!(
+            line,
+            " pair {} {} triple {} [",
+            row.pair.0, row.pair.1, row.triple.0
+        );
+        for x in &row.triple.1 {
+            let _ = write!(line, "{x},");
+        }
+        let _ = write!(
+            line,
+            "] {}",
+            row.triple.2.map_or("-".to_owned(), |x| x.to_string())
+        );
+        line.push_str(" pairs");
+        for (key, value) in &row.pairs {
+            let _ = write!(line, " {key}={value}");
+        }
+        line.push('\n');
         assert!(stdout.contains(&line), "{line} in\n{stdout}");
     }
 }

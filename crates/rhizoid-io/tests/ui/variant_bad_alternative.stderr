@@ -6,12 +6,12 @@ error[E0277]: `Rc<f32>` cannot be an alternative of a variant
   |
   = note: alternatives can be numbers, `bool`, `String`, types deriving `RootObject` or `Variant`, and `Vec`, arrays, `Option` and maps of these
   = help: the following other types implement trait `Alternative`:
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
             BTreeMap<K, V>
+            BTreeSet<T>
             HashMap<K, V, S>
-            Option<T>
-            Shape
-            Vec<T>
-            [T; N]
-            bool
-            f32
           and $N others

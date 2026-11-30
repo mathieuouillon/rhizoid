@@ -131,3 +131,10 @@ path = "fuzz_targets/zstd_levels.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "write_nested"
+path = "fuzz_targets/write_nested.rs"
+test = false
+doc = false
+bench = false

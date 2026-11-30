@@ -473,6 +473,76 @@ struct BranchState {
     longest: usize,
     /// A field of a user class: its split branch.
     split: Option<Box<Node>>,
+    /// A collection kept whole in one branch: its class and the checksum
+    /// ROOT gives it.
+    whole: Option<(&'static str, u32)>,
+    /// For a collection of strings: how deep its collections nest.
+    strings: usize,
+}
+
+/// The class of a collection of strings kept whole, and its checksum
+/// (`TClass::GetCheckSum`, read from ROOT 6.40), by how deep the
+/// collections nest: `Vec<String>` is 1.
+fn strings_class(shape: &crate::user::AlternativeSpec) -> Option<(usize, &'static str, u32)> {
+    use crate::user::AlternativeSpec as Spec;
+    match shape {
+        Spec::Vec(item) => match item.as_ref() {
+            Spec::String => Some((1, "vector<string>", 2_038_122_176)),
+            Spec::Vec(inner) if **inner == Spec::String => {
+                Some((2, "vector<vector<string> >", 2_984_708_039))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Appends an entry of a collection of strings as ROOT streams it: a byte
+/// count and a version, then, at each of `depth` levels, how many items
+/// and the items; a string is its length (one byte, or 255 and four) and
+/// its characters.
+fn strings_entry(value: &Value, depth: usize, data: &mut Vec<u8>, name: &str) -> Result<()> {
+    const BYTE_COUNT: u32 = 0x4000_0000;
+    fn level(value: &Value, depth: usize, data: &mut Vec<u8>) -> Option<()> {
+        if depth == 0 {
+            let Value::String(s) = value else {
+                return None;
+            };
+            if let Some(n) = u8::try_from(s.len()).ok().filter(|&n| n < 255) {
+                data.push(n);
+            } else {
+                data.push(255);
+                data.extend_from_slice(&i32::try_from(s.len()).ok()?.to_be_bytes());
+            }
+            data.extend_from_slice(s.as_bytes());
+            return Some(());
+        }
+        let Value::List(items) = value else {
+            return None;
+        };
+        data.extend_from_slice(&i32::try_from(items.len()).ok()?.to_be_bytes());
+        items
+            .iter()
+            .try_for_each(|item| level(item, depth - 1, data))
+    }
+    let bad = || {
+        invalid(format!(
+            "{name}: not a collection of strings that fits an entry"
+        ))
+    };
+    let start = data.len();
+    data.extend_from_slice(&[0; 4]);
+    data.extend_from_slice(&NESTED_STREAMED_VERSION.to_be_bytes());
+    level(value, depth, data).ok_or_else(bad)?;
+    // The count is of what follows it.
+    let count = u32::try_from(data.len() - start - 4)
+        .ok()
+        .filter(|c| c & BYTE_COUNT == 0)
+        .ok_or_else(bad)?;
+    if let Some(slot) = data.get_mut(start..start + 4) {
+        slot.copy_from_slice(&(count | BYTE_COUNT).to_be_bytes());
+    }
+    Ok(())
 }
 
 /// A tree being written, independent of its row type.
@@ -542,6 +612,8 @@ impl TreeState {
             zip_bytes: 0,
             longest: 0,
             split: None,
+            whole: (shape.kind == LeafKind::Nested).then(|| nested_class(shape.scalar)),
+            strings: 0,
         };
         for (i, (name, shape)) in names.iter().zip(shapes).enumerate() {
             let shape = shape.ok_or_else(|| {
@@ -556,6 +628,21 @@ impl TreeState {
             }
             if names[i + 1..].contains(name) {
                 return Err(invalid(format!("two fields are named `{name}`")));
+            }
+            // Collections of strings are kept whole in a branch, as ROOT
+            // writes them.
+            let strings = classes
+                .get(i)
+                .and_then(Option::as_ref)
+                .and_then(|spec| spec.shape.as_ref())
+                .filter(|_| shape.kind == LeafKind::Generic)
+                .and_then(strings_class);
+            if let Some((depth, class, checksum)) = strings {
+                let mut branch = new_branch(name.clone(), shape, Source::Field(i));
+                branch.whole = Some((class, checksum));
+                branch.strings = depth;
+                branches.push(branch);
+                continue;
             }
             if matches!(shape.kind, LeafKind::Variant | LeafKind::Generic) {
                 let what = if shape.kind == LeafKind::Variant {
@@ -683,9 +770,8 @@ impl TreeState {
             }
             let (title, class) = {
                 let b = &self.branches[i];
-                if b.shape.kind == LeafKind::Nested {
-                    // The collection's class says what its arrays hold.
-                    let wanted = nested_class(b.shape.scalar).0;
+                if let Some((wanted, _)) = b.whole {
+                    // The collection's class says what it holds.
                     let found = o
                         .get("fClassName")
                         .and_then(Value::as_str)
@@ -814,6 +900,19 @@ impl TreeState {
         let mut encoder = crate::streamer::Encoder::new(crate::streamer::builtin());
         let mut result = Ok(());
         for b in &mut self.branches {
+            // A collection of strings: the entry as it is streamed.
+            if let (true, Source::Field(f)) = (b.strings > 0, b.source) {
+                let buf = &mut self.bufs[f];
+                let Some(value) = buf.objects.pop() else {
+                    continue;
+                };
+                buf.starts.push(buf.data.len());
+                if let Err(e) = strings_entry(&value, b.strings, &mut buf.data, &b.name) {
+                    result = Err(e);
+                    break;
+                }
+                continue;
+            }
             if let (Some(node), Source::Field(f)) = (b.split.as_mut(), b.source) {
                 let Some(value) = self.bufs[f].objects.pop() else {
                     continue;
@@ -911,8 +1010,7 @@ impl TreeState {
                         LeafKind::One
                         | LeafKind::Object
                         | LeafKind::Objects
-                        | LeafKind::Variant
-                        | LeafKind::Generic => (
+                        | LeafKind::Variant => (
                             buf.data.as_slice().into(),
                             None,
                             i32::try_from(size).unwrap_or(1),
@@ -922,7 +1020,9 @@ impl TreeState {
                                 i32::try_from(size * len).map_err(|_| invalid("array too long"))?;
                             (buf.data.as_slice().into(), None, size)
                         }
-                        LeafKind::Jagged => (
+                        // Collections of strings were streamed as they
+                        // came: entries of any size, as jagged arrays are.
+                        LeafKind::Jagged | LeafKind::Generic => (
                             buf.data.as_slice().into(),
                             Some(buf.starts.as_slice()),
                             OFFSETS_CAPACITY,
@@ -1009,6 +1109,9 @@ impl TreeState {
     }
 
     fn branch_title(&self, b: &BranchState) -> String {
+        if b.whole.is_some() {
+            return b.name.clone();
+        }
         let (_, letter, _, _) = b.shape.leaf();
         match b.shape.kind {
             LeafKind::One
@@ -1032,7 +1135,7 @@ impl TreeState {
     }
 
     fn leaf(&self, b: &BranchState) -> Result<DynObject> {
-        if b.shape.kind == LeafKind::Nested {
+        if b.whole.is_some() {
             // The leaf of a collection kept whole: it has no type of its
             // own (`fID` and `fType` -1).
             return Ok(DynObject::new("TLeafElement")
@@ -1093,11 +1196,9 @@ impl TreeState {
 
     fn branch(&self, b: &BranchState, compress: i32) -> Result<DynObject> {
         let title = self.branch_title(b);
-        let nested = b.shape.kind == LeafKind::Nested;
-        let offsets = matches!(
-            b.shape.kind,
-            LeafKind::Jagged | LeafKind::String | LeafKind::Nested
-        ) && matches!(b.source, Source::Field(_));
+        let nested = b.whole.is_some();
+        let offsets = (nested || matches!(b.shape.kind, LeafKind::Jagged | LeafKind::String))
+            && matches!(b.source, Source::Field(_));
         let entries = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
         let nbaskets = b.baskets.len();
         let max_baskets = (nbaskets + 1).max(MIN_MAX_BASKETS);
@@ -1150,7 +1251,7 @@ impl TreeState {
         }
         // A collection kept whole, as ROOT makes its branch: of the
         // collection's class, with no member of a class to point at.
-        let (class, checksum) = nested_class(b.shape.scalar);
+        let (class, checksum) = b.whole.unwrap_or_else(|| nested_class(b.shape.scalar));
         Ok(object
             .with("fClassName", class)
             .with("fParentName", "")
@@ -1425,7 +1526,10 @@ impl<'a, R: Row> TreeWriter<'a, R> {
         let Some(state) = self.state.as_mut() else {
             return Err(Error::malformed("tree already finished"));
         };
-        let split = state.branches.iter().any(|b| b.split.is_some());
+        let split = state
+            .branches
+            .iter()
+            .any(|b| b.split.is_some() || b.strings > 0);
         if state.groups.is_empty() && !split {
             row.__put(&mut state.bufs);
         } else {

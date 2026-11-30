@@ -138,6 +138,7 @@ jobs:
           - nested
           - compact
           - zstd_levels
+          - write_nested
     runs-on: ubuntu-latest
     name: fuzz ${{ matrix.target }}
     steps:
