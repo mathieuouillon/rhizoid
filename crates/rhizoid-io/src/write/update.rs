@@ -175,28 +175,35 @@ fn still_there(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
     Ok(held.dev() == named.dev() && held.ino() == named.ino())
 }
 
-/// Elsewhere a file open here cannot be replaced by a rename.
-#[cfg(not(unix))]
-fn still_there(_: &std::fs::File, _: &Path) -> std::io::Result<bool> {
-    Ok(true)
+/// Opens the file at `path` and locks it.
+fn lock_once(path: &Path) -> Result<std::fs::File> {
+    let original = std::fs::File::options().read(true).write(true).open(path)?;
+    match original.try_lock() {
+        Ok(()) => Ok(original),
+        Err(std::fs::TryLockError::WouldBlock) => Err(locked()),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
 }
 
 /// Opens and locks the file at `path`.
+#[cfg(unix)]
 fn lock(path: &Path) -> Result<std::fs::File> {
     // A file replaced between its opening and its locking is opened again;
     // writers that keep replacing it are, to this one, a lock.
     for _ in 0..8 {
-        let original = std::fs::File::options().read(true).write(true).open(path)?;
-        match original.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(locked()),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
+        let original = lock_once(path)?;
         if still_there(&original, path)? {
             return Ok(original);
         }
     }
     Err(locked())
+}
+
+/// Opens and locks the file at `path`: elsewhere than on Unix, a file open
+/// here cannot be replaced by a rename.
+#[cfg(not(unix))]
+fn lock(path: &Path) -> Result<std::fs::File> {
+    lock_once(path)
 }
 
 /// Creates the copy a `copy_on_write` update works on, readable by no one
