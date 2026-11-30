@@ -457,6 +457,66 @@ mod tls {
         });
         assert_eq!(*server.behaviour.tokens.lock().expect("tokens"), [TOKEN]);
     }
+
+    /// Authorities given as PEM, as a bundle file and as a directory of
+    /// certificates: the server signed by one is trusted, another is not.
+    #[test]
+    fn authorities_are_read_from_pem_files_and_directories() {
+        let server = server();
+        let (_, pem) = server.enable_tls_pem();
+        let other = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])
+            .expect("cert")
+            .cert
+            .pem();
+        let dir = std::env::temp_dir().join(format!("rhizoid-xrd-ca-{}", std::process::id()));
+        let (good, bad, empty) = (dir.join("good"), dir.join("bad"), dir.join("empty"));
+        for d in [&good, &bad, &empty] {
+            std::fs::create_dir_all(d).expect("dir");
+        }
+        // A grid directory: hashed names, with policies and lists beside.
+        std::fs::write(good.join("5fca1cb1.0"), &pem).expect("ca");
+        std::fs::write(good.join("other.pem"), &other).expect("another ca");
+        std::fs::write(good.join("5fca1cb1.signing_policy"), "access_id_CA").expect("policy");
+        std::fs::write(good.join("5fca1cb1.r0"), "not a certificate").expect("crl");
+        std::fs::write(good.join("broken.pem"), "-----BEGIN CERTIFICATE-----\n!!\n").expect("junk");
+        std::fs::write(bad.join("other.pem"), &other).expect("another ca");
+        std::fs::write(empty.join("notes.txt"), &pem).expect("not a certificate file");
+        let bundle = dir.join("bundle.pem");
+        std::fs::write(&bundle, format!("{other}\n{pem}")).expect("bundle");
+
+        let name = "uproot_trees.root";
+        let url = server.url(name).replace("root://", "roots://");
+        let local = fingerprint(&File::open(data(name)).expect("local"));
+        for config in [
+            TlsConfig::from_pem(pem.as_bytes()).expect("pem"),
+            TlsConfig::from_pem_file(&bundle).expect("bundle"),
+            TlsConfig::from_ca_dir(&good).expect("directory"),
+        ] {
+            let src = XrootdSource::with(&url, fast().tls(config)).expect("trusted");
+            assert_eq!(fingerprint(&open(src)), local);
+        }
+        for config in [
+            TlsConfig::from_pem(other.as_bytes()).expect("pem"),
+            TlsConfig::from_ca_dir(&bad).expect("directory"),
+        ] {
+            let err = XrootdSource::with(&url, fast().tls(config)).expect_err("not trusted");
+            assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
+        }
+
+        // Nothing to trust is an error, not a configuration that trusts
+        // nothing.
+        for err in [
+            TlsConfig::from_pem(b"no certificate here").expect_err("no PEM"),
+            TlsConfig::from_ca_dir(&empty).expect_err("no certificate file"),
+            TlsConfig::from_pem(b"-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----\n")
+                .expect_err("not base64"),
+        ] {
+            assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
+        }
+        assert!(TlsConfig::from_pem_file(dir.join("missing.pem")).is_err());
+        assert!(TlsConfig::from_ca_dir(dir.join("missing")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[test]

@@ -2,6 +2,16 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Added
+
+- **Grid authorities for XRootD over TLS:** `TlsConfig::from_pem`,
+  `from_pem_file` and `from_ca_dir` trust a bundle or a directory of
+  certificates, and `TlsConfig::from_env`, now the default for `roots://`,
+  trusts what `X509_CERT_FILE` or `X509_CERT_DIR` names when one is set,
+  as XRootD's own client does.
+
 ## 1.3.0 — 2026-11-30
 
 ### The API, revised

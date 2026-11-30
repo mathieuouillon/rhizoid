@@ -13,8 +13,11 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection};
+use std::path::Path;
+
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore};
 
 /// How TLS is set up for XRootD: the certificates trusted, the protocol
 /// versions, a client certificate. A wrapper so that options compare (two
@@ -45,6 +48,121 @@ impl TlsConfig {
             .with_no_client_auth();
         Ok(Self::new(config))
     }
+
+    /// Trusts the authorities in `pem`, one or more certificates in PEM,
+    /// and no other: those of the operating system are left out.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` if `pem` holds no certificate, or one that cannot be
+    /// read.
+    pub fn from_pem(pem: &[u8]) -> io::Result<Self> {
+        let mut roots = RootCertStore::empty();
+        let added = add_pem(&mut roots, pem)?;
+        if added == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "no certificate in the PEM given",
+            ));
+        }
+        Self::trusting(roots)
+    }
+
+    /// As [`from_pem`](Self::from_pem), from a file: a bundle of
+    /// authorities, such as `X509_CERT_FILE` names.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the file, and of [`from_pem`](Self::from_pem).
+    pub fn from_pem_file(path: impl AsRef<Path>) -> io::Result<Self> {
+        Self::from_pem(&std::fs::read(path)?)
+    }
+
+    /// Trusts the authorities found in a directory of certificates, one
+    /// to a file, as grid sites install them
+    /// (`/etc/grid-security/certificates`, or what `X509_CERT_DIR` names):
+    /// the files named `*.pem` and `*.0` to `*.9`. Files that hold no
+    /// certificate are passed over. Revocation lists (`*.r0`) are not
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// Those of listing the directory; `InvalidData` if no file of it
+    /// holds a certificate.
+    pub fn from_ca_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
+        let dir = dir.as_ref();
+        let mut roots = RootCertStore::empty();
+        let mut added = 0;
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let extension = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default();
+            let hashed = extension.len() == 1 && extension.bytes().all(|b| b.is_ascii_digit());
+            if !(hashed || extension == "pem") {
+                continue;
+            }
+            // A link to nothing, a key, a signing policy: not what the
+            // directory is trusted for.
+            if let Ok(pem) = std::fs::read(&path) {
+                added += add_pem(&mut roots, &pem).unwrap_or(0);
+            }
+        }
+        if added == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("no certificate in {}", dir.display()),
+            ));
+        }
+        Self::trusting(roots)
+    }
+
+    /// What a `roots://` URL is opened with when no configuration is
+    /// given: the authorities XRootD's own client is told to trust, by
+    /// `X509_CERT_FILE` (a bundle) or `X509_CERT_DIR` (a directory), if
+    /// either is set; the operating system's otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`from_pem_file`](Self::from_pem_file),
+    /// [`from_ca_dir`](Self::from_ca_dir) or [`platform`](Self::platform),
+    /// whichever applies.
+    pub fn from_env() -> io::Result<Self> {
+        let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+        if let Some(file) = set("X509_CERT_FILE") {
+            Self::from_pem_file(file)
+        } else if let Some(dir) = set("X509_CERT_DIR") {
+            Self::from_ca_dir(dir)
+        } else {
+            Self::platform()
+        }
+    }
+
+    /// A configuration that trusts `roots`.
+    fn trusting(roots: RootCertStore) -> io::Result<Self> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Self::new(config))
+    }
+}
+
+/// Adds the certificates of `pem` to `roots`: how many there were.
+fn add_pem(roots: &mut RootCertStore, pem: &[u8]) -> io::Result<usize> {
+    let bad = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+    let mut added = 0;
+    for certificate in CertificateDer::pem_slice_iter(pem) {
+        let certificate = certificate.map_err(|e| bad(format!("a certificate in PEM: {e}")))?;
+        roots
+            .add(certificate)
+            .map_err(|e| bad(format!("a certificate that cannot be trusted: {e}")))?;
+        added += 1;
+    }
+    Ok(added)
 }
 
 impl core::fmt::Debug for TlsConfig {

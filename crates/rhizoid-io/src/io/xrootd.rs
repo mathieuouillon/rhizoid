@@ -717,7 +717,7 @@ fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connect
             {
                 let config = match &options.tls {
                     Some(config) => config.clone(),
-                    None => super::xrootd_tls::TlsConfig::platform().map_err(Failure::Fatal)?,
+                    None => super::xrootd_tls::TlsConfig::from_env().map_err(Failure::Fatal)?,
                 };
                 // A certificate that does not check will not on a retry.
                 Connection::start_tls(stream, &url.host, &config).map_err(|e| {

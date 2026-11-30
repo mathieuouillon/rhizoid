@@ -218,7 +218,15 @@ impl Server {
     /// `127.0.0.1`: the certificate, for a client to trust.
     #[cfg(feature = "xrootd-tls")]
     pub(crate) fn enable_tls(&self) -> rustls::pki_types::CertificateDer<'static> {
+        self.enable_tls_pem().0
+    }
+
+    /// As [`enable_tls`](Self::enable_tls), with the certificate in PEM
+    /// too.
+    #[cfg(feature = "xrootd-tls")]
+    pub(crate) fn enable_tls_pem(&self) -> (rustls::pki_types::CertificateDer<'static>, String) {
         let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
+        let pem = made.cert.pem();
         let cert = made.cert.der().clone();
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -229,7 +237,7 @@ impl Server {
             .with_single_cert(vec![cert.clone()], key)
             .expect("server config");
         *lock(&self.behaviour.tls) = Some(Arc::new(config));
-        cert
+        (cert, pem)
     }
 }
 

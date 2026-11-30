@@ -111,10 +111,21 @@ Without `token`, the token is looked for where XRootD's own client looks: the
 `XDG_RUNTIME_DIR` and in `/tmp`. A token file that others can read is refused.
 
 Certificates are checked with the operating system's trusted roots. Grid sites are
-often signed by authorities it does not know (IGTF): give them with
-`XrootdOptions::tls(TlsConfig::new(config))`, where `config` is a
-`rustls::ClientConfig` with those roots. A certificate that does not check is an
-error, and nothing is sent.
+often signed by authorities it does not know (IGTF). As XRootD's own client does,
+a `roots://` URL then trusts what `X509_CERT_FILE` (a bundle) or `X509_CERT_DIR` (a
+directory such as `/etc/grid-security/certificates`) names, when either is set. To
+say it in the program:
+
+| | Trusts |
+|---|---|
+| `TlsConfig::platform()` | the operating system's roots |
+| `TlsConfig::from_pem(bytes)`, `from_pem_file(path)` | the certificates of a PEM bundle, and no other |
+| `TlsConfig::from_ca_dir(dir)` | the `*.pem` and `*.0`–`*.9` files of a directory |
+| `TlsConfig::from_env()` | what the variables name, else the operating system's: the default |
+| `TlsConfig::new(config)` | whatever your `rustls::ClientConfig` does |
+
+Give it with `XrootdOptions::tls`. Revocation lists (`*.r0`) are not read. A
+certificate that does not check is an error, and nothing is sent.
 
 ## Coalescing
 
