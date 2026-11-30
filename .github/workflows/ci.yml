@@ -270,7 +270,10 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   # The public API against the latest release tag: no breaking change
-  # since the last release.
+  # since the last release. One exception, which ends by itself: the API
+  # was revised after v1.2.3 (see CHANGELOG.md, "The API, revised"), so
+  # against that tag the change is checked as a major one. The release
+  # after it becomes the baseline, and breaking changes are refused again.
   semver:
     runs-on: ubuntu-latest
     steps:
@@ -285,7 +288,11 @@ jobs:
           if [ -n "$latest" ]; then
             echo "baseline: $latest"
             cargo install cargo-semver-checks --locked
-            cargo semver-checks --workspace --baseline-rev "$latest"
+            if [ "$latest" = "v1.2.3" ]; then
+              cargo semver-checks --workspace --baseline-rev "$latest" --release-type major
+            else
+              cargo semver-checks --workspace --baseline-rev "$latest"
+            fi
           else
             echo "no release tag yet"
           fi
