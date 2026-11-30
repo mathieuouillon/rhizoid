@@ -71,7 +71,7 @@ All of these were real, in this code, and each has a test:
 | fuzzing | an overflow in the xz decoder, on a crafted footer (another decoder since) | 1.2.2 |
 | fuzzing | opening a file of thousands of tiny gaps asynchronously took seconds per kilobyte | 1.2.2 |
 | review | references expanding without bound | 1.2.2 |
-| review | a tail of gap markers, recovered a kept step for each: 3.6 GB for a 32 MB file | unreleased |
+| review | a tail of gap markers, recovered a kept step for each: 3.6 GB for a 32 MB file | 1.3.0 |
 | fuzzing (`nested`) | a nested collection's long type name, parsed for every element | 1.2.3 |
 | review | split objects, with names and bases many times over | 1.2.3 |
 | review | objects and fields that expand when decoded: long class names, packed or repeated pages | 1.2.2 |

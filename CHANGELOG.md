@@ -2,7 +2,7 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.3.0 — 2026-11-30
 
 ### The API, revised
 
