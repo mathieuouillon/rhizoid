@@ -60,6 +60,7 @@ jobs:
         shell: bash
         run: |
           tests="--test root --test derive --test tree_write --test update --test crash --test split"
+          tests="$tests --test tree_strings --test writing --test writing_split --test merge --test any_hist --test loops"
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
           for f in crates/rhizoid-io/tests/data/*.root; do

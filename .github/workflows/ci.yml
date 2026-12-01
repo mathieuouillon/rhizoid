@@ -198,7 +198,9 @@ jobs:
       - name: Cross-check with ROOT
         run: |
           source root/bin/thisroot.sh
-          RHIZOID_ROOT=root cargo test -p rhizoid-io --test root --test derive --test tree_write --test ntuple_write --test rntuple_types --test update --test crash --test split
+          # Every test that asks ROOT, but those of the corpus and the servers.
+          tests=$(grep -l RHIZOID_ROOT crates/rhizoid-io/tests/*.rs | grep -v -e coverage.rs -e xrootd.rs)
+          RHIZOID_ROOT=root cargo test -p rhizoid-io $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
           # These need their dictionaries: ROOT cannot emulate the std::bitset of
           # root_members.root, the classes of an RNTuple, nor those of the
           # collections in root_member_wise.root, which it wrote.
