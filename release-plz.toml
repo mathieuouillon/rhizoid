@@ -13,10 +13,6 @@ pr_labels = ["release"]
 
 # The 0.x crates follow their dependency's majors and have their own tags.
 [[package]]
-name = "rhizoid-arrow"
-git_tag_name = "rhizoid-arrow-v{{ version }}"
-
-[[package]]
 name = "rhizoid-object-store"
 git_tag_name = "rhizoid-object-store-v{{ version }}"
 

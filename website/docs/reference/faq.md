@@ -33,7 +33,7 @@ Conversions that lose something hide mistakes. Read the branch's own type, or a 
 ### Where is `RDataFrame`?
 
 Out of scope, as histogramming is: rhizoid reads and writes. Read
-[batches](../guides/selections-and-batches.md) or [Arrow](../guides/arrow.md), and compute
+[batches](../guides/selections-and-batches.md), and compute
 with the library you like.
 
 ### Can I fill histograms?

@@ -10,8 +10,8 @@
 //! column are made at once.
 //!
 //! Writers take columns and readers give them. They do not know the Rust
-//! type at the other end: columns given at run time, and Arrow's, go the
-//! same way.
+//! type at the other end: columns given at run time go the same
+//! way.
 //!
 //! An element also goes to and from a [`Value`], for what is not columns:
 //! an object under a key, and the objects a tree assembles from its split

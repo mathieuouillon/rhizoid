@@ -27,9 +27,6 @@ exceptions = [
     # ROOT's LZ4 records and RNTuple's envelopes and pages carry xxHash
     # checksums (Boost licence).
     { allow = ["BSL-1.0"], crate = "xxhash-rust" },
-    # Through arrow-array -> ahash -> const-random-macro, at compile time
-    # (public-domain dedication).
-    { allow = ["CC0-1.0"], crate = "tiny-keccak" },
 ]
 
 [bans]

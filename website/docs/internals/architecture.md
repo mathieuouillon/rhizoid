@@ -4,12 +4,11 @@ sidebar_position: 1
 
 # Architecture
 
-rhizoid is a workspace of six crates. All the work is in `rhizoid-io`.
+rhizoid is a workspace of five crates. All the work is in `rhizoid-io`.
 
 ```mermaid
 flowchart TB
     CLI[rhizoid-cli<br/>the command] --> IO
-    ARROW[rhizoid-arrow<br/>Arrow batches] --> IO
     OS[rhizoid-object-store<br/>S3, GCS, Azure] --> IO
     IO[rhizoid-io<br/>the library] --> SRC
     IO --> DER[rhizoid-derive<br/>macros]

@@ -36,19 +36,16 @@ features = ["http", "xrootd", "rayon"]
 The compression codecs are always enabled. There is no feature to forget that
 would make a file unreadable.
 
-## The companion crates
+## The companion crate
 
 ```toml title="Cargo.toml"
 [dependencies]
-# Trees as Apache Arrow record batches.
-rhizoid-arrow = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.4.1" }
 # Files in S3, GCS and Azure.
 rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.4.1", features = ["aws"] }
 ```
 
-Keep every rhizoid crate on the same tag. `rhizoid-arrow` and
-`rhizoid-object-store` expose the types of `arrow` 60 and `object_store` 0.14,
-so their own version numbers follow those crates.
+Keep every rhizoid crate on the same tag. `rhizoid-object-store` exposes the
+types of `object_store` 0.14, so its own version number follows that crate.
 
 ## The command
 

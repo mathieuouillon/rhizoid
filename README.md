@@ -21,7 +21,7 @@
 | | |
 |---|---|
 | **Objects** | Any object reads through the class descriptions stored in the file. Histograms (TH1/TH2/TH3 of every cell type), profiles, graphs, `TF1`, `TNamed` and `TObjString` read and write as data models, like uproot's. |
-| **Trees** | Branches read typed or untyped, flat or split (`std::vector`, `TClonesArray`s, maps, whole objects), with branch projection, entry selection, parallel batches and Arrow output; written flat and split. |
+| **Trees** | Branches read typed or untyped, flat or split (`std::vector`, `TClonesArray`s, maps, whole objects), with branch projection, entry selection and parallel batches; written flat and split. |
 | **`RNTuple`** | Every column type and encoding of format 1.0, read typed or untyped, and written from typed rows. |
 | **Your types** | `#[derive(Root)]` makes a struct a row of trees and `RNTuple`s, and a class with its own description, which ROOT reads with its dictionary. An enum is a `std::variant`. |
 | **Remote and async** | HTTP(S), XRootD (`root://`, in pure Rust) and object stores (S3, GCS, Azure), synchronously or with `async`/`.await`; WASM and the browser through `fetch`. |
@@ -150,7 +150,6 @@ rhizoid scan data.root:Events -b MET_pt,Muon_pt -n 5  # a tree or an RNTuple
 | Crate | What it is |
 |---|---|
 | [`rhizoid-io`](crates/rhizoid-io) | read and write ROOT files |
-| [`rhizoid-arrow`](crates/rhizoid-arrow) | tree columns as Apache Arrow arrays and record batches |
 | [`rhizoid-object-store`](crates/rhizoid-object-store) | files in S3, GCS, Azure and other object stores |
 | [`rhizoid-cli`](crates/rhizoid-cli) | the `rhizoid` command |
 | [`rhizoid-source`](crates/rhizoid-source) | stable byte-source traits (`ReadAt`, `WriteAt`, …) |
