@@ -30,16 +30,19 @@ mod select;
 pub(crate) mod split;
 pub(crate) mod write;
 
-pub use chain::{Chain, ChainBranchReader};
+pub use chain::{
+    Chain, ChainColumnReader, ChainOf, ChainReader, ChainReaderBuilder, ChainRows, Part,
+    RNTupleChain,
+};
 pub use columns::ColumnWriter;
-#[cfg(feature = "async")]
-pub(crate) use select::Request;
 #[cfg(feature = "async")]
 pub(crate) use select::read_batch;
 pub use select::{
     Batch, BatchSize, EntrySelection, Projection, RNTupleReader, RNTupleReaderBuilder, RNTupleRows,
     Readable, Reader, ReaderBuilder, Rows, SyncReadable, TreeReader, TreeReaderBuilder, TreeRows,
 };
+#[cfg(feature = "async")]
+pub(crate) use select::{Request, check_columns, wanted_of};
 pub(crate) use select::{Wanted, sealed};
 pub use write::{TreeOptions, TreeWriter};
 
@@ -55,6 +58,7 @@ use self::lists::Lists;
 use crate::columnar::{Column, ColumnType, Interpretation, Strings, extend_array, reserve_array};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Error, ErrorKind, Result, ResultExt};
+use crate::core::names::instead;
 use crate::file::File;
 use crate::streamer::{
     self, Array, Decoder, DynObject, ElementKind, OnMismatch, Packing, Scalar, StreamerInfo,
@@ -264,7 +268,7 @@ enum Loc {
 }
 
 /// A branch of a tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Branch {
     name: String,
     title: String,
@@ -278,6 +282,80 @@ pub struct Branch {
     element: Option<ElementInfo>,
     interpretation: core::result::Result<Interpretation, String>,
     codec: Codec,
+}
+
+impl fmt::Debug for Branch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Branch")
+            .field("name", &self.name)
+            .field("title", &self.title)
+            .field("class", &self.class)
+            .field("entries", &self.entries)
+            .field("interpretation", &self.interpretation)
+            .field("branches", &self.branches)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Its name, and the type to ask for to read it.
+impl fmt::Display for Branch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.name, self.reads_as())
+    }
+}
+
+impl Branch {
+    /// The type to ask for to read it, or why it cannot be read.
+    fn reads_as(&self) -> String {
+        if self.is_group() {
+            return match &self.element {
+                Some(e) => format!("group of {} ({})", self.branches.len(), e.class_name),
+                None => format!("group of {}", self.branches.len()),
+            };
+        }
+        match &self.interpretation {
+            Ok(i) => i.to_string(),
+            Err(why) => format!("({why})"),
+        }
+    }
+}
+
+/// Lines of names and types, the types in one column.
+pub(crate) fn write_table(
+    f: &mut fmt::Formatter<'_>,
+    lines: &[(usize, String, String)],
+) -> fmt::Result {
+    const WIDEST: usize = 48;
+    let width = lines
+        .iter()
+        .map(|(depth, name, _)| 2 * depth + name.chars().count());
+    let width = width.max().unwrap_or(0).min(WIDEST);
+    for (depth, name, reads) in lines {
+        let name = format!("{}{name}", "  ".repeat(*depth));
+        write!(f, "\n  {name:<width$}  {reads}")?;
+    }
+    Ok(())
+}
+
+/// The deepest branch or field printed.
+pub(crate) const PRINTED_DEPTH: usize = 64;
+
+/// The tree's branches and the types to ask for to read them.
+impl fmt::Display for Tree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn lines(branches: &[Branch], depth: usize, out: &mut Vec<(usize, String, String)>) {
+            for b in branches {
+                out.push((depth, b.name.clone(), b.reads_as()));
+                if depth < PRINTED_DEPTH {
+                    lines(&b.branches, depth + 1, out);
+                }
+            }
+        }
+        write!(f, "{}: {} entries", self.name(), self.len())?;
+        let mut out = Vec::new();
+        lines(&self.inner.branches, 0, &mut out);
+        write_table(f, &out)
+    }
 }
 
 /// What a `TBranchElement` adds: the member it stores and how.
@@ -345,8 +423,9 @@ enum Codec {
     /// A `//[fN]` array in each element of a split collection: per element,
     /// a 1-byte flag and the values; the counts are in a sibling branch.
     NestedVar { scalar: Scalar, counts: String },
-    /// An STL member of each element of a split collection: a header, then
-    /// the elements back to back.
+    /// A collection or a string, a member of each element of a split
+    /// collection: a header, but for `TString`s, then those of the elements
+    /// back to back.
     Elements { item: String },
 }
 
@@ -734,7 +813,7 @@ impl Branch {
                     },
                 )
             }
-            (ElementKind::Stl { .. }, true) => (
+            (ElementKind::Stl { .. } | ElementKind::StdString | ElementKind::TString, true) => (
                 Interpretation::Objects {
                     class: el.type_name().to_owned(),
                 },
@@ -1177,12 +1256,27 @@ impl Tree {
     }
 
     fn branch_or_err(&self, name: &str) -> Result<&Branch> {
-        self.find_branch(name).ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotFound,
-                format!("tree `{}` has no branch `{name}`", self.inner.path),
-            )
-        })
+        self.find_branch(name).ok_or_else(|| self.no_branch(name))
+    }
+
+    /// The error for a branch that is not there, with those there are.
+    fn no_branch(&self, name: &str) -> Error {
+        fn names<'b>(branches: &'b [Branch], out: &mut Vec<&'b str>) {
+            for b in branches {
+                out.push(b.name());
+                names(&b.branches, out);
+            }
+        }
+        let mut there = Vec::new();
+        names(&self.inner.branches, &mut there);
+        Error::new(
+            ErrorKind::NotFound,
+            format!(
+                "tree `{}` has no branch `{name}`{}",
+                self.inner.path,
+                instead(name, there)
+            ),
+        )
     }
 
     /// Opens a branch for typed reading. The type is checked here, once.
@@ -1568,7 +1662,10 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
         let header = if t == "string" && !custom { 6 } else { 0 };
         return (Interpretation::Strings, Codec::Plain { header });
     }
-    if let Some(("vector", item)) = streamer::split_template(t)
+    if let Some((
+        "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set" | "unordered_multiset",
+        item,
+    )) = streamer::split_template(t)
         && let Some(scalar) = Scalar::from_type_name(item)
     {
         return (
@@ -2130,17 +2227,7 @@ fn decode_entry(
             }
             Value::List(arrays)
         }
-        Codec::Elements { .. } => {
-            let item = item_type(parsed)?;
-            let mut items = Vec::new();
-            if reader.remaining() > 0 {
-                reader.skip(6)?; // byte count and version
-                while reader.remaining() > 0 {
-                    items.push(decoder.value_of(&mut reader, item, false)?);
-                }
-            }
-            Value::List(items)
-        }
+        Codec::Elements { .. } => Value::List(decoder.rest(&mut reader, item_type(parsed)?)?),
         Codec::Plain { .. } | Codec::CharStar | Codec::Bits => {
             return Err(Error::malformed("plain entries as objects"));
         }

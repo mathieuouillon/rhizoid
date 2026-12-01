@@ -27,7 +27,7 @@ use crate::core::buffer::WBuffer;
 use crate::core::directory::{
     DirectoryRecord, FreeSegment, encode_free_list, encode_key_list, free_list_len,
 };
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::time::{Datime, Uuid};
@@ -216,7 +216,8 @@ impl WritableFile {
             .write(true)
             .create(true)
             .truncate(true)
-            .open(path)?;
+            .open(path)
+            .map_err(|e| at_path("create", path, e))?;
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());

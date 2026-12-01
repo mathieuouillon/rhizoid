@@ -235,7 +235,13 @@ fn rntuples_and_chains_give_record_batches() {
     );
     assert_eq!(batches[0].schema().field(0).data_type(), &DataType::Int32);
     let first = batches[0].column(0).as_primitive::<Int32Type>().value(0);
-    let again = batches[2].column(0).as_primitive::<Int32Type>().value(1);
+    // A batch holds entries of one file: 500, 500 and 1 of each.
+    let sizes: Vec<usize> = batches
+        .iter()
+        .map(arrow_array::RecordBatch::num_rows)
+        .collect();
+    assert_eq!(sizes, [500, 500, 1, 500, 500, 1]);
+    let again = batches[3].column(0).as_primitive::<Int32Type>().value(0);
     assert_eq!(first, again, "entry 1001 is entry 0 of the second tree");
 }
 

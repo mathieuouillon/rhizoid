@@ -8,12 +8,14 @@ use std::sync::Arc;
 
 use rhizoid_source::AsyncReadAt;
 
-use super::{AsyncSource, detached, drive};
-use crate::columnar::{Column, ColumnType};
+use super::{AsyncSource, RowStream, detached, drive};
+use crate::columnar::{Column, ColumnType, ColumnTypes};
 use crate::core::error::Result;
+use crate::element::{Row, TupleRow};
 use crate::ntuple::{Field, RNTuple};
 use crate::tree::{
-    Branch, EntrySelection, ReadStats, Readable, ReaderBuilder, SyncReadable, Tree, sealed,
+    Branch, EntrySelection, ReadStats, Readable, ReaderBuilder, SyncReadable, Tree, check_columns,
+    sealed, wanted_of,
 };
 
 /// Reads one column through `handle`: the bytes the plan names first, in
@@ -31,6 +33,26 @@ async fn read_column<H: SyncReadable, S: AsyncSource>(
         read(&handle.with_source(s), name, selection.clone())
     })
     .await
+}
+
+/// Reads several columns, each as its own type, checked before anything is
+/// fetched.
+async fn read_columns<H: SyncReadable, S: AsyncSource, T: ColumnTypes>(
+    handle: &H,
+    source: &S,
+    names: &[&str],
+    selection: EntrySelection,
+) -> Result<T::Output> {
+    check_columns::<H, T>(handle, names)?;
+    let mut columns = Vec::with_capacity(names.len());
+    for (name, (_, _, values)) in names.iter().zip(T::each()) {
+        let read = |h: &H, n: &str, s: EntrySelection| {
+            let runs = s.resolve(h.num_entries_())?;
+            h.read_column(n, wanted_of(values), &runs)
+        };
+        columns.push(read_column(handle, source, name, selection.clone(), read).await?);
+    }
+    T::from_columns(columns)
 }
 
 /// A `TTree` of an [`AsyncFile`](super::AsyncFile): metadata as in
@@ -143,6 +165,39 @@ impl<S: AsyncSource> AsyncTree<S> {
     /// whose `build` gives a [`TreeStream`](super::TreeStream).
     pub fn reader(&self) -> ReaderBuilder<Self> {
         ReaderBuilder::new(self.clone())
+    }
+
+    /// Typed rows, as a [`Stream`](futures_core::Stream); see
+    /// [`Tree::rows`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::rows`].
+    pub fn rows<R: Row>(&self) -> Result<RowStream<Self, R>> {
+        self.reader().rows::<R>()
+    }
+
+    /// Typed rows of a tuple; see [`Tree::rows_of`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::rows_of`].
+    pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<RowStream<Self, R>> {
+        self.reader().rows_of::<R>(names)
+    }
+
+    /// Reads several columns, each as its own type; see
+    /// [`Tree::read_columns`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::read_columns`], plus the source's errors.
+    pub async fn read_columns<T: ColumnTypes>(
+        &self,
+        names: T::Names<'_>,
+        selection: impl Into<EntrySelection>,
+    ) -> Result<T::Output> {
+        read_columns::<_, _, T>(&self.tree, &self.source, names.as_ref(), selection.into()).await
     }
 }
 
@@ -308,6 +363,39 @@ impl<S: AsyncSource> AsyncRNTuple<S> {
     /// [`RNTupleStream`](super::RNTupleStream).
     pub fn reader(&self) -> ReaderBuilder<Self> {
         ReaderBuilder::new(self.clone())
+    }
+
+    /// Typed rows, as a [`Stream`](futures_core::Stream); see
+    /// [`RNTuple::rows`].
+    ///
+    /// # Errors
+    ///
+    /// As [`RNTuple::rows`].
+    pub fn rows<R: Row>(&self) -> Result<RowStream<Self, R>> {
+        self.reader().rows::<R>()
+    }
+
+    /// Typed rows of a tuple; see [`RNTuple::rows_of`].
+    ///
+    /// # Errors
+    ///
+    /// As [`RNTuple::rows_of`].
+    pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<RowStream<Self, R>> {
+        self.reader().rows_of::<R>(names)
+    }
+
+    /// Reads several columns, each as its own type; see
+    /// [`RNTuple::read_columns`].
+    ///
+    /// # Errors
+    ///
+    /// As [`RNTuple::read_columns`], plus the source's errors.
+    pub async fn read_columns<T: ColumnTypes>(
+        &self,
+        names: T::Names<'_>,
+        selection: impl Into<EntrySelection>,
+    ) -> Result<T::Output> {
+        read_columns::<_, _, T>(&self.ntuple, &self.source, names.as_ref(), selection.into()).await
     }
 }
 

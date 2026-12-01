@@ -227,9 +227,9 @@ fn reads_fetch_only_the_baskets_they_need() {
 fn wrong_types_names_and_ranges_are_errors() {
     let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
-    let e = tree.branch::<f64>("f32").expect_err("type");
+    let e = tree.branch::<i32>("f32").expect_err("type");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
-    assert!(e.to_string().contains("holds f32, not f64"), "{e}");
+    assert!(e.to_string().contains("holds f32, not i32"), "{e}");
     assert_eq!(
         tree.branch::<f32>("jet_pt").expect_err("jagged").kind(),
         ErrorKind::TypeMismatch

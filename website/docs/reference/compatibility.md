@@ -22,15 +22,18 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Any class with a description | yes |
 | Classes with hand-written streamers | ROOT's common ones; others kept as opaque bytes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
+| Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
+| Strings and collections in split collections | yes |
+| STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
 | A leaf list counted by another branch | yes, when the counted array is the last leaf |
-| `TChain` | yes: `tree::Chain` |
+| `TChain` | yes: `tree::Chain`, and `ntuple::RNTupleChain` |
 | Friends | named (`Tree::friends`); read both trees |
 | `TTree` aliases, index | read (`Tree::aliases`, `Tree::index`); formulas are not evaluated |
 | `TTree` user info | read as objects, not used |
 | RNTuple: every column type and encoding, schema extensions, projections | yes |
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
-| RNTuple: a number inside a collection of records | yes, as a jagged column |
-| RNTuple: other members inside a collection | no: read the collection |
+| RNTuple: a field inside collections | yes, as lists |
+| RNTuple: a field inside a variant | no: read the variant |
 | `TProcessID` references (`TRef`) | read as data, not followed |
 
 ## Writing

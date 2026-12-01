@@ -94,6 +94,22 @@ assert!(e.to_string().contains("holds Jagged<f32>"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Several branches at once
+
+`read_columns` reads several, each as its own type, after checking every type:
+
+```rust
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
+use rhizoid_io::columnar::Jagged;
+
+let tree = rhizoid_io::File::open(path)?.tree("events")?;
+let (x, pt) = tree.read_columns::<(f32, Jagged<f32>)>(["f32", "jet_pt"], 0..100)?;
+assert_eq!((x.len(), pt.len()), (100, 100));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`println!("{tree}")` lists the branches, with the type to ask for to read each.
+
 ## One branch, untyped
 
 `read` gives a `Column` holding whatever the branch holds. It is what generic
@@ -260,7 +276,7 @@ for (run, name) in [(1, "run1.root"), (2, "run2.root")] {
 }
 
 let chain = Chain::open(["run1.root", "run2.root"], "Events")?;
-assert_eq!(chain.len(), 6);
+assert_eq!(chain.num_entries()?, 6);
 // Entries 2..4 are the last of the first file and the first of the second.
 assert_eq!(chain.branch::<i32>("run")?.read(2..4)?, [1, 2]);
 for batch in chain.reader().projection(["run"]).build()? {
@@ -271,8 +287,14 @@ for batch in chain.reader().projection(["run"]).build()? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The files are opened when the chain is made, which is what tells it how many entries
-each has; `Chain::new` takes trees you opened yourself, from any source. The first
-tree names the branches and their types: a tree that holds a branch with another type
-is an error when its entries are read. To read many files *independently*, in
-parallel, see the [cookbook](../cookbook/many-files.md).
+`Chain::glob("run*.root", "Events")` finds the files by a pattern. The first file is
+opened when the chain is made, and names the branches and their types; the others as
+they are reached, and few are kept open. What needs to know how many entries there are,
+such as `num_entries`, opens each once. A file that holds a branch with another type is
+an error when its entries are read; a field of a row with `#[root(default)]` may be in
+some of the files only.
+
+`Chain::new` takes trees you opened yourself, and `Chain::from_fn` opens them with a
+function of yours, from any source. `ntuple::RNTupleChain` is the same for `RNTuple`s.
+To read many files *independently*, in parallel, see the
+[cookbook](../cookbook/many-files.md).

@@ -144,7 +144,7 @@ fn trees_and_rntuples_refuse_misuse() {
     assert_eq!(kind(file.rntuple("missing")), ErrorKind::NotFound);
 
     let t = file.tree("t").expect("tree");
-    assert_eq!(kind(t.branch::<f64>("id")), ErrorKind::TypeMismatch);
+    assert_eq!(kind(t.branch::<f32>("id")), ErrorKind::TypeMismatch);
     assert_eq!(kind(t.branch::<i32>("missing")), ErrorKind::NotFound);
     assert_eq!(kind(t.read("missing", ..)), ErrorKind::NotFound);
     assert_eq!(kind(t.read("id", 40..60)), ErrorKind::InvalidInput);
@@ -152,7 +152,7 @@ fn trees_and_rntuples_refuse_misuse() {
     assert_eq!(t.read("id", 50..50).map(|c| c.len()).expect("empty"), 0);
 
     let nt = file.rntuple("nt").expect("rntuple");
-    assert_eq!(kind(nt.field::<f64>("id")), ErrorKind::TypeMismatch);
+    assert_eq!(kind(nt.field::<f32>("id")), ErrorKind::TypeMismatch);
     assert_eq!(kind(nt.field::<i32>("missing")), ErrorKind::NotFound);
     assert_eq!(kind(nt.read("id", 0..51)), ErrorKind::InvalidInput);
 

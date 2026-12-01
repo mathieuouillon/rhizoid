@@ -25,10 +25,10 @@ which are shown too.
 The message says why. `rhizoid tree file.root:tree` shows each branch, with its class. If
 ROOT reads it, it is a bug worth reporting, ideally with a small file.
 
-### Why does `branch::<f64>` fail on a float?
+### Why does `branch::<f32>` fail on a double?
 
-Conversions hide mistakes (a counter read as a float, a precision that was not there). Read
-`f32` and convert.
+Conversions that lose something hide mistakes. Read the branch's own type, or a wider one
+(`f32` as `f64`, `i32` as `i64`), and convert.
 
 ### Can I fill histograms?
 
@@ -37,7 +37,7 @@ Not with this crate: [histograms are data here](../guides/histograms.md). The
 
 ### How do I read a `TChain`?
 
-[Loop over the files](../cookbook/many-files.md).
+With a [chain](../guides/reading-trees.md#chains): `Chain::glob("run*.root", "Events")`.
 
 ### How do I read many entries that are far apart?
 

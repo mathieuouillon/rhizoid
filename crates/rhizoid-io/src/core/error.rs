@@ -222,6 +222,14 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// The error of opening, creating or listing the file at `path`, naming it.
+#[cold]
+pub(crate) fn at_path(what: &str, path: &std::path::Path, e: std::io::Error) -> Error {
+    let e = Error::from(e);
+    let message = format!("cannot {what} `{}`: {e}", path.display());
+    Error(Box::new(Inner { message, ..*e.0 }))
+}
+
 /// `Result` with [`Error`] as the default error type.
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 

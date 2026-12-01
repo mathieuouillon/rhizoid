@@ -345,7 +345,7 @@ fn tuples_name_their_branches() {
     f.finish().expect("close");
     let tree = File::open(&path).expect("open").tree("t").expect("tree");
     let read: Vec<(i32, Vec<f64>, String)> = tree
-        .rows_of::<(i32, Vec<f64>, String), 3>(["run", "e", "label"])
+        .rows_of::<(i32, Vec<f64>, String)>(["run", "e", "label"])
         .expect("rows")
         .map(Result::unwrap)
         .collect();
@@ -373,7 +373,7 @@ fn empty_trees_and_long_strings() {
     let s: Vec<(String,)> = file
         .tree("strings")
         .expect("tree")
-        .rows_of::<(String,), 1>(["s"])
+        .rows_of::<(String,)>(["s"])
         .expect("rows")
         .map(Result::unwrap)
         .collect();

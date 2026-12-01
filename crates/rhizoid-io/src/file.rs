@@ -11,13 +11,16 @@ use crate::compress;
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment, decode_free_list, decode_key_list};
 use crate::core::error::{
-    Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result, ResultExt,
+    Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result, ResultExt, at_path,
 };
 use crate::core::header::FileHeader;
 use crate::core::key::KeyHeader;
+use crate::core::names::instead;
 use crate::core::walk::{Step, walk};
 use crate::ntuple::RNTuple;
-use crate::streamer::{self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet};
+use crate::streamer::{
+    self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
+};
 use crate::tree::Tree;
 
 /// How tolerant reading is.
@@ -68,6 +71,39 @@ impl Default for ReadLimits {
     }
 }
 
+/// Splits `FILE:path`, as ROOT, uproot and the `rhizoid` command name an
+/// object of a file: the file, and the path inside it, empty if there is
+/// none. The colons of a URL's scheme and port, and of a Windows drive, are
+/// the file's.
+///
+/// ```
+/// use rhizoid_io::split_target;
+///
+/// assert_eq!(split_target("run.root:dir/Events"), ("run.root", "dir/Events"));
+/// assert_eq!(split_target("run.root"), ("run.root", ""));
+/// let (file, path) = split_target("root://host:1094//data/run.root:Events");
+/// assert_eq!((file, path), ("root://host:1094//data/run.root", "Events"));
+/// ```
+pub fn split_target(target: &str) -> (&str, &str) {
+    let search_from = if let Some((scheme, rest)) = target.split_once("://") {
+        let host_end = rest.find('/').unwrap_or(rest.len());
+        scheme.len() + 3 + host_end
+    } else if target.get(1..2) == Some(":") && target.starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        2
+    } else {
+        0
+    };
+    let searched = target.get(search_from..).unwrap_or_default();
+    match searched.split_once(':') {
+        Some((file, path)) => (
+            target.get(..search_from + file.len()).unwrap_or(target),
+            path,
+        ),
+        None => (target, ""),
+    }
+}
+
 /// Options for opening a file.
 #[derive(Clone, Debug, Default)]
 pub struct ReadOptions {
@@ -89,7 +125,19 @@ impl ReadOptions {
     ///
     /// As [`File::open`].
     pub fn open(self, path: impl AsRef<Path>) -> Result<File> {
-        let f = std::fs::File::open(path.as_ref())?;
+        let path = path.as_ref();
+        let f = std::fs::File::open(path).map_err(|e| {
+            // `FILE:path`, which names an object in a file.
+            let target = path.to_str().unwrap_or_default();
+            let (file, inside) = split_target(target);
+            if !inside.is_empty() && Path::new(file).is_file() {
+                return Error::new(
+                    ErrorKind::NotFound,
+                    format!("no file `{target}`; `{inside}` in `{file}` is opened by the file, then by name"),
+                );
+            }
+            at_path("open", path, e)
+        })?;
         File::from_arc(Arc::new(f), self)
     }
 
@@ -1007,8 +1055,8 @@ impl Directory {
     ///
     /// As [`File::get`].
     pub fn get<T: FromDyn>(&self, path: &str) -> Result<T> {
-        let obj = self.get_dyn(path)?;
-        T::from_dyn(&obj).context(Context::Key(self.full_path(path)))
+        let value = self.value(path)?;
+        T::from_stored(&value).context(Context::Key(self.full_path(path)))
     }
 
     /// Reads an object by path relative to this directory, decoded from its
@@ -1018,6 +1066,11 @@ impl Directory {
     ///
     /// As [`File::get_dyn`].
     pub fn get_dyn(&self, path: &str) -> Result<DynObject> {
+        self.get(path)
+    }
+
+    /// What a key holds: an object, or an STL collection.
+    fn value(&self, path: &str) -> Result<Value> {
         let (dir, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (self.subdir(dir)?, name),
             None => (self.clone(), path),
@@ -1042,12 +1095,14 @@ impl Directory {
         {
             r = r.at(at);
         }
-        let mut obj = decoder
-            .object(&mut r, &key.class_name)
+        let mut value = decoder
+            .key(&mut r, &key.class_name)
             .context(Context::Key(full))?;
         file.add_diagnostics(decoder.into_diagnostics());
-        obj.set_source(set);
-        Ok(obj)
+        if let Value::Object(object) = &mut value {
+            object.set_source(set);
+        }
+        Ok(value)
     }
 
     /// Opens an `RNTuple` by path relative to this directory; see
@@ -1104,7 +1159,13 @@ impl Directory {
         } else {
             format!("directory `{}`", self.path)
         };
-        Error::new(ErrorKind::NotFound, format!("no key `{name}` in {place}"))
+        Error::new(
+            ErrorKind::NotFound,
+            format!(
+                "no key `{name}` in {place}{}",
+                instead(name, self.keys.iter().map(|k| k.name.as_str()))
+            ),
+        )
     }
 
     pub(crate) fn full_path(&self, name: &str) -> String {

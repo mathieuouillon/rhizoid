@@ -24,9 +24,12 @@ files are of course unchanged (`TH1D`, `fEntries`).
 | Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.branch::<Jagged<f32>>("x")?` |
 | Several branches | `TTreeReader` | `t.iterate([...])` | `t.reader().projection([...]).build()?` |
 | Rows | `TTreeReader` | – | `t.rows::<Event>()?` |
+| Several files | `TChain` | `uproot.iterate("*.root:t")` | `Chain::glob("*.root", "t")?` |
+| Some branches | `SetBranchStatus("Muon_*", 1)` | `filter_name="Muon_*"` | `.projection("Muon_*")` |
+| An STL collection | `f.Get<std::vector<float>>("v")` | – | `f.get::<Vec<f32>>("v")?` |
 | RNTuple | `RNTupleReader::Open` | `f["nt"]` | `f.rntuple("nt")?` |
 | Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…")?` |
-| Describe a tree | `t->Print()` | `t.show()` | `rhizoid tree a.root:t` |
+| Describe a tree | `t->Print()` | `t.show()` | `println!("{t}")`, or `rhizoid tree a.root:t` |
 
 ## Writing
 
@@ -56,8 +59,9 @@ files are of course unchanged (`TH1D`, `fEntries`).
 | `char*`, `TString`, `std::string` | `/C` | `String` |
 | a class, nested vectors, maps | – | `Value` (in rows, your type that derives `Root`, or `Vec`, `BTreeMap`, …) |
 
-Types are not converted when a branch is read: a `/F` branch is an `f32`, and
-asking for `f64` is an error. That is deliberate. Convert once you have it.
+A branch reads as its own type, or as a wider one that holds all its values: a `/F`
+branch as `f32` or `f64`, an `/I` one as `i32`, `i64` or `f64`. Anything that could lose
+a value is an error. That is deliberate: convert once you have it.
 
 ## Histograms
 

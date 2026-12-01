@@ -72,7 +72,7 @@ use crate::streamer::{DynObject, FromDyn, StreamerInfo};
 use crate::tree::sealed;
 
 pub use handles::{AsyncBranchReader, AsyncFieldReader, AsyncRNTuple, AsyncTree};
-pub use stream::{AsyncReadable, BatchStream, ClusterReader, RNTupleStream, TreeStream};
+pub use stream::{AsyncReadable, BatchStream, ClusterReader, RNTupleStream, RowStream, TreeStream};
 
 /// An async byte source a file reads from: `Arc<dyn AsyncReadAt>` (`Send`
 /// futures) or `Rc<dyn LocalAsyncReadAt>`. Sealed; its methods are

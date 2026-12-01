@@ -45,7 +45,63 @@ pub trait FromDyn: Sized {
     /// `ClassMismatch` if the object is of another class; `NotFound` or
     /// `Malformed` if a member is missing or of an unexpected type.
     fn from_dyn(obj: &DynObject) -> Result<Self>;
+
+    /// Converts what a key holds: an object, or the `std::vector`,
+    /// `std::map` or `std::string` that `TFile::WriteObject` wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_dyn`](Self::from_dyn); `TypeMismatch` for a collection
+    /// where an object is expected, and the reverse.
+    fn from_stored(value: &Value) -> Result<Self> {
+        match value {
+            Value::Object(object) => Self::from_dyn(object),
+            other => Err(crate::Error::new(
+                crate::ErrorKind::TypeMismatch,
+                format!("the key holds {}, not an object", other.type_name()),
+            )),
+        }
+    }
 }
+
+/// Anything, as it is.
+impl FromDyn for Value {
+    fn from_dyn(obj: &DynObject) -> Result<Self> {
+        Ok(Self::Object(Box::new(obj.clone())))
+    }
+    fn from_stored(value: &Value) -> Result<Self> {
+        Ok(value.clone())
+    }
+}
+
+/// Collections, which are stored without being objects.
+macro_rules! stored_collections {
+    ($([$($generics:tt)*] $t:ty;)*) => {$(
+        impl<$($generics)*> FromDyn for $t {
+            fn from_dyn(obj: &DynObject) -> Result<Self> {
+                Err(crate::Error::new(
+                    crate::ErrorKind::TypeMismatch,
+                    format!("the key holds an object of class {}, not a collection", obj.class()),
+                ))
+            }
+            fn from_stored(value: &Value) -> Result<Self> {
+                match value {
+                    Value::Object(object) => Self::from_dyn(object),
+                    value => <Self as crate::Element>::from_value(value),
+                }
+            }
+        }
+    )*};
+}
+
+stored_collections!(
+    [] String;
+    [T: crate::Element] Vec<T>;
+    [T: crate::Element + Ord] std::collections::BTreeSet<T>;
+    [T: crate::Element + Eq + core::hash::Hash, S: core::hash::BuildHasher + Default] std::collections::HashSet<T, S>;
+    [K: crate::Element + Ord, V: crate::Element] std::collections::BTreeMap<K, V>;
+    [K: crate::Element + Eq + core::hash::Hash, V: crate::Element, S: core::hash::BuildHasher + Default] std::collections::HashMap<K, V, S>;
+);
 
 /// Converts a value into the object written to a file.
 pub trait ToDyn {
@@ -376,10 +432,17 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
             (bytes.len(), v.map(|o| Value::Object(Box::new(o))))
         }
         1 => {
+            // One by one, or member by member.
             let t = fuzz_type(&mut c, &classes, 0);
-            let bytes = fuzz_bytes(&mut c);
+            let mut bytes = fuzz_bytes(&mut c);
+            let header = c.one_of(&[false, true]);
+            if header {
+                bytes.splice(..0, [0x40, 10]);
+                let n = u32::try_from(bytes.len()).unwrap_or(0) | 0x4000_0000;
+                bytes.splice(..0, n.to_be_bytes());
+            }
             let mut r = crate::core::buffer::RBuffer::new(&bytes, 0);
-            let v = decoder().value_of_type(&mut r, &t, false);
+            let v = decoder().value_of_type(&mut r, &t, header);
             (bytes.len(), v)
         }
         2 => {

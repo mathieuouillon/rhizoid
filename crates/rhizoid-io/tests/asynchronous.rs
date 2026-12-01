@@ -11,10 +11,10 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use rhizoid_io::asynchronous::{AsyncReadable, AsyncSource, BatchStream};
+use rhizoid_io::asynchronous::AsyncSource;
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::io::{Coalesce, Counted, Inline};
-use rhizoid_io::tree::{Batch, BatchSize, EntrySelection};
+use rhizoid_io::tree::{BatchSize, EntrySelection};
 use rhizoid_io::{AsyncFile, Compression, File, Root, Value, WriteOptions};
 
 const FIXTURES: [&str; 3] = [
@@ -65,8 +65,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-fn next<H: AsyncReadable>(s: &mut BatchStream<H>) -> Option<rhizoid_io::Result<Batch>> {
-    use futures_core::Stream;
+fn next<S: futures_core::Stream + Unpin>(s: &mut S) -> Option<S::Item> {
     block_on(std::future::poll_fn(|cx| {
         std::pin::Pin::new(&mut *s).poll_next(cx)
     }))
@@ -595,6 +594,67 @@ fn async_handles_are_send() {
         .join()
         .expect("thread");
     assert!(!batch.expect("decode").is_empty());
+}
+
+/// Typed rows and columns, of trees and `RNTuple`s, are those of the sync
+/// readers.
+#[test]
+fn rows_match_the_sync_ones() {
+    type Row = (i64, Vec<i32>, Vec<String>);
+    #[derive(Root, Debug, PartialEq)]
+    struct Event {
+        i32: i32,
+        xyz: [f32; 3],
+        jet_pt: Vec<f64>,
+        #[root(default)]
+        absent: Option<String>,
+    }
+    let bytes = std::fs::read(data("uproot_trees.root")).expect("read");
+    let sync = File::from_source(bytes.clone()).expect("open");
+    let sync = sync.tree("events").expect("tree");
+    let file = block_on(File::open_async(bytes)).expect("open");
+    let tree = block_on(file.tree("events")).expect("tree");
+    let mut stream = tree.rows::<Event>().expect("rows");
+    let mut seen = 0;
+    for wanted in sync.rows::<Event>().expect("rows") {
+        let row = next(&mut stream).expect("a row").expect("read");
+        assert_eq!(row, wanted.expect("read"));
+        seen += 1;
+    }
+    assert!(next(&mut stream).is_none());
+    assert_eq!(seen, 1001);
+    let reader = tree.reader().selection(10..).limit(3);
+    let mut pairs = reader.rows_of::<(i32, f32)>(["i32", "f32"]).expect("rows");
+    let i32s = sync.branch::<i32>("i32").expect("i32");
+    let wanted = i32s.read(10..13).expect("read");
+    for wanted in wanted {
+        assert_eq!(next(&mut pairs).expect("a row").expect("read").0, wanted);
+    }
+    assert!(next(&mut pairs).is_none());
+    let error = tree.rows_of::<(String,)>(["i32"]).expect_err("a number");
+    assert_eq!(error.kind(), rhizoid_io::ErrorKind::TypeMismatch);
+    let names = ["i32", "jet_pt"];
+    let read = tree.read_columns::<(i64, Jagged<f32>)>(names, 5..9);
+    let (a, b) = block_on(read).expect("read");
+    let (c, d) = sync
+        .read_columns::<(i64, Jagged<f32>)>(names, 5..9)
+        .expect("read");
+    assert_eq!((a, b), (c, d));
+    let wrong = block_on(tree.read_columns::<(u8,)>(["i32"], ..)).expect_err("i32");
+    assert_eq!(wrong.kind(), rhizoid_io::ErrorKind::TypeMismatch);
+
+    let bytes = std::fs::read(data("root_ntuple_types.root")).expect("read");
+    let sync = File::from_source(bytes.clone()).expect("open");
+    let sync = sync.rntuple("nt").expect("rntuple");
+    let file = block_on(File::open_async(bytes)).expect("open");
+    let nt = block_on(file.rntuple("nt")).expect("rntuple");
+    let names = ["point.n", "vp._0.n", "vs"];
+    let mut stream = nt.rows_of::<Row>(names).expect("rows");
+    for wanted in sync.rows_of::<Row>(names).expect("rows") {
+        let row = next(&mut stream).expect("a row").expect("read");
+        assert_eq!(row, wanted.expect("read"));
+    }
+    assert!(next(&mut stream).is_none());
 }
 
 mod broken {

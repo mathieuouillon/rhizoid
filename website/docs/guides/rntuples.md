@@ -130,9 +130,10 @@ for event in nt.rows::<Event>()? {
 A path reaches inside records: `"point.x"`, `"pair._1"`. A number inside a collection
 of records reads as the numbers of each entry's items: `"muons._0.pt"` is a
 `Jagged<f32>`, one slice of `pt` per entry, without decoding the other members.
-(`_0` is the name RNTuple gives a collection's item.) What is not a number, or is
-inside a collection of collections, is refused with `Unsupported`: read the
-collection as `Value`.
+(`_0` is the name RNTuple gives a collection's item.) Strings, records and what is
+inside several collections read as lists: `"muons._0.name"` is a `Vec<String>` of a
+row, `"muons._0.hits._0.x"` a `Vec<Vec<f32>>`. What is inside a variant is refused with
+`Unsupported`: read the variant.
 
 ### Types
 

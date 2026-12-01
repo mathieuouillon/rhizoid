@@ -55,6 +55,8 @@ fn per_item(column: Column, offsets: &[usize], kind: Option<&ElementKind>) -> Op
                 _ => None,
             }
         }
+        // Strings and collections.
+        Column::List { offsets: o, items } => (o == offsets).then_some(*items),
         // Objects and collections, decoded entry by entry.
         Column::Objects(entries) => {
             let mut items = Vec::with_capacity(offsets.last().copied().unwrap_or(0).min(1 << 16));
@@ -76,12 +78,7 @@ impl Tree {
     fn objects_branch(&self, name: &str) -> Result<&Branch> {
         self.find_branch(name)
             .or_else(|| self.find_branch(&format!("{name}.")))
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::NotFound,
-                    format!("tree `{}` has no branch `{name}`", self.inner.path),
-                )
-            })
+            .ok_or_else(|| self.no_branch(name))
     }
 
     /// How a column read as objects reads.

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::class;
-use crate::columnar::{Column, FieldType, NativeType, Record, Strings, other_kind};
+use crate::columnar::{Column, FieldType, NativeType, Record, Strings, other_kind, widens};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::objects::{Named, Object};
 use crate::streamer::{Array, DynObject, FromDyn, RootClass, Scalar, StreamerInfo, ToDyn, Value};
@@ -88,6 +88,17 @@ pub trait Row: Element {
     /// How many values each field holds, for lists.
     #[doc(hidden)]
     fn counts(&self, out: &mut Vec<usize>);
+}
+
+/// A tuple, as a row: its columns are named where it is used, one name for
+/// each of its elements.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a tuple row",
+    note = "a struct that derives `Root` names its own columns: use `rows`"
+)]
+pub trait TupleRow: Row {
+    /// As many names: `[&str; N]` for a tuple of `N`.
+    type Names<'n>: AsRef<[&'n str]> + Copy;
 }
 
 /// A struct that derives [`Root`](macro@crate::Root), as a ROOT class.
@@ -201,6 +212,9 @@ macro_rules! scalar_elements {
             fn from_column(column: Column) -> Result<Vec<Self>> {
                 match column {
                     Column::Values(Array::$v(values)) => Ok(values),
+                    Column::Values(other) if widens(other.scalar(), Scalar::$v) => {
+                        Ok(<$t as NativeType>::from_array(other).unwrap_or_default())
+                    }
                     Column::Values(other) => converted(&other),
                     Column::Objects(values) => values.iter().map(Self::from_value).collect(),
                     other => Err(other_kind(&other, stringify!($t))),
@@ -547,6 +561,10 @@ impl<T: Element> Element for Option<T> {
         if let Column::Objects(values) = column {
             return values.iter().map(Self::from_value).collect();
         }
+        // Values that every entry has.
+        if column.levels() <= T::field_type().levels() {
+            return Ok(T::from_column(column)?.into_iter().map(Some).collect());
+        }
         let (offsets, items) = lists::<T>(column)?;
         let mut items = T::from_column(items)?.into_iter();
         offsets
@@ -565,6 +583,10 @@ impl<T: Element> Element for Option<T> {
         self.as_ref().map_or(Value::Null, T::to_value)
     }
     fn from_value(value: &Value) -> Result<Self> {
+        let list = matches!(value, Value::Null | Value::List(_) | Value::Array(_));
+        if !list && T::field_type().levels() == 0 {
+            return T::from_value(value).map(Some);
+        }
         match items(value)?.as_slice() {
             [] => Ok(None),
             [one] => T::from_value(one).map(Some),
@@ -903,11 +925,24 @@ impl Fields {
     ///
     /// Those of reading the column as `T`.
     pub fn take<T: Element>(&mut self, names: &[&str]) -> Result<std::vec::IntoIter<T>> {
+        self.take_or(names, T::missing)
+    }
+
+    /// The same, with other missing values.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the column as `T`.
+    pub fn take_or<T: Element>(
+        &mut self,
+        names: &[&str],
+        missing: impl Fn() -> T,
+    ) -> Result<std::vec::IntoIter<T>> {
         let found = names
             .iter()
             .find_map(|name| self.columns.iter().position(|(field, _)| field == name));
         let Some(at) = found else {
-            let missing: Vec<T> = (0..self.len).map(|_| T::missing()).collect();
+            let missing: Vec<T> = (0..self.len).map(|_| missing()).collect();
             return Ok(missing.into_iter());
         };
         let (name, column) = self.columns.swap_remove(at);
@@ -998,6 +1033,11 @@ macro_rules! tuple_elements {
             fn missing() -> Self {
                 ($($t::missing(),)+)
             }
+        }
+
+        #[diagnostic::do_not_recommend]
+        impl<$($t: Element),+> TupleRow for ($($t,)+) {
+            type Names<'n> = [&'n str; [$($i),+].len()];
         }
 
         impl<$($t: Element),+> Row for ($($t,)+) {
@@ -1185,6 +1225,8 @@ pub(crate) fn row_fields<R: Row>() -> Vec<RowField> {
         ty,
         count: None,
         counter: false,
+        aliases: Vec::new(),
+        default: false,
     };
     match R::field_type() {
         FieldType::Record(record) => record
@@ -1195,6 +1237,8 @@ pub(crate) fn row_fields<R: Row>() -> Vec<RowField> {
                 name: m.name,
                 ty: m.ty,
                 count: m.count,
+                aliases: m.aliases,
+                default: m.default,
             })
             .collect(),
         FieldType::Tuple(items) => items
@@ -1214,6 +1258,10 @@ pub(crate) struct RowField {
     pub(crate) count: Option<String>,
     /// Whether it counts others.
     pub(crate) counter: bool,
+    /// Other names it is read from.
+    pub(crate) aliases: Vec<String>,
+    /// Whether what is read may lack it.
+    pub(crate) default: bool,
 }
 
 /// A row's fields named `names`, or by their own names.
@@ -1255,12 +1303,18 @@ pub(crate) fn field_columns(rows: Column) -> Vec<Column> {
     }
 }
 
-/// The rows of `R` whose fields' columns are `columns`, in order.
-pub(crate) fn rows_of<R: Row>(columns: Vec<Column>) -> Result<Vec<R>> {
-    let len = columns.first().map_or(0, Column::len);
+/// `len` rows of `R`, whose fields' columns are `columns`, in order but for
+/// those at `absent`.
+pub(crate) fn rows_of<R: Row>(
+    len: usize,
+    columns: Vec<Column>,
+    absent: &[usize],
+) -> Result<Vec<R>> {
     let fields = row_fields::<R>()
         .into_iter()
-        .map(|field| field.name)
+        .enumerate()
+        .filter(|(at, _)| !absent.contains(at))
+        .map(|(_, field)| field.name)
         .zip(columns)
         .collect();
     R::from_column(Column::Struct {
@@ -1342,11 +1396,24 @@ pub mod __private {
     ///
     /// Those of reading the value as `T`.
     pub fn member<T: Element>(object: &DynObject, names: &[&str]) -> Result<T, Error> {
+        member_or(object, names, T::missing)
+    }
+
+    /// The same, with another missing value.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the value as `T`.
+    pub fn member_or<T: Element>(
+        object: &DynObject,
+        names: &[&str],
+        missing: impl Fn() -> T,
+    ) -> Result<T, Error> {
         let found = names
             .iter()
             .find_map(|n| object.own_members().iter().find(|(m, _)| m == n));
         match found {
-            None => Ok(T::missing()),
+            None => Ok(missing()),
             Some((name, value)) => T::from_value(value).map_err(|e| {
                 Error::new(
                     e.kind(),

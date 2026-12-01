@@ -52,10 +52,10 @@ time underneath, so iterating is not one read per entry.
 | an enum that derives `Root` | a `std::variant` of an RNTuple | – | a `std::variant` of its variants |
 | `Vec<String>`, `Vec<Vec<String>>` | collections of strings | a branch of `std::vector<std::string>` (or of vectors of them), kept whole | `std::vector<std::string>`, … |
 | `Vec<[T; N]>` | a collection of arrays of an RNTuple | – | `std::vector<std::array<T,N>>` |
-| `Option<T>` | a `std::optional` of an RNTuple | – | `std::optional<T>` |
-| `BTreeMap<K, V>`, `HashMap<K, V>` | a map of an RNTuple | – | `std::map<K,V>`, `std::unordered_map<K,V>` |
-| `BTreeSet<T>`, `HashSet<T>` | a set of an RNTuple | – | `std::set<T>`, `std::unordered_set<T>` |
-| `(A, B)`, `(A, B, C)`, … | a pair or a tuple of an RNTuple | – | `std::pair<A,B>`, `std::tuple<A,B,C>` |
+| `Option<T>` | a `std::optional` of an RNTuple, or any `T` | – | `std::optional<T>` |
+| `BTreeMap<K, V>`, `HashMap<K, V>` | a map | – | `std::map<K,V>`, `std::unordered_map<K,V>` |
+| `BTreeSet<T>`, `HashSet<T>` | a set, or a list | – | `std::set<T>`, `std::unordered_set<T>` |
+| `(A, B)`, `(A, B, C)`, … | a pair, or a tuple of an RNTuple | – | `std::pair<A,B>`, `std::tuple<A,B,C>` |
 | `Vec` of an `Option`, of a map, of an enum | collections of these | – | `std::vector` of these |
 | `Value` | any object | – | – |
 
@@ -75,11 +75,50 @@ needs none.
 |---|---|
 | `#[root(rename = "Muon_pt")]` | the branch or field name, when it is not the field's |
 | `#[root(count = "nMuon")]` | the counter branch a `Vec` is written with |
+| `#[root(alias = "pt")]` | another name it is read from; may be repeated |
+| `#[root(default)]` | `Default` when what is read does not have it |
 | `#[root(skip)]` | not stored; `Default` when read |
 | `#[root(crate = "path")]` | where `rhizoid_io` is, for re-exports |
 
 A row and a [class](user-classes.md) are the same derive: the attributes of a class work
 in a row, and a row type can be a field of another.
+
+### Files that differ
+
+A row reads numbers of its own types or narrower ones, whose values all fit (`f32` as
+`f64`, `u8` as `i32`). An `Option` reads what every entry has as `Some`. A field with
+`default` may be missing from what is read, so one row type reads files of several years:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{File, Root};
+
+#[derive(Root)]
+struct Event2024 { run: i32, met: f32 }
+
+#[derive(Root, Debug, PartialEq)]
+struct Event {
+    run: i64,
+    #[root(alias = "met")]
+    pf_met: f64,
+    #[root(default)]
+    trigger: Option<String>,    // not in 2024
+}
+
+rhizoid_io::create("2024.root", |f| {
+    let mut t = f.tree::<Event2024>("Events")?;
+    t.fill(&Event2024 { run: 1, met: 12.5 })?;
+    t.finish()
+})?;
+let mut rows = File::open("2024.root")?.tree("Events")?.rows::<Event>()?;
+let first = rows.next().expect("an entry")?;
+assert_eq!(first, Event { run: 1, pf_met: 12.5, trigger: None });
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 Several `Vec` fields may share one counter, as ROOT trees often do. Then their
 lengths must agree in every entry, which `fill` checks:
@@ -124,7 +163,7 @@ Tuples of up to 16 fields are rows too, with the names given when reading:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
-for row in tree.rows_of::<(i32, Vec<f32>), 2>(["i32", "jet_pt"])? {
+for row in tree.rows_of::<(i32, Vec<f32>)>(["i32", "jet_pt"])? {
     let (i, jets) = row?;
     assert!(jets.len() < 4, "{i}");
 }

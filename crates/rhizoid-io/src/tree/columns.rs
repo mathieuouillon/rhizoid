@@ -191,6 +191,8 @@ impl<'a> ColumnWriter<'a> {
                 ty: ty.clone(),
                 count: None,
                 counter: false,
+                aliases: Vec::new(),
+                default: false,
             })
             .collect();
         let state = TreeState::start(&mut target, name, &fields, options)?;

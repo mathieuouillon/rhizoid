@@ -30,8 +30,39 @@ stay on 1.x, as nothing is on crates.io yet.
 - **Counters:** the field a `#[root(count = n)]` names is written as the
   length of what it counts, whatever it holds.
 
+- **Chains:** `Chain` opens its files as they are reached, so what needs the
+  number of entries may fail: `num_entries()` is a `Result`, in place of
+  `len` and `is_empty`; `num_parts` and `part` replace `trees`. A batch holds
+  entries of one file. Its readers are `ChainReader`, `ChainRows` and
+  `ChainColumnReader`.
+- **Rows of tuples:** `rows_of::<(i32, f32)>(["run", "met"])` has no `N`, and
+  a wrong number of names does not compile. `RecordBatches` of Arrow is
+  generic over the reader.
+
 ### Added
 
+- **More of what ROOT writes is read:** collections of classes streamed
+  member by member (its default for a `std::vector` of objects that is not
+  split), of pairs and in members; strings in the items of split
+  collections and of maps; `std::list`, `deque` and `set` of numbers as
+  arrays; and STL collections under a key: `file.get::<Vec<f32>>("v")`, or
+  `Value` for anything. Collections of pairs are written as ROOT does.
+- **Tolerant rows:** `#[root(default)]` for a field that what is read may
+  lack, and `alias` in rows; `Option` of what every entry has; narrower
+  numbers read as wider ones, whose values all fit, in branches, fields and
+  rows.
+- **Choosing columns:** `*` and `?` in a projection's names;
+  `read_columns::<(f32, Jagged<f32>)>`; `Batch::take`, without a copy;
+  `Reader::columns`.
+- **Chains** of `RNTuple`s (`RNTupleChain`), of files found by a pattern
+  (`Chain::glob`) and from any source (`Chain::from_fn`); a field with
+  `default` may be in some of the files only.
+- **Async:** rows as a `Stream`, and `read_columns`.
+- **`RNTuple` paths** reach any field inside collections, however deep.
+- **Messages:** the closest name, or those there are, for one that is not;
+  the path of a file that cannot be opened, created or updated; what a
+  batch's column holds. `Display` for trees, `RNTuple`s, branches and fields.
+  `split_target` for `FILE:path`.
 - Run-time columns, and Arrow batches, of nested types: lists of anything,
   records, optional values, maps, sets, tuples and variants.
 - In an `RNTuple`, a `String` member of a class is a `std::string` and a

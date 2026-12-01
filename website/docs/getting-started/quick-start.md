@@ -82,7 +82,11 @@ let counts: Vec<usize> = muons.iter().map(<[f32]>::len).collect();
 assert_eq!(counts, [2, 0, 1]);
 
 // The type is checked when the branch is opened, not while it is read.
-assert!(tree.branch::<f64>("met").is_err());
+assert!(tree.branch::<i32>("met").is_err());
+
+// A wider type reads it, without loss.
+let met: Vec<f64> = tree.branch::<f64>("met")?.read(..)?;
+assert_eq!(met, [12.5, 8.0, 31.0]);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

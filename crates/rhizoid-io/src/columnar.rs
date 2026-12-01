@@ -128,6 +128,10 @@ pub(crate) struct Member {
     /// For an array counted by another member (`//[fN]`), or in a tree by
     /// a branch: its name.
     pub(crate) count: Option<String>,
+    /// Other names it is read from.
+    pub(crate) aliases: Vec<String>,
+    /// Whether what is read may lack it.
+    pub(crate) default: bool,
 }
 
 impl Record {
@@ -154,7 +158,21 @@ impl Record {
             role,
             ty,
             count: None,
+            aliases: Vec::new(),
+            default: false,
         });
+        self
+    }
+
+    /// The same, the last member read also from these names, and left out
+    /// where there is none of them, if `default`. Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn also(mut self, aliases: &[&str], default: bool) -> Self {
+        if let Some(member) = self.members.last_mut() {
+            member.aliases = aliases.iter().map(|&a| a.to_owned()).collect();
+            member.default = default;
+        }
         self
     }
 
@@ -226,9 +244,19 @@ impl FieldType {
         }
     }
 
+    /// How many lists deep it is.
+    pub(crate) fn levels(&self) -> usize {
+        match self {
+            Self::Vec(item) | Self::Set { item, .. } | Self::Optional(item) => 1 + item.levels(),
+            Self::Map { .. } => 1,
+            Self::Array { item, .. } => item.levels(),
+            _ => 0,
+        }
+    }
+
     /// Whether a branch or field laid out like this can be read as it.
     pub(crate) fn reads(&self, i: &Interpretation) -> bool {
-        let same = |a: &Self, b: Scalar| matches!(a, Self::Scalar(s) if decoded(*s) == decoded(b));
+        let same = |a: &Self, b: Scalar| matches!(a, Self::Scalar(s) if widens(b, *s));
         match (self, i) {
             (Self::Scalar(_), Interpretation::Primitive(s)) => same(self, *s),
             (Self::String, Interpretation::Strings)
@@ -240,6 +268,8 @@ impl FieldType {
                 Self::Array { len, item } => len == inner && same(item, *scalar),
                 item => same(item, *scalar),
             },
+            // A value that every entry has, read as one they may not have.
+            (Self::Optional(item), i) if item.reads(i) => true,
             (
                 Self::Optional(item) | Self::Set { item, .. },
                 Interpretation::Jagged { scalar, .. },
@@ -338,6 +368,24 @@ pub(crate) fn decoded(s: Scalar) -> Scalar {
         Scalar::Float16(_) => Scalar::F32,
         s => s,
     }
+}
+
+/// Whether every value of `from` is one of `to`, as `From` is implemented
+/// for Rust's numbers.
+pub(crate) fn widens(from: Scalar, to: Scalar) -> bool {
+    use Scalar::{F32, F64, I8, I16, I32, I64, U8, U16, U32, U64};
+    let (from, to) = (decoded(from), decoded(to));
+    from == to
+        || match from {
+            U8 => matches!(to, U16 | U32 | U64 | I16 | I32 | I64 | F32 | F64),
+            I8 => matches!(to, I16 | I32 | I64 | F32 | F64),
+            U16 => matches!(to, U32 | U64 | I32 | I64 | F32 | F64),
+            I16 => matches!(to, I32 | I64 | F32 | F64),
+            U32 => matches!(to, U64 | I64 | F64),
+            I32 => matches!(to, I64 | F64),
+            F32 => to == F64,
+            _ => false,
+        }
 }
 
 fn scalar_name(s: Scalar) -> &'static str {
@@ -469,6 +517,27 @@ impl Column {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// The type to ask for to read it, or what kind of column it is.
+    fn describe(&self) -> String {
+        match self {
+            Self::Values(a) => scalar_name(a.scalar()).to_owned(),
+            Self::Fixed { len, values } => format!("[{}; {len}]", scalar_name(values.scalar())),
+            Self::Jagged { values, .. } => format!("Jagged<{}>", scalar_name(values.scalar())),
+            Self::Strings(_) => "String".to_owned(),
+            other => other.kind_name().to_owned(),
+        }
+    }
+
+    /// How many lists deep it is.
+    pub(crate) fn levels(&self) -> usize {
+        match self {
+            Self::Jagged { .. } => 1,
+            Self::List { items, .. } => 1 + items.levels(),
+            Self::Array { items, .. } => items.levels(),
+            _ => 0,
+        }
+    }
 }
 
 /// Variable-length entries, stored flat: entry `i` is
@@ -555,12 +624,16 @@ pub trait NativeType: sealed::Sealed + Copy + 'static {
 }
 
 macro_rules! native {
-    ($($t:ty => $v:ident),*) => {$(
+    ($($t:ty => $v:ident from $($narrow:ident),*;)*) => {$(
         impl sealed::Sealed for $t {}
         impl NativeType for $t {
             const SCALAR: Scalar = Scalar::$v;
             fn from_array(a: Array) -> Option<Vec<Self>> {
-                match a { Array::$v(v) => Some(v), _ => None }
+                match a {
+                    Array::$v(v) => Some(v),
+                    $(Array::$narrow(v) => Some(v.into_iter().map(<$t>::from).collect()),)*
+                    _ => None,
+                }
             }
             fn put_be(self, out: &mut Vec<u8>) {
                 out.extend_from_slice(&self.to_be_bytes());
@@ -568,8 +641,19 @@ macro_rules! native {
         }
     )*};
 }
-native!(i8 => I8, u8 => U8, i16 => I16, u16 => U16, i32 => I32, u32 => U32,
-    i64 => I64, u64 => U64, f32 => F32, f64 => F64);
+// The types each also reads, as `widens` says.
+native!(
+    i8 => I8 from;
+    u8 => U8 from;
+    i16 => I16 from I8, U8;
+    u16 => U16 from U8;
+    i32 => I32 from I8, U8, I16, U16;
+    u32 => U32 from U8, U16;
+    i64 => I64 from I8, U8, I16, U16, I32, U32;
+    u64 => U64 from U8, U16, U32;
+    f32 => F32 from I8, U8, I16, U16;
+    f64 => F64 from I8, U8, I16, U16, I32, U32, F32;
+);
 
 impl sealed::Sealed for bool {}
 impl NativeType for bool {
@@ -606,19 +690,84 @@ pub trait ColumnType: sealed::Sealed {
     const VALUES: bool = false;
 }
 
+/// Several types read at once: a tuple of up to 16 [`ColumnType`]s, as
+/// `tree.read_columns::<(f32, Jagged<f32>)>(["MET_pt", "Muon_pt"], ..)`
+/// takes. Sealed.
+pub trait ColumnTypes: sealed::Sealed {
+    /// As many names: `[&str; N]` for a tuple of `N`.
+    type Names<'n>: AsRef<[&'n str]> + Copy;
+    /// What reading returns: a tuple of what each type gives.
+    type Output;
+    #[doc(hidden)]
+    fn each() -> Vec<Each>;
+    #[doc(hidden)]
+    fn from_columns(columns: Vec<Column>) -> Result<Self::Output>;
+}
+
+/// What a type accepts, its name, and whether it is read from values.
+#[doc(hidden)]
+pub type Each = (fn(&Interpretation) -> bool, String, bool);
+
+macro_rules! column_types {
+    ($(($($t:ident $i:tt),+))*) => {$(
+        impl<$($t: ColumnType),+> sealed::Sealed for ($($t,)+) {}
+        impl<$($t: ColumnType),+> ColumnTypes for ($($t,)+) {
+            type Names<'n> = [&'n str; [$($i),+].len()];
+            type Output = ($($t::Output,)+);
+            fn each() -> Vec<Each> {
+                vec![$(($t::accepts, $t::describe(), $t::VALUES)),+]
+            }
+            fn from_columns(columns: Vec<Column>) -> Result<Self::Output> {
+                let mut columns = columns.into_iter();
+                Ok(($(
+                    $t::from_column(
+                        columns
+                            .next()
+                            .ok_or_else(|| Error::malformed("fewer columns than types"))?,
+                    )?,
+                )+))
+            }
+        }
+    )*};
+}
+
+column_types!(
+    (A 0)
+    (A 0, B 1)
+    (A 0, B 1, C 2)
+    (A 0, B 1, C 2, D 3)
+    (A 0, B 1, C 2, D 3, E 4)
+    (A 0, B 1, C 2, D 3, E 4, F 5)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13, O 14)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13, O 14, P 15)
+);
+
+/// The error for a column of another type than the one wanted.
 #[cold]
-fn mismatch(c: &Column, wanted: &str) -> Error {
-    let found = c.kind_name();
+fn mismatch(found: &str, wanted: &str) -> Error {
     Error::new(
         ErrorKind::TypeMismatch,
-        format!("expected {wanted}, decoded {found}"),
+        format!("the column holds {found}, not {wanted}"),
     )
+}
+
+/// The values as `T`, or the error that they are of the type named.
+fn values_as<T: NativeType>(values: Array, found: &str, wanted: &str) -> Result<Vec<T>> {
+    T::from_array(values).ok_or_else(|| mismatch(found, wanted))
 }
 
 impl<T: NativeType> ColumnType for T {
     type Output = Vec<T>;
     fn accepts(i: &Interpretation) -> bool {
-        matches!(i, Interpretation::Primitive(s) if decoded(*s) == T::SCALAR)
+        matches!(i, Interpretation::Primitive(s) if widens(*s, T::SCALAR))
     }
     fn describe() -> String {
         scalar_name(T::SCALAR).to_owned()
@@ -626,9 +775,10 @@ impl<T: NativeType> ColumnType for T {
     fn from_column(c: Column) -> Result<Vec<T>> {
         match c {
             Column::Values(a) => {
-                T::from_array(a).ok_or_else(|| Error::new(ErrorKind::TypeMismatch, "value type"))
+                let found = scalar_name(a.scalar());
+                values_as(a, found, scalar_name(T::SCALAR))
             }
-            c => Err(mismatch(&c, &Self::describe())),
+            c => Err(mismatch(&c.describe(), &Self::describe())),
         }
     }
 }
@@ -637,7 +787,7 @@ impl<T: NativeType, const N: usize> sealed::Sealed for [T; N] {}
 impl<T: NativeType, const N: usize> ColumnType for [T; N] {
     type Output = Vec<[T; N]>;
     fn accepts(i: &Interpretation) -> bool {
-        matches!(i, Interpretation::FixedArray { scalar, len } if decoded(*scalar) == T::SCALAR && *len == N)
+        matches!(i, Interpretation::FixedArray { scalar, len } if widens(*scalar, T::SCALAR) && *len == N)
     }
     fn describe() -> String {
         format!("[{}; {N}]", scalar_name(T::SCALAR))
@@ -645,11 +795,11 @@ impl<T: NativeType, const N: usize> ColumnType for [T; N] {
     fn from_column(c: Column) -> Result<Vec<[T; N]>> {
         match c {
             Column::Fixed { len, values } if len == N => {
-                let v = T::from_array(values)
-                    .ok_or_else(|| Error::new(ErrorKind::TypeMismatch, "value type"))?;
+                let found = scalar_name(values.scalar());
+                let v = values_as::<T>(values, &format!("[{found}; {N}]"), &Self::describe())?;
                 Ok(v.as_chunks::<N>().0.to_vec())
             }
-            c => Err(mismatch(&c, &Self::describe())),
+            c => Err(mismatch(&c.describe(), &Self::describe())),
         }
     }
 }
@@ -658,7 +808,7 @@ impl<T: NativeType> sealed::Sealed for Jagged<T> {}
 impl<T: NativeType> ColumnType for Jagged<T> {
     type Output = JaggedVec<T>;
     fn accepts(i: &Interpretation) -> bool {
-        matches!(i, Interpretation::Jagged { scalar, .. } if decoded(*scalar) == T::SCALAR)
+        matches!(i, Interpretation::Jagged { scalar, .. } if widens(*scalar, T::SCALAR))
     }
     fn describe() -> String {
         format!("Jagged<{}>", scalar_name(T::SCALAR))
@@ -666,11 +816,11 @@ impl<T: NativeType> ColumnType for Jagged<T> {
     fn from_column(c: Column) -> Result<JaggedVec<T>> {
         match c {
             Column::Jagged { offsets, values } => {
-                let v = T::from_array(values)
-                    .ok_or_else(|| Error::new(ErrorKind::TypeMismatch, "value type"))?;
+                let found = scalar_name(values.scalar());
+                let v = values_as::<T>(values, &format!("Jagged<{found}>"), &Self::describe())?;
                 JaggedVec::from_parts(offsets, v)
             }
-            c => Err(mismatch(&c, &Self::describe())),
+            c => Err(mismatch(&c.describe(), &Self::describe())),
         }
     }
 }
@@ -687,7 +837,7 @@ impl ColumnType for String {
     fn from_column(c: Column) -> Result<Vec<String>> {
         match c {
             Column::Strings(s) => Ok(s.iter().map(str::to_owned).collect()),
-            c => Err(mismatch(&c, "String")),
+            c => Err(mismatch(&c.describe(), "String")),
         }
     }
 }
@@ -835,7 +985,10 @@ mod tests {
     #[test]
     fn types_accept_their_interpretations() {
         assert!(f32::accepts(&Interpretation::Primitive(Scalar::F32)));
-        assert!(!f64::accepts(&Interpretation::Primitive(Scalar::F32)));
+        // Wider types read all that narrower ones hold, and not the reverse.
+        assert!(f64::accepts(&Interpretation::Primitive(Scalar::F32)));
+        assert!(!f32::accepts(&Interpretation::Primitive(Scalar::F64)));
+        assert!(!u32::accepts(&Interpretation::Primitive(Scalar::I32)));
         assert!(<[f32; 3]>::accepts(&Interpretation::FixedArray {
             scalar: Scalar::F32,
             len: 3
@@ -857,5 +1010,53 @@ mod tests {
             <[f32; 2]>::from_column(fixed).expect("ok"),
             [[1.0, 2.0], [3.0, 4.0]]
         );
+    }
+
+    /// What `widens` says is what `from_array` does, for every two types,
+    /// and what Rust's `From` does.
+    #[test]
+    fn numbers_widen_without_loss() {
+        fn check<T: NativeType>(ones: &[Array]) -> usize {
+            let mut read = 0;
+            for one in ones {
+                let widens = widens(one.scalar(), T::SCALAR);
+                let values = T::from_array(one.clone());
+                assert_eq!(values.is_some(), widens, "{:?}", (one, T::SCALAR));
+                read += usize::from(widens);
+            }
+            read
+        }
+        let ones = [
+            Array::Bool(vec![true]),
+            Array::I8(vec![1]),
+            Array::U8(vec![1]),
+            Array::I16(vec![1]),
+            Array::U16(vec![1]),
+            Array::I32(vec![1]),
+            Array::U32(vec![1]),
+            Array::I64(vec![1]),
+            Array::U64(vec![1]),
+            Array::F32(vec![1.0]),
+            Array::F64(vec![1.0]),
+        ];
+        let counts = [
+            check::<bool>(&ones),
+            check::<i8>(&ones),
+            check::<u8>(&ones),
+            check::<i16>(&ones),
+            check::<u16>(&ones),
+            check::<i32>(&ones),
+            check::<u32>(&ones),
+            check::<i64>(&ones),
+            check::<u64>(&ones),
+            check::<f32>(&ones),
+            check::<f64>(&ones),
+        ];
+        assert_eq!(counts, [1, 1, 1, 3, 2, 5, 3, 7, 4, 5, 8]);
+        assert_eq!(
+            i64::from_array(Array::U32(vec![u32::MAX])),
+            Some(vec![0xFFFF_FFFF])
+        );
+        assert_eq!(f64::from_array(Array::F32(vec![0.5])), Some(vec![0.5]));
     }
 }

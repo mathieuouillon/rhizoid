@@ -141,25 +141,10 @@ fn open_file(path: &std::path::Path) -> Result<File> {
     file.with_context(|| format!("cannot open {s}"))
 }
 
+/// The file a target names, and the path in it.
 fn split_target(target: &str) -> (PathBuf, String) {
-    // Not separators: a Windows drive letter (`C:\…`), or a URL's scheme
-    // and port (`https://host:8080/…`, `root://host:1094//…`): look after
-    // the URL's host.
-    let search_from = if let Some(rest) = SCHEMES.iter().find_map(|p| target.strip_prefix(p)) {
-        let host_end = rest.find('/').unwrap_or(rest.len());
-        target.len() - rest.len() + host_end
-    } else if target.get(1..2) == Some(":") {
-        2
-    } else {
-        0
-    };
-    match target.get(search_from..).and_then(|t| t.find(':')) {
-        Some(i) => {
-            let i = i + search_from;
-            (PathBuf::from(&target[..i]), target[i + 1..].to_owned())
-        }
-        None => (PathBuf::from(target), String::new()),
-    }
+    let (file, path) = rhizoid_io::split_target(target);
+    (PathBuf::from(file), path.to_owned())
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
