@@ -33,8 +33,9 @@ pub use write::{TreeOptions, TreeWriter};
 
 use core::fmt;
 use core::ops::Range;
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
@@ -70,6 +71,8 @@ struct Inner {
     friends: Vec<Friend>,
     index: Option<TreeIndex>,
     stats: Stats,
+    /// Where each branch is, by name: a path of indices.
+    names: OnceLock<HashMap<String, Vec<usize>>>,
 }
 
 /// A tree read beside another, entry for entry (`TTree::AddFriend`): where
@@ -1023,13 +1026,6 @@ impl Branch {
         }
         self.branches.iter().find_map(|b| b.with_leaf(leaf))
     }
-
-    fn find(&self, name: &str) -> Option<&Branch> {
-        if self.name == name {
-            return Some(self);
-        }
-        self.branches.iter().find_map(|b| b.find(name))
-    }
 }
 
 impl Tree {
@@ -1107,6 +1103,7 @@ impl Tree {
                 friends,
                 index,
                 stats: Stats::default(),
+                names: OnceLock::new(),
             }),
         })
     }
@@ -1233,7 +1230,23 @@ impl Tree {
 
     /// A branch by name, searched at every level.
     pub fn find_branch(&self, name: &str) -> Option<&Branch> {
-        self.inner.branches.iter().find_map(|b| b.find(name))
+        // Depth first: the first branch of a name is the one it stands for.
+        fn list(branches: &[Branch], at: &mut Vec<usize>, out: &mut HashMap<String, Vec<usize>>) {
+            for (i, branch) in branches.iter().enumerate() {
+                at.push(i);
+                out.entry(branch.name.clone()).or_insert_with(|| at.clone());
+                list(&branch.branches, at, out);
+                at.pop();
+            }
+        }
+        let names = self.inner.names.get_or_init(|| {
+            let mut out = HashMap::new();
+            list(&self.inner.branches, &mut Vec::new(), &mut out);
+            out
+        });
+        let (first, rest) = names.get(name)?.split_first()?;
+        let top = self.inner.branches.get(*first)?;
+        rest.iter().try_fold(top, |b, &i| b.branches.get(i))
     }
 
     /// The entry ranges of the clusters: reading whole clusters reads whole

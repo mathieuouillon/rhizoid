@@ -84,12 +84,14 @@ fn kind<T>(r: rhizoid_io::Result<T>) -> ErrorKind {
 }
 
 /// What ROOT prints of the file at `path`, if there is a ROOT; it must not
-/// complain of more than the dictionaries it has not.
+/// complain of more than the dictionaries it has not. The file is closed
+/// before ROOT ends: earlier versions than 6.36 no longer have the
+/// descriptions by which to destroy objects then.
 fn root(path: &Path, body: &str) -> Option<String> {
     let root = std::env::var("RHIZOID_ROOT").ok()?;
     let run = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!("TFile f(\"{}\"); {body}", path.display()))
+        .arg(format!("{{ TFile f(\"{}\"); {body} }}", path.display()))
         .output()
         .expect("run root");
     let stderr = String::from_utf8_lossy(&run.stderr);
@@ -345,6 +347,33 @@ fn what_does_not_go_together_is_refused() {
     assert_eq!(kind(rhizoid_io::merge(none, &to)), ErrorKind::InvalidInput);
     let itself = rhizoid_io::merge([path("a.root")], path("a.root"));
     assert_eq!(kind(itself), ErrorKind::InvalidInput);
+}
+
+/// A file of a directory that is in itself, as no writer makes.
+#[test]
+fn directories_in_themselves_are_refused() {
+    let dir = Dir::new("loop");
+    let (from, to) = (dir.path("in.root"), dir.path("out.root"));
+    rhizoid_io::create(&from, |f| f.mkdir("sub").map(drop)).expect("write");
+    let mut bytes = std::fs::read(&from).expect("read");
+    // Directory records: a version (5), two dates, the sizes of the keys and
+    // of the name, and where the directory, its parent and its keys are.
+    let begin = 100_i32.to_be_bytes();
+    let records: Vec<usize> = (0..bytes.len() - 30)
+        .filter(|&at| {
+            let parent = &bytes[at + 22..at + 26];
+            bytes[at..at + 2] == [0, 5] && (parent == begin || bytes[at + 18..at + 22] == begin)
+        })
+        .collect();
+    assert_eq!(records.len(), 2, "{records:?}");
+    let (root, sub) = (records[0], records[1]);
+    for (field, len) in [(10, 4), (26, 4)] {
+        bytes.copy_within(root + field..root + field + len, sub + field);
+    }
+    std::fs::write(&from, &bytes).expect("write");
+    let merged = rhizoid_io::merge([&from], &to);
+    let e = merged.expect_err("a directory in itself");
+    assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
 }
 
 #[test]

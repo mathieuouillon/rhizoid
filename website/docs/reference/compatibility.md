@@ -54,6 +54,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Trees: vectors of arrays of numbers | yes: `x[n][2]/F` |
 | Trees: `std::set`, vectors of maps, sets and vectors of classes | yes, as a collection kept whole |
 | Trees: `std::optional`, `std::variant` | no: ROOT has no branch for them |
+| `std::tuple` in an object, or in a collection kept whole | no: ROOT does not read one on Linux |
 | Trees: branches added to one that is there | yes |
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |

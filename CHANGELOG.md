@@ -67,7 +67,7 @@ stay on 1.x, as nothing is on crates.io yet.
   objects in them, split as ROOT splits them; `std::map`, pairs and tuples,
   and vectors of these, split; vectors of arrays (`x[n][2]/F`); sets, and
   nested collections of anything, whole. A class may have members that are
-  maps, sets, pairs and tuples.
+  maps, sets and pairs.
 - **Branches added** to a tree that is there, ours or ROOT's:
   `IfExists::AddBranches`.
 - **Compression** of a tree, an `RNTuple` or a branch of its own.

@@ -576,7 +576,17 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
             format!("field {name}: {what}; write it to an RNTuple"),
         ))
     };
-    let described = |ty: &FieldType| class::descriptions(ty);
+    // What is split of the field: the objects of a collection, or it.
+    let split = match ty {
+        FieldType::Vec(item) => class::splits_tuples(item),
+        FieldType::Map { key, value, .. } => {
+            class::splits_tuples(key) && class::splits_tuples(value)
+        }
+        ty => class::splits_tuples(ty),
+    };
+    if !split {
+        return unsupported("a tree has no branch for a std::tuple in a collection or an object");
+    }
     Ok(match ty {
         FieldType::Scalar(scalar) => Layout::One(*scalar),
         FieldType::String => Layout::Text,
@@ -608,7 +618,7 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
         FieldType::Record(_) | FieldType::Tuple(_) => {
             // An object's sub-branches are named after it: `name.`.
             let dotted = format!("{}.", name.trim_end_matches('.'));
-            let set = described(ty)?;
+            let set = class::descriptions(ty)?;
             Layout::Split(Box::new(Node::object(&dotted, ty, &set)?), set)
         }
         FieldType::Variant(_) => return unsupported("a tree has no branch for a std::variant"),

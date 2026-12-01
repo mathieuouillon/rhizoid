@@ -3,7 +3,7 @@
 //! stored, as [`compact`](super::compact) copies them; what lists them is
 //! written again, for all of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -150,10 +150,9 @@ enum Item {
     Directory(usize),
 }
 
-/// An `RNTuple` being merged: of the first file, its key, anchor and header;
+/// An `RNTuple` being merged: of the first file, its anchor and header;
 /// of all of them, the clusters.
 struct Ntuple {
-    key: KeyHeader,
     anchor: Vec<u8>,
     seek_header: u64,
     checksum: u64,
@@ -171,6 +170,8 @@ struct Merge {
     items: HashMap<(usize, String), (String, Item)>,
     /// The order in which trees and `RNTuple`s came.
     order: Vec<(usize, String)>,
+    /// The directories of the file being added, by where their keys are.
+    entered: HashSet<u64>,
 }
 
 fn differ(message: String) -> Error {
@@ -192,6 +193,7 @@ impl Merge {
             options,
             items: HashMap::new(),
             order: Vec::new(),
+            entered: HashSet::new(),
         })
     }
 
@@ -199,23 +201,11 @@ impl Merge {
         let set = file.streamer_set()?;
         self.out.add_descriptions(&set)?;
         let mut mover = Mover::new(file)?;
-        self.directory(&mut mover, &file.root(), 0, 0)
+        self.entered.clear();
+        self.directory(&mut mover, &file.root(), 0)
     }
 
-    fn directory(
-        &mut self,
-        mover: &mut Mover<'_>,
-        dir: &Directory,
-        at: usize,
-        depth: usize,
-    ) -> Result<()> {
-        // A crafted file may put a directory inside itself.
-        if depth > 256 {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                "directories nested too deep",
-            ));
-        }
+    fn directory(&mut self, mover: &mut Mover<'_>, dir: &Directory, at: usize) -> Result<()> {
         let mut last: HashMap<&str, &KeyHeader> = HashMap::new();
         for key in dir.raw_keys() {
             let kept = last.entry(key.name.as_str()).or_insert(key);
@@ -232,7 +222,7 @@ impl Merge {
             }
             // Cycles of a directory are one directory.
             last.remove(key.name.as_str());
-            self.key(mover, dir, key, at, depth)
+            self.key(mover, dir, key, at)
                 .map_err(|e| e.with_context(Context::Key(dir.full_path(&key.name))))?;
         }
         Ok(())
@@ -244,7 +234,6 @@ impl Merge {
         dir: &Directory,
         key: &KeyHeader,
         at: usize,
-        depth: usize,
     ) -> Result<()> {
         let place = (at, key.name.clone());
         let found = self.items.remove(&place);
@@ -263,7 +252,14 @@ impl Merge {
                 Some(Item::Directory(sub)) => sub,
                 _ => self.out.mkdir_titled(at, &key.name, &key.title)?,
             };
-            self.directory(mover, &dir.subdir(&key.name)?, sub, depth + 1)?;
+            // A crafted file may have a directory in several places, or in
+            // itself.
+            if !self.entered.insert(key.seek_key.get()) {
+                return Err(Error::malformed(
+                    "a directory that is in the file twice, or inside itself",
+                ));
+            }
+            self.directory(mover, &dir.subdir(&key.name)?, sub)?;
             Item::Directory(sub)
         } else if matches!(
             key.class_name.as_str(),
@@ -399,7 +395,6 @@ impl Merge {
             }
             Some(all) => all,
             None => ntuple.insert(Box::new(Ntuple {
-                key: key.clone(),
                 seek_header: mover.header(&mut self.out, at, &anchor)?,
                 anchor: object,
                 checksum,
@@ -462,27 +457,21 @@ impl Merge {
         for (dir, name) in core::mem::take(&mut self.order) {
             match self.items.remove(&(dir, name.clone())) {
                 Some((_, Item::Tree(tree))) => self.out.put_dyn(dir, &name, &tree)?,
-                Some((_, Item::RNTuple(ntuple))) => self.write_ntuple(dir, *ntuple)?,
+                Some((_, Item::RNTuple(ntuple))) => self.write_ntuple(dir, &name, *ntuple)?,
                 _ => {}
             }
         }
         self.out.close()
     }
 
-    fn write_ntuple(&mut self, dir: usize, ntuple: Ntuple) -> Result<()> {
+    fn write_ntuple(&mut self, dir: usize, name: &str, ntuple: Ntuple) -> Result<()> {
         let footer = crate::ntuple::write::footer(ntuple.checksum, &ntuple.groups)?;
         let written: EnvelopeRecord = self.out.append_envelope(dir, &footer)?;
         let mut anchor = ntuple.anchor;
         rewrite_anchor(&mut anchor, ntuple.seek_header, written)?;
-        let key = KeyHeader {
-            cycle: 1,
-            ..ntuple.key
-        };
-        let key = self
-            .out
-            .copy_object(dir, &key, &anchor, Compression::NONE)?;
-        self.out.list_key(dir, key);
-        Ok(())
+        // Under a key of its own: that of the first file may be too short
+        // for where the file ends now.
+        self.out.put_anchor(dir, name, &anchor)
     }
 }
 

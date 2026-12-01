@@ -300,7 +300,7 @@ impl<'s> Encoder<'s> {
         }
         let version = i16::try_from(info.class_version())
             .map_err(|_| Error::malformed("class version out of range"))?;
-        let s = if version <= 1 && (FOREIGN.contains(&class) || is_tuple(class)) {
+        let s = if version <= 1 && (FOREIGN.contains(&class) || class.starts_with("pair<")) {
             let s = begin_object(w, 0);
             w.write_u32(info.checksum());
             s
@@ -619,22 +619,20 @@ impl<'s> Encoder<'s> {
         Ok(())
     }
 
-    /// A pair or a tuple of the class, as an object.
+    /// A pair of the class, as an object.
     fn tuple(&mut self, w: &mut WBuffer, class: &str, value: &Value) -> Result<()> {
-        let mut object = DynObject::new(class);
-        if class.starts_with("pair<") {
-            let [first, second] = two(value)?.map(Clone::clone);
-            object.set("first", first).set("second", second);
-        } else if let Some(tuple) = value.as_object() {
-            for (name, member) in tuple.own_members() {
-                object.set(name.clone(), member.clone());
-            }
-        } else {
-            return Err(invalid(format!(
-                "expected a {class}, found {}",
-                value.type_name()
-            )));
+        // ROOT does not find the description of a tuple in an object where
+        // the C++ library lays it out backwards.
+        if !class.starts_with("pair<") {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("writing a {class} in an object is not supported"),
+            ));
         }
+        let [first, second] = two(value)?.map(Clone::clone);
+        let object = DynObject::new(class)
+            .with("first", first)
+            .with("second", second);
         if let Some(value) = value.as_object() {
             self.mark_consumed(value);
         }
