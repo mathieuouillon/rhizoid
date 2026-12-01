@@ -210,7 +210,7 @@ fn what_is_written_is_read() {
 
 /// What ROOT prints of the file at `path`, if there is a ROOT; it must not
 /// complain of more than the dictionaries it has not. The file is closed
-/// before ROOT ends: earlier versions than 6.36 no longer have the
+/// before ROOT ends: versions before 6.42 may no longer have the
 /// descriptions by which to destroy objects then.
 fn root(path: &Path, body: &str) -> Option<String> {
     let root = std::env::var("RHIZOID_ROOT").ok()?;
@@ -260,6 +260,9 @@ struct Tupled {
     v: Vec<(i32, f32, u8)>,
 }
 
+/// A tuple in a pair: split in both.
+type Split = (i32, (i32, f32, u8));
+
 #[test]
 fn tuples_are_split_or_refused() {
     let path = std::env::temp_dir().join(format!("rhizoid-wsplit-t-{}.root", std::process::id()));
@@ -274,7 +277,6 @@ fn tuples_are_split_or_refused() {
             assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         }
         // Split, in a pair, a map, or an object that is.
-        type Split = (i32, (i32, f32, u8));
         file.tree_with::<(Split,)>("t", options())?.finish()?;
         file.tree_with::<(BTreeMap<i32, Split>,)>("u", options())?
             .finish()
