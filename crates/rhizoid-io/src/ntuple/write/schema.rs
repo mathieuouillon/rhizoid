@@ -294,9 +294,12 @@ fn ends(offsets: &[usize], items: usize, out: &mut Vec<u8>) -> Result<()> {
     if !ordered || offsets.last().is_some_and(|&last| last - first != items) || first != 0 {
         return Err(invalid("offsets that do not cover their items in order"));
     }
-    for &end in offsets.iter().skip(1) {
-        out.extend_from_slice(&(end as u64).to_le_bytes());
-    }
+    out.extend(
+        offsets
+            .iter()
+            .skip(1)
+            .flat_map(|&end| (end as u64).to_le_bytes()),
+    );
     Ok(())
 }
 

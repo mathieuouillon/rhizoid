@@ -293,48 +293,56 @@ fn encode_page(kind: u16, width: usize, le: &[u8]) -> Vec<u8> {
         }
         // A switch is stored as it is: its index, then its tag.
         kind::INT8 | kind::UINT8 | kind::CHAR | kind::SWITCH => le.to_vec(),
-        _ => {
-            let mut values = le.to_vec();
-            match kind {
-                kind::SPLIT_INT16 | kind::SPLIT_INT32 | kind::SPLIT_INT64 => {
-                    for e in values.chunks_exact_mut(width) {
-                        zigzag(e);
-                    }
-                }
-                kind::SPLIT_INDEX64 => {
-                    // Delta-encoded within the page.
-                    let mut prev = 0u64;
-                    for e in values.as_chunks_mut::<8>().0 {
-                        let v = u64::from_le_bytes(*e);
-                        *e = v.wrapping_sub(prev).to_le_bytes();
-                        prev = v;
-                    }
-                }
-                _ => {}
+        kind::SPLIT_INT16 => planes(&zigzag16(le)),
+        kind::SPLIT_INT32 => planes(&zigzag32(le)),
+        kind::SPLIT_INT64 => planes(&zigzag64(le)),
+        kind::SPLIT_INDEX64 => {
+            // Delta-encoded within the page.
+            let ends = le.as_chunks::<8>().0;
+            let mut steps = Vec::with_capacity(ends.len());
+            let mut prev = 0u64;
+            for e in ends {
+                let v = u64::from_le_bytes(*e);
+                steps.push(v.wrapping_sub(prev).to_le_bytes());
+                prev = v;
             }
-            // Byte-plane split: byte `b` of element `i` goes to `b·n + i`.
-            let mut out = vec![0u8; values.len()];
-            for (i, e) in values.chunks_exact(width).enumerate() {
-                for (b, &byte) in e.iter().enumerate() {
-                    out[b * n + i] = byte;
-                }
-            }
-            out
+            planes(&steps)
         }
+        _ => match width {
+            2 => planes(le.as_chunks::<2>().0),
+            4 => planes(le.as_chunks::<4>().0),
+            _ => planes(le.as_chunks::<8>().0),
+        },
     }
 }
 
-/// Zigzag-encodes a little-endian signed integer in place.
-fn zigzag(e: &mut [u8]) {
-    let bits = e.len() * 8;
-    let mut b = [0u8; 8];
-    b[..e.len()].copy_from_slice(e);
-    // Sign-extend to 64 bits, then encode in the element's width.
-    let shift = 64 - bits;
-    let v = (i64::from_le_bytes(b) << shift) >> shift;
-    let z = (v << 1) ^ (v >> 63);
-    e.copy_from_slice(&z.to_le_bytes()[..e.len()]);
+/// The byte-plane split: byte `b` of element `i` goes to `b·n + i`. A plane
+/// at a time, of elements of a fixed size, so that the loop is vectorised:
+/// this is much of the time of writing a column.
+fn planes<const S: usize>(elements: &[[u8; S]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(elements.len() * S);
+    for b in 0..S {
+        out.extend(elements.iter().map(|e| e[b]));
+    }
+    out
 }
+
+/// Zigzag-encoded little-endian signed integers.
+macro_rules! zigzag {
+    ($name:ident, $int:ty, $size:literal) => {
+        fn $name(le: &[u8]) -> Vec<[u8; $size]> {
+            let encode = |e: &[u8; $size]| {
+                let v = <$int>::from_le_bytes(*e);
+                ((v << 1) ^ (v >> (<$int>::BITS - 1))).to_le_bytes()
+            };
+            le.as_chunks::<$size>().0.iter().map(encode).collect()
+        }
+    };
+}
+
+zigzag!(zigzag16, i16, 2);
+zigzag!(zigzag32, i32, 4);
+zigzag!(zigzag64, i64, 8);
 
 /// An `RNTuple` being written, independent of its entry type.
 #[derive(Debug)]
@@ -1062,6 +1070,35 @@ mod tests {
         assert_eq!(
             decode(kind::SPLIT_INT16, 16, None, &page, 6).expect("decode"),
             Decoded::Values(Scalars::I16(i16s.to_vec()))
+        );
+        let i32s = [0i32, -1, 1, i32::MIN, i32::MAX, -70_000];
+        let page = encode_page(
+            kind::SPLIT_INT32,
+            4,
+            &le(&i32s, |x| x.to_le_bytes().to_vec()),
+        );
+        assert_eq!(
+            decode(kind::SPLIT_INT32, 32, None, &page, 6).expect("decode"),
+            Decoded::Values(Scalars::I32(i32s.to_vec()))
+        );
+        // Zigzag, then the first bytes of all, the second, …: 0, 1 and 2 here.
+        assert_eq!(page[..3], [0, 1, 2]);
+        let u16s = [0u16, 1, 258, u16::MAX];
+        let page = encode_page(
+            kind::SPLIT_UINT16,
+            2,
+            &le(&u16s, |x| x.to_le_bytes().to_vec()),
+        );
+        assert_eq!(page, [0, 1, 2, 255, 0, 0, 1, 255]);
+        let f32s = [0.25f32, -1.5, f32::MAX];
+        let page = encode_page(
+            kind::SPLIT_REAL32,
+            4,
+            &le(&f32s, |x| x.to_le_bytes().to_vec()),
+        );
+        assert_eq!(
+            decode(kind::SPLIT_REAL32, 32, None, &page, 3).expect("decode"),
+            Decoded::Values(Scalars::F32(f32s.to_vec()))
         );
         let i64s = [0i64, -1, i64::MIN, i64::MAX, 12345];
         let page = encode_page(
