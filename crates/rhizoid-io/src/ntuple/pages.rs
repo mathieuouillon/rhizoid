@@ -5,7 +5,7 @@
 //! integers), per-page delta (split offsets), bit packing (`Bit`,
 //! `Real32Trunc`, `Real32Quant`), and IEEE half precision (`Real16`).
 
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::{Scalar, Scalars};
 
 /// Column element types (the specification's codes).
@@ -88,10 +88,7 @@ pub(crate) enum Decoded {
 
 #[cold]
 fn short(n: usize, have: usize) -> Error {
-    Error::new(
-        ErrorKind::UnexpectedEof,
-        format!("a page of {n} elements has only {have} bytes"),
-    )
+    Error::unexpected_eof(format!("a page of {n} elements has only {have} bytes"))
 }
 
 /// An element of so many bytes, put together from its bytes' planes.
@@ -372,10 +369,9 @@ pub(crate) fn decode(
             )
         }
         other => {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("RNTuple column type {other:#04x}"),
-            ));
+            return Err(Error::unsupported(format!(
+                "RNTuple column type {other:#04x}"
+            )));
         }
     };
     Ok(Decoded::Values(v))
@@ -396,6 +392,7 @@ fn to_f64(q: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
 
     /// Planes of one element, of none and of a few, and too few bytes.
     #[test]

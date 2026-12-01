@@ -85,6 +85,7 @@ On a field:
 | `count = n` | a `Vec` of numbers stored as a `//[fN]` array; `n` is an earlier `i32` field, and is written as the length of the `Vec` |
 | `count = "nMuon"` | in a row: the counter branch of a `Vec` |
 | `std_string` | a `String` stored as `std::string` instead of `TString` |
+| `default` | in a row: `Default` when there is no such column |
 | `skip` | not stored; `Default` when read |
 
 Mistakes are compile errors at the place they are made, and all of them are
@@ -96,6 +97,17 @@ Numbers, `bool`, `String`, `[T; N]` of numbers, `Vec` of numbers, strings or
 classes, and other derived classes. A struct with members ROOT's class descriptions
 have no place for here, such as an enum, is a record of an `RNTuple`, and is refused
 elsewhere.
+
+## One layout a version
+
+A file describes a class once a version, so it has one layout for it. When the
+members change, change `version`: writing the new ones under the old number, in
+a file that has the old ones, is refused. Two structs that happen to share a name
+are two classes: name one of them with `class = "cal::Hit"`. A tree has one
+version of a class; an `RNTuple` describes its own fields, and has what it likes,
+though its classes are in the file for what is put, copied or merged later.
+
+What was removed from a file leaves its description there, and keeps its number.
 
 ## Reading other versions
 

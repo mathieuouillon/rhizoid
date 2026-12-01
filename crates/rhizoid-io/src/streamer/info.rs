@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::buffer::{RBuffer, WBuffer};
-use crate::core::error::{Context, Diagnostic, Error, ErrorKind, Result, ResultExt};
+use crate::core::error::{Context, Diagnostic, Error, Result, ResultExt};
 
+use super::decode::{split_args, split_template};
 use super::frame::{
     self, ClassMap, ClassTags, OnMismatch, TOBJECT_DEFAULT_BITS, Tag, begin_object, read_header,
     read_tag, read_tobject, write_tagged, write_tobject,
@@ -392,6 +393,18 @@ impl StreamerElement {
         &self.type_name
     }
 
+    /// The type with what its name leaves out: the length of an array, or
+    /// the member that counts it.
+    pub(crate) fn full_type(&self) -> String {
+        match &self.kind {
+            ElementKind::VarArray { count, .. } | ElementKind::Loop { count } => {
+                format!("{}[{count}]", self.type_name)
+            }
+            _ if self.array_length > 1 => format!("{}[{}]", self.type_name, self.array_length),
+            _ => self.type_name.clone(),
+        }
+    }
+
     /// ROOT's type code (`TStreamerElement::fType`), with `Bool_t` members
     /// stored as `kUChar` reported as `kBool`, as ROOT does.
     pub fn type_code(&self) -> i32 {
@@ -528,10 +541,7 @@ impl StreamerElement {
 
     fn decode(r: &mut RBuffer<'_>, class_name: &str) -> Result<Self> {
         let class = ElementClass::from_name(class_name).ok_or_else(|| {
-            Error::new(
-                ErrorKind::Unsupported,
-                format!("unknown streamer element class {class_name}"),
-            )
+            Error::unsupported(format!("unknown streamer element class {class_name}"))
         })?;
         let outer = read_header(r)?;
         let mut stl_version = 0;
@@ -888,6 +898,64 @@ pub(crate) fn pair_checksum(first: &str, second: &str) -> Option<u32> {
     Some(StreamerInfo::new_class(9, &class, 1, elements, |_, _| None).checksum)
 }
 
+/// Whether two C++ types are streamed alike. One type has several spellings
+/// (`long` and `Long64_t`), and the collections of one kind are stored alike.
+fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
+    const LISTS: [&str; 9] = [
+        "vector",
+        "list",
+        "deque",
+        "forward_list",
+        "set",
+        "multiset",
+        "unordered_set",
+        "unordered_multiset",
+        "ROOT::VecOps::RVec",
+    ];
+    const MAPS: [&str; 4] = ["map", "multimap", "unordered_map", "unordered_multimap"];
+    let plain = |s: &str| {
+        let s = s.trim().replace("std::", "");
+        s.strip_prefix("const ").unwrap_or(&s).trim().to_owned()
+    };
+    let (a, b) = (plain(a), plain(b));
+    let (a, b) = (a.as_str(), b.as_str());
+    if a.replace(' ', "") == b.replace(' ', "") {
+        return true;
+    }
+    let enumerator = |s: &str| {
+        Scalar::from_type_name(s).is_none()
+            && split_template(s).is_none()
+            && !matches!(s, "string" | "TString" | "size_t")
+            && !s.contains([' ', '*'])
+            && !is_class(s)
+    };
+    match (Scalar::from_type_name(a), Scalar::from_type_name(b)) {
+        (Some(a), Some(b)) => return a == b,
+        // Enums are stored as `int`.
+        (Some(Scalar::I32), None) => return enumerator(b),
+        (None, Some(Scalar::I32)) => return enumerator(a),
+        (Some(_), None) | (None, Some(_)) => return false,
+        (None, None) => {}
+    }
+    let (whole_a, whole_b) = (a, b);
+    let (Some((a, a_args)), Some((b, b_args))) = (split_template(a), split_template(b)) else {
+        return false;
+    };
+    // What follows the arguments: a pointer, or a class inside.
+    let rest = |s: &str| s.rsplit_once('>').map(|(_, rest)| rest.replace(' ', ""));
+    if rest(whole_a) != rest(whole_b) {
+        return false;
+    }
+    let both = |names: &[&str]| names.contains(&a) && names.contains(&b);
+    let (a_args, b_args) = (split_args(a_args), split_args(b_args));
+    (a == b || both(&LISTS) || both(&MAPS))
+        && a_args.len() == b_args.len()
+        && a_args
+            .iter()
+            .zip(b_args)
+            .all(|(a, b)| is_same_type(a, b, is_class))
+}
+
 /// The description of one version of a class (`TStreamerInfo`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamerInfo {
@@ -922,6 +990,53 @@ impl StreamerInfo {
     /// The members, bases first, in streaming order.
     pub fn elements(&self) -> &[StreamerElement] {
         &self.elements
+    }
+
+    /// Whether it is of the version of the class that `other` is of.
+    pub(crate) fn is_same_version(&self, other: &Self) -> bool {
+        self.class_name() == other.class_name() && self.class_version == other.class_version
+    }
+
+    /// Whether objects of this version and of `other` are the same bytes:
+    /// the same members, of the same types, in the same order. `is_class`
+    /// says which names are of classes: the others may be of enums.
+    pub(crate) fn is_laid_out_as(&self, other: &Self, is_class: &dyn Fn(&str) -> bool) -> bool {
+        self.first_difference(other, is_class).is_none()
+    }
+
+    /// Where the layouts first differ: the member of each, if it has one.
+    pub(crate) fn first_difference<'a>(
+        &'a self,
+        other: &'a Self,
+        is_class: &dyn Fn(&str) -> bool,
+    ) -> Option<(Option<&'a StreamerElement>, Option<&'a StreamerElement>)> {
+        use ElementKind as Kind;
+        let same = |a: &str, b: &str| is_same_type(a, b, is_class);
+        let alike = |a: &StreamerElement, b: &StreamerElement| {
+            let same_type = || same(&a.type_name, &b.type_name);
+            a.name() == b.name()
+                && a.array_length.max(1) == b.array_length.max(1)
+                && match (&a.kind, &b.kind) {
+                    // A base's part says its own version.
+                    (Kind::Base { .. }, Kind::Base { .. }) => true,
+                    (Kind::Stl { .. }, Kind::Stl { .. }) => same_type(),
+                    (
+                        Kind::Object | Kind::ObjectAny | Kind::ObjectPointer | Kind::Loop { .. },
+                        kind,
+                    ) => a.kind == *kind && same_type(),
+                    (kind, other) => kind == other,
+                }
+        };
+        let stored = |el: &&StreamerElement| el.class != ElementClass::Artificial;
+        let mut ours = self.elements.iter().filter(stored);
+        let mut theirs = other.elements.iter().filter(stored);
+        loop {
+            match (ours.next(), theirs.next()) {
+                (None, None) => return None,
+                (Some(a), Some(b)) if alike(a, b) => {}
+                differ => return Some(differ),
+            }
+        }
     }
 
     /// The class checksum as ROOT computes it from a description
@@ -1064,7 +1179,7 @@ impl StreamerInfo {
             w.write_string("")?;
             w.write_len32(
                 u32::try_from(self.elements.len())
-                    .map_err(|_| Error::malformed("too many elements"))?,
+                    .map_err(|_| Error::limit_exceeded("too many elements"))?,
             )?;
             w.write_i32(0);
             for e in &self.elements {
@@ -1170,7 +1285,9 @@ pub(crate) fn encode_list(infos: &[&StreamerInfo], origin: u32) -> Result<Vec<u8
     let s = begin_object(&mut w, 5);
     write_tobject(&mut w, 0, TOBJECT_DEFAULT_BITS);
     w.write_string("")?;
-    w.write_len32(u32::try_from(infos.len()).map_err(|_| Error::malformed("too many classes"))?)?;
+    w.write_len32(
+        u32::try_from(infos.len()).map_err(|_| Error::limit_exceeded("too many classes"))?,
+    )?;
     for info in infos {
         write_tagged(&mut w, &mut tags, "TStreamerInfo", |w, tags| {
             info.encode(w, tags)
@@ -1190,6 +1307,13 @@ pub(crate) fn append_to_list(old: &[u8], infos: &[&StreamerInfo], origin: u32) -
     if count & 0x4000_0000 == 0 {
         return Err(Error::malformed("StreamerInfo list without a byte count"));
     }
+    // What follows the list in its record (uproot leaves room for it to
+    // grow) is not the list's.
+    let len = (count & 0x3FFF_FFFF) as usize;
+    let old = len
+        .checked_add(4)
+        .and_then(|end| old.get(..end))
+        .ok_or_else(|| Error::malformed("StreamerInfo list longer than its record"))?;
     r.read_i16()?; // TList version
     read_tobject(&mut r)?;
     r.read_string()?; // fName
@@ -1197,11 +1321,12 @@ pub(crate) fn append_to_list(old: &[u8], infos: &[&StreamerInfo], origin: u32) -
     let n = r.read_u32()?;
     let mut w = WBuffer::with_origin(origin);
     w.write_bytes(old);
-    let added = u32::try_from(infos.len()).map_err(|_| Error::malformed("too many classes"))?;
+    let added =
+        u32::try_from(infos.len()).map_err(|_| Error::limit_exceeded("too many classes"))?;
     w.patch_u32(
         n_at,
         n.checked_add(added)
-            .ok_or_else(|| Error::malformed("too many classes"))?,
+            .ok_or_else(|| Error::limit_exceeded("too many classes"))?,
     )?;
     let mut tags = ClassTags::default();
     for info in infos {
@@ -1287,6 +1412,46 @@ impl StreamerSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
+
+    /// Types are compared by what is stored, not by how they are spelled.
+    #[test]
+    fn types_have_several_spellings() {
+        let is_class = |name: &str| name == "Hit";
+        let same = |a: &str, b: &str| {
+            let one = is_same_type(a, b, &is_class);
+            assert_eq!(one, is_same_type(b, a, &is_class), "{a} {b}");
+            one
+        };
+        for (a, b) in [
+            ("vector<long>", "std::vector<Long64_t>"),
+            ("vector<signed char>", "vector<Char_t>"),
+            ("map<int,unsigned long>", "map<Int_t, ULong64_t>"),
+            ("vector<pair<int,int8_t> >", "vector<pair<int,char>>"),
+            ("list<int>", "vector<int>"),
+            ("vector<Color>", "vector<int>"),
+            ("Tm<Long64_t>", "Tm<long long>"),
+            ("Hit*", "Hit *"),
+        ] {
+            assert!(same(a, b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("vector<int>", "vector<float>"),
+            ("vector<Double32_t>", "vector<double>"),
+            ("vector<Hit>", "vector<int>"),
+            ("vector<string>", "vector<int>"),
+            ("map<int,int>", "vector<int>"),
+            ("pair<int,int>", "pair<int,int,int>"),
+            ("A<int>", "B<int>"),
+            ("A<int>::B", "A<int>::C"),
+            ("vector<Hit*>", "vector<Hit>"),
+            ("vector<A<int>*>", "vector<A<int>>"),
+            ("vector<size_t>", "vector<int>"),
+            ("Hit", "Other"),
+        ] {
+            assert!(!same(a, b), "{a} {b}");
+        }
+    }
 
     /// Those ROOT 6.40 writes before the pairs of a collection.
     #[test]

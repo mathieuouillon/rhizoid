@@ -3,6 +3,8 @@
 //! objects, baskets kept in the tree object, offsets made from counts. The
 //! values are those the macro computes.
 
+#![cfg(feature = "derive")]
+
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
@@ -48,6 +50,8 @@ fn panic_with(name: &str, e: &rhizoid_io::Error) -> ! {
 /// Checks the numbers of a branch, entry by entry.
 fn check(tree: &Tree, name: &str, wanted: impl Fn(usize) -> Vec<f64>) {
     let found = entries(&read(tree, name));
+    let len = u64::try_from(found.len()).expect("small");
+    assert!(len > 0 && len == tree.len(), "{name}: {len} entries");
     for (e, found) in found.iter().enumerate() {
         let wanted = wanted(e);
         let near = |(a, b): (&f64, &f64)| (a - b).abs() <= 1e-3 * a.abs().max(1.0);
@@ -234,6 +238,13 @@ fn standard_collections() {
     }
 }
 
+#[derive(rhizoid_io::Root)]
+#[root(class = "TVector3", version = 3)]
+struct Vector {
+    #[root(rename = "fX")]
+    x: f64,
+}
+
 /// Objects of ROOT's own classes, split or not: `TBranchObject` too.
 #[test]
 fn objects_of_roots_classes() {
@@ -257,6 +268,15 @@ fn objects_of_roots_classes() {
             assert_eq!(member(object(item), "fZ"), [2.0]);
         }
     }
+    // As a list, in rows.
+    let rows = tree.rows_of::<(Vec<Vector>,)>(["cu"]).expect("rows");
+    for (e, row) in rows.enumerate() {
+        let xs: Vec<f64> = row.expect("a row").0.iter().map(|v| v.x).collect();
+        assert_eq!(xs, (0..e % 4).map(f).collect::<Vec<_>>());
+    }
+    // An array has a length of its own.
+    let mut rows = tree.rows_of::<([Vector; 2],)>(["cu"]).expect("rows");
+    assert!(rows.next().expect("a row").is_err());
     for name in ["lv", "lu"] {
         for (e, v) in objects(name).iter().enumerate() {
             assert_eq!(member(object(v), "fE"), [f(e + 3)], "{name}");
@@ -319,6 +339,24 @@ fn objects_under_keys() {
     );
     let matrix = file.get_dyn("mat").expect("mat");
     assert_eq!(member(&matrix, "fElements"), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+    // Member by member, or one by one.
+    for (name, holes) in [("together", false), ("apart", false), ("holed", true)] {
+        let array = file.get_dyn(name).expect(name);
+        let items = array
+            .get("fObjects")
+            .and_then(Value::as_list)
+            .expect("items");
+        let items: Vec<Option<[f64; 2]>> = items
+            .iter()
+            .map(|v| {
+                let item = v.as_object()?;
+                Some([member(item, "fX")[0], member(item, "fY")[0]])
+            })
+            .collect();
+        let wanted = (0..if holes { 4 } else { 5 })
+            .map(|k| (!holes || k % 2 == 1).then(|| [f(k), f(10 * k)]));
+        assert_eq!(items, wanted.collect::<Vec<_>>(), "{name}");
+    }
     assert_eq!(file.get::<Vec<i32>>("vi").expect("vi"), [1, 2, 3]);
     assert_eq!(file.get::<String>("text").expect("text").len(), 400);
     let process = file.get_dyn("ProcessID0").expect("a process ID");
@@ -394,6 +432,41 @@ fn offsets_from_counts() {
     }
 }
 
+/// Arrays behind pointers: a byte before them.
+#[test]
+fn offsets_of_arrays_behind_pointers() {
+    let tree = file("objects").tree("pointers").expect("tree");
+    check(&tree, "cc.fA", |e| {
+        (0..e % 4).map(|k| f(e) + f(k)).collect()
+    });
+    check(&tree, "cc.fD", |e| {
+        (0..e % 4).map(|k| f(e) - f(k)).collect()
+    });
+}
+
+/// An entry as long as a basket's offsets are many: they are still there.
+#[test]
+fn an_entry_as_long_as_the_offsets() {
+    let tree = file("layout").tree("exact").expect("tree");
+    let c = tree.column::<String>("c").expect("c").read(..).expect("c");
+    assert_eq!(c, ["e".repeat(995)]);
+}
+
+#[test]
+fn pointers_to_nothing() {
+    let tree = file("objects").tree("null").expect("tree");
+    let column = read(&tree, "a");
+    for e in 0..40 {
+        let v = column.get(e).expect("an entry");
+        if e % 2 == 1 {
+            assert!(v.is_null(), "{e} {v:?}");
+        } else {
+            assert_eq!(object(&v).class(), "Concrete");
+            assert_eq!(member(object(&v), "fX"), [f(e)]);
+        }
+    }
+}
+
 #[test]
 fn a_codec_to_each_branch() {
     let tree = file("layout").tree("codecs").expect("tree");
@@ -431,11 +504,26 @@ fn keys_of_any_name() {
     assert!(file.check().expect("check").is_ok());
 }
 
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("rhizoid-odd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        Self(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
 /// Copied, updated and (but for trees with baskets in their objects) merged.
 #[test]
 fn files_like_these_are_rewritten() {
-    let dir = std::env::temp_dir().join(format!("rhizoid-odd-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
+    let dir = Dir::new();
     let all: Vec<usize> = (0..100).collect();
     let check_all = |path: &Path| {
         let file = File::open(path).expect("open");
@@ -445,7 +533,7 @@ fn files_like_these_are_rewritten() {
         }
         check_tree(&file, "fast", &[all.clone(), all.clone()].concat());
     };
-    let copy = dir.join("copy.root");
+    let copy = dir.0.join("copy.root");
     rhizoid_io::compact(path("layout"), &copy).expect("compacted");
     check_all(&copy);
     rhizoid_io::update(&copy, |f| {
@@ -454,9 +542,9 @@ fn files_like_these_are_rewritten() {
     })
     .expect("updated");
     check_all(&copy);
-    let merged = dir.join("merged.root");
+    let merged = dir.0.join("merged.root");
     let e = rhizoid_io::merge([path("layout"), path("layout")], &merged).expect_err("kept");
-    assert!(e.to_string().contains("in the tree itself"), "{e}");
+    assert!(e.to_string().contains("in the tree's object"), "{e}");
     let leaves = [path("leaves"), path("leaves")];
     rhizoid_io::merge(&leaves, &merged).expect("merged");
     let file = File::open(&merged).expect("open");
@@ -469,5 +557,4 @@ fn files_like_these_are_rewritten() {
             assert_eq!(whole, [part.clone(), part].concat(), "{name} {}", b.name());
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
 }

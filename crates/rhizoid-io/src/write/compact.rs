@@ -12,7 +12,7 @@ use std::path::Path;
 
 use crate::compress::{self, Compression};
 use crate::core::buffer::RBuffer;
-use crate::core::error::{Context, Error, ErrorKind, Result};
+use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result};
 use crate::core::key::KeyHeader;
 use crate::file::{Directory, File};
 use crate::ntuple::format;
@@ -61,7 +61,8 @@ const BASKET_SEEKS: &str = "fBasketSeek";
 /// `InvalidInput` if `to` is `from`; those of [`File::open`] and of
 /// [`create`](crate::create); `Unsupported` for a tree or an `RNTuple`
 /// whose places in the file cannot all be found (a tree with baskets in
-/// another file, an `RNTuple` with attribute sets); `LimitExceeded` for a
+/// another file, an `RNTuple` with attribute sets) and for a file that was
+/// not closed; `LimitExceeded` for a
 /// record with a short key that would move past 2 GiB. On an error `to` is
 /// as it was.
 pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
@@ -70,13 +71,13 @@ pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
     if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
         && a == b
     {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
+        return Err(Error::invalid_input(
             "a file is compacted into another file, not into itself",
         ));
     }
     let file = File::open(from)?;
-    super::replace(to, |create| copy(&file, create))
+    let in_file = |e: Error| e.with_context(Context::file(from));
+    super::replace(to, |create| copy(&file, create).map_err(in_file))
 }
 
 /// Copies `file` into the file `create` makes with the options given to
@@ -89,13 +90,14 @@ pub(crate) fn copy(
     let options = WriteOptions::new()
         .title(file.title())
         .compression(Compression::try_from(header.compression_setting()).unwrap_or_default());
+    let mut mover = Mover::new(file)?;
     let mut out = create(options)?;
     // Every class description of the file goes with its records: which of
     // them the data inside baskets and pages needs is not looked into.
     let set = file.streamer_set()?;
     out.sources.push(std::sync::Arc::clone(&set));
     out.register_infos(&set.iter().cloned().collect::<Vec<_>>());
-    Mover::new(file)?.directory(&mut out, &file.root(), 0)?;
+    mover.directory(&mut out, &file.root(), 0)?;
     out.close()
 }
 
@@ -111,10 +113,6 @@ pub(super) struct Mover<'f> {
     entered: HashSet<u64>,
 }
 
-pub(super) fn unsupported(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::Unsupported, message)
-}
-
 /// Puts `bytes` at `at` in `buffer`.
 pub(super) fn put(buffer: &mut [u8], at: usize, bytes: &[u8]) -> Result<()> {
     buffer
@@ -126,6 +124,15 @@ pub(super) fn put(buffer: &mut [u8], at: usize, bytes: &[u8]) -> Result<()> {
 
 impl<'f> Mover<'f> {
     pub(super) fn new(file: &'f File) -> Result<Self> {
+        // A file whose keys alone are damaged is copied from what the records
+        // say; not one whose records, or class descriptions, are not whole.
+        let header = file.header();
+        let recovered = |d: &Diagnostic| d.kind() == DiagnosticKind::Recovered;
+        if (file.len() < header.end().get() || header.seek_info.get() == 0)
+            && file.diagnostics().iter().any(recovered)
+        {
+            return Err(super::not_closed());
+        }
         Ok(Self {
             file,
             records: file.records()?,
@@ -276,7 +283,9 @@ impl<'f> Mover<'f> {
         let mut places = Vec::new();
         for array in decoder.into_watched() {
             if array.scalar != Scalar::I64 {
-                return Err(unsupported("a tree whose basket places are not 64-bit"));
+                return Err(Error::unsupported(
+                    "a tree whose basket places are not 64-bit",
+                ));
             }
             places.extend((0..array.len).map(|i| array.at + 8 * i));
         }
@@ -295,7 +304,7 @@ impl<'f> Mover<'f> {
         let wanted: Vec<u64> = seeks.iter().copied().filter(|&seek| seek != 0).collect();
         for &seek in &wanted {
             if !self.is_record(seek) {
-                return Err(unsupported(format!(
+                return Err(Error::unsupported(format!(
                     "a tree with a basket at {seek}, where this file has no record \
                      (baskets in another file?)"
                 )));
@@ -331,10 +340,9 @@ impl<'f> Mover<'f> {
     /// Reads an envelope of `len` bytes stored as `nbytes` at `offset`.
     pub(super) fn envelope(&self, offset: u64, nbytes: u64, len: u64) -> Result<Vec<u8>> {
         if len > self.file.max_object_bytes() {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!("RNTuple metadata of {len} bytes"),
-            ));
+            return Err(Error::limit_exceeded(format!(
+                "RNTuple metadata of {len} bytes"
+            )));
         }
         let at = FileOffset::new(offset);
         let end = at
@@ -405,7 +413,7 @@ impl<'f> Mover<'f> {
             self.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
         let read = format::Footer::decode(&footer, checksum)?;
         if read.attribute_sets > 0 {
-            return Err(unsupported("an RNTuple with attribute sets"));
+            return Err(Error::unsupported("an RNTuple with attribute sets"));
         }
         let (seek_header, _) = self.record(out, dir, anchor.seek_header, None)?;
 

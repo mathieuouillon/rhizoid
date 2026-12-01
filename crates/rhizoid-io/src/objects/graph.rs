@@ -1,6 +1,6 @@
 //! Graphs as data: [`Graph`], [`GraphErrors`], [`GraphAsymErrors`].
 
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::{DynObject, FromDyn, RootClass, ToDyn, Value};
 
 /// The points of any graph, and what the model does not expose.
@@ -20,10 +20,9 @@ fn same_len(what: &str, n: usize, arrays: &[&[f64]]) -> Result<()> {
     if arrays.iter().all(|a| a.len() == n) {
         Ok(())
     } else {
-        Err(Error::new(
-            ErrorKind::InvalidInput,
-            format!("a {what} needs arrays of {n} values, one per point"),
-        ))
+        Err(Error::invalid_input(format!(
+            "a {what} needs arrays of {n} values, one per point"
+        )))
     }
 }
 

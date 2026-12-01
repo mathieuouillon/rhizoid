@@ -5,7 +5,7 @@
 
 use rhizoid_source::FileOffset;
 
-use super::error::{Context, Error, ErrorKind, Result};
+use super::error::{Context, Error, Result};
 
 /// A big-endian read cursor.
 ///
@@ -44,7 +44,7 @@ impl<'a> RBuffer<'a> {
         u32::try_from(self.pos)
             .ok()
             .and_then(|p| p.checked_add(self.origin))
-            .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "buffer position exceeds 32 bits"))
+            .ok_or_else(|| Error::limit_exceeded("buffer position exceeds 32 bits"))
     }
 
     /// Current position in `data`.
@@ -94,13 +94,10 @@ impl<'a> RBuffer<'a> {
 
     #[cold]
     fn eof(&self, needed: usize) -> Error {
-        let e = Error::new(
-            ErrorKind::UnexpectedEof,
-            format!(
-                "unexpected end of buffer (needed {needed}, had {})",
-                self.remaining()
-            ),
-        );
+        let e = Error::unexpected_eof(format!(
+            "unexpected end of buffer (needed {needed}, had {})",
+            self.remaining()
+        ));
         match self.here() {
             Some(o) => e.with_context(Context::Offset(o)),
             None => e,
@@ -206,12 +203,17 @@ impl<'a> RBuffer<'a> {
         Ok(String::from_utf8_lossy(self.read_string_bytes()?).into_owned())
     }
 
+    /// A count, or a length, of what is in memory.
+    pub(crate) fn read_count(&mut self, what: &'static str) -> Result<usize> {
+        usize::try_from(self.read_len32(what)?)
+            .map_err(|_| Error::malformed(format!("{what} does not fit in memory")))
+    }
+
     /// The bytes of a ROOT string.
     pub(crate) fn read_string_bytes(&mut self) -> Result<&'a [u8]> {
         let n = self.read_u8()?;
         let len = if n == 255 {
-            usize::try_from(self.read_len32("string length")?)
-                .map_err(|_| Error::malformed("string length does not fit in memory"))?
+            self.read_count("string length")?
         } else {
             usize::from(n)
         };
@@ -247,7 +249,7 @@ impl WBuffer {
         u32::try_from(self.data.len())
             .ok()
             .and_then(|p| p.checked_add(self.origin))
-            .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "object exceeds 4 GiB"))
+            .ok_or_else(|| Error::limit_exceeded("object exceeds 4 GiB"))
     }
 
     /// Overwrites four bytes at `at` (a position in this buffer).
@@ -309,12 +311,8 @@ impl WBuffer {
 
     /// Writes a length or count as a non-negative `i32`.
     pub(crate) fn write_len32(&mut self, v: u32) -> Result<()> {
-        let v = i32::try_from(v).map_err(|_| {
-            Error::new(
-                ErrorKind::LimitExceeded,
-                "value too large for a 32-bit field",
-            )
-        })?;
+        let v = i32::try_from(v)
+            .map_err(|_| Error::limit_exceeded("value too large for a 32-bit field"))?;
         self.write_i32(v);
         Ok(())
     }
@@ -322,13 +320,12 @@ impl WBuffer {
     /// Writes a file offset in 4 or 8 bytes.
     pub(crate) fn write_seek(&mut self, v: FileOffset, large: bool) -> Result<()> {
         if large {
-            let v = i64::try_from(v.get())
-                .map_err(|_| Error::new(ErrorKind::LimitExceeded, "offset too large"))?;
+            let v =
+                i64::try_from(v.get()).map_err(|_| Error::limit_exceeded("offset too large"))?;
             self.write_i64(v);
         } else {
-            let v = i32::try_from(v.get()).map_err(|_| {
-                Error::new(ErrorKind::LimitExceeded, "offset needs the 8-byte form")
-            })?;
+            let v = i32::try_from(v.get())
+                .map_err(|_| Error::limit_exceeded("offset needs the 8-byte form"))?;
             self.write_i32(v);
         }
         Ok(())
@@ -342,7 +339,7 @@ impl WBuffer {
             _ => {
                 self.write_u8(255);
                 let n = u32::try_from(bytes.len())
-                    .map_err(|_| Error::new(ErrorKind::LimitExceeded, "string too long"))?;
+                    .map_err(|_| Error::limit_exceeded("string too long"))?;
                 self.write_len32(n)?;
             }
         }
@@ -376,12 +373,7 @@ impl WBuffer {
         let count = u32::try_from(count)
             .ok()
             .filter(|c| *c < 0x3FFF_FFFE)
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::LimitExceeded,
-                    "object too large for a byte count",
-                )
-            })?;
+            .ok_or_else(|| Error::limit_exceeded("object too large for a byte count"))?;
         self.patch_u32(start, count | 0x4000_0000)
     }
 }
@@ -398,6 +390,7 @@ pub(crate) fn string_len(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
     use proptest::prelude::*;
 
     #[test]

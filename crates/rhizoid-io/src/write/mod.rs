@@ -1,6 +1,6 @@
 //! Writing files: [`FileWriter`], [`create`], [`update`].
 //!
-//! Objects are written with [`put`](FileWriter::put), flat trees with
+//! Objects are written with [`put`](FileWriter::put), trees with
 //! [`tree`](FileWriter::tree), `RNTuple`s with [`rntuple`](FileWriter::rntuple),
 //! into the root directory or a subdirectory ([`mkdir`](FileWriter::mkdir)).
 //! [`update`] adds to an existing file with one commit point: the file
@@ -22,21 +22,22 @@ pub use columns::ColumnWriter;
 pub use compact::compact;
 #[cfg(feature = "_fuzz")]
 pub(crate) use compact::copy;
-pub(crate) use merge::baskets_of;
 #[cfg(feature = "_fuzz")]
 pub(crate) use merge::twice;
 pub use merge::{MergeOptions, Repeated, merge};
 pub use scope::{DirWriter, FileWriter, create, update};
 pub use update::UpdateOptions;
 
+use crate::class;
 use crate::compress::{self, Compression};
 use crate::core::buffer::WBuffer;
 use crate::core::directory::{
     DirectoryRecord, FreeSegment, encode_free_list, encode_key_list, free_list_len,
 };
-use crate::core::error::{Error, ErrorKind, Result, at_path};
+use crate::core::error::{Context, Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
+use crate::core::names;
 use crate::core::time::{Datime, Uuid};
 use crate::ntuple::write::NTupleState;
 use crate::streamer::{self, DynObject, Encoder, StreamerInfo, StreamerSet, Value};
@@ -80,10 +81,13 @@ pub enum IfExists {
     #[default]
     Refuse,
     /// Extend it: the new entries follow its own. It must have the same
-    /// branches or fields.
+    /// branches or fields, and have been there when the update began: what
+    /// the update itself wrote is not extended (`AlreadyExists`). One that
+    /// is not there is written as new.
     Extend,
     /// Add these branches to it, for the entries it has: as many must be
-    /// written. An `RNTuple` has no such thing (`Unsupported`).
+    /// written. It must have been there when the update began (`NotFound`,
+    /// `AlreadyExists`). An `RNTuple` has no such thing (`Unsupported`).
     AddBranches,
 }
 
@@ -108,7 +112,8 @@ impl WriteOptions {
     ///
     /// # Errors
     ///
-    /// I/O errors creating or writing the file.
+    /// I/O errors creating or writing the file; `Io` if another writer holds
+    /// it, which is then left as it is.
     pub fn create(self, path: impl AsRef<Path>) -> Result<FileWriter> {
         WritableFile::create(path.as_ref(), self).map(FileWriter::from_file)
     }
@@ -170,6 +175,8 @@ pub(crate) struct DirState {
     pub(crate) dirty: bool,
     /// Created by this session (its records are not yet referenced).
     pub(crate) new: bool,
+    /// Removed by this session: nothing more is written into it.
+    pub(crate) gone: bool,
 }
 
 impl DirState {
@@ -191,6 +198,8 @@ impl DirState {
 /// no I/O.
 pub(crate) struct WritableFile {
     sink: Box<dyn WriteAt>,
+    /// The file it is, for the errors of the sink.
+    file: Option<Context>,
     options: WriteOptions,
     name: String,
     end: FileOffset,
@@ -200,12 +209,16 @@ pub(crate) struct WritableFile {
     classes: Vec<String>,
     /// The descriptions objects were written with.
     infos: Vec<Arc<StreamerInfo>>,
+    /// Those of the records of `RNTuple`s.
+    records: Vec<Arc<StreamerInfo>>,
     /// The descriptions of the files objects were read from.
     sources: Vec<Arc<StreamerSet>>,
     /// Trees whose writers were dropped unfinished, finished at close.
     pending: Vec<TreeState>,
     /// The same for `RNTuple`s.
     pending_ntuples: Vec<NTupleState>,
+    /// The trees and the `RNTuple`s being written, by directory and name.
+    open: Vec<(usize, String)>,
     /// The file as it was, in update mode.
     update: Option<Box<update::UpdateState>>,
     /// The file created at a path, locked until it is closed.
@@ -223,14 +236,41 @@ impl fmt::Debug for WritableFile {
 }
 
 fn invalid_path(name: &str) -> Error {
-    Error::new(ErrorKind::InvalidPath, format!("invalid key name `{name}`"))
+    Error::invalid_path(format!("invalid key name `{name}`"))
 }
 
-fn check_name(name: &str) -> Result<()> {
+/// The error of a tree or an `RNTuple` of which a cluster was not written.
+#[cold]
+pub(crate) fn incomplete(what: &str, name: &str) -> Error {
+    Error::invalid_input(format!(
+        "{what} `{name}`: a cluster was not written (its error was returned then), and what \
+         is there is not whole"
+    ))
+}
+
+/// The error of a file that was not closed.
+#[cold]
+fn not_closed() -> Error {
+    Error::unsupported(
+        "the file was not closed, or is damaged, and is not written from: `File::open` recovers \
+         it, to read its objects and rows and write them to a new file",
+    )
+}
+
+/// Refuses a name that no key can have.
+pub(crate) fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name.contains(['/', ';']) {
         return Err(invalid_path(name));
     }
     Ok(())
+}
+
+/// The cycle of what is written over `newest`, the newest of its name.
+fn cycle_after(newest: Option<&KeyHeader>) -> Result<i16> {
+    newest
+        .map_or(0, |key| key.cycle)
+        .checked_add(1)
+        .ok_or_else(|| Error::limit_exceeded("too many cycles"))
 }
 
 fn file_name(path: &Path) -> String {
@@ -250,7 +290,7 @@ fn create_locked(path: &Path) -> Result<std::fs::File> {
         .open(path)
         .map_err(created)?;
     if matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
-        return Err(update::locked());
+        return Err(update::locked(path));
     }
     if f.metadata().map_err(created)?.len() > 0 {
         f.set_len(0).map_err(created)?;
@@ -286,7 +326,9 @@ fn replace(
             let sink = sink
                 .take()
                 .ok_or_else(|| Error::malformed("a file made twice"))?;
-            WritableFile::to_sink(Box::new(sink), name.clone(), options)
+            let mut file = WritableFile::to_sink(Box::new(sink), name.clone(), options)?;
+            file.file = Some(Context::file(to));
+            Ok(file)
         })?;
         f.sync_all()?;
         Ok(f.metadata()?.len())
@@ -310,6 +352,7 @@ impl WritableFile {
         let lock = update::LockGuard(create_locked(path)?);
         let sink = lock.0.try_clone()?;
         let mut file = Self::to_sink(Box::new(sink), file_name(path), options)?;
+        file.file = Some(Context::file(path));
         file.lock = Some(lock);
         Ok(file)
     }
@@ -332,7 +375,7 @@ impl WritableFile {
         sink: Box<dyn WriteAt>,
         options: UpdateOptions,
     ) -> Result<Self> {
-        let reader = update::strict().open_source(source)?;
+        let reader = update::reader(source)?;
         update::open_sink(reader, sink, options, false)
     }
 
@@ -362,7 +405,7 @@ impl WritableFile {
         let named_len = crate::core::buffer::string_len(&name)
             + crate::core::buffer::string_len(&options.title);
         let obj_len = u32::try_from(named_len + DirectoryRecord::LEN)
-            .map_err(|_| Error::malformed("file name too long"))?;
+            .map_err(|_| Error::limit_exceeded("file name too long"))?;
         let key = KeyHeader::for_record(
             KeyForm::ByPosition,
             begin,
@@ -376,11 +419,11 @@ impl WritableFile {
             now,
         )?;
         let nbytes_name = u32::from(key.key_len)
-            + u32::try_from(named_len).map_err(|_| Error::malformed("name too long"))?;
+            + u32::try_from(named_len).map_err(|_| Error::limit_exceeded("name too long"))?;
         let record = DirectoryRecord::new(now, nbytes_name, begin, FileOffset::new(0), uuid);
         let end = begin
             .checked_add(u64::from(key.nbytes))
-            .ok_or_else(|| Error::malformed("file key too large"))?;
+            .ok_or_else(|| Error::limit_exceeded("file key too large"))?;
         let root = DirState {
             name: name.clone(),
             title: options.title.clone(),
@@ -390,9 +433,11 @@ impl WritableFile {
             keys: Vec::new(),
             dirty: true,
             new: true,
+            gone: false,
         };
         let mut file = Self {
             sink,
+            file: None,
             options,
             name,
             end,
@@ -401,9 +446,11 @@ impl WritableFile {
             dirs: vec![root],
             classes: Vec::new(),
             infos: Vec::new(),
+            records: Vec::new(),
             sources: Vec::new(),
             pending: Vec::new(),
             pending_ntuples: Vec::new(),
+            open: Vec::new(),
             update: None,
             lock: None,
         };
@@ -414,9 +461,23 @@ impl WritableFile {
         file.dirs[0].record.encode(&mut w)?;
         // Header first with placeholders, rewritten at close.
         let header = file.header(FileOffset::new(0), 0, FileOffset::new(0), 0, 0)?;
-        file.sink.write_all_at(FileOffset::new(0), &header)?;
-        file.sink.write_all_at(begin, &w.into_inner())?;
+        file.write_out(FileOffset::new(0), &header)?;
+        file.write_out(begin, &w.into_inner())?;
         Ok(file)
+    }
+
+    /// Writes into the sink; an error names the file.
+    fn write_out(&mut self, at: FileOffset, bytes: &[u8]) -> Result<()> {
+        let written = self.sink.write_all_at(at, bytes);
+        self.named(written)
+    }
+
+    /// The result of the sink; an error names the file.
+    fn named(&self, done: std::io::Result<()>) -> Result<()> {
+        done.map_err(|e| match &self.file {
+            Some(file) => Error::from(e).with_context(file.clone()),
+            None => e.into(),
+        })
     }
 
     fn header(
@@ -470,34 +531,66 @@ impl WritableFile {
         Ok(at)
     }
 
+    /// The directory a path from `from` names, which must be there.
+    pub(crate) fn find_dir(&mut self, from: usize, path: &str) -> Result<usize> {
+        self.check_dir(from)?;
+        let mut at = from;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            check_name(part)?;
+            at = self.existing_dir(at, part)?.ok_or_else(|| {
+                let dirs = self.keys(at).filter(|k| k.is_directory());
+                let dirs = dirs.map(|k| k.name.as_str());
+                Error::not_found(format!(
+                    "no directory `{}`{}",
+                    self.path(at, part),
+                    names::instead(part, dirs)
+                ))
+            })?;
+        }
+        Ok(at)
+    }
+
     /// The subdirectory `name` of directory `parent`: loaded, found in the
     /// file (update mode), or created.
     fn child_dir(&mut self, parent: usize, name: &str) -> Result<usize> {
-        if let Some(i) = self
-            .dirs
-            .iter()
-            .position(|d| d.parent == Some(parent) && d.name == name)
-        {
-            return Ok(i);
+        self.check_dir(parent)?;
+        self.check_open(parent, name)?;
+        match self.existing_dir(parent, name)? {
+            Some(dir) => Ok(dir),
+            None => self.new_dir(parent, name, ""),
         }
-        let existing = self.dirs[parent]
-            .keys
-            .iter()
-            .filter(|k| k.name == name)
-            .max_by_key(|k| k.cycle)
-            .cloned();
-        if let Some(key) = existing {
-            if key.class_name != DIRECTORY_CLASS && key.class_name != "TDirectoryFile" {
-                return Err(Error::new(
-                    ErrorKind::ClassMismatch,
-                    format!("`{name}` is a {}, not a directory", key.class_name),
-                ));
-            }
-            let state = update::load_dir(self, parent, &key)?;
-            self.dirs.push(state);
-            return Ok(self.dirs.len() - 1);
+    }
+
+    /// The same, if it is there.
+    fn existing_dir(&mut self, parent: usize, name: &str) -> Result<Option<usize>> {
+        let loaded = |d: &DirState| d.parent == Some(parent) && d.name == name && !d.gone;
+        if let Some(i) = self.dirs.iter().position(loaded) {
+            return Ok(Some(i));
         }
-        self.new_dir(parent, name, "")
+        let Some(key) = self.find_key(parent, name).cloned() else {
+            return Ok(None);
+        };
+        if !key.is_directory() {
+            return Err(Error::class_mismatch(format!(
+                "`{}` is a {}, not a directory",
+                self.path(parent, name),
+                key.class_name
+            )));
+        }
+        let state = update::load_dir(self, parent, &key)?;
+        self.dirs.push(state);
+        Ok(Some(self.dirs.len() - 1))
+    }
+
+    /// Refuses a directory that was removed.
+    pub(crate) fn check_dir(&self, dir: usize) -> Result<()> {
+        if self.dirs[dir].gone {
+            return Err(Error::invalid_input(format!(
+                "directory `{}` was removed in this session",
+                self.dir_path(dir)
+            )));
+        }
+        Ok(())
     }
 
     /// A new subdirectory `name` of `parent`, with a title.
@@ -518,13 +611,10 @@ impl WritableFile {
     fn moved_key(&self, dir: usize, key: &KeyHeader) -> Result<KeyHeader> {
         let pdir = self.dirs[dir].record.seek_dir;
         if !key.is_large() && (self.end.is_large() || pdir.is_large()) {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!(
-                    "the record of `{}` has a short key, and cannot move past 2 GiB",
-                    key.name
-                ),
-            ));
+            return Err(Error::limit_exceeded(format!(
+                "the record of `{}` has a short key, and cannot move past 2 GiB",
+                key.name
+            )));
         }
         Ok(KeyHeader {
             seek_key: self.end,
@@ -575,7 +665,7 @@ impl WritableFile {
         object: &[u8],
         compression: Compression,
     ) -> Result<KeyHeader> {
-        let too_large = || Error::new(ErrorKind::LimitExceeded, "object too large");
+        let too_large = || Error::limit_exceeded("object too large");
         let stored = compress::compress(compression, object)?;
         let data = stored.as_deref().unwrap_or(object);
         let mut key = self.moved_key(dir, key)?;
@@ -587,10 +677,10 @@ impl WritableFile {
         let mut w = WBuffer::new();
         key.encode(&mut w)?;
         if w.len() != usize::from(key.key_len) {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("the key of `{}` holds more than a key", key.name),
-            ));
+            return Err(Error::unsupported(format!(
+                "the key of `{}` holds more than a key",
+                key.name
+            )));
         }
         w.write_bytes(data);
         self.write_at_end(&w.into_inner(), key.nbytes)?;
@@ -642,16 +732,17 @@ impl WritableFile {
             keys: Vec::new(),
             dirty: true,
             new: true,
+            gone: false,
         });
         Ok(self.dirs.len() - 1)
     }
 
     fn write_at_end(&mut self, bytes: &[u8], nbytes: u32) -> Result<()> {
-        self.sink.write_all_at(self.end, bytes)?;
+        self.write_out(self.end, bytes)?;
         self.end = self
             .end
             .checked_add(u64::from(nbytes))
-            .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "file too large"))?;
+            .ok_or_else(|| Error::limit_exceeded("file too large"))?;
         Ok(())
     }
 
@@ -705,6 +796,16 @@ impl WritableFile {
         }
     }
 
+    /// Replaces a key by the one just written, which goes on from it: what
+    /// the old one lists is kept.
+    pub(crate) fn continue_key(&mut self, dir: usize, old: &KeyHeader) {
+        let at = self.dirs[dir].keys.last().map(|k| k.seek_key);
+        if let (Some(u), Some(at)) = (self.update.as_mut(), at) {
+            u.continued.push((at, old.clone()));
+        }
+        self.drop_key(dir, old);
+    }
+
     /// Whether this file is an update of an existing one.
     pub(crate) fn is_update(&self) -> bool {
         self.update.is_some()
@@ -721,6 +822,18 @@ impl WritableFile {
             ),
         };
         check_name(base)?;
+        self.check_dir(dir)?;
+        let path = self.path(dir, base);
+        let within = format!("{path}/");
+        let under = |file: &Self, d: usize| format!("{}/", file.dir_path(d)).starts_with(&within);
+        if let Some((d, n)) =
+            (self.open.iter()).find(|(d, n)| (*d == dir && n == base) || under(self, *d))
+        {
+            return Err(Error::invalid_input(format!(
+                "{}, and is not removed",
+                self.being_written(*d, n)
+            )));
+        }
         let (doomed, kept): (Vec<KeyHeader>, Vec<KeyHeader>) = self.dirs[dir]
             .keys
             .iter()
@@ -728,10 +841,15 @@ impl WritableFile {
             .cloned()
             .partition(|k| cycle.is_none_or(|c| k.cycle.unsigned_abs() == c));
         if doomed.is_empty() {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                format!("no key `{name}` to remove"),
-            ));
+            let message = if let Some(cycle) = cycle.filter(|_| !kept.is_empty()) {
+                let there: Vec<String> = kept.iter().map(|k| k.cycle.to_string()).collect();
+                let there = there.join(", ");
+                format!("no cycle {cycle} of `{path}` to remove; there is {there}")
+            } else {
+                let there = self.keys(dir).map(|k| k.name.as_str());
+                format!("no key `{path}` to remove{}", names::instead(base, there))
+            };
+            return Err(Error::not_found(message));
         }
         // What the removed keys refer to, less what the cycles that stay
         // share with them (ROOT keeps a tree's last cycle as a backup, on
@@ -747,10 +865,99 @@ impl WritableFile {
         for key in &doomed {
             self.drop_key(dir, key);
         }
+        // What was loaded of a directory goes with it.
+        if doomed.iter().any(KeyHeader::is_directory) {
+            for d in 0..self.dirs.len() {
+                if self.dirs[d].parent.is_some() && under(self, d) {
+                    self.dirs[d].gone = true;
+                }
+            }
+        }
         if let Some(u) = self.update.as_mut() {
             u.freed.extend(freed);
         }
         Ok(())
+    }
+
+    /// Takes a name for a writer, until [`close_name`](Self::close_name).
+    pub(crate) fn open_name(&mut self, dir: usize, name: &str) {
+        self.open.push((dir, name.to_owned()));
+    }
+
+    /// Gives back the name of a writer that is finished.
+    pub(crate) fn close_name(&mut self, dir: usize, name: &str) {
+        if let Some(i) = self.open.iter().position(|(d, n)| *d == dir && n == name) {
+            self.open.swap_remove(i);
+        }
+    }
+
+    /// Refuses a name that a writer of this session has.
+    pub(crate) fn check_open(&self, dir: usize, name: &str) -> Result<()> {
+        if self.open.iter().any(|(d, n)| *d == dir && n == name) {
+            return Err(Error::already_exists(self.being_written(dir, name))
+                .naming(Context::Key(self.path(dir, name))));
+        }
+        Ok(())
+    }
+
+    /// What to say of a name that a writer has.
+    #[cold]
+    fn being_written(&self, dir: usize, name: &str) -> String {
+        let path = self.path(dir, name);
+        let dropped = self.pending.iter().any(|t| t.is(dir, name))
+            || self.pending_ntuples.iter().any(|t| t.is(dir, name));
+        if dropped {
+            format!(
+                "`{path}` is being written in this session (its writer was dropped: the file \
+                 finishes it when it closes)"
+            )
+        } else {
+            format!("`{path}` is being written in this session")
+        }
+    }
+
+    /// The error for a name that a tree or an `RNTuple` cannot have.
+    #[cold]
+    pub(crate) fn taken(&self, dir: usize, key: &KeyHeader, class: &str, how: IfExists) -> Error {
+        let (name, there) = (self.path(dir, &key.name), &key.class_name);
+        let old = self.is_old(key.seek_key);
+        let message = if there != class {
+            format!("`{name}` is there already, a {there}, not a {class}")
+        } else if how == IfExists::Refuse && old {
+            format!(
+                "`{name}` is there already, a {there}; `if_exists` in its options says to extend it"
+            )
+        } else if how == IfExists::Refuse {
+            format!("`{name}` is there already, a {there}")
+        } else {
+            format!(
+                "`{name}` was written in this session, and only what the file had before can be \
+                 extended: fill it before it is finished, or extend it in another update"
+            )
+        };
+        Error::already_exists(message).naming(Context::Key(name))
+    }
+
+    /// The keys of a directory.
+    pub(crate) fn keys(&self, dir: usize) -> impl Iterator<Item = &KeyHeader> {
+        self.dirs[dir].keys.iter()
+    }
+
+    /// The result of writing what has a name in a directory: an error says
+    /// its path, unless it is that the name is not one.
+    pub(crate) fn of_key<T>(&self, dir: usize, name: &str, done: Result<T>) -> Result<T> {
+        done.map_err(|e| match e.kind() {
+            ErrorKind::InvalidPath => e,
+            _ => e.with_context(Context::Key(self.path(dir, name))),
+        })
+    }
+
+    /// The path of what has a name in a directory.
+    pub(crate) fn path(&self, dir: usize, name: &str) -> String {
+        match self.dir_path(dir) {
+            p if p.is_empty() => name.to_owned(),
+            p => format!("{p}/{name}"),
+        }
     }
 
     /// The reader of the file as it was, in update mode.
@@ -766,7 +973,75 @@ impl WritableFile {
         self.pending_ntuples.push(ntuple);
     }
 
-    /// Registers descriptions of classes split into branches, for the
+    /// The descriptions of the version of the class that `info` is of, those
+    /// of the file as it was first: the first is what objects are read with.
+    fn described<'s>(
+        &'s self,
+        old: Option<&'s Arc<StreamerSet>>,
+        info: &'s StreamerInfo,
+    ) -> impl Iterator<Item = &'s Arc<StreamerInfo>> {
+        let old = old.into_iter().flat_map(|set| set.iter());
+        old.chain(&self.infos).filter(|i| i.is_same_version(info))
+    }
+
+    fn old_infos(&self) -> Result<Option<Arc<StreamerSet>>> {
+        self.reader().map(crate::File::streamer_set).transpose()
+    }
+
+    /// Refuses to write objects by a description of a version of a class
+    /// that the file has in another layout. Members may be of enums, of
+    /// which the file has only the name, where objects are `split`.
+    pub(crate) fn check_infos(&self, infos: &[Arc<StreamerInfo>], split: bool) -> Result<()> {
+        let old = self.old_infos()?;
+        let is_class = |name: &str| {
+            let mut sets = self.sources.iter().chain(&old).map(AsRef::as_ref);
+            let mut infos = self.infos.iter().chain(infos);
+            !split
+                || streamer::builtin().latest(name).is_some()
+                || sets.any(|set| set.latest(name).is_some())
+                || infos.any(|i| i.class_name() == name)
+        };
+        for info in infos {
+            let first = self.described(old.as_ref(), info).next();
+            if let Some(first) = first.filter(|i| !i.is_laid_out_as(info, &is_class)) {
+                return Err(class::two_layouts(first, info));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses to copy records described by `set`, of which one is of a
+    /// version of a class that the file describes otherwise. What is copied
+    /// is not looked into: its description is the same, to the checksum.
+    pub(super) fn check_copied(&self, set: &StreamerSet) -> Result<()> {
+        let old = self.old_infos()?;
+        for info in set.iter() {
+            // Of several, objects are read with the first.
+            let theirs = set.iter().find(|i| i.is_same_version(info));
+            let ours = self.described(old.as_ref(), info).next();
+            if let (Some(ours), Some(theirs)) = (ours, theirs)
+                && ours.checksum() != theirs.checksum()
+            {
+                return Err(Error::unsupported(format!(
+                    "class {} version {} is described otherwise here already, or a base of it \
+                     is: what is copied keeps its bytes, so it is not copied; read it, and write \
+                     it again",
+                    info.class_name(),
+                    info.class_version()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Registers the descriptions of the records of an `RNTuple`, which
+    /// describes its fields itself: for ROOT, unless the file has others of
+    /// these versions.
+    pub(crate) fn register_records(&mut self, infos: &[Arc<StreamerInfo>]) {
+        self.records.extend(infos.iter().cloned());
+    }
+
+    /// Registers the descriptions of classes written, for the
     /// `StreamerInfo` record.
     pub(crate) fn register_infos(&mut self, infos: &[Arc<StreamerInfo>]) {
         for i in infos {
@@ -776,7 +1051,7 @@ impl WritableFile {
             if !self
                 .infos
                 .iter()
-                .any(|j| j.class_name() == i.class_name() && j.class_version() == i.class_version())
+                .any(|j| j.is_same_version(i) && j.checksum() == i.checksum())
             {
                 self.infos.push(Arc::clone(i));
             }
@@ -792,8 +1067,8 @@ impl WritableFile {
     /// holding `stored` as is, with `ObjLen` = `obj_len`. Returns where
     /// `stored` starts.
     pub(crate) fn append_blob(&mut self, dir: usize, stored: &[u8], obj_len: u32) -> Result<u64> {
-        let data_len = u32::try_from(stored.len())
-            .map_err(|_| Error::new(ErrorKind::LimitExceeded, "blob too large"))?;
+        let data_len =
+            u32::try_from(stored.len()).map_err(|_| Error::limit_exceeded("blob too large"))?;
         let key = KeyHeader::for_record(
             KeyForm::AlwaysLarge,
             self.end,
@@ -824,7 +1099,7 @@ impl WritableFile {
         let stored = compress::compress_basket(self.options.compression, envelope)?;
         let stored = stored.as_deref().unwrap_or(envelope);
         let len = u32::try_from(envelope.len())
-            .map_err(|_| Error::new(ErrorKind::LimitExceeded, "envelope too large"))?;
+            .map_err(|_| Error::limit_exceeded("envelope too large"))?;
         let offset = self.append_blob(dir, stored, len)?;
         Ok(EnvelopeRecord {
             offset,
@@ -848,15 +1123,7 @@ impl WritableFile {
     }
 
     pub(super) fn next_cycle(&self, dir: usize, name: &str) -> Result<i16> {
-        self.dirs[dir]
-            .keys
-            .iter()
-            .filter(|k| k.name == name)
-            .map(|k| k.cycle)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "too many cycles"))
+        cycle_after(self.find_key(dir, name))
     }
 
     /// Appends a basket: a large key with the basket header, then
@@ -871,11 +1138,13 @@ impl WritableFile {
         (nev_buf, nev_buf_size): (i32, i32),
         compression: Compression,
     ) -> Result<BasketRecord> {
-        let too_large = || Error::new(ErrorKind::LimitExceeded, "basket too large");
+        let too_large = || Error::limit_exceeded("basket too large");
         let key_len = u16::try_from(KeyHeader::encoded_len("TBasket", branch, tree, true))
             .ok()
             .and_then(|k| k.checked_add(BASKET_HEADER_LEN))
-            .ok_or_else(|| Error::malformed("key header too long"))?;
+            .ok_or_else(|| {
+                Error::limit_exceeded("a name, a title and a class too long for a key")
+            })?;
         let mut object = Vec::with_capacity(data.len() + starts.map_or(0, |s| 4 * (s.len() + 2)));
         object.extend_from_slice(data);
         let last = i32::try_from(usize::from(key_len) + data.len()).map_err(|_| too_large())?;
@@ -930,40 +1199,44 @@ impl WritableFile {
 
     pub(crate) fn put_dyn(&mut self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
         check_name(name)?;
+        self.check_dir(dir)?;
+        self.check_open(dir, name)?;
+        // A directory would be out of reach behind an object of its name.
+        let newest = self.find_key(dir, name);
+        if newest.is_some_and(KeyHeader::is_directory) {
+            return Err(Error::already_exists(format!(
+                "`{}` is there already, a directory",
+                self.path(dir, name)
+            )));
+        }
+        let cycle = cycle_after(newest)?;
         let class = object.class();
         let title = object
             .get("fTitle")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let key_len = KeyHeader::encoded_len(class, name, title, self.end.is_large());
-        let mut w = WBuffer::with_origin(
-            u32::try_from(key_len).map_err(|_| Error::malformed("key header too long"))?,
-        );
+        let mut w = WBuffer::with_origin(u32::try_from(key_len).map_err(|_| {
+            Error::limit_exceeded("a name, a title and a class too long for a key")
+        })?);
         let mut encoder = Encoder::new(streamer::builtin());
         encoder
             .top(&mut w, object)
-            .map_err(|e| e.with_context(crate::Context::Key(name.to_owned())))?;
+            .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
         let used = encoder.into_used();
+        self.check_infos(&used.infos, false)
+            .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
         for c in used.classes {
             if !self.classes.contains(&c) {
                 self.classes.push(c);
             }
         }
-        for i in used.infos {
-            if !self
-                .infos
-                .iter()
-                .any(|j| j.class_name() == i.class_name() && j.class_version() == i.class_version())
-            {
-                self.infos.push(i);
-            }
-        }
+        self.register_infos(&used.infos);
         if let Some(s) = used.source
             && !self.sources.iter().any(|t| Arc::ptr_eq(&s, t))
         {
             self.sources.push(s);
         }
-        let cycle = self.next_cycle(dir, name)?;
         let compression = self.options.compression;
         let key =
             self.append_record(dir, class, name, title, &w.into_inner(), compression, cycle)?;
@@ -1012,10 +1285,10 @@ impl WritableFile {
     ) -> Result<KeyHeader> {
         let stored = compress::compress(compression, object)?;
         let data = stored.as_deref().unwrap_or(object);
-        let obj_len = u32::try_from(object.len())
-            .map_err(|_| Error::new(ErrorKind::LimitExceeded, "object too large"))?;
-        let data_len = u32::try_from(data.len())
-            .map_err(|_| Error::new(ErrorKind::LimitExceeded, "object too large"))?;
+        let obj_len =
+            u32::try_from(object.len()).map_err(|_| Error::limit_exceeded("object too large"))?;
+        let data_len =
+            u32::try_from(data.len()).map_err(|_| Error::limit_exceeded("object too large"))?;
         // A record in free space has a key of the form its callers
         // counted on, that of the end of the file.
         let large = self.end.is_large();
@@ -1046,13 +1319,13 @@ impl WritableFile {
         match hole {
             None => self.write_at_end(&w.into_inner(), key.nbytes)?,
             Some((at, rest)) => {
-                self.sink.write_all_at(at, &w.into_inner())?;
+                self.write_out(at, &w.into_inner())?;
                 // What is left of the segment is a gap again.
                 if let (Ok(rest), Some(after)) =
                     (i32::try_from(rest), at.checked_add(u64::from(key.nbytes)))
                     && rest > 0
                 {
-                    self.sink.write_all_at(after, &(-rest).to_be_bytes())?;
+                    self.write_out(after, &(-rest).to_be_bytes())?;
                 }
             }
         }
@@ -1087,7 +1360,7 @@ impl WritableFile {
             key.seek_pdir = pdir;
             let mut w = WBuffer::new();
             key.encode(&mut w)?;
-            self.sink.write_all_at(key.seek_key, &w.into_inner())?;
+            self.write_out(key.seek_key, &w.into_inner())?;
         }
         Ok((key.seek_key, key.nbytes))
     }
@@ -1097,7 +1370,16 @@ impl WritableFile {
     fn needed_infos(&self) -> Vec<Arc<StreamerInfo>> {
         let mut sets: Vec<&StreamerSet> = self.sources.iter().map(AsRef::as_ref).collect();
         sets.push(streamer::builtin());
-        streamer::closure(&self.infos, &sets, &self.classes)
+        let (mut infos, mut classes) = (self.infos.clone(), self.classes.clone());
+        for record in &self.records {
+            if !infos.iter().any(|i| i.is_same_version(record)) {
+                infos.push(Arc::clone(record));
+            }
+            if !classes.iter().any(|c| c == record.class_name()) {
+                classes.push(record.class_name().to_owned());
+            }
+        }
+        streamer::closure(&infos, &sets, &classes)
     }
 
     /// Finishes trees and `RNTuple`s whose writers were dropped.
@@ -1138,7 +1420,9 @@ impl WritableFile {
             let infos: Vec<&StreamerInfo> = infos.iter().map(AsRef::as_ref).collect();
             streamer::encode_list(
                 &infos,
-                u32::try_from(origin).map_err(|_| Error::malformed("key header too long"))?,
+                u32::try_from(origin).map_err(|_| {
+                    Error::limit_exceeded("a name, a title and a class too long for a key")
+                })?,
             )?
         };
         let compression = self.options.compression;
@@ -1146,7 +1430,10 @@ impl WritableFile {
             self.append_record(0, info_class, info_name, info_title, &info, compression, 1)?;
 
         // Key lists, then directory records, rewritten in place.
-        for dir in 0..self.dirs.len() {
+        for dir in (0..self.dirs.len())
+            .filter(|&d| !self.dirs[d].gone)
+            .collect::<Vec<_>>()
+        {
             let pdir = self.dirs[dir].record.seek_dir;
             let (seek, nbytes) = self.write_key_list(dir, pdir)?;
             let now = self.now();
@@ -1157,7 +1444,7 @@ impl WritableFile {
             let mut w = WBuffer::new();
             d.record.encode(&mut w)?;
             let at = d.record_at()?;
-            self.sink.write_all_at(at, &w.into_inner())?;
+            self.write_out(at, &w.into_inner())?;
         }
 
         // Free list: one segment from the end of the file to kStartBigFile.
@@ -1169,12 +1456,12 @@ impl WritableFile {
             info_key.nbytes,
             nfree,
         )?;
-        self.sink.write_all_at(FileOffset::new(0), &header)?;
-        self.sink.flush()?;
+        self.write_out(FileOffset::new(0), &header)?;
+        let flushed = self.sink.flush();
+        self.named(flushed)?;
         match self.sink.sync() {
-            Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(()),
-            Err(e) => Err(e.into()),
+            synced => self.named(synced),
         }
     }
 
@@ -1195,9 +1482,9 @@ impl WritableFile {
         let free_end = seek_free
             .checked_add(
                 u64::try_from(key_len + free_list_len(&all))
-                    .map_err(|_| Error::malformed("free list"))?,
+                    .map_err(|_| Error::limit_exceeded("free list too large"))?,
             )
-            .ok_or_else(|| Error::malformed("free list"))?;
+            .ok_or_else(|| Error::limit_exceeded("free list too large"))?;
         let last = all.len() - 1;
         all[last] = tail(free_end);
         let mut w = WBuffer::new();
@@ -1216,7 +1503,7 @@ impl WritableFile {
         Ok((
             key.seek_key,
             key.nbytes,
-            u32::try_from(all.len()).map_err(|_| Error::malformed("free list"))?,
+            u32::try_from(all.len()).map_err(|_| Error::limit_exceeded("free list too large"))?,
         ))
     }
 }

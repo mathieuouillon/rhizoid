@@ -1,4 +1,4 @@
-//! Writing flat `TTree`s: [`TreeWriter`].
+//! Writing `TTree`s: [`TreeWriter`].
 //!
 //! A tree is written as ROOT writes one made with `TTree::Branch` and a
 //! leaf list: one `TBranch` per column with one `TLeaf{O,B,S,I,L,F,D,C}`,
@@ -12,15 +12,20 @@ use std::borrow::{Borrow, Cow};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::split::{Node, name_checksum};
+use super::stored::{
+    StoredBasket, basket_tables, check_all_whole, cluster_ranges, int, io_features, items,
+    obj_array, objects, stored_baskets, text,
+};
 use crate::class;
 use crate::columnar::{Column, FieldType, decoded};
 use crate::compress::Compression;
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
+use crate::core::names;
 use crate::element::{Builder, Row, RowField, field_columns, named_fields};
 use crate::streamer::{DynObject, Scalar, Scalars, StreamerSet, Value};
 use crate::write::IfExists;
-use crate::write::{BasketRecord, WritableFile};
+use crate::write::{BasketRecord, WritableFile, check_name};
 
 /// `TBranch::fBasketSize` and `TBasket::fBufferSize`, as ROOT and uproot
 /// declare them (readers size their buffers from the key, not from this).
@@ -31,8 +36,6 @@ const ENTRY_OFFSET_LEN: i32 = 80;
 /// `TBasket::fNevBufSize` of baskets with entry offsets, as ROOT 6.42
 /// writes it (the capacity of its offset array).
 pub(crate) const OFFSETS_CAPACITY: i32 = 1000;
-/// `TBranch::fMaxBaskets` at least; ROOT starts at 10.
-const MIN_MAX_BASKETS: usize = 10;
 /// `TTree::fAutoFlush` when no cluster size was set or reached: ROOT's
 /// default (flush every 30 MB of compressed data).
 const DEFAULT_AUTO_FLUSH: i64 = -30_000_000;
@@ -41,11 +44,6 @@ const DEFAULT_AUTO_FLUSH: i64 = -30_000_000;
 const TREE_BITS: u32 = 0x8;
 const BRANCH_BITS: u32 = 0x0040_0000;
 const OWNER_LIST_BITS: u32 = 0x4000;
-
-#[cold]
-fn invalid(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::InvalidInput, message)
-}
 
 /// A leaf's class, type letter, signedness and value size, as ROOT declares
 /// the type.
@@ -159,6 +157,10 @@ impl TreeOptions {
     pub fn if_exists(mut self, what: IfExists) -> Self {
         self.if_exists = what;
         self
+    }
+
+    pub(crate) fn adds_branches(&self) -> bool {
+        self.if_exists == IfExists::AddBranches
     }
 
     /// Compresses the tree's baskets this way. The default is the file's
@@ -316,8 +318,8 @@ pub(crate) fn collection_header(data: &mut [u8], start: usize) -> Option<()> {
 
 /// The entries of a branch of collections kept whole, and where each
 /// starts: a byte count and a version, then the collection.
-pub(crate) fn whole_entries(column: &Column, name: &str) -> Result<(Vec<u8>, Vec<usize>)> {
-    let bad = || invalid(format!("{name}: a collection that does not fit an entry"));
+pub(crate) fn whole_entries(column: &Column) -> Result<(Vec<u8>, Vec<usize>)> {
+    let bad = || Error::invalid_input("a collection that does not fit an entry");
     let (mut data, mut starts) = (Vec::new(), Vec::with_capacity(column.len()));
     for entry in 0..column.len() {
         let start = data.len();
@@ -408,12 +410,12 @@ impl Entries<'_> {
     ) -> Result<()> {
         let mut lo = 0;
         for hi in self.basket_ends(limit) {
-            let nev =
-                i32::try_from(hi - lo).map_err(|_| invalid("too many entries in a basket"))?;
+            let nev = i32::try_from(hi - lo)
+                .map_err(|_| Error::limit_exceeded("too many entries in a basket"))?;
             let first = i64::try_from(lo)
                 .ok()
                 .and_then(|lo| self.first.checked_add(lo))
-                .ok_or_else(|| invalid("too many entries"))?;
+                .ok_or_else(|| Error::limit_exceeded("too many entries"))?;
             let (data, starts) = if hi - lo == self.count {
                 (self.data, self.starts.map(Cow::Borrowed))
             } else if let Some(starts) = self.starts {
@@ -441,14 +443,6 @@ impl Entries<'_> {
         }
         Ok(())
     }
-}
-
-/// A basket written.
-#[derive(Clone, Copy, Debug)]
-struct Basket {
-    nbytes: i32,
-    entry: i64,
-    seek: i64,
 }
 
 /// What a branch holds, and how its entries are laid out.
@@ -482,7 +476,7 @@ struct BranchState {
     /// The field its values are; of a counter, the first it counts.
     field: usize,
     layout: Layout,
-    baskets: Vec<Basket>,
+    baskets: Vec<StoredBasket>,
     tot_bytes: i64,
     zip_bytes: i64,
     /// The longest string, or the largest count of a counter.
@@ -571,10 +565,9 @@ fn of_collection(name: &str, ty: &FieldType) -> Result<Layout> {
 /// The branch of field `i` of a row, of the type `ty`.
 fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
     let unsupported = |what: &str| {
-        Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("field {name}: {what}; write it to an RNTuple"),
-        ))
+        Err(Error::unsupported(format!(
+            "{what}; write it to an RNTuple"
+        )))
     };
     // What is split of the field: the objects of a collection, or it.
     let split = match ty {
@@ -621,34 +614,14 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
             let set = class::descriptions(ty)?;
             Layout::Split(Box::new(Node::object(&dotted, ty, &set)?), set)
         }
-        FieldType::Variant(_) => return unsupported("a tree has no branch for a std::variant"),
+        FieldType::Variant(_) => {
+            return unsupported("a tree has no branch for a std::variant");
+        }
         FieldType::Any => {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("field {name}: a `Value` is read, and not written"),
-            ));
+            return Err(Error::unsupported("a `Value` is read, and not written"));
         }
         _ => return unsupported("a tree has no branch written for this type"),
     })
-}
-
-/// The objects of a list that is a member of `o`.
-fn objects(o: &DynObject, member: &str) -> Vec<DynObject> {
-    o.get(member)
-        .and_then(Value::as_object)
-        .and_then(|a| a.get("fObjects"))
-        .and_then(Value::as_list)
-        .map(|l| l.iter().filter_map(Value::as_object).cloned().collect())
-        .unwrap_or_default()
-}
-
-/// Checks that a branch, and those in it, have as many entries as their
-/// tree, in baskets to continue after.
-fn whole(branch: &DynObject, entries: i64) -> Result<()> {
-    crate::write::baskets_of(branch, entries)?;
-    objects(branch, "fBranches")
-        .iter()
-        .try_for_each(|inner| whole(inner, entries))
 }
 
 /// A tree being written, independent of its row type.
@@ -674,6 +647,8 @@ pub(crate) struct TreeState {
     flushed_bytes: i64,
     /// The directory it is written in.
     dir: usize,
+    /// Whether a cluster was not written: what is there is not whole.
+    failed: bool,
     /// Cluster ranges before the clusters of this session
     /// (`fClusterRangeEnd`, inclusive, and `fClusterSize`).
     ranges: Vec<(i64, i64)>,
@@ -694,29 +669,28 @@ impl TreeState {
         fields: &[RowField],
         dir: usize,
     ) -> Result<Self> {
-        if name.is_empty() || name.contains(['/', ';']) {
-            return Err(Error::new(
-                ErrorKind::InvalidPath,
-                format!("invalid tree name `{name}`"),
-            ));
-        }
+        check_name(name)?;
         let mut branches: Vec<BranchState> = Vec::new();
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for (i, field) in fields.iter().enumerate() {
             let name = &field.name;
-            check_name(name)?;
+            check_branch(name)?;
             if branches.iter().any(|b| b.name == *name) {
-                return Err(invalid(format!("two branches are named `{name}`")));
+                return Err(Error::invalid_input(format!(
+                    "two branches are named `{name}`"
+                )));
             }
             if fields[i + 1..].iter().any(|f| f.name == *name) {
-                return Err(invalid(format!("two fields are named `{name}`")));
+                return Err(Error::invalid_input(format!(
+                    "two fields are named `{name}`"
+                )));
             }
             if field.counter {
                 // Its branch holds the lengths of what it counts.
                 let first = fields
                     .iter()
                     .position(|f| f.count.as_ref() == Some(name))
-                    .ok_or_else(|| invalid(format!("`{name}` counts no field")))?;
+                    .ok_or_else(|| Error::invalid_input(format!("`{name}` counts no field")))?;
                 branches.push(BranchState::new(
                     name.clone(),
                     first,
@@ -724,10 +698,11 @@ impl TreeState {
                 ));
                 continue;
             }
-            let mut own = layout(name, &field.ty)?;
+            let mut own = layout(name, &field.ty)
+                .map_err(|e| e.with_context(Context::Column(name.clone())))?;
             if let Layout::Jagged { counter, .. } = &mut own {
                 let count = field.count.clone().unwrap_or_else(|| format!("n_{name}"));
-                check_name(&count)?;
+                check_branch(&count)?;
                 *counter = Self::counter(i, &count, fields, &mut branches, &mut groups)?;
             }
             let name = match &own {
@@ -741,7 +716,7 @@ impl TreeState {
                 .iter_mut()
                 .find(|b| b.name == *name || b.name.strip_suffix('.') == Some(name));
             let branch = branch.ok_or_else(|| {
-                invalid(format!(
+                Error::invalid_input(format!(
                     "no branch `{name}` to compress in a way of its own"
                 ))
             })?;
@@ -758,6 +733,7 @@ impl TreeState {
             entries: 0,
             flushed: false,
             cut: false,
+            failed: false,
             flushed_bytes: 0,
             dir,
             ranges: Vec::new(),
@@ -777,7 +753,7 @@ impl TreeState {
         groups: &mut Vec<Vec<usize>>,
     ) -> Result<usize> {
         if fields.iter().any(|f| f.name == count && !f.counter) {
-            return Err(invalid(format!(
+            return Err(Error::invalid_input(format!(
                 "the counter of {}, `{count}`, is also a field",
                 fields[i].name
             )));
@@ -791,7 +767,7 @@ impl TreeState {
             return Ok(branches.len() - 1);
         };
         let Layout::Count(first, _) = branches[at].layout else {
-            return Err(invalid(format!("`{count}` is not a counter")));
+            return Err(Error::invalid_input(format!("`{count}` is not a counter")));
         };
         if first != i {
             match groups.iter_mut().find(|g| g.first() == Some(&first)) {
@@ -805,20 +781,16 @@ impl TreeState {
     /// Continues the tree `old` (update mode): same branches, its baskets
     /// kept, its entries as the first ones; its clusters become an explicit
     /// range, and its key is replaced by the new cycle at finish.
-    #[expect(clippy::too_many_lines, reason = "checks, then the old tree's state")]
     fn extend(mut self, old: &DynObject, key: KeyHeader) -> Result<Self> {
         let name = self.name.clone();
         let mismatch = |what: String| {
-            invalid(format!(
+            Error::invalid_input(format!(
                 "tree `{name}` cannot be extended with these rows: {what}"
             ))
         };
-        let branches = objects(old, "fBranches");
+        let branches: Vec<&DynObject> = objects(old, "fBranches").collect();
         for branch in &branches {
-            whole(
-                branch,
-                old.get("fEntries").and_then(Value::as_i64).unwrap_or(0),
-            )?;
+            check_all_whole(branch, int(old, "fEntries"))?;
         }
         if branches.len() != self.branches.len() {
             return Err(mismatch(format!(
@@ -827,15 +799,6 @@ impl TreeState {
                 self.branches.len()
             )));
         }
-        let int = |o: &DynObject, m: &str| o.get(m).and_then(Value::as_i64).unwrap_or(0);
-        let ints = |o: &DynObject, m: &str| -> Vec<i64> {
-            match o.get(m).and_then(Value::as_array) {
-                Some(a) => (0..a.len())
-                    .filter_map(|i| a.get(i).and_then(|v| v.as_i64()))
-                    .collect(),
-                None => Vec::new(),
-            }
-        };
         for (i, o) in branches.iter().enumerate() {
             // A split field: its branches continue theirs, one by one.
             if let Layout::Split(node, _) = &mut self.branches[i].layout {
@@ -846,10 +809,7 @@ impl TreeState {
                 let b = &self.branches[i];
                 if let Layout::Whole(wanted, _) = &b.layout {
                     // The collection's class says what it holds.
-                    let found = o
-                        .get("fClassName")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let found = text(o, "fClassName");
                     if found != wanted {
                         return Err(mismatch(format!(
                             "branch `{}` holds {found}, the rows write {wanted}",
@@ -861,11 +821,10 @@ impl TreeState {
                     (self.branch_title(b), b.leaf().0)
                 }
             };
-            let leaves = objects(o, "fLeaves");
-            let leaf = leaves.first();
+            let leaf = objects(o, "fLeaves").next();
             let found = (
-                o.get("fName").and_then(Value::as_str).unwrap_or_default(),
-                o.get("fTitle").and_then(Value::as_str).unwrap_or_default(),
+                text(o, "fName"),
+                text(o, "fTitle"),
                 leaf.map_or("", DynObject::class),
             );
             let b = &mut self.branches[i];
@@ -875,30 +834,12 @@ impl TreeState {
                     i, found.0, found.1, found.2, b.name
                 )));
             }
-            let n = usize::try_from(int(o, "fWriteBasket")).unwrap_or(0);
-            let (bytes, first, seeks) = (
-                ints(o, "fBasketBytes"),
-                ints(o, "fBasketEntry"),
-                ints(o, "fBasketSeek"),
-            );
-            if bytes.len() < n || first.len() < n || seeks.len() < n {
-                return Err(Error::malformed(format!(
-                    "branch {}: basket tables too short",
-                    b.name
-                )));
-            }
-            b.baskets = (0..n)
-                .map(|k| Basket {
-                    nbytes: i32::try_from(bytes[k]).unwrap_or(0),
-                    entry: first[k],
-                    seek: seeks[k],
-                })
-                .collect();
+            b.baskets = stored_baskets(o)?;
             b.tot_bytes = int(o, "fTotBytes");
             b.zip_bytes = int(o, "fZipBytes");
             if let Some(leaf) = leaf {
                 let longest = if leaf.class() == "TLeafC" {
-                    int(leaf, "fLen") - 1
+                    int(leaf, "fLen").saturating_sub(1)
                 } else {
                     int(leaf, "fMaximum")
                 };
@@ -907,24 +848,7 @@ impl TreeState {
         }
         let entries = u64::try_from(int(old, "fEntries")).unwrap_or(0);
         // The old clusters: its ranges, then its tail as one more range.
-        let ends = ints(old, "fClusterRangeEnd");
-        let sizes = ints(old, "fClusterSize");
-        let n = usize::try_from(int(old, "fNClusterRange"))
-            .unwrap_or(0)
-            .min(ends.len())
-            .min(sizes.len());
-        self.ranges = ends[..n]
-            .iter()
-            .copied()
-            .zip(sizes[..n].iter().copied())
-            .collect();
-        let start = self.ranges.last().map_or(0, |&(e, _)| e + 1);
-        let end = i64::try_from(entries).map_err(|_| invalid("too many entries"))?;
-        if start < end {
-            let auto = int(old, "fAutoFlush");
-            let size = if auto > 0 { auto } else { end - start };
-            self.ranges.push((end - 1, size));
-        }
+        self.ranges = cluster_ranges(old)?;
         self.entries = entries;
         self.first_new = entries;
         self.flushed_bytes = int(old, "fFlushedBytes");
@@ -936,14 +860,12 @@ impl TreeState {
     /// has: what else it holds stays as it is.
     fn add_to(mut self, old: DynObject, key: KeyHeader) -> Result<Self> {
         for name in self.branches.iter().map(|b| b.name.as_str()) {
-            let there = objects(&old, "fBranches")
-                .iter()
-                .any(|b| b.get("fName").and_then(Value::as_str) == Some(name));
+            let there = objects(&old, "fBranches").any(|b| text(b, "fName") == name);
             if there {
-                return Err(Error::new(
-                    ErrorKind::AlreadyExists,
-                    format!("tree `{}` has a branch `{name}`", self.name),
-                ));
+                return Err(Error::already_exists(format!(
+                    "tree `{}` has a branch `{name}`",
+                    self.name
+                )));
             }
         }
         self.extends = Some(key);
@@ -953,10 +875,9 @@ impl TreeState {
 
     /// The tree `old` with the branches and leaves of `new` after its own.
     fn with_branches(&self, mut old: DynObject, new: &DynObject) -> Result<DynObject> {
-        let int = |o: &DynObject, m: &str| o.get(m).and_then(Value::as_i64).unwrap_or(0);
         let entries = int(&old, "fEntries");
         if u64::try_from(entries) != Ok(self.entries) {
-            return Err(invalid(format!(
+            return Err(Error::invalid_input(format!(
                 "{} entries of branches added to tree `{}`, which has {entries}",
                 self.entries, self.name
             )));
@@ -964,20 +885,12 @@ impl TreeState {
         for member in ["fBranches", "fLeaves"] {
             let list = old.get(member).and_then(Value::as_object).cloned();
             let mut list = list.ok_or_else(|| Error::malformed("a tree without branches"))?;
-            let mut items = match list.get("fObjects") {
-                Some(Value::List(items)) => items.clone(),
-                _ => Vec::new(),
-            };
-            let more = new.get(member).and_then(Value::as_object);
-            let more = more
-                .and_then(|l| l.get("fObjects"))
-                .and_then(Value::as_list);
-            items.extend_from_slice(more.unwrap_or_default());
-            list.set("fObjects", Value::List(items));
+            let all = [items(&old, member), items(new, member)].concat();
+            list.set("fObjects", Value::List(all));
             old.set(member, Value::Object(Box::new(list)));
         }
         for member in ["fTotBytes", "fZipBytes"] {
-            old.set(member, int(&old, member) + int(new, member));
+            old.set(member, int(&old, member).saturating_add(int(new, member)));
         }
         Ok(old)
     }
@@ -988,7 +901,7 @@ impl TreeState {
         for g in &self.groups {
             let first = count(g[0]);
             if let Some(&other) = g.iter().find(|&&f| count(f) != first) {
-                return Err(invalid(format!(
+                return Err(Error::invalid_input(format!(
                     "{} has {first} values but {} has {}, and they share a counter",
                     self.fields[g[0]],
                     self.fields[other],
@@ -1040,7 +953,28 @@ impl TreeState {
     /// Writes one cluster, each branch in one basket or more: a column for
     /// each field, all of as many entries.
     pub(crate) fn write(&mut self, file: &mut WritableFile, columns: &[Column]) -> Result<()> {
-        self.write_cluster(file, columns, false)
+        self.check_written()?;
+        let written = self.write_cluster(file, columns, false);
+        self.failed = written.is_err();
+        file.of_key(self.dir, &self.name, written)
+    }
+
+    /// Its directory and its name.
+    pub(crate) fn place(&self) -> (usize, &str) {
+        (self.dir, &self.name)
+    }
+
+    /// Whether it is the tree of a name, in a directory.
+    pub(crate) fn is(&self, dir: usize, name: &str) -> bool {
+        self.dir == dir && self.name == name
+    }
+
+    /// Refuses to go on after a cluster that was not written.
+    fn check_written(&self) -> Result<()> {
+        if self.failed {
+            return Err(crate::write::incomplete("tree", &self.name));
+        }
+        Ok(())
     }
 
     fn write_cluster(
@@ -1054,7 +988,7 @@ impl TreeState {
             return Ok(());
         }
         if columns.len() != self.fields.len() {
-            return Err(invalid(format!(
+            return Err(Error::invalid_input(format!(
                 "{} columns for a tree of {} fields",
                 columns.len(),
                 self.fields.len()
@@ -1062,7 +996,7 @@ impl TreeState {
         }
         for (column, name) in columns.iter().zip(&self.fields) {
             if column.len() != count {
-                return Err(invalid(format!(
+                return Err(Error::invalid_input(format!(
                     "field {name} has {} entries, the first has {count}",
                     column.len()
                 )));
@@ -1078,7 +1012,8 @@ impl TreeState {
                 })?;
             }
         }
-        let first = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
+        let first =
+            i64::try_from(self.entries).map_err(|_| Error::limit_exceeded("too many entries"))?;
         let limit = self.options.basket_bytes;
         for branch in &mut self.branches {
             let Some(column) = columns.get(branch.field) else {
@@ -1086,7 +1021,7 @@ impl TreeState {
             };
             if let Layout::Split(node, set) = &mut branch.layout {
                 node.fill(column, set)
-                    .map_err(|e| e.with_context(crate::Context::Key(branch.name.clone())))?;
+                    .map_err(|e| e.with_context(Context::Column(branch.name.clone())))?;
                 let compression = branch.compression.or(self.options.compression);
                 let how = (
                     limit,
@@ -1095,7 +1030,9 @@ impl TreeState {
                 self.cut |= node.flush(file, (self.dir, &self.name), first, count, how)?;
                 continue;
             }
-            let (data, starts, size) = branch.bytes(column)?;
+            let (data, starts, size) = branch
+                .bytes(column)
+                .map_err(|e| e.with_context(Context::Column(branch.name.clone())))?;
             let entries = Entries {
                 data: &data,
                 starts: starts.as_deref(),
@@ -1116,13 +1053,9 @@ impl TreeState {
                 compression.unwrap_or(file.compression_setting_value()),
             );
             entries.write(file, place, how, |w, first| {
-                *tot += i64::from(w.key_len) + i64::from(w.obj_len);
-                *zip += i64::from(w.nbytes);
-                baskets.push(Basket {
-                    nbytes: i32::try_from(w.nbytes).map_err(|_| invalid("basket too large"))?,
-                    entry: first,
-                    seek: i64::try_from(w.seek).map_err(|_| invalid("file too large"))?,
-                });
+                *tot = tot.saturating_add(i64::from(w.key_len) + i64::from(w.obj_len));
+                *zip = zip.saturating_add(i64::from(w.nbytes));
+                baskets.push(StoredBasket::new(w, first)?);
                 Ok(())
             })?;
             self.cut |= branch.baskets.len() > before + 1;
@@ -1140,8 +1073,11 @@ impl TreeState {
 
     /// Writes the last cluster and the tree object.
     pub(crate) fn finish(mut self, file: &mut WritableFile) -> Result<()> {
+        file.close_name(self.dir, &self.name);
+        self.check_written()?;
         let kept = self.kept.take().unwrap_or_default();
-        self.write_cluster(file, &kept, true)?;
+        let written = self.write_cluster(file, &kept, true);
+        file.of_key(self.dir, &self.name, written)?;
         if self.extends.is_some() && self.entries == self.first_new && self.adds_to.is_none() {
             return Ok(()); // nothing added: the tree stays as it is
         }
@@ -1151,7 +1087,7 @@ impl TreeState {
         }
         file.put_dyn(self.dir, &self.name, &tree)?;
         if let Some(old) = self.extends.take() {
-            file.drop_key(self.dir, &old);
+            file.continue_key(self.dir, &old);
         }
         Ok(())
     }
@@ -1210,7 +1146,7 @@ impl TreeState {
             Some(c) => Value::Object(Box::new(self.leaf(c)?)),
             None => Value::Null,
         };
-        let int = |x: usize| i32::try_from(x).map_err(|_| invalid("leaf too long"));
+        let int = |x: usize| i32::try_from(x).map_err(|_| Error::limit_exceeded("leaf too long"));
         let (min, max) = match class {
             "TLeafO" => (Value::Bool(false), Value::Bool(false)),
             "TLeafC" => (Value::I32(0), Value::I32(int(len)?)),
@@ -1239,20 +1175,13 @@ impl TreeState {
             _ => None,
         };
         let offsets = whole.is_some() || matches!(b.layout, Layout::Jagged { .. } | Layout::Text);
-        let entries = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
+        let entries =
+            i64::try_from(self.entries).map_err(|_| Error::limit_exceeded("too many entries"))?;
         let nbaskets = b.baskets.len();
-        let max_baskets = (nbaskets + 1).max(MIN_MAX_BASKETS);
-        let mut bytes = vec![0i32; max_baskets];
-        let mut first = vec![0i64; max_baskets];
-        let mut seeks = vec![0i64; max_baskets];
-        for (i, basket) in b.baskets.iter().enumerate() {
-            bytes[i] = basket.nbytes;
-            first[i] = basket.entry;
-            seeks[i] = basket.seek;
-        }
         // fBasketEntry[fWriteBasket] holds the entry count.
-        first[nbaskets] = entries;
-        let n = |x: usize| i32::try_from(x).map_err(|_| invalid("too many baskets"));
+        let (bytes, first, seeks) = basket_tables(&b.baskets, Some(entries));
+        let max_baskets = bytes.len();
+        let n = |x: usize| i32::try_from(x).map_err(|_| Error::limit_exceeded("too many baskets"));
         let object = DynObject::new(if whole.is_some() {
             "TBranchElement"
         } else {
@@ -1319,7 +1248,8 @@ impl TreeState {
     fn object(&self, compress: Compression) -> Result<DynObject> {
         let mut branches = Vec::with_capacity(self.branches.len());
         let mut leaves = Vec::with_capacity(self.branches.len());
-        let entries = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
+        let entries =
+            i64::try_from(self.entries).map_err(|_| Error::limit_exceeded("too many entries"))?;
         let (mut tot, mut zip) = (0i64, 0i64);
         for b in &self.branches {
             if let Layout::Split(node, _) = &b.layout {
@@ -1355,7 +1285,8 @@ impl TreeState {
                 .and_then(|c| i64::try_from(c).ok())
                 .unwrap_or(DEFAULT_AUTO_FLUSH),
         };
-        let n_ranges = i32::try_from(self.ranges.len()).map_err(|_| invalid("too many ranges"))?;
+        let n_ranges = i32::try_from(self.ranges.len())
+            .map_err(|_| Error::limit_exceeded("too many ranges"))?;
         let range_ends: Vec<i64> = self.ranges.iter().map(|r| r.0).collect();
         let range_sizes: Vec<i64> = self.ranges.iter().map(|r| r.1).collect();
         Ok(DynObject::new("TTree")
@@ -1403,24 +1334,14 @@ impl TreeState {
     }
 }
 
-fn check_name(name: &str) -> Result<()> {
+/// Refuses a name that no branch can have.
+fn check_branch(name: &str) -> Result<()> {
     if name.is_empty() || name.contains(['/', '[', ']', ':', ';']) {
-        return Err(invalid(format!("invalid branch name `{name}`")));
+        return Err(Error::invalid_input(format!(
+            "invalid branch name `{name}`"
+        )));
     }
     Ok(())
-}
-
-fn io_features() -> DynObject {
-    DynObject::new("ROOT::TIOFeatures").with("fIOBits", 0u8)
-}
-
-fn obj_array(bits: u32, objects: Vec<Value>) -> DynObject {
-    DynObject::new("TObjArray")
-        .with("fUniqueID", 0u32)
-        .with("fBits", bits)
-        .with("fName", "")
-        .with("fLowerBound", 0i32)
-        .with("fObjects", Value::List(objects))
 }
 
 /// Entries as a branch stores them: their bytes, where each starts if they
@@ -1431,9 +1352,8 @@ impl BranchState {
     /// The entries of a column as the branch stores them.
     fn bytes<'c>(&mut self, column: &'c Column) -> Result<Stored<'c>> {
         let wrong = |expected: &str| {
-            invalid(format!(
-                "{}: a column of {} where {expected} are expected",
-                self.name,
+            Error::invalid_input(format!(
+                "a column of {} where {expected} are expected",
                 column.kind_name()
             ))
         };
@@ -1444,7 +1364,7 @@ impl BranchState {
                 Err(wrong(scalar_leaf(scalar).0))
             }
         };
-        let size = |n: usize| i32::try_from(n).map_err(|_| invalid("array too long"));
+        let size = |n: usize| i32::try_from(n).map_err(|_| Error::limit_exceeded("array too long"));
         match (&self.layout, column) {
             (Layout::One(scalar), Column::Values(values)) => {
                 let data = numbers(values, *scalar)?;
@@ -1468,8 +1388,8 @@ impl BranchState {
                 for w in offsets.windows(2) {
                     let n = w[1].saturating_sub(w[0]);
                     self.longest = self.longest.max(n);
-                    let n = i32::try_from(n)
-                        .map_err(|_| invalid(format!("{}: too many values", self.name)))?;
+                    let n =
+                        i32::try_from(n).map_err(|_| Error::limit_exceeded("too many values"))?;
                     data.extend_from_slice(&n.to_be_bytes());
                 }
                 Ok((data.into(), None, 4))
@@ -1481,12 +1401,12 @@ impl BranchState {
                     starts.push(data.len());
                     self.longest = self.longest.max(s.len());
                     string_bytes(s, &mut data)
-                        .ok_or_else(|| invalid(format!("{}: a string is too long", self.name)))?;
+                        .ok_or_else(|| Error::limit_exceeded("a string is too long"))?;
                 }
                 Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
             }
             (Layout::Whole(..), column) if is_whole(column) => {
-                let (data, starts) = whole_entries(column, &self.name)?;
+                let (data, starts) = whole_entries(column)?;
                 Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
             }
             (Layout::Text, _) => Err(wrong("strings")),
@@ -1543,52 +1463,29 @@ impl<'a> Target<'a> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_mut()
-                .ok_or_else(|| Error::malformed("file already closed"))?),
+                .ok_or_else(|| Error::invalid_input("the file is closed"))?),
         }
     }
 }
 
-/// The error for a name that is taken.
-#[cold]
-pub(crate) fn already(class: &str, name: &str) -> Error {
-    let how = match class {
-        "TTree" | "ROOT::RNTuple" => "; `if_exists` in its options says to extend it",
-        _ => "",
-    };
-    Error::new(
-        ErrorKind::AlreadyExists,
-        format!("`{name}` is there already, a {class}{how}"),
-    )
-}
-
-/// In update mode, the tree of that name the file had: its key and object.
+/// In update mode, the tree under `key`, if the file had it: its key and
+/// object.
 fn existing_tree(
     file: &WritableFile,
     dir: usize,
-    name: &str,
+    key: &KeyHeader,
 ) -> Result<Option<(KeyHeader, DynObject)>> {
     let Some(reader) = file.reader() else {
         return Ok(None);
     };
-    let Some(key) = file
-        .find_key(dir, name)
-        .filter(|k| k.class_name == "TTree")
-        .cloned()
-    else {
+    if key.class_name != "TTree" || !file.is_old(key.seek_key) {
         return Ok(None);
-    };
-    if !file.is_old(key.seek_key) {
-        return Ok(None); // written by this session: a new cycle
     }
-    let path = match file.dir_path(dir) {
-        p if p.is_empty() => format!("{name};{}", key.cycle),
-        p => format!("{p}/{name};{}", key.cycle),
-    };
-    let tree = reader.get_dyn(&path)?;
-    Ok(Some((key, tree)))
+    let path = file.path(dir, &format!("{};{}", key.name, key.cycle));
+    Ok(Some((key.clone(), reader.get_dyn(&path)?)))
 }
 
-/// Writes rows of `R` to a flat `TTree`, from
+/// Writes rows of `R` to a `TTree`, from
 /// [`FileWriter::tree`](crate::FileWriter::tree) or
 /// [`DirWriter::tree`](crate::DirWriter::tree).
 ///
@@ -1650,24 +1547,90 @@ impl TreeState {
         options: TreeOptions,
     ) -> Result<Self> {
         let dir = target.dir;
-        let state = Self::new(name, options, fields, dir)?;
         // The descriptions of the classes split go into the StreamerInfo.
         let types: Vec<&FieldType> = fields.iter().map(|f| &f.ty).collect();
         let infos = class::known_infos(&types, true);
         target.with(|f| {
+            let state = Self::new(name, options, fields, dir)
+                .and_then(|state| state.placed(f, name, &infos));
+            let state = f.of_key(dir, name, state)?;
+            f.open_name(dir, name);
             f.register_infos(&infos);
-            let exists = f.find_key(dir, name).map(|k| k.class_name.clone());
-            match (state.options.if_exists, exists) {
-                (_, None) => Ok(state),
-                (IfExists::Refuse, Some(class)) => Err(already(&class, name)),
-                (how, Some(class)) => match existing_tree(f, dir, name)? {
-                    Some((key, old)) if how == IfExists::Extend => state.extend(&old, key),
-                    Some((key, old)) => state.add_to(old, key),
-                    None => Err(already(&class, name)),
-                },
-            }
+            Ok(state)
         })
     }
+
+    /// The same, if the file can have it: what it continues, if it does.
+    fn placed(
+        self,
+        f: &WritableFile,
+        name: &str,
+        infos: &[Arc<crate::streamer::StreamerInfo>],
+    ) -> Result<Self> {
+        let (dir, how) = (self.dir, self.options.if_exists);
+        f.check_dir(dir)?;
+        f.check_open(dir, name)?;
+        let state = match (how, f.find_key(dir, name)) {
+            (IfExists::AddBranches, None) => {
+                let trees = f.keys(dir).filter(|k| k.class_name == "TTree");
+                Err(Error::not_found(format!(
+                    "no tree `{}` to add branches to{}",
+                    f.path(dir, name),
+                    names::instead(name, trees.map(|k| k.name.as_str()))
+                ))
+                .naming(Context::Key(f.path(dir, name))))
+            }
+            (_, None) => Ok(self),
+            (IfExists::Refuse, Some(key)) => Err(f.taken(dir, key, "TTree", how)),
+            (_, Some(key)) => match existing_tree(f, dir, key)? {
+                Some((key, old)) => {
+                    if how == IfExists::Extend {
+                        self.extend(&old, key)
+                    } else {
+                        one_version_each(infos, Some(&old))?;
+                        self.add_to(old, key)
+                    }
+                }
+                None => Err(f.taken(dir, key, "TTree", how)),
+            },
+        }?;
+        one_version_each(infos, None)?;
+        f.check_infos(infos, true)?;
+        Ok(state)
+    }
+}
+
+/// Refuses two versions of a class in one tree: its branches are read by
+/// one description of it.
+fn one_version_each(
+    infos: &[Arc<crate::streamer::StreamerInfo>],
+    existing: Option<&DynObject>,
+) -> Result<()> {
+    fn version_in(branches: &DynObject, class: &str) -> Option<i64> {
+        objects(branches, "fBranches").find_map(|b| {
+            let here = || (text(b, "fClassName") == class).then(|| int(b, "fClassVersion"));
+            here().or_else(|| version_in(b, class))
+        })
+    }
+    let two = |class: &str, first: i64, other: i32| {
+        Error::unsupported(format!(
+            "class {class} is in versions {first} and {other} in one tree, which has branches \
+             for one: write two trees, or an RNTuple"
+        ))
+    };
+    class::check_layouts(infos)?;
+    for (n, info) in infos.iter().enumerate() {
+        let mut others = infos.iter().take(n);
+        if let Some(other) = others.find(|i| i.class_name() == info.class_name()) {
+            let first = i64::from(other.class_version());
+            return Err(two(info.class_name(), first, info.class_version()));
+        }
+        let there = existing.and_then(|tree| version_in(tree, info.class_name()));
+        if let Some(there) = there.filter(|v| *v != i64::from(info.class_version())) {
+            return Err(two(info.class_name(), there, info.class_version()));
+        }
+    }
+    Ok(())
 }
 
 impl<'a, R: Row> TreeWriter<'a, R> {
@@ -1695,7 +1658,7 @@ impl<'a, R: Row> TreeWriter<'a, R> {
     pub fn fill(&mut self, row: impl Borrow<R>) -> Result<()> {
         let row = row.borrow();
         let Some(state) = self.state.as_mut() else {
-            return Err(Error::malformed("tree already finished"));
+            return Err(Error::invalid_input("the writer is finished"));
         };
         if state.shares_counters() {
             self.counts.clear();
@@ -1736,7 +1699,7 @@ impl<'a, R: Row> TreeWriter<'a, R> {
     ///
     /// # Errors
     ///
-    /// I/O errors; `InvalidInput` if a count or size exceeds ROOT's limits.
+    /// I/O errors; `LimitExceeded` if a count or size exceeds ROOT's limits.
     pub fn finish(mut self) -> Result<()> {
         match self.state.take() {
             Some(mut state) => {

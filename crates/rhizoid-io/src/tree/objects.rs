@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::{Branch, Tree};
 use crate::columnar::{Column, Interpretation, budget_of};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::{DynObject, ElementKind, Scalars, StreamerInfo, StreamerSet, Value};
 
 /// `kIsOnHeap | kNotDeleted`: split branches do not store them in `fBits`;
@@ -28,10 +28,6 @@ fn restored(type_code: i32, column: Column) -> Column {
         )),
         column => column,
     }
-}
-
-fn unsupported(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::Unsupported, message)
 }
 
 /// A member's column in a split collection, entry by entry, as the items'
@@ -124,7 +120,7 @@ impl Tree {
         let e = b
             .element
             .as_ref()
-            .ok_or_else(|| unsupported("not a split branch"))?;
+            .ok_or_else(|| Error::unsupported("not a split branch"))?;
         Ok(match e.kind {
             // A base part or an embedded object: named by the owner's element.
             1 | 2 => {
@@ -133,7 +129,7 @@ impl Tree {
                     .ok()
                     .and_then(|i| owner.elements().get(i))
                     .ok_or_else(|| {
-                        unsupported(format!("no member {} in {}", e.id, e.class_name))
+                        Error::unsupported(format!("no member {} in {}", e.id, e.class_name))
                     })?;
                 if e.kind == 1 {
                     el.name().to_owned()
@@ -150,13 +146,13 @@ impl Tree {
         let e = b
             .element
             .as_ref()
-            .ok_or_else(|| unsupported("not a split branch"))?;
+            .ok_or_else(|| Error::unsupported("not a split branch"))?;
         let owner = info(set, &e.class_name, e.class_version)?;
         usize::try_from(e.id)
             .ok()
             .and_then(|i| owner.elements().get(i))
             .map(|el| (el.name().to_owned(), el.type_code()))
-            .ok_or_else(|| unsupported(format!("no member {} in {}", e.id, e.class_name)))
+            .ok_or_else(|| Error::unsupported(format!("no member {} in {}", e.id, e.class_name)))
     }
 
     /// The records of a split object branch (or of a node of one).
@@ -194,10 +190,9 @@ impl Tree {
     fn bound(&self, objects: usize) -> Result<()> {
         let bytes = u64::try_from(objects.saturating_mul(size_of::<DynObject>()));
         if bytes.unwrap_or(u64::MAX) > self.file.max_object_bytes() {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!("{objects} objects without members"),
-            ));
+            return Err(Error::limit_exceeded(format!(
+                "{objects} objects without members"
+            )));
         }
         Ok(())
     }
@@ -207,9 +202,9 @@ impl Tree {
         let e = b
             .element
             .as_ref()
-            .ok_or_else(|| unsupported("not a split branch"))?;
+            .ok_or_else(|| Error::unsupported("not a split branch"))?;
         let item = info(set, &e.clones_name, 0)
-            .map_err(|_| unsupported(format!("no description of {}", e.clones_name)))?;
+            .map_err(|_| Error::unsupported(format!("no description of {}", e.clones_name)))?;
         let mut offsets = vec![0];
         let mut total = 0_usize;
         if let Column::Values(counts) = self.read_runs(b, runs)? {
@@ -229,7 +224,7 @@ impl Tree {
         let mut members = HashMap::new();
         for c in &b.branches {
             if c.is_group() || !c.branches.is_empty() {
-                return Err(unsupported(format!(
+                return Err(Error::unsupported(format!(
                     "`{}`: collections of objects with split members cannot be read whole yet",
                     b.name
                 )));
@@ -237,7 +232,7 @@ impl Tree {
             let ce = c
                 .element
                 .as_ref()
-                .ok_or_else(|| unsupported("not a split branch"))?;
+                .ok_or_else(|| Error::unsupported("not a split branch"))?;
             let (name, code) = Self::member(c, set)?;
             let owner = info(set, &ce.class_name, ce.class_version)?;
             let kind = owner
@@ -271,7 +266,7 @@ fn info(set: &StreamerSet, class: &str, version: i32) -> Result<std::sync::Arc<S
     set.get(class, version)
         .or_else(|| set.latest(class))
         .cloned()
-        .ok_or_else(|| unsupported(format!("no description of class {class}")))
+        .ok_or_else(|| Error::unsupported(format!("no description of class {class}")))
 }
 
 /// The columns of the members of the objects of a collection, by the object
@@ -305,10 +300,10 @@ fn build(
 ) -> Result<Column> {
     // The class descriptions are the file's: a class may be its own base.
     if depth > MAX_BASES || *parts == 0 {
-        return Err(Error::new(
-            ErrorKind::LimitExceeded,
-            format!("too many bases of class {}", info.class_name()),
-        ));
+        return Err(Error::limit_exceeded(format!(
+            "too many bases of class {}",
+            info.class_name()
+        )));
     }
     *parts -= 1;
     let mut fields = Vec::new();
@@ -383,6 +378,7 @@ pub(crate) fn fuzz_build(set: &StreamerSet, class: &str, budget: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
     use crate::streamer::{StreamerElement, StreamerInfo};
 
     /// Classes that are their own bases, at once or through others, are

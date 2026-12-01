@@ -16,20 +16,12 @@
 use super::{COLLECTION, ColumnSpec, FieldSpec, LEAF, column_kind, kind, type_name};
 use crate::class;
 use crate::columnar::{Column, FieldType};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 use crate::ntuple::format::{RECORD, VARIANT};
 use crate::streamer::{Scalar, Scalars};
 
 /// How deep types may hold types.
 const MAX_DEPTH: u32 = 32;
-
-fn unsupported(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::Unsupported, message)
-}
-
-fn invalid(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::InvalidInput, message)
-}
 
 /// What a node of a field's tree is, and so which columns it fills.
 #[derive(Clone, Debug)]
@@ -102,7 +94,7 @@ fn cpp_type(ty: &FieldType) -> Result<String> {
             let items: Vec<&FieldType> = items.iter().collect();
             of("variant", &items, "")
         }
-        FieldType::Any => Err(unsupported("objects decoded by their description")),
+        FieldType::Any => Err(Error::unsupported("a `Value` is read, and not written")),
     }
 }
 
@@ -117,7 +109,7 @@ impl Schema<'_> {
     /// `RNTuple`, and everything under it.
     pub(super) fn field(&mut self, name: &str, ty: &FieldType) -> Result<Node> {
         self.node(None, name, ty, 0)
-            .map_err(|e| e.with_context(crate::Context::Key(name.to_owned())))
+            .map_err(|e| e.with_context(Context::Column(name.to_owned())))
     }
 
     /// A field under `parent` (itself, at the top): its id.
@@ -189,7 +181,7 @@ impl Schema<'_> {
         depth: u32,
     ) -> Result<Node> {
         if depth > MAX_DEPTH {
-            return Err(unsupported("types nested too deep"));
+            return Err(Error::unsupported("types nested too deep"));
         }
         let cpp = cpp_type(ty)?;
         Ok(match ty {
@@ -238,7 +230,7 @@ impl Schema<'_> {
             FieldType::Record(record) => {
                 // ROOT has no field for a class that streams itself.
                 if record.name == "TNamed" {
-                    return Err(unsupported(
+                    return Err(Error::unsupported(
                         "a TNamed (as a base class or a member), which an RNTuple has no field for",
                     ));
                 }
@@ -250,7 +242,7 @@ impl Schema<'_> {
             }
             FieldType::Variant(alternatives) => {
                 if alternatives.is_empty() {
-                    return Err(unsupported("a variant of nothing"));
+                    return Err(Error::unsupported("a variant of nothing"));
                 }
                 let id = self.add(parent, VARIANT, name, cpp)?;
                 let column = self.column(id, (kind::SWITCH, 96));
@@ -268,7 +260,9 @@ impl Schema<'_> {
                     column,
                 }
             }
-            FieldType::Any => return Err(unsupported("objects decoded by their description")),
+            FieldType::Any => {
+                return Err(Error::unsupported("a `Value` is read, and not written"));
+            }
         })
     }
 }
@@ -292,7 +286,9 @@ fn ends(offsets: &[usize], items: usize, out: &mut Vec<u8>) -> Result<()> {
     let first = offsets.first().copied().unwrap_or(0);
     let ordered = offsets.windows(2).all(|w| matches!(w, [a, b] if a <= b));
     if !ordered || offsets.last().is_some_and(|&last| last - first != items) || first != 0 {
-        return Err(invalid("offsets that do not cover their items in order"));
+        return Err(Error::invalid_input(
+            "offsets that do not cover their items in order",
+        ));
     }
     out.extend(
         offsets
@@ -310,7 +306,7 @@ impl Node {
     #[expect(clippy::too_many_lines, reason = "one arm per kind of column")]
     pub(super) fn fill(&self, column: &Column, out: &mut [Vec<u8>]) -> Result<usize> {
         let wrong = |expected: &str| {
-            invalid(format!(
+            Error::invalid_input(format!(
                 "a column of {} where {expected} are expected",
                 column.kind_name()
             ))
@@ -360,7 +356,7 @@ impl Node {
             }
             (Kind::Record(members), Column::Struct { len, fields, .. }) => {
                 if members.len() != fields.len() {
-                    return Err(invalid(format!(
+                    return Err(Error::invalid_input(format!(
                         "a record of {} members where {} are expected",
                         fields.len(),
                         members.len()
@@ -369,7 +365,7 @@ impl Node {
                 for (member, (name, field)) in members.iter().zip(fields) {
                     let n = member.fill(field, out)?;
                     if n != *len {
-                        return Err(invalid(format!(
+                        return Err(Error::invalid_input(format!(
                             "member {name} has {n} values in {len} records"
                         )));
                     }
@@ -378,7 +374,7 @@ impl Node {
             }
             (Kind::Variant(nodes), Column::Union { tags, alternatives }) => {
                 if nodes.len() != alternatives.len() {
-                    return Err(invalid("a variant of other alternatives"));
+                    return Err(Error::invalid_input("a variant of other alternatives"));
                 }
                 let mut picked = vec![0u64; nodes.len()];
                 let switch = slot(out, self.column)?;
@@ -389,7 +385,7 @@ impl Node {
                         None => 0,
                         Some(alternative) => {
                             let count = picked.get_mut(alternative).ok_or_else(|| {
-                                invalid(format!(
+                                Error::invalid_input(format!(
                                     "alternative {tag} of a variant of {}",
                                     nodes.len()
                                 ))
@@ -404,7 +400,7 @@ impl Node {
                 for ((node, alternative), count) in nodes.iter().zip(alternatives).zip(&picked) {
                     let n = node.fill(alternative, out)?;
                     if n as u64 != *count {
-                        return Err(invalid(
+                        return Err(Error::invalid_input(
                             "a variant whose alternatives do not hold what its tags say",
                         ));
                     }
@@ -423,7 +419,7 @@ impl Node {
     /// Fills a number's column.
     fn numbers(&self, scalar: Scalar, values: &Scalars, out: &mut [Vec<u8>]) -> Result<usize> {
         if values.scalar() != scalar {
-            return Err(invalid(format!(
+            return Err(Error::invalid_input(format!(
                 "values of {} where {} are expected",
                 values.type_name(),
                 type_name(scalar)
@@ -438,7 +434,7 @@ impl Node {
         match (items.checked_div(len), items.checked_rem(len)) {
             (Some(entries), Some(0)) => Ok(entries),
             (None, _) => Ok(0),
-            _ => Err(invalid(format!(
+            _ => Err(Error::invalid_input(format!(
                 "{items} items do not make arrays of {len}"
             ))),
         }

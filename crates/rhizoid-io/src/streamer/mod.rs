@@ -44,7 +44,7 @@ pub trait FromDyn: Sized {
     /// # Errors
     ///
     /// `ClassMismatch` if the object is of another class; `NotFound` or
-    /// `Malformed` if a member is missing or of an unexpected type.
+    /// `TypeMismatch` if a member is missing or of an unexpected type.
     fn from_dyn(obj: &DynObject) -> Result<Self>;
 
     /// Converts what a key holds: an object, or the `std::vector`,
@@ -57,10 +57,11 @@ pub trait FromDyn: Sized {
     fn from_stored(value: &Value) -> Result<Self> {
         match value {
             Value::Object(object) => Self::from_dyn(object),
-            other => Err(crate::Error::new(
-                crate::ErrorKind::TypeMismatch,
-                format!("the key holds {}, not an object", other.type_name()),
-            )),
+            other => Err(crate::Error::type_mismatch(format!(
+                "the key holds {}, not an object: ask for a `Value`, or a `Vec`, a map or a \
+                     `String` of what it holds",
+                other.type_name()
+            ))),
         }
     }
 }
@@ -80,9 +81,7 @@ macro_rules! stored_collections {
     ($([$($generics:tt)*] $t:ty;)*) => {$(
         impl<$($generics)*> FromDyn for $t {
             fn from_dyn(obj: &DynObject) -> Result<Self> {
-                Err(crate::Error::new(
-                    crate::ErrorKind::TypeMismatch,
-                    format!("the key holds an object of class {}, not a collection", obj.class()),
+                Err(crate::Error::type_mismatch(format!("the key holds an object of class {}, not a collection", obj.class()),
                 ))
             }
             fn from_stored(value: &Value) -> Result<Self> {

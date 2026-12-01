@@ -324,6 +324,6 @@ fn what_trees_have_no_branch_for_is_refused() {
         refused::<BTreeSet<(i32, u8, i32)>>(),
         refused::<Vec<Vec<[f32; 2]>>>(),
     ] {
-        assert!(e.contains("field x"), "{e}");
+        assert!(e.contains("in column `x`"), "{e}");
     }
 }

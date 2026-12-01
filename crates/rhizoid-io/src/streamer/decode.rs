@@ -8,7 +8,7 @@ use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, 
 
 use super::encode::{REFERENCE, is_shared};
 use super::frame::{
-    self, ClassMap, MEMBER_WISE, OnMismatch, Tag, read_header, read_tag, read_tobject,
+    self, ClassMap, Header, MEMBER_WISE, OnMismatch, Tag, read_header, read_tag, read_tobject,
 };
 use super::info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet};
 use super::value::{DynObject, Scalars, Value};
@@ -27,10 +27,7 @@ pub(crate) const MAX_DIAGNOSTICS: usize = 256;
 
 #[cold]
 fn too_deep(what: &str) -> Error {
-    Error::new(
-        ErrorKind::LimitExceeded,
-        format!("{what} nested more than {MAX_DEPTH} deep"),
-    )
+    Error::limit_exceeded(format!("{what} nested more than {MAX_DEPTH} deep"))
 }
 
 /// What a copy of a value takes: about how many bytes, and how deep its
@@ -111,7 +108,8 @@ pub(crate) fn is_not_implemented(class: &str) -> bool {
     NOT_IMPLEMENTED.contains(&class)
 }
 
-/// Classes the decoder reads by hand but the encoder cannot write.
+/// Classes whose objects are read, and not written: they have hand-written
+/// streamers, or name what is elsewhere in the file (`TProcessID`).
 pub(crate) fn is_not_writable(class: &str) -> bool {
     is_not_implemented(class) || matches!(class, "TRef" | "TMap" | "TClonesArray" | "TProcessID")
 }
@@ -226,10 +224,7 @@ impl<'s> Decoder<'s> {
         self.spent = self.spent.saturating_add(bytes);
         let most = DECODED.saturating_add(r.len().saturating_mul(DECODED_PER_BYTE));
         if self.spent > most.min(self.budget) {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                "objects expand too far",
-            ));
+            return Err(Error::limit_exceeded("objects expand too far"));
         }
         Ok(())
     }
@@ -274,19 +269,16 @@ impl<'s> Decoder<'s> {
             return Ok(obj);
         }
         if is_not_implemented(class) {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!(
-                    "class {class} has a hand-written streamer this version does not implement"
-                ),
-            ));
+            return Err(Error::unsupported(format!(
+                "class {class} has a hand-written streamer this version does not implement"
+            )));
         }
         let h = read_header(r)?;
         let info = self.info(class, h.version).ok_or_else(|| {
-            Error::new(
-                ErrorKind::Unsupported,
-                format!("no description of class {class} version {}", h.version),
-            )
+            Error::unsupported(format!(
+                "no description of class {class} version {}",
+                h.version
+            ))
         })?;
         let mut obj = DynObject::with_version(class, h.version);
         for el in info.elements() {
@@ -306,10 +298,7 @@ impl<'s> Decoder<'s> {
         version: i16,
     ) -> Result<DynObject> {
         let info = self.info(class, version).ok_or_else(|| {
-            Error::new(
-                ErrorKind::Unsupported,
-                format!("no description of class {class} version {version}"),
-            )
+            Error::unsupported(format!("no description of class {class} version {version}"))
         })?;
         self.spend_object(r, class)?;
         let mut obj = DynObject::with_version(class, version);
@@ -503,8 +492,7 @@ impl<'s> Decoder<'s> {
             }
             ElementKind::TString | ElementKind::StdString => Value::String(r.read_string()?),
             ElementKind::CharStar => {
-                let n = usize::try_from(r.read_len32("char* length")?)
-                    .map_err(|_| Error::malformed("string too long"))?;
+                let n = r.read_count("char* length")?;
                 Value::String(String::from_utf8_lossy(r.take(n)?).into_owned())
             }
             ElementKind::Stl {
@@ -530,10 +518,9 @@ impl<'s> Decoder<'s> {
                 let start = r.position();
                 let h = read_header(r)?;
                 let Some(end) = h.end else {
-                    return Err(Error::new(
-                        ErrorKind::Unsupported,
-                        format!("member {name} (type code {code}) without a byte count"),
-                    ));
+                    return Err(Error::unsupported(format!(
+                        "member {name} (type code {code}) without a byte count"
+                    )));
                 };
                 r.seek(end)?;
                 self.spend(r, el.type_name().len())?;
@@ -547,10 +534,9 @@ impl<'s> Decoder<'s> {
                 }
             }
             ElementKind::Unsupported(code) => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    format!("member {name} has type code {code}, which this version cannot read"),
-                ));
+                return Err(Error::unsupported(format!(
+                    "member {name} has type code {code}, which this version cannot read"
+                )));
             }
         };
         obj.push_member(name, value);
@@ -662,15 +648,13 @@ impl<'s> Decoder<'s> {
                     .or_else(|| self.info(class, version))
                     .map(|info| ItemClass::Described(info, version.max(0)))
                     .ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::Unsupported,
-                            format!("no description of class {class} version {version}"),
-                        )
+                        Error::unsupported(format!(
+                            "no description of class {class} version {version}"
+                        ))
                     })
             }
             CppType::Template(t) if t.container == "pair" => Ok(ItemClass::Pair),
-            _ => Err(Error::new(
-                ErrorKind::Unsupported,
+            _ => Err(Error::unsupported(
                 "a collection of no class, member by member",
             )),
         }
@@ -846,10 +830,10 @@ impl<'s> Decoder<'s> {
             match t.parts.as_slice() {
                 [_] => CppType::nested(t.args, 1),
                 _ => {
-                    return Err(Error::new(
-                        ErrorKind::Unsupported,
-                        format!("member-wise std::{}<{}>", t.container, t.args),
-                    ));
+                    return Err(Error::unsupported(format!(
+                        "member-wise std::{}<{}>",
+                        t.container, t.args
+                    )));
                 }
             }
         };
@@ -864,8 +848,7 @@ impl<'s> Decoder<'s> {
         t: &Template<'_>,
         (item, class): &(CppType<'_>, ItemClass),
     ) -> Result<Value> {
-        let n = usize::try_from(r.read_len32("collection size")?)
-            .map_err(|_| Error::malformed("collection too large"))?;
+        let n = r.read_count("collection size")?;
         // Of no items, nothing is written: not even their members' headers.
         let items = match n {
             0 => Vec::new(),
@@ -975,7 +958,7 @@ impl<'s> Decoder<'s> {
         version: i16,
     ) -> Result<Value> {
         let member_wise = version & MEMBER_WISE != 0;
-        let unsupported = |what: String| Err(Error::new(ErrorKind::Unsupported, what));
+        let unsupported = |what: String| Err(Error::unsupported(what));
         let (container, args) = (template.container, template.args);
         match (container, template.parts.as_slice()) {
             (
@@ -987,8 +970,7 @@ impl<'s> Decoder<'s> {
                     let items = self.items_class(r, template, version)?;
                     return self.items(r, template, &items);
                 }
-                let n = usize::try_from(r.read_len32("collection size")?)
-                    .map_err(|_| Error::malformed("collection too large"))?;
+                let n = r.read_count("collection size")?;
                 if let CppType::Scalar(s) = item {
                     return Ok(Value::Array(read_array(r, *s, n)?));
                 }
@@ -1005,8 +987,7 @@ impl<'s> Decoder<'s> {
                 // Object-wise (a member of an object, as ROOT writes
                 // `TFormula::fParams`): the size, then key, value, key, …
                 if !member_wise {
-                    let n = usize::try_from(r.read_len32("map size")?)
-                        .map_err(|_| Error::malformed("map too large"))?;
+                    let n = r.read_count("map size")?;
                     let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                     for _ in 0..n {
                         self.spend(r, 3 * size_of::<Value>())?;
@@ -1022,8 +1003,7 @@ impl<'s> Decoder<'s> {
             }
             // std::bitset<N>: the number of bits, then one byte per bit.
             ("bitset", [_]) => {
-                let n = usize::try_from(r.read_len32("bitset size")?)
-                    .map_err(|_| Error::malformed("bitset too large"))?;
+                let n = r.read_count("bitset size")?;
                 Ok(Value::Array(read_array(r, Scalar::Bool, n)?))
             }
             _ => unsupported(format!("std::{container}<{args}>")),
@@ -1033,12 +1013,8 @@ impl<'s> Decoder<'s> {
     /// Classes whose streamers ROOT writes by hand.
     fn hand_written(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Option<DynObject>> {
         if let Some(s) = tarray_scalar(class) {
-            let n = r.read_len32("array length")?;
-            let values = read_array(
-                r,
-                s,
-                usize::try_from(n).map_err(|_| Error::malformed("array too long"))?,
-            )?;
+            let n = r.read_count("array length")?;
+            let values = read_array(r, s, n)?;
             let n = i32::try_from(n).map_err(|_| Error::malformed("array too long"))?;
             return Ok(Some(
                 DynObject::with_version(class, 1)
@@ -1047,23 +1023,14 @@ impl<'s> Decoder<'s> {
             ));
         }
         Ok(Some(match class {
-            "TObject" => {
-                let (unique_id, bits) = read_tobject(r)?;
-                DynObject::with_version(class, 1)
-                    .with("fUniqueID", unique_id)
-                    .with("fBits", bits)
-            }
+            "TObject" => tobject_base(r)?,
             // TRef: TObject (fUniqueID is the referenced object's id), then
             // the process-ID index.
             "TRef" => {
-                let (unique_id, bits) = read_tobject(r)?;
+                let base = tobject_base(r)?;
                 let pid = r.read_u16()?;
                 DynObject::with_version(class, 1)
-                    .with_base(
-                        DynObject::with_version("TObject", 1)
-                            .with("fUniqueID", unique_id)
-                            .with("fBits", bits),
-                    )
+                    .with_base(base)
                     .with("fPID", pid)
             }
             "TList" | "THashList" | "TObjArray" => self.collection(r, class)?,
@@ -1078,18 +1045,8 @@ impl<'s> Decoder<'s> {
     /// list, as `std::map` entries are.
     fn map(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
         let class = "TMap";
-        let h = read_header(r)?;
-        let mut obj = DynObject::with_version(class, h.version);
-        if h.version > 2 {
-            obj.push_base(tobject_base(r)?);
-        }
-        let name = if h.version > 1 {
-            r.read_string()?
-        } else {
-            String::new()
-        };
-        let n = usize::try_from(r.read_len32("map size")?)
-            .map_err(|_| Error::malformed("map too large"))?;
+        let (h, mut obj, name) = list_header(r, class)?;
+        let n = r.read_count("map size")?;
         // Each entry takes at least eight bytes: bound the allocation.
         let mut items = Vec::with_capacity((n.min(r.remaining() / 8)).min(ROOM));
         for _ in 0..n {
@@ -1108,37 +1065,24 @@ impl<'s> Decoder<'s> {
     /// the class of its objects, then those, member by member unless
     /// `kBypassStreamer` is off; each behind a byte then, 0 for none.
     fn clones(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
-        const BYPASS: u32 = 1 << 12;
-        let h = read_header(r)?;
-        let mut obj = DynObject::with_version("TClonesArray", h.version);
-        let mut bits = 0;
-        if h.version > 2 {
-            let (unique_id, read) = read_tobject(r)?;
-            bits = read;
-            obj.push_base(
-                DynObject::with_version("TObject", 1)
-                    .with("fUniqueID", unique_id)
-                    .with("fBits", bits),
-            );
-        }
-        let name = if h.version > 1 {
-            r.read_string()?
-        } else {
-            String::new()
-        };
+        const BYPASS: i64 = 1 << 12;
+        let (h, mut obj, name) = list_header(r, "TClonesArray")?;
+        let bits = obj
+            .base("TObject")
+            .and_then(|base| base.get("fBits"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         let of = r.read_string()?;
         let (class, version) = of.split_once(';').unwrap_or((&of, "0"));
         let version: i16 = version.parse().unwrap_or(0);
+        // As ROOT does: older versions wrote it negative.
         let n = usize::try_from(r.read_i32()?.unsigned_abs())
             .map_err(|_| Error::malformed("collection too large"))?;
         let lower_bound = r.read_i32()?;
         let mut items = Vec::new();
         if n > 0 && bits & BYPASS != 0 {
             let info = self.info(class, version).ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Unsupported,
-                    format!("no description of class {class} version {version}"),
-                )
+                Error::unsupported(format!("no description of class {class} version {version}"))
             })?;
             let objects = self.members_of(r, &info, version, n)?;
             items.extend(objects.into_iter().map(|o| Value::Object(Box::new(o))));
@@ -1152,37 +1096,26 @@ impl<'s> Decoder<'s> {
                 });
             }
         }
-        let end = h.end;
-        obj.push_member("fName", Value::String(name));
-        obj.push_member("fClass", Value::String(of));
-        obj.push_member("fLowerBound", Value::I32(lower_bound));
-        obj.push_member("fObjects", Value::List(items));
         frame::finish(
             r,
-            end,
+            h.end,
             "TClonesArray",
             self.on_mismatch,
             &mut self.diagnostics,
         )?;
+        obj.push_member("fName", Value::String(name));
+        obj.push_member("fClass", Value::String(of));
+        obj.push_member("fLowerBound", Value::I32(lower_bound));
+        obj.push_member("fObjects", Value::List(items));
         Ok(obj)
     }
 
     /// `TList`, `THashList` and `TObjArray`.
     fn collection(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
-        let h = read_header(r)?;
-        let mut obj = DynObject::with_version(class, h.version);
-        if h.version > 2 {
-            obj.push_base(tobject_base(r)?);
-        }
-        let name = if h.version > 1 {
-            r.read_string()?
-        } else {
-            String::new()
-        };
-        let n = r.read_len32("collection size")?;
+        let (h, mut obj, name) = list_header(r, class)?;
+        let n = r.read_count("collection size")?;
         let is_array = class == "TObjArray";
         let lower_bound = if is_array { r.read_i32()? } else { 0 };
-        let n = usize::try_from(n).map_err(|_| Error::malformed("collection too large"))?;
         // Each entry takes at least four bytes: bound the allocation.
         let mut items = Vec::with_capacity((n.min(r.remaining() / 4)).min(ROOM));
         let mut options = Vec::new();
@@ -1209,7 +1142,23 @@ impl<'s> Decoder<'s> {
     }
 }
 
-/// The `TObject` base of a hand-written collection.
+/// The start of a hand-written collection: its header, the object with its
+/// `TObject` base, and its name.
+fn list_header(r: &mut RBuffer<'_>, class: &str) -> Result<(Header, DynObject, String)> {
+    let h = read_header(r)?;
+    let mut obj = DynObject::with_version(class, h.version);
+    if h.version > 2 {
+        obj.push_base(tobject_base(r)?);
+    }
+    let name = if h.version > 1 {
+        r.read_string()?
+    } else {
+        String::new()
+    };
+    Ok((h, obj, name))
+}
+
+/// A `TObject`, as a base.
 fn tobject_base(r: &mut RBuffer<'_>) -> Result<DynObject> {
     let (unique_id, bits) = read_tobject(r)?;
     Ok(DynObject::with_version("TObject", 1)
@@ -1276,10 +1225,9 @@ pub(crate) fn read_array_into(
     if n.checked_mul(scalar.size())
         .is_none_or(|b| b > r.remaining())
     {
-        return Err(Error::new(
-            ErrorKind::UnexpectedEof,
-            format!("array of {n} values runs past the end of the object"),
-        ));
+        return Err(Error::unexpected_eof(format!(
+            "array of {n} values runs past the end of the object"
+        )));
     }
     // Fixed-size values: taken whole, converted chunk by chunk.
     macro_rules! chunks {
@@ -1418,6 +1366,7 @@ const OWN_STREAMERS: &[&str] = &[
     "TAxis",
     "TBox",
     "TBranch",
+    "TClonesArray",
     "TCollection",
     "TDatime",
     "TEntryList",
@@ -1936,6 +1885,26 @@ mod tests {
             .to_vec();
         out.extend(body);
         out
+    }
+
+    /// Lists of old versions have no `TObject` (2), nor a name (1).
+    #[test]
+    fn lists_of_old_versions_start_otherwise() {
+        for (version, name) in [(1_u16, ""), (2, "old"), (3, "new")] {
+            let mut body = version.to_be_bytes().to_vec();
+            if version > 2 {
+                body.extend([0, 1, 0, 0, 0, 7, 0, 0, 0, 0]);
+            }
+            if version > 1 {
+                body.extend([3]);
+                body.extend(name.as_bytes());
+            }
+            body.extend([0; 4]);
+            let len = u32::try_from(body.len()).expect("small") | 0x4000_0000;
+            let list = read_lists(&[&len.to_be_bytes()[..], &body].concat()).expect("a list");
+            assert_eq!(list.str("fName").expect("a name"), name);
+            assert_eq!(list.base("TObject").is_some(), version > 2, "{version}");
+        }
     }
 
     fn read_lists(bytes: &[u8]) -> Result<DynObject> {

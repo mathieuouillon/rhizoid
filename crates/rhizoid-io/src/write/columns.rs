@@ -5,7 +5,7 @@ use core::fmt;
 
 use super::WritableFile;
 use crate::columnar::{Batch, Column, FieldType, Scalars, decoded};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 use crate::element::RowField;
 use crate::ntuple::RNTupleOptions;
 use crate::ntuple::write::NTupleState;
@@ -81,6 +81,13 @@ impl State {
         match self {
             Self::Tree(s) => s.write(file, columns),
             Self::NTuple(s) => s.write(file, columns),
+        }
+    }
+
+    fn place(&self) -> (usize, &str) {
+        match self {
+            Self::Tree(s) => s.place(),
+            Self::NTuple(s) => s.place(),
         }
     }
 
@@ -235,12 +242,9 @@ impl<'a> ColumnWriter<'a> {
             .names
             .iter()
             .map(|n| {
-                batch.column(n).ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::NotFound,
-                        format!("the batch has no column `{n}`"),
-                    )
-                })
+                batch
+                    .column(n)
+                    .ok_or_else(|| Error::not_found(format!("the batch has no column `{n}`")))
             })
             .collect::<Result<Vec<&Column>>>()?;
         self.write_columns(&columns)
@@ -256,9 +260,19 @@ impl<'a> ColumnWriter<'a> {
     /// shape than the writer was made with (nothing of the batch is
     /// written); I/O errors writing a cluster.
     pub fn write_columns(&mut self, columns: &[&Column]) -> Result<()> {
-        let invalid = |m: String| Error::new(ErrorKind::InvalidInput, m);
+        let written = self.append(columns);
+        match &self.state {
+            Some(state) if written.is_err() => {
+                let (dir, name) = state.place();
+                self.target.with(|f| f.of_key(dir, name, written))
+            }
+            _ => written,
+        }
+    }
+
+    fn append(&mut self, columns: &[&Column]) -> Result<()> {
         if columns.len() != self.types.len() {
-            return Err(invalid(format!(
+            return Err(Error::invalid_input(format!(
                 "{} columns for a writer of {}",
                 columns.len(),
                 self.types.len()
@@ -267,20 +281,21 @@ impl<'a> ColumnWriter<'a> {
         let entries = columns.first().map_or(0, |c| c.len());
         for ((column, ty), name) in columns.iter().zip(&self.types).zip(&self.names) {
             if column.len() != entries {
-                return Err(invalid(format!(
+                return Err(Error::invalid_input(format!(
                     "column `{name}` has {} entries, the first has {entries}",
                     column.len()
                 )));
             }
             if !(column.is_sound() && holds(ty, column)) {
-                return Err(Error::new(
-                    ErrorKind::TypeMismatch,
-                    format!("column `{name}` is not of the type it was declared with, {ty}"),
-                ));
+                return Err(Error::type_mismatch(format!(
+                    "the column holds {}, not {ty} as it was declared",
+                    column.describe()
+                ))
+                .with_context(Context::Column(name.clone())));
             }
         }
         let Some(state) = self.state.as_mut() else {
-            return Err(Error::malformed("writer already finished"));
+            return Err(Error::invalid_input("the writer is finished"));
         };
         if self.buffered.is_empty() {
             self.buffered = columns.iter().map(|c| (*c).clone()).collect();
@@ -318,7 +333,7 @@ impl<'a> ColumnWriter<'a> {
     ///
     /// # Errors
     ///
-    /// I/O errors; `InvalidInput` if a count or size exceeds ROOT's limits.
+    /// I/O errors; `LimitExceeded` if a count or size exceeds ROOT's limits.
     pub fn finish(mut self) -> Result<()> {
         let Some(mut state) = self.state.take() else {
             return Ok(());

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::columnar::Batch;
 use crate::columnar::{Column, ColumnType, ColumnTypes, FieldType};
-use crate::core::error::{Context, Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result, at_path};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow};
 use crate::file::File;
@@ -134,12 +134,9 @@ impl<H: Part> ChainOf<H> {
 
     fn labelled(labels: Vec<String>, open: Open<H>) -> Result<Self> {
         let Some(label) = labels.first() else {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "a chain needs at least one file",
-            ));
+            return Err(Error::invalid_input("a chain needs at least one file"));
         };
-        let first = open(0).map_err(|e| e.with_context(Context::Key(label.clone())))?;
+        let first = open(0).map_err(|e| e.with_context(Context::File(label.clone())))?;
         let lens: Vec<OnceLock<u64>> = labels.iter().map(|_| OnceLock::new()).collect();
         if let Some(len) = lens.first() {
             let _ = len.set(first.num_entries_());
@@ -195,7 +192,7 @@ impl<H: Part> ChainOf<H> {
 
     /// The same, of the local files whose paths match `pattern`, in the
     /// order of their names: in each part of the path, `*` stands for any
-    /// letters and `?` for one.
+    /// letters and `?` for one. There is nothing else (`**`, `{a,b}`).
     ///
     /// # Errors
     ///
@@ -205,10 +202,10 @@ impl<H: Part> ChainOf<H> {
         let pattern = pattern.as_ref();
         let paths = matching(pattern)?;
         if paths.is_empty() {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                format!("no file matches `{}`", pattern.display()),
-            ));
+            return Err(Error::not_found(format!(
+                "no file matches `{}`",
+                pattern.display()
+            )));
         }
         Self::open(paths, name)
     }
@@ -228,10 +225,7 @@ impl<H: Part> ChainOf<H> {
             return Ok(self.inner.first.clone());
         }
         let label = self.inner.labels.get(i).ok_or_else(|| {
-            Error::new(
-                ErrorKind::InvalidInput,
-                format!("part {i} of a chain of {}", self.num_parts()),
-            )
+            Error::invalid_input(format!("part {i} of a chain of {}", self.num_parts()))
         })?;
         let last = || {
             self.inner
@@ -244,7 +238,8 @@ impl<H: Part> ChainOf<H> {
         {
             return Ok(part.clone());
         }
-        let part = (self.inner.open)(i).map_err(|e| e.with_context(Context::Key(label.clone())))?;
+        let part =
+            (self.inner.open)(i).map_err(|e| e.with_context(Context::File(label.clone())))?;
         if let Some(len) = self.inner.lens.get(i) {
             let _ = len.set(part.num_entries_());
         }
@@ -265,7 +260,7 @@ impl<H: Part> ChainOf<H> {
     ///
     /// # Errors
     ///
-    /// Those of opening a file; `InvalidInput` for more entries than 64
+    /// Those of opening a file; `LimitExceeded` for more entries than 64
     /// bits count.
     pub fn num_entries(&self) -> Result<u64> {
         Ok(self.entries_of(self.num_parts().saturating_sub(1))?.end)
@@ -289,7 +284,7 @@ impl<H: Part> ChainOf<H> {
     /// The error for part `i`, naming it.
     fn at(&self, i: usize, e: Error) -> Error {
         match self.inner.labels.get(i) {
-            Some(label) => e.with_context(Context::Key(label.clone())),
+            Some(label) => e.with_context(Context::File(label.clone())),
             None => e,
         }
     }
@@ -320,9 +315,7 @@ impl<H: Part> ChainOf<H> {
                 .interpretation_of(name, wanted)
                 .map_err(|e| self.at(i, e))?;
             if found != expected {
-                let message =
-                    format!("column `{name}` holds {found} here, and {expected} in the first file");
-                return Err(self.at(i, Error::new(ErrorKind::TypeMismatch, message)));
+                return Err(self.at(i, differs(&part, name, &found, &expected)));
             }
             let column = part
                 .read_column(name, wanted, &runs)
@@ -405,7 +398,7 @@ impl<H: Part> ChainOf<H> {
 fn after(start: u64, len: u64) -> Result<u64> {
     start
         .checked_add(len)
-        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "too many entries"))
+        .ok_or_else(|| Error::limit_exceeded("too many entries"))
 }
 
 /// The files whose paths match a pattern, in order.
@@ -441,8 +434,7 @@ fn matching(pattern: &Path) -> Result<Vec<PathBuf>> {
                     continue;
                 }
                 Err(e) => {
-                    let e = Error::from(e);
-                    return Err(e.with_context(Context::Key(listed.display().to_string())));
+                    return Err(at_path("list", listed, e));
                 }
             };
             for entry in entries {
@@ -741,6 +733,21 @@ fn row_of<H: Part, R: Row>(builder: ReaderBuilder<H>, names: &[String]) -> Reade
     builder.with_row_names::<R>(&names)
 }
 
+/// The error of a column of another type than in the first file.
+#[cold]
+fn differs(
+    part: &impl super::Readable,
+    name: &str,
+    found: &super::Interpretation,
+    first: &super::Interpretation,
+) -> Error {
+    Error::type_mismatch(format!(
+        "the column holds {found} here, and {first} in the first file"
+    ))
+    .with_context(Context::Column(name.to_owned()))
+    .with_context(Context::Key(part.path_().to_owned()))
+}
+
 /// Checks that the columns of part `i` are of the types of the first's.
 fn same_types<H: Part>(
     chain: &ChainOf<H>,
@@ -753,9 +760,7 @@ fn same_types<H: Part>(
         let found = part.handle().interpretation_of(name, Wanted::Own);
         let found = found.map_err(|e| chain.at(i, e))?;
         if found != expected {
-            let message =
-                format!("column `{name}` holds {found} here, and {expected} in the first file");
-            return Err(chain.at(i, Error::new(ErrorKind::TypeMismatch, message)));
+            return Err(chain.at(i, differs(part.handle(), name, &found, &expected)));
         }
     }
     Ok(())

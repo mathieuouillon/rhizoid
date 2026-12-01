@@ -153,17 +153,22 @@ fn chain(e: &anyhow::Error) -> String {
 }
 
 /// The URL schemes `open_file` takes, besides local paths.
-const SCHEMES: [&str; 4] = ["https://", "http://", "root://", "xroot://"];
+const SCHEMES: [&str; 6] = [
+    "https://",
+    "http://",
+    "root://",
+    "xroot://",
+    "roots://",
+    "xroots://",
+];
 
 /// Opens a local path, an `http(s)://` URL or a `root://` (XRootD) URL.
 fn open_file(path: &std::path::Path) -> Result<File> {
     let s = path.to_string_lossy();
-    let file = if SCHEMES.iter().any(|p| s.starts_with(p)) {
-        File::open_url(&s)
-    } else {
-        File::open(path)
-    };
-    file.with_context(|| format!("cannot open {s}"))
+    if SCHEMES.iter().any(|p| s.starts_with(p)) {
+        return Ok(File::open_url(&s)?);
+    }
+    Ok(File::open(path)?)
 }
 
 /// The file a target names, and the path in it.
@@ -264,8 +269,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let before = std::fs::metadata(&from)
                 .with_context(|| format!("cannot open {}", from.display()))?
                 .len();
-            let after = rhizoid_io::compact(&from, &to)
-                .with_context(|| format!("cannot compact {}", from.display()))?;
+            let after = rhizoid_io::compact(&from, &to)?;
             writeln!(out, "wrote {}: {after} bytes, from {before}", to.display())?;
         }
         Command::Merge { to, from, repeated } => {

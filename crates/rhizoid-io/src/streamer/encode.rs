@@ -11,7 +11,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use crate::core::buffer::WBuffer;
-use crate::core::error::{Context, Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 
 use super::decode::{is_not_writable, split_args, split_template, tarray_scalar};
 use super::frame::{
@@ -46,11 +46,6 @@ pub(crate) fn is_shared(class: &str) -> bool {
 /// its bytes: a branch of a split collection refers to its counter, its
 /// parent, through `fBranchCount`.
 pub(crate) const REFERENCE: &str = "@reference:";
-
-#[cold]
-fn invalid(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::InvalidInput, message)
-}
 
 /// Encodes the objects of one key.
 /// What writing one object used.
@@ -146,8 +141,8 @@ impl<'s> Encoder<'s> {
         let at = ptr::from_ref(obj).addr();
         for (i, (name, value)) in obj.own_members().iter().enumerate() {
             if obj.version() == 0 && !self.consumed.contains(&(at, i)) {
-                return Err(invalid(format!(
-                    "member {name} is not part of class {} as described",
+                return Err(Error::invalid_input(format!(
+                    "no member `{name}` in class {} as described",
                     obj.class()
                 )));
             }
@@ -199,7 +194,10 @@ impl<'s> Encoder<'s> {
             value_type,
         } = el.kind()
         else {
-            return Err(invalid(format!("member {} is not a collection", el.name())));
+            return Err(Error::invalid_input(format!(
+                "member {} is not a collection",
+                el.name()
+            )));
         };
         if let Some((types, checksum)) = self.pair_types(container, value_type)? {
             let start = begin_pairs(w, checksum);
@@ -260,7 +258,9 @@ impl<'s> Encoder<'s> {
         chain.extend_from_slice(loose);
         let out = self.object_inner(w, obj, &chain);
         out.map_err(|e| {
-            if e.context().any(|c| matches!(c, Context::Class(_))) {
+            if e.context()
+                .any(|c| matches!(c, Context::Class(_) | Context::Member(..)))
+            {
                 e
             } else {
                 e.with_context(Context::Class(class.to_owned()))
@@ -279,16 +279,17 @@ impl<'s> Encoder<'s> {
             return Ok(());
         }
         if is_not_writable(class) {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("writing class {class} is not supported yet"),
-            ));
+            return Err(Error::unsupported(format!(
+                "writing class {class} is not supported yet"
+            )));
         }
         let info = self.info(obj).ok_or_else(|| {
-            Error::new(
-                ErrorKind::Unsupported,
-                format!("no description of class {class} is known, so it cannot be written"),
-            )
+            Error::unsupported(match obj.undescribed() {
+                Some(why) => why.to_string(),
+                None => {
+                    format!("no description of class {class} is known, so it cannot be written")
+                }
+            })
         })?;
         self.note_used(class);
         if !self
@@ -299,7 +300,7 @@ impl<'s> Encoder<'s> {
             self.infos.push(Arc::clone(&info));
         }
         let version = i16::try_from(info.class_version())
-            .map_err(|_| Error::malformed("class version out of range"))?;
+            .map_err(|_| Error::limit_exceeded("class version out of range"))?;
         let s = if version <= 1 && (FOREIGN.contains(&class) || class.starts_with("pair<")) {
             let s = begin_object(w, 0);
             w.write_u32(info.checksum());
@@ -313,54 +314,62 @@ impl<'s> Encoder<'s> {
         w.patch_byte_count(s)
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm per kind of member")]
+    /// Writes a member; an error names it.
     fn element(
         &mut self,
         w: &mut WBuffer,
         el: &StreamerElement,
         chain: &[&DynObject],
     ) -> Result<()> {
+        self.element_inner(w, el, chain)
+            .map_err(|e| match (el.kind(), chain.first()) {
+                (ElementKind::Base { .. }, _) | (_, None) => e,
+                (_, Some(object)) => e.with_context(Context::member(el.name(), object.class())),
+            })
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of member")]
+    fn element_inner(
+        &mut self,
+        w: &mut WBuffer,
+        el: &StreamerElement,
+        chain: &[&DynObject],
+    ) -> Result<()> {
         let name = el.name();
-        let Some(&obj) = chain.first() else {
-            return Err(Error::malformed("no object to write"));
-        };
-        let in_member = |e: Error| {
-            if e.kind() == ErrorKind::InvalidInput && !e.to_string().contains("member ") {
-                invalid(format!("member {name}: {e}"))
-            } else {
-                e
-            }
-        };
         match el.kind() {
-            ElementKind::Base { .. } => match obj.bases().iter().find(|b| b.class() == name) {
+            ElementKind::Base { .. } => match chain
+                .first()
+                .and_then(|o| o.bases().iter().find(|b| b.class() == name))
+            {
                 Some(b) => self.object(w, b, chain),
                 None => self.object(w, &DynObject::new(name), chain),
             },
             ElementKind::Scalar(s) => {
                 let v = self.lookup(name, chain);
-                write_scalar(w, *s, v).map_err(in_member)
+                write_scalar(w, *s, v)
             }
             ElementKind::FixedArray { scalar, len } => {
                 let v = self.lookup(name, chain);
-                let n = usize::try_from(*len).map_err(|_| Error::malformed("array too long"))?;
-                write_array(w, *scalar, v, Some(n)).map_err(in_member)
+                let n =
+                    usize::try_from(*len).map_err(|_| Error::limit_exceeded("array too long"))?;
+                write_array(w, *scalar, v, Some(n))
             }
             ElementKind::VarArray { scalar, count } => {
                 let v = self.lookup(name, chain);
-                let n = array_len(v).map_err(in_member)?;
+                let n = array_len(v)?;
                 // The count may sit in a base of an object read from a file
                 // (`fNpoints` of `TGraph`, for `TGraphErrors::fEX`).
                 let found = self.lookup(count, chain);
                 let found = found.or_else(|| chain.first().and_then(|o| o.get(count)));
                 let declared = match found {
                     None | Some(Value::Null) => 0,
-                    Some(c) => c
-                        .as_i64()
-                        .ok_or_else(|| invalid(format!("{count} is not an integer")))?,
+                    Some(c) => c.as_i64().ok_or_else(|| {
+                        Error::invalid_input(format!("{count} is not an integer"))
+                    })?,
                 };
                 if usize::try_from(declared).ok() != Some(n) {
-                    return Err(invalid(format!(
-                        "{name} has {n} values but {count} is {declared}"
+                    return Err(Error::invalid_input(format!(
+                        "{n} values, but {count} is {declared}"
                     )));
                 }
                 if n == 0 {
@@ -368,7 +377,7 @@ impl<'s> Encoder<'s> {
                     Ok(())
                 } else {
                     w.write_u8(1);
-                    write_array(w, *scalar, v, None).map_err(in_member)
+                    write_array(w, *scalar, v, None)
                 }
             }
             ElementKind::Object | ElementKind::ObjectAny => match self.lookup(name, chain) {
@@ -382,14 +391,14 @@ impl<'s> Encoder<'s> {
                     w.write_bytes(bytes);
                     Ok(())
                 }
-                Some(v) => Err(invalid(format!(
-                    "member {name}: expected an object, found {}",
+                Some(v) => Err(Error::invalid_input(format!(
+                    "expected an object, found {}",
                     v.type_name()
                 ))),
             },
             ElementKind::ObjectPointer => {
                 let v = self.lookup(name, chain);
-                self.pointer(w, v).map_err(in_member)
+                self.pointer(w, v)
             }
             // A std::string streamed as an STL member: byte count and
             // version around it, as ROOT writes it.
@@ -398,8 +407,8 @@ impl<'s> Encoder<'s> {
                     None | Some(Value::Null) => "",
                     Some(Value::String(s)) => s,
                     Some(v) => {
-                        return Err(invalid(format!(
-                            "member {name}: expected a string, found {}",
+                        return Err(Error::invalid_input(format!(
+                            "expected a string, found {}",
                             v.type_name()
                         )));
                     }
@@ -413,8 +422,8 @@ impl<'s> Encoder<'s> {
                     None | Some(Value::Null) => "",
                     Some(Value::String(s)) => s,
                     Some(v) => {
-                        return Err(invalid(format!(
-                            "member {name}: expected a string, found {}",
+                        return Err(Error::invalid_input(format!(
+                            "expected a string, found {}",
                             v.type_name()
                         )));
                     }
@@ -426,7 +435,9 @@ impl<'s> Encoder<'s> {
                     .lookup(name, chain)
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                w.write_len32(u32::try_from(s.len()).map_err(|_| invalid("string too long"))?)?;
+                w.write_len32(
+                    u32::try_from(s.len()).map_err(|_| Error::limit_exceeded("string too long"))?,
+                )?;
                 w.write_bytes(s.as_bytes());
                 Ok(())
             }
@@ -436,7 +447,6 @@ impl<'s> Encoder<'s> {
             } => {
                 let v = self.lookup(name, chain);
                 self.stl(w, container, value_type, v, true)
-                    .map_err(in_member)
             }
             ElementKind::Loop { count } => {
                 let v = self.lookup(name, chain);
@@ -448,8 +458,8 @@ impl<'s> Encoder<'s> {
                         return Ok(());
                     }
                     Some(v) => {
-                        return Err(invalid(format!(
-                            "member {name}: expected objects, found {}",
+                        return Err(Error::invalid_input(format!(
+                            "expected objects, found {}",
                             v.type_name()
                         )));
                     }
@@ -458,16 +468,16 @@ impl<'s> Encoder<'s> {
                 let found = found.or_else(|| chain.first().and_then(|o| o.get(count)));
                 let declared = found.and_then(Value::as_i64).unwrap_or(0);
                 if usize::try_from(declared).ok() != Some(objects.len()) {
-                    return Err(invalid(format!(
-                        "{name} has {} objects but {count} is {declared}",
+                    return Err(Error::invalid_input(format!(
+                        "{} objects, but {count} is {declared}",
                         objects.len()
                     )));
                 }
                 let start = begin_object(w, STL_VERSION);
                 for object in objects {
                     let Value::Object(object) = object else {
-                        return Err(invalid(format!(
-                            "member {name}: expected an object, found {}",
+                        return Err(Error::invalid_input(format!(
+                            "expected an object, found {}",
                             object.type_name()
                         )));
                     };
@@ -475,10 +485,9 @@ impl<'s> Encoder<'s> {
                 }
                 w.patch_byte_count(start)
             }
-            ElementKind::Unsupported(code) => Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("member {name} has type code {code}, which this version cannot write"),
-            )),
+            ElementKind::Unsupported(code) => Err(Error::unsupported(format!(
+                "a type (code {code}) that this version cannot write"
+            ))),
         }
     }
 
@@ -512,19 +521,26 @@ impl<'s> Encoder<'s> {
             Some(Value::Array(a)) => {
                 let item = parts.first().copied().unwrap_or_default();
                 let s = Scalar::from_type_name(item.trim().trim_start_matches("std::"))
-                    .ok_or_else(|| invalid(format!("an array for std::{container}<{args}>")))?;
-                w.write_len32(u32::try_from(a.len()).map_err(|_| invalid("collection too long"))?)?;
+                    .ok_or_else(|| {
+                        Error::invalid_input(format!("an array for std::{container}<{args}>"))
+                    })?;
+                w.write_len32(
+                    u32::try_from(a.len())
+                        .map_err(|_| Error::limit_exceeded("collection too long"))?,
+                )?;
                 write_array(w, s, v, None)?;
                 return start.map_or(Ok(()), |s| w.patch_byte_count(s));
             }
             Some(v) => {
-                return Err(invalid(format!(
+                return Err(Error::invalid_input(format!(
                     "expected a collection, found {}",
                     v.type_name()
                 )));
             }
         };
-        w.write_len32(u32::try_from(items.len()).map_err(|_| invalid("collection too long"))?)?;
+        w.write_len32(
+            u32::try_from(items.len()).map_err(|_| Error::limit_exceeded("collection too long"))?,
+        )?;
         match (container, parts.as_slice()) {
             (
                 "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
@@ -546,10 +562,9 @@ impl<'s> Encoder<'s> {
                 }
             }
             _ => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    format!("writing std::{container}<{args}> is not supported yet"),
-                ));
+                return Err(Error::unsupported(format!(
+                    "writing std::{container}<{args}> is not supported yet"
+                )));
             }
         }
         start.map_or(Ok(()), |s| w.patch_byte_count(s))
@@ -582,13 +597,12 @@ impl<'s> Encoder<'s> {
                     return Ok(None);
                 };
                 let &[first, second] = split_args(args).as_slice() else {
-                    return Err(invalid(format!("a pair<{args}>")));
+                    return Err(Error::invalid_input(format!("a pair<{args}>")));
                 };
                 let checksum = self.pair_checksum(first, second).ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::Unsupported,
-                        format!("writing pair<{args}>, which no description is known of"),
-                    )
+                    Error::unsupported(format!(
+                        "writing pair<{args}>, which no description is known of"
+                    ))
                 })?;
                 Ok(Some(([first, second], checksum)))
             }
@@ -599,7 +613,9 @@ impl<'s> Encoder<'s> {
     /// Pairs, member by member as ROOT writes a collection of them: how
     /// many there are, every first member and every second one.
     fn pairs(&mut self, w: &mut WBuffer, types: &[&str; 2], pairs: &[Value]) -> Result<()> {
-        w.write_len32(u32::try_from(pairs.len()).map_err(|_| invalid("collection too long"))?)?;
+        w.write_len32(
+            u32::try_from(pairs.len()).map_err(|_| Error::limit_exceeded("collection too long"))?,
+        )?;
         // Of no pairs, nothing more is written.
         let members = if pairs.is_empty() { 0 } else { 2 };
         for (at, t) in types.iter().enumerate().take(members) {
@@ -624,10 +640,9 @@ impl<'s> Encoder<'s> {
         // ROOT does not find the description of a tuple in an object where
         // the C++ library lays it out backwards.
         if !class.starts_with("pair<") {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("writing a {class} in an object is not supported"),
-            ));
+            return Err(Error::unsupported(format!(
+                "writing a {class} in an object is not supported"
+            )));
         }
         let [first, second] = two(value)?.map(Clone::clone);
         let object = DynObject::new(class)
@@ -649,7 +664,7 @@ impl<'s> Encoder<'s> {
             return match v {
                 Value::String(s) => w.write_string(s),
                 Value::Null => w.write_string(""),
-                other => Err(invalid(format!(
+                other => Err(Error::invalid_input(format!(
                     "expected a string, found {}",
                     other.type_name()
                 ))),
@@ -670,7 +685,7 @@ impl<'s> Encoder<'s> {
                 w.write_bytes(bytes);
                 Ok(())
             }
-            other => Err(invalid(format!(
+            other => Err(Error::invalid_input(format!(
                 "expected an object of class {t}, found {}",
                 other.type_name()
             ))),
@@ -714,7 +729,7 @@ impl<'s> Encoder<'s> {
                     String::from_utf8_lossy(bytes).into_owned(),
                 );
                 let at = self.positions.get(&id).copied().ok_or_else(|| {
-                    invalid(format!(
+                    Error::invalid_input(format!(
                         "a reference to {} `{}`, not written before",
                         id.0, id.1
                     ))
@@ -729,7 +744,7 @@ impl<'s> Encoder<'s> {
                 w.write_bytes(bytes);
                 Ok(())
             }),
-            Some(v) => Err(invalid(format!(
+            Some(v) => Err(Error::invalid_input(format!(
                 "expected an object or null, found {}",
                 v.type_name()
             ))),
@@ -743,7 +758,7 @@ impl<'s> Encoder<'s> {
             let v = self.lookup("fArray", chain);
             let _ = self.lookup("fN", chain);
             let n = array_len(v)?;
-            w.write_len32(u32::try_from(n).map_err(|_| invalid("array too long"))?)?;
+            w.write_len32(u32::try_from(n).map_err(|_| Error::limit_exceeded("array too long"))?)?;
             write_array(w, s, v, None)?;
             return Ok(true);
         }
@@ -751,11 +766,14 @@ impl<'s> Encoder<'s> {
             "TObject" => {
                 self.note_used(class);
                 let unique_id = match self.lookup("fUniqueID", chain) {
-                    Some(v) => u32::try_from(v).map_err(|e| invalid(format!("fUniqueID: {e}")))?,
+                    Some(v) => u32::try_from(v)
+                        .map_err(|e| Error::invalid_input(format!("fUniqueID: {e}")))?,
                     None => 0,
                 };
                 let bits = match self.lookup("fBits", chain) {
-                    Some(v) => u32::try_from(v).map_err(|e| invalid(format!("fBits: {e}")))?,
+                    Some(v) => {
+                        u32::try_from(v).map_err(|e| Error::invalid_input(format!("fBits: {e}")))?
+                    }
                     None => TOBJECT_DEFAULT_BITS,
                 };
                 write_tobject(w, unique_id, bits);
@@ -789,19 +807,24 @@ impl<'s> Encoder<'s> {
             None | Some(Value::Null) => &[][..],
             Some(Value::List(items)) => items,
             Some(v) => {
-                return Err(invalid(format!(
+                return Err(Error::invalid_input(format!(
                     "fObjects: expected a list, found {}",
                     v.type_name()
                 )));
             }
         };
-        w.write_len32(u32::try_from(items.len()).map_err(|_| invalid("too many objects"))?)?;
+        w.write_len32(
+            u32::try_from(items.len()).map_err(|_| Error::limit_exceeded("too many objects"))?,
+        )?;
         if is_array {
             let lower = self
                 .lookup("fLowerBound", chain)
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            w.write_i32(i32::try_from(lower).map_err(|_| invalid("fLowerBound out of range"))?);
+            w.write_i32(
+                i32::try_from(lower)
+                    .map_err(|_| Error::invalid_input("fLowerBound out of range"))?,
+            );
         }
         let options = self
             .lookup("fOptions", chain)
@@ -843,14 +866,14 @@ fn two(pair: &Value) -> Result<[&Value; 2]> {
     };
     of_object
         .or(of_list)
-        .ok_or_else(|| invalid("a map entry is not a [key, value] pair"))
+        .ok_or_else(|| Error::invalid_input("a map entry is not a [key, value] pair"))
 }
 
 fn array_len(v: Option<&Value>) -> Result<usize> {
     match v {
         None | Some(Value::Null) => Ok(0),
         Some(Value::Array(a)) => Ok(a.len()),
-        Some(v) => Err(invalid(format!(
+        Some(v) => Err(Error::invalid_input(format!(
             "expected an array, found {}",
             v.type_name()
         ))),
@@ -860,12 +883,12 @@ fn array_len(v: Option<&Value>) -> Result<usize> {
 fn int<T: TryFrom<i64>>(v: &Value) -> Result<T> {
     v.as_i64()
         .and_then(|i| T::try_from(i).ok())
-        .ok_or_else(|| invalid(format!("{v} does not fit the member's integer type")))
+        .ok_or_else(|| Error::invalid_input(format!("{v} does not fit the member's integer type")))
 }
 
 fn float(v: &Value) -> Result<f64> {
     v.as_f64()
-        .ok_or_else(|| invalid(format!("expected a number, found {}", v.type_name())))
+        .ok_or_else(|| Error::invalid_input(format!("expected a number, found {}", v.type_name())))
 }
 
 #[expect(
@@ -883,9 +906,9 @@ fn write_scalar(w: &mut WBuffer, s: Scalar, v: Option<&Value>) -> Result<()> {
         Some(v) => v,
     };
     match s {
-        Scalar::Bool => w.write_u8(u8::from(
-            TryInto::<bool>::try_into(v).map_err(|e| invalid(e.to_string()))?,
-        )),
+        Scalar::Bool => w.write_u8(u8::from(TryInto::<bool>::try_into(v).map_err(|_| {
+            Error::invalid_input(format!("expected a bool, found {}", v.type_name()))
+        })?)),
         Scalar::I8 => w.write_i8(int(v)?),
         Scalar::U8 => w.write_u8(int(v)?),
         Scalar::I16 => w.write_i16(int(v)?),
@@ -948,7 +971,7 @@ fn write_array(
         None | Some(Value::Null) => None,
         Some(Value::Array(a)) => Some(a),
         Some(v) => {
-            return Err(invalid(format!(
+            return Err(Error::invalid_input(format!(
                 "expected an array, found {}",
                 v.type_name()
             )));
@@ -961,7 +984,10 @@ fn write_array(
         return Ok(());
     };
     if let Some(e) = expected.filter(|&e| e != a.len()) {
-        return Err(invalid(format!("expected {e} values, found {}", a.len())));
+        return Err(Error::invalid_input(format!(
+            "expected {e} values, found {}",
+            a.len()
+        )));
     }
     // Same type: write directly; otherwise convert value by value.
     match (s, a) {

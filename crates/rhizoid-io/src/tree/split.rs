@@ -12,6 +12,9 @@
 
 use std::sync::Arc;
 
+use super::stored::{
+    StoredBasket, basket_tables, int, io_features, obj_array, objects, stored_baskets, text,
+};
 use super::write::{
     BASKET_SIZE, Entries, be_bytes, collection_header, is_whole, item_bytes, string_bytes,
     whole_entries,
@@ -20,7 +23,7 @@ use crate::class;
 use crate::columnar::{Column, FieldType};
 use crate::compress::Compression;
 use crate::core::buffer::WBuffer;
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::{
     self, DynObject, ElementKind, Encoder, Scalars, StreamerElement, StreamerInfo, StreamerSet,
     Value,
@@ -44,10 +47,6 @@ const VECTOR_VERSION: i16 = 6;
 /// The bits ROOT does not store in a split `fBits` (`kIsOnHeap`,
 /// `kNotDeleted`).
 const HEAP_BITS: u32 = 0x0300_0000;
-
-fn unsupported(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::Unsupported, message)
-}
 
 /// How to get from an entry's object to the object owning a member.
 #[derive(Clone, Debug)]
@@ -89,13 +88,6 @@ struct LeafSpec {
     count: Option<Vec<usize>>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Basket {
-    pub(crate) nbytes: i32,
-    pub(crate) entry: i64,
-    pub(crate) seek: i64,
-}
-
 /// One branch of a split field.
 #[derive(Debug)]
 pub(crate) struct Node {
@@ -123,7 +115,7 @@ pub(crate) struct Node {
     /// Entries buffered: bytes, and where each starts (variable sizes).
     data: Vec<u8>,
     starts: Vec<usize>,
-    baskets: Vec<Basket>,
+    baskets: Vec<StoredBasket>,
     tot_bytes: i64,
     zip_bytes: i64,
 }
@@ -135,7 +127,7 @@ impl Infos<'_> {
     /// The description of the class of an object's type.
     fn of(&self, ty: &FieldType) -> Result<Arc<StreamerInfo>> {
         let record = class::record(ty);
-        let record = record.ok_or_else(|| unsupported(format!("{ty} is not a class")))?;
+        let record = record.ok_or_else(|| Error::unsupported(format!("{ty} is not a class")))?;
         self.get(record.name())
     }
 
@@ -144,7 +136,7 @@ impl Infos<'_> {
             .latest(class)
             .cloned()
             .or_else(|| streamer::builtin().latest(class).cloned())
-            .ok_or_else(|| unsupported(format!("no description of class {class}")))
+            .ok_or_else(|| Error::unsupported(format!("no description of class {class}")))
     }
 }
 
@@ -289,8 +281,8 @@ impl Node {
         let element = class::collection(name, ty)
             .filter(|_| is_streamed(ty))
             .ok_or_else(|| {
-                unsupported(format!(
-                    "field {name}: a tree has no branch written for {ty}; write it to an RNTuple"
+                Error::unsupported(format!(
+                    "a tree has no branch written for {ty}; write it to an RNTuple"
                 ))
             })?;
         let mut top = Self::blank(name.to_owned(), 0, -1, -1, 99);
@@ -404,7 +396,8 @@ impl Node {
                 for w in offsets.windows(2) {
                     let n = w[1].saturating_sub(w[0]);
                     self.maximum = self.maximum.max(n);
-                    let n = i32::try_from(n).map_err(|_| unsupported("too many items"))?;
+                    let n =
+                        i32::try_from(n).map_err(|_| Error::limit_exceeded("too many items"))?;
                     self.starts.push(self.data.len());
                     self.data.extend_from_slice(&n.to_be_bytes());
                 }
@@ -442,7 +435,7 @@ impl Node {
                     }
                 }
             }
-            (Fill::Count, None) => return Err(unsupported("a collection of no lists")),
+            (Fill::Count, None) => return Err(Error::unsupported("a collection of no lists")),
         }
         self.children
             .iter_mut()
@@ -479,13 +472,9 @@ impl Node {
             let before = self.baskets.len();
             let (baskets, tot, zip) = (&mut self.baskets, &mut self.tot_bytes, &mut self.zip_bytes);
             entries.write(file, (dir, &self.name, tree), how, |w, entry| {
-                *tot += i64::from(w.key_len) + i64::from(w.obj_len);
-                *zip += i64::from(w.nbytes);
-                baskets.push(Basket {
-                    nbytes: i32::try_from(w.nbytes).unwrap_or(i32::MAX),
-                    entry,
-                    seek: i64::try_from(w.seek).unwrap_or(i64::MAX),
-                });
+                *tot = tot.saturating_add(i64::from(w.key_len) + i64::from(w.obj_len));
+                *zip = zip.saturating_add(i64::from(w.nbytes));
+                baskets.push(StoredBasket::new(w, entry)?);
                 Ok(())
             })?;
             cut = self.baskets.len() > before + 1;
@@ -558,30 +547,18 @@ impl Node {
     /// member) with the same sub-branches; its baskets, byte totals and
     /// longest collection are kept, the new entries' baskets follow.
     pub(crate) fn restore(&mut self, old: &DynObject) -> Result<()> {
-        let text = |m: &str| old.get(m).and_then(Value::as_str).unwrap_or_default();
-        let int = |m: &str| old.get(m).and_then(Value::as_i64).unwrap_or(0);
-        let ints = |m: &str| -> Vec<i64> {
-            old.get(m)
-                .and_then(Value::as_array)
-                .map(|a| {
-                    (0..a.len())
-                        .filter_map(|i| a.get(i).and_then(|v| v.as_i64()))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
         let mismatch = |what: String| {
-            Error::new(
-                ErrorKind::InvalidInput,
-                format!("branch `{}` cannot be continued: {what}", self.name),
-            )
+            Error::invalid_input(format!(
+                "branch `{}` cannot be continued: {what}",
+                self.name
+            ))
         };
         let found = (
-            text("fName"),
-            text("fClassName"),
-            int("fClassVersion"),
-            int("fType"),
-            int("fID"),
+            text(old, "fName"),
+            text(old, "fClassName"),
+            int(old, "fClassVersion"),
+            int(old, "fType"),
+            int(old, "fID"),
         );
         let ours = (
             self.name.as_str(),
@@ -591,17 +568,20 @@ impl Node {
             i64::from(self.id),
         );
         if found != ours {
+            let (what, theirs, ours) = if found.0 != ours.0 {
+                ("is", found.0.to_owned(), ours.0.to_owned())
+            } else if (found.1, found.2) != (ours.1, ours.2) {
+                let class = |name: &str, version: i64| format!("{name} version {version}");
+                ("holds", class(found.1, found.2), class(ours.1, ours.2))
+            } else {
+                let kind = |kind: i64, id: i64| format!("member {id} of type {kind}");
+                ("holds", kind(found.3, found.4), kind(ours.3, ours.4))
+            };
             return Err(mismatch(format!(
-                "the file has {found:?} (name, class, version, type, member), the rows {ours:?}"
+                "in the file it {what} {theirs}, in the rows {ours}; write a new tree"
             )));
         }
-        let children: Vec<&DynObject> = old
-            .get("fBranches")
-            .and_then(Value::as_object)
-            .and_then(|a| a.get("fObjects"))
-            .and_then(Value::as_list)
-            .map(|l| l.iter().filter_map(Value::as_object).collect())
-            .unwrap_or_default();
+        let children: Vec<&DynObject> = objects(old, "fBranches").collect();
         if children.len() != self.children.len() {
             return Err(mismatch(format!(
                 "it has {} sub-branches, the rows {}",
@@ -609,28 +589,10 @@ impl Node {
                 self.children.len()
             )));
         }
-        let n = usize::try_from(int("fWriteBasket")).unwrap_or(0);
-        let (bytes, first, seeks) = (
-            ints("fBasketBytes"),
-            ints("fBasketEntry"),
-            ints("fBasketSeek"),
-        );
-        if bytes.len() < n || first.len() < n || seeks.len() < n {
-            return Err(Error::malformed(format!(
-                "branch {}: basket tables too short",
-                self.name
-            )));
-        }
-        self.baskets = (0..n)
-            .map(|k| Basket {
-                nbytes: i32::try_from(bytes[k]).unwrap_or(0),
-                entry: first[k],
-                seek: seeks[k],
-            })
-            .collect();
-        self.tot_bytes = int("fTotBytes");
-        self.zip_bytes = int("fZipBytes");
-        self.maximum = usize::try_from(int("fMaximum")).unwrap_or(0);
+        self.baskets = stored_baskets(old)?;
+        self.tot_bytes = int(old, "fTotBytes");
+        self.zip_bytes = int(old, "fZipBytes");
+        self.maximum = usize::try_from(int(old, "fMaximum")).unwrap_or(0);
         self.children
             .iter_mut()
             .zip(children)
@@ -641,18 +603,8 @@ impl Node {
     pub(crate) fn branch_object(&self, root: &Node, entries: i64, compress: i32) -> DynObject {
         let holds = !matches!(self.fill, Fill::None);
         let nbaskets = self.baskets.len();
-        let max_baskets = (nbaskets + 1).max(10);
-        let mut bytes = vec![0i32; max_baskets];
-        let mut first = vec![0i64; max_baskets];
-        let mut seeks = vec![0i64; max_baskets];
-        for (i, b) in self.baskets.iter().enumerate() {
-            bytes[i] = b.nbytes;
-            first[i] = b.entry;
-            seeks[i] = b.seek;
-        }
-        if holds {
-            first[nbaskets] = entries;
-        }
+        let (bytes, first, seeks) = basket_tables(&self.baskets, holds.then_some(entries));
+        let max_baskets = bytes.len();
         let children: Vec<Value> = self
             .children
             .iter()
@@ -687,7 +639,7 @@ impl Node {
             .with("fEntryNumber", if holds { entries } else { 0 })
             .with(
                 "fIOFeatures",
-                DynObject::new("ROOT::TIOFeatures").with("fIOBits", 0u8),
+                io_features(),
             )
             .with("fOffset", 0i32)
             .with("fMaxBaskets", n(max_baskets))
@@ -696,12 +648,12 @@ impl Node {
             .with("fFirstEntry", 0i64)
             .with("fTotBytes", self.tot_bytes)
             .with("fZipBytes", self.zip_bytes)
-            .with("fBranches", obj_array(children))
-            .with("fLeaves", obj_array(leaves))
+            .with("fBranches", obj_array(0, children))
+            .with("fLeaves", obj_array(0, leaves))
             // ROOT keeps a slot per basket written, and one for the next.
             .with(
                 "fBaskets",
-                obj_array(if holds {
+                obj_array(0, if holds {
                     vec![Value::Null; nbaskets + 1]
                 } else {
                     Vec::new()
@@ -723,15 +675,6 @@ impl Node {
             .with("fBranchCount", count)
             .with("fBranchCount2", Value::Null)
     }
-}
-
-fn obj_array(objects: Vec<Value>) -> DynObject {
-    DynObject::new("TObjArray")
-        .with("fUniqueID", 0u32)
-        .with("fBits", 0u32)
-        .with("fName", "")
-        .with("fLowerBound", 0i32)
-        .with("fObjects", Value::List(objects))
 }
 
 /// A member's column in a column of records, and the record owning it.
@@ -768,12 +711,7 @@ fn member_of<'c>(
     }
     owner
         .and_then(|owner| Some((owner, named(owner, name)?)))
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::InvalidInput,
-                format!("the records have no member {name}"),
-            )
-        })
+        .ok_or_else(|| Error::invalid_input(format!("the records have no member {name}")))
 }
 
 /// Where the entries of a member start.
@@ -794,7 +732,7 @@ fn streamed(
     column: &Column,
     set: &Arc<StreamerSet>,
 ) -> Result<(Vec<u8>, Starts)> {
-    let too_long = || unsupported(format!("member {}: too long an entry", el.name()));
+    let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
         (_, Column::Values(Scalars::U32(bits))) if el.type_code() == 15 => {
             let stored = bits.iter().map(|b| b & !HEAP_BITS).collect();
@@ -813,7 +751,9 @@ fn streamed(
         {
             let (_, counter) = member_of(owner, &[], count)?;
             let Column::Values(Scalars::I32(counts)) = counter else {
-                return Err(unsupported(format!("{count} of another type than `i32`")));
+                return Err(Error::unsupported(format!(
+                    "{count} of another type than `i32`"
+                )));
             };
             let all = be_bytes(values);
             let mut data = Vec::with_capacity(all.len() + counts.len());
@@ -821,14 +761,11 @@ fn streamed(
             for (w, &declared) in offsets.windows(2).zip(counts) {
                 let (from, to) = (w[0], w[1]);
                 if usize::try_from(declared) != Ok(to - from) {
-                    return Err(Error::new(
-                        ErrorKind::InvalidInput,
-                        format!(
-                            "{} has {} values but {count} is {declared}",
-                            el.name(),
-                            to - from
-                        ),
-                    ));
+                    return Err(Error::invalid_input(format!(
+                        "{} has {} values but {count} is {declared}",
+                        el.name(),
+                        to - from
+                    )));
                 }
                 starts.push(data.len());
                 // Whether there are values, then those there are.
@@ -860,7 +797,7 @@ fn streamed(
         (ElementKind::Stl { .. }, Column::Jagged { .. } | Column::List { .. })
             if is_whole(column) =>
         {
-            let (data, starts) = whole_entries(column, el.name())?;
+            let (data, starts) = whole_entries(column)?;
             Ok((data, Starts::At(starts)))
         }
         // Others, such as collections of objects, value by value.
@@ -900,7 +837,7 @@ fn streamed_items(
     offsets: &[usize],
     set: &Arc<StreamerSet>,
 ) -> Result<(Vec<u8>, Starts)> {
-    let too_long = || unsupported(format!("member {}: too long an entry", el.name()));
+    let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     let headed = *el.kind() != ElementKind::TString;
     let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
     let mut data = Vec::new();
@@ -1014,7 +951,9 @@ fn members(
                         let i = out
                             .iter()
                             .position(|n| n.name == format!("{prefix}{count}"))
-                            .ok_or_else(|| unsupported(format!("no counter {count} for {base}")))?;
+                            .ok_or_else(|| {
+                                Error::unsupported(format!("no counter {count} for {base}"))
+                            })?;
                         Some(at.iter().copied().chain([i]).collect::<Vec<usize>>())
                     }
                     _ => None,
@@ -1059,7 +998,7 @@ fn members(
                 node
             }
             _ => {
-                return Err(unsupported(format!(
+                return Err(Error::unsupported(format!(
                     "member {} of {} ({}) cannot be written in a split branch yet",
                     el.name(),
                     info.class_name(),

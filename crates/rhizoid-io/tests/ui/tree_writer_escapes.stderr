@@ -4,5 +4,5 @@ error: lifetime may not live long enough
 8 |     let w = rhizoid_io::create("o.root", |f| f.tree::<Event>("t"));
   |                                           -- ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
   |                                           ||
-  |                                           |return type of closure is Result<TreeWriter<'2, Event>, _rhizoid::Error>
+  |                                           |return type of closure is Result<TreeWriter<'2, Event>, rhizoid_io::Error>
   |                                           has type `&'1 FileWriter`

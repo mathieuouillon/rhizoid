@@ -4,7 +4,7 @@ use super::StreamerSet;
 use core::fmt;
 use std::sync::Arc;
 
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 
 /// An object of any class, decoded from the class description in the file.
 ///
@@ -24,9 +24,15 @@ pub struct DynObject {
 
 /// The class descriptions of the file an object was read from: writing it
 /// back uses them, so classes the crate does not describe itself (a fitted
-/// `TF1`) are written as the file had them. Not part of the object's value.
+/// `TF1`) are written as the file had them; or why a class of the program
+/// has none. Not part of the object's value.
 #[derive(Clone, Default)]
-struct Source(Option<Arc<StreamerSet>>);
+enum Source {
+    #[default]
+    None,
+    Set(Arc<StreamerSet>),
+    Undescribed(Arc<str>),
+}
 
 impl PartialEq for Source {
     fn eq(&self, _: &Self) -> bool {
@@ -65,12 +71,28 @@ impl DynObject {
 
     /// The descriptions of the file the object was read from.
     pub(crate) fn source(&self) -> Option<&Arc<StreamerSet>> {
-        self.source.0.as_ref()
+        match &self.source {
+            Source::Set(set) => Some(set),
+            Source::None | Source::Undescribed(_) => None,
+        }
+    }
+
+    /// Why the object's class has no description, if that is known.
+    pub(crate) fn undescribed(&self) -> Option<&Arc<str>> {
+        match &self.source {
+            Source::Undescribed(why) => Some(why),
+            Source::None | Source::Set(_) => None,
+        }
+    }
+
+    /// Records why the object's class has no description.
+    pub(crate) fn set_undescribed(&mut self, why: Arc<str>) {
+        self.source = Source::Undescribed(why);
     }
 
     /// Records the descriptions of the file the object was read from.
     pub(crate) fn set_source(&mut self, set: Arc<StreamerSet>) {
-        self.source = Source(Some(set));
+        self.source = Source::Set(set);
     }
 
     pub(crate) fn with_version(class: impl Into<String>, version: i16) -> Self {
@@ -126,12 +148,8 @@ impl DynObject {
     ///
     /// `NotFound` if no member has that name.
     pub fn member(&self, name: &str) -> Result<&Value> {
-        self.get(name).ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotFound,
-                format!("class {} has no member {name}", self.class),
-            )
-        })
+        self.get(name)
+            .ok_or_else(|| Error::not_found(format!("class {} has no member {name}", self.class)))
     }
 
     fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
@@ -191,19 +209,24 @@ impl DynObject {
     ///
     /// # Errors
     ///
-    /// `NotFound`, or `Malformed` if the member is not numeric.
+    /// `NotFound`, or `TypeMismatch` if the member is not numeric.
     pub fn f64(&self, name: &str) -> Result<f64> {
-        self.member(name)?.try_into()
+        self.member(name)?
+            .try_into()
+            .map_err(|e: Error| e.with_context(Context::member(name, self.class.as_str())))
     }
 
     /// A string member.
     ///
     /// # Errors
     ///
-    /// `NotFound`, or `Malformed` if the member is not a string.
+    /// `NotFound`, or `TypeMismatch` if the member is not a string.
     pub fn str(&self, name: &str) -> Result<&str> {
         let v = self.member(name)?;
-        v.as_str().ok_or_else(|| v.mismatch("a string"))
+        v.as_str().ok_or_else(|| {
+            v.mismatch("a string")
+                .with_context(Context::member(name, self.class.as_str()))
+        })
     }
 }
 
@@ -475,7 +498,7 @@ impl Value {
 
     #[cold]
     pub(crate) fn mismatch(&self, expected: &str) -> Error {
-        Error::malformed(format!("expected {expected}, found {}", self.type_name()))
+        Error::type_mismatch(format!("expected {expected}, found {}", self.type_name()))
     }
 }
 
@@ -634,6 +657,7 @@ impl fmt::Display for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
 
     #[test]
     fn members_are_found_through_bases() {
@@ -656,7 +680,7 @@ mod tests {
             i32::try_from(&Value::I64(1 << 40))
                 .expect_err("overflow")
                 .kind(),
-            ErrorKind::Malformed
+            ErrorKind::TypeMismatch
         );
     }
 }

@@ -38,7 +38,32 @@
 #include <string>
 #include <vector>
 
+// Arrays behind pointers, and a class with no object of its own.
+class Counted : public TObject {
+public:
+   Int_t fN = 0;
+   Float_t *fA = nullptr;    //[fN]
+   Double32_t *fD = nullptr; //[fN]
+   ClassDef(Counted, 1)
+};
+
+class Abstract : public TObject {
+public:
+   Int_t fX = 0;
+   virtual void pure() = 0;
+   ClassDef(Abstract, 1)
+};
+
+class Concrete : public Abstract {
+public:
+   void pure() override {}
+   ClassDef(Concrete, 1)
+};
+
 #ifdef __ROOTCLING__
+#pragma link C++ class Counted+;
+#pragma link C++ class Abstract+;
+#pragma link C++ class Concrete+;
 #pragma link C++ class std::vector<std::vector<int>>+;
 #pragma link C++ class std::vector<std::vector<std::vector<short>>>+;
 #pragma link C++ class std::map<int, std::vector<float>>+;
@@ -253,6 +278,39 @@ void objects(const char *path)
       }
       t.Write();
    }
+   // Arrays behind pointers, with offsets made from their counts; which ROOT
+   // reads with the class's dictionary only.
+   {
+      TTree t("pointers", "");
+      ROOT::TIOFeatures io;
+      io.Set(ROOT::Experimental::EIOFeatures::kGenerateOffsetMap);
+      t.SetIOFeatures(io);
+      Float_t fa[4]; Double32_t fd[4];
+      Counted counted, *pc = &counted;
+      counted.fA = fa; counted.fD = fd;
+      t.Branch("cc.", &pc, 256, 99);
+      for (int e = 0; e < N; ++e) {
+         counted.fN = e % 4;
+         for (int k = 0; k < 4; ++k) { fa[k] = e + k; fd[k] = e - k; }
+         t.Fill();
+      }
+      // In part still in memory.
+      f.WriteTObject(&t);
+      counted.fA = nullptr; counted.fD = nullptr;
+   }
+   // A pointer to nothing, every second entry.
+   {
+      TTree t("null", "");
+      Concrete object;
+      Abstract *a = &object;
+      t.BranchOld("a", "Abstract", &a, 256, 0);
+      for (int e = 0; e < N; ++e) {
+         object.fX = e;
+         a = e % 2 ? nullptr : &object;
+         t.Fill();
+      }
+      t.Write();
+   }
    // Under keys.
    TList list; list.SetName("list");
    TNamed a("a", "first"), b("b", "second");
@@ -265,6 +323,20 @@ void objects(const char *path)
    TObjArray arr(5);
    arr.AddAt(&a, 3);
    arr.Write("arr", TObject::kSingleKey);
+   // Of objects member by member, or one by one, some of them not there.
+   TClonesArray together("TVector3"), apart("TVector3"), holed("TVector3");
+   for (int k = 0; k < 5; ++k) {
+      new (together[k]) TVector3(k, 10 * k, 1);
+      new (apart[k]) TVector3(k, 10 * k, 1);
+      if (k % 2)
+         new (holed[k]) TVector3(k, 10 * k, 1);
+   }
+   together.BypassStreamer(true);
+   apart.BypassStreamer(false);
+   holed.BypassStreamer(false);
+   together.Write("together", TObject::kSingleKey);
+   apart.Write("apart", TObject::kSingleKey);
+   holed.Write("holed", TObject::kSingleKey);
    TParameter<double>("pd", 2.5).Write();
    TParameter<Long64_t>("pl", 1ll << 40).Write();
    TParameter<bool>("pb", true).Write();
@@ -349,6 +421,14 @@ void layout(const char *path)
    x = 101; n = 1; vf.assign(n, x); c[0] = 0;
    features->Fill();
    f.WriteTObject(features, "features_kept");
+   // One string as long, with its length, as a basket has offsets.
+   auto exact = new TTree("exact", "");
+   Char_t thousand[1000];
+   std::memset(thousand, 'e', 995); thousand[995] = 0;
+   exact->Branch("c", thousand, "c/C");
+   exact->SetAutoFlush(0);
+   exact->Fill();
+   f.WriteTObject(exact);
    // A codec to each branch, and what does not get smaller with one.
    auto codecs = new TTree("codecs", "");
    Int_t zlib, lzma, lz4, zstd, raw;

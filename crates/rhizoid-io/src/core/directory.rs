@@ -125,7 +125,7 @@ pub(crate) fn decode_key_list(r: &mut RBuffer<'_>, file_len: u64) -> Result<Vec<
 
 /// Encodes a key list's data.
 pub(crate) fn encode_key_list(keys: &[KeyHeader], w: &mut WBuffer) -> Result<()> {
-    let n = u32::try_from(keys.len()).map_err(|_| Error::malformed("too many keys"))?;
+    let n = u32::try_from(keys.len()).map_err(|_| Error::limit_exceeded("too many keys"))?;
     w.write_len32(n)?;
     for k in keys {
         k.encode(w)?;

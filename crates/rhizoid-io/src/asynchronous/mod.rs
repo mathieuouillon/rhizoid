@@ -167,10 +167,10 @@ impl Prefetched {
         for (r, b) in ranges.iter().zip(bytes) {
             let (start, end) = (r.start.get(), r.end.get());
             if u64::try_from(b.len()).ok() != Some(end.saturating_sub(start)) {
-                return Err(Error::new(
-                    ErrorKind::UnexpectedEof,
-                    format!("the source answered {} bytes for {start}..{end}", b.len()),
-                ));
+                return Err(Error::unexpected_eof(format!(
+                    "the source answered {} bytes for {start}..{end}",
+                    b.len()
+                )));
             }
             chunks.insert((start, end), b);
         }
@@ -331,10 +331,9 @@ pub(crate) async fn drive<S: AsyncSource, T>(
             }
         }
     }
-    Err(Error::new(
-        ErrorKind::LimitExceeded,
-        format!("a read needed more than {MAX_ROUNDS} dependent requests"),
-    ))
+    Err(Error::limit_exceeded(format!(
+        "a read needed more than {MAX_ROUNDS} dependent requests"
+    )))
 }
 
 /// `ranges` but for those past the end of a file of `len` bytes. A plan

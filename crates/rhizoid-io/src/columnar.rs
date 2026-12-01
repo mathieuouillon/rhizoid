@@ -9,7 +9,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::element::Element;
 pub use crate::streamer::info::Scalar;
 pub use crate::streamer::value::Scalars;
@@ -412,8 +412,7 @@ impl TryFrom<&Column> for FieldType {
                     .collect::<Result<_>>()?,
             ),
             Column::Objects(_) => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
+                return Err(Error::unsupported(
                     "a column of values has no type to write them as",
                 ));
             }
@@ -563,7 +562,7 @@ impl Column {
     }
 
     /// The type to ask for to read it, or what kind of column it is.
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Values(a) => scalar_name(a.scalar()).to_owned(),
             Self::Fixed { len, values } => format!("[{}; {len}]", scalar_name(values.scalar())),
@@ -657,6 +656,10 @@ mod sealed {
 }
 
 /// A primitive type a column can hold. Sealed.
+#[diagnostic::on_unimplemented(
+    message = "a column cannot be read as `{Self}`",
+    note = "it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Jagged<T>` for lists of numbers (rows use `Vec<T>`)"
+)]
 pub trait NativeType: sealed::Sealed + Copy + 'static {
     /// The on-disk type it reads.
     const SCALAR: Scalar;
@@ -720,6 +723,13 @@ pub struct Jagged<T>(PhantomData<T>);
 /// What a branch can be read as. Sealed; implemented for every
 /// [`NativeType`], `[T; N]`, [`Jagged<T>`], `String`, and
 /// [`Value`](crate::Value) for branches of objects.
+///
+/// A number reads as any type that holds all its values, too: an `i32` as an
+/// `i64` or an `f64`, and not as an `f32`.
+#[diagnostic::on_unimplemented(
+    message = "a column cannot be read as `{Self}`",
+    note = "it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Jagged<T>` for lists of numbers (rows use `Vec<T>`)"
+)]
 pub trait ColumnType: sealed::Sealed {
     /// What a read returns.
     type Output;
@@ -737,6 +747,10 @@ pub trait ColumnType: sealed::Sealed {
 /// Several types read at once: a tuple of up to 16 [`ColumnType`]s, as
 /// `tree.read_columns::<(f32, Jagged<f32>)>(["MET_pt", "Muon_pt"], ..)`
 /// takes. Sealed.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a tuple of column types",
+    note = "one column is `(T,)`; each is a number, `bool`, `String`, `[T; N]`, `Value`, or `Jagged<T>` for lists of numbers"
+)]
 pub trait ColumnTypes: sealed::Sealed {
     /// As many names: `[&str; N]` for a tuple of `N`.
     type Names<'n>: AsRef<[&'n str]> + Copy;
@@ -797,10 +811,7 @@ column_types!(
 /// The error for a column of another type than the one wanted.
 #[cold]
 fn mismatch(found: &str, wanted: &str) -> Error {
-    Error::new(
-        ErrorKind::TypeMismatch,
-        format!("the column holds {found}, not {wanted}"),
-    )
+    Error::type_mismatch(format!("the column holds {found}, not {wanted}"))
 }
 
 /// The values as `T`, or the error that they are of the type named.

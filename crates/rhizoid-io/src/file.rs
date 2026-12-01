@@ -131,14 +131,13 @@ impl ReadOptions {
             let target = path.to_str().unwrap_or_default();
             let (file, inside) = split_target(target);
             if !inside.is_empty() && Path::new(file).is_file() {
-                return Error::new(
-                    ErrorKind::NotFound,
-                    format!("no file `{target}`; `{inside}` in `{file}` is opened by the file, then by name"),
-                );
+                return Error::not_found(format!(
+                    "no file `{target}`; `{inside}` in `{file}` is opened by the file, then by name"
+                ));
             }
             at_path("open", path, e)
         })?;
-        File::from_arc(Arc::new(f), self)
+        File::from_arc(Arc::new(f), self).map_err(|e| e.with_context(Context::file(path)))
     }
 
     /// Opens any [`ReadAt`] source with these options, as
@@ -165,25 +164,26 @@ impl ReadOptions {
             .unwrap_or_default();
         match scheme.as_str() {
             #[cfg(feature = "http")]
-            "http" | "https" => self.open_source(crate::io::HttpSource::open(url)?),
+            "http" | "https" => crate::io::HttpSource::open(url)
+                .map_err(Error::from)
+                .and_then(|source| self.open_source(source))
+                .context(Context::File(url.to_owned())),
             #[cfg(feature = "xrootd")]
-            "root" | "xroot" | "roots" | "xroots" => {
-                self.open_source(crate::io::XrootdSource::open(url)?)
-            }
+            "root" | "xroot" | "roots" | "xroots" => crate::io::XrootdSource::open(url)
+                .map_err(Error::from)
+                .and_then(|source| self.open_source(source))
+                .context(Context::File(url.to_owned())),
             #[cfg(not(feature = "http"))]
-            "http" | "https" => Err(Error::new(
-                ErrorKind::Unsupported,
+            "http" | "https" => Err(Error::unsupported(
                 "http(s):// URLs need rhizoid-io's `http` feature",
             )),
             #[cfg(not(feature = "xrootd"))]
-            "root" | "xroot" | "roots" | "xroots" => Err(Error::new(
-                ErrorKind::Unsupported,
+            "root" | "xroot" | "roots" | "xroots" => Err(Error::unsupported(
                 "root:// URLs need rhizoid-io's `xrootd` feature",
             )),
-            _ => Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("not a URL rhizoid can open (http, https, root): {url:?}"),
-            )),
+            _ => Err(Error::unsupported(format!(
+                "not a URL rhizoid can open (http, https, root): {url:?}"
+            ))),
         }
     }
 
@@ -219,10 +219,9 @@ pub(crate) fn fetch(
 ) -> Result<bytes::Bytes> {
     match at.checked_add(len) {
         Some(end) if end.get() <= file_len => Ok(source.read_at(at..end)?),
-        _ => Err(Error::new(
-            ErrorKind::UnexpectedEof,
-            format!("{len} bytes at {at} are past the end of the file ({file_len} bytes)"),
-        )
+        _ => Err(Error::unexpected_eof(format!(
+            "{len} bytes at {at} are past the end of the file ({file_len} bytes)"
+        ))
         .with_context(Context::Offset(at))),
     }
 }
@@ -391,6 +390,10 @@ impl File {
         let keys = match read_keys(&*source, &root_dir, len, header.end, limit) {
             Ok(keys) => keys,
             Err(e) => {
+                let damage = matches!(e.kind(), ErrorKind::Malformed | ErrorKind::UnexpectedEof);
+                if options.strictness == Strictness::Strict && !damage {
+                    return Err(e);
+                }
                 if options.strictness == Strictness::Strict {
                     return Err(Error::new(
                         ErrorKind::Strict,
@@ -559,7 +562,8 @@ impl File {
     ///
     /// # Errors
     ///
-    /// `NotFound`, `InvalidPath`; `Unsupported` for classes this version
+    /// `NotFound`, `InvalidPath`; `ClassMismatch` for a path through what is
+    /// not a directory; `Unsupported` for classes this version
     /// cannot decode; read, decompression and format errors.
     pub fn get_dyn(&self, path: &str) -> Result<DynObject> {
         self.root().get_dyn(path)
@@ -635,13 +639,10 @@ impl File {
     pub(crate) fn read_object(&self, key: &KeyHeader, path: &str) -> Result<Vec<u8>> {
         let limit = self.inner.options.limits.max_object_bytes;
         if u64::from(key.obj_len) > limit {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!(
-                    "object of {} bytes exceeds the {limit}-byte limit",
-                    key.obj_len
-                ),
-            ))
+            return Err(Error::limit_exceeded(format!(
+                "object of {} bytes exceeds the {limit}-byte limit",
+                key.obj_len
+            )))
             .context(Context::Key(path.to_owned()));
         }
         let rec = fetch(
@@ -802,10 +803,9 @@ fn read_keys(
     limit: u64,
 ) -> Result<Vec<KeyHeader>> {
     if end.get() > len {
-        return Err(Error::new(
-            ErrorKind::UnexpectedEof,
-            format!("file is truncated (fEND {end}, size {len})"),
-        ));
+        return Err(Error::unexpected_eof(format!(
+            "file is truncated (fEND {end}, size {len})"
+        )));
     }
     if dir.seek_keys.get() == 0 {
         return Err(Error::malformed("the directory has no key list"));
@@ -820,13 +820,10 @@ fn read_keys(
     let decompressed;
     let data = if key.is_compressed() {
         if u64::from(key.obj_len) > limit {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!(
-                    "a key list of {} bytes exceeds the {limit}-byte limit",
-                    key.obj_len
-                ),
-            ));
+            return Err(Error::limit_exceeded(format!(
+                "a key list of {} bytes exceeds the {limit}-byte limit",
+                key.obj_len
+            )));
         }
         decompressed = compress::decompress(
             data,
@@ -912,12 +909,9 @@ impl Directory {
             Some((p, n)) => (self.subdir(p)?, n),
             None => (self.clone(), path),
         };
-        let key = parent
-            .key(name, None)
-            .filter(KeyInfo::is_directory)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("no directory `{path}`")))?
-            .0
-            .clone();
+        let key = parent.key(name, None).filter(KeyInfo::is_directory);
+        let key = key.ok_or_else(|| Error::not_found(format!("no directory `{path}`")))?;
+        let key = key.0.clone();
         let data = parent.file.read_object(&key, path)?;
         let record = DirectoryRecord::decode(
             &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
@@ -940,23 +934,25 @@ impl Directory {
     ///
     /// # Errors
     ///
-    /// `NotFound` if a component is missing or not a directory; read and
-    /// format errors of the directory records.
+    /// `NotFound` if a component is missing, `ClassMismatch` if it is not a
+    /// directory; read and format errors of the directory records.
     pub fn subdir(&self, path: &str) -> Result<Directory> {
         let mut dir = self.clone();
         for part in path.split('/').filter(|p| !p.is_empty()) {
             let (name, cycle) = split_cycle(part)?;
-            let key = dir
-                .key(name, cycle)
-                .filter(KeyInfo::is_directory)
-                .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("no directory `{part}`")))?
-                .0
-                .clone();
-            let full = if dir.path.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{}/{name}", dir.path)
-            };
+            let full = dir.full_path(name);
+            let key = dir.key(name, cycle).ok_or_else(|| {
+                let there = dir.keys().filter(KeyInfo::is_directory);
+                let there: Vec<_> = there.map(|k| k.0.name.as_str()).collect();
+                Error::not_found(format!("no directory `{full}`{}", instead(name, there)))
+            })?;
+            if !key.is_directory() {
+                return Err(Error::class_mismatch(format!(
+                    "`{full}` is a {}, not a directory",
+                    key.class_name()
+                )));
+            }
+            let key = key.0.clone();
             let cached = dir
                 .file
                 .inner
@@ -1079,10 +1075,9 @@ impl Directory {
         let (base, cycle) = split_cycle(name)?;
         let key = dir.key(base, cycle).ok_or_else(|| dir.missing(name))?.0;
         if key.is_directory() {
-            return Err(Error::new(
-                ErrorKind::InvalidPath,
-                format!("`{full}` is a directory; use `subdir`"),
-            ));
+            return Err(Error::invalid_path(format!(
+                "`{full}` is a directory: `file.root().subdir(…)` opens it"
+            )));
         }
         let file = &dir.file;
         let data = file.read_object(key, &full)?;
@@ -1119,10 +1114,11 @@ impl Directory {
         let (base, cycle) = split_cycle(name)?;
         let key = dir.key(base, cycle).ok_or_else(|| dir.missing(name))?;
         if key.class_name() != "ROOT::RNTuple" {
-            return Err(Error::new(
-                ErrorKind::ClassMismatch,
-                format!("`{name}` is a {}, not an RNTuple", key.class_name()),
-            ));
+            return Err(Error::class_mismatch(format!(
+                "`{}` is a {}, not an RNTuple",
+                dir.full_path(name),
+                key.class_name()
+            )));
         }
         let anchor = dir.read_raw(name)?;
         RNTuple::open(self.file.clone(), dir.full_path(name), &anchor)
@@ -1159,13 +1155,10 @@ impl Directory {
         } else {
             format!("directory `{}`", self.path)
         };
-        Error::new(
-            ErrorKind::NotFound,
-            format!(
-                "no key `{name}` in {place}{}",
-                instead(name, self.keys.iter().map(|k| k.name.as_str()))
-            ),
-        )
+        Error::not_found(format!(
+            "no key `{name}` in {place}{}",
+            instead(name, self.keys.iter().map(|k| k.name.as_str()))
+        ))
     }
 
     pub(crate) fn full_path(&self, name: &str) -> String {
@@ -1185,12 +1178,7 @@ impl Directory {
     pub fn read_raw(&self, name: &str) -> Result<Vec<u8>> {
         let (name, cycle) = split_cycle(name)?;
         let key = self.key(name, cycle).ok_or_else(|| self.missing(name))?;
-        let full = if self.path.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{}/{name}", self.path)
-        };
-        self.file.read_object(key.0, &full)
+        self.file.read_object(key.0, &self.full_path(name))
     }
 }
 
@@ -1244,14 +1232,11 @@ pub(crate) fn split_cycle(part: &str) -> Result<(&str, Option<u16>)> {
     match part.split_once(';') {
         None => Ok((part, None)),
         Some((name, c)) => {
-            let c: u16 = c.parse().map_err(|_| {
-                Error::new(ErrorKind::InvalidPath, format!("bad cycle in `{part}`"))
-            })?;
+            let c: u16 = c
+                .parse()
+                .map_err(|_| Error::invalid_path(format!("bad cycle in `{part}`")))?;
             if name.is_empty() || c == 0 {
-                return Err(Error::new(
-                    ErrorKind::InvalidPath,
-                    format!("bad object path `{part}`"),
-                ));
+                return Err(Error::invalid_path(format!("bad object path `{part}`")));
             }
             Ok((name, Some(c)))
         }

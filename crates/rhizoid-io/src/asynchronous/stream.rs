@@ -271,10 +271,9 @@ impl<H: AsyncReadable> Stream for BatchStream<H> {
             match store.take_missing() {
                 None => return Poll::Ready(Some(out)),
                 Some(_) if round + 1 >= MAX_ROUNDS => {
-                    return Poll::Ready(Some(Err(Error::new(
-                        ErrorKind::LimitExceeded,
-                        format!("a batch needed more than {MAX_ROUNDS} dependent requests"),
-                    ))));
+                    return Poll::Ready(Some(Err(Error::limit_exceeded(format!(
+                        "a batch needed more than {MAX_ROUNDS} dependent requests"
+                    )))));
                 }
                 Some(missing) => this.start(runs, store, normalize(missing), round + 1),
             }

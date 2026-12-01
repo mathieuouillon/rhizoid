@@ -330,15 +330,15 @@ fn files_of_other_writers_compact() {
         for class in &old {
             assert!(new.contains(class), "{name}: {class:?} was dropped");
         }
-        pairs.push(from);
-        pairs.push(to);
+        pairs.extend([from.clone(), to, from]);
     }
     if let Some(read) = root_reads(&dir.0, &pairs) {
         let mut compared = 0;
-        for (pair, name) in read.chunks(2).zip(&names) {
-            // What ROOT reads of the original, it reads of the copy.
-            if let Some(original) = &pair[0] {
-                assert_eq!(pair[1].as_ref(), Some(original), "{name}");
+        for (read, name) in read.chunks(3).zip(&names) {
+            // What ROOT reads of the original, twice (it does not read all it
+            // writes the same, without dictionaries), it reads of the copy.
+            if let Some(original) = read[0].as_ref().filter(|_| read[0] == read[2]) {
+                assert_eq!(read[1].as_ref(), Some(original), "{name}");
                 assert!(!original.contains("UNREADABLE"), "{name}: {original}");
                 compared += 1;
             }
