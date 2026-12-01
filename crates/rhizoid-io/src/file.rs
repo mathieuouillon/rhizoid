@@ -1062,7 +1062,11 @@ impl Directory {
     ///
     /// As [`File::get_dyn`].
     pub fn get_dyn(&self, path: &str) -> Result<DynObject> {
-        self.get(path)
+        match self.value(path)? {
+            // As it is, not a copy of it.
+            Value::Object(object) => Ok(*object),
+            other => DynObject::from_stored(&other).context(Context::Key(self.full_path(path))),
+        }
     }
 
     /// What a key holds: an object, or an STL collection.
