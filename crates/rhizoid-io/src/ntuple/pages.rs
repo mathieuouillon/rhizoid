@@ -94,8 +94,8 @@ fn short(n: usize, have: usize) -> Error {
 /// An element of so many bytes, put together from its bytes' planes.
 trait Unsplit: Sized {
     /// Undoes the byte-plane split of `n` elements: byte `b` of element `i`
-    /// is at `b·n + i`.
-    fn unsplit(raw: &[u8], n: usize) -> Result<Vec<Self>>;
+    /// is at `b·n + i`. Each is made `of` its bytes.
+    fn unsplit<T>(raw: &[u8], n: usize, of: impl Fn(Self) -> T) -> Result<Vec<T>>;
 }
 
 // All the planes at once, in an iterator without bounds to check, so that
@@ -103,7 +103,7 @@ trait Unsplit: Sized {
 macro_rules! unsplit {
     ($size:literal: $first:ident $($plane:ident)*) => {
         impl Unsplit for [u8; $size] {
-            fn unsplit(raw: &[u8], n: usize) -> Result<Vec<Self>> {
+            fn unsplit<T>(raw: &[u8], n: usize, of: impl Fn(Self) -> T) -> Result<Vec<T>> {
                 let all = raw.get(..n.saturating_mul($size));
                 let all = all.ok_or_else(|| short(n, raw.len()))?;
                 let ($first, rest) = all.split_at(n);
@@ -111,7 +111,7 @@ macro_rules! unsplit {
                 debug_assert!(rest.is_empty(), "as many planes as bytes");
                 let planes = $first.iter();
                 $(let planes = planes.zip($plane);)*
-                Ok(planes.map(|unsplit!(@pattern ($first) $($plane)*)| [*$first $(, *$plane)*]).collect())
+                Ok(planes.map(|unsplit!(@pattern ($first) $($plane)*)| of([*$first $(, *$plane)*])).collect())
             }
         }
     };
@@ -126,21 +126,33 @@ unsplit!(4: a b c d);
 unsplit!(8: a b c d e f g h);
 
 /// Elements stored back to back, little-endian.
-fn plain<const S: usize>(raw: &[u8], n: usize) -> Result<Vec<[u8; S]>> {
+fn plain<const S: usize, T>(raw: &[u8], n: usize, of: impl Fn([u8; S]) -> T) -> Result<Vec<T>> {
     if raw.len() < n * S {
         return Err(short(n, raw.len()));
     }
-    Ok(raw.as_chunks::<S>().0.iter().take(n).copied().collect())
+    Ok(raw
+        .as_chunks::<S>()
+        .0
+        .iter()
+        .take(n)
+        .map(|e| of(*e))
+        .collect())
 }
 
-fn elements<const S: usize>(raw: &[u8], n: usize, split: bool) -> Result<Vec<[u8; S]>>
+/// The elements of a page, each made `of` its bytes.
+fn elements<const S: usize, T>(
+    raw: &[u8],
+    n: usize,
+    split: bool,
+    of: impl Fn([u8; S]) -> T,
+) -> Result<Vec<T>>
 where
     [u8; S]: Unsplit,
 {
     if split {
-        Unsplit::unsplit(raw, n)
+        Unsplit::unsplit(raw, n, of)
     } else {
-        plain::<S>(raw, n)
+        plain(raw, n, of)
     }
 }
 
@@ -219,79 +231,35 @@ pub(crate) fn decode(
                 .map(|&b| i8::from_le_bytes([b]))
                 .collect(),
         ),
-        INT16 | SPLIT_INT16 => {
-            let e = elements::<2>(raw, n, split)?;
-            Scalars::I16(if split {
-                e.iter()
-                    .map(|b| {
-                        i16::try_from(zigzag(u64::from(u16::from_le_bytes(*b)))).unwrap_or_default()
-                    })
-                    .collect()
-            } else {
-                e.iter().map(|b| i16::from_le_bytes(*b)).collect()
-            })
-        }
-        UINT16 | SPLIT_UINT16 => Scalars::U16(
-            elements::<2>(raw, n, split)?
-                .iter()
-                .map(|b| u16::from_le_bytes(*b))
-                .collect(),
-        ),
-        INT32 | SPLIT_INT32 => {
-            let e = elements::<4>(raw, n, split)?;
-            Scalars::I32(if split {
-                e.iter()
-                    .map(|b| {
-                        i32::try_from(zigzag(u64::from(u32::from_le_bytes(*b)))).unwrap_or_default()
-                    })
-                    .collect()
-            } else {
-                e.iter().map(|b| i32::from_le_bytes(*b)).collect()
-            })
-        }
-        UINT32 | SPLIT_UINT32 => Scalars::U32(
-            elements::<4>(raw, n, split)?
-                .iter()
-                .map(|b| u32::from_le_bytes(*b))
-                .collect(),
-        ),
-        INT64 | SPLIT_INT64 => {
-            let e = elements::<8>(raw, n, split)?;
-            Scalars::I64(if split {
-                e.iter().map(|b| zigzag(u64::from_le_bytes(*b))).collect()
-            } else {
-                e.iter().map(|b| i64::from_le_bytes(*b)).collect()
-            })
-        }
-        UINT64 | SPLIT_UINT64 => Scalars::U64(
-            elements::<8>(raw, n, split)?
-                .iter()
-                .map(|b| u64::from_le_bytes(*b))
-                .collect(),
-        ),
-        REAL16 | SPLIT_REAL16 => Scalars::F32(
-            elements::<2>(raw, n, split)?
-                .iter()
-                .map(|b| half_to_f32(u16::from_le_bytes(*b)))
-                .collect(),
-        ),
-        REAL32 | SPLIT_REAL32 => Scalars::F32(
-            elements::<4>(raw, n, split)?
-                .iter()
-                .map(|b| f32::from_le_bytes(*b))
-                .collect(),
-        ),
-        REAL64 | SPLIT_REAL64 => Scalars::F64(
-            elements::<8>(raw, n, split)?
-                .iter()
-                .map(|b| f64::from_le_bytes(*b))
-                .collect(),
-        ),
+        INT16 | SPLIT_INT16 => Scalars::I16(if split {
+            elements(raw, n, true, |b| {
+                i16::try_from(zigzag(u64::from(u16::from_le_bytes(b)))).unwrap_or_default()
+            })?
+        } else {
+            elements(raw, n, false, i16::from_le_bytes)?
+        }),
+        UINT16 | SPLIT_UINT16 => Scalars::U16(elements(raw, n, split, u16::from_le_bytes)?),
+        INT32 | SPLIT_INT32 => Scalars::I32(if split {
+            elements(raw, n, true, |b| {
+                i32::try_from(zigzag(u64::from(u32::from_le_bytes(b)))).unwrap_or_default()
+            })?
+        } else {
+            elements(raw, n, false, i32::from_le_bytes)?
+        }),
+        UINT32 | SPLIT_UINT32 => Scalars::U32(elements(raw, n, split, u32::from_le_bytes)?),
+        INT64 | SPLIT_INT64 => Scalars::I64(if split {
+            elements(raw, n, true, |b| zigzag(u64::from_le_bytes(b)))?
+        } else {
+            elements(raw, n, false, i64::from_le_bytes)?
+        }),
+        UINT64 | SPLIT_UINT64 => Scalars::U64(elements(raw, n, split, u64::from_le_bytes)?),
+        REAL16 | SPLIT_REAL16 => Scalars::F32(elements(raw, n, split, |b| {
+            half_to_f32(u16::from_le_bytes(b))
+        })?),
+        REAL32 | SPLIT_REAL32 => Scalars::F32(elements(raw, n, split, f32::from_le_bytes)?),
+        REAL64 | SPLIT_REAL64 => Scalars::F64(elements(raw, n, split, f64::from_le_bytes)?),
         INDEX32 | SPLIT_INDEX32 => {
-            let mut v: Vec<u64> = elements::<4>(raw, n, split)?
-                .iter()
-                .map(|b| u64::from(u32::from_le_bytes(*b)))
-                .collect();
+            let mut v: Vec<u64> = elements(raw, n, split, |b| u64::from(u32::from_le_bytes(b)))?;
             if split {
                 // Delta-encoded within the page.
                 let mut sum = 0u64;
@@ -303,10 +271,7 @@ pub(crate) fn decode(
             Scalars::U64(v)
         }
         INDEX64 | SPLIT_INDEX64 => {
-            let mut v: Vec<u64> = elements::<8>(raw, n, split)?
-                .iter()
-                .map(|b| u64::from_le_bytes(*b))
-                .collect();
+            let mut v: Vec<u64> = elements(raw, n, split, u64::from_le_bytes)?;
             if split {
                 let mut sum = 0u64;
                 for x in &mut v {
@@ -317,26 +282,17 @@ pub(crate) fn decode(
             Scalars::U64(v)
         }
         SWITCH => {
-            let e = plain::<12>(raw, n)?;
-            return Ok(Decoded::Switch(
-                e.iter()
-                    .map(|b| {
-                        let index =
-                            u64::from_le_bytes(<[u8; 8]>::try_from(&b[..8]).unwrap_or_default());
-                        let tag =
-                            u32::from_le_bytes(<[u8; 4]>::try_from(&b[8..]).unwrap_or_default());
-                        (index, tag)
-                    })
-                    .collect(),
-            ));
+            return plain(raw, n, |b: [u8; 12]| {
+                let index = u64::from_le_bytes(<[u8; 8]>::try_from(&b[..8]).unwrap_or_default());
+                let tag = u32::from_le_bytes(<[u8; 4]>::try_from(&b[8..]).unwrap_or_default());
+                (index, tag)
+            })
+            .map(Decoded::Switch);
         }
         REAL32_TRUNC => {
             let nbits = u32::from(bits);
             let fields = if nbits == 32 {
-                plain::<4>(raw, n)?
-                    .iter()
-                    .map(|b| u64::from(u32::from_le_bytes(*b)))
-                    .collect()
+                plain(raw, n, |b| u64::from(u32::from_le_bytes(b)))?
             } else {
                 bit_fields(raw, n, nbits)?
             };
@@ -353,10 +309,7 @@ pub(crate) fn decode(
                 Error::malformed("a quantized float column without a value range")
             })?;
             let fields = if nbits == 32 {
-                plain::<4>(raw, n)?
-                    .iter()
-                    .map(|b| u64::from(u32::from_le_bytes(*b)))
-                    .collect()
+                plain(raw, n, |b| u64::from(u32::from_le_bytes(b)))?
             } else {
                 bit_fields(raw, n, nbits)?
             };
@@ -403,7 +356,7 @@ mod tests {
         {
             for n in [0, 1, 2, 7, 33] {
                 let raw: Vec<u8> = (0..n * S).map(|i| i.to_le_bytes()[0]).collect();
-                let out = <[u8; S]>::unsplit(&raw, n).expect("planes");
+                let out = <[u8; S]>::unsplit(&raw, n, |e| e).expect("planes");
                 assert_eq!(out.len(), n);
                 for (i, element) in out.iter().enumerate() {
                     for (b, byte) in element.iter().enumerate() {
@@ -411,14 +364,14 @@ mod tests {
                     }
                 }
                 if n > 0 {
-                    let e = <[u8; S]>::unsplit(&raw[1..], n).expect_err("short");
+                    let e = <[u8; S]>::unsplit(&raw[1..], n, |e| e).expect_err("short");
                     assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
                 }
                 // What follows the planes is not looked at.
                 let more = [raw.as_slice(), &[0xFF; 3]].concat();
-                assert_eq!(<[u8; S]>::unsplit(&more, n).expect("planes"), out);
+                assert_eq!(<[u8; S]>::unsplit(&more, n, |e| e).expect("planes"), out);
             }
-            assert!(<[u8; S]>::unsplit(&[], usize::MAX).is_err());
+            assert!(<[u8; S]>::unsplit(&[], usize::MAX, |e| e).is_err());
         }
         check::<2>();
         check::<4>();
