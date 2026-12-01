@@ -1949,19 +1949,27 @@ fn push_jagged(
         let mask = element.is_power_of_two().then(|| element - 1);
         let mut whole = true;
         offsets.reserve(entries.len());
-        offsets.extend(starts.iter().skip(1).map(|&s| {
-            let bytes = s.wrapping_sub(first);
-            whole &= s >= first
-                && match mask {
-                    Some(m) => bytes & m == 0,
-                    None => bytes % element == 0,
-                };
-            total
-                + match shift {
-                    Some(s) => bytes >> s,
-                    None => bytes / size,
-                }
-        }));
+        let ends = starts.get(1..).unwrap_or_default();
+        if let (Some(shift), Some(mask)) = (shift, mask) {
+            // Every distance at once, so that the loop is vectorised.
+            let mut every = 0;
+            offsets.extend(ends.iter().map(|&s| {
+                let bytes = s.wrapping_sub(first);
+                every |= bytes;
+                total + (bytes >> shift)
+            }));
+            whole = every & mask == 0 && ends.iter().all(|&s| s >= first);
+        } else {
+            offsets.extend(ends.iter().map(|&s| {
+                let bytes = s.wrapping_sub(first);
+                whole &= s >= first && bytes % element == 0;
+                total
+                    + match shift {
+                        Some(s) => bytes >> s,
+                        None => bytes / size,
+                    }
+            }));
+        }
         if !whole {
             return Err(Error::malformed(format!(
                 "an entry is not a whole number of {element}-byte elements"
