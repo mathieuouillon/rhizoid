@@ -63,10 +63,10 @@ const BASKET_SEEKS: &str = "fBasketSeek";
 /// whose places in the file cannot all be found (a tree with baskets in
 /// another file, an `RNTuple` with attribute sets); `LimitExceeded` for a
 /// record with a short key that would move past 2 GiB. On an error `to` is
-/// left unfinished, and is not a file to read.
+/// as it was.
 pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
     let (from, to) = (from.as_ref(), to.as_ref());
-    // Creating `to` empties it: it must not be the file being read.
+    // It would take the place of the file being read.
     if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
         && a == b
     {
@@ -76,8 +76,7 @@ pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
         ));
     }
     let file = File::open(from)?;
-    copy(&file, |options| WritableFile::create(to, options))?;
-    Ok(std::fs::metadata(to)?.len())
+    super::replace(to, |create| copy(&file, create))
 }
 
 /// Copies `file` into the file `create` makes with the options given to

@@ -22,6 +22,7 @@ pub use columns::ColumnWriter;
 pub use compact::compact;
 #[cfg(feature = "_fuzz")]
 pub(crate) use compact::copy;
+pub(crate) use merge::baskets_of;
 #[cfg(feature = "_fuzz")]
 pub(crate) use merge::twice;
 pub use merge::{MergeOptions, Repeated, merge};
@@ -230,20 +231,80 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Creates a file, or empties the one there is, unless another writer has
+/// it. It is locked until it is closed, where files can be.
+fn create_locked(path: &Path) -> Result<std::fs::File> {
+    let created = |e| at_path("create", path, e);
+    let f = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(created)?;
+    if matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        return Err(update::locked());
+    }
+    if f.metadata().map_err(created)?.len() > 0 {
+        f.set_len(0).map_err(created)?;
+    }
+    Ok(f)
+}
+
+/// Writes a file that takes the place of `to` once it is whole: `write` is
+/// given what makes it. On an error `to` is as it was. Returns its length.
+fn replace(
+    to: &Path,
+    write: impl FnOnce(&mut dyn FnMut(WriteOptions) -> Result<WritableFile>) -> Result<()>,
+) -> Result<u64> {
+    let there = to.canonicalize().ok();
+    let to = there.as_deref().unwrap_or(to);
+    // What is there is kept from other writers meanwhile.
+    let lock = match &there {
+        Some(path) => Some(update::lock(path)?),
+        None => None,
+    };
+    let name = file_name(to);
+    let copy = to.with_file_name(format!(".{name}.rhizoid-new"));
+    let written = (|| {
+        let f = create_locked(&copy)?;
+        if let Some(lock) = &lock {
+            // It is as private, or as shared.
+            f.set_permissions(lock.metadata()?.permissions())?;
+        }
+        let sink = f.try_clone()?;
+        let mut sink = Some(sink);
+        write(&mut |options| {
+            let sink = sink
+                .take()
+                .ok_or_else(|| Error::malformed("a file made twice"))?;
+            WritableFile::to_sink(Box::new(sink), name.clone(), options)
+        })?;
+        f.sync_all()?;
+        Ok(f.metadata()?.len())
+    })();
+    // Windows refuses to replace a file that is locked.
+    drop(lock);
+    let written = written.and_then(|len| {
+        std::fs::rename(&copy, to)?;
+        Ok(len)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&copy);
+    }
+    written
+}
+
 impl WritableFile {
     /// Creates (or truncates) a file.
     pub(crate) fn create(path: &Path, options: WriteOptions) -> Result<Self> {
-        let f = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|e| at_path("create", path, e))?;
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        Self::to_sink(Box::new(f), name, options)
+        let f = create_locked(path)?;
+        Self::to_sink(Box::new(f), file_name(path), options)
     }
 
     /// Opens an existing file to add to it.

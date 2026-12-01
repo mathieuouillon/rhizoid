@@ -33,7 +33,7 @@ pub use write::{TreeOptions, TreeWriter};
 
 use core::fmt;
 use core::ops::Range;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -1341,12 +1341,30 @@ impl Tree {
         let total = branch.entries;
         let interp = branch.interpretation()?.clone();
         let read = || -> Result<Column> {
-            let end = runs.last().map_or(0, |r| r.end);
-            let covered = branch.baskets.last().map_or(0, |b| b.entries.end);
-            if end > covered {
-                return Err(Error::malformed(format!(
-                    "entries {covered}..{total} are in no basket"
-                )));
+            let wanted = runs.iter().fold(0_usize, |n, r| {
+                n.saturating_add(usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
+            });
+            // The baskets follow one another: what is in none of them is
+            // before the first or after the last.
+            if let (Some(first), Some(last)) = (runs.first(), runs.last()) {
+                let held = branch
+                    .baskets
+                    .first()
+                    .zip(branch.baskets.last())
+                    .map_or(0..0, |(a, b)| a.entries.start..b.entries.end);
+                let missing = if first.start < held.start {
+                    Some(first.start..held.start)
+                } else if last.end > held.end {
+                    Some(held.end..total)
+                } else {
+                    None
+                };
+                if let Some(missing) = missing {
+                    return Err(Error::malformed(format!(
+                        "entries {}..{} are in no basket",
+                        missing.start, missing.end
+                    )));
+                }
             }
             let touches = |b: &BasketRef| {
                 runs.iter()
@@ -1377,10 +1395,7 @@ impl Tree {
             }
             let fetched: usize = records.as_slice().iter().map(bytes::Bytes::len).sum();
             out.expected = Some(Expected {
-                entries: runs
-                    .iter()
-                    .map(|r| usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
-                    .fold(0, usize::saturating_add),
+                entries: wanted,
                 bytes: fetched.saturating_mul(MAX_EXPANSION),
             });
             for b in &baskets {
@@ -1405,6 +1420,12 @@ impl Tree {
             }
             let (column, diagnostics) = out.finish();
             self.file.add_diagnostics(diagnostics);
+            if column.len() != wanted {
+                return Err(Error::malformed(format!(
+                    "{} entries read of {wanted}",
+                    column.len()
+                )));
+            }
             Ok(column)
         };
         read().map_err(|e| {
@@ -1819,7 +1840,13 @@ impl Builder {
             } => push_jagged(basket, lo..hi, header, *scalar, *inner, offsets, values),
             Kind::Strings { bytes, ends, long } => {
                 for e in lo..hi {
-                    let mut r = RBuffer::new(entry_body(basket, e, header)?, 0);
+                    let body = entry_body(basket, e, header)?;
+                    let mut r = RBuffer::new(body, 0);
+                    // ROOT stores nothing for an empty string of characters.
+                    if body.is_empty() && header == 0 && !*long {
+                        ends.push(bytes.len());
+                        continue;
+                    }
                     bytes.extend_from_slice(if *long {
                         let n = usize::try_from(r.read_len32("char* length")?)
                             .map_err(|_| Error::malformed("string too long"))?;
@@ -2127,6 +2154,10 @@ fn decode_leaf_list(reader: &mut RBuffer<'_>, fields: &[LeafField]) -> Result<Va
                     None,
                 )
             }
+            // ROOT stores nothing for an empty one.
+            LeafField::Text { name } if reader.remaining() == 0 => {
+                (name, Value::String(String::new()), None)
+            }
             LeafField::Text { name } => (name, Value::String(reader.read_string()?), None),
         };
         obj.set(name.as_str(), v);
@@ -2193,18 +2224,38 @@ fn decode_entry(
     Ok(value)
 }
 
+/// The most clusters a tree may have for each of its baskets, and besides:
+/// what its header says of them is not more than a hint, and costs memory.
+const CLUSTERS_PER_BASKET: usize = 2;
+const MORE_CLUSTERS: usize = 1 << 16;
+
+/// How many baskets the branches and those in them have.
+fn baskets_in(branches: &[Branch]) -> usize {
+    branches.iter().fold(0, |n: usize, b| {
+        n.saturating_add(b.baskets.len())
+            .saturating_add(baskets_in(&b.branches))
+    })
+}
+
 /// The clusters, as ROOT's `TClusterIterator` walks them: the explicit
 /// ranges (`fClusterRangeEnd` is inclusive), then steps of `fAutoFlush`
 /// entries; when `fAutoFlush` counts bytes, the basket boundaries shared by
-/// every branch.
+/// every branch. More of them than its baskets could make are one.
 fn clusters(tree: &DynObject, entries: u64, branches: &[Branch]) -> Result<Vec<Range<u64>>> {
     let ends = i64_array(tree, "fClusterRangeEnd")?;
     let sizes = i64_array(tree, "fClusterSize")?;
     let auto_flush = tree.get("fAutoFlush").and_then(Value::as_i64).unwrap_or(0);
     let mut out = Vec::new();
     let mut start = 0_u64;
+    let most = baskets_in(branches)
+        .saturating_mul(CLUSTERS_PER_BASKET)
+        .saturating_add(MORE_CLUSTERS);
     let step = |size: u64, start: &mut u64, end: u64, out: &mut Vec<Range<u64>>| {
-        let size = size.max(1);
+        let left = u64::try_from(most.saturating_sub(out.len())).unwrap_or(u64::MAX);
+        let mut size = size.max(1);
+        if end.saturating_sub(*start).div_ceil(size) > left {
+            size = u64::MAX;
+        }
         while *start < end {
             let e = start.saturating_add(size).min(end);
             out.push(*start..e);
@@ -2234,11 +2285,12 @@ fn clusters(tree: &DynObject, entries: u64, branches: &[Branch]) -> Result<Vec<R
             let mut cuts: Vec<u64> = Vec::new();
             let mut first = true;
             for b in branches.iter().filter(|b| !b.baskets.is_empty()) {
-                let these: Vec<u64> = b.baskets.iter().map(|k| k.entries.end).collect();
+                let these = b.baskets.iter().map(|k| k.entries.end);
                 if first {
-                    cuts = these;
+                    cuts = these.collect();
                     first = false;
                 } else {
+                    let these: HashSet<u64> = these.collect();
                     cuts.retain(|c| these.contains(c));
                 }
             }

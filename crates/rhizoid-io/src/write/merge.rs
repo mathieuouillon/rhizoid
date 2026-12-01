@@ -68,7 +68,7 @@ impl MergeOptions {
     ) -> Result<u64> {
         let from: Vec<PathBuf> = from.into_iter().map(|p| p.as_ref().to_owned()).collect();
         let to = to.as_ref();
-        // Creating `to` empties it: it must not be one of those read.
+        // It would take the place of one of those read.
         if let Ok(to) = to.canonicalize()
             && from.iter().any(|f| f.canonicalize().is_ok_and(|f| f == to))
         {
@@ -77,22 +77,24 @@ impl MergeOptions {
                 "files are merged into another file, not into one of them",
             ));
         }
-        let mut merge: Option<Merge> = None;
-        for path in &from {
-            let in_file = |e: Error| e.with_context(Context::Key(path.display().to_string()));
-            let file = File::open(path)?;
-            let merge = match &mut merge {
-                Some(merge) => merge,
-                None => merge.insert(Merge::new(&file, self.clone(), |options| {
-                    WritableFile::create(to, options)
-                })?),
-            };
-            merge.add(&file).map_err(in_file)?;
+        if from.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no files to merge"));
         }
-        merge
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no files to merge"))?
-            .finish()?;
-        Ok(std::fs::metadata(to)?.len())
+        super::replace(to, |create| {
+            let mut merge: Option<Merge> = None;
+            for path in &from {
+                let in_file = |e: Error| e.with_context(Context::Key(path.display().to_string()));
+                let file = File::open(path)?;
+                let merge = match &mut merge {
+                    Some(merge) => merge,
+                    None => merge.insert(Merge::new(&file, self.clone(), &mut *create)?),
+                };
+                merge.add(&file).map_err(in_file)?;
+            }
+            merge
+                .ok_or_else(|| Error::malformed("a merge of no file"))?
+                .finish()
+        })
     }
 }
 
@@ -133,7 +135,7 @@ impl MergeOptions {
 /// different things; `Unsupported` for what [`compact`](super::compact)
 /// refuses, a tree that keeps baskets in itself, an `RNTuple` whose schema
 /// was extended, and classes that the files describe differently under one
-/// version. On an error `to` is left unfinished, and is not a file to read.
+/// version. On an error `to` is as it was.
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,
@@ -596,8 +598,9 @@ fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()
     Ok(())
 }
 
-/// How many baskets a branch has, all of them on disk and in this file.
-fn baskets_of(branch: &DynObject, entries: i64) -> Result<usize> {
+/// How many baskets a branch has, all of them on disk and in this file, for
+/// as many entries as the tree has.
+pub(crate) fn baskets_of(branch: &DynObject, entries: i64) -> Result<usize> {
     let n = usize::try_from(int(branch, "fWriteBasket")).unwrap_or(0);
     let name = text(branch, "fName");
     if !text(branch, "fFileName").is_empty() {
@@ -621,7 +624,15 @@ fn baskets_of(branch: &DynObject, entries: i64) -> Result<usize> {
             )));
         }
     }
-    if n > 0 && branch.get("fEntries").and_then(Value::as_i64) != Some(entries) {
+    // A branch that only holds others may say what it will of entries.
+    let holds = branch
+        .get("fBranches")
+        .and_then(Value::as_object)
+        .and_then(|b| b.get("fObjects"))
+        .and_then(Value::as_list)
+        .is_some_and(|b| b.iter().any(|b| !b.is_null()));
+    let counted = branch.get("fEntries").and_then(Value::as_i64);
+    if (n > 0 || !holds) && counted != Some(entries) {
         return Err(unsupported(format!(
             "branch `{name}` has {} entries of the tree's {entries}",
             int(branch, "fEntries")

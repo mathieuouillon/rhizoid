@@ -46,7 +46,8 @@ impl Part for RNTuple {
 /// others as they are reached, and no more than a few are kept open: rows
 /// and batches of any number of files are read in order. What needs to
 /// know how many entries there are, such as
-/// [`num_entries`](Self::num_entries), opens each of them once.
+/// [`num_entries`](Self::num_entries), opens each of them once. What is read
+/// in parallel keeps all of its files open.
 ///
 /// ```
 /// use rhizoid_io::Root;

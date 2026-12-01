@@ -191,7 +191,7 @@ impl Drop for LockGuard {
     }
 }
 
-fn locked() -> Error {
+pub(super) fn locked() -> Error {
     Error::new(
         ErrorKind::Io,
         "the file is being written by another writer (it is locked)",
@@ -224,7 +224,7 @@ fn lock_once(path: &Path) -> Result<std::fs::File> {
 
 /// Opens and locks the file at `path`.
 #[cfg(unix)]
-fn lock(path: &Path) -> Result<std::fs::File> {
+pub(super) fn lock(path: &Path) -> Result<std::fs::File> {
     // A file replaced between its opening and its locking is opened again;
     // writers that keep replacing it are, to this one, a lock.
     for _ in 0..8 {
@@ -239,7 +239,7 @@ fn lock(path: &Path) -> Result<std::fs::File> {
 /// Opens and locks the file at `path`: elsewhere than on Unix, a file open
 /// here cannot be replaced by a rename.
 #[cfg(not(unix))]
-fn lock(path: &Path) -> Result<std::fs::File> {
+pub(super) fn lock(path: &Path) -> Result<std::fs::File> {
     lock_once(path)
 }
 
@@ -314,6 +314,43 @@ fn borne_out(gaps: &[(u64, u64)], s: &FreeSegment) -> bool {
         .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
 }
 
+/// Checks that a record is before the end the header gives: what is written
+/// after it would be over the record.
+fn in_file(header: &FileHeader, at: FileOffset, nbytes: u32) -> Result<()> {
+    if at
+        .checked_add(u64::from(nbytes))
+        .is_some_and(|end| end <= header.end)
+    {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::Unsupported,
+        format!(
+            "a record at {at} is past the end of the file, {}",
+            header.end
+        ),
+    ))
+}
+
+/// Checks that what is written over is what it is taken for.
+fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader]) -> Result<()> {
+    // The record is written where it says it is, and what is past the end
+    // the header gives is written over: both must be as they are.
+    if record.seek_dir != header.begin() || record.nbytes_name != header.nbytes_name {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "the root directory's record does not say where it is",
+        ));
+    }
+    in_file(header, record.seek_keys, record.nbytes_keys)?;
+    in_file(header, header.seek_free, header.nbytes_free)?;
+    in_file(header, header.seek_info, header.nbytes_info)?;
+    for key in keys {
+        in_file(header, key.seek_key, key.nbytes)?;
+    }
+    Ok(())
+}
+
 /// Opens a file for update from a reader of its current bytes and a sink
 /// writing to the same file. (Tests drive the crash harness through it.)
 pub(crate) fn open_sink(
@@ -345,6 +382,7 @@ pub(crate) fn open_sink(
     let raw = source.read_at(record_at..FileOffset::new(record_at.get() + len))?;
     let record = DirectoryRecord::decode(&mut RBuffer::new(&raw, 0).at(record_at))?;
     let keys = reader.root().raw_keys().to_vec();
+    check_places(&header, &record, &keys)?;
 
     // The free list, checked against the records: an interior segment is
     // kept only where the walk finds a gap (ROOT marks freed space).
@@ -434,6 +472,10 @@ pub(super) fn load_dir(file: &WritableFile, parent: usize, key: &KeyHeader) -> R
         }
     };
     let (record, keys) = u.reader.root().dir_raw(&path)?;
+    in_file(&u.header, record.seek_keys, record.nbytes_keys)?;
+    for key in &keys {
+        in_file(&u.header, key.seek_key, key.nbytes)?;
+    }
     Ok(DirState {
         name: key.name.clone(),
         title: key.title.clone(),

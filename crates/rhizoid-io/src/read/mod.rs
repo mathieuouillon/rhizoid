@@ -400,6 +400,10 @@ impl From<Vec<String>> for Projection {
     }
 }
 
+/// The most batches one read is planned as: how many entries there are is
+/// what the file claims.
+const MAX_BATCHES: u64 = 1 << 24;
+
 /// How many entries a batch holds.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -407,7 +411,8 @@ pub enum BatchSize {
     /// One cluster per batch: every basket is read once, whole. The default.
     #[default]
     Cluster,
-    /// At most this many selected entries per batch.
+    /// At most this many selected entries per batch. A read of more than
+    /// 2^24 batches is `LimitExceeded`.
     Entries(NonZeroU64),
 }
 
@@ -729,10 +734,22 @@ impl<H: Readable> ReaderBuilder<H> {
 
     /// The builder, or the error of the first step that failed.
     pub(crate) fn checked(self) -> Result<Self> {
-        match &self.failed {
-            Some(e) => Err(e.replicate()),
-            None => Ok(self),
+        if let Some(e) = &self.failed {
+            return Err(e.replicate());
         }
+        if let BatchSize::Entries(n) = self.batch_size {
+            let selected = self.selection.iter().map(|r| r.end - r.start).sum::<u64>();
+            let read = selected
+                .saturating_sub(self.offset)
+                .min(self.limit.unwrap_or(u64::MAX));
+            if read.div_ceil(n.get()) > MAX_BATCHES {
+                return Err(Error::new(
+                    ErrorKind::LimitExceeded,
+                    format!("{read} entries in batches of {n}: more than {MAX_BATCHES} of them"),
+                ));
+            }
+        }
+        Ok(self)
     }
 
     /// Which columns to read: branch names for a tree (a group stands for

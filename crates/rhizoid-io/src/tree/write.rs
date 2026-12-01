@@ -642,6 +642,15 @@ fn objects(o: &DynObject, member: &str) -> Vec<DynObject> {
         .unwrap_or_default()
 }
 
+/// Checks that a branch, and those in it, have as many entries as their
+/// tree, in baskets to continue after.
+fn whole(branch: &DynObject, entries: i64) -> Result<()> {
+    crate::write::baskets_of(branch, entries)?;
+    objects(branch, "fBranches")
+        .iter()
+        .try_for_each(|inner| whole(inner, entries))
+}
+
 /// A tree being written, independent of its row type.
 #[derive(Debug)]
 pub(crate) struct TreeState {
@@ -805,6 +814,12 @@ impl TreeState {
             ))
         };
         let branches = objects(old, "fBranches");
+        for branch in &branches {
+            whole(
+                branch,
+                old.get("fEntries").and_then(Value::as_i64).unwrap_or(0),
+            )?;
+        }
         if branches.len() != self.branches.len() {
             return Err(mismatch(format!(
                 "it has {} branches, the rows {}",
@@ -1533,7 +1548,6 @@ impl<'a> Target<'a> {
     }
 }
 
-/// In update mode, the tree of that name the file had: its key and object.
 /// The error for a name that is taken.
 #[cold]
 pub(crate) fn already(class: &str, name: &str) -> Error {
@@ -1547,6 +1561,7 @@ pub(crate) fn already(class: &str, name: &str) -> Error {
     )
 }
 
+/// In update mode, the tree of that name the file had: its key and object.
 fn existing_tree(
     file: &WritableFile,
     dir: usize,

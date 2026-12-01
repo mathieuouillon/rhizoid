@@ -129,6 +129,24 @@ fast to write. Strings are 20 % slower to write to a tree.
   in rows. It reads as it was written.
 - An object in the objects of a split collection (`items.part.x`) read as
   its default. It reads as it was written.
+- A C string branch of ROOT's (`c/C`) with an empty string in it, or a leaf
+  list with one at its end, was an error.
+- Entries of a branch that are in no basket, as when it was made after its
+  tree was filled, were left out of what was read. They are an error. Neither
+  `merge` nor an extension takes a tree with such a branch, which they
+  corrupted.
+- A crafted tree could claim so many clusters that opening it took all the
+  memory.
+- An update of a file whose root record is not where the header says, or with
+  records past its end, could lose objects. It is refused.
+- `merge` and `compact` write a new file and rename it: on an error, the one
+  that was there is as it was. They emptied their source when their target
+  was a hard link to it.
+- Creating a file that another writer holds is refused, as updating it was.
+- A `double` member too large for the `f32` it is read as is an error, not
+  infinity.
+- `Chain::glob` skips directories that its pattern matches and that do not
+  have the path after it.
 
 ## 1.4.1 — 2026-11-30
 
