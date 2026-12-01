@@ -9,6 +9,11 @@ All notable changes, per release.
 - Branches of unsplit objects of ROOT's classes (`TBranchObject`),
   `TClonesArray` and `TProcessID` are read.
 
+### Performance
+
+- An `RNTuple` is written in 50 to 70 % of the time, by the processor and the
+  codec: the byte planes of its pages are made with vector instructions.
+
 ### Fixes
 
 - A tree saved while some of its baskets were still in memory (`AutoSave`,
