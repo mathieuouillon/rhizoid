@@ -820,6 +820,23 @@ fn streamer_info_union(file: &mut WritableFile) -> Result<(FileOffset, u32)> {
         all.extend(new.iter().copied());
         streamer::encode_list(&all, u32::try_from(key_len).unwrap_or(0))?
     };
+    // What is appended to a list that is damaged may be lost, or lose it.
+    let named = |list: &[u8], key_len: u32| -> Result<Vec<(String, i32)>> {
+        let (infos, _) = streamer::decode_list(list, key_len)?;
+        let named = |i: &StreamerInfo| (i.class_name().to_owned(), i.class_version());
+        Ok(infos.iter().map(named).collect())
+    };
+    let mut all = named(&old.object, u32::from(old.key_len))?;
+    all.extend(
+        new.iter()
+            .map(|i| (i.class_name().to_owned(), i.class_version())),
+    );
+    if named(&list, u32::try_from(key_len).unwrap_or(0))? != all {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "the file's list of class descriptions is damaged",
+        ));
+    }
     let compression = file.options.compression;
     let key = file.append_record(0, info_class, info_name, info_title, &list, compression, 1)?;
     freed(file, old_seek, old_nbytes);

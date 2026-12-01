@@ -6,13 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::objects::Named;
+use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, FileWriter, IfExists, Root};
 
 const GAPS: &[u8] = include_bytes!("data/root_gaps.root");
 const DIRS: &[u8] = include_bytes!("data/root_dirs.root");
+const LEAVES: &[u8] = include_bytes!("data/root_odd_leaves.root");
 const CLUSTERS: &[u8] = include_bytes!("data/fuzz/tree-clusters-past-the-baskets.bin");
 
 struct Dir(PathBuf);
@@ -128,6 +129,30 @@ fn records_that_are_elsewhere_are_not_updated() {
         assert_eq!(keys(&path), before);
         assert_eq!(std::fs::read(&path).expect("file"), bytes);
     }
+}
+
+/// A list of class descriptions that says it has none, with some after that:
+/// what an update adds to it would not be found there.
+#[test]
+fn damaged_descriptions_are_not_added_to() {
+    let dir = Dir::new("descriptions");
+    let number = |bytes: &[u8], at: usize| {
+        let field = bytes[at..at + 4].try_into().expect("four bytes");
+        usize::try_from(u32::from_be_bytes(field)).expect("small")
+    };
+    let mut bytes = LEAVES.to_vec();
+    let record = number(&bytes, 37); // fSeekInfo
+    let key_len = number(&bytes, record + 12) & 0xFFFF;
+    // After the list's header, its TObject and its empty name.
+    let count = record + key_len + 6 + 10 + 1;
+    assert!((1..100).contains(&number(&bytes, count)));
+    bytes[count..count + 4].fill(0);
+    let path = dir.file("damaged.root", &bytes);
+    let axis = Axis::uniform(2, 0.0, 1.0).expect("axis");
+    let hist = Hist1::<f64>::new("h", "h", axis);
+    let put = rhizoid_io::update(&path, |f| f.put("h", &hist));
+    assert_eq!(kind(put), ErrorKind::Unsupported);
+    assert_eq!(std::fs::read(&path).expect("file"), bytes);
 }
 
 /// What is past the end the header gives would be written over.

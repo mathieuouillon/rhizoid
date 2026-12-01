@@ -138,3 +138,10 @@ path = "fuzz_targets/write_nested.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "edited_files"
+path = "fuzz_targets/edited_files.rs"
+test = false
+doc = false
+bench = false

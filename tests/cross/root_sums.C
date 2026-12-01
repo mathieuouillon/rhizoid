@@ -34,6 +34,15 @@
 #include <cstdio>
 #include <string>
 
+// A name as one word of a line: its spaces as `%20`.
+static std::string word(const char *name)
+{
+   std::string out;
+   for (; *name; ++name)
+      out += *name == ' ' ? std::string("%20") : std::string(1, *name);
+   return out;
+}
+
 static int gIndex = 0;
 static int gFrom = 0;
 static Long64_t gFirst = 0;
@@ -80,20 +89,20 @@ static void branches(TTree *t, const std::string &path, TObjArray *list)
       int index = gIndex++;
       if (index < gFrom)
          continue;
-      printf("BEGIN %d %s %s\n", index, path.c_str(), b->GetName());
+      printf("BEGIN %d %s %s\n", index, path.c_str(), word(b->GetName()).c_str());
       fflush(stdout);
       auto leaves = b->GetListOfLeaves();
       if (leaves->GetEntriesFast() != 1) {
-         printf("SKIP %s %s leaves=%d\n", path.c_str(), b->GetName(), leaves->GetEntriesFast());
+         printf("SKIP %s %s leaves=%d\n", path.c_str(), word(b->GetName()).c_str(), leaves->GetEntriesFast());
          continue;
       }
       auto leaf = static_cast<TLeaf *>(leaves->At(0));
       if (std::string(leaf->ClassName()) == "TLeafC") {
-         printf("SKIP %s %s type=string\n", path.c_str(), b->GetName());
+         printf("SKIP %s %s type=string\n", path.c_str(), word(b->GetName()).c_str());
          continue;
       }
       if (!counter && !numeric(leaf)) {
-         printf("SKIP %s %s type=%s\n", path.c_str(), b->GetName(), leaf->GetTypeName());
+         printf("SKIP %s %s type=%s\n", path.c_str(), word(b->GetName()).c_str(), leaf->GetTypeName());
          continue;
       }
       // ROOT's second way of reading: TTree::Draw (arrays flattened). Draw
@@ -117,7 +126,7 @@ static void branches(TTree *t, const std::string &path, TObjArray *list)
             double dsum = 0;
             for (Long64_t i = 0; i < t->GetSelectedRows(); ++i)
                dsum += t->GetV1()[i];
-            printf("DRAW %s %s %lld %.17g\n", path.c_str(), b->GetName(), t->GetSelectedRows(), dsum);
+            printf("DRAW %s %s %lld %.17g\n", path.c_str(), word(b->GetName()).c_str(), t->GetSelectedRows(), dsum);
             fflush(stdout);
          }
       }
@@ -150,10 +159,10 @@ static void branches(TTree *t, const std::string &path, TObjArray *list)
          n += len;
       }
       if (n < 0) {
-         printf("NOREAD %s %s\n", path.c_str(), b->GetName());
+         printf("NOREAD %s %s\n", path.c_str(), word(b->GetName()).c_str());
          continue;
       }
-      printf("SUM %s %s %lld %.17g\n", path.c_str(), b->GetName(), n, sum);
+      printf("SUM %s %s %lld %.17g\n", path.c_str(), word(b->GetName()).c_str(), n, sum);
       fflush(stdout);
    }
 }

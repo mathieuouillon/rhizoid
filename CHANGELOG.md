@@ -2,6 +2,23 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Added
+
+- Branches of unsplit objects of ROOT's classes (`TBranchObject`),
+  `TClonesArray` and `TProcessID` are read.
+
+### Fixes
+
+- A tree saved while some of its baskets were still in memory (`AutoSave`,
+  `WriteTObject`), with others on disk, did not read.
+- A branch of strings in a tree with `kGenerateOffsetMap` did not read.
+- A tree's baskets and index no longer leave a diagnostic when they are in
+  its object.
+- An update that adds class descriptions to a list that is damaged is
+  refused. It could lose them all.
+
 ## 1.5.0 — 2026-12-01
 
 One way to do each thing: one derive, one trait for what a field can be, one

@@ -28,7 +28,7 @@ About three and a half minutes.
 |---|---|
 | `ROOT 6.26`, `6.30`, `6.34` | cross-checks in ROOT's own Docker images |
 | `ROOT 6.42 (latest)` | coverage against ROOT, and the data-driven cases over the corpus |
-| `fuzz …` (14 jobs) | five minutes each, corpus kept |
+| `fuzz …` (18 jobs) | five minutes each, corpus kept |
 | `differential` | ROOT and uproot read what the fuzzer made rhizoid write |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |

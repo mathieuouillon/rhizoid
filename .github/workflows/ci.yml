@@ -203,9 +203,10 @@ jobs:
           RHIZOID_ROOT=root cargo test -p rhizoid-io $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
           # These need their dictionaries: ROOT cannot emulate the std::bitset of
           # root_members.root, the classes of an RNTuple, nor those of the
-          # collections in root_member_wise.root, which it wrote.
+          # collections in root_member_wise.root and root_odd_objects.root, which
+          # it wrote.
           for f in crates/rhizoid-io/tests/data/*.root; do
-            case "${f##*/}" in root_members.root | root_member_wise.root | root_ntuple_types.root) continue ;; esac
+            case "${f##*/}" in root_members.root | root_member_wise.root | root_ntuple_types.root | root_odd_objects.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
 

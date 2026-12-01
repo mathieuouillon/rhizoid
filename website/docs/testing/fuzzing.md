@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # Fuzzing
 
-17 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
+18 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
 five minutes each, every night, starting from the corpus of all the nights before.
 
 ## Decoders
@@ -33,6 +33,15 @@ Random bytes rarely make a chain of consistent structures, which is what recursi
 expansion need: most of the bugs fixed in 1.2.2 were found by reading. This target
 checks that what it builds decodes within its budget. It was checked in turn by
 disabling eight limits, one at a time: it noticed each within 90 seconds.
+
+| Target | Input is |
+|---|---|
+| `edited_files` | up to twelve numbers to change in a file that ROOT wrote without compression: one object, or the file's own records. The object is read, or the file copied, merged or updated |
+
+Most of a ROOT file is compressed, trees too, so changing its bytes seldom changes what a
+tree says of its entries, baskets and clusters. This target changes just that. A column must
+be as long as asked for, and an update must keep the keys. It was checked by removing three
+checks, one at a time: it noticed each within 70 seconds.
 
 ## Laws
 
