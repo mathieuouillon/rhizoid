@@ -197,3 +197,34 @@ fn files_being_written_are_locked() {
     new.finish().expect("closed");
     assert_eq!(keys(&path), [] as [String; 0]);
 }
+
+/// A child process that another thread starts has the files open until it
+/// runs: a file that was closed is not locked by it.
+#[cfg(unix)]
+#[test]
+fn children_do_not_keep_files_locked() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = Dir::new("children");
+    let path = dir.0.join("f.root");
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    std::process::Command::new("true").status().ok();
+                }
+            });
+        }
+        let write = || {
+            for _ in 0..100 {
+                rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "t")))?;
+                rhizoid_io::update(&path, |f| f.put("m", &Named::new("m", "t")))?;
+                rhizoid_io::compact(&path, dir.0.join("g.root"))?;
+            }
+            Ok::<_, rhizoid_io::Error>(())
+        };
+        let written = write();
+        done.store(true, Ordering::Relaxed);
+        written.expect("written");
+    });
+}

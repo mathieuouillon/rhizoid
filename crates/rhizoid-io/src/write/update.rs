@@ -441,6 +441,7 @@ pub(crate) fn open_sink(
         sources: Vec::new(),
         pending: Vec::new(),
         pending_ntuples: Vec::new(),
+        lock: None,
         update: Some(Box::new(UpdateState {
             free_record: (header.seek_free, header.nbytes_free),
             old_end: header.end,

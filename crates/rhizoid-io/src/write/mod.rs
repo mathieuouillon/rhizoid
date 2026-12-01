@@ -208,6 +208,8 @@ pub(crate) struct WritableFile {
     pending_ntuples: Vec<NTupleState>,
     /// The file as it was, in update mode.
     update: Option<Box<update::UpdateState>>,
+    /// The file created at a path, locked until it is closed.
+    lock: Option<update::LockGuard>,
 }
 
 impl fmt::Debug for WritableFile {
@@ -272,7 +274,8 @@ fn replace(
     let name = file_name(to);
     let copy = to.with_file_name(format!(".{name}.rhizoid-new"));
     let written = (|| {
-        let f = create_locked(&copy)?;
+        let copied = update::LockGuard(create_locked(&copy)?);
+        let f = &copied.0;
         if let Some(lock) = &lock {
             // It is as private, or as shared.
             f.set_permissions(lock.0.metadata()?.permissions())?;
@@ -304,8 +307,11 @@ fn replace(
 impl WritableFile {
     /// Creates (or truncates) a file.
     pub(crate) fn create(path: &Path, options: WriteOptions) -> Result<Self> {
-        let f = create_locked(path)?;
-        Self::to_sink(Box::new(f), file_name(path), options)
+        let lock = update::LockGuard(create_locked(path)?);
+        let sink = lock.0.try_clone()?;
+        let mut file = Self::to_sink(Box::new(sink), file_name(path), options)?;
+        file.lock = Some(lock);
+        Ok(file)
     }
 
     /// Opens an existing file to add to it.
@@ -399,6 +405,7 @@ impl WritableFile {
             pending: Vec::new(),
             pending_ntuples: Vec::new(),
             update: None,
+            lock: None,
         };
         let mut w = WBuffer::new();
         key.encode(&mut w)?;
