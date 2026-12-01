@@ -7,7 +7,6 @@ sidebar_position: 1
 | Crate | What it is | API |
 |---|---|---|
 | `rhizoid-io` | read and write ROOT files | [rhizoid_io](pathname:///rhizoid/api/rhizoid_io/index.html) |
-| `rhizoid-arrow` | Arrow arrays and record batches | [rhizoid_arrow](pathname:///rhizoid/api/rhizoid_arrow/index.html) |
 | `rhizoid-object-store` | S3, GCS, Azure | [rhizoid_object_store](pathname:///rhizoid/api/rhizoid_object_store/index.html) |
 | `rhizoid-source` | byte-source traits | [rhizoid_source](pathname:///rhizoid/api/rhizoid_source/index.html) |
 | `rhizoid-derive` | the derive macros | [rhizoid_derive](pathname:///rhizoid/api/rhizoid_derive/index.html) |
@@ -19,8 +18,8 @@ The API documentation is generated from the `main` branch with every feature ena
 
 The 1.x crates follow semantic versioning, which `cargo-semver-checks` verifies on every
 push: no breaking change in a minor release. (Version 1.1.0 renamed the data models, and
-was the exception.) `rhizoid-arrow` and `rhizoid-object-store` follow the major versions of
-`arrow` and `object_store`.
+was the exception.) `rhizoid-object-store` follows the major versions of
+`object_store`.
 
 Every rhizoid crate needs Rust 1.89. Raising that is a minor release.
 

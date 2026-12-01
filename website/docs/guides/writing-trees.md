@@ -164,8 +164,8 @@ assert_eq!(rhizoid_io::File::open("columns.root")?.tree("Events")?.len(), 6);
 A `FieldType` is what a field of a [row](typed-rows.md) can be, and is written the
 same way: numbers, strings, arrays, lists, maps, sets, pairs, records
 (`columnar::Record`) and, to an `RNTuple`, optional values, tuples and variants. The type
-of a column is `FieldType::try_from(&column)`. A batch whose column has another type than it was declared with is refused whole.
-[Arrow record batches](arrow.md#writing) are written this way.
+of a column is `FieldType::try_from(&column)`. A batch whose
+column has another type than it was declared with is refused whole.
 
 ## Clusters and baskets
 

@@ -118,8 +118,8 @@ The 1.x crates follow semver: no breaking change in a minor release
 (`cargo-semver-checks` guards it). Add, deprecate, then remove at the next
 major. Exceptions were made on purpose, before anything was on crates.io: the API
 was revised after 1.2.3 and after 1.4.1, and the check treats changes since
-that last tag as a major release until the next one is tagged. `rhizoid-arrow`
-and `rhizoid-object-store` follow their dependency's majors. Note user-visible changes in `CHANGELOG.md` under the next version.
+that last tag as a major release until the next one is tagged. `rhizoid-object-store`
+follows its dependency's majors. Note user-visible changes in `CHANGELOG.md` under the next version.
 
 ## Releases
 

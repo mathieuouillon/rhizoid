@@ -4,7 +4,6 @@ members = [
     "crates/rhizoid-source",
     "crates/rhizoid-derive",
     "crates/rhizoid-io",
-    "crates/rhizoid-arrow",
     "crates/rhizoid-object-store",
     "crates/rhizoid-cli",
 ]
@@ -41,9 +40,6 @@ anyhow = "1.0"
 proptest = "1.12"
 rayon = "1.12"
 reqwest = { version = "0.13", default-features = false }
-arrow-array = { version = "60.2", default-features = false }
-arrow-schema = { version = "60.2", default-features = false }
-arrow-buffer = { version = "60.2", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

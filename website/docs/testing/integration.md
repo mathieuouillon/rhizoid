@@ -151,7 +151,6 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | Crate | Tests |
 |---|---|
 | `rhizoid-cli` | 8: each command's output and exit code, directories inside themselves |
-| `rhizoid-arrow` | 4: types and values of batches; selections; composed types; every branch of the corpus |
 | `rhizoid-object-store` | 4: a local store and an HTTP one read like a local file; async like sync; a replaced object is refused |
 
 ## Fixtures

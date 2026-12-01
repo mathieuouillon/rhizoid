@@ -34,7 +34,6 @@ if [ -d "$corpus" ]; then
     (
         export RHIZOID_CORPUS="$corpus"
         cargo test -q -p rhizoid-io --all-features --test corpus --test rntuple --test cases
-        cargo test -q -p rhizoid-arrow --test arrow corpus
         cargo test -q -p rhizoid-io --features http --test sources corpus
         cargo test -q --release -p rhizoid-io --features async,http --test asynchronous
     )

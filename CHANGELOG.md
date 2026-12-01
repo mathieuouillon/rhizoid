@@ -25,19 +25,16 @@ stay on 1.x, as nothing is on crates.io yet.
   buffer, in place of a `Vec<String>`.
 - **Columns typed at run time:** `tree_columns` and `rntuple_columns` take
   `columnar::FieldType`s, in place of `Interpretation`s.
-- **Arrow:** nested columns become nested arrays of their own types, in
-  place of types inferred from values; `fields_of` gives `FieldType`s.
+- **Arrow:** `rhizoid-arrow` is removed. It was never published; v1.4.1 is the
+  last tag with it.
 - **Counters:** the field a `#[root(count = n)]` names is written as the
   length of what it counts, whatever it holds.
-
 - **Chains:** `Chain` opens its files as they are reached, so what needs the
   number of entries may fail: `num_entries()` is a `Result`, in place of
   `len` and `is_empty`; `num_parts` and `part` replace `trees`. A batch holds
-  entries of one file. Its readers are `ChainReader`, `ChainRows` and
-  `ChainColumnReader`.
+  entries of one file. Its readers are `ChainReader` and `ChainRows`.
 - **Rows of tuples:** `rows_of::<(i32, f32)>(["run", "met"])` has no `N`, and
-  a wrong number of names does not compile. `RecordBatches` of Arrow is
-  generic over the reader.
+  a wrong number of names does not compile.
 - **Trees that are there:** in an update, `tree` and `rntuple` refuse a name
   that is taken (`AlreadyExists`), where they extended what had it. Say
   `TreeOptions::if_exists(IfExists::Extend)`, or the same of
@@ -108,7 +105,7 @@ stay on 1.x, as nothing is on crates.io yet.
   the path of a file that cannot be opened, created or updated; what a
   batch's column holds. `Display` for trees, `RNTuple`s, branches and fields.
   `split_target` for `FILE:path`.
-- Run-time columns, and Arrow batches, of nested types: lists of anything,
+- Run-time columns of nested types: lists of anything,
   records, optional values, maps, sets, tuples and variants.
 - In an `RNTuple`, a `String` member of a class is a `std::string` and a
   counted array a `std::vector`, where the class was refused.

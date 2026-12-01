@@ -12,7 +12,6 @@ provoke.
 |---|---:|---|
 | `compress` | 14 | each codec, block limits, damaged blocks, stored sizes |
 | `ntuple::format` | 13 | envelopes, frames, schema extensions, what is refused |
-| `rhizoid-arrow` | 12 | every kind of conversion |
 | `io::xrootd_proto` | 11 | parsing every answer, URLs, limits |
 | `streamer::info` | 10 | classification of elements, checksums, odd type names |
 | `streamer` | 9 | the embedded descriptions, what a file must store |

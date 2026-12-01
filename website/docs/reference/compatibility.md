@@ -46,7 +46,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Dynamic objects | any class with a known description |
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
-| Trees and RNTuples from columns typed at run time, and from Arrow | yes |
+| Trees and RNTuples from columns typed at run time | yes |
 | Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
 | Trees: `std::vector<std::string>`, and vectors of them | yes, as a collection kept whole |
 | Trees: vectors of classes, with strings, collections and objects in them | yes, split; whole if a member is an array behind a pointer |
