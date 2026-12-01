@@ -199,6 +199,20 @@ fn entry_offsets(
     }
     let stored = r.take(n * 4)?.as_chunks::<4>().0;
     let mut offsets = Vec::with_capacity(entries + 1);
+    if !steps {
+        // Checked together: none is past the last if they are in order. What
+        // is wrong is found below, one by one.
+        offsets.extend(stored.iter().take(entries).map(|raw| {
+            let at = usize::try_from(i32::from_be_bytes(*raw)).ok();
+            at.and_then(|p| p.checked_sub(key_len))
+                .unwrap_or(usize::MAX)
+        }));
+        if offsets.is_sorted() && offsets.last().is_none_or(|&last| last <= border) {
+            offsets.push(border);
+            return Ok(offsets);
+        }
+        offsets.clear();
+    }
     let mut previous = 0_usize;
     for (i, raw) in stored.iter().take(entries).enumerate() {
         let at = usize::try_from(i32::from_be_bytes(*raw)).ok();
