@@ -374,16 +374,16 @@ impl Node {
 
     /// Appends the entries of a column: records, or lists of them.
     pub(crate) fn fill(&mut self, column: &Column, set: &Arc<StreamerSet>) -> Result<()> {
-        match column {
-            column if let Fill::Whole(element) = &self.fill => {
-                let before = self.data.len();
-                let (bytes, starts) = streamed(element, column, column, set)?;
-                self.data.extend_from_slice(&bytes);
-                if let Starts::At(starts) = starts {
-                    self.starts.extend(starts.iter().map(|at| before + at));
-                }
-                Ok(())
+        if let Fill::Whole(element) = &self.fill {
+            let before = self.data.len();
+            let (bytes, starts) = streamed(element, column, column, set)?;
+            self.data.extend_from_slice(&bytes);
+            if let Starts::At(starts) = starts {
+                self.starts.extend(starts.iter().map(|at| before + at));
             }
+            return Ok(());
+        }
+        match column {
             Column::List { offsets, items } => self.fill_from(items, Some(offsets), set),
             records => self.fill_from(records, None, set),
         }
