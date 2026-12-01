@@ -148,7 +148,7 @@ fn enums_round_trip_as_variants() {
 
     // Read without the enum, an entry is what it holds.
     let values = nt
-        .field::<Value>("shape")
+        .column::<Value>("shape")
         .expect("shape")
         .read(..5)
         .expect("read");
@@ -178,7 +178,7 @@ fn an_rntuple_of_variants_is_extended() {
     rhizoid_io::update(&path, |f| {
         let mut nt = f.rntuple_with::<Event>(
             "events",
-            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )?;
         nt.extend(events(150..400))?;
         nt.finish()

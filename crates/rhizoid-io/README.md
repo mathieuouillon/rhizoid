@@ -65,7 +65,7 @@ rhizoid_io::create(&path, |f| {
 
 let file = rhizoid_io::File::open(&path)?;
 let tree = file.tree("Events")?;
-let runs: Vec<i32> = tree.branch::<i32>("run")?.read(..)?;
+let runs: Vec<i32> = tree.column::<i32>("run")?.read(..)?;
 assert_eq!(runs, [1, 2]);
 let first = tree.rows::<Event>()?.next().expect("a row")?;
 assert_eq!(first.muon_pt, [41.5, 20.25]);

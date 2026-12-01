@@ -169,13 +169,13 @@ fn objects_and_collections_of_objects_round_trip() {
 
     // A member is a column like another.
     let pt: Vec<f32> = nt
-        .field::<f32>("track.fPt")
+        .column::<f32>("track.fPt")
         .expect("fPt")
         .read(..)
         .expect("read");
     assert_eq!(pt, written.iter().map(|e| e.track.pt).collect::<Vec<_>>());
     let ids = nt
-        .field::<rhizoid_io::columnar::Jagged<i32>>("track.fIds")
+        .column::<rhizoid_io::columnar::Jagged<i32>>("track.fIds")
         .expect("fIds")
         .read(100..110)
         .expect("read");
@@ -184,13 +184,13 @@ fn objects_and_collections_of_objects_round_trip() {
     }
     // A base class is the sub-field `:_0`.
     let unique: Vec<u32> = nt
-        .field::<u32>("track.fHit.:_0.fUniqueID")
+        .column::<u32>("track.fHit.:_0.fUniqueID")
         .expect("fUniqueID")
         .read(..)
         .expect("read");
     assert_eq!(unique[5], 5 + 99);
     let hit_ids = nt
-        .field::<rhizoid_io::columnar::Jagged<i32>>("hits._0.fId")
+        .column::<rhizoid_io::columnar::Jagged<i32>>("hits._0.fId")
         .expect("hits' ids")
         .read(..)
         .expect("read");
@@ -237,7 +237,7 @@ fn an_rntuple_of_records_is_extended() {
     rhizoid_io::update(&path, |f| {
         let mut nt = f.rntuple_with::<Event>(
             "events",
-            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )?;
         nt.extend(events(120..300))?;
         nt.finish()
@@ -249,7 +249,7 @@ fn an_rntuple_of_records_is_extended() {
     let err = rhizoid_io::update(&path, |f| {
         f.rntuple_with::<changed::Event>(
             "events",
-            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )
         .map(|_| ())
     })

@@ -20,11 +20,11 @@ fn main() -> rhizoid_io::Result<()> {
     let file = File::open("events.root")?;
     let tree = file.tree("Events")?;
 
-    let met: Vec<f32> = tree.branch::<f32>("MET_pt")?.read(..)?;
+    let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..)?;
     println!("{} events, the first with MET {:?}", met.len(), met.first());
 
     // One slice of muons per event, for the first thousand.
-    let muons = tree.branch::<Jagged<f32>>("Muon_pt")?.read(0..1000)?;
+    let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(0..1000)?;
     for pts in &muons {
         println!("{pts:?}");
     }
@@ -37,8 +37,8 @@ fn main() -> rhizoid_io::Result<()> {
 | Area | What rhizoid reads and writes |
 |---|---|
 | **Objects** | Reads any object through the class descriptions stored in the file. Histograms of every dimension and cell type, profiles, graphs, `TF1`, `TNamed` and `TObjString` are data models, read and written. |
-| **Trees** | Reads branches typed or untyped, flat or split (`std::vector`, `TClonesArray`, maps, whole objects), with projection, entry selection and parallel batches. Writes flat and split trees from typed rows. |
-| **RNTuple** | Reads every column type and encoding of format 1.0, typed or untyped. Writes them from typed rows. |
+| **Trees** | Reads branches typed or untyped, flat or split (`std::vector`, `TClonesArray`, maps, whole objects), with projection, entry selection and parallel batches. Writes flat and split trees from typed rows or columns, and adds branches. |
+| **RNTuple** | Reads every column type and encoding of format 1.0, typed or untyped. Writes them from typed rows or columns. |
 | **Your types** | `#[derive(Root)]` makes a struct a typed row, and a class with its own ROOT description; an enum, a `std::variant`. |
 | **Remote and async** | HTTP(S), XRootD (`root://`), S3, GCS and Azure, synchronously or with `async`/`.await`, and the browser through WASM. |
 | **Compression** | zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm, in both directions. |
@@ -46,17 +46,22 @@ fn main() -> rhizoid_io::Result<()> {
 
 ## What it does not do
 
-rhizoid is an I/O library. It is as important to know what it leaves out:
+rhizoid is an I/O library: it puts what a file holds in memory, and back. It is as
+important to know what it leaves out:
 
 - **It does not fill, fit, project or draw histograms.** A `Hist1` is the
   data a file stores. Use a histogram library and convert with the
   [`Histogram` trait](guides/histograms.md#converting-to-and-from-a-histogram-library).
+- **It does not analyse.** There are no cuts, no derived columns and no event loop, as
+  `RDataFrame` and `TTree::Draw` have. Read columns, batches, rows or
+  [Arrow](guides/arrow.md), and compute with Rust, `ndarray`, Polars or DataFusion.
 - **It does not run C++.** There is no interpreter, no dictionary and no
   custom streamer. Classes whose bytes only their C++ code understands read
   as [opaque members](guides/dynamic-objects.md#opaque-members).
 - **It does not evaluate `TF1` formulas.** They read and write as data.
-- **It does not authenticate over XRootD** beyond the `unix` protocol: no
-  GSI, Kerberos, tokens or TLS.
+- **It does not log in to XRootD servers** with GSI (X.509) or Kerberos. Anonymous and
+  `unix` logins, TLS and bearer tokens work
+  ([remote files](guides/remote-files.md#tls-and-tokens)).
 
 ## Why trust it
 
@@ -68,7 +73,7 @@ that a change is done when the other implementations agree:
 - rhizoid reads what those ROOT versions write, as they write it, and agrees
   with ROOT or uproot on thousands of branches of real files, from ROOT 5.23
   on.
-- No `unsafe` code. 14 fuzz targets run every night, and every input that
+- No `unsafe` code. 17 fuzz targets run every night, and every input that
   ever broke a decoder is replayed on every push.
 
 [Testing](testing/overview.md) describes every test, and

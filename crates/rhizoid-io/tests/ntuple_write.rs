@@ -154,7 +154,7 @@ fn clusters_and_pages_split_by_size() {
     // A selection inside the third cluster reads as the whole does.
     let third = ntuple.clusters()[2].clone();
     let some: Vec<f64> = ntuple
-        .field::<f64>("f64")
+        .column::<f64>("f64")
         .expect("field")
         .read(third.clone())
         .expect("read");
@@ -174,7 +174,7 @@ fn tuples_name_their_fields_and_dropped_writers_finish() {
         let mut w = f
             .rntuple_with::<(i32, Vec<f64>, String)>(
                 "t",
-                RNTupleOptions::new().field_names(["run", "e", "label"]),
+                RNTupleOptions::new().column_names(["run", "e", "label"]),
             )
             .expect("rntuple");
         w.fill(&(1, vec![0.5], "a".to_owned())).expect("fill");
@@ -202,16 +202,16 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
     let path = out("edge.root");
     let long = "x".repeat(300);
     rhizoid_io::create(&path, |f| {
-        f.rntuple_with::<(f32,)>("empty", RNTupleOptions::new().field_names(["x"]))?
+        f.rntuple_with::<(f32,)>("empty", RNTupleOptions::new().column_names(["x"]))?
             .finish()?;
         let mut w =
-            f.rntuple_with::<(String,)>("strings", RNTupleOptions::new().field_names(["s"]))?;
+            f.rntuple_with::<(String,)>("strings", RNTupleOptions::new().column_names(["s"]))?;
         w.fill(&(long.clone(),))?;
         w.fill(&(String::new(),))?;
         // A tree and an RNTuple written at once.
         let mut t = f.tree_with::<(i32,)>(
             "tree",
-            rhizoid_io::tree::TreeOptions::new().branch_names(["x"]),
+            rhizoid_io::tree::TreeOptions::new().column_names(["x"]),
         )?;
         t.fill((7,))?;
         w.finish()?;
@@ -239,15 +239,15 @@ fn what_cannot_be_written_is_refused() {
         let e = f.rntuple::<(i32,)>("t").expect_err("tuple without names");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .rntuple_with::<(rhizoid_io::Value,)>("t", RNTupleOptions::new().field_names(["v"]))
+            .rntuple_with::<(rhizoid_io::Value,)>("t", RNTupleOptions::new().column_names(["v"]))
             .expect_err("objects");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         let e = f
-            .rntuple_with::<(i32, i32)>("t", RNTupleOptions::new().field_names(["a", "a"]))
+            .rntuple_with::<(i32, i32)>("t", RNTupleOptions::new().column_names(["a", "a"]))
             .expect_err("duplicate");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .rntuple_with::<(i32,)>("t", RNTupleOptions::new().field_names(["a.b"]))
+            .rntuple_with::<(i32,)>("t", RNTupleOptions::new().column_names(["a.b"]))
             .expect_err("bad name");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         Ok::<_, rhizoid_io::Error>(())
@@ -486,15 +486,15 @@ fn root_reads_edge_cases() {
     };
     let path = out("root_edge.root");
     rhizoid_io::create(&path, |f| {
-        f.rntuple_with::<(f32,)>("empty", RNTupleOptions::new().field_names(["x"]))?
+        f.rntuple_with::<(f32,)>("empty", RNTupleOptions::new().column_names(["x"]))?
             .finish()?;
         let mut w =
-            f.rntuple_with::<(String,)>("strings", RNTupleOptions::new().field_names(["s"]))?;
+            f.rntuple_with::<(String,)>("strings", RNTupleOptions::new().column_names(["s"]))?;
         w.fill(&("x".repeat(300),))?;
         w.fill(&(String::new(),))?;
         let mut t = f.tree_with::<(i32,)>(
             "tree",
-            rhizoid_io::tree::TreeOptions::new().branch_names(["x"]),
+            rhizoid_io::tree::TreeOptions::new().column_names(["x"]),
         )?;
         t.fill((7,))?;
         w.finish()?;
@@ -606,7 +606,7 @@ fn ntuples_are_extended() {
         rhizoid_io::update(&path, |f| {
             let mut w = f.rntuple_with::<Every>(
                 "t",
-                RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+                RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
             )?;
             w.extend(more)?;
             w.finish()
@@ -640,7 +640,7 @@ fn damaged_pages_are_refused() {
         .expect("create");
     {
         let mut w = f
-            .rntuple_with::<(String,)>("t", RNTupleOptions::new().field_names(["label"]))
+            .rntuple_with::<(String,)>("t", RNTupleOptions::new().column_names(["label"]))
             .expect("rntuple");
         for _ in 0..4 {
             w.fill(&(MARK.to_owned(),)).expect("fill");
@@ -653,7 +653,7 @@ fn damaged_pages_are_refused() {
             .expect("open")
             .rntuple("t")
             .expect("rntuple")
-            .field::<String>("label")
+            .column::<String>("label")
             .expect("field")
             .read(..)
     };

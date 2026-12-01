@@ -132,8 +132,19 @@ Nothing is on crates.io yet, and release-plz needs a published version to
 compare with, so for now it runs only by hand and releases are tagged by
 hand: date the `CHANGELOG.md` section, set the version in `Cargo.toml`,
 `CITATION.cff` and the READMEs, commit, then an annotated
-`git tag -a vX.Y.Z`. With the first publication, the workflow runs on every
-push to `main` again.
+`git tag -a vX.Y.Z`.
+
+The first publication, which cannot be taken back (a version of a crate can be
+yanked, not replaced):
+
+1. Release as above, from a clean checkout of the tag.
+2. `cargo publish --workspace --dry-run` packages and builds every crate as it
+   will be published. CI runs the same.
+3. `cargo login`, then `cargo publish --workspace`: cargo publishes the crates
+   in the order they need each other.
+4. Add the `CARGO_REGISTRY_TOKEN` secret, put `push: branches: [main]` back in
+   `release-plz.yml`, and replace the `git` dependencies of the READMEs and of
+   `installation.md` by `rhizoid-io = "X.Y"`.
 
 By contributing you agree that your contribution is licensed under the
 project's MIT license. The [code of conduct](CODE_OF_CONDUCT.md) applies to

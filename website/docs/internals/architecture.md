@@ -84,9 +84,9 @@ Rust identifiers follow Rust.
 
 ## The life of a read
 
-`tree.branch::<f32>("x")?.read(0..1000)?`:
+`tree.column::<f32>("x")?.read(0..1000)?`:
 
-1. `branch` finds the branch, and checks once that its interpretation is a plain
+1. `column` finds the branch, and checks once that its interpretation is a plain
    `f32`.
 2. `read` resolves the selection against the number of entries, giving sorted,
    disjoint runs.

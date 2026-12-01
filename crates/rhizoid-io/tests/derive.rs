@@ -342,12 +342,12 @@ fn rows_of_a_tree() {
         .expect("read");
     assert_eq!(rows.len(), 1001);
     let jet_pt = tree
-        .branch::<rhizoid_io::columnar::Jagged<f32>>("jet_pt")
+        .column::<rhizoid_io::columnar::Jagged<f32>>("jet_pt")
         .expect("b")
         .read(..)
         .expect("read");
     let xyz = tree
-        .branch::<[f32; 3]>("xyz")
+        .column::<[f32; 3]>("xyz")
         .expect("b")
         .read(..)
         .expect("read");
@@ -366,7 +366,7 @@ fn rows_of_a_tree() {
         .expect("read");
     assert_eq!(pairs.len(), 10);
     let f64s = tree
-        .branch::<f64>("f64")
+        .column::<f64>("f64")
         .expect("b")
         .read(10..20)
         .expect("read");
@@ -403,11 +403,11 @@ fn rows_of_an_rntuple() {
         .expect("read");
     assert_eq!(rows.len(), 500);
     let labels = nt
-        .field::<String>("label")
+        .column::<String>("label")
         .expect("f")
         .read(..)
         .expect("read");
-    let x = nt.field::<f64>("x").expect("f").read(..).expect("read");
+    let x = nt.column::<f64>("x").expect("f").read(..).expect("read");
     for (i, r) in rows.iter().enumerate() {
         assert_eq!(r.label, labels[i]);
         assert_eq!(r.x, x[i]);

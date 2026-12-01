@@ -172,22 +172,22 @@ fn numbers_read_as_wider_ones() {
     assert_eq!(read[2], wanted);
     let tree = file.tree("t").expect("tree");
     let runs: Vec<f64> = tree
-        .branch::<f64>("run")
+        .column::<f64>("run")
         .expect("i32")
         .read(..)
         .expect("read");
     assert_eq!(runs, [0.0, 1.0, 2.0]);
-    let pt = tree.branch::<Jagged<f64>>("pt").expect("f32").read(..);
+    let pt = tree.column::<Jagged<f64>>("pt").expect("f32").read(..);
     assert_eq!(pt.expect("read").values(), [1.5; 3]);
     let nt = file.rntuple("nt").expect("rntuple");
-    let xyz = nt.field::<[f64; 3]>("xyz").expect("f32").read(1..2);
+    let xyz = nt.column::<[f64; 3]>("xyz").expect("f32").read(1..2);
     assert_eq!(xyz.expect("read"), [[0.25; 3]]);
 
     // Not as narrower ones, or of another sign.
     let e = rows::<Narrow>(&file).expect_err("narrow");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
-    assert!(tree.branch::<u32>("run").is_err());
-    assert!(tree.branch::<f32>("run").is_err());
+    assert!(tree.column::<u32>("run").is_err());
+    assert!(tree.column::<f32>("run").is_err());
 }
 
 /// A class's members read the same way.

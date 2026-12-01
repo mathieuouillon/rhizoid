@@ -7,7 +7,7 @@ use core::ops::Range;
 use super::{Column, Strings, extend_array};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::ntuple::slice;
-use crate::streamer::{self, Array, DynObject, Scalar, Value};
+use crate::streamer::{self, DynObject, Scalar, Scalars, Value};
 
 /// What an operation may still take, counted before it is taken: the sizes
 /// and the offsets of a column read from a file are the file's claims.
@@ -28,7 +28,7 @@ pub(crate) fn budget_of(bytes: u64) -> impl Fn(usize) -> Result<()> {
     }
 }
 
-impl Array {
+impl Scalars {
     /// The type of its values.
     pub(crate) fn scalar(&self) -> Scalar {
         match self {
@@ -519,19 +519,22 @@ mod tests {
             name: "All".into(),
             len: 5,
             fields: vec![
-                ("n".into(), Column::Values(Array::I32(vec![1, 2, 3, 4, 5]))),
+                (
+                    "n".into(),
+                    Column::Values(Scalars::I32(vec![1, 2, 3, 4, 5])),
+                ),
                 (
                     "pair".into(),
                     Column::Fixed {
                         len: 2,
-                        values: Array::U8((0..10).collect()),
+                        values: Scalars::U8((0..10).collect()),
                     },
                 ),
                 (
                     "pt".into(),
                     Column::Jagged {
                         offsets: vec![0, 2, 2, 3, 3, 6],
-                        values: Array::F32(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]),
+                        values: Scalars::F32(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]),
                     },
                 ),
                 (
@@ -555,7 +558,7 @@ mod tests {
                     Column::Union {
                         tags: vec![1, 2, 0, 1, 2],
                         alternatives: vec![
-                            Column::Values(Array::F64(vec![0.5, 1.5])),
+                            Column::Values(Scalars::F64(vec![0.5, 1.5])),
                             Column::Strings(["x", "y"].into()),
                         ],
                     },
@@ -628,7 +631,10 @@ mod tests {
         assert_eq!(entry(0).class(), "All");
         assert_eq!(entry(4).get("n"), Some(&Value::I32(5)));
         assert_eq!(entry(1).get("pair"), Some(&vec![2u8, 3].into()));
-        assert_eq!(entry(1).get("pt"), Some(&Value::Array(Array::F32(vec![]))));
+        assert_eq!(
+            entry(1).get("pt"),
+            Some(&Value::Array(Scalars::F32(vec![])))
+        );
         assert_eq!(
             entry(2).get("names"),
             Some(&Value::List(vec!["bb".into(), "".into()]))
@@ -645,7 +651,7 @@ mod tests {
                 Column::Struct {
                     name: "Base".into(),
                     len: 1,
-                    fields: vec![("x".into(), Column::Values(Array::I8(vec![3])))],
+                    fields: vec![("x".into(), Column::Values(Scalars::I8(vec![3])))],
                 },
             )],
         };
@@ -659,7 +665,7 @@ mod tests {
     fn unsound_columns_are_seen() {
         let jagged = |offsets: Vec<usize>| Column::Jagged {
             offsets,
-            values: Array::I8(vec![1, 2, 3]),
+            values: Scalars::I8(vec![1, 2, 3]),
         };
         assert!(jagged(vec![0, 1, 3]).is_sound());
         for bad in [vec![], vec![1, 3], vec![0, 2, 1, 3], vec![0, 2], vec![0, 4]] {
@@ -667,7 +673,7 @@ mod tests {
         }
         let union = |tags: Vec<u32>| Column::Union {
             tags,
-            alternatives: vec![Column::Values(Array::I8(vec![1, 2]))],
+            alternatives: vec![Column::Values(Scalars::I8(vec![1, 2]))],
         };
         assert!(union(vec![1, 0, 1]).is_sound());
         for bad in [vec![1], vec![1, 2, 1], vec![1, 1, 1]] {
@@ -676,12 +682,12 @@ mod tests {
         let fields = Column::Struct {
             name: String::new(),
             len: 2,
-            fields: vec![("a".into(), Column::Values(Array::I8(vec![1])))],
+            fields: vec![("a".into(), Column::Values(Scalars::I8(vec![1])))],
         };
         assert!(!fields.is_sound());
         let fixed = |len| Column::Fixed {
             len,
-            values: Array::I8(vec![1, 2, 3]),
+            values: Scalars::I8(vec![1, 2, 3]),
         };
         assert!(fixed(3).is_sound() && !fixed(2).is_sound() && !fixed(0).is_sound());
     }

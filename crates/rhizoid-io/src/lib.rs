@@ -30,10 +30,12 @@
 //!
 //! - **Trees**: [`File::tree`] opens a `TTree`; [`tree`] reads its branches
 //!   (flat or split objects) into typed vectors or untyped, nested
-//!   [`columnar::Column`]s, over any [`tree::EntrySelection`], several at a
+//!   [`columnar::Column`]s, over any [`read::EntrySelection`], several at a
 //!   time with [`Tree::reader`].
 //! - **`RNTuple`s**: [`File::rntuple`] opens one; [`ntuple`] reads its
 //!   fields the same way, several at a time with [`RNTuple::reader`].
+//! - **Reading** is the same for trees, `RNTuple`s and [`Chain`]s of
+//!   them: [`read`] lists its calls. [`prelude`] has the usual names.
 //! - **Async** (feature `async`): `File::open_async` gives an `AsyncFile`
 //!   whose trees and `RNTuple`s read with `.await`, and streams of batches;
 //!   it builds for WASM, where `File::open_local_async` reads through the
@@ -86,7 +88,7 @@
 //! # Crate features
 //!
 //! - `derive` (default): `#[derive(Root)]` (crate `rhizoid-derive`).
-//! - `rayon`: `tree::TreeReaderBuilder::par_batches`, batches read in
+//! - `rayon`: `read::ReaderBuilder::par_batches`, batches read in
 //!   parallel on the caller's rayon pool; `RNTuple` pages compressed in
 //!   parallel when written.
 //! - `async`: async reading — `File::open_async`, `AsyncFile`,
@@ -128,6 +130,8 @@ mod file;
 pub mod io;
 pub mod ntuple;
 pub mod objects;
+pub mod prelude;
+pub mod read;
 pub mod streamer;
 pub mod tree;
 mod write;
@@ -154,10 +158,13 @@ pub use crate::file::{
     CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness, Walk, split_target,
 };
 pub use crate::ntuple::RNTuple;
-pub use crate::streamer::{Array, DynObject, FromDyn, RootClass, ToDyn, Value};
+pub use crate::read::chain::{Chain, RNTupleChain};
+pub use crate::streamer::value::{DynObject, Value};
+pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 pub use crate::tree::Tree;
 pub use crate::write::{
-    DirWriter, FileWriter, UpdateOptions, WriteOptions, compact, create, update,
+    ColumnWriter, DirWriter, FileWriter, IfExists, UpdateOptions, WriteOptions, compact, create,
+    update,
 };
 /// `#[derive(Root)]`: a struct or an enum stored in a file. A struct is a
 /// row of a tree or an `RNTuple`, a record inside another, and a class (see

@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use rhizoid_io::tree::{IfExists, TreeOptions};
+use rhizoid_io::IfExists;
+use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, Root};
 
 #[derive(Root, Clone, Debug, PartialEq, Default)]
@@ -252,7 +253,7 @@ fn what_trees_have_no_branch_for_is_refused() {
             std::thread::current().id()
         ));
         let out = rhizoid_io::create(&path, |file| {
-            let options = TreeOptions::new().branch_names(["x"]);
+            let options = TreeOptions::new().column_names(["x"]);
             file.tree_with::<(T,)>("t", options)?.finish()
         });
         std::fs::remove_file(&path).ok();

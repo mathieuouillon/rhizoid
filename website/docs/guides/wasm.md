@@ -25,7 +25,7 @@ use rhizoid_io::io::AsyncHttpSource;
 async fn sum(url: &str, tree: &str, branch: &str) -> Result<f64, Box<dyn std::error::Error>> {
     let source = AsyncHttpSource::open(url).await?;
     let file = File::open_local_async(source).await?;
-    let values = file.tree(tree).await?.branch::<f32>(branch)?.read(..).await?;
+    let values = file.tree(tree).await?.column::<f32>(branch)?.read(..).await?;
     Ok(values.iter().map(|v| f64::from(*v)).sum())
 }
 ```

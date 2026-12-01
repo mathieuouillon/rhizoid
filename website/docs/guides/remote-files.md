@@ -16,7 +16,7 @@ let file = File::open_url("https://example.org/data/events.root")?;
 // Feature `xrootd`.
 let file = File::open_url("root://eospublic.cern.ch//eos/opendata/some/file.root")?;
 
-let met = file.tree("Events")?.branch::<f32>("MET_pt")?.read(..)?;
+let met = file.tree("Events")?.column::<f32>("MET_pt")?.read(..)?;
 # drop(met);
 # Ok(())
 # }
@@ -202,7 +202,7 @@ let stats = source.stats_handle();
 let file = File::from_source(Coalesce::new(source))?;
 
 let before = stats();
-file.tree("events")?.branch::<f32>("f32")?.read(..)?;
+file.tree("events")?.column::<f32>("f32")?.read(..)?;
 let after = stats();
 println!("{} calls, {} bytes", after.calls - before.calls, after.bytes - before.bytes);
 # std::env::set_current_dir(std::env::temp_dir())?;

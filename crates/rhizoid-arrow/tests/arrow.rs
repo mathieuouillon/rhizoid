@@ -8,7 +8,7 @@ use arrow_array::types::{Float32Type, Int32Type};
 use arrow_schema::DataType;
 use rhizoid_arrow::{ChainExt, RNTupleExt, RecordBatches, TreeExt, to_arrow};
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::tree::BatchSize;
+use rhizoid_io::read::BatchSize;
 use rhizoid_io::{ErrorKind, File};
 
 fn fixture() -> PathBuf {
@@ -46,7 +46,7 @@ fn record_batches_have_arrow_types_and_values() {
     );
 
     let jets = tree
-        .branch::<Jagged<f32>>("jet_pt")
+        .column::<Jagged<f32>>("jet_pt")
         .expect("b")
         .read(0..600)
         .expect("read");
@@ -93,7 +93,7 @@ fn composed_types_convert() {
     let arrow = |name: &str| to_arrow(&nt.read(name, ..).expect("read")).expect("convert");
     let mut converted = 0;
     for f in nt.fields() {
-        if f.interpretation().is_ok() {
+        if f.field_type().is_ok() {
             assert_eq!(arrow(f.name()).len(), 6, "{}", f.name());
             converted += 1;
         }
@@ -199,7 +199,7 @@ fn rntuples_and_chains_give_record_batches() {
         .to_owned();
     let nt = file.rntuple(&key).expect("rntuple");
     let rows: usize =
-        RNTupleExt::record_batches(&nt, rhizoid_io::tree::Projection::all(), BatchSize::Cluster)
+        RNTupleExt::record_batches(&nt, rhizoid_io::read::Projection::all(), BatchSize::Cluster)
             .expect("batches")
             .map(|b| b.expect("batch").num_rows())
             .sum();
@@ -220,7 +220,7 @@ fn rntuples_and_chains_give_record_batches() {
 
     // The same tree twice: twice its rows, in the same types.
     let trees = fixture.join("uproot_trees.root");
-    let chain = rhizoid_io::tree::Chain::open([&trees, &trees], "events").expect("chain");
+    let chain = rhizoid_io::Chain::open([&trees, &trees], "events").expect("chain");
     let batches: Vec<_> = chain
         .record_batches(["i32", "jet_pt"], BatchSize::entries(500))
         .expect("batches")

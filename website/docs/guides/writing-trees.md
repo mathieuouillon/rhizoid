@@ -118,7 +118,7 @@ rhizoid_io::create("columns.root", |f| {
 
 let tree = rhizoid_io::File::open("columns.root")?.tree("Events")?;
 assert_eq!(tree.len(), 2);
-assert_eq!(tree.branch::<Jagged<f32>>("pt")?.read(..)?.get(1), Some(&[7.0][..]));
+assert_eq!(tree.column::<Jagged<f32>>("pt")?.read(..)?.get(1), Some(&[7.0][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -137,7 +137,7 @@ takes batches of columns, so a tree read in batches can be written again as it c
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::{Column, FieldType};
-use rhizoid_io::tree::Batch;
+use rhizoid_io::columnar::Batch;
 
 let fields = [
     ("run", FieldType::of::<i32>()),

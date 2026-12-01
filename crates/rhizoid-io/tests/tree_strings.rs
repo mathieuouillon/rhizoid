@@ -82,7 +82,7 @@ fn collections_of_strings_round_trip_in_a_tree() {
     rhizoid_io::update(&path, |f| {
         let mut tree = f.tree_with::<Event>(
             "events",
-            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )?;
         tree.extend(&written[500..])?;
         tree.finish()

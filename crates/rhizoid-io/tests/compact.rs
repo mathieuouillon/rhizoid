@@ -221,7 +221,7 @@ fn worn(path: &Path) {
     rhizoid_io::update(path, |f| {
         let mut t = f.mkdir("dir/deep")?.tree_with::<Event>(
             "events",
-            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )?;
         t.extend(events(250))?;
         t.finish()

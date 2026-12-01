@@ -62,7 +62,8 @@ and new entries together.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::tree::{IfExists, TreeOptions};
+use rhizoid_io::IfExists;
+use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, Root};
 
 #[derive(Root)]
@@ -82,7 +83,7 @@ rhizoid_io::update("f.root", |f| {
 })?;
 
 let tree = File::open("f.root")?.tree("t")?;
-assert_eq!(tree.branch::<i32>("run")?.read(..)?, [1, 1, 2]);
+assert_eq!(tree.column::<i32>("run")?.read(..)?, [1, 1, 2]);
 
 // The rows must be the same: another type is refused, and the file kept.
 #[derive(Root)]
@@ -109,21 +110,22 @@ computed from them, say. The others are neither read nor copied.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::tree::{IfExists, TreeOptions};
+use rhizoid_io::IfExists;
+use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::File;
 
 rhizoid_io::create("f.root", |f| f.put_tree("t", [("x", vec![0.5_f32, 1.5].into())]))?;
 
-let x = File::open("f.root")?.tree("t")?.branch::<f32>("x")?.read(..)?;
+let x = File::open("f.root")?.tree("t")?.column::<f32>("x")?.read(..)?;
 rhizoid_io::update("f.root", |f| {
-    let add = TreeOptions::new().if_exists(IfExists::AddBranches).branch_names(["twice"]);
+    let add = TreeOptions::new().if_exists(IfExists::AddBranches).column_names(["twice"]);
     let mut t = f.tree_with::<(f32,)>("t", add)?;
     t.extend(x.iter().map(|x| (2.0 * x,)))?;
     t.finish()
 })?;
 
 let tree = File::open("f.root")?.tree("t")?;
-assert_eq!(tree.branch::<f32>("twice")?.read(..)?, [1.0, 3.0]);
+assert_eq!(tree.column::<f32>("twice")?.read(..)?, [1.0, 3.0]);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

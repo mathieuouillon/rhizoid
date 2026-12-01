@@ -43,11 +43,11 @@ fn main() -> rhizoid_io::Result<()> {
     let file = File::open(&path)?;
     let tree = file.tree("Events")?;
     for b in tree.branches() {
-        println!("  {}: {}", b.name(), b.interpretation()?);
+        println!("  {}: {}", b.name(), b.field_type()?);
     }
 
     // A column.
-    let met: Vec<f32> = tree.branch::<f32>("met")?.read(..)?;
+    let met: Vec<f32> = tree.column::<f32>("met")?.read(..)?;
     let largest = met.iter().copied().fold(0.0, f32::max);
     println!("{} events, largest MET {largest}", met.len());
 

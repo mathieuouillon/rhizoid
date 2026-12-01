@@ -8,7 +8,7 @@
 use core::fmt;
 
 use crate::core::error::{Error, ErrorKind, Result};
-use crate::streamer::{Array, DynObject, FromDyn, RootClass, ToDyn, Value};
+use crate::streamer::{DynObject, FromDyn, RootClass, Scalars, ToDyn, Value};
 
 use super::axis::Axis;
 use super::function::Function1;
@@ -26,9 +26,9 @@ pub trait Cell: sealed::Sealed + Copy + Default + PartialEq + fmt::Debug + 'stat
     /// ROOT's classes of each dimension (`["TH1D", "TH2D", "TH3D"]`).
     const CLASSES: [&'static str; 3];
     #[doc(hidden)]
-    fn into_array(v: Vec<Self>) -> Array;
+    fn into_array(v: Vec<Self>) -> Scalars;
     #[doc(hidden)]
-    fn from_array(a: &Array) -> Option<Vec<Self>>;
+    fn from_array(a: &Scalars) -> Option<Vec<Self>>;
     /// The cell as `f64` (exact but for `i64` beyond 2⁵³).
     fn to_f64(self) -> f64;
 }
@@ -39,12 +39,12 @@ macro_rules! cell {
         impl Cell for $t {
             const CLASSES: [&'static str; 3] =
                 [concat!("TH1", $s), concat!("TH2", $s), concat!("TH3", $s)];
-            fn into_array(v: Vec<Self>) -> Array {
-                Array::$variant(v)
+            fn into_array(v: Vec<Self>) -> Scalars {
+                Scalars::$variant(v)
             }
-            fn from_array(a: &Array) -> Option<Vec<Self>> {
+            fn from_array(a: &Scalars) -> Option<Vec<Self>> {
                 match a {
-                    Array::$variant(v) => Some(v.clone()),
+                    Scalars::$variant(v) => Some(v.clone()),
                     _ => None,
                 }
             }

@@ -247,6 +247,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
+  # Every crate builds as it would be published.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo publish --workspace --dry-run
+
   # The public API against the latest release tag: no breaking change
   # since the last release. One exception, which ends by itself: the API
   # was revised after v1.4.1 (see CHANGELOG.md, "One way"), so

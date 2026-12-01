@@ -58,11 +58,11 @@ fn main() -> rhizoid_io::Result<()> {
     let file = File::open("events.root")?;
     let tree = file.tree("Events")?;
 
-    let met: Vec<f32> = tree.branch::<f32>("MET_pt")?.read(..)?;
+    let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..)?;
     println!("{} events, the first with MET {:?}", met.len(), met.first());
 
     // One slice of muons per event, for the first thousand.
-    let muons = tree.branch::<Jagged<f32>>("Muon_pt")?.read(0..1000)?;
+    let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(0..1000)?;
     for pts in &muons {
         println!("{pts:?}");
     }
@@ -183,7 +183,7 @@ directions.
 - **Files written by uproot** are kept with their expected values.
 
 Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
-every night adds the other ROOT versions, 14 fuzz targets, a crash harness
+every night adds the other ROOT versions, 17 fuzz targets, a crash harness
 for updates and benchmarks.
 
 ## Contributing

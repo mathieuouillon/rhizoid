@@ -32,7 +32,7 @@ fn main() -> Result<()> {
 
     let tree = File::open(&path)?.tree("t")?;
     let start = Instant::now();
-    let one: f64 = tree.branch::<f64>("x")?.read(..)?.iter().sum();
+    let one: f64 = tree.column::<f64>("x")?.read(..)?.iter().sum();
     println!("one thread: {one:.1} in {:?}", start.elapsed());
 
     let start = Instant::now();

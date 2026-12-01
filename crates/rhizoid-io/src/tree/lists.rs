@@ -3,10 +3,10 @@
 //! What `write.rs` writes from such columns, the other way around.
 
 use super::Codec;
-use crate::columnar::{Column, Strings};
+use crate::columnar::{Column, FieldType, Strings};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Error, Result};
-use crate::streamer::{self, Array, CppType, MEMBER_WISE, Scalar};
+use crate::streamer::{self, CppType, MEMBER_WISE, Scalar, Scalars};
 
 /// A column of collections being read.
 pub(super) struct Lists {
@@ -21,7 +21,7 @@ pub(super) struct Lists {
 
 /// What the collections hold.
 enum Items {
-    Numbers(Scalar, Array),
+    Numbers(Scalar, Scalars),
     /// Strings' bytes, and where each ends.
     Text(Vec<u8>, Vec<usize>),
     Lists(Box<Lists>),
@@ -84,6 +84,15 @@ impl Lists {
             }
             _ => None,
         }
+    }
+
+    /// The type of the branch.
+    pub(super) fn field_type(&self) -> FieldType {
+        FieldType::Vec(Box::new(match &self.items {
+            Items::Numbers(scalar, _) => FieldType::Scalar(*scalar),
+            Items::Text(..) => FieldType::String,
+            Items::Lists(lists) => lists.field_type(),
+        }))
     }
 
     fn counted(ty: &CppType<'_>) -> Option<Self> {
@@ -240,7 +249,7 @@ mod tests {
                 offsets: vec![0, 2, 2, 2],
                 items: Box::new(Column::Jagged {
                     offsets: vec![0, 1, 3],
-                    values: Array::I16(vec![7, 8, 9]),
+                    values: Scalars::I16(vec![7, 8, 9]),
                 }),
             }
         );

@@ -6,8 +6,8 @@
 use std::fmt::Write as _;
 
 use rhizoid_io::Value;
-use rhizoid_io::columnar::{Column, Interpretation};
-use rhizoid_io::streamer::Scalar;
+use rhizoid_io::columnar::Scalar;
+use rhizoid_io::columnar::{Column, FieldType};
 
 /// JSON string with ASCII escapes, as Python's `json.dumps`.
 pub(crate) fn json(s: &str) -> String {
@@ -100,17 +100,10 @@ impl Leaf {
 
 /// The relative tolerance for a branch: packed floats (`Float16_t`,
 /// `Double32_t`) and objects, which may hold them.
-pub(crate) fn tolerance(i: &Interpretation) -> f64 {
-    let packed = |s: &Scalar| matches!(s, Scalar::Float16(_) | Scalar::Double32(_));
-    match i {
-        Interpretation::Primitive(s)
-        | Interpretation::FixedArray { scalar: s, .. }
-        | Interpretation::Jagged { scalar: s, .. }
-            if packed(s) =>
-        {
-            1e-6
-        }
-        Interpretation::Objects { .. } => 1e-6,
+pub(crate) fn tolerance(ty: &FieldType) -> f64 {
+    match ty {
+        FieldType::Scalar(Scalar::Float16(_) | Scalar::Double32(_)) | FieldType::Any => 1e-6,
+        FieldType::Array { item, .. } | FieldType::Vec(item) => tolerance(item),
         _ => 0.0,
     }
 }

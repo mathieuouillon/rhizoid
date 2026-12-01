@@ -73,7 +73,7 @@ assert_eq!(e.object_path(), Some("h1d"));
 | `Unsupported` | a feature or type not handled | see the message |
 | `Strict` | strict mode met an irregularity | read leniently if you accept it |
 | `ClassMismatch` | `get::<Hist1<f32>>` on a `TH1D` | ask for the right type |
-| `TypeMismatch` | `branch::<f64>` on a `/F` branch | the message says what it holds |
+| `TypeMismatch` | `column::<f32>` on a `/D` branch | the message says what it holds |
 | `InvalidInput` | a value that cannot be written | the message says why |
 | `Other` | `Error::custom`, from your own code | – |
 

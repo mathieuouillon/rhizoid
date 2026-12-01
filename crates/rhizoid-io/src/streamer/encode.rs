@@ -21,7 +21,7 @@ use super::frame::{
 use super::info::{
     ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet, pair_checksum,
 };
-use super::value::{Array, DynObject, Value, for_each_array};
+use super::value::{DynObject, Scalars, Value, for_each_array};
 
 /// The version in the header of an STL member: what ROOT 6.42 writes
 /// (readers ignore it but for the member-wise bit).
@@ -915,9 +915,9 @@ fn write_array(
     }
     // Same type: write directly; otherwise convert value by value.
     match (s, a) {
-        (Scalar::F64, Array::F64(v)) => v.iter().for_each(|&x| w.write_f64(x)),
-        (Scalar::F32, Array::F32(v)) => v.iter().for_each(|&x| w.write_f32(x)),
-        (Scalar::I32, Array::I32(v)) => v.iter().for_each(|&x| w.write_i32(x)),
+        (Scalar::F64, Scalars::F64(v)) => v.iter().for_each(|&x| w.write_f64(x)),
+        (Scalar::F32, Scalars::F32(v)) => v.iter().for_each(|&x| w.write_f32(x)),
+        (Scalar::I32, Scalars::I32(v)) => v.iter().for_each(|&x| w.write_i32(x)),
         _ => {
             for_each_array!(a, values => {
                 for x in values {

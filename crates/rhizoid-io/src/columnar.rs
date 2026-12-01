@@ -11,46 +11,18 @@ use core::marker::PhantomData;
 
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::element::Element;
-use crate::streamer::Array;
-pub use crate::streamer::Scalar;
+pub use crate::streamer::info::Scalar;
+pub use crate::streamer::value::Scalars;
 
+mod batch;
+mod layout;
 mod ops;
 mod strings;
 
+pub use batch::Batch;
+pub(crate) use layout::Interpretation;
 pub(crate) use ops::{budget_of, other_kind};
 pub use strings::Strings;
-
-/// How the values of a branch are laid out.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum Interpretation {
-    /// One value per entry.
-    Primitive(Scalar),
-    /// `len` values per entry (`x[3]/F`).
-    FixedArray {
-        /// The value type.
-        scalar: Scalar,
-        /// Values per entry.
-        len: usize,
-    },
-    /// A variable number of values per entry (`x[n]/F`), each made of
-    /// `inner` values (`x[n][3]/F` has `inner = 3`).
-    Jagged {
-        /// The value type.
-        scalar: Scalar,
-        /// Values per element.
-        inner: usize,
-    },
-    /// One string per entry (`TLeafC`, `TString`, `std::string`).
-    Strings,
-    /// One value per entry, decoded from the class description in the file:
-    /// whole objects, and collections that are not flat (`vector<string>`,
-    /// nested vectors, sets, maps).
-    Objects {
-        /// The C++ type of each entry.
-        class: String,
-    },
-}
 
 /// The type of a field: what a row holds under one name, to any depth. It
 /// is what a typed row describes itself with, and what columns given at
@@ -375,8 +347,8 @@ impl<T: NativeType + Element> From<JaggedVec<T>> for Column {
     }
 }
 
-impl From<Array> for Column {
-    fn from(values: Array) -> Self {
+impl From<Scalars> for Column {
+    fn from(values: Scalars) -> Self {
         Self::Values(values)
     }
 }
@@ -449,36 +421,6 @@ impl TryFrom<&Column> for FieldType {
     }
 }
 
-impl TryFrom<&Interpretation> for FieldType {
-    type Error = Error;
-
-    /// The type of a branch laid out flat. Objects have none: what they
-    /// hold is in their class's description, not in the layout.
-    fn try_from(interpretation: &Interpretation) -> Result<Self> {
-        Ok(match interpretation {
-            Interpretation::Primitive(scalar) => Self::Scalar(*scalar),
-            Interpretation::FixedArray { scalar, len } => Self::Array {
-                len: *len,
-                item: Box::new(Self::Scalar(*scalar)),
-            },
-            Interpretation::Jagged { scalar, inner: 1 } => {
-                Self::Vec(Box::new(Self::Scalar(*scalar)))
-            }
-            Interpretation::Jagged { scalar, inner } => Self::Vec(Box::new(Self::Array {
-                len: *inner,
-                item: Box::new(Self::Scalar(*scalar)),
-            })),
-            Interpretation::Strings => Self::String,
-            other @ Interpretation::Objects { .. } => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    format!("{other} has no field type"),
-                ));
-            }
-        })
-    }
-}
-
 /// The type values are decoded to (`Double32_t` → `f64`, `Float16_t` → `f32`).
 pub(crate) fn decoded(s: Scalar) -> Scalar {
     match s {
@@ -522,41 +464,25 @@ fn scalar_name(s: Scalar) -> &'static str {
     }
 }
 
-impl fmt::Display for Interpretation {
-    /// As a Rust type: `f32`, `[f32; 3]`, `Jagged<f32>`, `String`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Primitive(s) => f.write_str(scalar_name(*s)),
-            Self::FixedArray { scalar, len } => write!(f, "[{}; {len}]", scalar_name(*scalar)),
-            Self::Jagged { scalar, inner: 1 } => write!(f, "Jagged<{}>", scalar_name(*scalar)),
-            Self::Jagged { scalar, inner } => {
-                write!(f, "Jagged<{}> (×{inner})", scalar_name(*scalar))
-            }
-            Self::Strings => f.write_str("String"),
-            Self::Objects { class } => write!(f, "Value ({class})"),
-        }
-    }
-}
-
 /// The values of a branch over a range of entries.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Column {
     /// One value per entry.
-    Values(Array),
+    Values(Scalars),
     /// `len` values per entry, back to back.
     Fixed {
         /// Values per entry.
         len: usize,
         /// The values.
-        values: Array,
+        values: Scalars,
     },
     /// Entry `i` holds `values[offsets[i]..offsets[i + 1]]`.
     Jagged {
         /// `entries + 1` offsets into `values`, starting at 0.
         offsets: Vec<usize>,
         /// The values.
-        values: Array,
+        values: Scalars,
     },
     /// One string per entry.
     Strings(Strings),
@@ -735,7 +661,7 @@ pub trait NativeType: sealed::Sealed + Copy + 'static {
     /// The on-disk type it reads.
     const SCALAR: Scalar;
     #[doc(hidden)]
-    fn from_array(a: Array) -> Option<Vec<Self>>;
+    fn from_array(a: Scalars) -> Option<Vec<Self>>;
     /// Appends the value as stored (big-endian).
     #[doc(hidden)]
     fn put_be(self, out: &mut Vec<u8>);
@@ -746,10 +672,10 @@ macro_rules! native {
         impl sealed::Sealed for $t {}
         impl NativeType for $t {
             const SCALAR: Scalar = Scalar::$v;
-            fn from_array(a: Array) -> Option<Vec<Self>> {
+            fn from_array(a: Scalars) -> Option<Vec<Self>> {
                 match a {
-                    Array::$v(v) => Some(v),
-                    $(Array::$narrow(v) => Some(v.into_iter().map(<$t>::from).collect()),)*
+                    Scalars::$v(v) => Some(v),
+                    $(Scalars::$narrow(v) => Some(v.into_iter().map(<$t>::from).collect()),)*
                     _ => None,
                 }
             }
@@ -776,9 +702,9 @@ native!(
 impl sealed::Sealed for bool {}
 impl NativeType for bool {
     const SCALAR: Scalar = Scalar::Bool;
-    fn from_array(a: Array) -> Option<Vec<Self>> {
+    fn from_array(a: Scalars) -> Option<Vec<Self>> {
         match a {
-            Array::Bool(v) => Some(v),
+            Scalars::Bool(v) => Some(v),
             _ => None,
         }
     }
@@ -787,7 +713,7 @@ impl NativeType for bool {
     }
 }
 
-/// Selects variable-length entries of `T`: `tree.branch::<Jagged<f32>>(…)`.
+/// Selects variable-length entries of `T`: `tree.column::<Jagged<f32>>(…)`.
 #[derive(Debug)]
 pub struct Jagged<T>(PhantomData<T>);
 
@@ -878,7 +804,7 @@ fn mismatch(found: &str, wanted: &str) -> Error {
 }
 
 /// The values as `T`, or the error that they are of the type named.
-fn values_as<T: NativeType>(values: Array, found: &str, wanted: &str) -> Result<Vec<T>> {
+fn values_as<T: NativeType>(values: Scalars, found: &str, wanted: &str) -> Result<Vec<T>> {
     T::from_array(values).ok_or_else(|| mismatch(found, wanted))
 }
 
@@ -979,11 +905,11 @@ impl ColumnType for crate::Value {
 }
 
 /// Room for `n` more values, if there is memory for them.
-pub(crate) fn reserve_array(dst: &mut Array, n: usize) {
+pub(crate) fn reserve_array(dst: &mut Scalars, n: usize) {
     macro_rules! reserve {
         ($($v:ident),*) => {
             match dst {
-                $(Array::$v(d) => drop(d.try_reserve_exact(n)),)*
+                $(Scalars::$v(d) => drop(d.try_reserve_exact(n)),)*
             }
         };
     }
@@ -991,11 +917,11 @@ pub(crate) fn reserve_array(dst: &mut Array, n: usize) {
 }
 
 /// Appends `src` to `dst`; both must hold the same type.
-pub(crate) fn extend_array(dst: &mut Array, src: Array) -> Result<()> {
+pub(crate) fn extend_array(dst: &mut Scalars, src: Scalars) -> Result<()> {
     macro_rules! ext {
         ($($v:ident),*) => {
             match (dst, src) {
-                $((Array::$v(d), Array::$v(s)) => { d.extend(s); Ok(()) })*
+                $((Scalars::$v(d), Scalars::$v(s)) => { d.extend(s); Ok(()) })*
                 _ => Err(Error::malformed("baskets of one branch decode to different types")),
             }
         };
@@ -1028,20 +954,20 @@ mod tests {
 
     #[test]
     fn columns_count_their_entries() {
-        let values = Column::Values(Array::I32(vec![1, 2, 3]));
+        let values = Column::Values(Scalars::I32(vec![1, 2, 3]));
         let fixed = Column::Fixed {
             len: 2,
-            values: Array::F32(vec![0.0; 6]),
+            values: Scalars::F32(vec![0.0; 6]),
         };
         let jagged = Column::Jagged {
             offsets: vec![0, 1, 1],
-            values: Array::U8(vec![7]),
+            values: Scalars::U8(vec![7]),
         };
         let strings = Column::Strings(["a"].into());
         let objects = Column::Objects(Vec::new());
         let degenerate = Column::Fixed {
             len: 0,
-            values: Array::F32(Vec::new()),
+            values: Scalars::F32(Vec::new()),
         };
         let lens: Vec<usize> = [&values, &fixed, &jagged, &strings, &objects, &degenerate]
             .iter()
@@ -1122,7 +1048,7 @@ mod tests {
         assert!(String::accepts(&Interpretation::Strings));
         let fixed = Column::Fixed {
             len: 2,
-            values: Array::F32(vec![1.0, 2.0, 3.0, 4.0]),
+            values: Scalars::F32(vec![1.0, 2.0, 3.0, 4.0]),
         };
         assert_eq!(
             <[f32; 2] as ColumnType>::from_column(fixed).expect("ok"),
@@ -1134,7 +1060,7 @@ mod tests {
     /// and what Rust's `From` does.
     #[test]
     fn numbers_widen_without_loss() {
-        fn check<T: NativeType>(ones: &[Array]) -> usize {
+        fn check<T: NativeType>(ones: &[Scalars]) -> usize {
             let mut read = 0;
             for one in ones {
                 let widens = widens(one.scalar(), T::SCALAR);
@@ -1145,17 +1071,17 @@ mod tests {
             read
         }
         let ones = [
-            Array::Bool(vec![true]),
-            Array::I8(vec![1]),
-            Array::U8(vec![1]),
-            Array::I16(vec![1]),
-            Array::U16(vec![1]),
-            Array::I32(vec![1]),
-            Array::U32(vec![1]),
-            Array::I64(vec![1]),
-            Array::U64(vec![1]),
-            Array::F32(vec![1.0]),
-            Array::F64(vec![1.0]),
+            Scalars::Bool(vec![true]),
+            Scalars::I8(vec![1]),
+            Scalars::U8(vec![1]),
+            Scalars::I16(vec![1]),
+            Scalars::U16(vec![1]),
+            Scalars::I32(vec![1]),
+            Scalars::U32(vec![1]),
+            Scalars::I64(vec![1]),
+            Scalars::U64(vec![1]),
+            Scalars::F32(vec![1.0]),
+            Scalars::F64(vec![1.0]),
         ];
         let counts = [
             check::<bool>(&ones),
@@ -1172,9 +1098,9 @@ mod tests {
         ];
         assert_eq!(counts, [1, 1, 1, 3, 2, 5, 3, 7, 4, 5, 8]);
         assert_eq!(
-            i64::from_array(Array::U32(vec![u32::MAX])),
+            i64::from_array(Scalars::U32(vec![u32::MAX])),
             Some(vec![0xFFFF_FFFF])
         );
-        assert_eq!(f64::from_array(Array::F32(vec![0.5])), Some(vec![0.5]));
+        assert_eq!(f64::from_array(Scalars::F32(vec![0.5])), Some(vec![0.5]));
     }
 }

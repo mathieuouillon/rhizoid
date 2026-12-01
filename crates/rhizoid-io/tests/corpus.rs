@@ -146,8 +146,8 @@ fn compare_branch(
     if b.is_group() {
         return Outcome::Group;
     }
-    let interp = match b.interpretation() {
-        Ok(i) => i.clone(),
+    let interp = match b.field_type() {
+        Ok(i) => i,
         Err(why) => {
             let why = why.to_string();
             return Outcome::Unsupported(why.split(" (").next().unwrap_or_default().to_owned());
@@ -229,7 +229,7 @@ fn compare_file(python: &str, path: &Path, total: &mut Tally) -> Option<String> 
             branches += 1;
             let Some((counts, values)) = theirs.get(&(tname.clone(), b.name().to_owned())) else {
                 // uproot does not list it: we must still read it.
-                let read = b.interpretation().is_ok()
+                let read = b.field_type().is_ok()
                     && !b.is_group()
                     && tree.read(b.name(), 0..ENTRY_STOP.min(b.len())).is_err();
                 if read {

@@ -3,9 +3,11 @@
 
 use std::path::PathBuf;
 
+use rhizoid_io::Chain;
+use rhizoid_io::RNTupleChain;
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::ntuple::RNTupleChain;
-use rhizoid_io::tree::{BatchSize, Chain, TreeOptions};
+use rhizoid_io::read::BatchSize;
+use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -97,13 +99,13 @@ fn a_chain_reads_like_one_tree() {
         }
     }
     let runs: Vec<i32> = chain
-        .branch::<i32>("run")
+        .column::<i32>("run")
         .expect("run")
         .read(..)
         .expect("read");
     assert_eq!(runs, (0..34).collect::<Vec<_>>());
     let pt = chain
-        .branch::<Jagged<f64>>("pt")
+        .column::<Jagged<f64>>("pt")
         .expect("pt")
         .read(8..12)
         .expect("read");
@@ -227,10 +229,10 @@ fn chains_refuse_what_does_not_fit() {
     })
     .expect("write");
     let chain = Chain::open([&f.paths[0], &odd], "Events").expect("chain");
-    let typed = chain.branch::<i32>("run").expect("the first tree");
+    let typed = chain.column::<i32>("run").expect("the first tree");
     let e = typed.read(..).expect_err("the second");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
-    let e = chain.branch::<f32>("run").expect_err("the first");
+    let e = chain.column::<f32>("run").expect_err("the first");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
     let batches = chain.reader().projection(["run"]).build().expect("reader");
     assert!(batches.last().expect("a batch").is_err());
@@ -371,7 +373,7 @@ fn rntuples_chain_too() {
     assert_eq!(rows, wanted);
     let same = RNTupleChain::open([&paths[1], &paths[1]], "nt").expect("chain");
     assert_eq!(same.num_entries().expect("len"), 2);
-    let runs = same.field::<i64>("run").expect("run").read(..);
+    let runs = same.column::<i64>("run").expect("run").read(..);
     assert_eq!(runs.expect("read"), [2, 2]);
     let (run, pt) = same
         .read_columns::<(i64, Jagged<f32>)>(["run", "pt"], 1..)

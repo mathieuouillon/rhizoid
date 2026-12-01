@@ -320,7 +320,7 @@ fn fields_can_share_a_counter() {
         .collect();
     assert_eq!(read, rows);
     let n: Vec<i32> = tree
-        .branch::<i32>("nMuon")
+        .column::<i32>("nMuon")
         .expect("nMuon")
         .read(..)
         .expect("read");
@@ -335,7 +335,7 @@ fn tuples_name_their_branches() {
         let mut t = f
             .tree_with::<(i32, Vec<f64>, String)>(
                 "t",
-                TreeOptions::new().branch_names(["run", "e", "label"]),
+                TreeOptions::new().column_names(["run", "e", "label"]),
             )
             .expect("tree");
         t.fill(&(1, vec![0.5], "a".to_owned())).expect("fill");
@@ -360,9 +360,9 @@ fn empty_trees_and_long_strings() {
     let path = out("edge.root");
     let long = "x".repeat(300);
     rhizoid_io::create(&path, |f| {
-        f.tree_with::<(f32,)>("empty", TreeOptions::new().branch_names(["x"]))?
+        f.tree_with::<(f32,)>("empty", TreeOptions::new().column_names(["x"]))?
             .finish()?;
-        let mut t = f.tree_with::<(String,)>("strings", TreeOptions::new().branch_names(["s"]))?;
+        let mut t = f.tree_with::<(String,)>("strings", TreeOptions::new().column_names(["s"]))?;
         t.fill(&(long.clone(),))?;
         t.fill(&(String::new(),))?;
         t.finish()
@@ -387,19 +387,19 @@ fn what_cannot_be_written_is_refused() {
         let e = f.tree::<(i32,)>("t").expect_err("tuple without names");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .tree_with::<(rhizoid_io::Value,)>("t", TreeOptions::new().branch_names(["v"]))
+            .tree_with::<(rhizoid_io::Value,)>("t", TreeOptions::new().column_names(["v"]))
             .expect_err("objects");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         let e = f
-            .tree_with::<(i32, i32)>("t", TreeOptions::new().branch_names(["a", "a"]))
+            .tree_with::<(i32, i32)>("t", TreeOptions::new().column_names(["a", "a"]))
             .expect_err("duplicate");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .tree_with::<(i32, Vec<i32>)>("t", TreeOptions::new().branch_names(["n_x", "x"]))
+            .tree_with::<(i32, Vec<i32>)>("t", TreeOptions::new().column_names(["n_x", "x"]))
             .expect_err("counter is a field");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         let e = f
-            .tree_with::<(i32,)>("t", TreeOptions::new().branch_names(["a/b"]))
+            .tree_with::<(i32,)>("t", TreeOptions::new().column_names(["a/b"]))
             .expect_err("bad name");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         Ok::<_, rhizoid_io::Error>(())
@@ -766,9 +766,9 @@ fn baskets_are_bounded_within_clusters() {
                 .collect();
             assert_eq!(read, rows(), "{limit} {cluster:?}");
             let jag = tree
-                .branch::<rhizoid_io::columnar::Jagged<f64>>("jag")
+                .column::<rhizoid_io::columnar::Jagged<f64>>("jag")
                 .expect("jag");
-            let str_ = tree.branch::<String>("str").expect("str");
+            let str_ = tree.column::<String>("str").expect("str");
             for (lo, hi) in [(0_u64, 1_u64), (6, 9), (13, 20)] {
                 let of = usize::try_from(lo).expect("lo")..usize::try_from(hi).expect("hi");
                 let part = jag.read(lo..hi).expect("range");

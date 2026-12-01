@@ -19,6 +19,7 @@ use std::borrow::Borrow;
 
 use super::format::{COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
 use super::pages::kind;
+use crate::IfExists;
 use crate::class;
 use crate::columnar::{Column, FieldType};
 use crate::compress::{self, Compression};
@@ -26,7 +27,6 @@ use crate::core::error::{Error, ErrorKind, Result};
 use crate::core::key::KeyHeader;
 use crate::element::{Builder, Row, field_columns, named_fields};
 use crate::streamer::Scalar;
-use crate::tree::IfExists;
 use crate::tree::write::{Target, already, first_reaching};
 
 use crate::write::WritableFile;
@@ -81,7 +81,7 @@ impl RNTupleOptions {
     /// Names the fields, one for each field of the row, in order: what a
     /// tuple row needs, having no field names.
     #[must_use]
-    pub fn field_names<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+    pub fn column_names<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
         self.names = Some(names.into_iter().map(Into::into).collect());
         self
     }
@@ -997,7 +997,7 @@ mod tests {
     use super::*;
     use crate::ntuple::format::{Anchor, Cluster, Footer, Header, page_list};
     use crate::ntuple::pages::{Decoded, decode};
-    use crate::streamer::Array;
+    use crate::streamer::Scalars;
 
     fn le<T: Copy>(v: &[T], f: impl Fn(T) -> Vec<u8>) -> Vec<u8> {
         v.iter().flat_map(|&x| f(x)).collect()
@@ -1014,7 +1014,7 @@ mod tests {
         let f = crate::FileWriter::create(&path).expect("create");
         let options = RNTupleOptions::new()
             .page_bytes(1000)
-            .field_names(["i", "b", "x"]);
+            .column_names(["i", "b", "x"]);
         let mut w = f
             .rntuple_with::<(i32, bool, f64)>("t", options)
             .expect("rntuple");
@@ -1056,7 +1056,7 @@ mod tests {
         );
         assert_eq!(
             decode(kind::SPLIT_INT16, 16, None, &page, 6).expect("decode"),
-            Decoded::Values(Array::I16(i16s.to_vec()))
+            Decoded::Values(Scalars::I16(i16s.to_vec()))
         );
         let i64s = [0i64, -1, i64::MIN, i64::MAX, 12345];
         let page = encode_page(
@@ -1066,7 +1066,7 @@ mod tests {
         );
         assert_eq!(
             decode(kind::SPLIT_INT64, 64, None, &page, 5).expect("decode"),
-            Decoded::Values(Array::I64(i64s.to_vec()))
+            Decoded::Values(Scalars::I64(i64s.to_vec()))
         );
         let offsets = [0u64, 3, 3, 10, 11];
         let page = encode_page(
@@ -1076,14 +1076,14 @@ mod tests {
         );
         assert_eq!(
             decode(kind::SPLIT_INDEX64, 64, None, &page, 5).expect("decode"),
-            Decoded::Values(Array::U64(offsets.to_vec()))
+            Decoded::Values(Scalars::U64(offsets.to_vec()))
         );
         let bits = [true, false, false, true, true, false, true, false, true];
         let page = encode_page(kind::BIT, 1, &le(&bits, |x| vec![u8::from(x)]));
         assert_eq!(page.len(), 2);
         assert_eq!(
             decode(kind::BIT, 1, None, &page, 9).expect("decode"),
-            Decoded::Values(Array::Bool(bits.to_vec()))
+            Decoded::Values(Scalars::Bool(bits.to_vec()))
         );
         let f64s = [0.25f64, -1.5, f64::MAX];
         let page = encode_page(
@@ -1093,7 +1093,7 @@ mod tests {
         );
         assert_eq!(
             decode(kind::SPLIT_REAL64, 64, None, &page, 3).expect("decode"),
-            Decoded::Values(Array::F64(f64s.to_vec()))
+            Decoded::Values(Scalars::F64(f64s.to_vec()))
         );
     }
 
@@ -1214,7 +1214,7 @@ mod tests {
         crate::create(&path, |f| {
             let mut w = f.rntuple_with::<Every>(
                 "t",
-                RNTupleOptions::new().field_names([
+                RNTupleOptions::new().column_names([
                     "b", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "xyz",
                     "jag", "str",
                 ]),

@@ -6,9 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::columnar::Batch;
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::columnar::{Column, Jagged};
-use rhizoid_io::tree::Batch;
-use rhizoid_io::{Array, Error, ErrorKind, File, Root, Value, split_target};
+use rhizoid_io::{Error, ErrorKind, File, Root, Value, split_target};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Cell")]
@@ -222,7 +223,7 @@ fn missing_names_are_told_with_those_there_are() {
     let tree = f.file.tree("t").expect("tree");
     let nt = f.file.rntuple("nested").expect("rntuple");
     for (text, wanted) in [
-        (message(tree.branch::<f32>("Met")).1, "did you mean `met`?"),
+        (message(tree.column::<f32>("Met")).1, "did you mean `met`?"),
         (message(tree.rows::<Wrong>()).1, "did you mean `met`?"),
         (message(tree.read("jets", ..)).1, "there is `run`, `met`, "),
         (message(f.file.tree("T")).1, "did you mean `t`?"),
@@ -231,7 +232,7 @@ fn missing_names_are_told_with_those_there_are() {
             "there is `nested`, `t`, `flat`",
         ),
         (
-            message(nt.field::<i32>("hits._0.idd")).1,
+            message(nt.column::<i32>("hits._0.idd")).1,
             "did you mean `id`? (inside `hits._0`)",
         ),
         (message(nt.read("rum", ..)).1, "did you mean `run`?"),
@@ -325,7 +326,7 @@ fn paths_reach_inside_collections() {
     let nt = f.file.rntuple("nested").expect("rntuple");
     assert!(nt.clusters().len() > 2, "{}", nt.clusters().len());
     let hits = |i: usize| &f.rows[i].hits;
-    let ids = nt.field::<Jagged<i32>>("hits._0.id").expect("ids");
+    let ids = nt.column::<Jagged<i32>>("hits._0.id").expect("ids");
     let ids = ids.read(..).expect("read");
     for i in 0..20 {
         let wanted: Vec<i32> = hits(i).iter().map(|h| h.id).collect();
@@ -365,12 +366,15 @@ fn paths_reach_inside_collections() {
     assert_eq!(offsets, [0, 1, 3]);
     let wanted = Column::Jagged {
         offsets: vec![0, 1, 2, 4],
-        values: Array::F32(vec![0.0, 0.0, 0.0, 0.5]),
+        values: Scalars::F32(vec![0.0, 0.0, 0.0, 0.5]),
     };
     assert_eq!(*items, wanted);
-    let values = nt.field::<Value>("hits._0.cells").expect("values");
+    let values = nt.column::<Value>("hits._0.cells").expect("values");
     let one = values.read(1..2).expect("read");
     assert_eq!(one[0].as_list().map(<[_]>::len), Some(1));
-    let n = nt.field::<[i32; 2]>("pair._0.n").expect("array").read(3..4);
+    let n = nt
+        .column::<[i32; 2]>("pair._0.n")
+        .expect("array")
+        .read(3..4);
     assert_eq!(n.expect("read"), [[3, 103]]);
 }

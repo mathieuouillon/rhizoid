@@ -8,8 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::columnar::{Column, Interpretation, Jagged};
-use rhizoid_io::streamer::Scalar;
+use rhizoid_io::columnar::{Column, FieldType, Jagged};
 use rhizoid_io::{ErrorKind, File, Value};
 
 fn fixture() -> PathBuf {
@@ -58,11 +57,11 @@ fn reads_every_leaf_type() {
     let ints = |f: fn(u64) -> i64| entries().map(f).collect::<Vec<_>>();
     let as_i64 = |v: Vec<i32>| v.into_iter().map(i64::from).collect::<Vec<_>>();
     assert_eq!(
-        tree.branch::<bool>("b").expect("b").read(..).expect("read"),
+        tree.column::<bool>("b").expect("b").read(..).expect("read"),
         entries().map(|i| i % 2 == 0).collect::<Vec<_>>()
     );
     assert_eq!(
-        tree.branch::<i8>("i8")
+        tree.column::<i8>("i8")
             .expect("i8")
             .read(..)
             .expect("read")
@@ -72,7 +71,7 @@ fn reads_every_leaf_type() {
         ints(|i| i64::try_from(i % 100).expect("small") - 50)
     );
     assert_eq!(
-        tree.branch::<u8>("u8")
+        tree.column::<u8>("u8")
             .expect("u8")
             .read(..)
             .expect("read")
@@ -83,7 +82,7 @@ fn reads_every_leaf_type() {
     );
     assert_eq!(
         as_i64(
-            tree.branch::<i32>("i32")
+            tree.column::<i32>("i32")
                 .expect("i32")
                 .read(..)
                 .expect("read")
@@ -91,14 +90,14 @@ fn reads_every_leaf_type() {
         ints(|i| i64::try_from(i).expect("small") * 1000 - 77)
     );
     assert_eq!(
-        tree.branch::<i64>("i64")
+        tree.column::<i64>("i64")
             .expect("i64")
             .read(..)
             .expect("read"),
         ints(|i| i64::try_from(i).expect("small") * 1_000_000_000_000 - 5)
     );
     assert_eq!(
-        tree.branch::<u64>("u64")
+        tree.column::<u64>("u64")
             .expect("u64")
             .read(..)
             .expect("read"),
@@ -107,7 +106,7 @@ fn reads_every_leaf_type() {
             .collect::<Vec<_>>()
     );
     let f32s = tree
-        .branch::<f32>("f32")
+        .column::<f32>("f32")
         .expect("f32")
         .read(..)
         .expect("read");
@@ -117,7 +116,7 @@ fn reads_every_leaf_type() {
             .all(|(&v, i)| f64::from(v) == f64::from(u32::try_from(i).expect("small")) * 0.25)
     );
     let xyz = tree
-        .branch::<[f32; 3]>("xyz")
+        .column::<[f32; 3]>("xyz")
         .expect("xyz")
         .read(..)
         .expect("read");
@@ -130,7 +129,7 @@ fn reads_jagged_branches() {
     let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     let jets = tree
-        .branch::<Jagged<f32>>("jet_pt")
+        .column::<Jagged<f32>>("jet_pt")
         .expect("jets")
         .read(..)
         .expect("read");
@@ -139,7 +138,7 @@ fn reads_jagged_branches() {
         jet_pt()
     );
     let counts = tree
-        .branch::<i32>("njet_pt")
+        .column::<i32>("njet_pt")
         .expect("counts")
         .read(..)
         .expect("read");
@@ -149,7 +148,7 @@ fn reads_jagged_branches() {
             .all(|(j, &n)| usize::try_from(n).ok() == Some(j.len()))
     );
     let q = tree
-        .branch::<Jagged<i32>>("jet_q")
+        .column::<Jagged<i32>>("jet_q")
         .expect("q")
         .read(598..602)
         .expect("read");
@@ -165,7 +164,7 @@ fn ranges_across_baskets_match_full_reads() {
     let tree = file.tree("events").expect("tree");
     let all = tree.read("jet_pt", ..).expect("all");
     let full = tree
-        .branch::<Jagged<f32>>("jet_pt")
+        .column::<Jagged<f32>>("jet_pt")
         .expect("b")
         .read(..)
         .expect("read");
@@ -178,7 +177,7 @@ fn ranges_across_baskets_match_full_reads() {
         (1001, 1001),
     ] {
         let part = tree
-            .branch::<Jagged<f32>>("jet_pt")
+            .column::<Jagged<f32>>("jet_pt")
             .expect("b")
             .read(lo..hi)
             .expect("part");
@@ -188,7 +187,7 @@ fn ranges_across_baskets_match_full_reads() {
             assert_eq!(Some(e), full.get(lo_u + k), "entry {}", lo_u + k);
         }
         let xyz = tree
-            .branch::<[f32; 3]>("xyz")
+            .column::<[f32; 3]>("xyz")
             .expect("xyz")
             .read(lo..hi)
             .expect("xyz");
@@ -199,7 +198,7 @@ fn ranges_across_baskets_match_full_reads() {
         );
     }
     let inclusive = tree
-        .branch::<[f32; 3]>("xyz")
+        .column::<[f32; 3]>("xyz")
         .expect("xyz")
         .read(599..=600)
         .expect("xyz");
@@ -227,19 +226,19 @@ fn reads_fetch_only_the_baskets_they_need() {
 fn wrong_types_names_and_ranges_are_errors() {
     let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
-    let e = tree.branch::<i32>("f32").expect_err("type");
+    let e = tree.column::<i32>("f32").expect_err("type");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
     assert!(e.to_string().contains("holds f32, not i32"), "{e}");
     assert_eq!(
-        tree.branch::<f32>("jet_pt").expect_err("jagged").kind(),
+        tree.column::<f32>("jet_pt").expect_err("jagged").kind(),
         ErrorKind::TypeMismatch
     );
     assert_eq!(
-        tree.branch::<[f32; 2]>("xyz").expect_err("len").kind(),
+        tree.column::<[f32; 2]>("xyz").expect_err("len").kind(),
         ErrorKind::TypeMismatch
     );
     assert_eq!(
-        tree.branch::<f32>("nope").expect_err("absent").kind(),
+        tree.column::<f32>("nope").expect_err("absent").kind(),
         ErrorKind::NotFound
     );
     assert_eq!(
@@ -252,13 +251,7 @@ fn wrong_types_names_and_ranges_are_errors() {
     );
 
     let branch = tree.find_branch("jet_pt").expect("branch");
-    assert_eq!(
-        branch.interpretation().expect("i"),
-        &Interpretation::Jagged {
-            scalar: Scalar::F32,
-            inner: 1
-        }
-    );
+    assert_eq!(branch.field_type().expect("i"), FieldType::of::<Vec<f32>>());
     assert_eq!(branch.leaves()[0].count_leaf(), Some("njet_pt"));
     assert!(tree.find_branch("njet_pt").expect("counter").leaves()[0].is_counter());
 }
@@ -270,7 +263,7 @@ fn empty_trees_read_as_empty() {
     assert_eq!(tree.len(), 0);
     assert_eq!(tree.clusters(), []);
     assert_eq!(
-        tree.branch::<f64>("x").expect("x").read(..).expect("read"),
+        tree.column::<f64>("x").expect("x").read(..).expect("read"),
         Vec::<f64>::new()
     );
 }
@@ -385,7 +378,7 @@ mod corrupted {
 #[expect(clippy::single_range_in_vec_init, reason = "batches of one run")]
 mod reader {
     use super::*;
-    use rhizoid_io::tree::{BatchSize, EntrySelection};
+    use rhizoid_io::read::{BatchSize, EntrySelection};
 
     #[test]
     fn batches_follow_clusters_projection_and_selection() {
@@ -401,7 +394,7 @@ mod reader {
         assert_eq!(batches.len(), 3, "one batch per cluster");
         assert_eq!(batches[1].entry_ranges(), [600..1000]);
         let all = tree
-            .branch::<Jagged<f32>>("jet_pt")
+            .column::<Jagged<f32>>("jet_pt")
             .expect("b")
             .read(..)
             .expect("read");
@@ -456,7 +449,7 @@ mod reader {
         let file = File::open(fixture()).expect("open");
         let tree = file.tree("events").expect("tree");
         let picked = tree
-            .branch::<f64>("f64")
+            .column::<f64>("f64")
             .expect("b")
             .read(EntrySelection::from_entry_list(&[3, 1000]))
             .expect("read");
@@ -493,7 +486,7 @@ mod reader {
             .clusters()
             .par_iter()
             .map(|c| {
-                tree.branch::<Jagged<f32>>("jet_pt")
+                tree.column::<Jagged<f32>>("jet_pt")
                     .and_then(|b| b.read(c.clone()))
                     .map(|j| j.len())
                     .expect("cluster")
@@ -617,12 +610,12 @@ fn aliases_friends_and_the_index_are_read() {
     assert_eq!((index.major_name(), index.minor_name()), ("run", "event"));
     assert_eq!((index.len(), index.is_empty()), (12, false));
     let runs = tree
-        .branch::<i32>("run")
+        .column::<i32>("run")
         .expect("run")
         .read(..)
         .expect("read");
     let events = tree
-        .branch::<i32>("event")
+        .column::<i32>("event")
         .expect("event")
         .read(..)
         .expect("read");
@@ -652,10 +645,10 @@ fn leaf_lists_counted_by_another_branch_are_read() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_outside_count.root");
     let file = File::open(path).expect("open");
     let tree = file.tree("t").expect("tree");
-    let counts = tree.branch::<i32>("n").expect("n").read(..).expect("read");
+    let counts = tree.column::<i32>("n").expect("n").read(..).expect("read");
     assert_eq!(counts, [0, 1, 2, 3, 4, 0, 1, 2, 3]);
     let hits = tree
-        .branch::<Value>("hit")
+        .column::<Value>("hit")
         .expect("hit")
         .read(..)
         .expect("read");

@@ -7,13 +7,15 @@ use std::sync::{Mutex, PoisonError};
 use rhizoid_source::WriteAt;
 
 use super::{UpdateOptions, WritableFile, WriteOptions};
+use crate::ColumnWriter;
+use crate::columnar::Batch;
 use crate::columnar::{Column, FieldType};
 use crate::core::error::{Error, Result};
 use crate::element::Row;
 use crate::ntuple::{RNTupleOptions, RNTupleWriter};
 use crate::streamer::ToDyn;
 use crate::tree::write::Target;
-use crate::tree::{Batch, ColumnWriter, TreeOptions, TreeWriter};
+use crate::tree::{TreeOptions, TreeWriter};
 
 /// A file being written: a new one ([`create`](Self::create)) or an
 /// existing one being added to ([`update`](Self::update)).
@@ -207,7 +209,7 @@ impl<'f> DirWriter<'f> {
     /// # Errors
     ///
     /// `AlreadyExists` for a name that is taken; `InvalidInput` for a tuple row (name its branches with
-    /// [`TreeOptions::branch_names`]), bad or duplicate branch names, or,
+    /// [`TreeOptions::column_names`]), bad or duplicate branch names, or,
     /// in an update, an existing tree with other branches; `Unsupported`
     /// for fields that cannot be written (`Value`).
     pub fn tree<R: Row>(&self, name: &str) -> Result<TreeWriter<'f, R>> {
@@ -265,7 +267,7 @@ impl<'f> DirWriter<'f> {
     /// let (x, pt) = (vec![0.5_f32, 1.5], vec![vec![41.5_f64], vec![]]);
     /// rhizoid_io::create(&path, |f| f.put_tree("Events", [("x", x.into()), ("pt", pt.into())]))?;
     /// # let tree = rhizoid_io::File::open(&path)?.tree("Events")?;
-    /// # assert_eq!((tree.len(), tree.branch::<f32>("x")?.read(..)?), (2, vec![0.5, 1.5]));
+    /// # assert_eq!((tree.len(), tree.column::<f32>("x")?.read(..)?), (2, vec![0.5, 1.5]));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
     /// ```
@@ -340,7 +342,7 @@ impl<'f> DirWriter<'f> {
     /// # Errors
     ///
     /// `AlreadyExists` for a name that is taken; `InvalidInput` for a tuple row (name its fields with
-    /// [`RNTupleOptions::field_names`]) or bad or duplicate field names, or
+    /// [`RNTupleOptions::column_names`]) or bad or duplicate field names, or
     /// for an `RNTuple` the file has with other fields; `Unsupported` for
     /// fields that cannot be written (`Value`), or for an `RNTuple` the
     /// file has with a schema extension; I/O errors writing the header.

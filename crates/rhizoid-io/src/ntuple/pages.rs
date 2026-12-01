@@ -6,7 +6,7 @@
 //! `Real32Trunc`, `Real32Quant`), and IEEE half precision (`Real16`).
 
 use crate::core::error::{Error, ErrorKind, Result};
-use crate::streamer::{Array, Scalar};
+use crate::streamer::{Scalar, Scalars};
 
 /// Column element types (the specification's codes).
 pub(crate) mod kind {
@@ -80,7 +80,7 @@ pub(crate) fn page_bytes(column: u16, bits: u16, n: u64) -> u64 {
 /// A decoded page.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Decoded {
-    Values(Array),
+    Values(Scalars),
     /// `(index, tag)` per element: which alternative of a variant, and
     /// where in it (cluster-local).
     Switch(Vec<(u64, u32)>),
@@ -185,14 +185,16 @@ pub(crate) fn decode(
             if raw.len() < n.div_ceil(8) {
                 return Err(short(n, raw.len()));
             }
-            Array::Bool(
+            Scalars::Bool(
                 (0..n)
                     .map(|i| raw.get(i / 8).is_some_and(|b| b >> (i % 8) & 1 == 1))
                     .collect(),
             )
         }
-        BYTE | CHAR | UINT8 => Array::U8(raw.get(..n).ok_or_else(|| short(n, raw.len()))?.to_vec()),
-        INT8 => Array::I8(
+        BYTE | CHAR | UINT8 => {
+            Scalars::U8(raw.get(..n).ok_or_else(|| short(n, raw.len()))?.to_vec())
+        }
+        INT8 => Scalars::I8(
             raw.get(..n)
                 .ok_or_else(|| short(n, raw.len()))?
                 .iter()
@@ -201,7 +203,7 @@ pub(crate) fn decode(
         ),
         INT16 | SPLIT_INT16 => {
             let e = elements::<2>(raw, n, split)?;
-            Array::I16(if split {
+            Scalars::I16(if split {
                 e.iter()
                     .map(|b| {
                         i16::try_from(zigzag(u64::from(u16::from_le_bytes(*b)))).unwrap_or_default()
@@ -211,7 +213,7 @@ pub(crate) fn decode(
                 e.iter().map(|b| i16::from_le_bytes(*b)).collect()
             })
         }
-        UINT16 | SPLIT_UINT16 => Array::U16(
+        UINT16 | SPLIT_UINT16 => Scalars::U16(
             elements::<2>(raw, n, split)?
                 .iter()
                 .map(|b| u16::from_le_bytes(*b))
@@ -219,7 +221,7 @@ pub(crate) fn decode(
         ),
         INT32 | SPLIT_INT32 => {
             let e = elements::<4>(raw, n, split)?;
-            Array::I32(if split {
+            Scalars::I32(if split {
                 e.iter()
                     .map(|b| {
                         i32::try_from(zigzag(u64::from(u32::from_le_bytes(*b)))).unwrap_or_default()
@@ -229,7 +231,7 @@ pub(crate) fn decode(
                 e.iter().map(|b| i32::from_le_bytes(*b)).collect()
             })
         }
-        UINT32 | SPLIT_UINT32 => Array::U32(
+        UINT32 | SPLIT_UINT32 => Scalars::U32(
             elements::<4>(raw, n, split)?
                 .iter()
                 .map(|b| u32::from_le_bytes(*b))
@@ -237,31 +239,31 @@ pub(crate) fn decode(
         ),
         INT64 | SPLIT_INT64 => {
             let e = elements::<8>(raw, n, split)?;
-            Array::I64(if split {
+            Scalars::I64(if split {
                 e.iter().map(|b| zigzag(u64::from_le_bytes(*b))).collect()
             } else {
                 e.iter().map(|b| i64::from_le_bytes(*b)).collect()
             })
         }
-        UINT64 | SPLIT_UINT64 => Array::U64(
+        UINT64 | SPLIT_UINT64 => Scalars::U64(
             elements::<8>(raw, n, split)?
                 .iter()
                 .map(|b| u64::from_le_bytes(*b))
                 .collect(),
         ),
-        REAL16 | SPLIT_REAL16 => Array::F32(
+        REAL16 | SPLIT_REAL16 => Scalars::F32(
             elements::<2>(raw, n, split)?
                 .iter()
                 .map(|b| half_to_f32(u16::from_le_bytes(*b)))
                 .collect(),
         ),
-        REAL32 | SPLIT_REAL32 => Array::F32(
+        REAL32 | SPLIT_REAL32 => Scalars::F32(
             elements::<4>(raw, n, split)?
                 .iter()
                 .map(|b| f32::from_le_bytes(*b))
                 .collect(),
         ),
-        REAL64 | SPLIT_REAL64 => Array::F64(
+        REAL64 | SPLIT_REAL64 => Scalars::F64(
             elements::<8>(raw, n, split)?
                 .iter()
                 .map(|b| f64::from_le_bytes(*b))
@@ -280,7 +282,7 @@ pub(crate) fn decode(
                     *x = sum;
                 }
             }
-            Array::U64(v)
+            Scalars::U64(v)
         }
         INDEX64 | SPLIT_INDEX64 => {
             let mut v: Vec<u64> = elements::<8>(raw, n, split)?
@@ -294,7 +296,7 @@ pub(crate) fn decode(
                     *x = sum;
                 }
             }
-            Array::U64(v)
+            Scalars::U64(v)
         }
         SWITCH => {
             let e = plain::<12>(raw, n)?;
@@ -320,7 +322,7 @@ pub(crate) fn decode(
             } else {
                 bit_fields(raw, n, nbits)?
             };
-            Array::F32(
+            Scalars::F32(
                 fields
                     .iter()
                     .map(|&v| f32::from_bits(u32::try_from(v << (32 - nbits)).unwrap_or_default()))
@@ -341,7 +343,7 @@ pub(crate) fn decode(
                 bit_fields(raw, n, nbits)?
             };
             let steps = f64::from(u32::try_from((1u64 << nbits) - 1).unwrap_or(u32::MAX));
-            Array::F32(
+            Scalars::F32(
                 fields
                     .iter()
                     .map(|&q| narrow(min + to_f64(q) * (max - min) / steps))
@@ -386,7 +388,7 @@ mod tests {
         }
         assert_eq!(
             decode(SPLIT_INT32, 32, None, &raw, 3).expect("decode"),
-            Decoded::Values(Array::I32(vec![1, -2, 300]))
+            Decoded::Values(Scalars::I32(vec![1, -2, 300]))
         );
         // Offsets 3, 5, 9 as deltas 3, 2, 4.
         let mut raw = vec![0u8; 12];
@@ -397,7 +399,7 @@ mod tests {
         }
         assert_eq!(
             decode(SPLIT_INDEX32, 32, None, &raw, 3).expect("decode"),
-            Decoded::Values(Array::U64(vec![3, 5, 9]))
+            Decoded::Values(Scalars::U64(vec![3, 5, 9]))
         );
     }
 
@@ -405,7 +407,7 @@ mod tests {
     fn bits_halves_and_packed_floats_decode() {
         assert_eq!(
             decode(BIT, 1, None, &[0b0000_0101], 3).expect("bits"),
-            Decoded::Values(Array::Bool(vec![true, false, true]))
+            Decoded::Values(Scalars::Bool(vec![true, false, true]))
         );
         assert_eq!(half_to_f32(0x3C00), 1.0);
         assert_eq!(half_to_f32(0xC000), -2.0);
@@ -415,12 +417,12 @@ mod tests {
         let raw = top.to_le_bytes();
         assert_eq!(
             decode(REAL32_TRUNC, 10, None, &raw, 1).expect("trunc"),
-            Decoded::Values(Array::F32(vec![1.5]))
+            Decoded::Values(Scalars::F32(vec![1.5]))
         );
         // Quantized: 2 bits over [0, 3] → 0, 1, 2, 3.
         assert_eq!(
             decode(REAL32_QUANT, 2, Some((0.0, 3.0)), &[0b1110_0100], 4).expect("quant"),
-            Decoded::Values(Array::F32(vec![0.0, 1.0, 2.0, 3.0]))
+            Decoded::Values(Scalars::F32(vec![0.0, 1.0, 2.0, 3.0]))
         );
         assert!(decode(INT32, 32, None, &[0, 0], 1).is_err());
     }

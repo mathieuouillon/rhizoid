@@ -2,7 +2,6 @@
 //! async reads.
 
 use core::fmt;
-use core::marker::PhantomData;
 use core::ops::Range;
 use std::sync::Arc;
 
@@ -13,10 +12,11 @@ use crate::columnar::{Column, ColumnType, ColumnTypes};
 use crate::core::error::Result;
 use crate::element::{Row, TupleRow};
 use crate::ntuple::{Field, RNTuple};
-use crate::tree::{
-    Branch, EntrySelection, ReadStats, Readable, ReaderBuilder, SyncReadable, Tree, check_columns,
-    sealed, wanted_of,
+use crate::read::{
+    ColumnReader, EntrySelection, Readable, ReaderBuilder, SyncReadable, check_columns, sealed,
+    wanted_of,
 };
+use crate::tree::{Branch, ReadStats, Tree};
 
 /// Reads one column through `handle`: the bytes the plan names first, in
 /// one request, then whatever the decoding still misses.
@@ -130,18 +130,13 @@ impl<S: AsyncSource> AsyncTree<S> {
         self.tree.read_stats()
     }
 
-    /// Opens a branch for typed reading; the type is checked here, once.
+    /// A typed reader of a branch; the type is checked here, once.
     ///
     /// # Errors
     ///
-    /// As [`Tree::branch`].
-    pub fn branch<T: ColumnType>(&self, name: &str) -> Result<AsyncBranchReader<'_, T, S>> {
-        self.tree.branch::<T>(name)?;
-        Ok(AsyncBranchReader {
-            tree: self,
-            name: name.to_owned(),
-            _type: PhantomData,
-        })
+    /// As [`Tree::column`].
+    pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
+        ColumnReader::new(self, self, name)
     }
 
     /// Reads a branch over a selection of entries, untyped; see
@@ -162,7 +157,7 @@ impl<S: AsyncSource> AsyncTree<S> {
     }
 
     /// A reader of several branches: the same builder as [`Tree::reader`],
-    /// whose `build` gives a [`TreeStream`](super::TreeStream).
+    /// whose `build` gives a stream of batches.
     pub fn reader(&self) -> ReaderBuilder<Self> {
         ReaderBuilder::new(self.clone())
     }
@@ -201,30 +196,16 @@ impl<S: AsyncSource> AsyncTree<S> {
     }
 }
 
-/// Reads one branch as `T`; made by [`AsyncTree::branch`].
-pub struct AsyncBranchReader<'t, T, S = Arc<dyn AsyncReadAt>> {
-    tree: &'t AsyncTree<S>,
-    name: String,
-    _type: PhantomData<fn() -> T>,
-}
-
-impl<T, S> fmt::Debug for AsyncBranchReader<'_, T, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AsyncBranchReader")
-            .field("branch", &self.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<T: ColumnType, S: AsyncSource> AsyncBranchReader<'_, T, S> {
+impl<T: ColumnType, S: AsyncSource> ColumnReader<'_, T, AsyncTree<S>> {
     /// Reads a selection of entries.
     ///
     /// # Errors
     ///
-    /// As [`BranchReader::read`](crate::tree::BranchReader::read), plus
-    /// the source's errors.
+    /// As [`Tree::read`], plus the source's errors.
     pub async fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        T::from_column(self.tree.read(&self.name, selection).await?)
+        let names = [self.name()];
+        let (column,) = self.handle().read_columns::<(T,)>(names, selection).await?;
+        Ok(column)
     }
 }
 
@@ -246,7 +227,7 @@ impl<S: AsyncSource> Readable for AsyncTree<S> {
     fn interpretation_of(
         &self,
         name: &str,
-        wanted: crate::tree::Wanted,
+        wanted: crate::read::Wanted,
     ) -> Result<crate::columnar::Interpretation> {
         self.tree.interpretation_of(name, wanted)
     }
@@ -327,18 +308,13 @@ impl<S: AsyncSource> AsyncRNTuple<S> {
         self.ntuple.find_field(path)
     }
 
-    /// Opens a field for typed reading; the type is checked here, once.
+    /// A typed reader of a field; the type is checked here, once.
     ///
     /// # Errors
     ///
-    /// As [`RNTuple::field`].
-    pub fn field<T: ColumnType>(&self, path: &str) -> Result<AsyncFieldReader<'_, T, S>> {
-        self.ntuple.field::<T>(path)?;
-        Ok(AsyncFieldReader {
-            ntuple: self,
-            path: path.to_owned(),
-            _type: PhantomData,
-        })
+    /// As [`RNTuple::column`].
+    pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
+        ColumnReader::new(self, self, name)
     }
 
     /// Reads a field over a selection of entries, untyped; see
@@ -360,7 +336,7 @@ impl<S: AsyncSource> AsyncRNTuple<S> {
 
     /// A reader of several fields: the same builder as
     /// [`RNTuple::reader`], whose `build` gives an
-    /// [`RNTupleStream`](super::RNTupleStream).
+    /// stream of batches.
     pub fn reader(&self) -> ReaderBuilder<Self> {
         ReaderBuilder::new(self.clone())
     }
@@ -399,29 +375,16 @@ impl<S: AsyncSource> AsyncRNTuple<S> {
     }
 }
 
-/// Reads one field as `T`; made by [`AsyncRNTuple::field`].
-pub struct AsyncFieldReader<'a, T, S = Arc<dyn AsyncReadAt>> {
-    ntuple: &'a AsyncRNTuple<S>,
-    path: String,
-    _type: PhantomData<fn() -> T>,
-}
-
-impl<T, S> fmt::Debug for AsyncFieldReader<'_, T, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AsyncFieldReader")
-            .field("field", &self.path)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<T: ColumnType, S: AsyncSource> AsyncFieldReader<'_, T, S> {
+impl<T: ColumnType, S: AsyncSource> ColumnReader<'_, T, AsyncRNTuple<S>> {
     /// Reads a selection of entries.
     ///
     /// # Errors
     ///
     /// As [`RNTuple::read`], plus the source's errors.
     pub async fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        T::from_column(self.ntuple.read(&self.path, selection).await?)
+        let names = [self.name()];
+        let (column,) = self.handle().read_columns::<(T,)>(names, selection).await?;
+        Ok(column)
     }
 }
 
@@ -443,7 +406,7 @@ impl<S: AsyncSource> Readable for AsyncRNTuple<S> {
     fn interpretation_of(
         &self,
         name: &str,
-        wanted: crate::tree::Wanted,
+        wanted: crate::read::Wanted,
     ) -> Result<crate::columnar::Interpretation> {
         self.ntuple.interpretation_of(name, wanted)
     }

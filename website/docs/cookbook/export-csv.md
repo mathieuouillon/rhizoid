@@ -14,11 +14,22 @@ A generic tool does not know the branches in advance, so it reads untyped column
 use std::io::Write;
 
 use rhizoid_io::File;
-use rhizoid_io::columnar::{Column, Interpretation};
+use rhizoid_io::columnar::{Column, FieldType, Scalars};
+
+/// Whether a cell holds a number, a string or a list of numbers.
+fn is_flat(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Scalar(_) | FieldType::String => true,
+        FieldType::Array { item, .. } | FieldType::Vec(item) => {
+            matches!(**item, FieldType::Scalar(_))
+        }
+        _ => false,
+    }
+}
 
 /// One cell of a column, as text.
 fn cell(column: &Column, entry: usize) -> String {
-    let join = |values: &rhizoid_io::Array, range: std::ops::Range<usize>| {
+    let join = |values: &Scalars, range: std::ops::Range<usize>| {
         let items: Vec<String> =
             range.filter_map(|i| values.get(i)).map(|v| v.to_string()).collect();
         items.join(";")
@@ -36,7 +47,7 @@ let tree = File::open("events.root")?.tree("events")?;
 let names: Vec<String> = tree
     .readable_branches()
     .iter()
-    .filter(|b| !matches!(b.interpretation(), Ok(Interpretation::Objects { .. })))
+    .filter(|b| b.field_type().is_ok_and(|ty| is_flat(&ty)))
     .map(|b| b.name().to_owned())
     .collect();
 

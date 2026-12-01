@@ -137,7 +137,7 @@ fn check(model: &Model) {
 
 /// A tree of the name that is there is extended.
 fn extend() -> rhizoid_io::tree::TreeOptions {
-    rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend)
+    rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend)
 }
 
 fuzz_target!(|steps: Vec<Step>| {

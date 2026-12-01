@@ -6,7 +6,7 @@ sidebar_position: 2
 
 ## Column types
 
-What `branch::<T>` and `field::<T>` accept, and what reading returns.
+What `column::<T>` accepts, of a tree, an `RNTuple` or a chain, and what reading returns.
 
 | `T` | Output | Accepts |
 |---|---|---|
@@ -20,7 +20,7 @@ What `branch::<T>` and `field::<T>` accept, and what reading returns.
 
 | Variant | Holds |
 |---|---|
-| `Values(Array)` | one value per entry |
+| `Values(Scalars)` | one value per entry |
 | `Fixed { len, values }` | `len` values per entry, back to back |
 | `Jagged { offsets, values }` | entry *i* is `values[offsets[i]..offsets[i + 1]]` |
 | `Strings(Strings)` | strings, packed in one buffer: `get(i)`, `iter()` |
@@ -34,7 +34,7 @@ What `branch::<T>` and `field::<T>` accept, and what reading returns.
 
 The enum may gain variants, so a `match` needs a `_` arm.
 
-## Array
+## Scalars
 
 A vector of one basic type: `Bool`, `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64`, `U64`,
 `F32`, `F64`.
@@ -55,23 +55,13 @@ A vector of one basic type: `Bool`, `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64
 | `offsets()` | the boundaries, one more than there are entries |
 | `into_parts()` | both, by value |
 
-## Interpretation
-
-How a branch or a field is laid out, printed as the type to ask for:
-
-| Interpretation | Printed |
-|---|---|
-| `Primitive(F32)` | `f32` |
-| `FixedArray { F32, 3 }` | `[f32; 3]` |
-| `Jagged { F32, inner: 1 }` | `Jagged<f32>` |
-| `Jagged { F32, inner: 3 }` | `Jagged<f32> (×3)`: each element is three values |
-| `Strings` | `String` |
-| `Objects { class }` | `Value (class)` |
-
 ## FieldType
 
 What a column [writer](../guides/writing-trees.md#columns-typed-when-the-program-runs)
-is made with, and what the fields of a row are.
+is made with, what the fields of a row are (`FieldType::of::<T>()`), and what a branch or
+a field says it holds (`field_type()`). It prints as the Rust type: `Vec<f32>`. A
+`Vec` of numbers is read as a column with `Jagged<f32>`, and as a field of a row with
+`Vec<f32>`.
 
 | Variant | C++ | Trees | RNTuples |
 |---|---|---|---|

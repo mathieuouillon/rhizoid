@@ -4,13 +4,16 @@
 
 #![cfg(feature = "derive")]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::IfExists;
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::columnar::{Column, FieldType, Jagged, JaggedVec, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::tree::{IfExists, TreeOptions};
-use rhizoid_io::{Array, Compression, ErrorKind, File, Root, Value};
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{Compression, ErrorKind, File, Root, Value};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -89,11 +92,11 @@ fn kind<T>(r: rhizoid_io::Result<T>) -> ErrorKind {
 #[test]
 fn columns_are_made_of_what_one_has() {
     let numbers = Column::from(vec![1_i32, 2]);
-    assert_eq!(numbers, Column::Values(Array::I32(vec![1, 2])));
+    assert_eq!(numbers, Column::Values(Scalars::I32(vec![1, 2])));
     let jagged = Column::from(vec![vec![0.5_f32], vec![]]);
     let wanted = Column::Jagged {
         offsets: vec![0, 1, 1],
-        values: Array::F32(vec![0.5]),
+        values: Scalars::F32(vec![0.5]),
     };
     assert_eq!(jagged, wanted);
     let same = JaggedVec::<f32>::default();
@@ -145,10 +148,10 @@ fn trees_and_rntuples_are_written_of_columns() {
     let file = File::open(&path).expect("open");
     let tree = file.tree("t").expect("tree");
     assert_eq!(
-        tree.branch::<f32>("x").expect("x").read(..).expect("read"),
+        tree.column::<f32>("x").expect("x").read(..).expect("read"),
         x
     );
-    let read = tree.branch::<Jagged<f64>>("pt").expect("pt").read(..);
+    let read = tree.column::<Jagged<f64>>("pt").expect("pt").read(..);
     assert_eq!(read.expect("read").values(), [1.0, 2.0, 3.0]);
     let rows: Vec<Row> = tree
         .rows()
@@ -367,7 +370,7 @@ fn branches_are_added_to_trees() {
     // Refused: too few entries, a name that is there, no tree to add to.
     let before = std::fs::read(&path).expect("bytes");
     let few = rhizoid_io::update(&path, |f| {
-        let mut t = f.tree_with::<(i32,)>("t", add().branch_names(["few"]))?;
+        let mut t = f.tree_with::<(i32,)>("t", add().column_names(["few"]))?;
         t.fill((1,))?;
         t.finish()
     });
@@ -405,7 +408,7 @@ fn branches_are_added_to_roots_trees() {
         let n = i32::try_from(old.len()).expect("small");
         let options = TreeOptions::new().if_exists(IfExists::AddBranches);
         rhizoid_io::update(&path, |f| {
-            let mut t = f.tree_with::<(i32,)>(tree, options.branch_names(["added"]))?;
+            let mut t = f.tree_with::<(i32,)>(tree, options.column_names(["added"]))?;
             t.extend((0..n).map(|i| (i,)))?;
             t.finish()
         })
@@ -413,7 +416,7 @@ fn branches_are_added_to_roots_trees() {
         let file = File::open(&path).expect("open");
         assert!(file.check().expect("check").is_ok(), "{name}");
         let new = file.tree(tree).expect("tree");
-        let added = new.branch::<i32>("added").expect("added").read(..);
+        let added = new.column::<i32>("added").expect("added").read(..);
         assert_eq!(added.expect("read"), (0..n).collect::<Vec<_>>());
         for b in old.readable_branches() {
             let wanted = old.read(b.name(), ..).expect("old");
@@ -439,10 +442,10 @@ fn branches_are_compressed_in_their_own_way() {
         let file = rhizoid_io::WriteOptions::new().compression(Compression::NONE);
         let file = file.create(&path).expect("create");
         file.scope(|f| {
-            let mut t = f.tree_with::<(f64, Vec<i32>)>("t", options.branch_names(["x", "v"]))?;
+            let mut t = f.tree_with::<(f64, Vec<i32>)>("t", options.column_names(["x", "v"]))?;
             t.extend((0..2000).map(|_| (0.5, vec![7; 3])))?;
             t.finish()?;
-            let mut nt = f.rntuple_with::<(f64,)>("nt", nt.field_names(["x"]))?;
+            let mut nt = f.rntuple_with::<(f64,)>("nt", nt.column_names(["x"]))?;
             nt.extend((0..2000).map(|_| (0.5,)))?;
             nt.finish()
         })
@@ -465,7 +468,7 @@ fn branches_are_compressed_in_their_own_way() {
     let x = one
         .rntuple("nt")
         .expect("nt")
-        .field::<f64>("x")
+        .column::<f64>("x")
         .expect("x")
         .read(..);
     assert_eq!(x.expect("read"), vec![0.5; 2000]);
@@ -524,4 +527,72 @@ fn axes_have_labels() {
     rhizoid_io::create(&path, |f| f.put("h", &read)).expect("write");
     let again: Hist1<f64> = File::open(&path).expect("open").get("h").expect("h");
     assert_eq!(again.x_axis().labels(), []);
+}
+
+/// What a branch or a field says it holds is what it was written as, and
+/// what it can be written again as.
+#[test]
+fn types_read_are_the_types_written() {
+    type Wide = (
+        i32,
+        [f64; 3],
+        Vec<f32>,
+        String,
+        Vec<Vec<String>>,
+        Vec<Vec<i64>>,
+    );
+    const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+    type Deep = (
+        Option<i32>,
+        BTreeMap<String, Vec<f32>>,
+        BTreeSet<u8>,
+        (i32, String, f64),
+        Vec<Hit>,
+        Vec<[f32; 2]>,
+    );
+    let dir = Dir::new("types");
+    let path = dir.path("f.root");
+    rhizoid_io::create(&path, |f| {
+        let options = TreeOptions::new().column_names(NAMES);
+        f.tree_with::<Wide>("t", options)?.finish()?;
+        let options = || RNTupleOptions::new().column_names(NAMES);
+        f.rntuple_with::<Wide>("nt", options())?.finish()?;
+        f.rntuple_with::<Deep>("deep", options())?.finish()
+    })
+    .expect("write");
+    let file = File::open(&path).expect("open");
+    let written = |ty: FieldType| match ty {
+        FieldType::Tuple(items) => items,
+        other => vec![other],
+    };
+    let tree = file.tree("t").expect("tree");
+    for (name, ty) in NAMES.iter().zip(written(FieldType::of::<Wide>())) {
+        let branch = tree.find_branch(name).expect(name);
+        assert_eq!(branch.field_type().expect(name), ty);
+        let nt = file.rntuple("nt").expect("rntuple");
+        let field = nt.find_field(name).expect(name);
+        assert_eq!(field.field_type().expect(name), ty);
+    }
+    let nt = file.rntuple("deep").expect("rntuple");
+    let read: Vec<(&str, FieldType)> = NAMES
+        .iter()
+        .map(|name| {
+            let field = nt.find_field(name).expect(name);
+            (*name, field.field_type().expect(name))
+        })
+        .collect();
+    for ((_, read), ty) in read.iter().zip(written(FieldType::of::<Deep>())) {
+        assert_eq!(read.to_string(), ty.to_string());
+    }
+    // Written again.
+    let again = dir.path("again.root");
+    rhizoid_io::create(&again, |f| f.rntuple_columns("deep", &read)?.finish()).expect("write");
+    let again = File::open(&again).expect("open");
+    let again = again.rntuple("deep").expect("rntuple");
+    for (name, ty) in &read {
+        let field = again.find_field(name).expect(name);
+        assert_eq!(&field.field_type().expect(name), ty);
+        let first = nt.find_field(name).expect(name);
+        assert_eq!(field.type_name(), first.type_name());
+    }
 }

@@ -1,9 +1,20 @@
-//! Choosing what to read: [`Projection`] (which branches or
-//! fields), [`EntrySelection`] (which entries), and the reader that
-//! applies them, [`ReaderBuilder`].
+//! Reading trees, `RNTuple`s and chains of them, which all read the same
+//! way: a column ([`ColumnReader`]), several in batches ([`Reader`]) or
+//! typed rows ([`Rows`]), of the columns a [`Projection`] names and the
+//! entries an [`EntrySelection`] holds.
+//!
+//! | | [`Tree`] | [`RNTuple`] | [`Chain`](crate::Chain), [`RNTupleChain`](crate::RNTupleChain) | async |
+//! |---|---|---|---|---|
+//! | one column, typed | `column::<T>(name)?.read(..)?` | the same | the same | `….read(..).await?` |
+//! | one column, untyped | `read(name, ..)?` | the same | the same | `….await?` |
+//! | several columns, typed | `read_columns::<(A, B)>([a, b], ..)?` | the same | the same | `….await?` |
+//! | batches | `reader()…build()?` | the same | the same | a stream |
+//! | rows | `rows::<Event>()?`, `rows_of::<(A, B)>([a, b])?` | the same | the same | a stream |
+//! | entries | `len()` | `len()` | `num_entries()?`, which opens files | `len()` |
+//! | what is in it | `branches()`, `find_branch(name)` | `fields()`, `find_field(path)` | of `part(i)?` | as its tree or `RNTuple` |
 //!
 //! ```
-//! use rhizoid_io::tree::EntrySelection;
+//! use rhizoid_io::read::EntrySelection;
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
 //! let file = rhizoid_io::File::open(path)?;
 //! let tree = file.tree("events")?;
@@ -18,20 +29,26 @@
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
 
+use core::fmt;
 use core::iter::FusedIterator;
+use core::marker::PhantomData;
 use core::num::NonZeroU64;
 use core::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};
 use std::sync::Arc;
 
 use rhizoid_source::{FileOffset, ReadAt};
 
-use super::Tree;
+pub(crate) mod chain;
+
+pub use chain::{ChainOf, ChainReader, ChainReaderBuilder, ChainRows, Part};
+
 use crate::columnar::FieldType;
-use crate::columnar::{Column, ColumnType, ColumnTypes, Interpretation};
+use crate::columnar::{Batch, Column, ColumnType, ColumnTypes, Interpretation};
 use crate::core::error::{Error, ErrorKind, Result};
-use crate::core::names::{instead, is_pattern, matches};
+use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
 use crate::ntuple::RNTuple;
+use crate::tree::Tree;
 
 /// Which entries to read: sorted, disjoint runs, built from ranges or entry
 /// lists and combined with [`union`](Self::union),
@@ -401,144 +418,6 @@ impl BatchSize {
     }
 }
 
-/// The columns of one batch of entries.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Batch {
-    entries: Vec<Range<u64>>,
-    columns: Vec<(String, Column)>,
-}
-
-impl Batch {
-    /// The number of entries.
-    pub fn len(&self) -> usize {
-        self.entries
-            .iter()
-            .map(|r| usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
-            .sum()
-    }
-
-    /// Whether there are no entries.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// A batch of columns of yours, by name: for a
-    /// [`ColumnWriter`](super::ColumnWriter), or to convert.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` for columns of different numbers of entries, or two
-    /// of one name.
-    pub fn from_columns<S: Into<String>>(
-        columns: impl IntoIterator<Item = (S, Column)>,
-    ) -> Result<Self> {
-        let columns: Vec<(String, Column)> =
-            columns.into_iter().map(|(n, c)| (n.into(), c)).collect();
-        let entries = columns.first().map_or(0, |(_, c)| c.len());
-        for (i, (name, column)) in columns.iter().enumerate() {
-            if column.len() != entries {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    format!(
-                        "column `{name}` has {} entries, the first has {entries}",
-                        column.len()
-                    ),
-                ));
-            }
-            if columns.iter().take(i).any(|(n, _)| n == name) {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("two columns named `{name}`"),
-                ));
-            }
-        }
-        let entries = u64::try_from(entries).unwrap_or(u64::MAX);
-        Ok(Self {
-            entries: core::iter::once(0..entries)
-                .filter(|r| !r.is_empty())
-                .collect(),
-            columns,
-        })
-    }
-
-    /// The same batch, of a tree that starts at entry `start` of a chain.
-    pub(crate) fn starting(mut self, start: u64) -> Self {
-        for run in &mut self.entries {
-            *run = run.start.saturating_add(start)..run.end.saturating_add(start);
-        }
-        self
-    }
-
-    /// The entry numbers held, as runs.
-    pub fn entry_ranges(&self) -> &[Range<u64>] {
-        &self.entries
-    }
-
-    /// A column by branch name.
-    pub fn column(&self, name: &str) -> Option<&Column> {
-        self.columns
-            .iter()
-            .find_map(|(n, c)| (n == name).then_some(c))
-    }
-
-    /// The columns, in projection order.
-    pub fn columns(&self) -> impl Iterator<Item = (&str, &Column)> {
-        self.columns.iter().map(|(n, c)| (n.as_str(), c))
-    }
-
-    /// The columns, by value.
-    pub fn into_columns(self) -> Vec<(String, Column)> {
-        self.columns
-    }
-
-    /// A column as `T` (a copy).
-    ///
-    /// # Errors
-    ///
-    /// `NotFound` if the batch has no such column; `TypeMismatch` if it is
-    /// not of type `T`.
-    pub fn get<T: ColumnType>(&self, name: &str) -> Result<T::Output> {
-        let column = self.column(name).ok_or_else(|| self.no_column(name))?;
-        named::<T>(name, column.clone())
-    }
-
-    /// A column as `T`, taken out of the batch: what [`get`](Self::get)
-    /// gives, without a copy.
-    ///
-    /// # Errors
-    ///
-    /// As [`get`](Self::get). The column is taken out all the same if it is
-    /// not of type `T`.
-    pub fn take<T: ColumnType>(&mut self, name: &str) -> Result<T::Output> {
-        let at = self.columns.iter().position(|(n, _)| n == name);
-        let at = at.ok_or_else(|| self.no_column(name))?;
-        let (name, column) = self.columns.remove(at);
-        named::<T>(&name, column)
-    }
-
-    fn no_column(&self, name: &str) -> Error {
-        Error::new(
-            ErrorKind::NotFound,
-            format!(
-                "the batch has no column `{name}`{}",
-                instead(name, self.columns.iter().map(|(n, _)| n.as_str()))
-            ),
-        )
-    }
-}
-
-/// A column as `T`; the error of one of another type names it.
-fn named<T: ColumnType>(name: &str, column: Column) -> Result<T::Output> {
-    T::from_column(column).map_err(|e| match e.kind() {
-        ErrorKind::TypeMismatch => {
-            let what = e.to_string();
-            let what = what.strip_prefix("the column ").unwrap_or(&what).to_owned();
-            Error::new(ErrorKind::TypeMismatch, format!("column `{name}` {what}"))
-        }
-        _ => e,
-    })
-}
-
 /// Reads several columns, each as its own type, over a selection.
 pub(crate) fn read_columns<H: SyncReadable, T: ColumnTypes>(
     handle: &H,
@@ -556,6 +435,79 @@ pub(crate) fn read_columns<H: SyncReadable, T: ColumnTypes>(
     T::from_columns(columns)
 }
 
+/// Reads one column as `T`, of a tree, an `RNTuple`, a chain or their async
+/// handles; made by [`Tree::column`], [`RNTuple::column`], …
+pub struct ColumnReader<'h, T, H> {
+    handle: &'h H,
+    name: String,
+    _type: PhantomData<fn() -> T>,
+}
+
+impl<T, H> fmt::Debug for ColumnReader<'_, T, H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ColumnReader")
+            .field("column", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'h, T: ColumnType, H> ColumnReader<'h, T, H> {
+    /// A reader of `name` of `handle`, whose type `of` gives.
+    pub(crate) fn new(handle: &'h H, of: &impl Readable, name: &str) -> Result<Self> {
+        check_type(of, name, T::accepts, &T::describe(), T::VALUES)?;
+        Ok(Self {
+            handle,
+            name: name.to_owned(),
+            _type: PhantomData,
+        })
+    }
+
+    /// The column read.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[cfg(feature = "async")]
+    pub(crate) fn handle(&self) -> &'h H {
+        self.handle
+    }
+}
+
+impl<T: ColumnType, H: SyncReadable> ColumnReader<'_, T, H> {
+    /// Reads a selection of entries: `..` for all of them, a range, or an
+    /// [`EntrySelection`].
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a selection of entries that are not there; read,
+    /// decompression and format errors.
+    pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
+        let runs = self.handle.runs_of(&self.name, &selection.into())?;
+        T::from_column(
+            self.handle
+                .read_column(&self.name, wanted_of(T::VALUES), &runs)?,
+        )
+    }
+}
+
+/// Checks that a type reads a column.
+fn check_type(
+    handle: &impl Readable,
+    name: &str,
+    accepts: fn(&Interpretation) -> bool,
+    describe: &str,
+    values: bool,
+) -> Result<()> {
+    let found = handle.interpretation_of(name, wanted_of(values))?;
+    if accepts(&found) {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::TypeMismatch,
+        format!("column `{name}` holds {found}, not {describe}"),
+    ))
+}
+
 /// What a type is read as: values, or the column's own kind.
 pub(crate) fn wanted_of(values: bool) -> Wanted {
     if values { Wanted::Values } else { Wanted::Own }
@@ -564,13 +516,7 @@ pub(crate) fn wanted_of(values: bool) -> Wanted {
 /// Checks that each type reads its column, before anything is read.
 pub(crate) fn check_columns<H: Readable, T: ColumnTypes>(handle: &H, names: &[&str]) -> Result<()> {
     for (name, (accepts, describe, values)) in names.iter().zip(T::each()) {
-        let found = handle.interpretation_of(name, wanted_of(values))?;
-        if !accepts(&found) {
-            return Err(Error::new(
-                ErrorKind::TypeMismatch,
-                format!("column `{name}` holds {found}, not {describe}"),
-            ));
-        }
+        check_type(handle, name, accepts, &describe, values)?;
     }
     Ok(())
 }
@@ -600,12 +546,6 @@ pub struct ReaderBuilder<H> {
     /// The first step that failed, reported when the reader is built.
     failed: Option<Arc<Error>>,
 }
-
-/// The reader builder of a [`Tree`] (or, with `H`, of an async tree).
-pub type TreeReaderBuilder<H = Tree> = ReaderBuilder<H>;
-
-/// The reader builder of an [`RNTuple`] (or, with `H`, of an async one).
-pub type RNTupleReaderBuilder<H = RNTuple> = ReaderBuilder<H>;
 
 pub(crate) mod sealed {
     /// Seals [`Readable`](super::Readable) and the async source traits.
@@ -671,6 +611,11 @@ pub trait SyncReadable: Readable {
     #[doc(hidden)]
     #[must_use]
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self;
+    /// The runs of entries of a column that a selection holds.
+    #[doc(hidden)]
+    fn runs_of(&self, _name: &str, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
+        selection.resolve(self.num_entries_())
+    }
     /// The byte ranges reading `name` over `runs` fetches.
     #[doc(hidden)]
     fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>>;
@@ -721,6 +666,9 @@ impl SyncReadable for Tree {
         let b = self.branch_or_err(name)?;
         self.read_runs(b, runs)
     }
+    fn runs_of(&self, name: &str, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
+        self.runs(self.branch_or_err(name)?, selection)
+    }
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         Tree::with_source(self, source)
     }
@@ -737,7 +685,7 @@ impl SyncReadable for Tree {
 impl Tree {
     /// A reader of every readable branch over every entry, one batch per
     /// cluster; narrow it with the builder's methods.
-    pub fn reader(&self) -> TreeReaderBuilder {
+    pub fn reader(&self) -> ReaderBuilder<Self> {
         ReaderBuilder::new(self.clone())
     }
 }
@@ -1094,10 +1042,7 @@ pub(crate) fn read_batch<H: SyncReadable>(
     for Request { name, wanted } in columns {
         out.push((name.clone(), handle.read_column(name, *wanted, &runs)?));
     }
-    Ok(Batch {
-        entries: runs,
-        columns: out,
-    })
+    Ok(Batch::new(runs, out))
 }
 
 /// Batches of entries, read one at a time; made by
@@ -1109,12 +1054,6 @@ pub struct Reader<H> {
     columns: Vec<Request>,
     plan: std::vec::IntoIter<Vec<Range<u64>>>,
 }
-
-/// The reader of a [`Tree`].
-pub type TreeReader = Reader<Tree>;
-
-/// The reader of an [`RNTuple`].
-pub type RNTupleReader = Reader<RNTuple>;
 
 impl<H> Reader<H> {
     /// The columns each batch holds, in order.
@@ -1146,8 +1085,8 @@ pub struct Rows<H, R> {
     batch: std::vec::IntoIter<R>,
 }
 
-impl<H, R> core::fmt::Debug for Rows<H, R> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl<H, R> fmt::Debug for Rows<H, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Rows")
             .field("columns", &self.reader.columns)
             .finish_non_exhaustive()
@@ -1189,12 +1128,22 @@ impl<H: SyncReadable, R: Row> Iterator for Rows<H, R> {
 impl<H: SyncReadable, R: Row> FusedIterator for Rows<H, R> {}
 
 impl Tree {
+    /// A typed reader of a branch; the type is checked here, once.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`; `Unsupported` for a branch this version cannot read;
+    /// `TypeMismatch` if it does not read as `T`.
+    pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
+        ColumnReader::new(self, self, name)
+    }
+
     /// Typed rows: `tree.rows::<Event>()` for a `#[derive(Root)]` type.
     ///
     /// # Errors
     ///
     /// As [`ReaderBuilder::with_row`].
-    pub fn rows<R: Row>(&self) -> Result<TreeRows<R>> {
+    pub fn rows<R: Row>(&self) -> Result<Rows<Self, R>> {
         self.reader().rows::<R>()
     }
 
@@ -1204,7 +1153,7 @@ impl Tree {
     /// # Errors
     ///
     /// As [`ReaderBuilder::with_row_names`].
-    pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<TreeRows<R>> {
+    pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<Rows<Self, R>> {
         self.reader().rows_of::<R>(names)
     }
 
@@ -1223,7 +1172,7 @@ impl Tree {
     /// # Errors
     ///
     /// `NotFound`, `Unsupported` or `TypeMismatch` for a branch, as
-    /// [`Tree::branch`]; as [`Tree::read`].
+    /// [`Tree::column`]; as [`Tree::read`].
     pub fn read_columns<T: ColumnTypes>(
         &self,
         names: T::Names<'_>,
@@ -1234,12 +1183,22 @@ impl Tree {
 }
 
 impl RNTuple {
+    /// A typed reader of a field; the type is checked here, once.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`; `Unsupported` for a field this version cannot read;
+    /// `TypeMismatch` if it does not read as `T`.
+    pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
+        ColumnReader::new(self, self, name)
+    }
+
     /// Typed rows: `ntuple.rows::<Event>()` for a `#[derive(Root)]` type.
     ///
     /// # Errors
     ///
     /// As [`ReaderBuilder::with_row`].
-    pub fn rows<R: Row>(&self) -> Result<RNTupleRows<R>> {
+    pub fn rows<R: Row>(&self) -> Result<Rows<Self, R>> {
         self.reader().rows::<R>()
     }
 
@@ -1248,7 +1207,7 @@ impl RNTuple {
     /// # Errors
     ///
     /// As [`ReaderBuilder::with_row_names`].
-    pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<RNTupleRows<R>> {
+    pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<Rows<Self, R>> {
         self.reader().rows_of::<R>(names)
     }
 
@@ -1257,7 +1216,7 @@ impl RNTuple {
     ///
     /// # Errors
     ///
-    /// As [`RNTuple::field`] and [`RNTuple::read`].
+    /// As [`RNTuple::column`] and [`RNTuple::read`].
     pub fn read_columns<T: ColumnTypes>(
         &self,
         names: T::Names<'_>,
@@ -1267,11 +1226,6 @@ impl RNTuple {
     }
 }
 
-/// The typed rows of a [`Tree`].
-pub type TreeRows<R> = Rows<Tree, R>;
-
-/// The typed rows of an [`RNTuple`].
-pub type RNTupleRows<R> = Rows<RNTuple, R>;
 impl<H: SyncReadable> FusedIterator for Reader<H> {}
 
 #[cfg(test)]

@@ -319,7 +319,7 @@ fn files_are_written_from_async_code() {
         let file = FileWriter::to_sink(Box::new(sink.clone()), "out.root").expect("start");
         file.put("note", &Named::new("note", "from a task"))
             .expect("put");
-        let options = rhizoid_io::tree::TreeOptions::new().branch_names(["run"]);
+        let options = rhizoid_io::tree::TreeOptions::new().column_names(["run"]);
         let mut tree = file.tree_with::<(i32,)>("t", options).expect("tree");
         tree.extend((0..300).map(|i| (i,)).collect::<Vec<_>>())
             .expect("fill");
@@ -337,7 +337,7 @@ fn files_are_written_from_async_code() {
         let note: Named = file.get("note").await.expect("note");
         let tree = file.tree("t").await.expect("tree");
         let runs: Vec<i32> = tree
-            .branch::<i32>("run")
+            .column::<i32>("run")
             .expect("branch")
             .read(..)
             .await

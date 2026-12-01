@@ -24,9 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use rhizoid_io::File;
 use rhizoid_io::columnar::Column;
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::io::{FileOffset, ReadAt, XrootdOptions, XrootdSource};
-use rhizoid_io::{Array, File};
 use support::xrootd_server::{Auth, Server};
 
 const FIXTURES: [&str; 4] = [
@@ -964,7 +965,7 @@ fn eospublic() {
     let n = tree.len();
     assert!(n > 0);
     let run = tree.read("run", ..).expect("run");
-    let Column::Values(Array::U32(runs)) = run else {
+    let Column::Values(Scalars::U32(runs)) = run else {
         unreachable!("run is a UInt_t branch: {run:?}")
     };
     assert_eq!(runs.len(), usize::try_from(n).expect("entries"));
@@ -976,7 +977,7 @@ fn eospublic() {
     );
     let pt = tree.read("Jet_pt", 0..n.min(1000)).expect("Jet_pt");
     let Column::Jagged {
-        values: Array::F32(pts),
+        values: Scalars::F32(pts),
         ..
     } = pt
     else {
@@ -1044,7 +1045,7 @@ mod writing {
     fn fill(file: &FileWriter) -> rhizoid_io::Result<()> {
         file.put("note", &Named::new("note", "over the wire"))?;
         let options = rhizoid_io::tree::TreeOptions::new()
-            .branch_names(["run", "pt"])
+            .column_names(["run", "pt"])
             .basket_bytes(512);
         let mut tree = file
             .mkdir("data")?

@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::columnar::{Column, Jagged};
 use rhizoid_io::objects::{Hist1, Named, Object};
-use rhizoid_io::{Array, DynObject, ErrorKind, File, Root, Tree, Value};
+use rhizoid_io::{DynObject, ErrorKind, File, Root, Tree, Value};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_member_wise.root")
@@ -265,7 +266,7 @@ fn split_collections_have_members_of_any_kind() {
         assert_eq!(read(name), wanted, "{name}");
     }
     let tree = tree();
-    let ones = tree.branch::<Value>("flat.s").expect("values");
+    let ones = tree.column::<Value>("flat.s").expect("values");
     let one = Value::List(vec![Value::String("f".into())]);
     assert_eq!(ones.read(1..2).expect("read"), [one]);
 }
@@ -288,7 +289,7 @@ fn every_container_of_numbers_is_an_array() {
         assert_eq!(event, wanted);
     }
     let tree = tree();
-    let li = tree.branch::<Jagged<f32>>("li").expect("a list");
+    let li = tree.column::<Jagged<f32>>("li").expect("a list");
     assert_eq!(
         li.read(..).expect("read").get(3),
         Some(&[0.0, 0.5, 1.0][..])
@@ -309,7 +310,7 @@ fn collections_under_keys_are_read() {
     let items: Vec<Item> = f.get("stditems").expect("items");
     assert_eq!(items, [item(2), item(3)]);
     let any: Value = f.get("stdvec").expect("value");
-    assert_eq!(any, Value::Array(Array::F32(vec![0.5, 1.5])));
+    assert_eq!(any, Value::Array(Scalars::F32(vec![0.5, 1.5])));
     let any: Value = f.get("eff").expect("value");
     assert_eq!(any.as_object().expect("object").class(), "TEfficiency");
 

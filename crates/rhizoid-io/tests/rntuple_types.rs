@@ -4,9 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::columnar::{Column, Interpretation, Jagged};
-use rhizoid_io::tree::BatchSize;
-use rhizoid_io::{Array, DynObject, ErrorKind, File, RNTuple, Value};
+use rhizoid_io::columnar::Scalars;
+use rhizoid_io::columnar::{Column, Jagged};
+use rhizoid_io::read::BatchSize;
+use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, Value};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_types.root")
@@ -38,7 +39,7 @@ fn text(s: impl Into<String>) -> Value {
 
 /// A field's values, entry by entry.
 fn objects(nt: &RNTuple, name: &str) -> Vec<Value> {
-    nt.field::<Value>(name).expect(name).read(..).expect(name)
+    nt.column::<Value>(name).expect(name).read(..).expect(name)
 }
 
 /// What a column holds, entry by entry, as text.
@@ -48,7 +49,7 @@ fn entries(column: &Column) -> Vec<String> {
 
 /// Entry `i` of a column, as text.
 fn entry(column: &Column, i: usize) -> String {
-    let numbers = |values: &Array, range: core::ops::Range<usize>| {
+    let numbers = |values: &Scalars, range: core::ops::Range<usize>| {
         format!("{:?}", range.map(|k| values.get(k)).collect::<Vec<_>>())
     };
     let items = |items: &Column, range: core::ops::Range<usize>| {
@@ -92,11 +93,11 @@ fn nested_fields_are_nested_columns() {
             fields: vec![
                 (
                     "x".to_owned(),
-                    Column::Values(Array::F32(vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5]))
+                    Column::Values(Scalars::F32(vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5]))
                 ),
                 (
                     "n".to_owned(),
-                    Column::Values(Array::I32(vec![0, 1, 2, 3, 4, 5]))
+                    Column::Values(Scalars::I32(vec![0, 1, 2, 3, 4, 5]))
                 ),
             ],
         }
@@ -133,7 +134,7 @@ fn records_hold_their_members_and_bases() {
         assert_eq!(o.get("id"), Some(&Value::I32(100 + i32::from(i))));
         let points = vec![point(f32::from(i), -i32::from(i)); usize::from(i % 3)];
         assert_eq!(o.get("points"), Some(&list(points)));
-        let ab = Array::F64(vec![0.25 * f64::from(i), -f64::from(i)]);
+        let ab = Scalars::F64(vec![0.25 * f64::from(i), -f64::from(i)]);
         assert_eq!(o.get("ab"), Some(&Value::Array(ab)));
     }
     for (i, v) in ENTRIES.into_iter().zip(objects(&nt, "pair")) {
@@ -148,9 +149,9 @@ fn records_hold_their_members_and_bases() {
         assert_eq!(o.get("_2"), Some(&Value::Bool(i % 2 == 1)));
     }
     // Members read by path, as columns of their own.
-    let n: Vec<i32> = nt.field::<i32>("point.n").expect("n").read(..).expect("n");
+    let n: Vec<i32> = nt.column::<i32>("point.n").expect("n").read(..).expect("n");
     assert_eq!(n, [0, 1, 2, 3, 4, 5]);
-    let names = nt.field::<String>("pair._1").expect("_1").read(2..4);
+    let names = nt.column::<String>("pair._1").expect("_1").read(2..4);
     assert_eq!(names.expect("names"), ["p2", "p3"]);
 }
 
@@ -165,10 +166,10 @@ fn arrays_bitsets_atomics_and_enums_read() {
         .iter()
         .flat_map(|&i| [1.0, 2.0, 3.0].map(|k| k * f32::from(i)))
         .collect();
-    assert_eq!(values, Array::F32(want));
+    assert_eq!(values, Scalars::F32(want));
     for (i, v) in ENTRIES.into_iter().zip(objects(&nt, "arr2")) {
         let i = i32::from(i);
-        let row = |a: i32| Value::Array(Array::I32(vec![a, a + 1]));
+        let row = |a: i32| Value::Array(Scalars::I32(vec![a, a + 1]));
         assert_eq!(v, list([row(i), row(i + 2)]));
     }
     for (i, v) in ENTRIES.into_iter().zip(objects(&nt, "arrs")) {
@@ -182,10 +183,10 @@ fn arrays_bitsets_atomics_and_enums_read() {
         .iter()
         .flat_map(|&i| (0..12).map(move |k| (0x801 + i) >> k & 1 == 1))
         .collect();
-    assert_eq!(values, Array::Bool(want));
-    let atomic = nt.field::<i32>("atomic").expect("atomic").read(..);
+    assert_eq!(values, Scalars::Bool(want));
+    let atomic = nt.column::<i32>("atomic").expect("atomic").read(..);
     assert_eq!(atomic.expect("atomic"), [0, 7, 14, 21, 28, 35]);
-    let color = nt.field::<i16>("color").expect("color").read(..);
+    let color = nt.column::<i16>("color").expect("color").read(..);
     assert_eq!(color.expect("color"), [1, 300, 1, 300, 1, 300]);
 }
 
@@ -195,7 +196,7 @@ fn collections_nest() {
     for (i, v) in ENTRIES.into_iter().zip(objects(&nt, "vv")) {
         let want = (0..i % 3).map(|j| {
             let items = vec![10 * i32::from(i) + i32::from(j); usize::from(j) + 1];
-            Value::Array(Array::I32(items))
+            Value::Array(Scalars::I32(items))
         });
         assert_eq!(v, list(want));
     }
@@ -216,7 +217,7 @@ fn collections_nest() {
             assert_eq!(o.get("_1"), Some(&Value::I32(i32::from(i + j))));
         }
     }
-    let opt = nt.field::<Jagged<f32>>("opt").expect("opt").read(..);
+    let opt = nt.column::<Jagged<f32>>("opt").expect("opt").read(..);
     let opt: Vec<Vec<f32>> = opt.expect("opt").iter().map(<[f32]>::to_vec).collect();
     assert_eq!(
         opt,
@@ -244,18 +245,18 @@ fn variants_read_the_alternative_stored() {
 fn projected_fields_read_across_clusters() {
     let nt = open();
     let size32: Vec<u32> = nt
-        .field::<u32>("size32")
+        .column::<u32>("size32")
         .expect("size32")
         .read(..)
         .expect("size32");
     assert_eq!(size32, [0, 1, 2, 3, 0, 1]);
     let size64: Vec<u64> = nt
-        .field::<u64>("size64")
+        .column::<u64>("size64")
         .expect("size64")
         .read(..)
         .expect("size64");
     assert_eq!(size64, [0, 1, 2, 3, 0, 1]);
-    let xs = nt.field::<Jagged<f32>>("xs").expect("xs").read(..);
+    let xs = nt.column::<Jagged<f32>>("xs").expect("xs").read(..);
     let xs: Vec<Vec<f32>> = xs.expect("xs").iter().map(<[f32]>::to_vec).collect();
     assert_eq!(
         xs,
@@ -277,7 +278,7 @@ fn ranges_read_as_parts_of_the_whole() {
     let nt = open();
     let mut compared = 0;
     for f in nt.fields() {
-        if f.interpretation().is_err() {
+        if f.field_type().is_err() {
             continue;
         }
         let name = f.name();
@@ -349,10 +350,10 @@ fn we_read_the_types_this_root_writes() {
     let mut compared = 0;
     for f in fixture.fields() {
         let name = f.name();
-        let Ok(how) = f.interpretation() else {
+        let Ok(how) = f.field_type() else {
             continue;
         };
-        let theirs = made.find_field(name).expect(name).interpretation();
+        let theirs = made.find_field(name).expect(name).field_type();
         assert_eq!(format!("{:?}", theirs.expect(name)), format!("{how:?}"));
         let read = |nt: &RNTuple| entries(&nt.read(name, ..).expect(name));
         assert_eq!(read(&made), read(&fixture), "{name}");
@@ -385,7 +386,7 @@ fn what_cannot_be_read_says_why() {
     assert!(inside.to_string().contains("read the variant"), "{inside}");
     let missing = nt.read("point.z", ..).expect_err("no such member");
     assert_eq!(missing.kind(), ErrorKind::NotFound);
-    let wrong = nt.field::<i32>("point.x").expect_err("a float");
+    let wrong = nt.column::<i32>("point.x").expect_err("a float");
     assert_eq!(wrong.kind(), ErrorKind::TypeMismatch);
     let shown = format!("{nt:?}");
     assert!(
@@ -397,29 +398,23 @@ fn what_cannot_be_read_says_why() {
 #[test]
 fn fields_say_how_they_read() {
     let nt = open();
-    let how = |name: &str| {
-        nt.find_field(name)
-            .expect(name)
-            .interpretation()
-            .expect(name)
-    };
-    assert!(matches!(how("point.x"), Interpretation::Primitive(_)));
-    assert!(matches!(
-        how("arr"),
-        Interpretation::FixedArray { len: 3, .. }
-    ));
-    assert!(matches!(
-        how("bits"),
-        Interpretation::FixedArray { len: 12, .. }
-    ));
-    assert!(matches!(how("xs"), Interpretation::Jagged { inner: 1, .. }));
-    assert!(matches!(how("pair._1"), Interpretation::Strings));
-    assert!(matches!(how("atomic"), Interpretation::Primitive(_)));
-    for name in ["point", "var", "vv", "vp", "arr2", "arrs", "map"] {
-        assert!(
-            matches!(how(name), Interpretation::Objects { .. }),
-            "{name}"
-        );
+    let how = |name: &str| nt.find_field(name).expect(name).field_type().expect(name);
+    for (name, ty) in [
+        ("point.x", "f32"),
+        ("arr", "[f32; 3]"),
+        ("bits", "[bool; 12]"),
+        ("xs", "Vec<f32>"),
+        ("pair._1", "String"),
+        ("atomic", "i32"),
+        ("point", "TypesPoint"),
+        ("var", "a variant of i32, String, TypesPoint"),
+        ("vv", "Vec<Vec<i32>>"),
+        ("vp", "Vec<TypesPoint>"),
+        ("arr2", "[[i32; 2]; 2]"),
+        ("arrs", "[String; 2]"),
+        ("map", "BTreeMap<String, i32>"),
+    ] {
+        assert_eq!(how(name).to_string(), ty, "{name}");
     }
 }
 
@@ -454,7 +449,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
     );
 
     let x = nt
-        .field::<Jagged<f32>>("vp._0.x")
+        .column::<Jagged<f32>>("vp._0.x")
         .expect("x")
         .read(..)
         .expect("read");
@@ -464,7 +459,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
         .collect();
     assert_eq!(got, member("x"));
     let n = nt
-        .field::<Jagged<i32>>("vp._0.n")
+        .column::<Jagged<i32>>("vp._0.n")
         .expect("n")
         .read(..)
         .expect("read");
@@ -476,7 +471,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
 
     // Over part of the entries, across the two clusters, and in a reader.
     let part = nt
-        .field::<Jagged<f32>>("vp._0.x")
+        .column::<Jagged<f32>>("vp._0.x")
         .expect("x")
         .read(2..5)
         .expect("read");
@@ -501,7 +496,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
 
     // In a record of a record inside the collection too.
     let deep = nt
-        .field::<Jagged<f32>>("child.points._0.x")
+        .column::<Jagged<f32>>("child.points._0.x")
         .expect("deep")
         .read(..)
         .expect("read");
@@ -516,7 +511,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
         nt.read("vv", ..).expect("the collection")
     );
     assert_eq!(
-        nt.field::<f32>("vp._0.x").expect_err("typed").kind(),
+        nt.column::<f32>("vp._0.x").expect_err("typed").kind(),
         ErrorKind::TypeMismatch
     );
 }

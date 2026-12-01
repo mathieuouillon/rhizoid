@@ -3,18 +3,17 @@
 
 use core::fmt;
 
-use super::select::Batch;
-use super::write::{Target, TreeOptions, TreeState};
-use crate::columnar::{Column, FieldType, decoded};
+use super::WritableFile;
+use crate::columnar::{Batch, Column, FieldType, Scalars, decoded};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::element::RowField;
 use crate::ntuple::RNTupleOptions;
 use crate::ntuple::write::NTupleState;
-use crate::write::WritableFile;
+use crate::tree::write::{Target, TreeOptions, TreeState};
 
 /// Writes columns to a tree or an `RNTuple` whose branches are named and
 /// typed when the program runs, a batch at a time: what a converter from
-/// another format needs, where [`TreeWriter`](super::TreeWriter) wants a
+/// another format needs, where [`TreeWriter`](crate::tree::TreeWriter) wants a
 /// row type. From [`DirWriter::tree_columns`](crate::DirWriter::tree_columns)
 /// or [`DirWriter::rntuple_columns`](crate::DirWriter::rntuple_columns).
 ///
@@ -23,32 +22,26 @@ use crate::write::WritableFile;
 /// a branch for them.
 ///
 /// ```
-/// use rhizoid_io::columnar::{Column, FieldType};
-/// use rhizoid_io::streamer::Scalar;
-/// use rhizoid_io::tree::Batch;
-/// use rhizoid_io::Array;
+/// use rhizoid_io::columnar::{Batch, Column, FieldType};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-columns-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("t.root");
 ///
 /// let fields = [
-///     ("run", FieldType::Scalar(Scalar::I32)),
-///     ("pt", FieldType::Vec(Box::new(FieldType::Scalar(Scalar::F32)))),
+///     ("run", FieldType::of::<i32>()),
+///     ("pt", FieldType::of::<Vec<f32>>()),
 /// ];
 /// rhizoid_io::create(&path, |f| {
 ///     let mut t = f.tree_columns("Events", &fields)?;
 ///     t.write(&Batch::from_columns([
-///         ("run", Column::Values(Array::I32(vec![1, 1, 2]))),
-///         (
-///             "pt",
-///             Column::Jagged { offsets: vec![0, 2, 2, 3], values: Array::F32(vec![41.5, 20.25, 7.0]) },
-///         ),
+///         ("run", Column::from(vec![1, 1, 2])),
+///         ("pt", Column::from(vec![vec![41.5_f32, 20.25], vec![], vec![7.0]])),
 ///     ])?)?;
 ///     t.finish()
 /// })?;
 ///
 /// let tree = rhizoid_io::File::open(&path)?.tree("Events")?;
-/// assert_eq!(tree.branch::<i32>("run")?.read(..)?, [1, 1, 2]);
+/// assert_eq!(tree.column::<i32>("run")?.read(..)?, [1, 1, 2]);
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
@@ -101,7 +94,7 @@ impl State {
 
 /// Whether a column holds what a field of this type does, to any depth.
 fn holds(ty: &FieldType, column: &Column) -> bool {
-    let number = |ty: &FieldType, values: &crate::Array| matches!(ty, FieldType::Scalar(s) if decoded(*s) == values.scalar());
+    let number = |ty: &FieldType, values: &Scalars| matches!(ty, FieldType::Scalar(s) if decoded(*s) == values.scalar());
     // An optional value is none or one.
     if let (FieldType::Optional(_), Column::Jagged { offsets, .. } | Column::List { offsets, .. }) =
         (ty, column)
