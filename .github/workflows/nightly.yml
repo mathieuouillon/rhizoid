@@ -66,7 +66,7 @@ jobs:
             # These need their dictionaries: ROOT cannot emulate the
             # std::bitset of root_members.root, nor the classes of an RNTuple.
             case "$f" in
-              *root_members.root | *root_ntuple_types.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_ntuple_types.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
