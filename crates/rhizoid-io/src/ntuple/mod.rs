@@ -647,6 +647,22 @@ pub(crate) fn slice(a: &Scalars, r: Range<usize>) -> Scalars {
     s!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
 }
 
+/// Adds `src[r]` to `dst`, of the same type.
+fn extend_from(dst: &mut Scalars, src: &Scalars, r: Range<usize>) -> Result<()> {
+    macro_rules! ext {
+        ($($v:ident),*) => {
+            match (dst, src) {
+                $((Scalars::$v(d), Scalars::$v(s)) => {
+                    d.extend_from_slice(s.get(r).unwrap_or_default());
+                    Ok(())
+                })*
+                _ => Err(Error::malformed("baskets of one branch decode to different types")),
+            }
+        };
+    }
+    ext!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+}
+
 /// A page of an offset column: the offsets wanted of it, counted from the
 /// start of its cluster.
 struct Offsets {
@@ -1267,16 +1283,23 @@ impl Reading<'_> {
             if lo > at {
                 extend_array(&mut out, zeros(scalar, self.missing(lo - at, scalar)?))?;
             }
-            let part = slice(&a, to_usize(lo - seg.start)?..to_usize(hi - seg.start)?);
-            extend_array(
-                &mut out,
-                match (scalar, part) {
-                    (Scalar::F64, Scalars::F32(v)) => {
-                        Scalars::F64(v.into_iter().map(f64::from).collect())
-                    }
-                    (_, part) => part,
-                },
-            )?;
+            // A page wanted whole is the values, if it is the first of them.
+            let whole = (lo, hi) == (seg.start, end);
+            match (&mut out, a) {
+                (Scalars::F64(out), Scalars::F32(v)) => {
+                    let part = to_usize(lo - seg.start)?..to_usize(hi - seg.start)?;
+                    let part = v.get(part).unwrap_or_default();
+                    out.extend(part.iter().copied().map(f64::from));
+                }
+                (out, a) if whole && out.is_empty() && out.scalar() == a.scalar() => *out = a,
+                (out, a) => {
+                    extend_from(
+                        out,
+                        &a,
+                        to_usize(lo - seg.start)?..to_usize(hi - seg.start)?,
+                    )?;
+                }
+            }
             at = hi;
         }
         if at < range.end {
