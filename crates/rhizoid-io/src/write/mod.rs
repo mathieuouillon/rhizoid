@@ -34,7 +34,6 @@ use crate::core::time::{Datime, Uuid};
 use crate::ntuple::write::NTupleState;
 use crate::streamer::{self, DynObject, Encoder, StreamerInfo, StreamerSet, Value};
 use crate::tree::write::{BASKET_SIZE, TreeState};
-use crate::user::Row;
 
 /// The basket header after the key: version, `fBufferSize`,
 /// `fNevBufSize`, `fNevBuf`, `fLast`, and a flag byte.
@@ -1130,18 +1129,6 @@ impl WritableFile {
             u32::try_from(all.len()).map_err(|_| Error::malformed("free list"))?,
         ))
     }
-}
-
-/// The branch names of a derived row.
-fn row_names<R: Row>() -> Result<Vec<String>> {
-    let names = R::__names();
-    if names.is_empty() {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "a tuple row needs names: `TreeOptions::branch_names` or `RNTupleOptions::field_names`",
-        ));
-    }
-    Ok(names.into_iter().map(str::to_owned).collect())
 }
 
 /// An empty `TList`: byte count + version 5, `TObject`, name, `nobjects = 0`.

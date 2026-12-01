@@ -7,12 +7,12 @@ use std::fmt::Write as _;
 use arbitrary::Arbitrary;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Algorithm, Compression, Row, WriteOptions};
+use rhizoid_io::{Algorithm, Compression, Root, WriteOptions};
 
 use crate::Shared;
 
 /// One row: every kind of leaf a flat tree holds.
-#[derive(Arbitrary, Row, Clone, Debug)]
+#[derive(Arbitrary, Root, Clone, Debug)]
 pub struct Event {
     /// `flag/O`.
     pub flag: bool,
@@ -29,7 +29,7 @@ pub struct Event {
     /// `xyz[3]/s`.
     pub xyz: [u16; 3],
     /// `hits[n]/F`.
-    #[row(count = "n")]
+    #[root(count = "n")]
     pub hits: Vec<f32>,
     /// `label/C`.
     pub label: String,

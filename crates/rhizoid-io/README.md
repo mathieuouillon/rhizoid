@@ -41,15 +41,15 @@ Typed rows write and read trees and `RNTuple`s; columns read typed or
 untyped, over any entry selection.
 
 ```rust
-use rhizoid_io::Row;
+use rhizoid_io::Root;
 # let dir = std::env::temp_dir().join(format!("rhizoid-readme-rows-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("events.root");
 
-#[derive(Row, Debug, PartialEq)]
+#[derive(Root, Debug, PartialEq)]
 struct Event {
     run: i32,
-    #[row(count = "nMuon")]
+    #[root(count = "nMuon")]
     muon_pt: Vec<f32>,
 }
 
@@ -76,8 +76,7 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 
 ## Features
 
-- `derive` (default): `#[derive(RootObject)]` for user classes and
-  `#[derive(Row)]` for rows.
+- `derive` (default): `#[derive(Root)]` for your types: classes and rows.
 - `http`: files over HTTP(S) (`File::open_url`).
 - `xrootd`: files over XRootD (`File::open_url` with `root://`), in pure
   Rust over TCP: anonymous or `unix` login, redirects, vector reads.

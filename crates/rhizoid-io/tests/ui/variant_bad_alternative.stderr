@@ -1,17 +1,39 @@
-error[E0277]: `Rc<f32>` cannot be an alternative of a variant
+error[E0277]: `Rc<f32>` cannot be stored in a file
  --> tests/ui/variant_bad_alternative.rs:6:12
   |
 6 |     Shared(std::rc::Rc<f32>),
-  |            ^^^^^^^^^^^^^^^^ the trait `Alternative` is not implemented for `Rc<f32>`
+  |            ^^^ the trait `_rhizoid::Element` is not implemented for `Rc<f32>`
   |
-  = note: alternatives can be numbers, `bool`, `String`, types deriving `RootObject` or `Variant`, and `Vec`, arrays, `Option` and maps of these
-  = help: the following other types implement trait `Alternative`:
-            (A, B)
-            (A, B, C)
-            (A, B, C, D)
-            (A, B, C, D, E)
-            (A, B, C, D, E, F)
+  = note: numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`
+  = help: the following other types implement trait `_rhizoid::Element`:
             BTreeMap<K, V>
             BTreeSet<T>
             HashMap<K, V, S>
+            HashSet<T, S>
+            Option<T>
+            Shape
+            Value
+            [T; N]
           and $N others
+
+error[E0277]: `Rc<f32>` cannot be stored in a file
+ --> tests/ui/variant_bad_alternative.rs:6:12
+  |
+3 | #[derive(Root)]
+  |          ---- in this derive macro expansion
+...
+6 |     Shared(std::rc::Rc<f32>),
+  |            ^^^ the trait `_rhizoid::Element` is not implemented for `Rc<f32>`
+  |
+  = note: numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`
+  = help: the following other types implement trait `_rhizoid::Element`:
+            BTreeMap<K, V>
+            BTreeSet<T>
+            HashMap<K, V, S>
+            HashSet<T, S>
+            Option<T>
+            Shape
+            Value
+            [T; N]
+          and $N others
+  = note: this error originates in the derive macro `Default` which comes from the expansion of the derive macro `Root` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -61,9 +61,9 @@ together.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{ErrorKind, File, Row};
+use rhizoid_io::{ErrorKind, File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event { run: i32, x: f32 }
 
 rhizoid_io::create("f.root", |f| {
@@ -82,7 +82,7 @@ let tree = File::open("f.root")?.tree("t")?;
 assert_eq!(tree.branch::<i32>("run")?.read(..)?, [1, 1, 2]);
 
 // The rows must be the same: another type is refused, and the file kept.
-#[derive(Row)]
+#[derive(Root)]
 struct Other { run: i32, y: f64 }
 let refused = rhizoid_io::update("f.root", |f| f.tree::<Other>("t").map(drop));
 assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput);

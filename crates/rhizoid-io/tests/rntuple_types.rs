@@ -43,24 +43,79 @@ fn objects(nt: &RNTuple, name: &str) -> Vec<Value> {
 
 /// What a column holds, entry by entry, as text.
 fn entries(column: &Column) -> Vec<String> {
-    (0..column.len())
-        .map(|i| match column {
-            Column::Values(a) => format!("{:?}", a.get(i)),
-            Column::Fixed { len, values } => {
-                let v: Vec<_> = (i * len..(i + 1) * len).map(|k| values.get(k)).collect();
-                format!("{v:?}")
-            }
-            Column::Jagged { offsets, values } => {
-                let v: Vec<_> = (offsets[i]..offsets[i + 1])
-                    .map(|k| values.get(k))
-                    .collect();
-                format!("{v:?}")
-            }
-            Column::Strings(s) => s[i].clone(),
-            Column::Objects(v) => format!("{:?}", v[i]),
-            c => unreachable!("{c:?}"),
-        })
-        .collect()
+    (0..column.len()).map(|i| entry(column, i)).collect()
+}
+
+/// Entry `i` of a column, as text.
+fn entry(column: &Column, i: usize) -> String {
+    let numbers = |values: &Array, range: core::ops::Range<usize>| {
+        format!("{:?}", range.map(|k| values.get(k)).collect::<Vec<_>>())
+    };
+    let items = |items: &Column, range: core::ops::Range<usize>| {
+        format!("{:?}", range.map(|k| entry(items, k)).collect::<Vec<_>>())
+    };
+    match column {
+        Column::Values(a) => format!("{:?}", a.get(i)),
+        Column::Fixed { len, values } => numbers(values, i * len..(i + 1) * len),
+        Column::Jagged { offsets, values } => numbers(values, offsets[i]..offsets[i + 1]),
+        Column::Strings(s) => s.get(i).expect("an entry").to_owned(),
+        Column::Objects(v) => format!("{:?}", v[i]),
+        Column::List { offsets, items: of } => items(of, offsets[i]..offsets[i + 1]),
+        Column::Array { len, items: of } => items(of, i * len..(i + 1) * len),
+        Column::Struct { name, fields, .. } => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(field, c)| format!("{field}: {}", entry(c, i)))
+                .collect();
+            format!("{name} {fields:?}")
+        }
+        Column::Union { tags, alternatives } => {
+            let tag = tags[i];
+            let before = tags[..i].iter().filter(|&&t| t == tag).count();
+            let held = usize::try_from(tag).expect("small").checked_sub(1);
+            held.map_or("nothing".to_owned(), |a| entry(&alternatives[a], before))
+        }
+        c => unreachable!("{c:?}"),
+    }
+}
+
+/// Nested fields read as nested columns, of the numbers themselves.
+#[test]
+fn nested_fields_are_nested_columns() {
+    let nt = open();
+    let read = |name: &str| nt.read(name, ..).expect(name);
+    assert_eq!(
+        read("point"),
+        Column::Struct {
+            name: "TypesPoint".to_owned(),
+            len: 6,
+            fields: vec![
+                (
+                    "x".to_owned(),
+                    Column::Values(Array::F32(vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5]))
+                ),
+                (
+                    "n".to_owned(),
+                    Column::Values(Array::I32(vec![0, 1, 2, 3, 4, 5]))
+                ),
+            ],
+        }
+    );
+    let Column::List { offsets, items } = read("vs") else {
+        unreachable!("a list of strings");
+    };
+    assert_eq!(offsets, [0, 0, 1, 1, 2, 2, 3]);
+    assert_eq!(*items, Column::Strings(["s1", "s3", "s5"].into()));
+    let Column::Array { len: 2, items } = read("arr2") else {
+        unreachable!("arrays of arrays");
+    };
+    assert!(matches!(*items, Column::Fixed { len: 2, .. }), "{items:?}");
+    let Column::Union { tags, alternatives } = read("var") else {
+        unreachable!("a variant");
+    };
+    assert_eq!(tags, [1, 2, 3, 1, 2, 3]);
+    let lens: Vec<usize> = alternatives.iter().map(Column::len).collect();
+    assert_eq!(lens, [2, 2, 2]);
 }
 
 #[test]

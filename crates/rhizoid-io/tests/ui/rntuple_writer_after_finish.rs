@@ -1,4 +1,4 @@
-#[derive(rhizoid_io::Row)]
+#[derive(rhizoid_io::Root)]
 struct Event {
     run: i32,
 }

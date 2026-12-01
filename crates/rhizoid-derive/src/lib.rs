@@ -1,13 +1,12 @@
-//! `#[derive(RootObject)]`, `#[derive(Row)]` and `#[derive(Variant)]` for
-//! **rhizoid-io**.
+//! `#[derive(Root)]` for **rhizoid-io**.
 //!
-//! Use them through `rhizoid_io` (feature `derive`, on by default), which
-//! re-exports them next to the traits of the same names:
+//! Use it through `rhizoid_io` (feature `derive`, on by default), which
+//! re-exports it next to the trait of the same name:
 //!
 //! ```ignore
-//! use rhizoid_io::{RootObject, Row, objects::Named};
+//! use rhizoid_io::{Root, objects::Named};
 //!
-//! #[derive(RootObject)]
+//! #[derive(Root)]
 //! #[root(class = "UserEvent", version = 3, rename_all = "root")]
 //! struct UserEvent {
 //!     #[root(base)]
@@ -20,29 +19,33 @@
 //!     tag: String,                    // TString fTag
 //!     #[root(std_string)]
 //!     label: String,                  // std::string fLabel
-//!     ids: Vec<i32>,                  // std::vector<int> fIds
-//!     #[root(alias = "fOldName")]
-//!     renamed: f64,                   // read from fRenamed or fOldName
+//!     hits: Vec<Hit>,                 // std::vector<Hit> fHits
 //! }
 //!
-//! #[derive(Row)]
-//! struct Muons {
-//!     #[row(rename = "nMuon")]
-//!     n: u32,
-//!     #[row(rename = "Muon_pt")]
-//!     pt: Vec<f32>,
+//! #[derive(Root)]
+//! struct Hit {
+//!     id: i32,
+//!     e: [f32; 3],
+//!     seed: Seed,
+//! }
+//!
+//! #[derive(Root)]
+//! enum Seed {                         // std::variant<float, std::string>
+//!     Radius(f32),
+//!     Label(String),
 //! }
 //! ```
 //!
-//! Every mistake in the attributes is reported in one build, at its span.
+//! Generated code names the crate `rhizoid_io`; where it is renamed or
+//! re-exported, add `#[root(crate = "path")]`.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{
-    Data, DeriveInput, Fields, GenericArgument, Ident, LitInt, LitStr, PathArguments, Type,
-    parse_macro_input,
+    Data, DataEnum, DataStruct, DeriveInput, Expr, ExprLit, ExprPath, Fields, Ident, Lit, LitInt,
+    LitStr, Type, parse_macro_input,
 };
 
 /// Collects every error of one expansion.
@@ -107,94 +110,97 @@ fn crate_tokens(path: Option<&LitStr>) -> TokenStream2 {
     }
 }
 
-/// The item type of `Vec<T>`.
-fn vec_item(ty: &Type) -> Option<&Type> {
-    let Type::Path(p) = ty else { return None };
-    let last = p.path.segments.last()?;
-    if last.ident != "Vec" {
-        return None;
-    }
-    match &last.arguments {
-        PathArguments::AngleBracketed(a) => a.args.iter().find_map(|g| match g {
-            GenericArgument::Type(t) => Some(t),
-            _ => None,
-        }),
-        _ => None,
-    }
-}
-
-/// What a field of a `RootObject` is.
+/// What a field of a struct is.
+#[derive(Clone, PartialEq)]
 enum Role {
     Base,
     Member,
-    /// An `int` counting another member's `//[count]` array.
-    Counter,
-    /// A `//[count]` array of the item type.
-    Counted {
-        count: String,
-        item: Box<Type>,
-    },
+    /// An `int` counting other fields, the first of them at this index.
+    Counter(usize),
+    /// A list counted under a name.
+    Counted(String),
     StdString,
     Skip,
 }
 
-struct RootField {
+struct Field {
     ident: Ident,
     ty: Type,
-    /// The on-disk name (for a base: its class, from the type).
+    /// The on-disk name (of a base, `:_N`).
     name: String,
     aliases: Vec<String>,
     role: Role,
 }
 
-/// Derives `RootObject` (with `RootClass`, `FromDyn`, `ToDyn`, `RootType`
-/// and `VecItem`) for a struct with named fields.
+/// The attributes of a struct or an enum.
+struct Container {
+    vis: syn::Visibility,
+    class: String,
+    version: i16,
+    rename_all: bool,
+    krate: TokenStream2,
+}
+
+/// Derives [`Root`], for a struct with named fields or an enum whose
+/// variants hold one value each.
 ///
-/// Container attributes, `#[root(…)]`: `class = "Name"` (default: the
-/// struct's name), `version = N` (1 to `0x3FFF`, default 1),
-/// `rename_all = "root"` (`run` → `fRun`), `crate = "path"`.
+/// A struct is a row of a tree or an `RNTuple`, a record inside another,
+/// and a ROOT class; an enum is a `std::variant`.
 ///
-/// Field attributes: `base` (a base class: `Object`, `Named`, or another
-/// derived class), `rename = "fX"`, `alias = "fOld"` (read also from that
-/// name; repeatable), `count = field` (a `Vec` of numbers stored as a
-/// `//[count]` array, counted by an earlier `i32` field), `std_string`
-/// (a `String` stored as `std::string` rather than `TString`), `skip`
-/// (not stored; `Default` when read).
-#[proc_macro_derive(RootObject, attributes(root))]
-pub fn derive_root_object(input: TokenStream) -> TokenStream {
+/// Of a struct, `#[root(…)]`: `class = "Name"` (default: the struct's
+/// name), `version = N` (1 to `0x3FFF`, default 1), `rename_all = "root"`
+/// (`run` → `fRun`). Of both: `crate = "path"`.
+///
+/// Of a field, `#[root(…)]`: `rename = "fX"`; `alias = "fOld"` (read also
+/// from that name; repeatable); `base` (a base class: `Object`, `Named`,
+/// or another struct that derives `Root`); `count = n` (a `Vec` counted by
+/// the `i32` field `n`, or in a tree by a branch of that name: fields that
+/// name the same one share it, and must have as many values); `std_string`
+/// (in a class, a `std::string` rather than a `TString`); `skip` (not
+/// stored; `Default` when read).
+#[proc_macro_derive(Root, attributes(root))]
+pub fn derive_root(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    match root_object(&input) {
+    match root(&input) {
         Ok(t) | Err(t) => t.into(),
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "one generator, read top to bottom")]
-fn root_object(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
+fn root(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
     let mut errors = Errors::default();
-    let ident = &input.ident;
     if !input.generics.params.is_empty() {
         errors.push(
             input.generics.span(),
-            "a ROOT class cannot be generic: give each instantiation its own struct",
+            "a type in a ROOT file cannot be generic: give each instantiation its own",
         );
     }
-    let Data::Struct(data) = &input.data else {
-        errors.push(ident.span(), "#[derive(RootObject)] needs a struct");
-        errors.finish()?;
-        return Err(TokenStream2::new());
-    };
-    let Fields::Named(named) = &data.fields else {
-        errors.push(ident.span(), "#[derive(RootObject)] needs named fields");
-        errors.finish()?;
-        return Err(TokenStream2::new());
-    };
+    let container = container(input, &mut errors);
+    match &input.data {
+        Data::Struct(data) => structure(&input.ident, data, &container, errors),
+        Data::Enum(data) => variant(&input.ident, data, &container, errors),
+        Data::Union(_) => {
+            errors.push(
+                input.ident.span(),
+                "#[derive(Root)] needs a struct or an enum",
+            );
+            errors.finish()?;
+            Err(TokenStream2::new())
+        }
+    }
+}
 
-    // Container attributes.
+fn container(input: &DeriveInput, errors: &mut Errors) -> Container {
     let (mut class, mut version, mut rename_all, mut krate) =
-        (ident.to_string(), 1_i64, false, None::<LitStr>);
+        (input.ident.to_string(), 1_i64, false, None::<LitStr>);
+    let is_enum = matches!(input.data, Data::Enum(_));
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("root")) {
         let parsed = attr.parse_nested_meta(|m| {
-            if m.path.is_ident("class") {
+            if m.path.is_ident("crate") {
+                krate = Some(m.value()?.parse()?);
+            } else if is_enum {
+                errors.push(m.path.span(), "unknown attribute: expected crate");
+                skip_value(&m)?;
+            } else if m.path.is_ident("class") {
                 class = m.value()?.parse::<LitStr>()?.value();
             } else if m.path.is_ident("version") {
                 let lit: LitInt = m.value()?.parse()?;
@@ -212,8 +218,6 @@ fn root_object(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
                         "rename_all is \"root\" (fCamelCase) or \"none\"",
                     ),
                 }
-            } else if m.path.is_ident("crate") {
-                krate = Some(m.value()?.parse()?);
             } else {
                 errors.push(
                     m.path.span(),
@@ -227,20 +231,41 @@ fn root_object(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
             errors.0.push(e);
         }
     }
+    Container {
+        vis: input.vis.clone(),
+        class,
+        version: i16::try_from(version).unwrap_or(1),
+        rename_all,
+        krate: crate_tokens(krate.as_ref()),
+    }
+}
 
-    // Fields.
-    let mut fields: Vec<RootField> = Vec::new();
+/// The name a `count = …` gives: an identifier's, or a string's.
+fn count_name(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Path(ExprPath { path, .. }) => path.get_ident().map(ToString::to_string),
+        Expr::Lit(ExprLit {
+            lit: Lit::Str(s), ..
+        }) => Some(s.value()),
+        _ => None,
+    }
+}
+
+/// The fields of a struct, with their attributes.
+fn fields(named: &syn::FieldsNamed, container: &Container, errors: &mut Errors) -> Vec<Field> {
+    let mut out: Vec<Field> = Vec::new();
     for f in &named.named {
-        let Some(fident) = f.ident.clone() else {
+        let Some(ident) = f.ident.clone() else {
             continue;
         };
-        let mut field = RootField {
-            name: if rename_all {
-                root_name(&fident.to_string())
+        let plain = ident.to_string().trim_start_matches("r#").to_owned();
+        let mut field = Field {
+            name: if container.rename_all {
+                root_name(&plain)
             } else {
-                fident.to_string()
+                plain
             },
-            ident: fident,
+            ident,
             ty: f.ty.clone(),
             aliases: Vec::new(),
             role: Role::Member,
@@ -254,15 +279,10 @@ fn root_object(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
                 } else if m.path.is_ident("alias") {
                     field.aliases.push(m.value()?.parse::<LitStr>()?.value());
                 } else if m.path.is_ident("count") {
-                    let counter: Ident = m.value()?.parse()?;
-                    match vec_item(&f.ty) {
-                        Some(item) => {
-                            field.role = Role::Counted {
-                                count: counter.to_string(),
-                                item: Box::new(item.clone()),
-                            };
-                        }
-                        None => errors.push(f.ty.span(), "a `count` member must be a `Vec` of numbers"),
+                    let given: Expr = m.value()?.parse()?;
+                    match count_name(&given) {
+                        Some(name) => field.role = Role::Counted(name),
+                        None => errors.push(given.span(), "`count` names a field or a branch"),
                     }
                 } else if m.path.is_ident("std_string") {
                     field.role = Role::StdString;
@@ -281,198 +301,251 @@ fn root_object(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
                 errors.0.push(e);
             }
         }
-        fields.push(field);
+        out.push(field);
     }
+    out
+}
 
-    // `count` names an earlier member, which becomes a counter.
-    let counts: Vec<(usize, String, Span)> = fields
-        .iter()
-        .enumerate()
-        .filter_map(|(i, f)| match &f.role {
-            Role::Counted { count, .. } => Some((i, count.clone(), f.ident.span())),
-            _ => None,
-        })
-        .collect();
-    let mut count_names: Vec<(usize, String)> = Vec::new();
-    for (i, count, span) in counts {
-        match fields.iter().position(|f| f.ident == count) {
-            Some(j) if j < i && matches!(fields[j].role, Role::Member | Role::Counter) => {
-                fields[j].role = Role::Counter;
-                count_names.push((i, fields[j].name.clone()));
+/// Resolves what `count` names: an earlier field, which becomes a counter
+/// and is counted under its name on disk, or else a name of its own.
+fn resolve_counts(fields: &mut [Field], errors: &mut Errors) {
+    for i in 0..fields.len() {
+        let Role::Counted(given) = fields[i].role.clone() else {
+            continue;
+        };
+        match fields.iter().position(|f| f.ident == given) {
+            Some(j) if j < i && matches!(fields[j].role, Role::Member | Role::Counter(_)) => {
+                if fields[j].role == Role::Member {
+                    fields[j].role = Role::Counter(i);
+                }
+                fields[i].role = Role::Counted(fields[j].name.clone());
             }
             Some(_) => errors.push(
-                span,
-                format!("`count = {count}` must name an earlier `i32` member"),
+                fields[i].ident.span(),
+                format!("`count = {given}` must name an earlier `i32` field"),
             ),
-            None => errors.push(
-                span,
-                format!("`count = {count}`: no member named `{count}`"),
-            ),
+            None => {}
         }
     }
+}
 
-    // On-disk names are unique.
-    let mut seen: Vec<&str> = Vec::new();
-    for f in fields
-        .iter()
-        .filter(|f| !matches!(f.role, Role::Base | Role::Skip))
+#[expect(clippy::too_many_lines, reason = "one generator, read top to bottom")]
+fn structure(
+    ident: &Ident,
+    data: &DataStruct,
+    container: &Container,
+    mut errors: Errors,
+) -> Result<TokenStream2, TokenStream2> {
+    let Fields::Named(named) = &data.fields else {
+        errors.push(ident.span(), "#[derive(Root)] needs named fields");
+        errors.finish()?;
+        return Err(TokenStream2::new());
+    };
+    let mut fields = fields(named, container, &mut errors);
+    resolve_counts(&mut fields, &mut errors);
+    for (i, f) in fields
+        .iter_mut()
+        .filter(|f| f.role == Role::Base)
+        .enumerate()
     {
+        f.name = format!(":_{i}");
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for f in fields.iter().filter(|f| f.role != Role::Skip) {
         if seen.contains(&f.name.as_str()) {
             errors.push(
                 f.ident.span(),
-                format!("two members are stored as `{}`", f.name),
+                format!("two fields are stored as `{}`", f.name),
             );
         }
         seen.push(&f.name);
     }
+    if seen.is_empty() {
+        errors.push(ident.span(), "a struct needs at least one stored field");
+    }
     errors.finish()?;
 
-    let version = i16::try_from(version).unwrap_or(1);
-    let krate = crate_tokens(krate.as_ref());
-    let count_of = |i: usize| {
-        count_names
-            .iter()
-            .find(|(j, _)| *j == i)
-            .map(|(_, n)| n.clone())
-    };
+    let Container {
+        vis,
+        class,
+        version,
+        krate,
+        ..
+    } = container;
+    let builder = format_ident!("{ident}Builder");
 
-    // The description: bases first, then the members.
-    let mut elements = Vec::new();
-    let mut base_infos = Vec::new();
-    let mut deps = Vec::new();
-    let mut tobject = vec![quote!(false)];
-    for f in fields.iter().filter(|f| matches!(f.role, Role::Base)) {
-        let ty = &f.ty;
-        elements.push(quote!(elements.push(_p::base_element::<#ty>());));
-        base_infos.push(quote!(bases.push(<#ty as _p::RootObject>::streamer_info());));
-        deps.push(quote!(
-            out.push(<#ty as _p::RootObject>::streamer_info());
-            <#ty as _p::RootObject>::__dependencies(out);
-        ));
-        tobject.push(quote!(<#ty as _p::RootObject>::INHERITS_TOBJECT));
-    }
+    // The record type, the builder, the columns: one line a field.
+    let (mut record, mut slots, mut pushes, mut sizes, mut takes) =
+        (vec![], vec![], vec![], vec![], vec![]);
+    let (mut counts, mut checks, mut lens) = (vec![], vec![], vec![]);
+    // Objects: written and read member by member.
+    let (mut to_dyn, mut from_dyn, mut missing) = (vec![], vec![], vec![]);
+    // Columns read: an iterator a field, and a record of their items.
+    let (mut reads, mut items) = (vec![], vec![]);
     for (i, f) in fields.iter().enumerate() {
-        let (ty, name) = (&f.ty, &f.name);
-        match &f.role {
-            Role::Base | Role::Skip => {}
-            Role::Member => {
-                elements.push(quote!(elements.push(<#ty as _p::RootType>::__element(#name));));
-                deps.push(quote!(<#ty as _p::RootType>::__dependencies(out);));
-            }
-            Role::Counter => {
-                elements.push(quote!(elements.push(_p::counter_element::<#ty>(#name));));
-            }
-            Role::Counted { item, .. } => {
-                let count = count_of(i).unwrap_or_default();
-                elements.push(quote!(elements.push(
-                    _p::var_array_element::<#item>(#name, #count, #class, #version)
-                );));
-            }
-            Role::StdString => {
-                elements.push(quote!(elements.push(_p::std_string_element(#name));));
-            }
-        }
-    }
-
-    // Writing: a DynObject member by member, the counters from the arrays.
-    let mut to_dyn = Vec::new();
-    for (i, f) in fields.iter().enumerate() {
-        let (fi, name) = (&f.ident, &f.name);
-        match &f.role {
-            Role::Base => to_dyn.push(quote!(_p::push_base(&mut o, _p::ToDyn::to_dyn(&self.#fi));)),
-            Role::Member | Role::StdString => {
-                to_dyn.push(quote!(o.set(#name, _p::RootType::__to_value(&self.#fi));));
-            }
-            Role::Counter => {
-                let array = fields
-                    .iter()
-                    .enumerate()
-                    .find(|(j, _)| count_of(*j).as_deref() == Some(name.as_str()))
-                    .map(|(_, a)| a.ident.clone());
-                match array {
-                    Some(a) => to_dyn.push(quote!(o.set(#name, _p::count_of(self.#a.len()));)),
-                    None => to_dyn.push(quote!(o.set(#name, _p::RootType::__to_value(&self.#fi));)),
-                }
-            }
-            Role::Counted { .. } => {
-                let _ = i;
-                to_dyn.push(quote!(o.set(#name, _p::scalars_value(&self.#fi));));
-            }
-            Role::Skip => {}
-        }
-        if let Role::StdString = f.role {
-            let ty = &f.ty;
-            to_dyn.push(quote!(let _: fn(&#ty) -> &::std::string::String = |s| s;));
-        }
-    }
-
-    // Reading: by name, missing members zero or empty.
-    let mut from_dyn = Vec::new();
-    let mut missing = Vec::new();
-    for f in &fields {
         let (fi, ty, name) = (&f.ident, &f.ty, &f.name);
-        let read_names: Vec<&str> = core::iter::once(name.as_str())
+        let slot = format_ident!("f{i}");
+        if f.role == Role::Skip {
+            let default = quote!(#fi: ::core::default::Default::default(),);
+            from_dyn.push(default.clone());
+            missing.push(default.clone());
+            items.push(default);
+            continue;
+        }
+        let stored_as: Vec<&str> = core::iter::once(name.as_str())
             .chain(f.aliases.iter().map(String::as_str))
             .collect();
+        let element = quote!(<#ty as _p::Element>);
+        // What is stored: a counter's number is the length of what it
+        // counts, whatever the field says.
+        let mut stored = quote!(&item.#fi);
+        let mut value = quote!(#element::to_value(&self.#fi));
         match &f.role {
-            Role::Base => {
-                let class_of = quote!(<#ty as _p::RootClass>::CLASS_NAME);
-                from_dyn.push(quote!(#fi: _p::base::<#ty>(obj, #class_of)?,));
-                missing.push(quote!(#fi: <#ty as _p::RootType>::__missing(),));
+            Role::Base => record.push(quote!(.base(#element::field_type()))),
+            Role::StdString => {
+                record.push(quote!(.std_string(#name)));
+                checks.push(quote!(let _: fn(&#ident) -> &::std::string::String = |s| &s.#fi;));
             }
-            Role::Member | Role::StdString | Role::Counter => {
-                from_dyn.push(quote!(#fi: _p::field::<#ty>(obj, &[#(#read_names),*])?,));
-                missing.push(quote!(#fi: <#ty as _p::RootType>::__missing(),));
+            Role::Counter(of) => {
+                record.push(quote!(.counter(#name)));
+                checks.push(quote_spanned!(ty.span()=>
+                    let _: fn(&#ident) -> &i32 = |s| &s.#fi;
+                ));
+                let counted = &fields[*of].ident;
+                stored = quote!(&_p::counter(item.#counted.len()));
+                value = quote!(_p::Element::to_value(&_p::counter(self.#counted.len())));
             }
-            Role::Counted { item, .. } => {
-                from_dyn.push(quote!(#fi: _p::counted::<#item>(obj, &[#(#read_names),*])?,));
-                missing.push(quote!(#fi: _p::Vec::new(),));
+            Role::Counted(count) => {
+                record.push(quote!(.counted(#name, #element::field_type(), #count)));
+                // A block, for a struct of several counted fields.
+                checks.push(quote!({
+                    fn counted<T>(_: &::std::vec::Vec<T>) {}
+                    let _: fn(&#ident) = |s| counted(&s.#fi);
+                }));
             }
-            Role::Skip => {
-                from_dyn.push(quote!(#fi: ::core::default::Default::default(),));
-                missing.push(quote!(#fi: ::core::default::Default::default(),));
-            }
+            _ => record.push(quote!(.member(#name, #element::field_type()))),
         }
+        // A counter that is no `i32` is reported by its check alone.
+        let built = if matches!(f.role, Role::Counter(_)) {
+            quote!(i32)
+        } else {
+            quote!(#ty)
+        };
+        slots.push(quote!(#slot: <#built as _p::Element>::Builder));
+        pushes.push(quote!(_p::Builder::push(&mut self.#slot, #stored);));
+        sizes.push(quote!(_p::Builder::bytes(&self.#slot)));
+        takes.push(quote!((#name, _p::Builder::take(&mut self.#slot))));
+        lens.push(quote!(_p::Builder::len(&self.#slot)));
+        counts.push(quote!(out.push(_p::Element::count(&self.#fi));));
+        if f.role == Role::Base {
+            to_dyn.push(quote!(_p::push_base(&mut o, #value);));
+            from_dyn.push(quote!(#fi: _p::base::<#ty>(object)?,));
+        } else {
+            to_dyn.push(quote!(o.set(#name, #value);));
+            from_dyn.push(quote!(#fi: _p::member::<#ty>(object, &[#(#stored_as),*])?,));
+        }
+        missing.push(quote!(#fi: #element::missing(),));
+        reads.push(quote!(let mut #slot = fields.take::<#ty>(&[#(#stored_as),*])?;));
+        items.push(quote!(#fi: match _p::Iterator::next(&mut #slot) {
+            _p::Some(v) => v,
+            _p::None => break,
+        },));
     }
+    let len = &lens[0];
+    let bounds = bounds(
+        fields
+            .iter()
+            .filter(|f| f.role != Role::Skip)
+            .map(|f| &f.ty),
+    );
 
     Ok(quote! {
         #[doc(hidden)]
-        #[allow(non_upper_case_globals, unused_attributes, unused_qualifications, clippy::all, clippy::pedantic)]
+        #[allow(non_upper_case_globals, private_bounds, trivial_bounds, unused_attributes, unused_qualifications, clippy::all, clippy::pedantic)]
         const _: () = {
             #krate
             use _rhizoid::__private as _p;
 
+            /// The columns of the fields.
+            #[derive(Default)]
+            #vis struct #builder where #bounds { #(#slots,)* }
+
             #[automatically_derived]
-            impl _p::RootClass for #ident {
+            impl _p::Builder for #builder where #bounds {
+                type Item = #ident;
+                fn push(&mut self, item: &#ident) {
+                    #(#pushes)*
+                }
+                fn len(&self) -> usize {
+                    #len
+                }
+                fn bytes(&self) -> usize {
+                    0 #(+ #sizes)*
+                }
+                fn take(&mut self) -> _p::Column {
+                    let len = #len;
+                    _p::record_column(#class, len, _p::Vec::from([#(#takes),*]))
+                }
+            }
+
+            #[automatically_derived]
+            impl _p::Element for #ident where #bounds {
+                type Builder = #builder;
+                fn field_type() -> _p::FieldType {
+                    _p::FieldType::Record(
+                        _p::Record::new(#class).version(#version) #(#record)*
+                    )
+                }
+                fn from_column(column: _p::Column) -> _rhizoid::Result<_p::Vec<Self>> {
+                    let mut fields = match _p::records(column, #class)? {
+                        _p::Records::Fields(fields) => fields,
+                        _p::Records::Values(values) => {
+                            let mut out = _p::Vec::with_capacity(values.len());
+                            for value in &values {
+                                out.push(<Self as _p::Element>::from_value(value)?);
+                            }
+                            return _p::Ok(out);
+                        }
+                    };
+                    let len = fields.len();
+                    let mut out = _p::Vec::with_capacity(len);
+                    #(#reads)*
+                    while out.len() < len {
+                        out.push(Self { #(#items)* });
+                    }
+                    _p::Ok(out)
+                }
+                fn to_value(&self) -> _p::Value {
+                    _p::Value::Object(_p::Box::new(_p::ToDyn::to_dyn(self)))
+                }
+                fn from_value(value: &_p::Value) -> _rhizoid::Result<Self> {
+                    _p::object_from(value, #class)
+                }
+                fn missing() -> Self {
+                    Self { #(#missing)* }
+                }
+            }
+
+            #[automatically_derived]
+            impl _p::Row for #ident where #bounds {
+                fn counts(&self, out: &mut _p::Vec<usize>) {
+                    #(#counts)*
+                }
+            }
+
+            #[automatically_derived]
+            impl _p::Root for #ident where #bounds {}
+
+            #[automatically_derived]
+            impl _p::RootClass for #ident where #bounds {
                 const CLASS_NAME: &'static str = #class;
             }
 
             #[automatically_derived]
-            impl _p::RootObject for #ident {
-                const CLASS_VERSION: i16 = #version;
-                const INHERITS_TOBJECT: bool = #(#tobject)||*;
-
-                fn streamer_info() -> _p::Arc<_p::StreamerInfo> {
-                    static INFO: _p::OnceLock<_p::Arc<_p::StreamerInfo>> = _p::OnceLock::new();
-                    _p::Arc::clone(INFO.get_or_init(|| {
-                        let mut elements = _p::Vec::new();
-                        #(#elements)*
-                        let mut bases: _p::Vec<_p::Arc<_p::StreamerInfo>> = _p::Vec::new();
-                        #(#base_infos)*
-                        _p::class_info(#class, #version, elements, &bases)
-                    }))
-                }
-
-                fn __dependencies(out: &mut _p::Vec<_p::Arc<_p::StreamerInfo>>) {
-                    let _ = &out;
-                    #(#deps)*
-                }
-            }
-
-            #[automatically_derived]
-            impl _p::ToDyn for #ident {
+            impl _p::ToDyn for #ident where #bounds {
                 fn to_dyn(&self) -> _p::DynObject {
                     static DESCRIPTIONS: _p::OnceLock<_p::Descriptions> = _p::OnceLock::new();
+                    #(#checks)*
                     let mut o = _p::object(#class, #version);
                     #(#to_dyn)*
                     _p::attach(&mut o, DESCRIPTIONS.get_or_init(_p::descriptions::<Self>));
@@ -481,328 +554,19 @@ fn root_object(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
             }
 
             #[automatically_derived]
-            impl _p::FromDyn for #ident {
-                fn from_dyn(obj: &_p::DynObject) -> _rhizoid::Result<Self> {
-                    _p::expect_class(obj, #class)?;
+            impl _p::FromDyn for #ident where #bounds {
+                fn from_dyn(object: &_p::DynObject) -> _rhizoid::Result<Self> {
+                    _p::expect_class(object, #class)?;
                     _p::Ok(Self { #(#from_dyn)* })
                 }
             }
-
-            #[automatically_derived]
-            impl _p::RootType for #ident {
-                fn __element(name: &str) -> _p::StreamerElement {
-                    _p::object_element::<Self>(name)
-                }
-                fn __to_value(&self) -> _p::Value {
-                    _p::object_value(self)
-                }
-                fn __from_value(v: &_p::Value) -> _rhizoid::Result<Self> {
-                    _p::object_from(v, #class)
-                }
-                fn __missing() -> Self {
-                    Self { #(#missing)* }
-                }
-                fn __dependencies(out: &mut _p::Vec<_p::Arc<_p::StreamerInfo>>) {
-                    out.push(<Self as _p::RootObject>::streamer_info());
-                    <Self as _p::RootObject>::__dependencies(out);
-                }
-            }
-
-            #[automatically_derived]
-            impl _p::VecItem for #ident {
-                fn __item() -> (_p::String, i32) {
-                    (_p::String::from(#class), 61)
-                }
-                fn __vec_value(v: &[Self]) -> _p::Value {
-                    _p::objects_value(v)
-                }
-                fn __vec_from(v: &_p::Value) -> _rhizoid::Result<_p::Vec<Self>> {
-                    _p::objects_from(v, #class)
-                }
-                fn __item_dependencies(out: &mut _p::Vec<_p::Arc<_p::StreamerInfo>>) {
-                    <Self as _p::RootType>::__dependencies(out);
-                }
-            }
-
-            #[automatically_derived]
-            impl _p::BaseTitle for #ident {}
-
-            #[automatically_derived]
-            impl _p::RowField for #ident {
-                type Column = _p::Value;
-                fn __split(_: _p::Vec<_p::Value>) -> _p::Vec<Self> {
-                    _p::Vec::new()
-                }
-                fn __try_split(out: _p::Vec<_p::Value>) -> _rhizoid::Result<_p::Vec<Self>> {
-                    _p::objects_split(&out)
-                }
-                fn __shape() -> _p::Option<_rhizoid::tree::LeafShape> {
-                    _p::Some(_p::object_shape(false))
-                }
-                fn __put(&self, out: &mut _rhizoid::tree::LeafBuffer) {
-                    out.put_object(_p::Value::Object(_p::Box::new(_p::ToDyn::to_dyn(self))));
-                }
-                fn __class() -> _p::Option<_p::ClassSpec> {
-                    _p::Some(_p::ClassSpec::of::<Self>())
-                }
-            }
-
-            #[automatically_derived]
-            impl _p::Alternative for #ident {
-                fn __alternative(
-                    infos: &mut _p::Vec<_p::Arc<_p::StreamerInfo>>,
-                ) -> _p::AlternativeSpec {
-                    _p::class_alternative::<Self>(infos)
-                }
-                fn __alternative_value(&self) -> _p::Value {
-                    _p::Value::Object(_p::Box::new(_p::ToDyn::to_dyn(self)))
-                }
-                fn __from_alternative(value: &_p::Value) -> _rhizoid::Result<Self> {
-                    _p::alternative_object(value)
-                }
-            }
-
-            #[automatically_derived]
-            impl _p::RowItem for #ident {
-                type Column = _p::Value;
-                fn __split_vecs(
-                    out: _p::Vec<_p::Value>,
-                ) -> _rhizoid::Result<_p::Vec<_p::Vec<Self>>> {
-                    _p::object_lists_split(out)
-                }
-                fn __vec_shape() -> _p::Option<_rhizoid::tree::LeafShape> {
-                    _p::Some(_p::object_shape(true))
-                }
-                fn __put_vec(v: &[Self], out: &mut _rhizoid::tree::LeafBuffer) {
-                    out.put_object(_p::Value::List(
-                        v.iter()
-                            .map(|o| _p::Value::Object(_p::Box::new(_p::ToDyn::to_dyn(o))))
-                            .collect(),
-                    ));
-                }
-                fn __item_class() -> _p::Option<_p::ClassSpec> {
-                    _p::Some(_p::ClassSpec::of::<Self>())
-                }
-            }
         };
     })
 }
 
-/// Derives `Row`: one field per column of a tree or an `RNTuple`.
-///
-/// Field attributes: `#[row(rename = "Column_name")]` (default: the
-/// field's name); `#[row(count = "nMuon")]` for a `Vec` written to a tree,
-/// the counter branch it is written with (default `n_` + its name; fields
-/// naming the same counter share it, and must have as many values).
-/// Container attribute `#[row(crate = "path")]`. Field types are
-/// `RowField`s: numbers, `bool`, `[T; N]`, `Vec<T>` of numbers, `String`,
-/// `Value` (read only).
-#[proc_macro_derive(Row, attributes(row))]
-pub fn derive_row(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    match row(&input) {
-        Ok(t) | Err(t) => t.into(),
-    }
-}
-
-#[expect(clippy::too_many_lines, reason = "one generator, read top to bottom")]
-fn row(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
-    let mut errors = Errors::default();
-    let ident = &input.ident;
-    if !input.generics.params.is_empty() {
-        errors.push(
-            input.generics.span(),
-            "#[derive(Row)] does not support generics",
-        );
-    }
-    let Data::Struct(data) = &input.data else {
-        errors.push(ident.span(), "#[derive(Row)] needs a struct");
-        errors.finish()?;
-        return Err(TokenStream2::new());
-    };
-    let Fields::Named(named) = &data.fields else {
-        errors.push(ident.span(), "#[derive(Row)] needs named fields");
-        errors.finish()?;
-        return Err(TokenStream2::new());
-    };
-    let mut krate = None::<LitStr>;
-    for attr in input.attrs.iter().filter(|a| a.path().is_ident("row")) {
-        let parsed = attr.parse_nested_meta(|m| {
-            if m.path.is_ident("crate") {
-                krate = Some(m.value()?.parse()?);
-            } else {
-                errors.push(m.path.span(), "unknown attribute: expected crate");
-                skip_value(&m)?;
-            }
-            Ok(())
-        });
-        if let Err(e) = parsed {
-            errors.0.push(e);
-        }
-    }
-    let mut cols: Vec<(Ident, Type, String)> = Vec::new();
-    let mut counts: Vec<Option<String>> = Vec::new();
-    for f in &named.named {
-        let Some(fi) = f.ident.clone() else { continue };
-        let mut name = fi.to_string().trim_start_matches("r#").to_owned();
-        let mut count = None;
-        for attr in f.attrs.iter().filter(|a| a.path().is_ident("row")) {
-            let parsed = attr.parse_nested_meta(|m| {
-                if m.path.is_ident("rename") {
-                    name = m.value()?.parse::<LitStr>()?.value();
-                } else if m.path.is_ident("count") {
-                    count = Some(m.value()?.parse::<LitStr>()?.value());
-                } else {
-                    errors.push(m.path.span(), "unknown attribute: expected rename or count");
-                    skip_value(&m)?;
-                }
-                Ok(())
-            });
-            if let Err(e) = parsed {
-                errors.0.push(e);
-            }
-        }
-        if cols.iter().any(|(_, _, n)| *n == name) {
-            errors.push(fi.span(), format!("two fields read the column `{name}`"));
-        }
-        cols.push((fi, f.ty.clone(), name));
-        counts.push(count);
-    }
-    if cols.is_empty() {
-        errors.push(ident.span(), "a row needs at least one field");
-    }
-    errors.finish()?;
-
-    let krate = crate_tokens(krate.as_ref());
-    let width = cols.len();
-    let column_names = cols.iter().map(|(_, _, n)| n);
-    let checks = cols
-        .iter()
-        .enumerate()
-        .map(|(i, (_, ty, _))| quote!(#i => _p::row_check::<#ty>(interpretation),));
-    let iters: Vec<Ident> = (0..width).map(|i| format_ident!("__f{i}")).collect();
-    let takes = cols.iter().zip(&iters).map(|((_, ty, _), it)| {
-        quote!(let mut #it = _p::row_field::<#ty>(columns.next().ok_or_else(_p::missing_column)?)?;)
-    });
-    let fills = cols.iter().zip(&iters).map(|((fi, _, _), it)| {
-        quote!(#fi: match #it.next() { _p::Some(v) => v, _p::None => return _p::Ok(out) },)
-    });
-    let shapes = cols
-        .iter()
-        .map(|(_, ty, _)| quote!(<#ty as _p::RowField>::__shape()));
-    let counts = counts.iter().map(|c| {
-        c.as_ref()
-            .map_or_else(|| quote!(_p::None), |c| quote!(_p::Some(#c)))
-    });
-    let classes = cols
-        .iter()
-        .map(|(_, ty, _)| quote!(<#ty as _p::RowField>::__class()));
-    let puts = cols.iter().enumerate().map(|(i, (fi, ty, _))| {
-        quote!(if let _p::Some(b) = out.get_mut(#i) { <#ty as _p::RowField>::__put(&self.#fi, b); })
-    });
-    Ok(quote! {
-        #[doc(hidden)]
-        #[allow(unused_qualifications, clippy::all, clippy::pedantic)]
-        const _: () = {
-            #krate
-            use _rhizoid::__private as _p;
-
-            #[automatically_derived]
-            impl _p::Row for #ident {
-                const __WIDTH: usize = #width;
-                fn __names() -> _p::Vec<&'static str> {
-                    _p::Vec::from([#(#column_names),*])
-                }
-                fn __check(i: usize, interpretation: &_p::Interpretation) -> _p::Result<(), _p::String> {
-                    match i {
-                        #(#checks)*
-                        _ => _p::Err(_p::String::from("no such field")),
-                    }
-                }
-                fn __rows(columns: _p::Vec<_p::Column>) -> _rhizoid::Result<_p::Vec<Self>> {
-                    let mut columns = columns.into_iter();
-                    #(#takes)*
-                    let mut out = _p::Vec::new();
-                    loop {
-                        out.push(Self { #(#fills)* });
-                    }
-                }
-                fn __shapes() -> _p::Vec<_p::Option<_p::LeafShape>> {
-                    _p::Vec::from([#(#shapes),*])
-                }
-                fn __counts() -> _p::Vec<_p::Option<&'static str>> {
-                    _p::Vec::from([#(#counts),*])
-                }
-                fn __classes() -> _p::Vec<_p::Option<_p::ClassSpec>> {
-                    _p::Vec::from([#(#classes),*])
-                }
-                fn __put(&self, out: &mut [_p::LeafBuffer]) {
-                    #(#puts)*
-                }
-            }
-        };
-    })
-}
-
-/// Derives a row field for an enum: a `std::variant` field of an
-/// `RNTuple`, whose alternatives are the enum's variants, in order.
-///
-/// Each variant holds one value: a number, a `bool`, a `String`
-/// (`std::string`), or a type deriving `RootObject`.
-///
-/// ```ignore
-/// #[derive(Variant, Clone, Debug, PartialEq)]
-/// enum Shape {              // std::variant<float, std::string, Hit>
-///     Radius(f32),
-///     Named(String),
-///     Hit(Hit),
-/// }
-/// ```
-#[proc_macro_derive(Variant, attributes(variant))]
-pub fn derive_variant(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    match variant(&input) {
-        Ok(t) | Err(t) => t.into(),
-    }
-}
-
-#[expect(clippy::too_many_lines, reason = "one generator, read top to bottom")]
-fn variant(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
-    let mut errors = Errors::default();
-    let ident = &input.ident;
-    if !input.generics.params.is_empty() {
-        errors.push(
-            input.generics.span(),
-            "#[derive(Variant)] does not support generics",
-        );
-    }
-    let Data::Enum(data) = &input.data else {
-        errors.push(ident.span(), "#[derive(Variant)] needs an enum");
-        errors.finish()?;
-        return Err(TokenStream2::new());
-    };
-    let mut krate = None::<LitStr>;
-    for attr in input.attrs.iter().filter(|a| a.path().is_ident("variant")) {
-        let parsed = attr.parse_nested_meta(|m| {
-            if m.path.is_ident("crate") {
-                krate = Some(m.value()?.parse()?);
-            } else {
-                errors.push(m.path.span(), "unknown attribute: expected crate");
-                skip_value(&m)?;
-            }
-            Ok(())
-        });
-        if let Err(e) = parsed {
-            errors.0.push(e);
-        }
-    }
-    if data.variants.is_empty() {
-        errors.push(
-            ident.span(),
-            "#[derive(Variant)] needs at least one variant",
-        );
-    }
-    let mut alternatives: Vec<(&Ident, &Type)> = Vec::new();
+/// The variants of an enum, and the type of the one value each holds.
+fn alternatives<'a>(data: &'a DataEnum, errors: &mut Errors) -> Vec<(&'a Ident, &'a Type)> {
+    let mut alternatives: Vec<_> = Vec::new();
     for v in &data.variants {
         match &v.fields {
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
@@ -816,108 +580,121 @@ fn variant(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
             ),
         }
     }
+    alternatives
+}
+
+fn variant(
+    ident: &Ident,
+    data: &DataEnum,
+    container: &Container,
+    mut errors: Errors,
+) -> Result<TokenStream2, TokenStream2> {
+    if data.variants.is_empty() {
+        errors.push(ident.span(), "an enum needs at least one variant");
+    }
+    let alternatives = alternatives(data, &mut errors);
     errors.finish()?;
-    let krate = crate_tokens(krate.as_ref());
-    let name = ident.to_string();
-    let count = alternatives.len();
-    let specs = alternatives
-        .iter()
-        .map(|(_, ty)| quote!(<#ty as _p::Alternative>::__alternative(&mut infos)));
-    let inner_specs = alternatives
-        .iter()
-        .map(|(_, ty)| quote!(<#ty as _p::Alternative>::__alternative(infos)));
-    let puts = alternatives.iter().enumerate().map(|(i, (v, ty))| {
-        let index = u32::try_from(i).unwrap_or(u32::MAX);
-        quote!(Self::#v(value) => _p::variant_value(
-            #index,
-            <#ty as _p::Alternative>::__alternative_value(value),
-        ))
-    });
-    let takes = alternatives.iter().enumerate().map(|(i, (v, ty))| {
-        let index = u32::try_from(i).unwrap_or(u32::MAX);
-        quote!(#index => _p::Ok(Self::#v(<#ty as _p::Alternative>::__from_alternative(value)?)))
-    });
+
+    let Container { vis, krate, .. } = container;
+    let builder = format_ident!("{ident}Builder");
+    let (name, count) = (ident.to_string(), alternatives.len());
+    let slots: Vec<Ident> = (0..count).map(|i| format_ident!("f{i}")).collect();
+    let types: Vec<&Type> = alternatives.iter().map(|(_, ty)| *ty).collect();
+    let variants: Vec<&Ident> = alternatives.iter().map(|(v, _)| *v).collect();
+    let tags: Vec<u32> = (1..).take(count).collect();
+    let bounds = bounds(types.iter().copied());
+    let first = types[0];
+    let first_variant = variants[0];
     Ok(quote! {
         #[doc(hidden)]
-        #[allow(unused_qualifications, clippy::all, clippy::pedantic)]
+        #[allow(non_upper_case_globals, private_bounds, trivial_bounds, unused_qualifications, clippy::all, clippy::pedantic)]
         const _: () = {
             #krate
             use _rhizoid::__private as _p;
 
+            /// Which variant each entry is, and a column for each.
+            #[derive(Default)]
+            #vis struct #builder where #bounds {
+                tags: _p::Vec<u32>,
+                #(#slots: <#types as _p::Element>::Builder,)*
+            }
+
             #[automatically_derived]
-            impl _p::RowField for #ident {
-                type Column = _p::Value;
-                fn __split(_: _p::Vec<_p::Value>) -> _p::Vec<Self> {
-                    _p::Vec::new()
-                }
-                fn __try_split(out: _p::Vec<_p::Value>) -> _rhizoid::Result<_p::Vec<Self>> {
-                    let mut entries = _p::Vec::with_capacity(out.len());
-                    for entry in &out {
-                        let (index, value) = _p::variant_parts(entry)?;
-                        entries.push(match index {
-                            #(#takes,)*
-                            other => _p::Err(_p::unknown_alternative(other, #name, #count)),
-                        }?);
+            impl _p::Builder for #builder where #bounds {
+                type Item = #ident;
+                fn push(&mut self, item: &#ident) {
+                    match item {
+                        #(#ident::#variants(value) => {
+                            self.tags.push(#tags);
+                            _p::Builder::push(&mut self.#slots, value);
+                        })*
                     }
-                    _p::Ok(entries)
                 }
-                fn __shape() -> _p::Option<_rhizoid::tree::LeafShape> {
-                    _p::Some(_p::variant_shape())
+                fn len(&self) -> usize {
+                    self.tags.len()
                 }
-                fn __put(&self, out: &mut _rhizoid::tree::LeafBuffer) {
-                    out.put_object(match self {
-                        #(#puts,)*
-                    });
+                fn bytes(&self) -> usize {
+                    12 * self.tags.len() #(+ _p::Builder::bytes(&self.#slots))*
                 }
-                fn __class() -> _p::Option<_p::ClassSpec> {
-                    let mut infos = _p::Vec::new();
-                    let alternatives = _p::Vec::from([#(#specs),*]);
-                    _p::Some(_p::ClassSpec::variant(alternatives, infos))
-                }
-            }
-
-            // A variant among the alternatives of another, and in the
-            // collections, optional values and maps of a row.
-            #[automatically_derived]
-            impl _p::Alternative for #ident {
-                fn __alternative(
-                    infos: &mut _p::Vec<_p::Arc<_p::StreamerInfo>>,
-                ) -> _p::AlternativeSpec {
-                    _p::AlternativeSpec::Variant(_p::Vec::from([#(#inner_specs),*]))
-                }
-                fn __alternative_value(&self) -> _p::Value {
-                    let mut out = _rhizoid::tree::LeafBuffer::default();
-                    <Self as _p::RowField>::__put(self, &mut out);
-                    _p::taken(out)
-                }
-                fn __from_alternative(value: &_p::Value) -> _rhizoid::Result<Self> {
-                    let mut all = <Self as _p::RowField>::__try_split(_p::Vec::from([value.clone()]))?;
-                    all.pop().ok_or_else(|| _p::unknown_alternative(0, #name, #count))
+                fn take(&mut self) -> _p::Column {
+                    _p::tags_column(
+                        &mut self.tags,
+                        _p::Vec::from([#(_p::Builder::take(&mut self.#slots)),*]),
+                    )
                 }
             }
 
             #[automatically_derived]
-            impl _p::RowItem for #ident {
-                type Column = _p::Value;
-                fn __split_vecs(
-                    out: _p::Vec<_p::Value>,
-                ) -> _rhizoid::Result<_p::Vec<_p::Vec<Self>>> {
-                    out.iter()
-                        .map(<_p::Vec<Self> as _p::Alternative>::__from_alternative)
-                        .collect()
+            impl _p::Element for #ident where #bounds {
+                type Builder = #builder;
+                fn field_type() -> _p::FieldType {
+                    _p::FieldType::Variant(_p::Vec::from([
+                        #(<#types as _p::Element>::field_type()),*
+                    ]))
                 }
-                fn __vec_shape() -> _p::Option<_rhizoid::tree::LeafShape> {
-                    _p::Some(_p::typed_shape())
+                fn from_column(column: _p::Column) -> _rhizoid::Result<_p::Vec<Self>> {
+                    let (tags, mut columns) = _p::variants(column, #name)?;
+                    #(let mut #slots = _p::alternative::<#types>(
+                        _p::Iterator::next(&mut columns),
+                    )?;)*
+                    let mut out = _p::Vec::with_capacity(tags.len());
+                    for tag in tags {
+                        let entry = match tag {
+                            #(#tags => _p::Option::map(
+                                _p::Iterator::next(&mut #slots),
+                                Self::#variants,
+                            ),)*
+                            _ => _p::None,
+                        };
+                        match entry {
+                            _p::Some(entry) => out.push(entry),
+                            _p::None => return _p::Err(_p::no_variant(tag, #name, #count)),
+                        }
+                    }
+                    _p::Ok(out)
                 }
-                fn __put_vec(v: &[Self], out: &mut _rhizoid::tree::LeafBuffer) {
-                    out.put_object(_p::Value::List(
-                        v.iter().map(_p::Alternative::__alternative_value).collect(),
-                    ));
+                fn to_value(&self) -> _p::Value {
+                    match self {
+                        #(Self::#variants(value) => _p::Element::to_value(value),)*
+                    }
                 }
-                fn __item_class() -> _p::Option<_p::ClassSpec> {
-                    _p::Some(_p::ClassSpec::of_type::<_p::Vec<Self>>())
+                fn from_value(value: &_p::Value) -> _rhizoid::Result<Self> {
+                    _p::Err(_p::not_a_variant(value, #name))
+                }
+                fn missing() -> Self {
+                    Self::#first_variant(<#first as _p::Element>::missing())
                 }
             }
         };
     })
+}
+
+/// What every field must be. A field that is not one is then an error where
+/// it is declared, and only there.
+fn bounds<'a>(types: impl Iterator<Item = &'a Type>) -> TokenStream2 {
+    let mut out = TokenStream2::new();
+    for ty in types {
+        out.extend(quote_spanned!(ty.span()=> #ty: _p::Element,));
+    }
+    out
 }

@@ -9,10 +9,10 @@ use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{ErrorKind, File, RootObject, Row};
+use rhizoid_io::{ErrorKind, File, Root};
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) }`
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -22,7 +22,7 @@ struct Hit {
 }
 
 /// A class with no base: numbers, arrays, vectors, a string, an object.
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Track", version = 2, rename_all = "root")]
 struct Track {
     pt: f32,
@@ -37,7 +37,7 @@ struct Track {
     hit: Hit,
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
     track: Track,
@@ -207,15 +207,15 @@ fn objects_and_collections_of_objects_round_trip() {
 
 /// The same rows after `Hit` changed.
 mod changed {
-    use rhizoid_io::{RootObject, Row};
+    use rhizoid_io::Root;
 
-    #[derive(RootObject, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     #[root(class = "Hit", version = 2, rename_all = "root")]
     pub(super) struct Hit {
         id: i32,
     }
 
-    #[derive(Row, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     pub(super) struct Event {
         run: i32,
         track: Hit,
@@ -248,39 +248,65 @@ fn an_rntuple_of_records_is_extended() {
     assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
 }
 
-/// What an `RNTuple` has no field for is refused when the writer is made,
-/// naming the member.
+/// A string is a `std::string` in an `RNTuple`, and an array behind a
+/// pointer a `std::vector`, whatever a class stores them as elsewhere.
 #[test]
-fn members_an_rntuple_cannot_hold_are_refused() {
-    #[derive(RootObject, Clone, Debug, PartialEq)]
-    #[root(class = "Titled", version = 1, rename_all = "root")]
-    struct Titled {
-        id: i32,
-        tag: String,
-    }
-    #[derive(Row, Clone, Debug, PartialEq)]
-    struct WithString {
-        item: Titled,
-    }
-    #[derive(RootObject, Clone, Debug, PartialEq)]
+fn strings_and_counted_arrays_have_fields_of_their_own() {
+    #[derive(Root, Clone, Debug, PartialEq)]
     #[root(class = "Counted", version = 1, rename_all = "root")]
     struct Counted {
         n: i32,
         #[root(count = n)]
         pt: Vec<f32>,
+        tag: String,
     }
-    #[derive(Row, Clone, Debug, PartialEq)]
-    struct WithPointer {
+    #[derive(Root, Clone, Debug, PartialEq)]
+    struct Row {
         items: Vec<Counted>,
     }
-    #[derive(RootObject, Clone, Debug, PartialEq)]
+    let dir = Dir::new("counted");
+    let path = dir.0.join("counted.root");
+    let item = |n: i32| Counted {
+        n,
+        pt: (0..n).map(|_| 0.5).collect(),
+        tag: format!("tag {n}"),
+    };
+    let rows: Vec<Row> = (0..20)
+        .map(|i| Row {
+            items: (0..i % 4).map(item).collect(),
+        })
+        .collect();
+    rhizoid_io::create(&path, |f| {
+        let mut nt = f.rntuple::<Row>("a")?;
+        nt.extend(&rows)?;
+        nt.finish()
+    })
+    .expect("create");
+    let nt = File::open(&path).expect("open").rntuple("a").expect("a");
+    let name = |path: &str| nt.find_field(path).expect(path).type_name().to_owned();
+    assert_eq!(name("items"), "std::vector<Counted>");
+    assert_eq!(name("items._0.fPt"), "std::vector<float>");
+    assert_eq!(name("items._0.fTag"), "std::string");
+    let back: Vec<Row> = nt
+        .rows()
+        .expect("rows")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    assert_eq!(back, rows);
+}
+
+/// What an `RNTuple` has no field for is refused when the writer is made,
+/// naming it.
+#[test]
+fn members_an_rntuple_cannot_hold_are_refused() {
+    #[derive(Root, Clone, Debug, PartialEq)]
     #[root(class = "Labelled", version = 1, rename_all = "root")]
     struct Labelled {
         #[root(base)]
         named: Named,
         id: i32,
     }
-    #[derive(Row, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     struct WithNamed {
         item: Labelled,
     }
@@ -288,19 +314,13 @@ fn members_an_rntuple_cannot_hold_are_refused() {
     let dir = Dir::new("refused");
     let path = dir.0.join("refused.root");
     rhizoid_io::create(&path, |f| {
-        for (err, member) in [
-            (f.rntuple::<WithString>("a").map(|_| ()), "fTag"),
-            (f.rntuple::<WithPointer>("b").map(|_| ()), "fPt"),
-            (f.rntuple::<WithNamed>("c").map(|_| ()), "TNamed"),
-        ] {
-            let err = err.expect_err(member);
-            assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
-            assert!(err.to_string().contains(member), "{err}");
-        }
+        let err = f.rntuple::<WithNamed>("c").map(|_| ()).expect_err("TNamed");
+        assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+        assert!(err.to_string().contains("TNamed"), "{err}");
         Ok::<_, rhizoid_io::Error>(())
     })
     .expect("create");
-    // Nothing of them is in the file.
+    // Nothing of it is in the file.
     assert_eq!(File::open(&path).expect("open").keys().count(), 0);
 }
 

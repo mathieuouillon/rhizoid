@@ -141,7 +141,9 @@ fn ours(file: &File, tree: &str, branch: &str) -> Result<Vec<f64>, String> {
         }
         Column::Objects(v) => v.iter().for_each(|x| push_values(x, &mut out)),
         Column::Strings(_) => return Err("strings".into()),
-        _ => return Err("an unknown column".into()),
+        nested => (0..nested.len())
+            .filter_map(|i| nested.get(i))
+            .for_each(|x| push_values(&x, &mut out)),
     }
     Ok(out)
 }

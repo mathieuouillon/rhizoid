@@ -134,7 +134,7 @@ pub(crate) fn column_leaves(c: &Column) -> Option<Vec<Vec<Leaf>>> {
             }
             Column::Strings(s) => entry.push(Leaf::Str(json(s.get(i)?))),
             Column::Objects(v) => leaves(v.get(i)?, &mut entry)?,
-            _ => return None,
+            nested => leaves(&nested.get(i)?, &mut entry)?,
         }
         out.push(entry);
     }

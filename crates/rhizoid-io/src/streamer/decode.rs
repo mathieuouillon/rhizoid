@@ -926,6 +926,21 @@ pub(crate) struct Template<'t> {
 }
 
 impl<'t> CppType<'t> {
+    /// What a collection, not a map, holds.
+    pub(crate) fn items(&self) -> Option<&Self> {
+        match self {
+            Self::Template(t) => match (t.container, t.parts.as_slice()) {
+                (
+                    "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
+                    | "unordered_multiset",
+                    [item],
+                ) => Some(item),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn parse(name: &'t str) -> Self {
         Self::nested(name, 0)
     }

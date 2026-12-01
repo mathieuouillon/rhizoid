@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{
-    Array, Directory, DynObject, ErrorKind, File, FileWriter, Row, UpdateOptions, Value,
+    Array, Directory, DynObject, ErrorKind, File, FileWriter, Root, UpdateOptions, Value,
 };
 
 mod support;
@@ -218,12 +218,12 @@ fn new_classes_join_the_streamer_info() {
     assert_eq!(back.values_flow(), h.values_flow());
 }
 
-#[derive(Row, Debug, PartialEq, Clone)]
+#[derive(Root, Debug, PartialEq, Clone)]
 struct X {
     x: i32,
 }
 
-#[derive(Row)]
+#[derive(Root)]
 struct Y {
     y: f32,
 }
@@ -285,7 +285,7 @@ fn trees_are_extended_as_a_new_cycle() {
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
 }
 
-#[derive(Row, Debug, PartialEq, Clone)]
+#[derive(Root, Debug, PartialEq, Clone)]
 struct Labelled {
     x: i32,
     s: String,

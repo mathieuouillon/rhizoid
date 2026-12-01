@@ -40,7 +40,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Histograms, profiles, graphs, strings | yes |
 | `TF1` | only one that was read |
 | Dynamic objects | any class with a known description |
-| Classes derived with `RootObject` | yes, alone and split in trees |
+| Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
 | Trees and RNTuples from columns typed at run time, and from Arrow | yes |
 | Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
@@ -49,7 +49,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
 | RNTuples: records of user classes, and vectors of them | yes |
-| RNTuples: `std::variant` | yes: an enum deriving `Variant` |
+| RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
 | RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
 | Updates: objects, directories, trees, RNTuples | yes |

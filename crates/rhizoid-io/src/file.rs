@@ -56,6 +56,10 @@ impl ReadLimits {
     }
 }
 
+/// The most bytes values made of a column may take, where the limits of the
+/// file it was read from are not at hand: those of the default limits.
+pub(crate) const DEFAULT_READ_BUDGET: u64 = OBJECTS_PER_READ << 30;
+
 impl Default for ReadLimits {
     fn default() -> Self {
         Self {

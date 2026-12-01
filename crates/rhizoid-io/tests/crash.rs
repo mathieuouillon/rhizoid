@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::{Directory, File, FileOffset, FileWriter, Row, UpdateOptions, WriteAt};
+use rhizoid_io::{Directory, File, FileOffset, FileWriter, Root, UpdateOptions, WriteAt};
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -71,7 +71,7 @@ impl WriteAt for Recorder {
     }
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct X {
     x: i32,
 }

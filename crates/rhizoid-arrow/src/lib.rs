@@ -38,7 +38,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{Field, Fields, Schema, UnionFields};
-use rhizoid_io::columnar::{Column, Interpretation};
+use rhizoid_io::columnar::{Column, FieldType, Record};
 use rhizoid_io::streamer::Scalar;
 use rhizoid_io::tree::{Batch, BatchSize, Chain, Projection, Reader, SyncReadable};
 use rhizoid_io::{Array, DynObject, Error, ErrorKind, RNTuple, Result, Tree, Value};
@@ -96,30 +96,108 @@ fn list(offsets: &[usize], values: ArrayRef, nulls: Option<NullBuffer>) -> Resul
     ))
 }
 
-/// A column as an Arrow array, one element per entry.
+/// A column as an Arrow array, one element per entry: a list of anything as
+/// a list, a record as a struct (its base classes' fields among its own),
+/// a variant as a dense union.
 ///
 /// # Errors
 ///
 /// `Unsupported` for decoded objects whose values do not share one Arrow
 /// type (maps with keys and values of different types, undecoded members).
 pub fn to_arrow(column: &Column) -> Result<ArrayRef> {
+    let fixed = |len: usize, values: ArrayRef| -> Result<ArrayRef> {
+        let field = Arc::new(Field::new("item", values.data_type().clone(), false));
+        let size = i32::try_from(len).map_err(|_| unsupported("fixed arrays longer than 2^31"))?;
+        Ok(Arc::new(
+            FixedSizeListArray::try_new(field, size, values, None).map_err(|e| arrow_error(&e))?,
+        ))
+    };
     match column {
         Column::Values(a) => Ok(array_to_arrow(a)),
-        Column::Fixed { len, values } => {
-            let values = array_to_arrow(values);
-            let field = Arc::new(Field::new("item", values.data_type().clone(), false));
-            let size =
-                i32::try_from(*len).map_err(|_| unsupported("fixed arrays longer than 2^31"))?;
-            Ok(Arc::new(
-                FixedSizeListArray::try_new(field, size, values, None)
-                    .map_err(|e| arrow_error(&e))?,
-            ))
-        }
+        Column::Fixed { len, values } => fixed(*len, array_to_arrow(values)),
         Column::Jagged { offsets, values } => list(offsets, array_to_arrow(values), None),
-        Column::Strings(s) => Ok(Arc::new(StringArray::from_iter_values(s))),
+        Column::Strings(s) => Ok(Arc::new(StringArray::from_iter_values(s.iter()))),
         Column::Objects(v) => values_to_arrow(v),
+        Column::List { offsets, items } => list(offsets, to_arrow(items)?, None),
+        Column::Array { len, items } => fixed(*len, to_arrow(items)?),
+        Column::Struct { len, fields, .. } => record_to_arrow(*len, fields),
+        Column::Union { tags, alternatives } => variant_to_arrow(tags, alternatives),
         _ => Err(unsupported("this kind of column")),
     }
+}
+
+/// The fields of a record, those of its base classes among them but for
+/// the `TObject` part (as uproot does).
+fn flattened<'c>(fields: &'c [(String, Column)], out: &mut Vec<(&'c str, &'c Column)>) {
+    for (field, column) in fields {
+        match column {
+            Column::Struct { name, .. } if field.starts_with(":_") && name == "TObject" => {}
+            Column::Struct { fields, .. } if field.starts_with(":_") => flattened(fields, out),
+            column => out.push((field, column)),
+        }
+    }
+}
+
+/// Records, as a struct array.
+fn record_to_arrow(len: usize, fields: &[(String, Column)]) -> Result<ArrayRef> {
+    let mut all = Vec::new();
+    flattened(fields, &mut all);
+    if all.is_empty() {
+        return Ok(Arc::new(StructArray::new_empty_fields(len, None)));
+    }
+    let arrays: Vec<ArrayRef> = all
+        .iter()
+        .map(|(_, column)| to_arrow(column))
+        .collect::<Result<_>>()?;
+    let fields: Vec<Field> = all
+        .iter()
+        .zip(&arrays)
+        .map(|((name, _), array)| Field::new(*name, array.data_type().clone(), true))
+        .collect();
+    Ok(Arc::new(
+        StructArray::try_new(Fields::from(fields), arrays, None).map_err(|e| arrow_error(&e))?,
+    ))
+}
+
+/// Variants, as a dense union with a child for each alternative (`_0`,
+/// `_1`, …), and one of nulls for the entries that hold nothing.
+fn variant_to_arrow(tags: &[u32], alternatives: &[Column]) -> Result<ArrayRef> {
+    let mut children: Vec<ArrayRef> = alternatives.iter().map(to_arrow).collect::<Result<_>>()?;
+    let mut names: Vec<String> = (0..children.len()).map(|i| format!("_{i}")).collect();
+    let empty = tags.iter().filter(|&&tag| tag == 0).count();
+    let nothing = children.len();
+    if empty > 0 {
+        children.push(Arc::new(NullArray::new(empty)));
+        names.push("null".to_owned());
+    }
+    let mut next = vec![0i32; children.len()];
+    let (mut ids, mut offsets) = (Vec::new(), Vec::new());
+    for &tag in tags {
+        let child = match tag.checked_sub(1) {
+            Some(alternative) => usize::try_from(alternative).unwrap_or(usize::MAX),
+            None => nothing,
+        };
+        let at = next
+            .get_mut(child)
+            .ok_or_else(|| unsupported("a variant of no alternative"))?;
+        ids.push(i8::try_from(child).map_err(|_| unsupported("a union of more than 127 kinds"))?);
+        offsets.push(*at);
+        *at = at
+            .checked_add(1)
+            .ok_or_else(|| unsupported("a union child of more than 2^31 values"))?;
+    }
+    let fields = UnionFields::try_new(
+        (0..children.len()).map(|i| i8::try_from(i).unwrap_or(i8::MAX)),
+        names
+            .iter()
+            .zip(&children)
+            .map(|(name, child)| Field::new(name, child.data_type().clone(), true)),
+    )
+    .map_err(|e| arrow_error(&e))?;
+    Ok(Arc::new(
+        UnionArray::try_new(fields, ids.into(), Some(offsets.into()), children)
+            .map_err(|e| arrow_error(&e))?,
+    ))
 }
 
 /// The members of an object, flattened through its bases, leaving out the
@@ -452,14 +530,46 @@ fn array_from_arrow(a: &dyn arrow_array::Array) -> Result<Array> {
     values.ok_or_else(|| unsupported(format!("Arrow type {}", a.data_type())))
 }
 
-/// An Arrow array as a column to write: numbers and booleans, lists and
-/// fixed-size lists of them, and strings. The inverse of [`to_arrow`] for
-/// the columns a [`ColumnWriter`](rhizoid_io::tree::ColumnWriter) takes.
+/// The offsets of a list, counted from its first value, and the values.
+fn unlisted<O: TryInto<i64> + Copy>(
+    raw: &[O],
+    values: &ArrayRef,
+) -> Result<(Vec<usize>, ArrayRef)> {
+    let bad = || unsupported("list offsets that are negative");
+    let offsets = raw
+        .iter()
+        .map(|&o| {
+            let o: i64 = o.try_into().map_err(|_| bad())?;
+            usize::try_from(o).map_err(|_| bad())
+        })
+        .collect::<Result<Vec<usize>>>()?;
+    // The values a sliced list refers to start at its first offset.
+    let base = offsets.first().copied().unwrap_or(0);
+    let len = offsets.last().copied().unwrap_or(base) - base;
+    let offsets = offsets.into_iter().map(|o| o - base).collect();
+    Ok((offsets, values.slice(base, len)))
+}
+
+/// Items of any type as the items of lists.
+fn lists(offsets: Vec<usize>, items: &dyn arrow_array::Array) -> Result<Column> {
+    Ok(match from_arrow(items)? {
+        Column::Values(values) => Column::Jagged { offsets, values },
+        items => Column::List {
+            offsets,
+            items: Box::new(items),
+        },
+    })
+}
+
+/// An Arrow array as a column to write: numbers and booleans, strings, and
+/// lists, fixed-size lists, maps and structs of these, to any depth. The
+/// inverse of [`to_arrow`] for the columns a
+/// [`ColumnWriter`](rhizoid_io::tree::ColumnWriter) takes.
 ///
 /// # Errors
 ///
 /// `Unsupported` for nulls (a ROOT column has a value for each entry) and
-/// for other types: structs, lists of lists, dictionaries, dates.
+/// for other types: unions, dictionaries, dates.
 pub fn from_arrow(array: &dyn arrow_array::Array) -> Result<Column> {
     use arrow_schema::DataType as T;
     if array.null_count() > 0 {
@@ -468,65 +578,49 @@ pub fn from_arrow(array: &dyn arrow_array::Array) -> Result<Column> {
         ));
     }
     let any = array.as_any();
-    let offsets = |raw: Vec<Option<usize>>| -> Result<Vec<usize>> {
-        raw.into_iter()
-            .map(|o| o.ok_or_else(|| unsupported("list offsets that are negative")))
-            .collect()
-    };
     match array.data_type() {
-        T::Utf8 => any.downcast_ref::<StringArray>().map(|s| {
-            Ok(Column::Strings(
-                (0..s.len()).map(|i| s.value(i).to_owned()).collect(),
-            ))
-        }),
+        T::Utf8 => any
+            .downcast_ref::<StringArray>()
+            .map(|s| Ok(Column::Strings((0..s.len()).map(|i| s.value(i)).collect()))),
         T::LargeUtf8 => any
             .downcast_ref::<arrow_array::LargeStringArray>()
-            .map(|s| {
-                Ok(Column::Strings(
-                    (0..s.len()).map(|i| s.value(i).to_owned()).collect(),
-                ))
-            }),
+            .map(|s| Ok(Column::Strings((0..s.len()).map(|i| s.value(i)).collect()))),
         T::List(_) => any.downcast_ref::<ListArray>().map(|l| {
-            // The values a sliced list refers to start at its first offset.
-            let raw: Vec<i32> = l.value_offsets().to_vec();
-            let base = raw.first().copied().unwrap_or(0);
-            let values = l.values().slice(
-                usize::try_from(base).unwrap_or(0),
-                usize::try_from(raw.last().copied().unwrap_or(base) - base).unwrap_or(0),
-            );
-            Ok(Column::Jagged {
-                offsets: offsets(
-                    raw.iter()
-                        .map(|&o| usize::try_from(o - base).ok())
-                        .collect(),
-                )?,
-                values: array_from_arrow(values.as_ref())?,
-            })
+            let (offsets, values) = unlisted(l.value_offsets(), l.values())?;
+            lists(offsets, values.as_ref())
         }),
         T::LargeList(_) => any.downcast_ref::<LargeListArray>().map(|l| {
-            let raw: Vec<i64> = l.value_offsets().to_vec();
-            let base = raw.first().copied().unwrap_or(0);
-            let values = l.values().slice(
-                usize::try_from(base).unwrap_or(0),
-                usize::try_from(raw.last().copied().unwrap_or(base) - base).unwrap_or(0),
-            );
-            Ok(Column::Jagged {
-                offsets: offsets(
-                    raw.iter()
-                        .map(|&o| usize::try_from(o - base).ok())
-                        .collect(),
-                )?,
-                values: array_from_arrow(values.as_ref())?,
-            })
+            let (offsets, values) = unlisted(l.value_offsets(), l.values())?;
+            lists(offsets, values.as_ref())
         }),
         T::FixedSizeList(_, n) => any.downcast_ref::<FixedSizeListArray>().map(|l| {
             let len = usize::try_from(*n).map_err(|_| unsupported("a negative list size"))?;
             // A fixed-size list holds exactly its own values, sliced or not.
-            let values = l.values();
-            Ok(Column::Fixed {
-                len,
-                values: array_from_arrow(values.as_ref())?,
+            Ok(match from_arrow(l.values().as_ref())? {
+                Column::Values(values) => Column::Fixed { len, values },
+                items => Column::Array {
+                    len,
+                    items: Box::new(items),
+                },
             })
+        }),
+        T::Struct(_) => any.downcast_ref::<StructArray>().map(|s| {
+            let fields = s
+                .fields()
+                .iter()
+                .zip(s.columns())
+                .map(|(field, column)| Ok((field.name().clone(), from_arrow(column.as_ref())?)))
+                .collect::<Result<_>>()?;
+            Ok(Column::Struct {
+                name: String::new(),
+                len: s.len(),
+                fields,
+            })
+        }),
+        T::Map(..) => any.downcast_ref::<arrow_array::MapArray>().map(|m| {
+            let entries: ArrayRef = Arc::new(m.entries().clone());
+            let (offsets, pairs) = unlisted(m.value_offsets(), &entries)?;
+            lists(offsets, pairs.as_ref())
         }),
         _ => Some(array_from_arrow(array).map(Column::Values)),
     }
@@ -593,49 +687,68 @@ pub fn from_record_batch(batch: &RecordBatch) -> Result<Batch> {
 /// # Errors
 ///
 /// `Unsupported` for a field of a type [`from_arrow`] does not take.
-pub fn fields_of(schema: &Schema) -> Result<Vec<(String, Interpretation)>> {
-    use arrow_schema::DataType as T;
-    fn scalar(t: &T) -> Option<Scalar> {
-        Some(match t {
-            T::Boolean => Scalar::Bool,
-            T::Int8 => Scalar::I8,
-            T::UInt8 => Scalar::U8,
-            T::Int16 => Scalar::I16,
-            T::UInt16 => Scalar::U16,
-            T::Int32 => Scalar::I32,
-            T::UInt32 => Scalar::U32,
-            T::Int64 => Scalar::I64,
-            T::UInt64 => Scalar::U64,
-            T::Float32 => Scalar::F32,
-            T::Float64 => Scalar::F64,
-            _ => return None,
-        })
-    }
+pub fn fields_of(schema: &Schema) -> Result<Vec<(String, FieldType)>> {
     schema
         .fields()
         .iter()
         .map(|field| {
-            let how = match field.data_type() {
-                T::Utf8 | T::LargeUtf8 => Some(Interpretation::Strings),
-                T::List(item) | T::LargeList(item) => scalar(item.data_type())
-                    .map(|scalar| Interpretation::Jagged { scalar, inner: 1 }),
-                T::FixedSizeList(item, n) => scalar(item.data_type()).and_then(|scalar| {
-                    Some(Interpretation::FixedArray {
-                        scalar,
-                        len: usize::try_from(*n).ok().filter(|&n| n > 0)?,
-                    })
-                }),
-                other => scalar(other).map(Interpretation::Primitive),
-            };
-            how.map(|i| (field.name().clone(), i)).ok_or_else(|| {
-                unsupported(format!(
-                    "column `{}` of Arrow type {}",
-                    field.name(),
-                    field.data_type()
-                ))
-            })
+            field_type(field.data_type())
+                .map(|ty| (field.name().clone(), ty))
+                .ok_or_else(|| {
+                    unsupported(format!(
+                        "column `{}` of Arrow type {}",
+                        field.name(),
+                        field.data_type()
+                    ))
+                })
         })
         .collect()
+}
+
+/// The type a column of an Arrow type is written as, if it can be.
+fn field_type(t: &arrow_schema::DataType) -> Option<FieldType> {
+    use arrow_schema::DataType as T;
+    let scalar = |s: Scalar| Some(FieldType::Scalar(s));
+    match t {
+        T::Boolean => scalar(Scalar::Bool),
+        T::Int8 => scalar(Scalar::I8),
+        T::UInt8 => scalar(Scalar::U8),
+        T::Int16 => scalar(Scalar::I16),
+        T::UInt16 => scalar(Scalar::U16),
+        T::Int32 => scalar(Scalar::I32),
+        T::UInt32 => scalar(Scalar::U32),
+        T::Int64 => scalar(Scalar::I64),
+        T::UInt64 => scalar(Scalar::U64),
+        T::Float32 => scalar(Scalar::F32),
+        T::Float64 => scalar(Scalar::F64),
+        T::Utf8 | T::LargeUtf8 => Some(FieldType::String),
+        T::List(item) | T::LargeList(item) => {
+            Some(FieldType::Vec(Box::new(field_type(item.data_type())?)))
+        }
+        T::FixedSizeList(item, n) => Some(FieldType::Array {
+            len: usize::try_from(*n).ok().filter(|&n| n > 0)?,
+            item: Box::new(field_type(item.data_type())?),
+        }),
+        // Arrow names no type of its own for a struct.
+        T::Struct(fields) => fields
+            .iter()
+            .try_fold(Record::new(""), |record, field| {
+                Some(record.member(field.name(), field_type(field.data_type())?))
+            })
+            .map(FieldType::Record),
+        T::Map(entries, ordered) => match entries.data_type() {
+            T::Struct(pair) => match pair.as_ref() {
+                [key, value] => Some(FieldType::Map {
+                    key: Box::new(field_type(key.data_type())?),
+                    value: Box::new(field_type(value.data_type())?),
+                    ordered: *ordered,
+                }),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Record batches, read on demand from a reader of a [`Tree`], an
@@ -854,12 +967,7 @@ mod tests {
 
     #[test]
     fn strings_become_utf8() {
-        let a = to_arrow(&Column::Strings(vec![
-            String::new(),
-            "é".into(),
-            "long".repeat(100),
-        ]))
-        .expect("strings");
+        let a = to_arrow(&Column::Strings(["", "é", &"long".repeat(100)].into())).expect("strings");
         assert_eq!(a.data_type(), &DataType::Utf8);
         let s = downcast::<StringArray>(&a);
         assert_eq!((s.value(0), s.value(1)), ("", "é"));

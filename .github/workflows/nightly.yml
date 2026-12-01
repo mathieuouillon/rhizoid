@@ -278,7 +278,7 @@ jobs:
           if [ -z "$latest" ]; then echo "no release tag yet"; exit 0; fi
           git diff "$latest"... -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
           if [ ! -s changed.diff ]; then echo "no library code changed since $latest"; exit 0; fi
-          cargo mutants --workspace --in-diff changed.diff --jobs 2 --no-shuffle
+          cargo mutants --workspace --all-features --in-diff changed.diff --jobs 2 --no-shuffle
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

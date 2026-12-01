@@ -23,7 +23,7 @@
 | **Objects** | Any object reads through the class descriptions stored in the file. Histograms (TH1/TH2/TH3 of every cell type), profiles, graphs, `TF1`, `TNamed` and `TObjString` read and write as data models, like uproot's. |
 | **Trees** | Branches read typed or untyped, flat or split (`std::vector`, `TClonesArray`s, maps, whole objects), with branch projection, entry selection, parallel batches and Arrow output. |
 | **`RNTuple`** | Every column type and encoding of format 1.0, read typed or untyped, and written from typed rows. |
-| **Your types** | `#[derive(Row)]` reads and writes typed rows; `#[derive(RootObject)]` writes a struct with its own class description, which ROOT reads with its dictionary. |
+| **Your types** | `#[derive(Root)]` makes a struct a row of trees and `RNTuple`s, and a class with its own description, which ROOT reads with its dictionary. An enum is a `std::variant`. |
 | **Remote and async** | HTTP(S), XRootD (`root://`, in pure Rust) and object stores (S3, GCS, Azure), synchronously or with `async`/`.await`; WASM and the browser through `fetch`. |
 | **Compression** | Every codec ROOT writes, read and written in pure Rust: zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm. |
 | **Updates** | Adds objects, subdirectories, trees and their new entries to a file all or nothing: a crash leaves the old file or the new one. |
@@ -73,12 +73,12 @@ fn main() -> rhizoid_io::Result<()> {
 Or whole rows, to read and to write:
 
 ```rust,no_run
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: i32,
-    #[row(rename = "Muon_pt", count = "nMuon")]
+    #[root(rename = "Muon_pt", count = "nMuon")]
     pt: Vec<f32>,
 }
 
@@ -154,7 +154,7 @@ rhizoid scan data.root:Events -b MET_pt,Muon_pt -n 5  # a tree or an RNTuple
 | [`rhizoid-object-store`](crates/rhizoid-object-store) | files in S3, GCS, Azure and other object stores |
 | [`rhizoid-cli`](crates/rhizoid-cli) | the `rhizoid` command |
 | [`rhizoid-source`](crates/rhizoid-source) | stable byte-source traits (`ReadAt`, `WriteAt`, …) |
-| [`rhizoid-derive`](crates/rhizoid-derive) | the derive macros, re-exported by `rhizoid-io` |
+| [`rhizoid-derive`](crates/rhizoid-derive) | the derive macro, re-exported by `rhizoid-io` |
 
 ## Checked against ROOT and uproot
 

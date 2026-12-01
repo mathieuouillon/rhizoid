@@ -53,7 +53,8 @@ flowchart TB
 | `tree` | trees: branches, baskets, selections, readers, writers, split objects |
 | `ntuple` | RNTuples: envelopes, pages, fields, reader, writer |
 | `columnar` | what both give: columns and column types |
-| `user` | the traits behind the derives |
+| `element` | what a Rust type is in a file: its field type, the builder of its column, how it reads back |
+| `class` | class descriptions made of field types |
 | `write` | creating and updating files |
 | `io` | sources and adapters, HTTP, XRootD |
 | `asynchronous` | async handles over the same decoders |

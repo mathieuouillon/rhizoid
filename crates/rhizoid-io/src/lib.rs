@@ -14,21 +14,22 @@
 //!   strings), read with [`File::get`] and written with
 //!   [`FileWriter::put`]. Like uproot's, they hold what the file stores and
 //!   do not fill or compute.
-//! - **User classes**: `#[derive(RootObject)]` gives a struct its own class
-//!   description (checksum included, as ROOT computes it); it is written
-//!   with it and read back from any version of the class, by member name
-//!   ([`RootObject`](trait@RootObject)).
-//! - **Typed rows**: `#[derive(Row)]`, or a tuple, reads a tree or an
-//!   `RNTuple` entry by entry (`tree.rows::<Event>()`), and writes a flat
-//!   `TTree` ([`FileWriter::tree`], [`tree::TreeWriter`]) or an `RNTuple`
-//!   ([`FileWriter::rntuple`], [`ntuple::RNTupleWriter`]): numbers, `bool`,
-//!   fixed arrays, variable-size arrays, strings, laid out as ROOT lays
-//!   them out. In trees, a field of a `#[derive(RootObject)]` class, or a
-//!   `Vec` of one, is a split branch (`TBranchElement`), written as ROOT
-//!   splits it and read back whole.
+//! - **Your types**: `#[derive(Root)]`, the one derive, makes a struct or
+//!   an enum something a file stores ([`Root`](trait@Root)). A struct is a
+//!   class with its own description (checksum included, as ROOT computes
+//!   it), written alone ([`FileWriter::put`]) or as a field, and read back
+//!   from any version of the class, by member name; and it is a row, with a
+//!   branch or a field for each member. An enum is a `std::variant`.
+//! - **Rows**: a struct, or a tuple, reads a tree or an `RNTuple` entry by
+//!   entry (`tree.rows::<Event>()`), and writes a `TTree`
+//!   ([`FileWriter::tree`], [`tree::TreeWriter`]) or an `RNTuple`
+//!   ([`FileWriter::rntuple`], [`ntuple::RNTupleWriter`]), laid out as ROOT
+//!   lays them out. What a field can be is an [`Element`]: numbers, `bool`,
+//!   strings, arrays, lists, optional values, maps, sets, tuples and your
+//!   types, nested to any depth in an `RNTuple`.
 //!
 //! - **Trees**: [`File::tree`] opens a `TTree`; [`tree`] reads its branches
-//!   (flat or split objects) into typed vectors or untyped
+//!   (flat or split objects) into typed vectors or untyped, nested
 //!   [`columnar::Column`]s, over any [`tree::EntrySelection`], several at a
 //!   time with [`Tree::reader`].
 //! - **`RNTuple`s**: [`File::rntuple`] opens one; [`ntuple`] reads its
@@ -84,8 +85,7 @@
 //!
 //! # Crate features
 //!
-//! - `derive` (default): `#[derive(RootObject)]` and `#[derive(Row)]`
-//!   (crate `rhizoid-derive`).
+//! - `derive` (default): `#[derive(Root)]` (crate `rhizoid-derive`).
 //! - `rayon`: `tree::TreeReaderBuilder::par_batches`, batches read in
 //!   parallel on the caller's rayon pool; `RNTuple` pages compressed in
 //!   parallel when written.
@@ -119,16 +119,17 @@
 
 #[cfg(feature = "async")]
 pub mod asynchronous;
+mod class;
 pub mod columnar;
 mod compress;
 mod core;
+mod element;
 mod file;
 pub mod io;
 pub mod ntuple;
 pub mod objects;
 pub mod streamer;
 pub mod tree;
-mod user;
 mod write;
 
 #[cfg(feature = "_fuzz")]
@@ -148,30 +149,21 @@ pub use crate::compress::{Algorithm, Compression};
 pub use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 pub use crate::core::header::FileHeader;
 pub use crate::core::time::{Datime, Uuid};
+pub use crate::element::{__private, Element, Root, Row};
 pub use crate::file::{
     CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness, Walk,
 };
 pub use crate::ntuple::RNTuple;
 pub use crate::streamer::{Array, DynObject, FromDyn, RootClass, ToDyn, Value};
 pub use crate::tree::Tree;
-pub use crate::user::{
-    __private, Alternative, CountType, RootObject, RootScalar, RootType, Row, RowField, VecItem,
-};
 pub use crate::write::{
     DirWriter, FileWriter, UpdateOptions, WriteOptions, compact, create, update,
 };
-/// `#[derive(RootObject)]`: a user class, read and written with its own
-/// description; see [`RootObject`](trait@RootObject).
+/// `#[derive(Root)]`: a struct or an enum stored in a file. A struct is a
+/// row of a tree or an `RNTuple`, a record inside another, and a class (see
+/// [`Root`](trait@Root)); an enum is a `std::variant`.
 #[cfg(feature = "derive")]
-pub use rhizoid_derive::RootObject;
-/// `#[derive(Row)]`: a typed row of a tree or an `RNTuple`; see
-/// [`Row`](trait@Row).
-#[cfg(feature = "derive")]
-pub use rhizoid_derive::Row;
-/// `#[derive(Variant)]`: an enum as a `std::variant` field of an
-/// `RNTuple`; each of its variants holds one [`Alternative`].
-#[cfg(feature = "derive")]
-pub use rhizoid_derive::Variant;
+pub use rhizoid_derive::Root;
 
 /// The examples of the repository's README, of this crate's and of
 /// `rhizoid-derive`'s (which cannot use `rhizoid-io` itself), compiled and

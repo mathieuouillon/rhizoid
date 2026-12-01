@@ -11,15 +11,15 @@ The same row type writes both, so a conversion is a loop:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{Compression, File, Row, WriteOptions};
+use rhizoid_io::{Compression, File, Root, WriteOptions};
 
-#[derive(Row, PartialEq, Debug)]
+#[derive(Root, PartialEq, Debug)]
 struct Event {
     b: bool,
     i32: i32,
     f64: f64,
     xyz: [f32; 3],
-    #[row(count = "njet_pt")]
+    #[root(count = "njet_pt")]
     jet_pt: Vec<f32>,
 }
 

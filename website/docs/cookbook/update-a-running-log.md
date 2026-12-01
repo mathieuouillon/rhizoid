@@ -12,9 +12,9 @@ whenever it opens the file.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Row, WriteOptions};
+use rhizoid_io::{File, Root, WriteOptions};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Sample { time: u64, temperature: f32 }
 
 fn append(path: &str, samples: &[Sample]) -> rhizoid_io::Result<()> {

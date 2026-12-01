@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::Named;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, Row};
+use rhizoid_io::{ErrorKind, File, Root};
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
-    #[row(count = "n")]
+    #[root(count = "n")]
     pt: Vec<f64>,
 }
 

@@ -248,7 +248,7 @@ jobs:
 
   # The public API against the latest release tag: no breaking change
   # since the last release. One exception, which ends by itself: the API
-  # was revised after v1.2.3 (see CHANGELOG.md, "The API, revised"), so
+  # was revised after v1.4.1 (see CHANGELOG.md, "One way"), so
   # against that tag the change is checked as a major one. The release
   # after it becomes the baseline, and breaking changes are refused again.
   semver:
@@ -265,7 +265,7 @@ jobs:
           if [ -n "$latest" ]; then
             echo "baseline: $latest"
             cargo install cargo-semver-checks --locked
-            if [ "$latest" = "v1.2.3" ]; then
+            if [ "$latest" = "v1.4.1" ]; then
               cargo semver-checks --workspace --baseline-rev "$latest" --release-type major
             else
               cargo semver-checks --workspace --baseline-rev "$latest"

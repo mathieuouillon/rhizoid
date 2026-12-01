@@ -36,13 +36,14 @@ assert_eq!(rows, 1001);
 | `x[3]` | `FixedSizeList` |
 | `x[n]`, `vector<T>` | `List`, or `LargeList` beyond 2³¹ values |
 | strings | `Utf8` |
-| objects | `Struct`, without the `TObject` part |
-| collections of objects | `List` of `Struct` |
+| records, objects | `Struct`, without the `TObject` part; base classes' members are its own |
+| collections of anything | `List`, or `LargeList` |
 | pairs, tuples, map entries | `Struct` of `_0`, `_1`, … |
 | variants | dense `Union` |
 | undecoded members | `Binary` |
 
-The types of objects are inferred from the values in the batch.
+Nested columns keep their types whatever the values. The types of objects decoded one
+by one are inferred from the values in the batch.
 
 ## One column
 
@@ -144,9 +145,10 @@ assert_eq!(rhizoid_io::File::open("from_arrow.root")?.tree("Events")?.len(), 3);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Numbers and booleans, lists and fixed-size lists of them, and strings are written.
-Nulls are refused (`Unsupported`): a ROOT column has a value for each entry. So are
-structs, lists of lists, dictionaries and dates.
+Numbers, booleans and strings are written, and lists, fixed-size lists, structs and
+maps of these, to any depth: as far as the [tree or the `RNTuple`](../reference/types.md#fieldtype)
+has them. Nulls are refused (`Unsupported`): a ROOT column has a value for each entry.
+So are dictionaries and dates.
 
 ## Versions
 

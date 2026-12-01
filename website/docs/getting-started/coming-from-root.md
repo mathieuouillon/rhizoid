@@ -54,7 +54,7 @@ files are of course unchanged (`TH1D`, `fEntries`).
 | `Float_t x[3]` | `x[3]/F` | `[f32; 3]` |
 | `Float_t x[n]`, `std::vector<float>` | `x[n]/F` | `Jagged<f32>` (in rows, `Vec<f32>`) |
 | `char*`, `TString`, `std::string` | `/C` | `String` |
-| a class, nested vectors, maps | – | `Value` (in rows, your `RootObject` type) |
+| a class, nested vectors, maps | – | `Value` (in rows, your type that derives `Root`, or `Vec`, `BTreeMap`, …) |
 
 Types are not converted when a branch is read: a `/F` branch is an `f32`, and
 asking for `f64` is an error. That is deliberate. Convert once you have it.

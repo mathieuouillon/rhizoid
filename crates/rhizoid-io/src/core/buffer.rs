@@ -203,6 +203,11 @@ impl<'a> RBuffer<'a> {
     /// Reads a ROOT string: one length byte, or 255 followed by an `i32`
     /// length. Invalid UTF-8 is replaced, as names are nearly always ASCII.
     pub(crate) fn read_string(&mut self) -> Result<String> {
+        Ok(String::from_utf8_lossy(self.read_string_bytes()?).into_owned())
+    }
+
+    /// The bytes of a ROOT string.
+    pub(crate) fn read_string_bytes(&mut self) -> Result<&'a [u8]> {
         let n = self.read_u8()?;
         let len = if n == 255 {
             usize::try_from(self.read_len32("string length")?)
@@ -210,8 +215,7 @@ impl<'a> RBuffer<'a> {
         } else {
             usize::from(n)
         };
-        let bytes = self.take(len)?;
-        Ok(String::from_utf8_lossy(bytes).into_owned())
+        self.take(len)
     }
 }
 

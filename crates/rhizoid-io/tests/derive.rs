@@ -1,15 +1,15 @@
-//! User classes with `#[derive(RootObject)]`, against twins compiled
+//! User classes with `#[derive(Root)]`, against twins compiled
 //! by ROOT (`tests/cross/user_classes.C`): the same description, checksum
 //! included; ROOT's objects read; ours read back, and (with `RHIZOID_ROOT`)
 //! read by ROOT with its dictionary, without a warning; schema evolution
-//! between versions. Typed rows with `#[derive(Row)]` and tuples.
+//! between versions. Typed rows with `#[derive(Root)]` and tuples.
 
 #![cfg(feature = "derive")]
 
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{File, RootObject, Row};
+use rhizoid_io::{File, Root};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -18,7 +18,7 @@ fn data(name: &str) -> PathBuf {
 }
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) }`
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -28,7 +28,7 @@ struct Hit {
 }
 
 /// The twin of `UserEvent` (version 3).
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "UserEvent", version = 3, rename_all = "root")]
 struct UserEvent {
     #[root(base)]
@@ -88,6 +88,7 @@ fn descriptions_are_root_s() {
     let file = File::open(data("root_user.root")).expect("open");
     let theirs = file.streamer_infos().expect("descriptions");
     for ours in [UserEvent::streamer_info(), Hit::streamer_info()] {
+        let ours = ours.expect("a class");
         let root = theirs
             .iter()
             .find(|i| i.class_name() == ours.class_name())
@@ -220,7 +221,7 @@ fn root_reads_our_user_objects() {
 /// Version 4 of the class, as a later program would declare it: a member
 /// renamed (read through its old name), one widened, one removed, one
 /// added. It reads version 3 objects, ROOT's and ours.
-#[derive(RootObject, Debug, PartialEq)]
+#[derive(Root, Debug, PartialEq)]
 #[root(class = "UserEvent", version = 4, rename_all = "root")]
 struct UserEventV4 {
     #[root(base)]
@@ -320,9 +321,9 @@ fn objects_of_another_class_are_refused() {
 }
 
 /// A typed row of the tree fixture.
-#[derive(Row, Debug, PartialEq)]
+#[derive(Root, Debug, PartialEq)]
 struct Jets {
-    #[row(rename = "njet_pt")]
+    #[root(rename = "njet_pt")]
     n: i32,
     jet_pt: Vec<f32>,
     xyz: [f32; 3],
@@ -378,7 +379,7 @@ fn rows_of_a_tree() {
     assert!(tree.rows_of::<(f32, f32), 1>(["f32"]).is_err());
 }
 
-#[derive(Row, Debug, PartialEq)]
+#[derive(Root, Debug, PartialEq)]
 struct Particles {
     x: f64,
     jet_pt: Vec<f32>,

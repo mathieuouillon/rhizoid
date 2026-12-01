@@ -12,20 +12,21 @@
 //! (`Vec<T>`, an offset column and the items), `std::string` (offsets and
 //! characters).
 
-mod records;
+mod schema;
 
 use core::fmt;
-use core::marker::PhantomData;
 
 use super::format::{COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
 use super::pages::kind;
+use crate::class;
+use crate::columnar::{Column, FieldType};
 use crate::compress;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::core::key::KeyHeader;
+use crate::element::{Builder, Row, field_columns, named_fields};
 use crate::streamer::Scalar;
-use crate::tree::write::Target;
-use crate::tree::{LeafBuffer, LeafKind, LeafShape};
-use crate::user::{AlternativeSpec, ClassSpec, Row};
+use crate::tree::write::{Target, first_reaching};
+
 use crate::write::WritableFile;
 
 /// The format version written: ROOT 6.42's.
@@ -183,22 +184,6 @@ impl Le {
     }
 }
 
-/// Where a column's elements come from.
-#[derive(Clone, Copy, Debug)]
-enum Source {
-    /// A field's values.
-    Values(usize),
-    /// The end offsets of a field's jagged arrays or strings.
-    Offsets(usize),
-    /// A field's string characters.
-    Chars(usize),
-    /// The end offsets of the arrays of a field of nested arrays.
-    InnerOffsets(usize),
-    /// A column of a row field written through its tree of nodes (objects,
-    /// variants, collections of anything): which of that field's columns.
-    Typed { field: usize, column: usize },
-}
-
 #[derive(Clone, Debug)]
 struct FieldSpec {
     parent: u32,
@@ -215,7 +200,6 @@ struct ColumnSpec {
     kind: u16,
     bits: u16,
     field: u32,
-    source: Source,
     /// Elements written in earlier clusters.
     written: u64,
 }
@@ -335,16 +319,13 @@ fn zigzag(e: &mut [u8]) {
 pub(crate) struct NTupleState {
     name: String,
     options: RNTupleOptions,
-    shapes: Vec<LeafShape>,
-    bufs: Vec<LeafBuffer>,
     fields: Vec<FieldSpec>,
     columns: Vec<ColumnSpec>,
-    /// The row fields written through a tree of nodes, by row field.
-    typed: Vec<Option<records::Tree>>,
-    /// About how many bytes the buffered objects take, and how many of
-    /// them that counts.
-    object_bytes: usize,
-    weighed: usize,
+    /// The tree of each top-level field: what fills its columns.
+    nodes: Vec<schema::Node>,
+    /// A last cluster handed over by a writer that was dropped, written
+    /// when the file finishes the `RNTuple`.
+    kept: Option<Vec<Column>>,
     entries: u64,
     cluster_start: u64,
     clusters: Vec<ClusterRecord>,
@@ -366,14 +347,12 @@ struct Extends {
 }
 
 impl NTupleState {
-    #[expect(clippy::too_many_lines, reason = "one arm per kind of field")]
+    /// An `RNTuple` named `name` in directory `dir`, of these fields.
     pub(crate) fn new(
         file: &mut WritableFile,
         name: &str,
         options: RNTupleOptions,
-        names: &[String],
-        shapes: &[Option<LeafShape>],
-        classes: &[Option<ClassSpec>],
+        fields: &[(String, FieldType)],
         dir: usize,
     ) -> Result<Self> {
         if name.is_empty() || name.contains(['/', ';']) {
@@ -387,141 +366,30 @@ impl NTupleState {
             .find_key(dir, name)
             .filter(|k| k.class_name == "ROOT::RNTuple" && file.is_old(k.seek_key))
             .cloned();
-        if names.len() != shapes.len() {
-            return Err(invalid(format!(
-                "a row of {} fields needs {} names, not {}",
-                shapes.len(),
-                shapes.len(),
-                names.len()
-            )));
-        }
-        let mut fields: Vec<FieldSpec> = Vec::new();
+        let mut specs: Vec<FieldSpec> = Vec::new();
         let mut columns: Vec<ColumnSpec> = Vec::new();
-        let mut typed: Vec<Option<records::Tree>> = names.iter().map(|_| None).collect();
-        let mut kept = Vec::with_capacity(shapes.len());
-        let id = |fields: &Vec<FieldSpec>| u32::try_from(fields.len()).map_err(|_| too_large());
-        for (i, (name, shape)) in names.iter().zip(shapes).enumerate() {
-            let shape = shape.ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Unsupported,
-                    format!("field {name}: objects cannot be written to an RNTuple yet"),
-                )
-            })?;
+        let mut nodes = Vec::with_capacity(fields.len());
+        for (i, (name, ty)) in fields.iter().enumerate() {
             if name.is_empty() || name.contains(['.', '/']) {
                 return Err(invalid(format!("invalid field name `{name}`")));
             }
-            if names[..i].contains(name) {
+            if fields[..i].iter().any(|(earlier, _)| earlier == name) {
                 return Err(invalid(format!("two fields are named `{name}`")));
             }
-            kept.push(shape);
-            let me = id(&fields)?;
-            let value = type_name(shape.scalar);
-            let (vkind, vbits) = column_kind(shape.scalar);
-            let column = |field: u32, (kind, bits): (u16, u16), source: Source| ColumnSpec {
-                kind,
-                bits,
-                field,
-                source,
-                written: 0,
+            let mut schema = schema::Schema {
+                fields: &mut specs,
+                columns: &mut columns,
             };
-            let field = |parent: u32, role: u16, name: &str, type_name: String, repetition: u64| {
-                FieldSpec {
-                    parent,
-                    role,
-                    name: name.to_owned(),
-                    type_name,
-                    repetition,
-                    class: None,
-                }
-            };
-            match shape.kind {
-                LeafKind::One => {
-                    fields.push(field(me, LEAF, name, value.to_owned(), 0));
-                    columns.push(column(me, (vkind, vbits), Source::Values(i)));
-                }
-                LeafKind::Fixed(n) => {
-                    let ty = format!("std::array<{value},{n}>");
-                    fields.push(field(me, LEAF, name, ty, n as u64));
-                    let child = id(&fields)?;
-                    fields.push(field(me, LEAF, "_0", value.to_owned(), 0));
-                    columns.push(column(child, (vkind, vbits), Source::Values(i)));
-                }
-                LeafKind::Jagged => {
-                    let ty = format!("std::vector<{value}>");
-                    fields.push(field(me, COLLECTION, name, ty, 0));
-                    columns.push(column(me, (kind::SPLIT_INDEX64, 64), Source::Offsets(i)));
-                    let child = id(&fields)?;
-                    fields.push(field(me, LEAF, "_0", value.to_owned(), 0));
-                    columns.push(column(child, (vkind, vbits), Source::Values(i)));
-                }
-                LeafKind::Nested => {
-                    // A collection of collections: offsets at each level,
-                    // then the values.
-                    let ty = format!("std::vector<std::vector<{value}>>");
-                    fields.push(field(me, COLLECTION, name, ty, 0));
-                    columns.push(column(me, (kind::SPLIT_INDEX64, 64), Source::Offsets(i)));
-                    let child = id(&fields)?;
-                    let ty = format!("std::vector<{value}>");
-                    fields.push(field(me, COLLECTION, "_0", ty, 0));
-                    columns.push(column(
-                        child,
-                        (kind::SPLIT_INDEX64, 64),
-                        Source::InnerOffsets(i),
-                    ));
-                    let leaf = id(&fields)?;
-                    fields.push(field(child, LEAF, "_0", value.to_owned(), 0));
-                    columns.push(column(leaf, (vkind, vbits), Source::Values(i)));
-                }
-                LeafKind::Object | LeafKind::Objects | LeafKind::Variant | LeafKind::Generic => {
-                    let spec = classes.get(i).and_then(Option::as_ref).ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::Unsupported,
-                            format!("field {name}: a type that is not described"),
-                        )
-                    })?;
-                    let class = || {
-                        let name = spec.infos.first().map(|info| info.class_name().to_owned());
-                        AlternativeSpec::Class(name.unwrap_or_default())
-                    };
-                    let shape = match (shape.kind, &spec.alternatives, &spec.shape) {
-                        (LeafKind::Object, ..) => class(),
-                        (LeafKind::Objects, ..) => AlternativeSpec::Vec(Box::new(class())),
-                        (LeafKind::Variant, Some(alternatives), _) => {
-                            AlternativeSpec::Variant(alternatives.clone())
-                        }
-                        (_, _, Some(shape)) => shape.clone(),
-                        _ => {
-                            return Err(Error::new(
-                                ErrorKind::Unsupported,
-                                format!("field {name}: a type that is not described"),
-                            ));
-                        }
-                    };
-                    let tree = records::Schema {
-                        fields: &mut fields,
-                        columns: &mut columns,
-                    }
-                    .field(name, &shape, spec, i)?;
-                    typed[i] = Some(tree);
-                    file.register_infos(&spec.infos);
-                }
-                LeafKind::String => {
-                    fields.push(field(me, LEAF, name, "std::string".to_owned(), 0));
-                    columns.push(column(me, (kind::SPLIT_INDEX64, 64), Source::Offsets(i)));
-                    columns.push(column(me, (kind::CHAR, 8), Source::Chars(i)));
-                }
-            }
+            nodes.push(schema.field(name, ty)?);
         }
+        let fields = specs;
         let mut state = Self {
             name: name.to_owned(),
             options,
-            shapes: kept,
-            bufs: names.iter().map(|_| LeafBuffer::default()).collect(),
             fields,
             columns,
-            typed,
-            object_bytes: 0,
-            weighed: 0,
+            nodes,
+            kept: None,
             entries: 0,
             cluster_start: 0,
             clusters: Vec::new(),
@@ -590,95 +458,42 @@ impl NTupleState {
         Ok(Le::envelope(HEADER, &b.0))
     }
 
-    /// The buffers of the fields, for an entry put there by hand.
-    pub(crate) fn buffers(&mut self) -> &mut [LeafBuffer] {
-        &mut self.bufs
-    }
-
     /// The number of entries so far.
     pub(crate) fn entries(&self) -> u64 {
         self.entries
     }
 
-    /// Counts an entry put in the buffers, and writes the cluster if it
-    /// is full.
-    pub(crate) fn appended(&mut self, file: &mut WritableFile) -> Result<()> {
-        self.entries += 1;
-        if self.check_full() {
-            self.flush(file)?;
-        }
-        Ok(())
+    /// The state of an `RNTuple` of these fields: a new one or, in update
+    /// mode, one the file has, to be continued.
+    pub(crate) fn start(
+        target: &mut Target<'_>,
+        name: &str,
+        fields: &[(String, FieldType)],
+        options: RNTupleOptions,
+    ) -> Result<Self> {
+        let dir = target.dir;
+        let types: Vec<&FieldType> = fields.iter().map(|(_, ty)| ty).collect();
+        let infos = class::known_infos(&types);
+        target.with(|f| {
+            let state = Self::new(f, name, options, fields, dir)?;
+            f.register_infos(&infos);
+            Ok(state)
+        })
     }
 
-    fn check_full(&mut self) -> bool {
-        // Objects are weighed once, as they come.
-        if self.typed.iter().any(Option::is_some) {
-            let mut seen = 0;
-            for buf in &self.bufs {
-                for object in buf.objects.iter().skip(self.weighed.min(buf.objects.len())) {
-                    self.object_bytes += records::weight(object);
-                }
-                seen = seen.max(buf.objects.len());
-            }
-            self.weighed = seen;
-        }
-        self.bufs.iter().map(LeafBuffer::bytes).sum::<usize>() + self.object_bytes
-            >= self.options.cluster_bytes
+    /// How many entries, of `n` buffered that take `bytes(k)` up to the
+    /// `k`th, make a cluster; `None` while they do not.
+    pub(crate) fn cluster(&self, n: usize, bytes: impl Fn(usize) -> usize) -> Option<usize> {
+        first_reaching(n, self.options.cluster_bytes, bytes)
     }
 
-    /// A column's elements in the buffered cluster, little-endian, and
-    /// their width.
-    fn elements(&self, c: &ColumnSpec) -> Result<(Vec<u8>, usize)> {
-        match c.source {
-            Source::Values(f) => {
-                let width = self.shapes[f].scalar.size();
-                let data = &self.bufs[f].data;
-                let mut le = data.clone();
-                if width > 1 {
-                    for e in le.chunks_exact_mut(width) {
-                        e.reverse();
-                    }
-                }
-                Ok((le, width))
-            }
-            Source::Offsets(f) => {
-                let mut le = Vec::with_capacity(8 * self.bufs[f].counts.len());
-                let mut end = 0u64;
-                for &n in &self.bufs[f].counts {
-                    end += n as u64;
-                    le.extend_from_slice(&end.to_le_bytes());
-                }
-                Ok((le, 8))
-            }
-            Source::InnerOffsets(f) => {
-                let mut le = Vec::with_capacity(8 * self.bufs[f].inner.len());
-                let mut end = 0u64;
-                for &n in &self.bufs[f].inner {
-                    end += n as u64;
-                    le.extend_from_slice(&end.to_le_bytes());
-                }
-                Ok((le, 8))
-            }
-            // Filled for the whole field at once, in `flush`.
-            Source::Typed { .. } => Err(Error::malformed("a typed column read on its own")),
-            Source::Chars(f) => {
-                let buf = &self.bufs[f];
-                let mut le = Vec::with_capacity(buf.data.len());
-                for (&start, &n) in buf.starts.iter().zip(&buf.counts) {
-                    // Skip TLeafC's length prefix.
-                    let at = start + if n < 255 { 1 } else { 5 };
-                    le.extend_from_slice(
-                        buf.data
-                            .get(at..at + n)
-                            .ok_or_else(|| Error::malformed("string buffer out of step"))?,
-                    );
-                }
-                Ok((le, 1))
-            }
-        }
+    /// Keeps a last cluster to write when the `RNTuple` is finished: what
+    /// a writer that is dropped hands over, where no I/O is done.
+    pub(crate) fn keep(&mut self, columns: Vec<Column>) {
+        // A column writer that was given nothing has no columns at all.
+        self.kept = (!columns.is_empty()).then_some(columns);
     }
 
-    /// Writes the buffered entries as one cluster.
     /// Continues the `RNTuple` of `key` (update mode): the same fields and
     /// columns, none added after its header; its header and clusters are
     /// kept, its entries the first ones.
@@ -770,34 +585,40 @@ impl NTupleState {
         Ok(())
     }
 
-    fn flush(&mut self, file: &mut WritableFile) -> Result<()> {
-        let entries = self.entries - self.cluster_start;
+    /// Writes one cluster: a column for each top-level field, all of as
+    /// many entries.
+    pub(crate) fn write(&mut self, file: &mut WritableFile, columns: &[Column]) -> Result<()> {
+        if columns.len() != self.nodes.len() {
+            return Err(invalid(format!(
+                "{} columns for an RNTuple of {} fields",
+                columns.len(),
+                self.nodes.len()
+            )));
+        }
+        // The elements of every column of the RNTuple, little-endian.
+        let mut elements: Vec<Vec<u8>> = vec![Vec::new(); self.columns.len()];
+        let mut entries: Option<usize> = None;
+        for ((node, column), field) in self.nodes.iter().zip(columns).zip(0..) {
+            let n = node
+                .fill(column, &mut elements)
+                .map_err(|e| e.with_context(crate::Context::Key(self.top_name(field))))?;
+            if entries.is_some_and(|e| e != n) {
+                return Err(invalid(format!(
+                    "field {} has {n} entries, others {}",
+                    self.top_name(field),
+                    entries.unwrap_or(0)
+                )));
+            }
+            entries = Some(n);
+        }
+        let entries = entries.unwrap_or(0) as u64;
         if entries == 0 {
             return Ok(());
         }
         // Pages, column by column, uncompressed.
         let mut pages: Vec<(usize, u32, Vec<u8>)> = Vec::new();
-        // The row fields written through a tree, each walked once.
-        let mut typed: Vec<Option<Vec<records::Filling>>> = Vec::with_capacity(self.typed.len());
-        for (tree, buf) in self.typed.iter().zip(&self.bufs) {
-            typed.push(match tree {
-                Some(tree) => Some(tree.fill(&buf.objects)?),
-                None => None,
-            });
-        }
-        for (ci, c) in self.columns.iter().enumerate() {
-            let (le, width) = match c.source {
-                Source::Typed { field, column } => {
-                    let bytes = typed
-                        .get_mut(field)
-                        .and_then(Option::as_mut)
-                        .and_then(|columns| columns.get_mut(column))
-                        .map(|filling| core::mem::take(&mut filling.bytes))
-                        .ok_or_else(|| Error::malformed("a typed column with no field"))?;
-                    (bytes, usize::from(c.bits.div_ceil(8)).max(1))
-                }
-                _ => self.elements(c)?,
-            };
+        for ((ci, c), le) in self.columns.iter().enumerate().zip(&elements) {
+            let width = usize::from(c.bits.div_ceil(8)).max(1);
             let per_page = if c.kind == kind::BIT {
                 self.options.page_bytes * 8
             } else {
@@ -848,17 +669,26 @@ impl NTupleState {
             entries,
             columns,
         });
-        for b in &mut self.bufs {
-            b.clear();
-            b.objects.clear();
-        }
-        (self.object_bytes, self.weighed) = (0, 0);
+        self.entries += entries;
         self.cluster_start = self.entries;
         Ok(())
     }
 
+    /// The name of top-level field `i`.
+    fn top_name(&self, i: usize) -> String {
+        self.fields
+            .iter()
+            .zip(0u32..)
+            .filter(|(field, id)| field.parent == *id)
+            .nth(i)
+            .map_or_else(String::new, |(field, _)| field.name.clone())
+    }
+
     /// Writes the last cluster, the page list, the footer and the anchor.
     pub(crate) fn finish(mut self, file: &mut WritableFile) -> Result<()> {
+        if let Some(columns) = self.kept.take() {
+            self.write(file, &columns)?;
+        }
         if self
             .extends
             .as_ref()
@@ -866,7 +696,6 @@ impl NTupleState {
         {
             return Ok(()); // nothing added: the RNTuple stays as it was
         }
-        self.flush(file)?;
         let setting = file.compression_setting();
         let compression = u32::try_from(setting).unwrap_or(0);
         let mut b = Le::default();
@@ -995,7 +824,7 @@ fn anchor(header: Written, footer: Written) -> Vec<u8> {
 /// unfinished is finished when its file closes.
 ///
 /// ```
-/// #[derive(rhizoid_io::Row)]
+/// #[derive(rhizoid_io::Root)]
 /// struct Event {
 ///     run: i32,          // std::int32_t
 ///     xyz: [f32; 3],     // std::array<float,3>
@@ -1016,17 +845,19 @@ fn anchor(header: Written, footer: Written) -> Vec<u8> {
 /// assert_eq!(ntuple.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
-pub struct RNTupleWriter<'a, R> {
+pub struct RNTupleWriter<'a, R: Row> {
     state: Option<NTupleState>,
     target: Target<'a>,
-    _row: PhantomData<fn(&R)>,
+    /// The entries of the cluster being filled.
+    rows: R::Builder,
+    cluster_bytes: usize,
 }
 
-impl<R> fmt::Debug for RNTupleWriter<'_, R> {
+impl<R: Row> fmt::Debug for RNTupleWriter<'_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("RNTupleWriter");
         if let Some(s) = &self.state {
-            d.field("name", &s.name).field("entries", &s.entries);
+            d.field("name", &s.name).field("entries", &self.len());
         }
         d.finish_non_exhaustive()
     }
@@ -1036,18 +867,30 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     pub(crate) fn new(
         mut target: Target<'a>,
         name: &str,
-        names: &[String],
-        options: RNTupleOptions,
+        mut options: RNTupleOptions,
     ) -> Result<Self> {
-        let (shapes, classes) = (R::__shapes(), R::__classes());
-        let dir = target.dir;
-        let state =
-            target.with(|f| NTupleState::new(f, name, options, names, &shapes, &classes, dir))?;
+        let fields = named_fields::<R>(options.take_names())?;
+        let fields: Vec<(String, FieldType)> = fields.into_iter().map(|f| (f.name, f.ty)).collect();
+        let cluster_bytes = options.cluster_bytes;
+        let state = NTupleState::start(&mut target, name, &fields, options)?;
         Ok(Self {
             state: Some(state),
             target,
-            _row: PhantomData,
+            rows: R::Builder::default(),
+            cluster_bytes,
         })
+    }
+
+    /// Writes the entries buffered as a cluster.
+    fn flush(&mut self) -> Result<()> {
+        let Some(state) = self.state.as_mut() else {
+            return Ok(());
+        };
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let columns = field_columns(self.rows.take());
+        self.target.with(|f| state.write(f, &columns))
     }
 
     /// Appends an entry.
@@ -1056,13 +899,12 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     ///
     /// I/O errors writing a cluster.
     pub fn fill(&mut self, row: &R) -> Result<()> {
-        let Some(state) = self.state.as_mut() else {
+        if self.state.is_none() {
             return Err(Error::malformed("RNTuple already finished"));
-        };
-        row.__put(&mut state.bufs);
-        state.entries += 1;
-        if state.check_full() {
-            self.target.with(|f| state.flush(f))?;
+        }
+        self.rows.push(row);
+        if self.rows.bytes() >= self.cluster_bytes {
+            self.flush()?;
         }
         Ok(())
     }
@@ -1082,7 +924,7 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// The number of entries appended.
     #[must_use]
     pub fn len(&self) -> u64 {
-        self.state.as_ref().map_or(0, |s| s.entries)
+        self.state.as_ref().map_or(0, NTupleState::entries) + self.rows.len() as u64
     }
 
     /// Whether no entries were appended.
@@ -1097,6 +939,7 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     ///
     /// I/O errors.
     pub fn finish(mut self) -> Result<()> {
+        self.flush()?;
         match self.state.take() {
             Some(state) => self.target.with(|f| state.finish(f)),
             None => Ok(()),
@@ -1104,10 +947,12 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     }
 }
 
-impl<R> Drop for RNTupleWriter<'_, R> {
+impl<R: Row> Drop for RNTupleWriter<'_, R> {
     fn drop(&mut self) {
-        if let Some(state) = self.state.take() {
-            // No I/O here: the file finishes it when it closes.
+        if let Some(mut state) = self.state.take() {
+            // No I/O here: the file finishes it when it closes, with the
+            // entries still buffered.
+            state.keep(field_columns(self.rows.take()));
             let _ = self.target.with(|f| {
                 f.defer_ntuple(state);
                 Ok(())
@@ -1115,7 +960,6 @@ impl<R> Drop for RNTupleWriter<'_, R> {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

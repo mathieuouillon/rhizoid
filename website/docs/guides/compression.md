@@ -90,9 +90,9 @@ blocks).
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, Row, WriteOptions};
+use rhizoid_io::{Compression, Root, WriteOptions};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event { x: f64 }
 
 WriteOptions::new().compression(Compression::lzma::<7>()).create("archive.root")?.scope(|f| {

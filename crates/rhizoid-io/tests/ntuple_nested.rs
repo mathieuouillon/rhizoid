@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{ErrorKind, File, RootObject, Row, Variant};
+use rhizoid_io::{ErrorKind, File, Root};
 
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     id: i32,
@@ -19,7 +19,7 @@ struct Hit {
 }
 
 /// `std::variant<std::vector<float>, std::optional<std::string>, Hit>`
-#[derive(Variant, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 enum Seed {
     Points(Vec<f32>),
     Label(Option<String>),
@@ -27,7 +27,7 @@ enum Seed {
 }
 
 /// What ROOT reads without a dictionary, variants apart.
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Plain {
     run: i32,
     names: Vec<String>,
@@ -42,7 +42,7 @@ struct Plain {
 }
 
 /// With classes, variants and maps in no order.
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Rich {
     run: i32,
     counts: HashMap<i32, Vec<f32>>,
@@ -411,7 +411,7 @@ void read(const char *path) {
 }
 
 /// Sets, pairs and tuples.
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Tuples {
     ids: BTreeSet<i32>,
     tags: HashSet<String>,

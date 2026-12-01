@@ -1,6 +1,6 @@
-use rhizoid_io::RootObject;
+use rhizoid_io::Root;
 
-#[derive(RootObject)]
+#[derive(Root)]
 #[root(clas = "Event")]
 struct Event {
     #[root(renam = "fRun")]

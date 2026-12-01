@@ -13,12 +13,12 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{ErrorKind, File, RootObject, Row};
+use rhizoid_io::{ErrorKind, File, Root};
 
 mod support;
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) }`
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -28,7 +28,7 @@ struct Hit {
 }
 
 /// The twin of `UserEvent` (version 3).
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "UserEvent", version = 3, rename_all = "root")]
 struct UserEvent {
     #[root(base)]
@@ -52,10 +52,10 @@ struct UserEvent {
     hit: Hit,
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Rec {
     run: i32,
-    #[row(rename = "event.")]
+    #[root(rename = "event.")]
     event: UserEvent,
     // Named `hit.` when written.
     hit: Hit,
@@ -285,12 +285,12 @@ fn split_tree_object_matches_roots() {
     assert_eq!(ours.len(), theirs.len());
 }
 
-#[derive(Row)]
+#[derive(Root)]
 struct Events {
     events: Vec<UserEvent>,
 }
 
-#[derive(Row)]
+#[derive(Root)]
 struct One {
     event: UserEvent,
 }
@@ -579,10 +579,10 @@ fn split_trees_are_extended() {
 /// Rows of another shape do not continue a split tree.
 #[test]
 fn split_trees_are_extended_only_by_their_rows() {
-    #[derive(Row)]
+    #[derive(Root)]
     struct Other {
         run: i32,
-        #[row(rename = "event.")]
+        #[root(rename = "event.")]
         event: Hit,
         hit: Hit,
         hits: Vec<Hit>,
@@ -593,4 +593,106 @@ fn split_trees_are_extended_only_by_their_rows() {
         rhizoid_io::update(&path, |f| f.tree::<Other>("t").map(drop)).expect_err("another class");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     assert_eq!(read(&path), rows(), "the tree is unchanged");
+}
+
+/// A `std::vector` member of the objects of a split collection: ROOT's
+/// `root_split_vectors.C`.
+#[test]
+fn vectors_in_split_objects_are_read() {
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "Cluster", version = 1)]
+    struct Cluster {
+        id: i32,
+        cells: Vec<f32>,
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    struct Event {
+        clusters: Vec<Cluster>,
+    }
+    let file = File::open(data("root_split_vectors.root")).expect("open");
+    let rows: Vec<Event> = file
+        .tree("t")
+        .expect("tree")
+        .rows()
+        .expect("rows")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    let wanted: Vec<Event> = (0..5u8)
+        .map(|i| Event {
+            clusters: (0..i)
+                .map(|k| Cluster {
+                    id: i32::from(10 * i + k),
+                    cells: vec![0.5 * f32::from(i); usize::from(k)],
+                })
+                .collect(),
+        })
+        .collect();
+    assert_eq!(rows, wanted);
+}
+
+/// A class of two bases, in a tree and in an `RNTuple`, alone and in lists;
+/// the members of both are found by their branches and fields.
+#[test]
+fn classes_of_two_bases_round_trip() {
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "Weighted", version = 1)]
+    struct Weighted {
+        weight: f64,
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "Muon", version = 1)]
+    struct Muon {
+        #[root(base)]
+        hit: Hit,
+        #[root(base)]
+        weighted: Weighted,
+        charge: i8,
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    struct Event {
+        best: Muon,
+        muons: Vec<Muon>,
+    }
+    let muon = |i: i32| Muon {
+        hit: Hit {
+            object: Object::default(),
+            id: i,
+            e: [0.5, 1.0, 1.5],
+        },
+        weighted: Weighted {
+            weight: 0.25 * f64::from(i),
+        },
+        charge: -1,
+    };
+    let events: Vec<Event> = (0..6)
+        .map(|i| Event {
+            best: muon(i),
+            muons: (0..i).map(muon).collect(),
+        })
+        .collect();
+    let path = out("two_bases.root");
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<Event>("t")?;
+        t.extend(&events)?;
+        t.finish()?;
+        let mut nt = f.rntuple::<Event>("nt")?;
+        nt.extend(&events)?;
+        nt.finish()?;
+        f.put("muon", &muon(7))
+    })
+    .expect("write");
+    let file = File::open(&path).expect("open");
+    let collect = |rows: Vec<rhizoid_io::Result<Event>>| -> Vec<Event> {
+        rows.into_iter().map(|r| r.expect("a row")).collect()
+    };
+    let tree = file.tree("t").expect("tree");
+    assert_eq!(collect(tree.rows().expect("rows").collect()), events);
+    let nt = file.rntuple("nt").expect("rntuple");
+    assert_eq!(collect(nt.rows().expect("rows").collect()), events);
+    assert_eq!(file.get::<Muon>("muon").expect("object"), muon(7));
+    let weights = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25];
+    let field = nt.field::<f64>("best.:_1.weight").expect("a base's member");
+    assert_eq!(field.read(..).expect("read"), weights);
+    let branch = tree.branch::<f64>("best.Weighted.weight");
+    assert_eq!(branch.expect("branch").read(..).expect("read"), weights);
 }

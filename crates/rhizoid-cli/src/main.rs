@@ -517,7 +517,7 @@ fn cell(c: &Column, i: usize) -> String {
         },
         Column::Strings(s) => s.get(i).map(|s| format!("{s:?}")).unwrap_or_default(),
         Column::Objects(v) => v.get(i).map(show).unwrap_or_default(),
-        _ => "?".to_owned(),
+        nested => nested.get(i).as_ref().map(show).unwrap_or_default(),
     }
 }
 

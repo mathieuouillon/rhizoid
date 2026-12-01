@@ -1,7 +1,7 @@
-use rhizoid_io::Variant;
+use rhizoid_io::Root;
 
-#[derive(Variant)]
-#[variant(rename = "Other")]
+#[derive(Root)]
+#[root(rename = "Other")]
 enum Shape {
     Radius(f32),
 }

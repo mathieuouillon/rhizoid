@@ -20,7 +20,7 @@ compiler, no system library. Every codec is Rust too.
 
 | Feature | Default | What it adds | What it costs |
 |---|---|---|---|
-| `derive` | yes | `#[derive(Row)]` and `#[derive(RootObject)]` | `syn`, at build time |
+| `derive` | yes | `#[derive(Root)]` | `syn`, at build time |
 | `rayon` | no | Batches read in parallel; `RNTuple` pages compressed in parallel | `rayon` |
 | `async` | no | `File::open_async`, async trees and `RNTuple`s, streams of batches | `futures-*` |
 | `http` | no | `https://` files, `File::open_url` | `reqwest` with rustls |

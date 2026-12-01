@@ -3,31 +3,29 @@
 
 use std::path::PathBuf;
 
-use rhizoid_io::columnar::{Column, Interpretation};
+use rhizoid_io::columnar::{Column, FieldType, Record};
 use rhizoid_io::streamer::Scalar;
 use rhizoid_io::tree::{Batch, TreeOptions};
 use rhizoid_io::{Array, ErrorKind, File};
 
-fn fields() -> Vec<(&'static str, Interpretation)> {
+fn scalar(scalar: Scalar) -> FieldType {
+    FieldType::Scalar(scalar)
+}
+
+fn fields() -> Vec<(&'static str, FieldType)> {
     vec![
-        ("flag", Interpretation::Primitive(Scalar::Bool)),
-        ("run", Interpretation::Primitive(Scalar::I32)),
-        ("id", Interpretation::Primitive(Scalar::U64)),
+        ("flag", scalar(Scalar::Bool)),
+        ("run", scalar(Scalar::I32)),
+        ("id", scalar(Scalar::U64)),
         (
             "xyz",
-            Interpretation::FixedArray {
-                scalar: Scalar::F32,
+            FieldType::Array {
                 len: 3,
+                item: Box::new(scalar(Scalar::F32)),
             },
         ),
-        (
-            "pt",
-            Interpretation::Jagged {
-                scalar: Scalar::F64,
-                inner: 1,
-            },
-        ),
-        ("label", Interpretation::Strings),
+        ("pt", FieldType::Vec(Box::new(scalar(Scalar::F64)))),
+        ("label", FieldType::String),
     ]
 }
 
@@ -128,14 +126,12 @@ fn columns_are_written_as_given() {
             wanted,
             "rntuple {name}"
         );
+        // What a branch reads as says how it is written.
+        let reads = tree.find_branch(name).expect(name);
+        let ty = FieldType::try_from(reads.interpretation().expect(name)).expect(name);
         assert_eq!(
-            &tree
-                .find_branch(name)
-                .expect(name)
-                .interpretation()
-                .expect(name)
-                .clone(),
-            &fields.iter().find(|(n, _)| *n == name).expect(name).1,
+            ty,
+            fields.iter().find(|(n, _)| *n == name).expect(name).1,
             "{name}"
         );
     }
@@ -230,12 +226,20 @@ fn columns_that_do_not_fit_are_refused() {
         t.write(&good)?;
         t.finish()?;
 
-        let objects = [(
-            "o",
-            Interpretation::Objects {
-                class: "TNamed".to_owned(),
-            },
-        )];
+        // Objects of any class have no field; a tree has no branch for an
+        // optional value.
+        let objects = [("o", FieldType::Any)];
+        let maybe = [("m", FieldType::Optional(Box::new(scalar(Scalar::I32))))];
+        assert_eq!(
+            f.tree_columns("v", &maybe).expect_err("optional").kind(),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(
+            f.rntuple_columns("w", &objects)
+                .expect_err("objects")
+                .kind(),
+            ErrorKind::Unsupported
+        );
         assert_eq!(
             f.tree_columns("u", &objects).expect_err("objects").kind(),
             ErrorKind::Unsupported
@@ -258,5 +262,187 @@ fn columns_that_do_not_fit_are_refused() {
         ("a", Column::Values(Array::I32(vec![1]))),
     ]);
     assert_eq!(twice.expect_err("twice").kind(), ErrorKind::InvalidInput);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn strings(s: &[&str]) -> Column {
+    Column::Strings(s.iter().collect())
+}
+
+/// Fields of nested types, and three entries of them.
+fn nested() -> (Vec<(&'static str, FieldType)>, Vec<Column>) {
+    let pair = Record::new("Point")
+        .member("x", scalar(Scalar::F32))
+        .member("tags", FieldType::Vec(Box::new(FieldType::String)));
+    let fields = vec![
+        ("names", FieldType::Vec(Box::new(FieldType::String))),
+        ("points", FieldType::Vec(Box::new(FieldType::Record(pair)))),
+        ("maybe", FieldType::Optional(Box::new(scalar(Scalar::I16)))),
+        (
+            "counts",
+            FieldType::Map {
+                key: Box::new(FieldType::String),
+                value: Box::new(scalar(Scalar::U8)),
+                ordered: true,
+            },
+        ),
+        (
+            "seed",
+            FieldType::Variant(vec![scalar(Scalar::F64), FieldType::String]),
+        ),
+    ];
+    let list = |offsets: Vec<usize>, items: Column| Column::List {
+        offsets,
+        items: Box::new(items),
+    };
+    let columns = vec![
+        list(vec![0, 2, 2, 3], strings(&["a", "", "long name"])),
+        list(
+            vec![0, 1, 1, 3],
+            Column::Struct {
+                name: "Point".to_owned(),
+                len: 3,
+                fields: vec![
+                    (
+                        "x".to_owned(),
+                        Column::Values(Array::F32(vec![0.5, 1.5, 2.5])),
+                    ),
+                    (
+                        "tags".to_owned(),
+                        list(vec![0, 0, 2, 3], strings(&["p", "q", "r"])),
+                    ),
+                ],
+            },
+        ),
+        Column::Jagged {
+            offsets: vec![0, 0, 1, 2],
+            values: Array::I16(vec![7, -8]),
+        },
+        list(
+            vec![0, 1, 1, 2],
+            Column::Struct {
+                name: "std::pair<std::string,std::uint8_t>".to_owned(),
+                len: 2,
+                fields: vec![
+                    ("_0".to_owned(), strings(&["k", "l"])),
+                    ("_1".to_owned(), Column::Values(Array::U8(vec![3, 4]))),
+                ],
+            },
+        ),
+        Column::Union {
+            tags: vec![2, 1, 2],
+            alternatives: vec![Column::Values(Array::F64(vec![0.25])), strings(&["s", "t"])],
+        },
+    ];
+    (fields, columns)
+}
+
+/// Columns of nested types, written as they are read: lists of strings, of
+/// records and of lists, optional values, maps and variants.
+#[test]
+fn nested_columns_are_written_and_read_back() {
+    let dir = dir("nested");
+    let path = dir.join("f.root");
+    let (fields, columns) = nested();
+    let batch = Batch::from_columns(
+        fields
+            .iter()
+            .map(|(name, _)| *name)
+            .zip(columns.iter().cloned()),
+    )
+    .expect("batch");
+    rhizoid_io::create(&path, |f| {
+        // A cluster an entry: every list and every variant starts again.
+        let options = rhizoid_io::ntuple::RNTupleOptions::new().cluster_bytes(1);
+        let mut nt = f.rntuple_columns_with("nt", &fields, options)?;
+        nt.write(&batch)?;
+        nt.finish()
+    })
+    .expect("write");
+    let nt = File::open(&path).expect("open").rntuple("nt").expect("nt");
+    assert_eq!(nt.clusters().len(), 3);
+    for ((name, _), wanted) in fields.iter().zip(&columns) {
+        assert_eq!(&nt.read(name, ..).expect(name), wanted, "{name}");
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Columns that are not what they say, and lists of two optional values.
+#[test]
+fn nested_columns_of_another_type_are_refused() {
+    let dir = dir("nested-refused");
+    let (fields, columns) = nested();
+    rhizoid_io::create(dir.join("bad.root"), |f| {
+        let mut nt = f.rntuple_columns("nt", &fields)?;
+        let good: Vec<&Column> = columns.iter().collect();
+        let refused = |nt: &mut rhizoid_io::tree::ColumnWriter<'_>, at: usize, c: Column| {
+            let mut own = good.clone();
+            own[at] = &c;
+            nt.write_columns(&own).expect_err("refused").kind()
+        };
+        let two = Column::Jagged {
+            offsets: vec![0, 2, 2, 2],
+            values: Array::I16(vec![7, -8]),
+        };
+        assert_eq!(refused(&mut nt, 2, two), ErrorKind::TypeMismatch);
+        let unpicked = Column::Union {
+            tags: vec![2, 2, 2],
+            alternatives: vec![
+                Column::Values(Array::F64(vec![0.25])),
+                strings(&["s", "t", "u"]),
+            ],
+        };
+        assert_eq!(refused(&mut nt, 4, unpicked), ErrorKind::TypeMismatch);
+        assert!(nt.is_empty());
+        nt.finish()
+    })
+    .expect("write");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Types nest as deep as readers follow them, and no deeper.
+#[test]
+fn types_nested_too_deep_are_refused() {
+    let dir = dir("deep");
+    let nested =
+        |depth: usize| (0..depth).fold(scalar(Scalar::I32), |ty, _| FieldType::Vec(Box::new(ty)));
+    let path = dir.join("deep.root");
+    rhizoid_io::create(&path, |f| {
+        let deep = [("x", nested(32))];
+        let mut nt = f.rntuple_columns("deep", &deep)?;
+        let mut column = Column::Jagged {
+            offsets: vec![0, 2],
+            values: Array::I32(vec![7, 8]),
+        };
+        for _ in 1..32 {
+            column = Column::List {
+                offsets: vec![0, 1],
+                items: Box::new(column),
+            };
+        }
+        nt.write_columns(&[&column])?;
+        nt.finish()?;
+        for depth in [33, 40] {
+            let e = f
+                .rntuple_columns("deeper", &[("x", nested(depth))])
+                .expect_err("too deep");
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{depth}: {e}");
+        }
+        Ok::<_, rhizoid_io::Error>(())
+    })
+    .expect("write");
+    let nt = File::open(&path)
+        .expect("open")
+        .rntuple("deep")
+        .expect("nt");
+    let mut read = nt.read("x", ..).expect("read");
+    for _ in 1..32 {
+        let Column::List { items, .. } = read else {
+            unreachable!("a list");
+        };
+        read = *items;
+    }
+    assert!(matches!(read, Column::Jagged { values: Array::I32(v), .. } if v == [7, 8]));
     std::fs::remove_dir_all(&dir).ok();
 }

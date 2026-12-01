@@ -57,7 +57,7 @@ fn every_codec_root_writes_is_read() {
     assert!(file.check().expect("check").is_ok());
 }
 
-#[derive(rhizoid_io::Row, Clone, Debug, PartialEq)]
+#[derive(rhizoid_io::Root, Clone, Debug, PartialEq)]
 struct Row {
     x: f64,
     k: i32,

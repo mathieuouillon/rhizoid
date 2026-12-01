@@ -8,17 +8,16 @@
 //! tree object (`TTree` v20) is written when the writer finishes.
 
 use core::fmt;
-use core::marker::PhantomData;
 use std::borrow::Cow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::split::Node;
-use crate::columnar::NativeType;
+use crate::class;
+use crate::columnar::{Column, FieldType, decoded};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::core::key::KeyHeader;
-use crate::streamer::{Array, DynObject, Scalar, Value};
-use crate::user::ClassSpec;
-use crate::user::Row;
+use crate::element::{Builder, Row, RowField, field_columns, named_fields};
+use crate::streamer::{Array, DynObject, Scalar, StreamerSet, Value};
 use crate::write::{BasketRecord, WritableFile};
 
 /// `TBranch::fBasketSize` and `TBasket::fBufferSize`, as ROOT and uproot
@@ -46,159 +45,21 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
 }
 
-/// How a row field is laid out in a tree. Not part of the API.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LeafKind {
-    /// One value per entry.
-    One,
-    /// `N` values per entry (`x[N]/F`).
-    Fixed(usize),
-    /// Any number of values, counted by a counter branch (`x[n]/F`).
-    Jagged,
-    /// A string (`x/C`).
-    String,
-    /// Any number of arrays of any number of values
-    /// (`std::vector<std::vector<T>>`): a branch of the collection, whole.
-    Nested,
-    /// An object of a user class: a split branch.
-    Object,
-    /// A `std::vector` of objects of a user class: a split collection.
-    Objects,
-    /// One of several types (`std::variant`): an `RNTuple` field; a tree
-    /// has no branch for it.
-    Variant,
-    /// A collection of strings, of collections or of pairs, an optional
-    /// value, a map: an `RNTuple` field described by its type; a tree has
-    /// no branch written for it.
-    Generic,
-}
-
-/// A row field's type and layout in a tree. Not part of the API.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LeafShape {
-    pub(crate) scalar: Scalar,
-    pub(crate) kind: LeafKind,
-}
-
-impl LeafShape {
-    /// A shape.
-    #[must_use]
-    pub const fn new(scalar: Scalar, kind: LeafKind) -> Self {
-        Self { scalar, kind }
-    }
-
-    /// The leaf class, type letter, unsignedness and value size.
-    fn leaf(self) -> (&'static str, char, bool, usize) {
-        if self.kind == LeafKind::String {
-            return ("TLeafC", 'C', false, 1);
-        }
-        match self.scalar {
-            Scalar::Bool => ("TLeafO", 'O', false, 1),
-            Scalar::I8 => ("TLeafB", 'B', false, 1),
-            Scalar::U8 => ("TLeafB", 'b', true, 1),
-            Scalar::I16 => ("TLeafS", 'S', false, 2),
-            Scalar::U16 => ("TLeafS", 's', true, 2),
-            Scalar::I32 => ("TLeafI", 'I', false, 4),
-            Scalar::U32 => ("TLeafI", 'i', true, 4),
-            Scalar::I64 => ("TLeafL", 'L', false, 8),
-            Scalar::U64 => ("TLeafL", 'l', true, 8),
-            Scalar::F32 => ("TLeafF", 'F', false, 4),
-            _ => ("TLeafD", 'D', false, 8),
-        }
-    }
-}
-
-/// One field's buffered entries. Not part of the API.
-#[doc(hidden)]
-#[derive(Debug, Default)]
-pub struct LeafBuffer {
-    /// The values, as stored in a basket (big-endian).
-    pub(crate) data: Vec<u8>,
-    /// Where each entry starts in `data`, for jagged arrays and strings.
-    pub(crate) starts: Vec<usize>,
-    /// The length of each jagged array or string; for nested arrays, how
-    /// many arrays each entry has.
-    pub(crate) counts: Vec<usize>,
-    /// The length of each array of an entry of nested arrays.
-    pub(crate) inner: Vec<usize>,
-    /// Objects, for fields of user classes.
-    pub(crate) objects: Vec<Value>,
-}
-
-impl LeafBuffer {
-    /// Appends an object (or a list of objects).
-    pub fn put_object(&mut self, v: Value) {
-        self.objects.push(v);
-    }
-
-    /// Appends one value.
-    pub fn put<T: NativeType>(&mut self, v: T) {
-        v.put_be(&mut self.data);
-    }
-
-    /// Appends a fixed-size array.
-    pub fn put_fixed<T: NativeType>(&mut self, v: &[T]) {
-        for &x in v {
-            x.put_be(&mut self.data);
-        }
-    }
-
-    /// Appends a jagged entry.
-    pub fn put_jagged<T: NativeType>(&mut self, v: &[T]) {
-        self.starts.push(self.data.len());
-        self.counts.push(v.len());
-        self.put_fixed(v);
-    }
-
-    /// Appends an entry of nested arrays.
-    pub fn put_nested<T: NativeType>(&mut self, v: &[Vec<T>]) {
-        self.counts.push(v.len());
-        for array in v {
-            self.inner.push(array.len());
-            self.put_fixed(array);
-        }
-    }
-
-    /// Appends a string, as `TLeafC` stores it: a length byte (255 and a
-    /// 4-byte length for long strings), then the bytes.
-    pub fn put_string(&mut self, s: &str) {
-        self.starts.push(self.data.len());
-        self.counts.push(s.len());
-        match u8::try_from(s.len()) {
-            Ok(n) if n < 255 => self.data.push(n),
-            _ => {
-                self.data.push(255);
-                // Lengths beyond i32 are refused when the basket is written.
-                let n = u32::try_from(s.len()).unwrap_or(u32::MAX);
-                self.data.extend_from_slice(&n.to_be_bytes());
-            }
-        }
-        self.data.extend_from_slice(s.as_bytes());
-    }
-
-    pub(crate) fn mark(&self) -> (usize, usize, usize) {
-        (self.data.len(), self.starts.len(), self.counts.len())
-    }
-
-    /// Takes back what was put after `mark`. (Nested arrays are in no
-    /// group of fields sharing a counter, which is what is taken back.)
-    pub(crate) fn truncate(&mut self, (data, starts, counts): (usize, usize, usize)) {
-        self.data.truncate(data);
-        self.starts.truncate(starts);
-        self.counts.truncate(counts);
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.data.clear();
-        self.starts.clear();
-        self.counts.clear();
-        self.inner.clear();
-    }
-
-    pub(crate) fn bytes(&self) -> usize {
-        self.data.len() + 4 * (self.starts.len() + self.inner.len())
+/// A leaf's class, type letter, signedness and value size, as ROOT declares
+/// the type.
+fn scalar_leaf(scalar: Scalar) -> (&'static str, char, bool, usize) {
+    match decoded(scalar) {
+        Scalar::Bool => ("TLeafO", 'O', false, 1),
+        Scalar::I8 => ("TLeafB", 'B', false, 1),
+        Scalar::U8 => ("TLeafB", 'b', true, 1),
+        Scalar::I16 => ("TLeafS", 'S', false, 2),
+        Scalar::U16 => ("TLeafS", 's', true, 2),
+        Scalar::I32 => ("TLeafI", 'I', false, 4),
+        Scalar::U32 => ("TLeafI", 'i', true, 4),
+        Scalar::I64 => ("TLeafL", 'L', false, 8),
+        Scalar::U64 => ("TLeafL", 'l', true, 8),
+        Scalar::F32 => ("TLeafF", 'F', false, 4),
+        _ => ("TLeafD", 'D', false, 8),
     }
 }
 
@@ -323,50 +184,107 @@ fn nested_class(scalar: Scalar) -> (&'static str, u32) {
     }
 }
 
-/// The entries of a branch of nested arrays as ROOT streams them, and where
-/// each starts: a byte count and a version, the number of arrays, and each
-/// array's length and values.
-fn nested_entries(buf: &LeafBuffer, size: usize, name: &str) -> Result<(Vec<u8>, Vec<usize>)> {
+/// The values of an array as a basket stores them.
+pub(crate) fn be_bytes(values: &Array) -> Vec<u8> {
+    macro_rules! each {
+        ($($v:ident),*) => {
+            match values {
+                Array::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
+                $(Array::$v(v) => {
+                    let mut out = Vec::with_capacity(size_of_val(v.as_slice()));
+                    for x in v {
+                        out.extend_from_slice(&x.to_be_bytes());
+                    }
+                    out
+                })*
+            }
+        };
+    }
+    each!(I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+}
+
+/// A string's length as ROOT stores it: a byte, or 255 and four.
+pub(crate) fn string_bytes(s: &str, data: &mut Vec<u8>) -> Option<()> {
+    if let Some(n) = u8::try_from(s.len()).ok().filter(|&n| n < 255) {
+        data.push(n);
+    } else {
+        data.push(255);
+        data.extend_from_slice(&i32::try_from(s.len()).ok()?.to_be_bytes());
+    }
+    data.extend_from_slice(s.as_bytes());
+    Some(())
+}
+
+/// Item `i` of a collection kept whole, as ROOT streams it: how many items
+/// a list has and the items, a string's length and characters.
+fn item_bytes(column: &Column, i: usize, data: &mut Vec<u8>) -> Option<()> {
+    let span = |offsets: &[usize]| Some(*offsets.get(i)?..*offsets.get(i + 1)?);
+    match column {
+        Column::Strings(s) => string_bytes(s.get(i)?, data),
+        Column::Jagged { offsets, values } => {
+            let items = span(offsets)?;
+            data.extend_from_slice(&i32::try_from(items.len()).ok()?.to_be_bytes());
+            data.extend_from_slice(&be_bytes(&crate::ntuple::slice(values, items)));
+            Some(())
+        }
+        Column::List { offsets, items } => {
+            let own = span(offsets)?;
+            data.extend_from_slice(&i32::try_from(own.len()).ok()?.to_be_bytes());
+            own.into_iter()
+                .try_for_each(|item| item_bytes(items, item, data))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a collection is written by [`whole_entries`].
+pub(crate) fn is_whole(column: &Column) -> bool {
+    match column {
+        Column::Strings(_) | Column::Jagged { .. } => true,
+        Column::List { items, .. } => is_whole(items),
+        _ => false,
+    }
+}
+
+/// Fills the header of a collection that starts at `start` and is all that
+/// follows it: the count of the bytes after it, and a version.
+pub(crate) fn collection_header(data: &mut [u8], start: usize) -> Option<()> {
     const BYTE_COUNT: u32 = 0x4000_0000;
-    let too_long = || invalid(format!("{name}: too many values in an entry"));
-    let mut data = Vec::with_capacity(buf.data.len() + 4 * buf.inner.len() + 10 * buf.counts.len());
-    let mut starts = Vec::with_capacity(buf.counts.len());
-    let mut lengths = buf.inner.iter();
-    let mut values = buf.data.as_slice();
-    for &arrays in &buf.counts {
+    let count = data.len().checked_sub(start + 4)?;
+    let count = u32::try_from(count).ok().filter(|c| c & BYTE_COUNT == 0)?;
+    let (counted, version) = data.get_mut(start..start + 6)?.split_at_mut(4);
+    counted.copy_from_slice(&(count | BYTE_COUNT).to_be_bytes());
+    version.copy_from_slice(&NESTED_STREAMED_VERSION.to_be_bytes());
+    Some(())
+}
+
+/// The entries of a branch of collections kept whole, and where each
+/// starts: a byte count and a version, then the collection.
+pub(crate) fn whole_entries(column: &Column, name: &str) -> Result<(Vec<u8>, Vec<usize>)> {
+    let bad = || invalid(format!("{name}: a collection that does not fit an entry"));
+    let (mut data, mut starts) = (Vec::new(), Vec::with_capacity(column.len()));
+    for entry in 0..column.len() {
         let start = data.len();
         starts.push(start);
-        data.extend_from_slice(&[0; 4]);
-        data.extend_from_slice(&NESTED_STREAMED_VERSION.to_be_bytes());
-        data.extend_from_slice(&i32::try_from(arrays).map_err(|_| too_long())?.to_be_bytes());
-        for _ in 0..arrays {
-            let n = lengths.next().copied().unwrap_or(0);
-            data.extend_from_slice(&i32::try_from(n).map_err(|_| too_long())?.to_be_bytes());
-            let (head, tail) = values
-                .split_at_checked(n * size)
-                .ok_or_else(|| Error::malformed("nested arrays out of step"))?;
-            data.extend_from_slice(head);
-            values = tail;
-        }
-        // The count is of what follows it.
-        let count = u32::try_from(data.len() - start - 4)
-            .ok()
-            .filter(|c| c & BYTE_COUNT == 0)
-            .ok_or_else(too_long)?;
-        if let Some(slot) = data.get_mut(start..start + 4) {
-            slot.copy_from_slice(&(count | BYTE_COUNT).to_be_bytes());
-        }
+        data.extend_from_slice(&[0; 6]);
+        item_bytes(column, entry, &mut data).ok_or_else(bad)?;
+        collection_header(&mut data, start).ok_or_else(bad)?;
     }
     Ok((data, starts))
 }
 
-/// Where a branch's values come from.
-#[derive(Clone, Copy, Debug)]
-enum Source {
-    /// A row field.
-    Field(usize),
-    /// The lengths of a field's jagged arrays.
-    Counts(usize),
+/// The class of a collection kept whole in a branch, and its checksum:
+/// arrays of arrays of numbers, and strings in lists, at most two deep.
+fn whole_class(item: &FieldType) -> Option<(&'static str, u32)> {
+    match item {
+        FieldType::String => Some(("vector<string>", 2_038_122_176)),
+        FieldType::Vec(inner) => match &**inner {
+            FieldType::Scalar(scalar) => Some(nested_class(*scalar)),
+            FieldType::String => Some(("vector<vector<string> >", 2_984_708_039)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The entries of one branch in a cluster, to be written in baskets.
@@ -459,90 +377,106 @@ struct Basket {
     seek: i64,
 }
 
+/// What a branch holds, and how its entries are laid out.
+#[derive(Debug)]
+enum Layout {
+    /// One number an entry (`x/F`).
+    One(Scalar),
+    /// So many numbers an entry (`x[3]/F`).
+    Fixed(Scalar, usize),
+    /// Any number of numbers, counted by that branch (`x[n]/F`).
+    Jagged(Scalar, usize),
+    /// A string (`x/C`).
+    Text,
+    /// How many values the entries of that field have.
+    Count(usize),
+    /// A collection kept whole: its class and the checksum ROOT gives it.
+    Whole(&'static str, u32),
+    /// An object, or a `std::vector` of objects, split into branches: their
+    /// tree, and the descriptions objects are written with.
+    Split(Box<Node>, Arc<StreamerSet>),
+}
+
 #[derive(Debug)]
 struct BranchState {
     name: String,
-    shape: LeafShape,
-    source: Source,
-    /// The counter branch of a jagged one.
-    counter: Option<usize>,
+    /// The field its values are; of a counter, the first it counts.
+    field: usize,
+    layout: Layout,
     baskets: Vec<Basket>,
     tot_bytes: i64,
     zip_bytes: i64,
     /// The longest string, or the largest count of a counter.
     longest: usize,
-    /// A field of a user class: its split branch.
-    split: Option<Box<Node>>,
-    /// A collection kept whole in one branch: its class and the checksum
-    /// ROOT gives it.
-    whole: Option<(&'static str, u32)>,
-    /// For a collection of strings: how deep its collections nest.
-    strings: usize,
 }
 
-/// The class of a collection of strings kept whole, and its checksum
-/// (`TClass::GetCheckSum`, read from ROOT 6.40), by how deep the
-/// collections nest: `Vec<String>` is 1.
-fn strings_class(shape: &crate::user::AlternativeSpec) -> Option<(usize, &'static str, u32)> {
-    use crate::user::AlternativeSpec as Spec;
-    match shape {
-        Spec::Vec(item) => match item.as_ref() {
-            Spec::String => Some((1, "vector<string>", 2_038_122_176)),
-            Spec::Vec(inner) if **inner == Spec::String => {
-                Some((2, "vector<vector<string> >", 2_984_708_039))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Appends an entry of a collection of strings as ROOT streams it: a byte
-/// count and a version, then, at each of `depth` levels, how many items
-/// and the items; a string is its length (one byte, or 255 and four) and
-/// its characters.
-fn strings_entry(value: &Value, depth: usize, data: &mut Vec<u8>, name: &str) -> Result<()> {
-    const BYTE_COUNT: u32 = 0x4000_0000;
-    fn level(value: &Value, depth: usize, data: &mut Vec<u8>) -> Option<()> {
-        if depth == 0 {
-            let Value::String(s) = value else {
-                return None;
-            };
-            if let Some(n) = u8::try_from(s.len()).ok().filter(|&n| n < 255) {
-                data.push(n);
-            } else {
-                data.push(255);
-                data.extend_from_slice(&i32::try_from(s.len()).ok()?.to_be_bytes());
-            }
-            data.extend_from_slice(s.as_bytes());
-            return Some(());
+impl BranchState {
+    fn new(name: String, field: usize, layout: Layout) -> Self {
+        Self {
+            name,
+            field,
+            layout,
+            baskets: Vec::new(),
+            tot_bytes: 0,
+            zip_bytes: 0,
+            longest: 0,
         }
-        let Value::List(items) = value else {
-            return None;
-        };
-        data.extend_from_slice(&i32::try_from(items.len()).ok()?.to_be_bytes());
-        items
-            .iter()
-            .try_for_each(|item| level(item, depth - 1, data))
     }
-    let bad = || {
-        invalid(format!(
-            "{name}: not a collection of strings that fits an entry"
+
+    /// Its leaf's class, type letter, signedness and value size.
+    fn leaf(&self) -> (&'static str, char, bool, usize) {
+        match self.layout {
+            Layout::One(s) | Layout::Fixed(s, _) | Layout::Jagged(s, _) => scalar_leaf(s),
+            Layout::Count(_) => scalar_leaf(Scalar::I32),
+            Layout::Text => ("TLeafC", 'C', false, 1),
+            Layout::Whole(..) | Layout::Split(..) => ("TLeafElement", ' ', false, 0),
+        }
+    }
+}
+
+/// The branch of field `i` of a row, of the type `ty`.
+fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
+    let unsupported = |what: &str| {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("field {name}: {what}; write it to an RNTuple"),
         ))
     };
-    let start = data.len();
-    data.extend_from_slice(&[0; 4]);
-    data.extend_from_slice(&NESTED_STREAMED_VERSION.to_be_bytes());
-    level(value, depth, data).ok_or_else(bad)?;
-    // The count is of what follows it.
-    let count = u32::try_from(data.len() - start - 4)
-        .ok()
-        .filter(|c| c & BYTE_COUNT == 0)
-        .ok_or_else(bad)?;
-    if let Some(slot) = data.get_mut(start..start + 4) {
-        slot.copy_from_slice(&(count | BYTE_COUNT).to_be_bytes());
-    }
-    Ok(())
+    let described = |ty: &FieldType| class::descriptions(ty);
+    Ok(match ty {
+        FieldType::Scalar(scalar) => Layout::One(*scalar),
+        FieldType::String => Layout::Text,
+        FieldType::Array { len, item } => match **item {
+            FieldType::Scalar(scalar) => Layout::Fixed(scalar, *len),
+            _ => return unsupported("a tree has no branch for an array of this type"),
+        },
+        FieldType::Vec(item) => match &**item {
+            // Its counter is found by the caller.
+            FieldType::Scalar(scalar) => Layout::Jagged(*scalar, usize::MAX),
+            FieldType::Record(_) => {
+                let set = described(ty)?;
+                Layout::Split(Box::new(Node::collection(name, item, &set)?), set)
+            }
+            item => match whole_class(item) {
+                Some((class, checksum)) => Layout::Whole(class, checksum),
+                None => return unsupported("a tree has no branch written for this type"),
+            },
+        },
+        FieldType::Record(_) => {
+            // An object's sub-branches are named after it: `name.`.
+            let dotted = format!("{}.", name.trim_end_matches('.'));
+            let set = described(ty)?;
+            Layout::Split(Box::new(Node::object(&dotted, ty, &set)?), set)
+        }
+        FieldType::Variant(_) => return unsupported("a tree has no branch for a std::variant"),
+        FieldType::Any => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("field {name}: a `Value` is read, and not written"),
+            ));
+        }
+        _ => return unsupported("a tree has no branch written for this type"),
+    })
 }
 
 /// A tree being written, independent of its row type.
@@ -550,13 +484,15 @@ fn strings_entry(value: &Value, depth: usize, data: &mut Vec<u8>, name: &str) ->
 pub(crate) struct TreeState {
     name: String,
     options: TreeOptions,
-    bufs: Vec<LeafBuffer>,
+    /// The names of the fields.
+    fields: Vec<String>,
     branches: Vec<BranchState>,
     /// Fields whose counter is shared; their lengths must agree.
     groups: Vec<Vec<usize>>,
+    /// A last cluster handed over by a writer that was dropped, written
+    /// when the file finishes the tree.
+    kept: Option<Vec<Column>>,
     entries: u64,
-    /// The first entry of the cluster being buffered.
-    cluster_start: u64,
     /// The cluster size, once set or reached.
     cluster_entries: Option<u64>,
     /// Whether a cluster was written before the last.
@@ -576,14 +512,11 @@ pub(crate) struct TreeState {
 }
 
 impl TreeState {
-    #[expect(clippy::too_many_lines, reason = "one arm per kind of field")]
+    /// A tree named `name`, of these fields, in directory `dir`.
     pub(crate) fn new(
         name: &str,
         options: TreeOptions,
-        names: &[String],
-        shapes: &[Option<LeafShape>],
-        counts: &[Option<&str>],
-        classes: &[Option<ClassSpec>],
+        fields: &[RowField],
         dir: usize,
     ) -> Result<Self> {
         if name.is_empty() || name.contains(['/', ';']) {
@@ -592,130 +525,47 @@ impl TreeState {
                 format!("invalid tree name `{name}`"),
             ));
         }
-        if names.len() != shapes.len() {
-            return Err(invalid(format!(
-                "a row of {} fields needs {} names, not {}",
-                shapes.len(),
-                shapes.len(),
-                names.len()
-            )));
-        }
         let mut branches: Vec<BranchState> = Vec::new();
         let mut groups: Vec<Vec<usize>> = Vec::new();
-        let new_branch = |name: String, shape: LeafShape, source: Source| BranchState {
-            name,
-            shape,
-            source,
-            counter: None,
-            baskets: Vec::new(),
-            tot_bytes: 0,
-            zip_bytes: 0,
-            longest: 0,
-            split: None,
-            whole: (shape.kind == LeafKind::Nested).then(|| nested_class(shape.scalar)),
-            strings: 0,
-        };
-        for (i, (name, shape)) in names.iter().zip(shapes).enumerate() {
-            let shape = shape.ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Unsupported,
-                    format!("field {name}: objects cannot be written to a tree yet"),
-                )
-            })?;
+        for (i, field) in fields.iter().enumerate() {
+            let name = &field.name;
             check_name(name)?;
             if branches.iter().any(|b| b.name == *name) {
                 return Err(invalid(format!("two branches are named `{name}`")));
             }
-            if names[i + 1..].contains(name) {
+            if fields[i + 1..].iter().any(|f| f.name == *name) {
                 return Err(invalid(format!("two fields are named `{name}`")));
             }
-            // Collections of strings are kept whole in a branch, as ROOT
-            // writes them.
-            let strings = classes
-                .get(i)
-                .and_then(Option::as_ref)
-                .and_then(|spec| spec.shape.as_ref())
-                .filter(|_| shape.kind == LeafKind::Generic)
-                .and_then(strings_class);
-            if let Some((depth, class, checksum)) = strings {
-                let mut branch = new_branch(name.clone(), shape, Source::Field(i));
-                branch.whole = Some((class, checksum));
-                branch.strings = depth;
-                branches.push(branch);
+            if field.counter {
+                // Its branch holds the lengths of what it counts.
+                let first = fields
+                    .iter()
+                    .position(|f| f.count.as_ref() == Some(name))
+                    .ok_or_else(|| invalid(format!("`{name}` counts no field")))?;
+                branches.push(BranchState::new(name.clone(), first, Layout::Count(first)));
                 continue;
             }
-            if matches!(shape.kind, LeafKind::Variant | LeafKind::Generic) {
-                let what = if shape.kind == LeafKind::Variant {
-                    "a tree has no branch for a std::variant"
-                } else {
-                    "this type is not written to a tree"
-                };
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    format!("field {name}: {what}; write it to an RNTuple"),
-                ));
-            }
-            if matches!(shape.kind, LeafKind::Object | LeafKind::Objects) {
-                let spec = classes.get(i).cloned().flatten().ok_or_else(|| {
-                    invalid(format!("field {name}: a class without its description"))
-                })?;
-                // An object's sub-branches are named after it: `name.`.
-                let node = if shape.kind == LeafKind::Object {
-                    let dotted = if name.ends_with('.') {
-                        name.clone()
-                    } else {
-                        format!("{name}.")
-                    };
-                    Node::object(&dotted, &spec)?
-                } else {
-                    Node::collection(name, &spec)?
-                };
-                let mut branch = new_branch(node.name().to_owned(), shape, Source::Field(i));
-                branch.split = Some(Box::new(node));
-                branches.push(branch);
-                continue;
-            }
-            let mut branch = new_branch(name.clone(), shape, Source::Field(i));
-            if shape.kind == LeafKind::Jagged {
-                let count = counts
-                    .get(i)
-                    .copied()
-                    .flatten()
-                    .map_or_else(|| format!("n_{name}"), str::to_owned);
+            let mut own = layout(name, &field.ty)?;
+            if let Layout::Jagged(_, counter) = &mut own {
+                let count = field.count.clone().unwrap_or_else(|| format!("n_{name}"));
                 check_name(&count)?;
-                if names.contains(&count) {
-                    return Err(invalid(format!(
-                        "the counter of {name}, `{count}`, is also a field"
-                    )));
-                }
-                let at = if let Some(at) = branches.iter().position(|b| b.name == count) {
-                    // A counter shared with an earlier field.
-                    let Source::Counts(first) = branches[at].source else {
-                        return Err(invalid(format!("`{count}` is not a counter")));
-                    };
-                    match groups.iter_mut().find(|g| g.first() == Some(&first)) {
-                        Some(g) => g.push(i),
-                        None => groups.push(vec![first, i]),
-                    }
-                    at
-                } else {
-                    let shape = LeafShape::new(Scalar::I32, LeafKind::One);
-                    branches.push(new_branch(count, shape, Source::Counts(i)));
-                    branches.len() - 1
-                };
-                branch.counter = Some(at);
+                *counter = Self::counter(i, &count, fields, &mut branches, &mut groups)?;
             }
-            branches.push(branch);
+            let name = match &own {
+                Layout::Split(node, _) => node.name().to_owned(),
+                _ => name.clone(),
+            };
+            branches.push(BranchState::new(name, i, own));
         }
         Ok(Self {
             name: name.to_owned(),
             cluster_entries: options.cluster_entries,
             options,
-            bufs: names.iter().map(|_| LeafBuffer::default()).collect(),
+            fields: fields.iter().map(|f| f.name.clone()).collect(),
             branches,
             groups,
+            kept: None,
             entries: 0,
-            cluster_start: 0,
             flushed: false,
             cut: false,
             flushed_bytes: 0,
@@ -724,6 +574,37 @@ impl TreeState {
             extends: None,
             first_new: 0,
         })
+    }
+
+    /// The branch counting field `i` under the name `count`: one there
+    /// already, shared with the field it was made for, or a new one.
+    fn counter(
+        i: usize,
+        count: &str,
+        fields: &[RowField],
+        branches: &mut Vec<BranchState>,
+        groups: &mut Vec<Vec<usize>>,
+    ) -> Result<usize> {
+        if fields.iter().any(|f| f.name == count && !f.counter) {
+            return Err(invalid(format!(
+                "the counter of {}, `{count}`, is also a field",
+                fields[i].name
+            )));
+        }
+        let Some(at) = branches.iter().position(|b| b.name == count) else {
+            branches.push(BranchState::new(count.to_owned(), i, Layout::Count(i)));
+            return Ok(branches.len() - 1);
+        };
+        let Layout::Count(first) = branches[at].layout else {
+            return Err(invalid(format!("`{count}` is not a counter")));
+        };
+        if first != i {
+            match groups.iter_mut().find(|g| g.first() == Some(&first)) {
+                Some(g) => g.push(i),
+                None => groups.push(vec![first, i]),
+            }
+        }
+        Ok(at)
     }
 
     /// Continues the tree `old` (update mode): same branches, its baskets
@@ -764,13 +645,13 @@ impl TreeState {
         };
         for (i, o) in branches.iter().enumerate() {
             // A split field: its branches continue theirs, one by one.
-            if let Some(node) = self.branches[i].split.as_mut() {
+            if let Layout::Split(node, _) = &mut self.branches[i].layout {
                 node.restore(o)?;
                 continue;
             }
             let (title, class) = {
                 let b = &self.branches[i];
-                if let Some((wanted, _)) = b.whole {
+                if let Layout::Whole(wanted, _) = b.layout {
                     // The collection's class says what it holds.
                     let found = o
                         .get("fClassName")
@@ -784,7 +665,7 @@ impl TreeState {
                     }
                     (self.branch_title(b), "TLeafElement")
                 } else {
-                    (self.branch_title(b), b.shape.leaf().0)
+                    (self.branch_title(b), b.leaf().0)
                 }
             };
             let leaves = list(o, "fLeaves");
@@ -852,212 +733,115 @@ impl TreeState {
             self.ranges.push((end - 1, size));
         }
         self.entries = entries;
-        self.cluster_start = entries;
         self.first_new = entries;
         self.flushed_bytes = int(old, "fFlushedBytes");
         self.extends = Some(key);
         Ok(self)
     }
 
-    /// Checks the row just appended: fields sharing a counter must have as
-    /// many values. On error the row is removed.
-    fn check_row(&mut self, marks: &[(usize, usize, usize)]) -> Result<()> {
+    /// Checks that fields sharing a counter have as many values in an
+    /// entry: `count` of each field.
+    fn check_counts(&self, count: impl Fn(usize) -> usize) -> Result<()> {
         for g in &self.groups {
-            let len = |f: usize| self.bufs.get(f).and_then(|b| b.counts.last()).copied();
-            let first = len(g[0]);
-            if let Some(&other) = g.iter().find(|&&f| len(f) != first) {
-                let name = |f: usize| {
-                    self.branches
-                        .iter()
-                        .find(|b| matches!(b.source, Source::Field(x) if x == f))
-                        .map_or("?", |b| b.name.as_str())
-                };
-                let e = invalid(format!(
-                    "{} has {} values but {} has {}, and they share a counter",
-                    name(g[0]),
-                    first.unwrap_or(0),
-                    name(other),
-                    len(other).unwrap_or(0)
-                ));
-                for (b, &m) in self.bufs.iter_mut().zip(marks) {
-                    b.truncate(m);
-                }
-                return Err(e);
+            let first = count(g[0]);
+            if let Some(&other) = g.iter().find(|&&f| count(f) != first) {
+                return Err(invalid(format!(
+                    "{} has {first} values but {} has {}, and they share a counter",
+                    self.fields[g[0]],
+                    self.fields[other],
+                    count(other)
+                )));
             }
         }
         Ok(())
     }
 
-    /// Encodes the objects of the row just appended into their split
-    /// branches; on error the row is removed.
-    fn encode_objects(&mut self, marks: &[(usize, usize, usize)]) -> Result<()> {
-        let mut node_marks = Vec::new();
-        for b in &self.branches {
-            if let Some(n) = &b.split {
-                n.mark(&mut node_marks);
-            }
-        }
-        let mut encoder = crate::streamer::Encoder::new(crate::streamer::builtin());
-        let mut result = Ok(());
-        for b in &mut self.branches {
-            // A collection of strings: the entry as it is streamed.
-            if let (true, Source::Field(f)) = (b.strings > 0, b.source) {
-                let buf = &mut self.bufs[f];
-                let Some(value) = buf.objects.pop() else {
-                    continue;
-                };
-                buf.starts.push(buf.data.len());
-                if let Err(e) = strings_entry(&value, b.strings, &mut buf.data, &b.name) {
-                    result = Err(e);
-                    break;
-                }
-                continue;
-            }
-            if let (Some(node), Source::Field(f)) = (b.split.as_mut(), b.source) {
-                let Some(value) = self.bufs[f].objects.pop() else {
-                    continue;
-                };
-                if let Err(e) = node.fill(&value, &mut encoder) {
-                    result = Err(e.with_context(crate::Context::Key(b.name.clone())));
-                    break;
-                }
-            }
-        }
-        if result.is_err() {
-            for (b, &m) in self.bufs.iter_mut().zip(marks) {
-                b.truncate(m);
-                b.objects.clear();
-            }
-            let mut it = node_marks.into_iter();
-            for b in &mut self.branches {
-                if let Some(n) = b.split.as_mut() {
-                    n.truncate(&mut it);
-                }
-            }
-        }
-        result
+    /// Whether an entry's lists are to be checked before it is buffered.
+    fn shares_counters(&self) -> bool {
+        !self.groups.is_empty()
     }
 
-    /// The buffers of the fields, for an entry put there by hand.
-    pub(crate) fn buffers(&mut self) -> &mut [LeafBuffer] {
-        &mut self.bufs
-    }
-
-    /// The number of entries so far.
+    /// The number of entries written so far.
     pub(crate) fn entries(&self) -> u64 {
         self.entries
     }
 
-    /// Counts an entry put in the buffers, and writes the cluster if it
-    /// is full.
-    pub(crate) fn appended(&mut self, file: &mut WritableFile) -> Result<()> {
-        self.entries += 1;
-        if self.should_flush() {
-            self.flush(file, false)?;
-        }
-        Ok(())
-    }
-
-    fn should_flush(&self) -> bool {
-        let n = self.entries - self.cluster_start;
+    /// How many entries, of `n` buffered that take `bytes(k)` up to the
+    /// `k`th, make a cluster; `None` while they do not.
+    pub(crate) fn cluster(&self, n: usize, bytes: impl Fn(usize) -> usize) -> Option<usize> {
         if let Some(c) = self.cluster_entries {
-            n >= c
-        } else {
-            let split: usize = self
-                .branches
-                .iter()
-                .filter_map(|b| b.split.as_ref())
-                .map(|n| n.buffered())
-                .sum();
-            self.bufs.iter().map(LeafBuffer::bytes).sum::<usize>() + split
-                >= self.options.cluster_bytes
+            return usize::try_from(c).ok().filter(|&c| n >= c);
         }
+        first_reaching(n, self.options.cluster_bytes, bytes)
     }
 
-    /// Writes the buffered entries, each branch in one basket or more.
-    #[expect(clippy::too_many_lines, reason = "one arm for each kind of branch")]
-    fn flush(&mut self, file: &mut WritableFile, last: bool) -> Result<()> {
-        let n = self.entries - self.cluster_start;
-        if n == 0 {
+    /// Keeps a last cluster to write when the tree is finished: what a
+    /// writer that is dropped hands over, where no I/O is done.
+    pub(crate) fn keep(&mut self, columns: Vec<Column>) {
+        // A column writer that was given nothing has no columns at all.
+        self.kept = (!columns.is_empty()).then_some(columns);
+    }
+
+    /// Writes one cluster, each branch in one basket or more: a column for
+    /// each field, all of as many entries.
+    pub(crate) fn write(&mut self, file: &mut WritableFile, columns: &[Column]) -> Result<()> {
+        self.write_cluster(file, columns, false)
+    }
+
+    fn write_cluster(
+        &mut self,
+        file: &mut WritableFile,
+        columns: &[Column],
+        last: bool,
+    ) -> Result<()> {
+        let count = columns.first().map_or(0, Column::len);
+        if count == 0 {
             return Ok(());
         }
-        let entry = i64::try_from(self.cluster_start).map_err(|_| invalid("too many entries"))?;
-        let count = usize::try_from(n).map_err(|_| invalid("too many entries in a cluster"))?;
+        if columns.len() != self.fields.len() {
+            return Err(invalid(format!(
+                "{} columns for a tree of {} fields",
+                columns.len(),
+                self.fields.len()
+            )));
+        }
+        for (column, name) in columns.iter().zip(&self.fields) {
+            if column.len() != count {
+                return Err(invalid(format!(
+                    "field {name} has {} entries, the first has {count}",
+                    column.len()
+                )));
+            }
+        }
+        let items = |f: usize, entry: usize| match columns.get(f) {
+            Some(Column::Jagged { offsets, .. }) => {
+                offsets.get(entry + 1).copied().unwrap_or(0)
+                    - offsets.get(entry).copied().unwrap_or(0)
+            }
+            _ => 0,
+        };
+        if self.shares_counters() {
+            for entry in 0..count {
+                self.check_counts(|f| items(f, entry))?;
+            }
+        }
+        let first = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
         let limit = self.options.basket_bytes;
         for branch in &mut self.branches {
-            if let Some(node) = branch.split.as_mut() {
-                self.cut |= node.flush(file, self.dir, &self.name, entry, count, limit)?;
+            let Some(column) = columns.get(branch.field) else {
+                continue;
+            };
+            if let Layout::Split(node, set) = &mut branch.layout {
+                node.fill(column, set)
+                    .map_err(|e| e.with_context(crate::Context::Key(branch.name.clone())))?;
+                self.cut |= node.flush(file, self.dir, &self.name, first, count, limit)?;
                 continue;
             }
-            let nested: (Vec<u8>, Vec<usize>);
-            let (data, starts, size): (Cow<'_, [u8]>, Option<&[usize]>, i32) = match branch.source {
-                Source::Counts(f) => {
-                    let buf = &self.bufs[f];
-                    let mut data = Vec::with_capacity(4 * buf.counts.len());
-                    for &c in &buf.counts {
-                        let n = i32::try_from(c)
-                            .map_err(|_| invalid(format!("{}: too many values", branch.name)))?;
-                        data.extend_from_slice(&n.to_be_bytes());
-                        branch.longest = branch.longest.max(c);
-                    }
-                    (data.into(), None, 4)
-                }
-                Source::Field(f) => {
-                    let buf = &self.bufs[f];
-                    let (_, _, _, size) = branch.shape.leaf();
-                    match branch.shape.kind {
-                        // Split fields are flushed by their nodes.
-                        LeafKind::One
-                        | LeafKind::Object
-                        | LeafKind::Objects
-                        | LeafKind::Variant => (
-                            buf.data.as_slice().into(),
-                            None,
-                            i32::try_from(size).unwrap_or(1),
-                        ),
-                        LeafKind::Fixed(len) => {
-                            let size =
-                                i32::try_from(size * len).map_err(|_| invalid("array too long"))?;
-                            (buf.data.as_slice().into(), None, size)
-                        }
-                        // Collections of strings were streamed as they
-                        // came: entries of any size, as jagged arrays are.
-                        LeafKind::Jagged | LeafKind::Generic => (
-                            buf.data.as_slice().into(),
-                            Some(buf.starts.as_slice()),
-                            OFFSETS_CAPACITY,
-                        ),
-                        LeafKind::Nested => {
-                            nested = nested_entries(buf, size, &branch.name)?;
-                            (
-                                Cow::Borrowed(nested.0.as_slice()),
-                                Some(nested.1.as_slice()),
-                                OFFSETS_CAPACITY,
-                            )
-                        }
-                        LeafKind::String => {
-                            if let Some(&m) = buf.counts.iter().max() {
-                                if i32::try_from(m).is_err() {
-                                    return Err(invalid(format!(
-                                        "{}: a string is too long",
-                                        branch.name
-                                    )));
-                                }
-                                branch.longest = branch.longest.max(m);
-                            }
-                            (
-                                buf.data.as_slice().into(),
-                                Some(buf.starts.as_slice()),
-                                OFFSETS_CAPACITY,
-                            )
-                        }
-                    }
-                }
-            };
+            let (data, starts, size) = branch.bytes(column)?;
             let entries = Entries {
                 data: &data,
-                starts,
-                first: entry,
+                starts: starts.as_deref(),
+                first,
                 count,
                 size,
             };
@@ -1080,15 +864,12 @@ impl TreeState {
             })?;
             self.cut |= branch.baskets.len() > before + 1;
         }
-        for b in &mut self.bufs {
-            b.clear();
-        }
-        self.cluster_start = self.entries;
+        self.entries += count as u64;
         if !last {
             self.flushed = true;
             self.flushed_bytes = self.branches.iter().map(|b| b.zip_bytes).sum();
             if self.cluster_entries.is_none() {
-                self.cluster_entries = Some(n);
+                self.cluster_entries = Some(count as u64);
             }
         }
         Ok(())
@@ -1096,10 +877,11 @@ impl TreeState {
 
     /// Writes the last cluster and the tree object.
     pub(crate) fn finish(mut self, file: &mut WritableFile) -> Result<()> {
+        let kept = self.kept.take().unwrap_or_default();
+        self.write_cluster(file, &kept, true)?;
         if self.extends.is_some() && self.entries == self.first_new {
             return Ok(()); // nothing added: the tree stays as it is
         }
-        self.flush(file, true)?;
         let tree = self.object(file.compression_setting())?;
         file.put_dyn(self.dir, &self.name, &tree)?;
         if let Some(old) = self.extends.take() {
@@ -1108,34 +890,29 @@ impl TreeState {
         Ok(())
     }
 
-    fn branch_title(&self, b: &BranchState) -> String {
-        if b.whole.is_some() {
-            return b.name.clone();
+    /// The name of the branch counting a jagged one.
+    fn counter_of(&self, b: &BranchState) -> Option<&BranchState> {
+        match b.layout {
+            Layout::Jagged(_, counter) => self.branches.get(counter),
+            _ => None,
         }
-        let (_, letter, _, _) = b.shape.leaf();
-        match b.shape.kind {
-            LeafKind::One
-            | LeafKind::String
-            | LeafKind::Object
-            | LeafKind::Objects
-            | LeafKind::Variant
-            | LeafKind::Generic => {
-                format!("{}/{letter}", b.name)
-            }
-            LeafKind::Nested => b.name.clone(),
-            LeafKind::Fixed(n) => format!("{}[{n}]/{letter}", b.name),
-            LeafKind::Jagged => {
-                let count = b
-                    .counter
-                    .and_then(|c| self.branches.get(c))
-                    .map_or("", |c| c.name.as_str());
+    }
+
+    fn branch_title(&self, b: &BranchState) -> String {
+        let (_, letter, _, _) = b.leaf();
+        match b.layout {
+            Layout::Whole(..) | Layout::Split(..) => b.name.clone(),
+            Layout::One(_) | Layout::Text | Layout::Count(_) => format!("{}/{letter}", b.name),
+            Layout::Fixed(_, n) => format!("{}[{n}]/{letter}", b.name),
+            Layout::Jagged(..) => {
+                let count = self.counter_of(b).map_or("", |c| c.name.as_str());
                 format!("{}[{count}]/{letter}", b.name)
             }
         }
     }
 
     fn leaf(&self, b: &BranchState) -> Result<DynObject> {
-        if b.whole.is_some() {
+        if matches!(b.layout, Layout::Whole(..)) {
             // The leaf of a collection kept whole: it has no type of its
             // own (`fID` and `fType` -1).
             return Ok(DynObject::new("TLeafElement")
@@ -1152,31 +929,26 @@ impl TreeState {
                 .with("fID", -1i32)
                 .with("fType", -1i32));
         }
-        let (class, _, unsigned, size) = b.shape.leaf();
-        let (title, len) = match b.shape.kind {
-            LeafKind::One
-            | LeafKind::Object
-            | LeafKind::Objects
-            | LeafKind::Variant
-            | LeafKind::Generic => (b.name.clone(), 1),
-            LeafKind::Fixed(n) => (format!("{}[{n}]", b.name), n),
-            LeafKind::Jagged => {
-                let counter = b.counter.and_then(|c| self.branches.get(c));
-                let count = counter.map_or("", |c| c.name.as_str());
+        let (class, _, unsigned, size) = b.leaf();
+        let (title, len) = match b.layout {
+            Layout::Fixed(_, n) => (format!("{}[{n}]", b.name), n),
+            Layout::Jagged(..) => {
+                let count = self.counter_of(b).map_or("", |c| c.name.as_str());
                 (format!("{}[{count}]", b.name), 1)
             }
-            LeafKind::String | LeafKind::Nested => (b.name.clone(), b.longest + 1),
+            Layout::Text => (b.name.clone(), b.longest + 1),
+            _ => (b.name.clone(), 1),
         };
-        let is_range = matches!(b.source, Source::Counts(_));
-        let leaf_count = match b.counter.and_then(|c| self.branches.get(c)) {
+        let is_range = matches!(b.layout, Layout::Count(_));
+        let leaf_count = match self.counter_of(b) {
             Some(c) => Value::Object(Box::new(self.leaf(c)?)),
             None => Value::Null,
         };
         let int = |x: usize| i32::try_from(x).map_err(|_| invalid("leaf too long"));
-        let (min, max) = match (class, b.shape.kind) {
-            ("TLeafO", _) => (Value::Bool(false), Value::Bool(false)),
-            ("TLeafC", _) => (Value::I32(0), Value::I32(int(len)?)),
-            (_, _) if is_range => (Value::I32(0), Value::I32(int(b.longest)?)),
+        let (min, max) = match class {
+            "TLeafO" => (Value::Bool(false), Value::Bool(false)),
+            "TLeafC" => (Value::I32(0), Value::I32(int(len)?)),
+            _ if is_range => (Value::I32(0), Value::I32(int(b.longest)?)),
             _ => (Value::I32(0), Value::I32(0)),
         };
         Ok(DynObject::new(class)
@@ -1196,9 +968,11 @@ impl TreeState {
 
     fn branch(&self, b: &BranchState, compress: i32) -> Result<DynObject> {
         let title = self.branch_title(b);
-        let nested = b.whole.is_some();
-        let offsets = (nested || matches!(b.shape.kind, LeafKind::Jagged | LeafKind::String))
-            && matches!(b.source, Source::Field(_));
+        let whole = match b.layout {
+            Layout::Whole(class, checksum) => Some((class, checksum)),
+            _ => None,
+        };
+        let offsets = whole.is_some() || matches!(b.layout, Layout::Jagged(..) | Layout::Text);
         let entries = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
         let nbaskets = b.baskets.len();
         let max_baskets = (nbaskets + 1).max(MIN_MAX_BASKETS);
@@ -1213,45 +987,48 @@ impl TreeState {
         // fBasketEntry[fWriteBasket] holds the entry count.
         first[nbaskets] = entries;
         let n = |x: usize| i32::try_from(x).map_err(|_| invalid("too many baskets"));
-        let object = DynObject::new(if nested { "TBranchElement" } else { "TBranch" })
-            .with("fUniqueID", 0u32)
-            .with("fBits", BRANCH_BITS)
-            .with("fName", b.name.as_str())
-            .with("fTitle", title)
-            .with("fFillColor", 0i16)
-            .with("fFillStyle", 1001i16)
-            .with("fCompress", compress)
-            .with("fBasketSize", BASKET_SIZE)
-            .with(
-                "fEntryOffsetLen",
-                if offsets { ENTRY_OFFSET_LEN } else { 0 },
-            )
-            .with("fWriteBasket", n(nbaskets)?)
-            .with("fEntryNumber", entries)
-            .with("fIOFeatures", io_features())
-            .with("fOffset", 0i32)
-            .with("fMaxBaskets", n(max_baskets)?)
-            .with("fSplitLevel", 0i32)
-            .with("fEntries", entries)
-            .with("fFirstEntry", 0i64)
-            .with("fTotBytes", b.tot_bytes)
-            .with("fZipBytes", b.zip_bytes)
-            .with("fBranches", obj_array(0, Vec::new()))
-            .with(
-                "fLeaves",
-                obj_array(0, vec![Value::Object(Box::new(self.leaf(b)?))]),
-            )
-            .with("fBaskets", obj_array(0, Vec::new()))
-            .with("fBasketBytes", Array::I32(bytes))
-            .with("fBasketEntry", Array::I64(first))
-            .with("fBasketSeek", Array::I64(seeks))
-            .with("fFileName", "");
-        if !nested {
+        let object = DynObject::new(if whole.is_some() {
+            "TBranchElement"
+        } else {
+            "TBranch"
+        })
+        .with("fUniqueID", 0u32)
+        .with("fBits", BRANCH_BITS)
+        .with("fName", b.name.as_str())
+        .with("fTitle", title)
+        .with("fFillColor", 0i16)
+        .with("fFillStyle", 1001i16)
+        .with("fCompress", compress)
+        .with("fBasketSize", BASKET_SIZE)
+        .with(
+            "fEntryOffsetLen",
+            if offsets { ENTRY_OFFSET_LEN } else { 0 },
+        )
+        .with("fWriteBasket", n(nbaskets)?)
+        .with("fEntryNumber", entries)
+        .with("fIOFeatures", io_features())
+        .with("fOffset", 0i32)
+        .with("fMaxBaskets", n(max_baskets)?)
+        .with("fSplitLevel", 0i32)
+        .with("fEntries", entries)
+        .with("fFirstEntry", 0i64)
+        .with("fTotBytes", b.tot_bytes)
+        .with("fZipBytes", b.zip_bytes)
+        .with("fBranches", obj_array(0, Vec::new()))
+        .with(
+            "fLeaves",
+            obj_array(0, vec![Value::Object(Box::new(self.leaf(b)?))]),
+        )
+        .with("fBaskets", obj_array(0, Vec::new()))
+        .with("fBasketBytes", Array::I32(bytes))
+        .with("fBasketEntry", Array::I64(first))
+        .with("fBasketSeek", Array::I64(seeks))
+        .with("fFileName", "");
+        let Some((class, checksum)) = whole else {
             return Ok(object);
-        }
+        };
         // A collection kept whole, as ROOT makes its branch: of the
         // collection's class, with no member of a class to point at.
-        let (class, checksum) = b.whole.unwrap_or_else(|| nested_class(b.shape.scalar));
         Ok(object
             .with("fClassName", class)
             .with("fParentName", "")
@@ -1273,7 +1050,7 @@ impl TreeState {
         let entries = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
         let (mut tot, mut zip) = (0i64, 0i64);
         for b in &self.branches {
-            if let Some(node) = &b.split {
+            if let Layout::Split(node, _) = &b.layout {
                 branches.push(Value::Object(Box::new(
                     node.branch_object(node, entries, compress),
                 )));
@@ -1372,6 +1149,100 @@ fn obj_array(bits: u32, objects: Vec<Value>) -> DynObject {
         .with("fObjects", Value::List(objects))
 }
 
+/// Entries as a branch stores them: their bytes, where each starts if they
+/// vary in size, and their size if not.
+type Stored<'c> = (Cow<'c, [u8]>, Option<Vec<usize>>, i32);
+
+impl BranchState {
+    /// The entries of a column as the branch stores them.
+    fn bytes<'c>(&mut self, column: &'c Column) -> Result<Stored<'c>> {
+        let wrong = |expected: &str| {
+            invalid(format!(
+                "{}: a column of {} where {expected} are expected",
+                self.name,
+                column.kind_name()
+            ))
+        };
+        let numbers = |values: &Array, scalar: Scalar| {
+            if values.scalar() == decoded(scalar) {
+                Ok(be_bytes(values))
+            } else {
+                Err(wrong(scalar_leaf(scalar).0))
+            }
+        };
+        let size = |n: usize| i32::try_from(n).map_err(|_| invalid("array too long"));
+        match (&self.layout, column) {
+            (Layout::One(scalar), Column::Values(values)) => {
+                let data = numbers(values, *scalar)?;
+                Ok((data.into(), None, size(scalar_leaf(*scalar).3)?))
+            }
+            (Layout::Fixed(scalar, n), Column::Fixed { len, values }) if n == len => {
+                let data = numbers(values, *scalar)?;
+                Ok((data.into(), None, size(scalar_leaf(*scalar).3 * n)?))
+            }
+            (Layout::Jagged(scalar, _), Column::Jagged { offsets, values }) => {
+                let data = numbers(values, *scalar)?;
+                let width = scalar_leaf(*scalar).3;
+                let entries = offsets.len().saturating_sub(1);
+                let starts = offsets.iter().take(entries).map(|o| o * width).collect();
+                Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
+            }
+            (Layout::Count(_), Column::Jagged { offsets, .. }) => {
+                let mut data = Vec::with_capacity(4 * offsets.len());
+                for w in offsets.windows(2) {
+                    let n = w[1].saturating_sub(w[0]);
+                    self.longest = self.longest.max(n);
+                    let n = i32::try_from(n)
+                        .map_err(|_| invalid(format!("{}: too many values", self.name)))?;
+                    data.extend_from_slice(&n.to_be_bytes());
+                }
+                Ok((data.into(), None, 4))
+            }
+            (Layout::Text, Column::Strings(strings)) => {
+                let mut data = Vec::with_capacity(strings.text().len() + strings.len());
+                let mut starts = Vec::with_capacity(strings.len());
+                for s in strings.iter() {
+                    starts.push(data.len());
+                    self.longest = self.longest.max(s.len());
+                    string_bytes(s, &mut data)
+                        .ok_or_else(|| invalid(format!("{}: a string is too long", self.name)))?;
+                }
+                Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
+            }
+            (Layout::Whole(..), Column::List { .. }) => {
+                let (data, starts) = whole_entries(column, &self.name)?;
+                Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
+            }
+            (Layout::Text, _) => Err(wrong("strings")),
+            (Layout::One(_), _) => Err(wrong("numbers")),
+            (Layout::Fixed(..), _) => Err(wrong("arrays of a fixed length")),
+            _ => Err(wrong("lists")),
+        }
+    }
+}
+
+/// The fewest entries, of `n`, that take `limit` bytes; `None` if all of
+/// them do not. `bytes` grows with the entries it counts.
+pub(crate) fn first_reaching(
+    n: usize,
+    limit: usize,
+    bytes: impl Fn(usize) -> usize,
+) -> Option<usize> {
+    if n == 0 || bytes(n) < limit {
+        return None;
+    }
+    let (mut short, mut enough) = (0, n);
+    while enough - short > 1 {
+        let middle = short + (enough - short) / 2;
+        if bytes(middle) < limit {
+            short = middle;
+        } else {
+            enough = middle;
+        }
+    }
+    Some(enough)
+}
+
 /// Where a writer's file is, and the directory it writes in.
 pub(crate) struct Target<'a> {
     access: Access<'a>,
@@ -1441,7 +1312,7 @@ fn existing_tree(
 /// uproot read all of it. (An `RNTuple`'s `std::string` has no such limit.)
 ///
 /// ```
-/// #[derive(rhizoid_io::Row)]
+/// #[derive(rhizoid_io::Root)]
 /// struct Hit {
 ///     run: i32,      // run/I
 ///     xyz: [f32; 3], // xyz[3]/F
@@ -1462,57 +1333,61 @@ fn existing_tree(
 /// assert_eq!(tree.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
-pub struct TreeWriter<'a, R> {
+pub struct TreeWriter<'a, R: Row> {
     state: Option<TreeState>,
     target: Target<'a>,
-    marks: Vec<(usize, usize, usize)>,
-    _row: PhantomData<fn(&R)>,
+    /// The rows of the cluster being filled.
+    rows: R::Builder,
+    counts: Vec<usize>,
 }
 
-impl<R> fmt::Debug for TreeWriter<'_, R> {
+impl<R: Row> fmt::Debug for TreeWriter<'_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("TreeWriter");
         if let Some(s) = &self.state {
-            d.field("name", &s.name).field("entries", &s.entries);
+            d.field("name", &s.name).field("entries", &self.len());
         }
         d.finish_non_exhaustive()
     }
 }
 
-impl<'a, R: Row> TreeWriter<'a, R> {
-    pub(crate) fn new(
-        target: Target<'a>,
+impl TreeState {
+    /// The state of a tree of these fields: a new one or, in update mode,
+    /// one the file has, to be continued.
+    pub(crate) fn start(
+        target: &mut Target<'_>,
         name: &str,
-        names: &[String],
+        fields: &[RowField],
         options: TreeOptions,
     ) -> Result<Self> {
-        let shapes = R::__shapes();
-        let counts = R::__counts();
-        let classes = R::__classes();
-        let mut target = target;
-        let mut state =
-            TreeState::new(name, options, names, &shapes, &counts, &classes, target.dir)?;
-        // The descriptions of the classes split go into the StreamerInfo.
-        let infos: Vec<_> = classes
-            .iter()
-            .flatten()
-            .flat_map(|c| c.infos.clone())
-            .collect();
-        if !infos.is_empty() {
-            target.with(|f| {
-                f.register_infos(&infos);
-                Ok(())
-            })?;
-        }
         let dir = target.dir;
-        if let Some((key, old)) = target.with(|f| existing_tree(f, dir, name))? {
-            state = state.extend(&old, key)?;
-        }
+        let state = Self::new(name, options, fields, dir)?;
+        // The descriptions of the classes split go into the StreamerInfo.
+        let types: Vec<&FieldType> = fields.iter().map(|f| &f.ty).collect();
+        let infos = class::known_infos(&types);
+        target.with(|f| {
+            f.register_infos(&infos);
+            match existing_tree(f, dir, name)? {
+                Some((key, old)) => state.extend(&old, key),
+                None => Ok(state),
+            }
+        })
+    }
+}
+
+impl<'a, R: Row> TreeWriter<'a, R> {
+    pub(crate) fn new(
+        mut target: Target<'a>,
+        name: &str,
+        mut options: TreeOptions,
+    ) -> Result<Self> {
+        let fields = named_fields::<R>(options.take_names())?;
+        let state = TreeState::start(&mut target, name, &fields, options)?;
         Ok(Self {
             state: Some(state),
             target,
-            marks: Vec::new(),
-            _row: PhantomData,
+            rows: R::Builder::default(),
+            counts: Vec::new(),
         })
     }
 
@@ -1526,24 +1401,16 @@ impl<'a, R: Row> TreeWriter<'a, R> {
         let Some(state) = self.state.as_mut() else {
             return Err(Error::malformed("tree already finished"));
         };
-        let split = state
-            .branches
-            .iter()
-            .any(|b| b.split.is_some() || b.strings > 0);
-        if state.groups.is_empty() && !split {
-            row.__put(&mut state.bufs);
-        } else {
-            self.marks.clear();
-            self.marks.extend(state.bufs.iter().map(LeafBuffer::mark));
-            row.__put(&mut state.bufs);
-            state.check_row(&self.marks)?;
-            if split {
-                state.encode_objects(&self.marks)?;
-            }
+        if state.shares_counters() {
+            self.counts.clear();
+            row.counts(&mut self.counts);
+            state.check_counts(|f| self.counts.get(f).copied().unwrap_or(0))?;
         }
-        state.entries += 1;
-        if state.should_flush() {
-            self.target.with(|f| state.flush(f, false))?;
+        self.rows.push(row);
+        let (n, bytes) = (self.rows.len(), self.rows.bytes());
+        if state.cluster(n, |_| bytes).is_some() {
+            let columns = field_columns(self.rows.take());
+            self.target.with(|f| state.write(f, &columns))?;
         }
         Ok(())
     }
@@ -1563,7 +1430,7 @@ impl<'a, R: Row> TreeWriter<'a, R> {
     /// The number of rows appended.
     #[must_use]
     pub fn len(&self) -> u64 {
-        self.state.as_ref().map_or(0, |s| s.entries)
+        self.state.as_ref().map_or(0, TreeState::entries) + self.rows.len() as u64
     }
 
     /// Whether no rows were appended.
@@ -1579,16 +1446,21 @@ impl<'a, R: Row> TreeWriter<'a, R> {
     /// I/O errors; `InvalidInput` if a count or size exceeds ROOT's limits.
     pub fn finish(mut self) -> Result<()> {
         match self.state.take() {
-            Some(state) => self.target.with(|f| state.finish(f)),
+            Some(mut state) => {
+                state.keep(field_columns(self.rows.take()));
+                self.target.with(|f| state.finish(f))
+            }
             None => Ok(()),
         }
     }
 }
 
-impl<R> Drop for TreeWriter<'_, R> {
+impl<R: Row> Drop for TreeWriter<'_, R> {
     fn drop(&mut self) {
-        if let Some(state) = self.state.take() {
-            // No I/O here: the file finishes it when it closes.
+        if let Some(mut state) = self.state.take() {
+            // No I/O here: the file finishes it when it closes, with the
+            // rows still buffered.
+            state.keep(field_columns(self.rows.take()));
             let _ = self.target.with(|f| {
                 f.defer_tree(state);
                 Ok(())
@@ -1617,19 +1489,23 @@ mod tests {
             (Scalar::F64, "TLeafD", 'D', false, 8),
         ];
         for (scalar, class, letter, unsigned, size) in cases {
-            for kind in [LeafKind::One, LeafKind::Fixed(4), LeafKind::Jagged] {
-                assert_eq!(
-                    LeafShape::new(scalar, kind).leaf(),
-                    (class, letter, unsigned, size),
-                    "{scalar:?} {kind:?}"
-                );
-            }
+            assert_eq!(
+                scalar_leaf(scalar),
+                (class, letter, unsigned, size),
+                "{scalar:?}"
+            );
         }
-        // A string is a TLeafC whatever its scalar.
-        assert_eq!(
-            LeafShape::new(Scalar::I8, LeafKind::String).leaf(),
-            ("TLeafC", 'C', false, 1)
-        );
+    }
+
+    #[test]
+    fn clusters_end_with_the_first_entry_that_fills_them() {
+        let bytes = |n: usize| 10 * n;
+        assert_eq!(first_reaching(0, 10, bytes), None);
+        assert_eq!(first_reaching(5, 51, bytes), None);
+        assert_eq!(first_reaching(5, 50, bytes), Some(5));
+        assert_eq!(first_reaching(9, 41, bytes), Some(5));
+        assert_eq!(first_reaching(9, 40, bytes), Some(4));
+        assert_eq!(first_reaching(9, 1, bytes), Some(1));
     }
 
     /// As many entries as fit, offsets included; one at least.

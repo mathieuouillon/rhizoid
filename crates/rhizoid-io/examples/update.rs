@@ -8,9 +8,9 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::objects::Named;
-use rhizoid_io::{Error, File, Row};
+use rhizoid_io::{Error, File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Sample {
     time: u64,
     value: f32,

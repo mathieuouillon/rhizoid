@@ -14,13 +14,13 @@ A row of a tree is a struct. Each field is a branch:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::Row;
+use rhizoid_io::Root;
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: i32,
     met: f32,
-    #[row(rename = "Muon_pt", count = "nMuon")]
+    #[root(rename = "Muon_pt", count = "nMuon")]
     muon_pt: Vec<f32>,
 }
 
@@ -56,8 +56,8 @@ ROOT reads it too: `root -l events.root`, then `Events->Scan()`.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-# #[derive(rhizoid_io::Row)]
-# struct Event { run: i32, met: f32, #[row(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
+# #[derive(rhizoid_io::Root)]
+# struct Event { run: i32, met: f32, #[root(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
 # rhizoid_io::create("events.root", |f| {
 #     let mut tree = f.tree::<Event>("Events")?;
 #     tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
@@ -97,8 +97,8 @@ not read, so it can list just what you need:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-# #[derive(rhizoid_io::Row)]
-# struct Event { run: i32, met: f32, #[row(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
+# #[derive(rhizoid_io::Root)]
+# struct Event { run: i32, met: f32, #[root(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
 # rhizoid_io::create("events.root", |f| {
 #     let mut tree = f.tree::<Event>("Events")?;
 #     tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
@@ -106,12 +106,12 @@ not read, so it can list just what you need:
 #     tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
 #     tree.finish()
 # })?;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Muons {
     run: i32,
-    #[row(rename = "Muon_pt")]
+    #[root(rename = "Muon_pt")]
     pt: Vec<f32>,
 }
 

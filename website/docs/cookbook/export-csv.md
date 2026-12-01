@@ -27,7 +27,7 @@ fn cell(column: &Column, entry: usize) -> String {
         Column::Values(a) => join(a, entry..entry + 1),
         Column::Fixed { len, values } => join(values, entry * len..(entry + 1) * len),
         Column::Jagged { offsets, values } => join(values, offsets[entry]..offsets[entry + 1]),
-        Column::Strings(s) => format!("\"{}\"", s[entry].replace('"', "\"\"")),
+        Column::Strings(s) => format!("\"{}\"", s.get(entry).unwrap_or_default().replace('"', "\"\"")),
         _ => String::new(),
     }
 }

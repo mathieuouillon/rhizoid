@@ -4,12 +4,13 @@
 use core::fmt;
 
 use super::select::Batch;
-use super::write::{LeafBuffer, LeafKind, LeafShape, Target, TreeOptions, TreeState};
-use crate::columnar::{Column, Interpretation};
+use super::write::{Target, TreeOptions, TreeState};
+use crate::columnar::{Column, FieldType, decoded};
 use crate::core::error::{Error, ErrorKind, Result};
+use crate::element::RowField;
 use crate::ntuple::RNTupleOptions;
 use crate::ntuple::write::NTupleState;
-use crate::streamer::{Array, Scalar};
+use crate::write::WritableFile;
 
 /// Writes columns to a tree or an `RNTuple` whose branches are named and
 /// typed when the program runs, a batch at a time: what a converter from
@@ -17,13 +18,12 @@ use crate::streamer::{Array, Scalar};
 /// row type. From [`DirWriter::tree_columns`](crate::DirWriter::tree_columns)
 /// or [`DirWriter::rntuple_columns`](crate::DirWriter::rntuple_columns).
 ///
-/// A column is written as the reader gives it: numbers
-/// ([`Column::Values`]), arrays of a fixed length ([`Column::Fixed`]),
-/// arrays of any length ([`Column::Jagged`]) and strings
-/// ([`Column::Strings`]).
+/// A column is written as the reader gives it, and nested ones are too:
+/// lists, records and variants of anything, where the file has a field or
+/// a branch for them.
 ///
 /// ```
-/// use rhizoid_io::columnar::{Column, Interpretation};
+/// use rhizoid_io::columnar::{Column, FieldType};
 /// use rhizoid_io::streamer::Scalar;
 /// use rhizoid_io::tree::Batch;
 /// use rhizoid_io::Array;
@@ -32,8 +32,8 @@ use crate::streamer::{Array, Scalar};
 /// # let path = dir.join("t.root");
 ///
 /// let fields = [
-///     ("run", Interpretation::Primitive(Scalar::I32)),
-///     ("pt", Interpretation::Jagged { scalar: Scalar::F32, inner: 1 }),
+///     ("run", FieldType::Scalar(Scalar::I32)),
+///     ("pt", FieldType::Vec(Box::new(FieldType::Scalar(Scalar::F32)))),
 /// ];
 /// rhizoid_io::create(&path, |f| {
 ///     let mut t = f.tree_columns("Events", &fields)?;
@@ -56,12 +56,105 @@ pub struct ColumnWriter<'a> {
     state: Option<State>,
     target: Target<'a>,
     names: Vec<String>,
-    shapes: Vec<LeafShape>,
+    types: Vec<FieldType>,
+    /// The entries not yet written, a column for each field.
+    buffered: Vec<Column>,
 }
 
 enum State {
     Tree(TreeState),
     NTuple(NTupleState),
+}
+
+impl State {
+    fn entries(&self) -> u64 {
+        match self {
+            Self::Tree(s) => s.entries(),
+            Self::NTuple(s) => s.entries(),
+        }
+    }
+
+    /// How many of the entries from `start` make a cluster, if they do.
+    fn cluster(&self, columns: &[Column], start: usize) -> Option<usize> {
+        let n = columns.first().map_or(0, Column::len) - start;
+        let bytes = |k: usize| columns.iter().map(|c| c.bytes(&(start..start + k))).sum();
+        match self {
+            Self::Tree(s) => s.cluster(n, bytes),
+            Self::NTuple(s) => s.cluster(n, bytes),
+        }
+    }
+
+    fn write(&mut self, file: &mut WritableFile, columns: &[Column]) -> Result<()> {
+        match self {
+            Self::Tree(s) => s.write(file, columns),
+            Self::NTuple(s) => s.write(file, columns),
+        }
+    }
+
+    fn keep(&mut self, columns: Vec<Column>) {
+        match self {
+            Self::Tree(s) => s.keep(columns),
+            Self::NTuple(s) => s.keep(columns),
+        }
+    }
+}
+
+/// Whether a column holds what a field of this type does, to any depth.
+fn holds(ty: &FieldType, column: &Column) -> bool {
+    let number = |ty: &FieldType, values: &crate::Array| matches!(ty, FieldType::Scalar(s) if decoded(*s) == values.scalar());
+    // An optional value is none or one.
+    if let (FieldType::Optional(_), Column::Jagged { offsets, .. } | Column::List { offsets, .. }) =
+        (ty, column)
+        && offsets.windows(2).any(|w| w[1] - w[0] > 1)
+    {
+        return false;
+    }
+    match (ty, column) {
+        (FieldType::Scalar(_), Column::Values(values)) => number(ty, values),
+        (FieldType::String, Column::Strings(_)) => true,
+        (FieldType::Array { len, item }, Column::Fixed { len: n, values }) => {
+            len == n && number(item, values)
+        }
+        (FieldType::Array { len, item }, Column::Array { len: n, items }) => {
+            len == n && holds(item, items)
+        }
+        (
+            FieldType::Vec(item) | FieldType::Optional(item) | FieldType::Set { item, .. },
+            Column::Jagged { offsets, values },
+        ) => match &**item {
+            // Arrays in lists, as a branch of several dimensions reads.
+            FieldType::Array { len, item } => {
+                number(item, values) && offsets.iter().all(|o| o.is_multiple_of(*len))
+            }
+            item => number(item, values),
+        },
+        (
+            FieldType::Vec(item) | FieldType::Optional(item) | FieldType::Set { item, .. },
+            Column::List { items, .. },
+        ) => holds(item, items),
+        (FieldType::Map { key, value, .. }, Column::List { items, .. }) => match &**items {
+            Column::Struct { fields, .. } => match fields.as_slice() {
+                [(_, keys), (_, values)] => holds(key, keys) && holds(value, values),
+                _ => false,
+            },
+            _ => false,
+        },
+        (FieldType::Tuple(items), Column::Struct { fields, .. }) => {
+            items.len() == fields.len() && items.iter().zip(fields).all(|(ty, (_, c))| holds(ty, c))
+        }
+        (FieldType::Record(record), Column::Struct { fields, .. }) => {
+            record.members().count() == fields.len()
+                && record
+                    .members()
+                    .zip(fields)
+                    .all(|((name, ty), (field, c))| name == field && holds(ty, c))
+        }
+        (FieldType::Variant(items), Column::Union { alternatives, .. }) => {
+            items.len() == alternatives.len()
+                && items.iter().zip(alternatives).all(|(ty, c)| holds(ty, c))
+        }
+        _ => false,
+    }
 }
 
 impl fmt::Debug for ColumnWriter<'_> {
@@ -73,118 +166,50 @@ impl fmt::Debug for ColumnWriter<'_> {
     }
 }
 
-/// How a column of this interpretation is laid out when written.
-fn shape_of(name: &str, i: &Interpretation) -> Result<LeafShape> {
-    let native = |s: Scalar| {
-        if matches!(s, Scalar::Float16(_) | Scalar::Double32(_)) {
-            Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("column `{name}`: packed numbers are read, not written"),
-            ))
-        } else {
-            Ok(s)
-        }
-    };
-    Ok(match i {
-        Interpretation::Primitive(s) => LeafShape::new(native(*s)?, LeafKind::One),
-        Interpretation::FixedArray { scalar, len } if *len > 0 => {
-            LeafShape::new(native(*scalar)?, LeafKind::Fixed(*len))
-        }
-        Interpretation::Jagged { scalar, inner: 1 } => {
-            LeafShape::new(native(*scalar)?, LeafKind::Jagged)
-        }
-        Interpretation::Strings => LeafShape::new(Scalar::I8, LeafKind::String),
-        other => {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("column `{name}` holds {other}, which is not written from columns"),
-            ));
-        }
-    })
-}
-
-/// The type of an array's values.
-fn scalar_of(a: &Array) -> Scalar {
-    match a {
-        Array::Bool(_) => Scalar::Bool,
-        Array::I8(_) => Scalar::I8,
-        Array::U8(_) => Scalar::U8,
-        Array::I16(_) => Scalar::I16,
-        Array::U16(_) => Scalar::U16,
-        Array::I32(_) => Scalar::I32,
-        Array::U32(_) => Scalar::U32,
-        Array::I64(_) => Scalar::I64,
-        Array::U64(_) => Scalar::U64,
-        Array::F32(_) => Scalar::F32,
-        Array::F64(_) => Scalar::F64,
-    }
-}
-
-/// Appends values `range` of an array to a leaf's buffer, as one value,
-/// one fixed array or one jagged entry.
-fn put(buf: &mut LeafBuffer, a: &Array, range: core::ops::Range<usize>, kind: LeafKind) {
-    macro_rules! each {
-        ($($v:ident),*) => {
-            match a {
-                $(Array::$v(v) => {
-                    let values = v.get(range).unwrap_or_default();
-                    if kind == LeafKind::Jagged {
-                        buf.put_jagged(values);
-                    } else {
-                        buf.put_fixed(values);
-                    }
-                })*
-            }
-        };
-    }
-    each!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64);
-}
-
 impl<'a> ColumnWriter<'a> {
-    fn shapes(fields: &[(&str, Interpretation)]) -> Result<(Vec<String>, Vec<LeafShape>)> {
-        let names = fields.iter().map(|(n, _)| (*n).to_owned()).collect();
-        let shapes = fields
-            .iter()
-            .map(|(n, i)| shape_of(n, i))
-            .collect::<Result<_>>()?;
-        Ok((names, shapes))
+    fn new(state: State, target: Target<'a>, fields: Vec<(String, FieldType)>) -> Self {
+        let (names, types) = fields.into_iter().unzip();
+        Self {
+            state: Some(state),
+            target,
+            names,
+            types,
+            buffered: Vec::new(),
+        }
     }
 
     pub(crate) fn tree(
-        target: Target<'a>,
+        mut target: Target<'a>,
         name: &str,
-        fields: &[(&str, Interpretation)],
+        fields: &[(&str, FieldType)],
         options: TreeOptions,
     ) -> Result<Self> {
-        let (names, shapes) = Self::shapes(fields)?;
-        let some: Vec<Option<LeafShape>> = shapes.iter().copied().map(Some).collect();
-        let none = vec![None; shapes.len()];
-        let classes = vec![None; shapes.len()];
-        let state = TreeState::new(name, options, &names, &some, &none, &classes, target.dir)?;
-        Ok(Self {
-            state: Some(State::Tree(state)),
-            target,
-            names,
-            shapes,
-        })
+        let fields: Vec<RowField> = fields
+            .iter()
+            .map(|(name, ty)| RowField {
+                name: (*name).to_owned(),
+                ty: ty.clone(),
+                count: None,
+                counter: false,
+            })
+            .collect();
+        let state = TreeState::start(&mut target, name, &fields, options)?;
+        let fields = fields.into_iter().map(|f| (f.name, f.ty)).collect();
+        Ok(Self::new(State::Tree(state), target, fields))
     }
 
     pub(crate) fn rntuple(
         mut target: Target<'a>,
         name: &str,
-        fields: &[(&str, Interpretation)],
+        fields: &[(&str, FieldType)],
         options: RNTupleOptions,
     ) -> Result<Self> {
-        let (names, shapes) = Self::shapes(fields)?;
-        let some: Vec<Option<LeafShape>> = shapes.iter().copied().map(Some).collect();
-        let dir = target.dir;
-        let state = target.with(|f| NTupleState::new(f, name, options, &names, &some, &[], dir))?;
-        Ok(Self {
-            state: Some(State::NTuple(state)),
-            target,
-            names,
-            shapes,
-        })
+        let fields: Vec<(String, FieldType)> = fields
+            .iter()
+            .map(|(name, ty)| ((*name).to_owned(), ty.clone()))
+            .collect();
+        let state = NTupleState::start(&mut target, name, &fields, options)?;
+        Ok(Self::new(State::NTuple(state), target, fields))
     }
 
     /// The names of the columns, in order.
@@ -194,11 +219,8 @@ impl<'a> ColumnWriter<'a> {
 
     /// The number of entries written.
     pub fn len(&self) -> u64 {
-        match &self.state {
-            Some(State::Tree(s)) => s.entries(),
-            Some(State::NTuple(s)) => s.entries(),
-            None => 0,
-        }
+        let buffered = self.buffered.first().map_or(0, Column::len) as u64;
+        self.state.as_ref().map_or(0, State::entries) + buffered
     }
 
     /// Whether no entry was written.
@@ -240,72 +262,59 @@ impl<'a> ColumnWriter<'a> {
     /// written); I/O errors writing a cluster.
     pub fn write_columns(&mut self, columns: &[&Column]) -> Result<()> {
         let invalid = |m: String| Error::new(ErrorKind::InvalidInput, m);
-        if columns.len() != self.shapes.len() {
+        if columns.len() != self.types.len() {
             return Err(invalid(format!(
                 "{} columns for a writer of {}",
                 columns.len(),
-                self.shapes.len()
+                self.types.len()
             )));
         }
         let entries = columns.first().map_or(0, |c| c.len());
-        for ((column, shape), name) in columns.iter().zip(&self.shapes).zip(&self.names) {
+        for ((column, ty), name) in columns.iter().zip(&self.types).zip(&self.names) {
             if column.len() != entries {
                 return Err(invalid(format!(
                     "column `{name}` has {} entries, the first has {entries}",
                     column.len()
                 )));
             }
-            let fits = match (column, shape.kind) {
-                (Column::Values(a), LeafKind::One) => scalar_of(a) == shape.scalar,
-                (Column::Fixed { len, values }, LeafKind::Fixed(n)) => {
-                    *len == n && scalar_of(values) == shape.scalar
-                }
-                (Column::Jagged { offsets, values }, LeafKind::Jagged) => {
-                    scalar_of(values) == shape.scalar
-                        && offsets.windows(2).all(|w| w[0] <= w[1])
-                        && offsets.last().is_none_or(|&end| end <= values.len())
-                }
-                (Column::Strings(_), LeafKind::String) => true,
-                _ => false,
-            };
-            if !fits {
+            if !(column.is_sound() && holds(ty, column)) {
                 return Err(Error::new(
                     ErrorKind::TypeMismatch,
-                    format!("column `{name}` is not of the type and shape it was declared with"),
+                    format!("column `{name}` is not of the type it was declared with, {ty}"),
                 ));
             }
         }
         let Some(state) = self.state.as_mut() else {
             return Err(Error::malformed("writer already finished"));
         };
-        for entry in 0..entries {
-            let bufs = match state {
-                State::Tree(s) => s.buffers(),
-                State::NTuple(s) => s.buffers(),
+        if self.buffered.is_empty() {
+            self.buffered = columns.iter().map(|c| (*c).clone()).collect();
+        } else {
+            for (buffered, column) in self.buffered.iter_mut().zip(columns) {
+                buffered.append((*column).clone())?;
+            }
+        }
+        // Whole clusters out of what is buffered, the rest kept.
+        let buffered = self.buffered.first().map_or(0, Column::len);
+        let mut start = 0;
+        while start < buffered {
+            let Some(n) = state.cluster(&self.buffered, start) else {
+                break;
             };
-            for ((column, shape), buf) in columns.iter().zip(&self.shapes).zip(bufs) {
-                match column {
-                    Column::Values(a) => put(buf, a, entry..entry + 1, shape.kind),
-                    Column::Fixed { len, values } => {
-                        put(buf, values, entry * len..(entry + 1) * len, shape.kind);
-                    }
-                    Column::Jagged { offsets, values } => {
-                        let (a, b) = (
-                            offsets.get(entry).copied().unwrap_or(0),
-                            offsets.get(entry + 1).copied().unwrap_or(0),
-                        );
-                        put(buf, values, a..b, shape.kind);
-                    }
-                    Column::Strings(s) => {
-                        buf.put_string(s.get(entry).map_or("", String::as_str));
-                    }
-                    Column::Objects(_) => {}
-                }
-            }
-            match state {
-                State::Tree(s) => self.target.with(|f| s.appended(f))?,
-                State::NTuple(s) => self.target.with(|f| s.appended(f))?,
-            }
+            let cluster: Vec<Column> = self
+                .buffered
+                .iter()
+                .map(|c| c.slice(start..start + n))
+                .collect();
+            self.target.with(|f| state.write(f, &cluster))?;
+            start += n;
+        }
+        if start > 0 {
+            self.buffered = self
+                .buffered
+                .iter()
+                .map(|c| c.slice(start..buffered))
+                .collect();
         }
         Ok(())
     }
@@ -316,27 +325,31 @@ impl<'a> ColumnWriter<'a> {
     ///
     /// I/O errors; `InvalidInput` if a count or size exceeds ROOT's limits.
     pub fn finish(mut self) -> Result<()> {
-        match self.state.take() {
-            Some(State::Tree(s)) => self.target.with(|f| s.finish(f)),
-            Some(State::NTuple(s)) => self.target.with(|f| s.finish(f)),
-            None => Ok(()),
+        let Some(mut state) = self.state.take() else {
+            return Ok(());
+        };
+        state.keep(core::mem::take(&mut self.buffered));
+        match state {
+            State::Tree(s) => self.target.with(|f| s.finish(f)),
+            State::NTuple(s) => self.target.with(|f| s.finish(f)),
         }
     }
 }
 
 impl Drop for ColumnWriter<'_> {
     fn drop(&mut self) {
-        // No I/O here: the file finishes it when it closes.
-        let _ = match self.state.take() {
-            Some(State::Tree(s)) => self.target.with(|f| {
-                f.defer_tree(s);
-                Ok(())
-            }),
-            Some(State::NTuple(s)) => self.target.with(|f| {
-                f.defer_ntuple(s);
-                Ok(())
-            }),
-            None => Ok(()),
+        // No I/O here: the file finishes it when it closes, with the
+        // entries still buffered.
+        let Some(mut state) = self.state.take() else {
+            return;
         };
+        state.keep(core::mem::take(&mut self.buffered));
+        let _ = self.target.with(|f| {
+            match state {
+                State::Tree(s) => f.defer_tree(s),
+                State::NTuple(s) => f.defer_ntuple(s),
+            }
+            Ok(())
+        });
     }
 }

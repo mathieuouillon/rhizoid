@@ -6,14 +6,14 @@ use std::sync::{Mutex, PoisonError};
 
 use rhizoid_source::WriteAt;
 
-use super::{UpdateOptions, WritableFile, WriteOptions, row_names};
-use crate::columnar::Interpretation;
+use super::{UpdateOptions, WritableFile, WriteOptions};
+use crate::columnar::FieldType;
 use crate::core::error::{Error, Result};
+use crate::element::Row;
 use crate::ntuple::{RNTupleOptions, RNTupleWriter};
 use crate::streamer::ToDyn;
 use crate::tree::write::Target;
 use crate::tree::{ColumnWriter, TreeOptions, TreeWriter};
-use crate::user::Row;
 
 /// A file being written: a new one ([`create`](Self::create)) or an
 /// existing one being added to ([`update`](Self::update)).
@@ -35,11 +35,11 @@ use crate::user::Row;
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("out.root");
 ///
-/// #[derive(rhizoid_io::Row)]
+/// #[derive(rhizoid_io::Root)]
 /// struct Hit {
 ///     x: f32,
 /// }
-/// #[derive(rhizoid_io::Row)]
+/// #[derive(rhizoid_io::Root)]
 /// struct Track {
 ///     pt: f64,
 /// }
@@ -98,11 +98,6 @@ fn with<T>(
         .unwrap_or_else(PoisonError::into_inner)
         .as_mut()
         .ok_or_else(|| Error::malformed("file already closed"))?)
-}
-
-/// The names of a row's columns: those given, or the fields' own.
-fn names_of<R: Row>(given: Option<Vec<String>>) -> Result<Vec<String>> {
-    given.map_or_else(row_names::<R>, Ok)
 }
 
 impl<'f> DirWriter<'f> {
@@ -181,7 +176,7 @@ impl<'f> DirWriter<'f> {
         })
     }
 
-    /// Starts a tree of `R` rows, a `#[derive(Row)]` type, in this
+    /// Starts a tree of `R` rows, a `#[derive(Root)]` type, in this
     /// directory; see [`TreeWriter`]. In an update, a tree of that name
     /// with the same branches is extended: its new entries follow the old
     /// ones.
@@ -202,13 +197,8 @@ impl<'f> DirWriter<'f> {
     /// # Errors
     ///
     /// As [`tree`](Self::tree).
-    pub fn tree_with<R: Row>(
-        &self,
-        name: &str,
-        mut options: TreeOptions,
-    ) -> Result<TreeWriter<'f, R>> {
-        let names = names_of::<R>(options.take_names())?;
-        TreeWriter::new(Target::scope(self.file, self.dir), name, &names, options)
+    pub fn tree_with<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'f, R>> {
+        TreeWriter::new(Target::scope(self.file, self.dir), name, options)
     }
 
     /// Starts a tree whose branches are named and typed here, written a
@@ -216,12 +206,12 @@ impl<'f> DirWriter<'f> {
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a column that is not numbers, fixed or jagged
-    /// arrays of them, or strings; as [`tree`](Self::tree).
+    /// `Unsupported` for a column of a type a tree has no branch for; as
+    /// [`tree`](Self::tree).
     pub fn tree_columns(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
     ) -> Result<ColumnWriter<'f>> {
         self.tree_columns_with(name, columns, TreeOptions::default())
     }
@@ -234,7 +224,7 @@ impl<'f> DirWriter<'f> {
     pub fn tree_columns_with(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
         options: TreeOptions,
     ) -> Result<ColumnWriter<'f>> {
         ColumnWriter::tree(Target::scope(self.file, self.dir), name, columns, options)
@@ -250,7 +240,7 @@ impl<'f> DirWriter<'f> {
     pub fn rntuple_columns(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
     ) -> Result<ColumnWriter<'f>> {
         self.rntuple_columns_with(name, columns, RNTupleOptions::default())
     }
@@ -263,13 +253,13 @@ impl<'f> DirWriter<'f> {
     pub fn rntuple_columns_with(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
         options: RNTupleOptions,
     ) -> Result<ColumnWriter<'f>> {
         ColumnWriter::rntuple(Target::scope(self.file, self.dir), name, columns, options)
     }
 
-    /// Starts an `RNTuple` of `R` entries, a `#[derive(Row)]` type, in this
+    /// Starts an `RNTuple` of `R` entries, a `#[derive(Root)]` type, in this
     /// directory; see [`RNTupleWriter`]. In an update, an `RNTuple` of that
     /// name the file has is continued: the entries follow its own.
     ///
@@ -293,10 +283,9 @@ impl<'f> DirWriter<'f> {
     pub fn rntuple_with<R: Row>(
         &self,
         name: &str,
-        mut options: RNTupleOptions,
+        options: RNTupleOptions,
     ) -> Result<RNTupleWriter<'f, R>> {
-        let names = names_of::<R>(options.take_names())?;
-        RNTupleWriter::new(Target::scope(self.file, self.dir), name, &names, options)
+        RNTupleWriter::new(Target::scope(self.file, self.dir), name, options)
     }
 }
 
@@ -394,7 +383,7 @@ impl FileWriter {
         self.root().mkdir(path)
     }
 
-    /// Starts a tree of `R` rows, a `#[derive(Row)]` type, in the root
+    /// Starts a tree of `R` rows, a `#[derive(Root)]` type, in the root
     /// directory; see [`DirWriter::tree`].
     ///
     /// # Errors
@@ -422,7 +411,7 @@ impl FileWriter {
     pub fn tree_columns(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
     ) -> Result<ColumnWriter<'_>> {
         self.root().tree_columns(name, columns)
     }
@@ -435,7 +424,7 @@ impl FileWriter {
     pub fn tree_columns_with(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
         options: TreeOptions,
     ) -> Result<ColumnWriter<'_>> {
         self.root().tree_columns_with(name, columns, options)
@@ -450,7 +439,7 @@ impl FileWriter {
     pub fn rntuple_columns(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
     ) -> Result<ColumnWriter<'_>> {
         self.root().rntuple_columns(name, columns)
     }
@@ -463,13 +452,13 @@ impl FileWriter {
     pub fn rntuple_columns_with(
         &self,
         name: &str,
-        columns: &[(&str, Interpretation)],
+        columns: &[(&str, FieldType)],
         options: RNTupleOptions,
     ) -> Result<ColumnWriter<'_>> {
         self.root().rntuple_columns_with(name, columns, options)
     }
 
-    /// Starts an `RNTuple` of `R` entries, a `#[derive(Row)]` type, in the
+    /// Starts an `RNTuple` of `R` entries, a `#[derive(Root)]` type, in the
     /// root directory; see [`DirWriter::rntuple`].
     ///
     /// # Errors

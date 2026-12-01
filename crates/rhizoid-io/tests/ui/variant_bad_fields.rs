@@ -1,6 +1,6 @@
-use rhizoid_io::Variant;
+use rhizoid_io::Root;
 
-#[derive(Variant)]
+#[derive(Root)]
 enum Shape {
     Empty,
     Point(f32, f32),

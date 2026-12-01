@@ -16,12 +16,12 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{ErrorKind, File, FileWriter, Row, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root, WriteOptions};
 
 mod support;
 
 /// The entries of `root_ntuple.C`.
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Every {
     b: bool,
     i8: i8,
@@ -669,7 +669,7 @@ fn damaged_pages_are_refused() {
     assert!(e.to_string().contains("checksum"), "{e}");
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Jets {
     pt: Vec<f32>,
 }

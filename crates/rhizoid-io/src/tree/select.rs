@@ -26,10 +26,11 @@ use std::sync::Arc;
 use rhizoid_source::{FileOffset, ReadAt};
 
 use super::Tree;
+use crate::columnar::FieldType;
 use crate::columnar::{Column, ColumnType, Interpretation};
 use crate::core::error::{Error, ErrorKind, Result};
+use crate::element::{Row, row_fields, rows_of};
 use crate::ntuple::RNTuple;
-use crate::user::Row;
 
 /// Which entries to read: sorted, disjoint runs, built from ranges or entry
 /// lists and combined with [`union`](Self::union),
@@ -495,6 +496,8 @@ impl Batch {
 pub struct ReaderBuilder<H> {
     handle: H,
     columns: Vec<String>,
+    /// What each is read as; empty when all are read as they are.
+    wanted: Vec<Wanted>,
     selection: Vec<Range<u64>>,
     batch_size: BatchSize,
     offset: u64,
@@ -530,14 +533,45 @@ pub trait Readable: sealed::Sealed + Clone {
     fn expand(&self, name: &str) -> Result<Vec<String>>;
     /// How a column reads.
     #[doc(hidden)]
-    fn interpretation_of(&self, name: &str) -> Result<Interpretation>;
+    fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation>;
+}
+
+/// What a column is read as.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// What the branch or field reads as on its own.
+    Own,
+    /// What an element of a nested type reads: of a tree, the objects its
+    /// split branches make.
+    Nested,
+    /// One value an entry.
+    Values,
+}
+
+impl Wanted {
+    /// What a row's field of this type reads.
+    fn by(ty: &FieldType) -> Self {
+        match ty {
+            FieldType::Any => Self::Values,
+            ty if ty.is_flat() => Self::Own,
+            _ => Self::Nested,
+        }
+    }
+}
+
+/// A column to read: its name, and what it is read as.
+#[derive(Clone, Debug)]
+pub(crate) struct Request {
+    pub(crate) name: String,
+    pub(crate) wanted: Wanted,
 }
 
 /// A [`Readable`] that reads synchronously from its source.
 pub trait SyncReadable: Readable {
     /// Reads one column over sorted, disjoint runs of entries.
     #[doc(hidden)]
-    fn read_column(&self, name: &str, runs: &[Range<u64>]) -> Result<Column>;
+    fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column>;
     /// The same handle, reading through `source`.
     #[doc(hidden)]
     #[must_use]
@@ -565,16 +599,13 @@ impl Readable for Tree {
             .map(|b| b.name().to_owned())
             .collect()
     }
-    fn interpretation_of(&self, name: &str) -> Result<Interpretation> {
-        if let Some(name) = name.strip_prefix(super::objects::OBJECTS) {
+    fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation> {
+        if wanted != Wanted::Own {
             return self.objects_interpretation(name);
         }
         self.branch_or_err(name)?.interpretation().cloned()
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
-        if name.starts_with(super::objects::OBJECTS) {
-            return Ok(vec![name.to_owned()]);
-        }
         let b = self.branch_or_err(name)?;
         let expanded = if b.is_group() { b.readable() } else { vec![b] };
         expanded
@@ -588,9 +619,9 @@ impl Readable for Tree {
 }
 
 impl SyncReadable for Tree {
-    fn read_column(&self, name: &str, runs: &[Range<u64>]) -> Result<Column> {
-        if let Some(name) = name.strip_prefix(super::objects::OBJECTS) {
-            return self.read_objects(name, runs);
+    fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
+        if wanted != Wanted::Own {
+            return self.read_objects(name, wanted == Wanted::Values, runs);
         }
         let b = self.branch_or_err(name)?;
         self.read_runs(b, runs)
@@ -621,6 +652,7 @@ impl<H: Readable> ReaderBuilder<H> {
         let total = handle.num_entries_();
         Self {
             columns: handle.every_column(),
+            wanted: Vec::new(),
             selection: if total > 0 {
                 core::iter::once(0..total).collect()
             } else {
@@ -661,6 +693,7 @@ impl<H: Readable> ReaderBuilder<H> {
     pub fn projection(self, projection: impl Into<Projection>) -> Self {
         let projection = projection.into();
         self.step(|b| {
+            b.wanted.clear();
             let Some(names) = projection.names else {
                 b.columns = b.handle.every_column();
                 return Ok(());
@@ -711,7 +744,7 @@ impl<H: Readable> ReaderBuilder<H> {
         &self.columns
     }
 
-    /// Reads the columns `R` names (`#[derive(Row)]`), checking once that
+    /// Reads the columns `R` names (`#[derive(Root)]`), checking once that
     /// each field can read its column. For tuples, see
     /// [`with_row_names`](Self::with_row_names).
     ///
@@ -719,8 +752,8 @@ impl<H: Readable> ReaderBuilder<H> {
     /// `TypeMismatch` if a field cannot read its column; `InvalidInput` if
     /// `R` names no columns (a tuple).
     pub fn with_row<R: Row>(self) -> Self {
-        let names = R::__names();
-        if names.is_empty() {
+        let names: Vec<String> = row_fields::<R>().into_iter().map(|f| f.name).collect();
+        if names.iter().any(String::is_empty) {
             return self.step(|_| {
                 Err(Error::new(
                     ErrorKind::InvalidInput,
@@ -728,6 +761,7 @@ impl<H: Readable> ReaderBuilder<H> {
                 ))
             });
         }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         self.with_row_names::<R>(&names)
     }
 
@@ -740,43 +774,49 @@ impl<H: Readable> ReaderBuilder<H> {
     }
 
     fn set_row_names<R: Row>(&mut self, names: &[&str]) -> Result<()> {
-        if names.len() != R::__WIDTH {
+        let fields = row_fields::<R>();
+        if names.len() != fields.len() {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!(
                     "{} column names for a row of {} fields",
                     names.len(),
-                    R::__WIDTH
+                    fields.len()
                 ),
             ));
         }
-        // Fields of user classes read their branches whole, as objects.
-        let classes = R::__classes();
-        let columns: Vec<String> = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| match classes.get(i) {
-                Some(Some(_)) => format!("{}{n}", super::objects::OBJECTS),
-                _ => (*n).to_owned(),
-            })
-            .collect();
-        for (i, (name, column)) in names.iter().zip(&columns).enumerate() {
-            let interpretation = self.handle.interpretation_of(column)?;
-            R::__check(i, &interpretation).map_err(|wants| {
-                Error::new(
+        let mut wanted = Vec::with_capacity(fields.len());
+        for (name, field) in names.iter().zip(&fields) {
+            let by = Wanted::by(&field.ty);
+            let interpretation = self.handle.interpretation_of(name, by)?;
+            if !field.ty.reads(&interpretation) {
+                return Err(Error::new(
                     ErrorKind::TypeMismatch,
-                    format!("column `{name}` holds {interpretation}, not {wants}"),
-                )
-            })?;
+                    format!("column `{name}` holds {interpretation}, not {}", field.ty),
+                ));
+            }
+            wanted.push(by);
         }
-        self.columns = columns;
+        self.columns = names.iter().map(|n| (*n).to_owned()).collect();
+        self.wanted = wanted;
         Ok(())
     }
 
     /// The handle, the columns and the runs of each batch.
-    pub(crate) fn into_plan(self) -> (H, Vec<String>, Vec<Vec<Range<u64>>>) {
+    pub(crate) fn into_plan(self) -> (H, Vec<Request>, Vec<Vec<Range<u64>>>) {
         let plan = self.plan();
-        (self.handle, self.columns, plan)
+        // Columns named by a projection are read as they are.
+        let wanted = self
+            .wanted
+            .into_iter()
+            .chain(core::iter::repeat(Wanted::Own));
+        let columns = self
+            .columns
+            .into_iter()
+            .zip(wanted)
+            .map(|(name, wanted)| Request { name, wanted })
+            .collect();
+        (self.handle, columns, plan)
     }
 
     /// The runs of each batch.
@@ -908,12 +948,12 @@ sync_build!(super::Chain);
 /// Reads one batch: every column over `runs`.
 pub(crate) fn read_batch<H: SyncReadable>(
     handle: &H,
-    columns: &[String],
+    columns: &[Request],
     runs: Vec<Range<u64>>,
 ) -> Result<Batch> {
     let mut out = Vec::with_capacity(columns.len());
-    for name in columns {
-        out.push((name.clone(), handle.read_column(name, &runs)?));
+    for Request { name, wanted } in columns {
+        out.push((name.clone(), handle.read_column(name, *wanted, &runs)?));
     }
     Ok(Batch {
         entries: runs,
@@ -926,7 +966,7 @@ pub(crate) fn read_batch<H: SyncReadable>(
 #[derive(Debug)]
 pub struct Reader<H> {
     handle: H,
-    columns: Vec<String>,
+    columns: Vec<Request>,
     plan: std::vec::IntoIter<Vec<Range<u64>>>,
 }
 
@@ -988,7 +1028,7 @@ impl<H: SyncReadable, R: Row> Iterator for Rows<H, R> {
                 Err(e) => return Some(Err(e)),
             };
             let columns = batch.into_columns().into_iter().map(|(_, c)| c).collect();
-            match R::__rows(columns) {
+            match rows_of::<R>(columns) {
                 Ok(rows) => self.batch = rows.into_iter(),
                 Err(e) => return Some(Err(e)),
             }
@@ -999,7 +1039,7 @@ impl<H: SyncReadable, R: Row> Iterator for Rows<H, R> {
 impl<H: SyncReadable, R: Row> FusedIterator for Rows<H, R> {}
 
 impl Tree {
-    /// Typed rows: `tree.rows::<Event>()` for a `#[derive(Row)]` type.
+    /// Typed rows: `tree.rows::<Event>()` for a `#[derive(Root)]` type.
     ///
     /// # Errors
     ///
@@ -1020,7 +1060,7 @@ impl Tree {
 }
 
 impl RNTuple {
-    /// Typed rows: `ntuple.rows::<Event>()` for a `#[derive(Row)]` type.
+    /// Typed rows: `ntuple.rows::<Event>()` for a `#[derive(Root)]` type.
     ///
     /// # Errors
     ///

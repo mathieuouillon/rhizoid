@@ -13,16 +13,16 @@ and uproot need nothing special.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: u32,
     good: bool,
     p: [f64; 4],
-    #[row(count = "nhit")]
+    #[root(count = "nhit")]
     hit_e: Vec<f32>,
-    #[row(count = "nhit")]
+    #[root(count = "nhit")]
     hit_id: Vec<i32>,
     label: String,
 }
@@ -53,7 +53,7 @@ assert_eq!(names, ["run", "good", "p", "nhit", "hit_e", "hit_id", "label"]);
 ```
 
 A counter is written just before the first field that uses it. Without
-`#[row(count = …)]`, the counter of a field `hits` is `n_hits`.
+`#[root(count = …)]`, the counter of a field `hits` is `n_hits`.
 
 ## Several trees at once
 
@@ -64,11 +64,11 @@ Writers are independent, so a program may fill any number of trees (and
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Run { run: i32, events: u64 }
-#[derive(Row)]
+#[derive(Root)]
 struct Event { run: i32, x: f32 }
 
 rhizoid_io::create("two.root", |f| {
@@ -109,14 +109,14 @@ as it comes.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::Array;
-use rhizoid_io::columnar::{Column, Interpretation};
+use rhizoid_io::columnar::{Column, FieldType};
 use rhizoid_io::streamer::Scalar;
 use rhizoid_io::tree::Batch;
 
 let fields = [
-    ("run", Interpretation::Primitive(Scalar::I32)),
-    ("pt", Interpretation::Jagged { scalar: Scalar::F32, inner: 1 }),
-    ("label", Interpretation::Strings),
+    ("run", FieldType::Scalar(Scalar::I32)),
+    ("pt", FieldType::Vec(Box::new(FieldType::Scalar(Scalar::F32)))),
+    ("label", FieldType::String),
 ];
 rhizoid_io::create("columns.root", |f| {
     let mut tree = f.tree_columns("Events", &fields)?;
@@ -124,7 +124,7 @@ rhizoid_io::create("columns.root", |f| {
         ("run", Column::Values(Array::I32(vec![1, 1]))),
         // Entry 0 has two values, entry 1 has one.
         ("pt", Column::Jagged { offsets: vec![0, 2, 3], values: Array::F32(vec![41.5, 20.25, 7.0]) }),
-        ("label", Column::Strings(vec!["a".into(), "b".into()])),
+        ("label", Column::Strings(["a", "b"].into())),
     ])?)?;
     tree.finish()
 })?;
@@ -134,8 +134,10 @@ assert_eq!(rhizoid_io::File::open("columns.root")?.tree("Events")?.len(), 2);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Numbers, arrays of a fixed length, arrays of any length and strings are written; a
-batch whose column has another type than it was declared with is refused whole.
+A `FieldType` is what a field of a [row](typed-rows.md) can be, and is written the
+same way: numbers, strings, arrays, lists, and, nested, records (`columnar::Record`)
+and, to an `RNTuple`, optional values, maps, sets, tuples and variants. A batch whose
+column has another type than it was declared with is refused whole.
 [Arrow record batches](arrow.md#writing) are written this way.
 
 ## Clusters and baskets
@@ -160,5 +162,5 @@ file.
 
 ## Split trees of your classes
 
-A field of a `#[derive(RootObject)]` type becomes a split branch. See
+A field of a `#[derive(Root)]` type becomes a split branch. See
 [user classes](user-classes.md#in-trees).

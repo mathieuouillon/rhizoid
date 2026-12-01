@@ -1,4 +1,4 @@
-error: a ROOT class cannot be generic: give each instantiation its own struct
+error: a type in a ROOT file cannot be generic: give each instantiation its own
  --> tests/ui/generic.rs:4:13
   |
 4 | struct Event<T> {

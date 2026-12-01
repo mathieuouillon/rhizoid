@@ -1,6 +1,6 @@
-use rhizoid_io::RootObject;
+use rhizoid_io::Root;
 
-#[derive(RootObject)]
+#[derive(Root)]
 struct Event {
     #[root(rename = "fX")]
     x: i32,
