@@ -59,6 +59,41 @@ assert_eq!(e.object_path(), Some("h1d"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+What is wrong in a column is of the column and of its tree, and in a class of the
+member, so `object_path` is always the path of a key:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{Context, ErrorKind, File};
+
+rhizoid_io::create("f.root", |f| f.put_tree("data/Events", [("met", vec![0.5_f32].into())]))?;
+let tree = File::open("f.root")?.tree("data/Events")?;
+
+let e = tree.column::<i32>("met").unwrap_err();
+assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+assert_eq!(e.object_path(), Some("data/Events"));
+assert!(e.context().any(|c| *c == Context::Column("met".into())));
+assert_eq!(
+    e.to_string(),
+    "the column holds f32, not i32 (in column `met`, in key `data/Events`)"
+);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| `Context` | Says | From |
+|---|---|---|
+| `Offset` | the byte | the innermost one is `offset()` |
+| `Class`, `Member` | the class, and its member | decoding and encoding objects |
+| `Column` | the branch or field | reading and writing trees and RNTuples |
+| `Key` | the path in the file | the first is `object_path()` |
+| `File` | the file | opening and writing one, and reading several: chains, `merge` |
+
+`Context` may gain variants too.
+
 ## Kinds
 
 | Kind | Typical cause | What to do |

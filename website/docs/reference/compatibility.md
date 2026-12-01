@@ -38,6 +38,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | no: read the variant |
 | `TProcessID` references (`TRef`) | read as data, not followed |
+| Files with several layouts of a class at one version | with the first, as they are described: objects of another may read wrongly |
 
 ## Writing
 
@@ -64,9 +65,10 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
 | RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
-| Updates: objects, directories, trees, RNTuples | yes |
+| Updates: objects, directories, trees, RNTuples | yes, of files of ROOT and uproot too |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
-| Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added |
+| Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
+| Two layouts of a class at one version | no, but in an RNTuple: ROOT keeps one description |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
 
 ## Compression

@@ -99,7 +99,42 @@ assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`RNTuple`s are continued the same way, with `RNTupleOptions::if_exists`.
+`RNTuple`s are continued the same way, with `RNTupleOptions::if_exists`. What differs is
+in the message: the branch or the field, and the class and version it holds. A field that
+was added, or a class that has a new version, needs a new tree or `RNTuple`.
+
+## One writer a name
+
+A name is taken from when its writer is opened to when it is finished, or, if the writer
+is dropped, to when the file closes. Meanwhile `put`, `mkdir` and another writer of that
+name are `AlreadyExists`, and `remove` is `InvalidInput`:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::objects::Named;
+use rhizoid_io::{ErrorKind, Root};
+
+#[derive(Root)]
+struct Event { run: i32 }
+
+rhizoid_io::create("f.root", |f| {
+    let mut t = f.tree::<Event>("t")?;
+    t.fill(Event { run: 1 })?;
+
+    let e = f.put("t", &Named::new("t", "a note")).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+    let e = f.remove("t").unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+
+    t.finish()?;
+    f.remove("t")                       // finished, so it can go
+})?;
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 ## Adding branches
 
@@ -132,8 +167,9 @@ assert_eq!(tree.column::<f32>("twice")?.read(..)?, [1.0, 3.0]);
 ```
 
 As many entries as the tree has must be written (`InvalidInput` otherwise, and the file
-is kept). Trees that ROOT wrote take branches too; an `RNTuple` does not
-(`Unsupported`).
+is kept). The tree must be there (`NotFound`). Trees that ROOT wrote take branches too;
+an `RNTuple` does not (`Unsupported`). New branches of a class the tree has already must
+have its version: [a tree has one](user-classes.md#one-layout-a-version).
 
 ## Two programs at once
 
@@ -169,7 +205,7 @@ every filesystem. It needs room for a second copy while it runs.
 ## Removing
 
 `remove` takes an object out of a directory: every cycle of a name, or one
-(`"h;2"`). What only it referred to becomes free space: a tree's baskets, an
+(`"h;2"`). The name may be a path (`"a/b/h"`), as for `put`. What only it referred to becomes free space: a tree's baskets, an
 `RNTuple`'s pages, and everything in and under a directory.
 
 ```rust
@@ -180,16 +216,19 @@ use rhizoid_io::objects::Named;
 
 rhizoid_io::create("f.root", |f| {
     f.put("draft", &Named::new("draft", "to go"))?;
-    f.mkdir("old")?.put("n", &Named::new("n", "to go too"))?;
+    f.put("old/n", &Named::new("n", "to go too"))?;
+    f.put("runs/r1", &Named::new("r1", "to go, from its directory"))?;
     f.put("kept", &Named::new("kept", "to stay"))
 })?;
 rhizoid_io::update("f.root", |f| {
     f.remove("draft")?;
-    f.remove("old")
+    f.remove("old")?;
+    f.remove("runs/r1")
 })?;
 
 let file = rhizoid_io::File::open("f.root")?;
 assert!(!file.contains("draft") && !file.contains("old/n") && file.contains("kept"));
+assert!(file.contains("runs") && !file.contains("runs/r1"));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -197,8 +236,13 @@ assert!(!file.contains("draft") && !file.contains("old/n") && file.contains("kep
 
 Like the rest of an update, nothing is removed until it is committed. A cycle of a
 tree that shares its baskets with one that stays (ROOT keeps the last as a backup)
-frees only what is its own. A directory this update has written to cannot be removed
-by it.
+frees only what is its own, also if the one that stays was extended, or given branches,
+by the same update. A directory this update has written to cannot be removed by it. One
+that it removed is made again by a path into it; a `DirWriter` of it from before is
+refused.
+
+The description of a class stays in the file when the last object of it is removed, and
+with it [the version it is of](user-classes.md#one-layout-a-version).
 
 ## Compacting
 
@@ -249,8 +293,11 @@ From a shell: `rhizoid compact run.root run.compact.root`.
   [`compact`](#compacting) writes a copy without it.
 - It does not keep a `File` opened before it valid: open the file again
   after an update.
-- It does not repair a file that was not closed (`Unsupported`). Read it,
-  and write a new one.
+- It does not repair a file that was not closed (`Unsupported`), and neither do
+  `compact`, `merge` and `copy_from`. `File::open` recovers it: read its objects and rows,
+  and write them to a new file.
+- It does not add to a list of class descriptions that is damaged (`Unsupported`):
+  the file might lose them all.
 
 [The update protocol](../internals/updates.md) explains how this works, and
 [the crash harness](../testing/crash.md) how it is tested.

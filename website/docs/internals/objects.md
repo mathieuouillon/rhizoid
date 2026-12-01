@@ -82,6 +82,22 @@ encoded element by element. Descriptions come from, in order:
 The descriptions used, and those they depend on, are stored in the file, as ROOT
 does. A file rhizoid wrote is self-describing.
 
+### One layout a version
+
+Objects say the version of their class, not its layout, so a file with two layouts of one
+version cannot be read. Before anything is written, its descriptions are compared with each
+other and with those that readers will use for that version: the first in the file, then
+those of this session. The comparison is of what is **stored**: members in order, their
+kinds, array lengths and counters, and types by meaning (`long` and `Long64_t`, `list` and
+`vector`), since checksums cover the spelling. A base is compared by name only, as its part
+of an object says its own version.
+
+That is not true of a collection stored *member-wise*, which says a base's version nowhere.
+`merge` and `copy_from`, which copy bytes they have not looked into, therefore require equal
+checksums, which the bases' go into. `RNTuple`s are left out: their pages are laid out by
+their own schema, and their classes' descriptions are added for ROOT unless the file has
+others.
+
 ### Checksums
 
 ROOT identifies a class layout by a checksum over the class name, its bases and its

@@ -41,7 +41,13 @@ Details that only real files teach:
   taken from the counter branch.
 - The last baskets of a tree may be **inside the tree object** instead of in their
   own records, not compressed.
-- `TLeafC` strings have a one-byte length, or 255 and four bytes.
+- A byte of flags says whether offsets are stored, and how: none at 0, when the
+  remainder by 10 is 2, and from 80 on, where they are to be made from counts. Above 40
+  a table of *displacements* follows, which is skipped.
+- An entry may be as long as its basket has offsets, so a length says nothing of which
+  is which.
+- `TLeafC` strings have a one-byte length, or 255 and four bytes; an empty one may be
+  stored as nothing at all.
 - A counter may be shared by several branches, and a collection may be nested in
   another, whose counts are yet another branch.
 
@@ -54,7 +60,12 @@ times what is stored, since the entry count is the file's word). What a read dec
 to is counted against a budget ([safety](safety.md)). On ROOT's own files
 this took jagged reads from 39 to 16 ms with LZ4 and from 56 to 35 ms with zlib, with
 a peak of 25 MiB. Baskets are decoded one at a time, and their bytes released, so
-memory follows the output and not the tree.
+memory follows the output and not the tree. A basket that is not compressed is read
+where it was fetched: nothing is copied before its values are.
+
+Offsets are checked **together**, then converted: they are in order, and the last is in
+the basket, which says it of all. Only when that fails are they looked at one by one, to
+say which is wrong. The loops left have no branches, and the compiler vectorises them.
 
 ## Clusters
 
@@ -95,4 +106,8 @@ tree object is written last, in `finish`. Until then nothing refers to the baske
 a crash leaves a file without the tree rather than with half of one.
 
 Extending a tree in an update reads the old tree object, checks that the branches are
-the same, and writes a new object whose tables hold the old baskets and the new.
+the same, and writes a new object whose tables hold the old baskets and the new. Extending,
+merging and splitting read a stored tree with one module (`tree/stored.rs`), so what one
+checks (baskets that hold all the entries, clusters that end with them) the others do.
+
+A cluster that could not be written leaves the writer failed: it does not finish.

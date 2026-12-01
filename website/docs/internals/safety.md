@@ -79,6 +79,18 @@ All of these were real, in this code, and each has a test:
 | review | a class that is its own base, in a split collection | 1.2.2 |
 | review | a split collection of a claimed, huge size | 1.2.2 |
 | review | `rhizoid ls -r` on a directory inside itself | 1.2.2 |
+| review | a tree of 15 KB that claims 2^40 clusters, one range made for each | 1.5.0 |
+| review | an update over records past the end a damaged header gives, or of a file damaged where nothing is read | 1.5.0 |
+
+Not of hostile files, but as bad, data lost without an error:
+
+| Found by | What | Fixed in |
+|---|---|---|
+| review | two layouts of a class at one version; a second version of one in a tree | after 1.5.0 |
+| review | removing a cycle of a tree, extended in the same update, freed the baskets they share | after 1.5.0 |
+| review | a writer, after a cluster it could not write, still finished | after 1.5.0 |
+| review | what was written into a directory that was removed, and what two writers wrote to one tree | after 1.5.0 |
+| fuzzing (`edited_files`) | an update that adds to a damaged list of class descriptions | after 1.5.0 |
 
 The pattern is instructive: fuzzers are excellent at single structures and weak at
 building a *chain* of consistent ones, which is what recursion needs. Since then, every

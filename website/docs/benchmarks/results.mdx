@@ -31,7 +31,8 @@ rhizoid, uproot and ROOT on the same files, on one machine, one after the other.
 | write 100 k events, tree, zlib | 18.5 ms | 24.9 ms | 47.3 ms | 1.3× | 2.6× |
 | write 100 k events, tree, LZ4 | 6.7 ms | 6.3 ms | 41.4 ms | **0.9×** | 6.2× |
 
-29 November 2026, commit `9fc7a83`. rhizoid built with Rust 1.100, ROOT 6.42.00, uproot 5.7.8 on
+29 November 2026, commit `9fc7a83`, between 1.4 and 1.5. rhizoid has become faster
+[since](#after-150), so these are its worst ratios, and not those of the latest commit. rhizoid built with Rust 1.100, ROOT 6.42.00, uproot 5.7.8 on
 Python 3.12.3. AMD Ryzen 5 2600 (6 cores), Ubuntu 24.04 under WSL 2, files in the page cache. A
 jagged array here is 0 to 8 floats; a million of them hold 4 million.
 
@@ -49,6 +50,8 @@ jagged array here is 0 to 8 floats; a million of them hold 4 million.
 - Under about 10 %, differences are noise.
 
 ## rhizoid alone
+
+At the same commit, on the same machine:
 
 | Benchmark | Mean | Throughput |
 |---|---:|---:|
@@ -102,6 +105,45 @@ Reading 100 entries out of a million from a jagged branch, zlib:
 
 The price is a file 1 to 2 % larger with zlib, LZ4 and Zstandard, and 13 to 29 % with LZMA.
 
+## After 1.5.0
+
+The commits after 1.5.0, not released yet, against it: run in turn, three times each.
+
+| Benchmark | 1.5.0 | after | Time |
+|---|---:|---:|---:|
+| `open/*` | 10.5 µs | 10.5 µs | same |
+| `read/f32/tree_zlib` | 0.261 ms | **0.205 ms** | −22 % |
+| `read/f32/tree_lz4` | 0.261 ms | **0.203 ms** | −22 % |
+| `read/i32/tree_zlib` | 0.264 ms | **0.204 ms** | −23 % |
+| `read/i32/tree_lz4` | 0.262 ms | **0.203 ms** | −23 % |
+| `read/f32/rntuple` | 0.663 ms | **0.514 ms** | −23 % |
+| `read/jagged_f32/tree_zlib` | 13.5 ms | **11.4 ms** | −15 % |
+| `read/jagged_f32/tree_lz4` | 5.39 ms | **3.50 ms** | −35 % |
+| `read/jagged_f32/rntuple` | 6.73 ms | **4.08 ms** | −39 % |
+| `write/rntuple/lz4` | 2.15 ms | **1.05 ms** | −51 % |
+| `write/rntuple/zlib` | 2.63 ms | **1.59 ms** | −40 % |
+| `write/tree/lz4` | 1.69 ms | **1.57 ms** | −7 % |
+| `write/tree/zlib` | 6.98 ms | 6.85 ms | −2 % |
+
+What the benchmarks above do not cover, from a program of 76 workloads on data that
+compresses poorly, against the commit before the last of these changes:
+
+| Workload | Before | After | Time |
+|---|---:|---:|---:|
+| `RNTuple`, batches of 10,000 of 200,000 entries, zlib | 119 ms | **11.8 ms** | −90 % |
+| the same, not compressed (464 → 44 MB allocated) | 22.9 ms | **2.4 ms** | −90 % |
+| `put` of 8,000 objects into a directory | 53.0 ms | **6.1 ms** | −88 % |
+| 50 reads of 5 entries, tree, not compressed | 0.55 ms | **0.22 ms** | −60 % |
+| integers of an `RNTuple`, not compressed | 0.16 ms | **0.08 ms** | −52 % |
+| a jagged column, tree, not compressed | 0.57 ms | **0.35 ms** | −38 % |
+| `get_dyn` of 50 histograms | 0.62 ms | **0.38 ms** | −38 % |
+| writing nested lists to a tree (60,644 → 1,182 allocations) | 2.22 ms | **1.47 ms** | −34 % |
+| opening a tree | 0.13 ms | **0.11 ms** | −16 % |
+| reading trees compressed with zlib | | | within 3 % |
+
+Where a codec does the work, as in the last line, there is little left to gain.
+1 December 2026, commit `66bdd49`. Apple M4 Pro, macOS, files in the page cache.
+
 ## 1.5.0 against 1.4.1
 
 Both built with Rust 1.100 and run in turn, three times each, on one machine
@@ -130,3 +172,8 @@ Opening a file and reading a tree did not change: within −4 and +3 %.
 | zlib level 2 by default | ratio 2.22 instead of 1.70, on ROOT's Event data | 1.2.0 |
 | RNTuple pages put together from all their byte planes at once, vectorised | 45 to 59 % less time reading floats | 1.5.0 |
 | RNTuple offsets decoded page by page | about 15 % less time on jagged fields | 1.2.1 |
+| byte planes of RNTuple pages made with vector instructions | 40 to 50 % less time writing | after 1.5.0 |
+| RNTuple pages decoded in one pass, and taken whole; their offsets checked together | 23 to 39 % less time reading | after 1.5.0 |
+| the page a batch ends in is kept | 10 times faster batches of an RNTuple | after 1.5.0 |
+| baskets that are not compressed are read in place | 20 to 60 % less time | after 1.5.0 |
+| a directory's names in a set | `put` in constant time | after 1.5.0 |

@@ -58,6 +58,20 @@ explanation was corrected in the history.
 **One run.** A claim of "10 to 15 % faster" was noise that did not survive alternating
 runs, and was withdrawn.
 
+**A build that failed.** A script built the new version, then timed it. When the build
+failed, it timed the old one left from before, and reported "no change". It now removes the
+program before it builds.
+
+**Our own benchmarks.** Fifteen operations, all of whole columns in data that compresses
+well, showed nothing wrong with batches that end inside pages, which took eight times too
+long, nor with a `put` that looked at every key. Both were found by timing seventy other
+things.
+
+**Fast and wrong.** The change that made those batches ten times faster passed every test,
+and gave wrong values in files of ROOT, whose equal pages are stored once. The tests read
+only files written here. An independent comparison of the two versions, on files of ROOT,
+found it: a faster answer is first compared with the slower one.
+
 The rule that came out of it: a measurement counts when the two programs are known to
 differ, they ran alternately on one machine, and the difference is larger than what
 separates runs of the same program.

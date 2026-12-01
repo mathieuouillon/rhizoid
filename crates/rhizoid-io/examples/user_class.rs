@@ -1,5 +1,5 @@
 //! A class of your own: written with its description, alone and in a tree,
-//! and read back by a later version of it.
+//! read back by a later version of it, and written in that version too.
 //!
 //! ```text
 //! cargo run -p rhizoid-io --example user_class
@@ -22,7 +22,7 @@ struct Hit {
 }
 
 /// The class two years later: an energy renamed, a member added.
-#[derive(Root, Debug)]
+#[derive(Root, Debug, PartialEq)]
 #[root(class = "Hit", version = 2, rename_all = "root")]
 struct HitV2 {
     #[root(base)]
@@ -30,6 +30,16 @@ struct HitV2 {
     id: i64,
     #[root(alias = "fE")]
     energy: [f64; 3],
+    comment: String,
+}
+
+/// The same, by someone who forgot to change the version.
+#[derive(Root)]
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Forgot {
+    #[root(base)]
+    object: Object,
+    id: i32,
     comment: String,
 }
 
@@ -76,5 +86,31 @@ fn main() -> rhizoid_io::Result<()> {
         let e = e?;
         println!("run {}: {} hits", e.run, e.hits.len());
     }
+
+    // A file has one layout for each version of a class.
+    let forgot = Forgot {
+        object: Object::default(),
+        id: 8,
+        comment: "which version?".to_owned(),
+    };
+    let refused = rhizoid_io::update(&path, |f| f.put("new", &forgot));
+    println!("refused: {:?}", refused.err().map(|e| e.to_string()));
+
+    let new = HitV2 {
+        object: Object::default(),
+        id: 8,
+        energy: [0.5, 1.0, 1.5],
+        comment: "version 2".to_owned(),
+    };
+    rhizoid_io::update(&path, |f| f.put("new", &new))?;
+    let file = File::open(&path)?;
+    println!(
+        "version 2, as written: {}",
+        file.get::<HitV2>("new")? == new
+    );
+    println!(
+        "version 1, as it was: {}",
+        file.get::<Hit>("best")? == hit(7)
+    );
     Ok(())
 }

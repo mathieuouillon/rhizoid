@@ -37,6 +37,10 @@ From a shell: `rhizoid merge all.root job*.root`.
   files have is refused, unless it is the same in all of them. `Repeated::First` keeps the
   first, `Repeated::Cycles` all of them, as `h;1`, `h;2`, ….
 - Trees must have the same branches, and `RNTuple`s the same fields (`InvalidInput`).
+- A class that two files have at the same version must be described alike in both
+  (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
+- A file that is damaged, truncated or not closed is refused, and named; nothing is
+  written then.
 - A tree's index is left out, as it is of the entries of one file.
 - To read several files as one without writing them, use a
   [chain](../guides/reading-trees.md#chains).

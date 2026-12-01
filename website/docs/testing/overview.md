@@ -30,21 +30,21 @@ flowchart TB
 
 | Layer | What it checks | How many | Runs |
 |---|---|---|---|
-| [Unit tests](unit.md) | one module at a time | about 190 | every push, 3 systems |
+| [Unit tests](unit.md) | one module at a time | about 240 | every push, 3 systems |
 | [Property tests](unit.md#property-tests) | laws, on random input | 10 groups | every push |
-| [Integration tests](integration.md) | the public API, end to end | about 190, in 25 files | every push |
-| Documentation examples | each Rust example of this site, the READMEs and the API docs | about 120 | every push |
-| Compile-fail tests | mistakes the compiler must refuse | 14 | every push |
+| [Integration tests](integration.md) | the public API, end to end | about 330, in 46 files | every push |
+| Documentation examples | each Rust example of this site, the READMEs and the API docs | about 150 | every push |
+| Compile-fail tests | mistakes the compiler must refuse | 17 | every push |
 | [Data-driven cases](integration.md#cases) | a table of files and answers, through every source | 4 tables | every push |
 | [Cross-checks with ROOT](cross-checks.md) | both directions, every value | 4 ROOT versions | every push (one), every night (four) |
 | [Cross-checks with uproot](cross-checks.md) | both directions | | every push |
 | [Corpus](cross-checks.md#the-corpus) | thousands of branches of real files | 58 files | every push |
-| [Fuzzing](fuzzing.md) | no input breaks a decoder | 17 targets | every night |
+| [Fuzzing](fuzzing.md) | no input breaks a decoder | 18 targets | every night |
 | [Crash harness](crash.md) | every crash of an update | every subset of writes | every push |
 | [Mutation testing](mutation-and-coverage.md) | that a test notices a change | changed lines | every pull request |
 | [Coverage](mutation-and-coverage.md#coverage) | that lines run | floor of 88 % | every push |
 | WASM | the same values as native | 4 tests, under Node | every push |
-| [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 13 operations | every night |
+| [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 15 operations | every night |
 
 ## Principles
 

@@ -96,18 +96,58 @@ reported in one build.
 Numbers, `bool`, `String`, `[T; N]` of numbers, `Vec` of numbers, strings or
 classes, and other derived classes. A struct with members ROOT's class descriptions
 have no place for here, such as an enum, is a record of an `RNTuple`, and is refused
-elsewhere.
+elsewhere, with a message that names the member.
 
 ## One layout a version
 
 A file describes a class once a version, so it has one layout for it. When the
 members change, change `version`: writing the new ones under the old number, in
-a file that has the old ones, is refused. Two structs that happen to share a name
-are two classes: name one of them with `class = "cal::Hit"`. A tree has one
-version of a class; an `RNTuple` describes its own fields, and has what it likes,
-though its classes are in the file for what is put, copied or merged later.
+a file that has the old ones, is refused.
 
-What was removed from a file leaves its description there, and keeps its number.
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{ErrorKind, File, Root};
+
+#[derive(Root, Debug, PartialEq)]
+#[root(class = "Hit")]
+struct Hit { id: i32 }
+
+// The class with a member more, under the same number.
+#[derive(Root)]
+#[root(class = "Hit")]
+struct Forgot { id: i32, e: f32 }
+
+#[derive(Root, Debug, PartialEq)]
+#[root(class = "Hit", version = 2)]
+struct HitV2 { id: i32, e: f32 }
+
+rhizoid_io::create("hits.root", |f| f.put("old", &Hit { id: 1 }))?;
+
+let e = rhizoid_io::update("hits.root", |f| f.put("new", &Forgot { id: 2, e: 0.5 })).unwrap_err();
+assert_eq!(e.kind(), ErrorKind::Unsupported);
+println!("{e}");      // … has two layouts, with no such member in one and `e: float` in the other …
+
+rhizoid_io::update("hits.root", |f| f.put("new", &HitV2 { id: 2, e: 0.5 }))?;
+let file = File::open("hits.root")?;
+assert_eq!(file.get::<Hit>("old")?, Hit { id: 1 });
+assert_eq!(file.get::<HitV2>("new")?, HitV2 { id: 2, e: 0.5 });
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- Two structs that happen to share a name are two classes: name one of them with
+  `class = "cal::Hit"`.
+- The layout is what is stored, not how it is spelled: `std::vector<long>` in a file of
+  ROOT and `Vec<i64>` are one, `Double32_t` and `f64` are two.
+- A tree has one version of a class: write two trees, or an `RNTuple`.
+- An `RNTuple` describes its own fields, and has what it likes, though its classes are
+  in the file for what is put, copied or merged later.
+- What was removed from a file leaves its description there, and keeps its number.
+- `merge` and `copy_from` keep the bytes they copy, so they take a class only if both
+  files describe it alike. If not, read what one has, and write it again.
 
 ## Reading other versions
 

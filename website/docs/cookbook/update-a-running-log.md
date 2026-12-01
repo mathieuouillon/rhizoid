@@ -49,4 +49,5 @@ assert!(times.windows(2).all(|w| w[0] < w[1]));
 
 Each update writes at least one basket per branch, so many tiny updates make many
 tiny baskets. Gather a few hundred rows before each, and rewrite the file now and
-then, with the [skim recipe](skim.md), if it has grown ragged.
+then, with the [skim recipe](skim.md), if it has grown ragged. When `Sample` gets a
+field, start a new tree: one is extended by the rows it has.

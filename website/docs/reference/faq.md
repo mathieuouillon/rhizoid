@@ -30,6 +30,16 @@ ROOT reads it, it is a bug worth reporting, ideally with a small file.
 Conversions that lose something hide mistakes. Read the branch's own type, or a wider one
 (`f32` as `f64`, `i32` as `i64`), and convert.
 
+### My class "has two layouts".
+
+A struct was written under a class name and a version that the file has with other members.
+If its members changed, give it another `version`; if it is another class, another `class`
+name: [one layout a version](../guides/user-classes.md#one-layout-a-version).
+
+### A name "is being written".
+
+A writer has it until `finish`: [one writer a name](../guides/updating-files.md#one-writer-a-name).
+
 ### Where is `RDataFrame`?
 
 Out of scope, as histogramming is: rhizoid reads and writes. Read

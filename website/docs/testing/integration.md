@@ -35,6 +35,19 @@ and enums, nested collections, variants, projected fields across clusters, range
 parts of the whole, what cannot be read and why. `we_read_the_types_this_root_writes`
 makes the installed ROOT write the file afresh.
 
+### `odd.rs`, `gaps.rs`, `batches_cut.rs`
+
+- `odd.rs`: what ROOT's users write and tests seldom do: counts of every type, arrays of
+  several dimensions, truncated numbers, strings at the limits, names of any letters,
+  standard collections, unsplit objects of ROOT's classes, trees saved in any state (with
+  baskets in memory, with a codec to each branch), offsets made from counts.
+- `gaps.rs`: where a file has less than it says, and where two things have one name.
+  Damaged files are read as ROOT does, or refused, and never written over. Names being
+  written are taken, and given back; a class has one layout a version, in a file, an object
+  and a row; removed directories, cycles and failed writers lose nothing; errors say where.
+- `batches_cut.rs`: batches that end inside `RNTuple` pages are what a read of their entries
+  is, in pages that ROOT stored once for several.
+
 ### `members.rs`, `codecs.rs`, `checksum.rs`
 
 - `members.rs`: members on the decoder's rare paths, as ROOT writes them: object-wise and
@@ -111,12 +124,15 @@ larger than its members is refused.
 - `derive.rs`: descriptions equal those ROOT makes for the C++ twins, checksum included;
   ROOT's objects read; ours are read by ROOT with its dictionary; newer versions read
   older objects; rows of trees and RNTuples.
-- `ui.rs`: 16 mistakes that must not compile, each with its message: a bad version, a
+- `ui.rs`: 17 mistakes that must not compile, each with its message: a bad version, a
   counter that is not earlier, a generic class, a writer that outlives its file, a writer
   used after `finish`, a row of the wrong type…
 
 ### `update.rs`, `crash.rs`
 
+- `remove.rs`, `compact.rs`, `merge.rs`: what is removed is gone and its space used again;
+  compacted and merged files hold what they did, of ROOT and uproot too; what does not go
+  together is refused, and nothing written.
 - `update.rs`: what is there stays; a failed update changes nothing; trees and RNTuples
   extended; freed space listed and marked; locking; copy on write; ROOT reads our updates
   and updates them itself.
@@ -171,6 +187,8 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_codecs.root` | ROOT, `root_codecs.C` | every codec |
 | `root_dirs.root` | ROOT, `root_dirs.C` | nested and empty directories |
 | `root_ntuple.root`, `root_ntuple_packed.root`, `root_ntuple_types.root` | ROOT | RNTuples |
+| `root_ntuple_merged.root` | ROOT, `root_ntuple_merged.C` | equal pages of an RNTuple, stored once |
+| `root_cycles.root` | ROOT, `root_cycles.C` | two cycles of a tree, on the same baskets |
 | `uproot_*.root` | uproot | histograms, trees, RNTuples |
 
 The macros are in `tests/cross`, so each can be made again with another ROOT.

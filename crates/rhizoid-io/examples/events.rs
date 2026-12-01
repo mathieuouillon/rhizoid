@@ -8,6 +8,7 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::read::BatchSize;
 use rhizoid_io::{File, Root};
 
 #[derive(Root, Clone)]
@@ -58,6 +59,14 @@ fn main() -> rhizoid_io::Result<()> {
         muons += batch?.get::<Jagged<f32>>("Muon_pt")?.values().len();
     }
     println!("{muons} muons");
+
+    // Batches may be of any size: the reader of an RNTuple keeps the page
+    // that one ends in for the next.
+    let batches = nt.reader().batch_size(BatchSize::entries(64)).build()?;
+    let sizes: Vec<usize> = batches
+        .map(|batch| Ok(batch?.len()))
+        .collect::<rhizoid_io::Result<_>>()?;
+    println!("{} batches, the last of {:?}", sizes.len(), sizes.last());
 
     // Rows.
     let mut in_second_run = 0;
