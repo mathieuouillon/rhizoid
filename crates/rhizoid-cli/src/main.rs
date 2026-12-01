@@ -97,6 +97,30 @@ enum Command {
         /// Where to write the copy.
         to: PathBuf,
     },
+    /// Merge files: their trees and `RNTuple`s become one of each, without
+    /// being decompressed.
+    Merge {
+        /// The file to write.
+        to: PathBuf,
+        /// The files to merge; they are not changed.
+        #[arg(required = true)]
+        from: Vec<PathBuf>,
+        /// What to do about an object, such as a histogram, that several
+        /// files have under one name (they are not added).
+        #[arg(long, value_enum, default_value_t = Repeated::Refuse)]
+        repeated: Repeated,
+    },
+}
+
+/// What to do about an object that several files have under one name.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum Repeated {
+    /// Stop.
+    Refuse,
+    /// Keep the first.
+    First,
+    /// Keep all, as cycles of the name.
+    Cycles,
 }
 
 fn main() -> ExitCode {
@@ -148,6 +172,7 @@ fn split_target(target: &str) -> (PathBuf, String) {
     (PathBuf::from(file), path.to_owned())
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per command")]
 fn run(cli: Cli) -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
     match cli.command {
@@ -242,6 +267,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let after = rhizoid_io::compact(&from, &to)
                 .with_context(|| format!("cannot compact {}", from.display()))?;
             writeln!(out, "wrote {}: {after} bytes, from {before}", to.display())?;
+        }
+        Command::Merge { to, from, repeated } => {
+            let repeated = match repeated {
+                Repeated::Refuse => rhizoid_io::Repeated::Refuse,
+                Repeated::First => rhizoid_io::Repeated::First,
+                Repeated::Cycles => rhizoid_io::Repeated::Cycles,
+            };
+            let options = rhizoid_io::MergeOptions::new().repeated(repeated);
+            let len = options
+                .merge(&from, &to)
+                .with_context(|| format!("cannot merge into {}", to.display()))?;
+            let files = from.len();
+            writeln!(
+                out,
+                "wrote {}: {len} bytes, from {files} files",
+                to.display()
+            )?;
         }
     }
     Ok(ExitCode::SUCCESS)

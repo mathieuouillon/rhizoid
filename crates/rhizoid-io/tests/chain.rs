@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use rhizoid_io::Chain;
 use rhizoid_io::RNTupleChain;
+use rhizoid_io::columnar::FieldType;
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::TreeOptions;
@@ -187,7 +188,23 @@ fn a_chain_reads_in_batches() {
             .map(|b| b.expect("batch").len())
             .sum();
         assert_eq!(total, 33);
+        let selected = || chain.reader().selection(2..).offset(5).limit(20);
+        let seq = selected().rows_of::<(i32,)>(["run"]).expect("rows");
+        let seq: Vec<_> = seq.map(|r| r.expect("a row")).collect();
+        let par = selected().par_rows_of::<(i32,)>(["run"]).expect("rows");
+        let par: Vec<_> = par.map(|r| r.expect("a row")).collect();
+        assert_eq!(par, seq);
+        assert_eq!(par.len(), 20);
     }
+    // The columns of a type.
+    let ints = chain.reader().retain(|_, ty| *ty == FieldType::of::<i32>());
+    let ints = ints.build().expect("reader").next().expect("a batch");
+    let ints = ints.expect("a batch");
+    let names: Vec<&str> = ints.columns().map(|(name, _)| name).collect();
+    assert!(
+        names.contains(&"run") && !names.contains(&"pt"),
+        "{names:?}"
+    );
 }
 
 #[test]

@@ -6,7 +6,9 @@
 //! overflow, `x` fastest (`cell = bx + (nx + 2)·(by + (ny + 2)·bz)`).
 
 use core::fmt;
+use std::sync::Arc;
 
+use crate::columnar::NativeType;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::streamer::{DynObject, FromDyn, RootClass, Scalars, ToDyn, Value};
 
@@ -22,11 +24,14 @@ mod sealed {
 
 /// The type of a histogram's cells: `i8` (`C`), `i16` (`S`), `i32` (`I`),
 /// `i64` (`L`), `f32` (`F`), `f64` (`D`). Sealed.
-pub trait Cell: sealed::Sealed + Copy + Default + PartialEq + fmt::Debug + 'static {
+pub trait Cell:
+    sealed::Sealed + Copy + Default + PartialEq + fmt::Debug + Send + Sync + 'static
+{
     /// ROOT's classes of each dimension (`["TH1D", "TH2D", "TH3D"]`).
     const CLASSES: [&'static str; 3];
     #[doc(hidden)]
     fn into_array(v: Vec<Self>) -> Scalars;
+    /// The cells, of any type whose values all fit.
     #[doc(hidden)]
     fn from_array(a: &Scalars) -> Option<Vec<Self>>;
     /// The cell as `f64` (exact but for `i64` beyond 2⁵³).
@@ -43,10 +48,7 @@ macro_rules! cell {
                 Scalars::$variant(v)
             }
             fn from_array(a: &Scalars) -> Option<Vec<Self>> {
-                match a {
-                    Scalars::$variant(v) => Some(v.clone()),
-                    _ => None,
-                }
+                <$t as NativeType>::from_array(a.clone())
             }
             fn to_f64(self) -> f64 {
                 $conv(self)
@@ -65,6 +67,16 @@ fn i64_to_f64(x: i64) -> f64 {
 cell!(i64, "L", I64, i64_to_f64);
 cell!(f32, "F", F32, f64::from);
 cell!(f64, "D", F64, core::convert::identity);
+
+/// The classes of every type of cells.
+const CELLS: [[&str; 3]; 6] = [
+    i8::CLASSES,
+    i16::CLASSES,
+    i32::CLASSES,
+    i64::CLASSES,
+    f32::CLASSES,
+    f64::CLASSES,
+];
 
 /// The fill statistics a histogram stores, as stored: ROOT's `fEntries`
 /// and `fTsumw…` members. Those of axes a histogram does not have stay 0.
@@ -259,16 +271,28 @@ impl<T: Cell> Core<T> {
     }
 
     pub(crate) fn from_dyn(obj: &DynObject, class: &str, dim: usize) -> Result<Self> {
-        super::expect_class(obj, class)?;
+        // Cells of another type read as a wider one's.
+        let mut others = CELLS.iter().filter_map(|of| of.get(dim.wrapping_sub(1)));
+        if !others.any(|other| *other == obj.class()) {
+            super::expect_class(obj, class)?;
+        }
         let axis = |name: &str| -> Result<Axis> {
             let v = obj.member(name)?;
             Axis::from_dyn(v.as_object().ok_or_else(|| v.mismatch("an axis"))?)
         };
         let array = obj.member("fArray")?;
-        let values = array
-            .as_array()
-            .and_then(T::from_array)
-            .ok_or_else(|| array.mismatch("the class's cell array"))?;
+        let values = array.as_array().and_then(T::from_array).ok_or_else(|| {
+            if obj.class() == class {
+                return array.mismatch("the class's cell array");
+            }
+            Error::new(
+                ErrorKind::ClassMismatch,
+                format!(
+                    "the object is a {}, whose cells do not all fit a {class}",
+                    obj.class()
+                ),
+            )
+        })?;
         let mut stats = HistStats {
             entries: obj.f64("fEntries")?,
             ..HistStats::default()
@@ -298,7 +322,11 @@ impl<T: Cell> Core<T> {
             )));
         }
         // Keep the rest of the object, without the bulky arrays.
-        let mut origin = obj.clone();
+        let mut origin = if obj.class() == class {
+            obj.clone()
+        } else {
+            renamed(obj, class)
+        };
         origin
             .set("fArray", T::into_array(Vec::new()))
             .set("fSumw2", DynObject::new("TArrayD"));
@@ -354,6 +382,19 @@ impl<T: Cell> Core<T> {
         }
         out
     }
+}
+
+/// The same histogram, of a class whose cells are of another type.
+fn renamed(obj: &DynObject, class: &str) -> DynObject {
+    let is_cells = |base: &&DynObject| base.class().starts_with("TArray");
+    let bases = obj.bases().iter().filter(|base| !is_cells(base));
+    let mut out = bases.fold(DynObject::new(class), |out, base| {
+        out.with_base(base.clone())
+    });
+    if let Some(source) = obj.source() {
+        out.set_source(Arc::clone(source));
+    }
+    out
 }
 
 /// A `TArrayD` member as a vector (empty when absent).
@@ -648,7 +689,31 @@ impl<T: Cell> Hist3<T> {
 /// or to it: the axes, the cells and sums of squares as stored, and the
 /// stored statistics. Sealed: implemented by [`Hist1`], [`Hist2`] and [`Hist3`]
 /// of every cell type.
-pub trait Histogram: sealed::Hist {
+///
+/// A `Box<dyn Histogram>` reads any of them:
+///
+/// ```
+/// use rhizoid_io::objects::{Axis, Hist2, Histogram};
+/// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-any-{}", std::process::id()));
+/// # std::fs::create_dir_all(&dir)?;
+/// # let path = dir.join("h.root");
+/// # let axis = || Axis::uniform(2, 0.0, 1.0);
+/// # let h = Hist2::<f32>::new("h", "any", axis()?, axis()?);
+/// # rhizoid_io::create(&path, |f| f.put("h", &h))?;
+///
+/// let h: Box<dyn Histogram> = rhizoid_io::File::open(&path)?.get("h")?;
+/// assert_eq!((h.class_name(), h.dimension()), ("TH2F", 2));
+/// assert_eq!(h.values_flow_f64().len(), 16);
+/// # std::fs::remove_dir_all(&dir).ok();
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub trait Histogram: sealed::Hist + ToDyn + fmt::Debug + Send + Sync {
+    /// Its ROOT class (`TH1D`).
+    fn class_name(&self) -> &str;
+    /// The name.
+    fn name(&self) -> &str;
+    /// The title.
+    fn title(&self) -> &str;
     /// 1, 2 or 3.
     fn dimension(&self) -> usize;
     /// The axes, x first.
@@ -659,6 +724,28 @@ pub trait Histogram: sealed::Hist {
     fn sumw2(&self) -> &[f64];
     /// The stored fill statistics.
     fn stats(&self) -> &HistStats;
+}
+
+/// Any histogram, of the model of its class.
+impl FromDyn for Box<dyn Histogram> {
+    fn from_dyn(obj: &DynObject) -> Result<Self> {
+        macro_rules! of {
+            ($($t:ty),*) => {$(
+                let classes = <$t as Cell>::CLASSES;
+                match classes.iter().position(|class| *class == obj.class()) {
+                    Some(0) => return Ok(Box::new(Hist1::<$t>::from_dyn(obj)?)),
+                    Some(1) => return Ok(Box::new(Hist2::<$t>::from_dyn(obj)?)),
+                    Some(_) => return Ok(Box::new(Hist3::<$t>::from_dyn(obj)?)),
+                    None => {}
+                }
+            )*};
+        }
+        of!(i8, i16, i32, i64, f32, f64);
+        Err(Error::new(
+            ErrorKind::ClassMismatch,
+            format!("the object is a {}, not a histogram", obj.class()),
+        ))
+    }
 }
 
 macro_rules! dims {
@@ -682,6 +769,15 @@ macro_rules! dims {
         impl<T: Cell> sealed::Hist for $ty<T> {}
 
         impl<T: Cell> Histogram for $ty<T> {
+            fn class_name(&self) -> &str {
+                &self.0.class
+            }
+            fn name(&self) -> &str {
+                &self.0.name
+            }
+            fn title(&self) -> &str {
+                &self.0.title
+            }
             fn dimension(&self) -> usize {
                 $dim
             }
@@ -757,7 +853,7 @@ mod tests {
         assert_eq!(back.stats(), h.stats());
         assert_eq!(back.x_axis().title(), "x [GeV]");
         assert_eq!(back.edges(), [0.0, 1.0, 3.0]);
-        let e = Hist1::<f64>::from_dyn(&h.to_dyn()).expect_err("wrong class");
+        let e = Hist1::<i32>::from_dyn(&h.to_dyn()).expect_err("wrong class");
         assert_eq!(e.kind(), ErrorKind::ClassMismatch);
     }
 }

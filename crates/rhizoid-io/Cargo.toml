@@ -72,6 +72,8 @@ xxhash-rust.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest.workspace = true
 trybuild = "1.0"
+# The histogram library the site's examples fill and convert.
+ndhistogram = "0.13"
 rcgen = "0.14"
 rayon.workspace = true
 tokio = { version = "1.54", default-features = false, features = ["rt"] }

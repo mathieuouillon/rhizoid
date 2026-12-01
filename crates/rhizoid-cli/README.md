@@ -18,6 +18,7 @@ rhizoid rntuple data.root:Events  # RNTuple fields, types, clusters
 rhizoid scan data.root:Events -b MET_pt,Muon_pt -n 5
 rhizoid new empty.root            # a valid, empty file
 rhizoid compact worn.root small.root   # a copy without free space
+rhizoid merge all.root run*.root       # the trees of several files as one
 ```
 
 It exits with status 1 and a one-line message on error. License: MIT.

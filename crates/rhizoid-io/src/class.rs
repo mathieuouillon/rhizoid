@@ -47,7 +47,7 @@ fn size(record: &Record, info: &StreamerInfo) -> i32 {
 }
 
 /// ROOT's name of a type (`vector<vector<float> >`, `map<string,int>`), of
-/// the types that have one: no arrays, optional values, tuples but pairs.
+/// the types that have one: no arrays, optional values or variants.
 pub(crate) fn type_name(ty: &FieldType) -> Option<String> {
     let template = |class: &str, args: &[&FieldType]| {
         let args: Vec<String> = args.iter().map(|a| type_name(a)).collect::<Option<_>>()?;
@@ -72,7 +72,8 @@ pub(crate) fn type_name(ty: &FieldType) -> Option<String> {
         ),
         FieldType::Tuple(items) => match items.as_slice() {
             [first, second] => template("pair", &[first, second]),
-            _ => None,
+            [] => None,
+            items => template("tuple", &items.iter().collect::<Vec<_>>()),
         },
         FieldType::Record(record) if !record.name.is_empty() => Some(record.name.clone()),
         _ => None,
@@ -80,16 +81,26 @@ pub(crate) fn type_name(ty: &FieldType) -> Option<String> {
 }
 
 /// The record of a type that is one object: a record, or the `std::pair`
-/// a tuple of two is.
+/// or `std::tuple` a tuple is.
 pub(crate) fn record(ty: &FieldType) -> Option<Cow<'_, Record>> {
     match ty {
         FieldType::Record(record) => Some(Cow::Borrowed(record)),
         FieldType::Tuple(items) => match items.as_slice() {
             [first, second] => pair(first, second).map(Cow::Owned),
-            _ => None,
+            items => tuple(ty, items).map(Cow::Owned),
         },
         _ => None,
     }
+}
+
+/// The record of a `std::tuple`, with the members ROOT gives it.
+fn tuple(ty: &FieldType, items: &[FieldType]) -> Option<Record> {
+    let record = Record::new(type_name(ty)?).version(1);
+    let members = items.iter().enumerate();
+    Some(members.fold(record, |record, (i, ty)| match ty {
+        FieldType::String => record.std_string(format!("_{i}")),
+        ty => record.member(format!("_{i}"), ty.clone()),
+    }))
 }
 
 /// The record of a `std::pair`.
@@ -209,7 +220,7 @@ fn element(record: &Record, member: &Member) -> Result<StreamerElement> {
 /// The class description of a record type.
 ///
 /// `Unsupported` for one with a member ROOT has no class member for: an
-/// optional value, a tuple of other than two, a variant, …
+/// optional value, a variant, …
 pub(crate) fn info(record: &Record) -> Result<Arc<StreamerInfo>> {
     if BASES.iter().any(|(class, _)| *class == record.name) {
         return streamer::builtin()
@@ -359,6 +370,17 @@ mod tests {
             field_class(&outer),
             Some((3, info(&outer).expect("info").checksum()))
         );
+    }
+
+    /// The checksum ROOT 6.40 gives the class.
+    #[test]
+    fn tuples_are_described_as_root_does() {
+        let ty = FieldType::of::<(i32, f32, String)>();
+        let record = record(&ty).expect("a tuple");
+        let info = info(&record).expect("described");
+        assert_eq!(info.class_name(), "tuple<int,float,string>");
+        assert_eq!(info.checksum(), 0x18b9_9014);
+        assert!(self::record(&FieldType::Tuple(Vec::new())).is_none());
     }
 
     #[test]

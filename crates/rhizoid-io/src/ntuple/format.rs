@@ -501,6 +501,16 @@ impl Header {
     }
 }
 
+/// The schema of a header envelope, as it is stored.
+pub(crate) fn schema_bytes(data: &[u8]) -> Result<&[u8]> {
+    let (mut le, _) = envelope(data, HEADER)?;
+    feature_flags(&mut le)?;
+    for _ in 0..3 {
+        le.string()?;
+    }
+    le.take(le.remaining())
+}
+
 /// A cluster group: entries and the page list of its clusters.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClusterGroup {
@@ -577,6 +587,8 @@ pub(crate) struct Page {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ColumnPages {
     pub(crate) pages: Vec<Page>,
+    /// Where `first_element` is in its envelope.
+    pub(crate) at: usize,
     /// The global index of the column's first element in this cluster;
     /// `None` when the column is suppressed in this cluster.
     pub(crate) first_element: Option<u64>,
@@ -585,6 +597,8 @@ pub(crate) struct ColumnPages {
 /// A cluster: its entries and each column's pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cluster {
+    /// Where `first_entry` is in its envelope.
+    pub(crate) at: usize,
     pub(crate) first_entry: u64,
     pub(crate) entries: u64,
     pub(crate) columns: Vec<ColumnPages>,
@@ -600,6 +614,7 @@ pub(crate) fn page_list(data: &[u8], header_checksum: u64) -> Result<Vec<Cluster
     }
     let summaries = le.list(|l| {
         l.record(|r| {
+            let at = r.pos;
             let first = r.u64()?;
             let raw = r.u64()?;
             if raw >> 56 & 0x01 != 0 {
@@ -612,7 +627,7 @@ pub(crate) fn page_list(data: &[u8], header_checksum: u64) -> Result<Vec<Cluster
             if first.checked_add(entries).is_none() {
                 return Err(Error::malformed("an RNTuple cluster past the last entry"));
             }
-            Ok((first, entries))
+            Ok((at, first, entries))
         })
     })?;
     let columns_per_cluster = le.list(|l| {
@@ -625,12 +640,14 @@ pub(crate) fn page_list(data: &[u8], header_checksum: u64) -> Result<Vec<Cluster
                     locator: locator(p)?,
                 })
             })?;
+            let at = tail.pos;
             let offset = tail.i64()?;
             if offset >= 0 {
                 tail.u32()?; // compression settings
             }
             Ok(ColumnPages {
                 pages,
+                at,
                 first_element: u64::try_from(offset).ok(),
             })
         })
@@ -643,7 +660,8 @@ pub(crate) fn page_list(data: &[u8], header_checksum: u64) -> Result<Vec<Cluster
     Ok(summaries
         .into_iter()
         .zip(columns_per_cluster)
-        .map(|((first_entry, entries), columns)| Cluster {
+        .map(|((at, first_entry, entries), columns)| Cluster {
+            at,
             first_entry,
             entries,
             columns,

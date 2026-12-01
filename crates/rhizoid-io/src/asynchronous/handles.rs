@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rhizoid_source::AsyncReadAt;
 
 use super::{AsyncSource, RowStream, detached, drive};
-use crate::columnar::{Column, ColumnType, ColumnTypes};
+use crate::columnar::{Column, ColumnType, ColumnTypes, FieldType};
 use crate::core::error::Result;
 use crate::element::{Row, TupleRow};
 use crate::ntuple::{Field, RNTuple};
@@ -224,6 +224,9 @@ impl<S: AsyncSource> Readable for AsyncTree<S> {
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         self.tree.expand(name)
     }
+    fn field_type_of(&self, name: &str) -> Result<FieldType> {
+        self.tree.field_type_of(name)
+    }
     fn interpretation_of(
         &self,
         name: &str,
@@ -402,6 +405,9 @@ impl<S: AsyncSource> Readable for AsyncRNTuple<S> {
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         self.ntuple.expand(name)
+    }
+    fn field_type_of(&self, name: &str) -> Result<FieldType> {
+        self.ntuple.field_type_of(name)
     }
     fn interpretation_of(
         &self,

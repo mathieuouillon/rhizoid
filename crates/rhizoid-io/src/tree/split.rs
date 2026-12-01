@@ -935,7 +935,7 @@ fn is_streamed(ty: &FieldType) -> bool {
         FieldType::Scalar(_) | FieldType::String | FieldType::Record(_) => true,
         FieldType::Vec(item) | FieldType::Set { item, .. } => is_streamed(item),
         FieldType::Map { key, value, .. } => is_streamed(key) && is_streamed(value),
-        FieldType::Tuple(items) => items.len() == 2 && items.iter().all(is_streamed),
+        FieldType::Tuple(items) => items.iter().all(is_streamed),
         _ => false,
     }
 }

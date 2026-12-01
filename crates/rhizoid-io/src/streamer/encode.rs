@@ -300,7 +300,7 @@ impl<'s> Encoder<'s> {
         }
         let version = i16::try_from(info.class_version())
             .map_err(|_| Error::malformed("class version out of range"))?;
-        let s = if version <= 1 && (FOREIGN.contains(&class) || class.starts_with("pair<")) {
+        let s = if version <= 1 && (FOREIGN.contains(&class) || is_tuple(class)) {
             let s = begin_object(w, 0);
             w.write_u32(info.checksum());
             s
@@ -373,9 +373,9 @@ impl<'s> Encoder<'s> {
             }
             ElementKind::Object | ElementKind::ObjectAny => match self.lookup(name, chain) {
                 None | Some(Value::Null) => self.object(w, &DynObject::new(el.class_name()), &[]),
-                // A tuple, which is the pair of the class's member.
+                // A tuple, which is the pair or the tuple of the member.
                 Some(v @ Value::Object(o)) if o.class().is_empty() => {
-                    self.pair(w, el.class_name(), v)
+                    self.tuple(w, el.class_name(), v)
                 }
                 Some(Value::Object(o)) => self.object(w, o, &[]),
                 Some(Value::Opaque { bytes, .. }) => {
@@ -437,6 +437,43 @@ impl<'s> Encoder<'s> {
                 let v = self.lookup(name, chain);
                 self.stl(w, container, value_type, v, true)
                     .map_err(in_member)
+            }
+            ElementKind::Loop { count } => {
+                let v = self.lookup(name, chain);
+                let objects = match v {
+                    None | Some(Value::Null) => &[],
+                    Some(Value::List(objects)) => objects.as_slice(),
+                    Some(Value::Opaque { bytes, .. }) => {
+                        w.write_bytes(bytes);
+                        return Ok(());
+                    }
+                    Some(v) => {
+                        return Err(invalid(format!(
+                            "member {name}: expected objects, found {}",
+                            v.type_name()
+                        )));
+                    }
+                };
+                let found = self.lookup(count, chain);
+                let found = found.or_else(|| chain.first().and_then(|o| o.get(count)));
+                let declared = found.and_then(Value::as_i64).unwrap_or(0);
+                if usize::try_from(declared).ok() != Some(objects.len()) {
+                    return Err(invalid(format!(
+                        "{name} has {} objects but {count} is {declared}",
+                        objects.len()
+                    )));
+                }
+                let start = begin_object(w, STL_VERSION);
+                for object in objects {
+                    let Value::Object(object) = object else {
+                        return Err(invalid(format!(
+                            "member {name}: expected an object, found {}",
+                            object.type_name()
+                        )));
+                    };
+                    self.object(w, object, &[])?;
+                }
+                w.patch_byte_count(start)
             }
             ElementKind::Unsupported(code) => Err(Error::new(
                 ErrorKind::Unsupported,
@@ -582,14 +619,24 @@ impl<'s> Encoder<'s> {
         Ok(())
     }
 
-    /// A pair of the class, as an object.
-    fn pair(&mut self, w: &mut WBuffer, class: &str, pair: &Value) -> Result<()> {
-        let [first, second] = two(pair)?.map(Clone::clone);
-        let object = DynObject::new(class)
-            .with("first", first)
-            .with("second", second);
-        if let Some(pair) = pair.as_object() {
-            self.mark_consumed(pair);
+    /// A pair or a tuple of the class, as an object.
+    fn tuple(&mut self, w: &mut WBuffer, class: &str, value: &Value) -> Result<()> {
+        let mut object = DynObject::new(class);
+        if class.starts_with("pair<") {
+            let [first, second] = two(value)?.map(Clone::clone);
+            object.set("first", first).set("second", second);
+        } else if let Some(tuple) = value.as_object() {
+            for (name, member) in tuple.own_members() {
+                object.set(name.clone(), member.clone());
+            }
+        } else {
+            return Err(invalid(format!(
+                "expected a {class}, found {}",
+                value.type_name()
+            )));
+        }
+        if let Some(value) = value.as_object() {
+            self.mark_consumed(value);
         }
         self.object(w, &object, &[])
     }
@@ -614,8 +661,8 @@ impl<'s> Encoder<'s> {
             return self.pointer(w, Some(v));
         }
         if let Some((container, args)) = split_template(t) {
-            if container == "pair" {
-                return self.pair(w, t, v);
+            if is_tuple(t) {
+                return self.tuple(w, t, v);
             }
             return self.stl(w, container, args, Some(v), false);
         }
@@ -771,6 +818,11 @@ impl<'s> Encoder<'s> {
         }
         w.patch_byte_count(s)
     }
+}
+
+/// Whether a class is a `std::pair` or a `std::tuple`.
+fn is_tuple(class: &str) -> bool {
+    class.starts_with("pair<") || class.starts_with("tuple<")
 }
 
 /// Starts a collection of pairs written member by member.

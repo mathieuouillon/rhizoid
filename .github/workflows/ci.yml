@@ -253,7 +253,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Not cached: the crates of an earlier run have the same versions.
       - run: cargo publish --workspace --dry-run
 
   # The public API against the latest release tag: no breaking change

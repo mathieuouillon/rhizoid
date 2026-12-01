@@ -1391,6 +1391,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ndhistogram"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88b4b623e6f30699c1ffffb41aa2b58d7a12690a87eee23af1b3089e8b75304d"
+dependencies = [
+ "num-traits",
+ "rustc-hash",
+ "thiserror",
+]
+
+[[package]]
 name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1930,6 +1941,7 @@ dependencies = [
  "futures-util",
  "lz4_flex",
  "lzma-rust2",
+ "ndhistogram",
  "proptest",
  "rayon",
  "rcgen",

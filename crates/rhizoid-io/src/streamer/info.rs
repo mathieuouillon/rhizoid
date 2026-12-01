@@ -239,6 +239,12 @@ pub enum ElementKind {
     /// A pointer that may be null (`kObjectP`, `kAnyP`), written with a
     /// class tag.
     ObjectPointer,
+    /// As many objects as an earlier member says (`T* fX; //[fN]`, or
+    /// `T** fX`), one after another behind a header (`kStreamLoop`).
+    Loop {
+        /// The member holding the number of objects.
+        count: String,
+    },
     /// A `TString`.
     TString,
     /// A `std::string`.
@@ -509,6 +515,11 @@ impl StreamerElement {
                     64 | 69 => ElementKind::ObjectPointer,
                     65 => ElementKind::TString,
                     365 => ElementKind::StdString,
+                    501 if self.array_length <= 1 && !self.count_name.is_empty() => {
+                        ElementKind::Loop {
+                            count: self.count_name.clone(),
+                        }
+                    }
                     c => ElementKind::Unsupported(c),
                 }
             }
@@ -976,9 +987,10 @@ impl StreamerInfo {
     pub(crate) fn dependencies(&self) -> impl Iterator<Item = &str> {
         self.elements.iter().filter_map(|e| match e.kind {
             ElementKind::Base { .. } => Some(e.name()),
-            ElementKind::Object | ElementKind::ObjectAny | ElementKind::ObjectPointer => {
-                Some(e.class_name())
-            }
+            ElementKind::Object
+            | ElementKind::ObjectAny
+            | ElementKind::ObjectPointer
+            | ElementKind::Loop { .. } => Some(e.class_name()),
             _ => None,
         })
     }

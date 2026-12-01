@@ -458,12 +458,17 @@ enum Layout {
     One(Scalar),
     /// So many numbers an entry (`x[3]/F`).
     Fixed(Scalar, usize),
-    /// Any number of numbers, counted by that branch (`x[n]/F`).
-    Jagged(Scalar, usize),
+    /// Any number of numbers, or of so many together, counted by that
+    /// branch (`x[n]/F`, `x[n][3]/F`).
+    Jagged {
+        scalar: Scalar,
+        counter: usize,
+        inner: usize,
+    },
     /// A string (`x/C`).
     Text,
-    /// How many values the entries of that field have.
-    Count(usize),
+    /// How many items, of so many values, the entries of that field have.
+    Count(usize, usize),
     /// A collection kept whole: its class and the checksum ROOT gives it.
     Whole(String, u32),
     /// An object, or a `std::vector` of objects, split into branches: their
@@ -503,11 +508,49 @@ impl BranchState {
     /// Its leaf's class, type letter, signedness and value size.
     fn leaf(&self) -> (&'static str, char, bool, usize) {
         match self.layout {
-            Layout::One(s) | Layout::Fixed(s, _) | Layout::Jagged(s, _) => scalar_leaf(s),
-            Layout::Count(_) => scalar_leaf(Scalar::I32),
+            Layout::One(s) | Layout::Fixed(s, _) | Layout::Jagged { scalar: s, .. } => {
+                scalar_leaf(s)
+            }
+            Layout::Count(..) => scalar_leaf(Scalar::I32),
             Layout::Text => ("TLeafC", 'C', false, 1),
             Layout::Whole(..) | Layout::Split(..) => ("TLeafElement", ' ', false, 0),
         }
+    }
+}
+
+/// How a leaf's title says that its values are so many together.
+fn inner_title(inner: usize) -> String {
+    match inner {
+        1 => String::new(),
+        n => format!("[{n}]"),
+    }
+}
+
+/// The offsets and the values of a column of lists of numbers, or of so
+/// many numbers together: the offsets count these.
+fn jagged(column: &Column, inner: usize) -> Option<(Cow<'_, [usize]>, &Scalars)> {
+    match column {
+        Column::Jagged { offsets, values } if inner == 1 => Some((offsets.into(), values)),
+        Column::Jagged { offsets, values } => {
+            let groups = offsets.iter().map(|o| o.checked_div(inner));
+            Some((groups.collect::<Option<Vec<_>>>()?.into(), values))
+        }
+        Column::List { offsets, items } => match &**items {
+            Column::Fixed { len, values } if *len == inner => Some((offsets.into(), values)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// How many values the items of a list have together.
+fn inner_of(ty: &FieldType) -> usize {
+    match ty {
+        FieldType::Vec(item) => match &**item {
+            FieldType::Array { len, .. } => *len,
+            _ => 1,
+        },
+        _ => 1,
     }
 }
 
@@ -543,12 +586,24 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
         },
         FieldType::Vec(item) => match &**item {
             // Its counter is found by the caller.
-            FieldType::Scalar(scalar) => Layout::Jagged(*scalar, usize::MAX),
+            FieldType::Scalar(scalar) => Layout::Jagged {
+                scalar: *scalar,
+                counter: usize::MAX,
+                inner: 1,
+            },
+            FieldType::Array { len, item } if *len > 0 => match **item {
+                FieldType::Scalar(scalar) => Layout::Jagged {
+                    scalar,
+                    counter: usize::MAX,
+                    inner: *len,
+                },
+                _ => return unsupported("a tree has no branch for a vector of this type"),
+            },
             _ => of_collection(name, ty)?,
         },
         FieldType::Set { .. } | FieldType::Map { .. } => of_collection(name, ty)?,
-        FieldType::Tuple(items) if items.len() != 2 => {
-            return unsupported("a tree has no branch for a tuple of other than two");
+        FieldType::Tuple(_) if class::record(ty).is_none() => {
+            return unsupported("a tree has no branch written for this type");
         }
         FieldType::Record(_) | FieldType::Tuple(_) => {
             // An object's sub-branches are named after it: `name.`.
@@ -643,11 +698,15 @@ impl TreeState {
                     .iter()
                     .position(|f| f.count.as_ref() == Some(name))
                     .ok_or_else(|| invalid(format!("`{name}` counts no field")))?;
-                branches.push(BranchState::new(name.clone(), first, Layout::Count(first)));
+                branches.push(BranchState::new(
+                    name.clone(),
+                    first,
+                    Layout::Count(first, inner_of(&fields[first].ty)),
+                ));
                 continue;
             }
             let mut own = layout(name, &field.ty)?;
-            if let Layout::Jagged(_, counter) = &mut own {
+            if let Layout::Jagged { counter, .. } = &mut own {
                 let count = field.count.clone().unwrap_or_else(|| format!("n_{name}"));
                 check_name(&count)?;
                 *counter = Self::counter(i, &count, fields, &mut branches, &mut groups)?;
@@ -705,10 +764,14 @@ impl TreeState {
             )));
         }
         let Some(at) = branches.iter().position(|b| b.name == count) else {
-            branches.push(BranchState::new(count.to_owned(), i, Layout::Count(i)));
+            branches.push(BranchState::new(
+                count.to_owned(),
+                i,
+                Layout::Count(i, inner_of(&fields[i].ty)),
+            ));
             return Ok(branches.len() - 1);
         };
-        let Layout::Count(first) = branches[at].layout else {
+        let Layout::Count(first, _) = branches[at].layout else {
             return Err(invalid(format!("`{count}` is not a counter")));
         };
         if first != i {
@@ -937,6 +1000,18 @@ impl TreeState {
         self.kept = (!columns.is_empty()).then_some(columns);
     }
 
+    /// The offsets of the items of each field that is a list of numbers.
+    fn lists<'c>(&self, columns: &'c [Column]) -> Vec<(usize, Cow<'c, [usize]>)> {
+        let jagged = |b: &BranchState| match b.layout {
+            Layout::Jagged { inner, .. } => {
+                let (offsets, _) = jagged(columns.get(b.field)?, inner)?;
+                Some((b.field, offsets))
+            }
+            _ => None,
+        };
+        self.branches.iter().filter_map(jagged).collect()
+    }
+
     /// Writes one cluster, each branch in one basket or more: a column for
     /// each field, all of as many entries.
     pub(crate) fn write(&mut self, file: &mut WritableFile, columns: &[Column]) -> Result<()> {
@@ -968,16 +1043,14 @@ impl TreeState {
                 )));
             }
         }
-        let items = |f: usize, entry: usize| match columns.get(f) {
-            Some(Column::Jagged { offsets, .. }) => {
-                offsets.get(entry + 1).copied().unwrap_or(0)
-                    - offsets.get(entry).copied().unwrap_or(0)
-            }
-            _ => 0,
-        };
         if self.shares_counters() {
+            let lists: Vec<_> = self.lists(columns);
             for entry in 0..count {
-                self.check_counts(|f| items(f, entry))?;
+                self.check_counts(|f| {
+                    let found = lists.iter().find(|(field, _)| *field == f);
+                    let window = found.and_then(|(_, offsets)| offsets.get(entry..entry + 2));
+                    window.map_or(0, |w| w[1].saturating_sub(w[0]))
+                })?;
             }
         }
         let first = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
@@ -1061,7 +1134,7 @@ impl TreeState {
     /// The name of the branch counting a jagged one.
     fn counter_of(&self, b: &BranchState) -> Option<&BranchState> {
         match b.layout {
-            Layout::Jagged(_, counter) => self.branches.get(counter),
+            Layout::Jagged { counter, .. } => self.branches.get(counter),
             _ => None,
         }
     }
@@ -1070,11 +1143,11 @@ impl TreeState {
         let (_, letter, _, _) = b.leaf();
         match b.layout {
             Layout::Whole(..) | Layout::Split(..) => b.name.clone(),
-            Layout::One(_) | Layout::Text | Layout::Count(_) => format!("{}/{letter}", b.name),
+            Layout::One(_) | Layout::Text | Layout::Count(..) => format!("{}/{letter}", b.name),
             Layout::Fixed(_, n) => format!("{}[{n}]/{letter}", b.name),
-            Layout::Jagged(..) => {
+            Layout::Jagged { inner, .. } => {
                 let count = self.counter_of(b).map_or("", |c| c.name.as_str());
-                format!("{}[{count}]/{letter}", b.name)
+                format!("{}[{count}]{}/{letter}", b.name, inner_title(inner))
             }
         }
     }
@@ -1100,14 +1173,14 @@ impl TreeState {
         let (class, _, unsigned, size) = b.leaf();
         let (title, len) = match b.layout {
             Layout::Fixed(_, n) => (format!("{}[{n}]", b.name), n),
-            Layout::Jagged(..) => {
+            Layout::Jagged { inner, .. } => {
                 let count = self.counter_of(b).map_or("", |c| c.name.as_str());
-                (format!("{}[{count}]", b.name), 1)
+                (format!("{}[{count}]{}", b.name, inner_title(inner)), inner)
             }
             Layout::Text => (b.name.clone(), b.longest + 1),
             _ => (b.name.clone(), 1),
         };
-        let is_range = matches!(b.layout, Layout::Count(_));
+        let is_range = matches!(b.layout, Layout::Count(..));
         let leaf_count = match self.counter_of(b) {
             Some(c) => Value::Object(Box::new(self.leaf(c)?)),
             None => Value::Null,
@@ -1140,7 +1213,7 @@ impl TreeState {
             Layout::Whole(class, checksum) => Some((class.as_str(), *checksum)),
             _ => None,
         };
-        let offsets = whole.is_some() || matches!(b.layout, Layout::Jagged(..) | Layout::Text);
+        let offsets = whole.is_some() || matches!(b.layout, Layout::Jagged { .. } | Layout::Text);
         let entries = i64::try_from(self.entries).map_err(|_| invalid("too many entries"))?;
         let nbaskets = b.baskets.len();
         let max_baskets = (nbaskets + 1).max(MIN_MAX_BASKETS);
@@ -1356,14 +1429,16 @@ impl BranchState {
                 let data = numbers(values, *scalar)?;
                 Ok((data.into(), None, size(scalar_leaf(*scalar).3 * n)?))
             }
-            (Layout::Jagged(scalar, _), Column::Jagged { offsets, values }) => {
+            (Layout::Jagged { scalar, inner, .. }, column) => {
+                let (offsets, values) = jagged(column, *inner).ok_or_else(|| wrong("lists"))?;
                 let data = numbers(values, *scalar)?;
-                let width = scalar_leaf(*scalar).3;
+                let width = scalar_leaf(*scalar).3 * inner;
                 let entries = offsets.len().saturating_sub(1);
                 let starts = offsets.iter().take(entries).map(|o| o * width).collect();
                 Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
             }
-            (Layout::Count(_), Column::Jagged { offsets, .. }) => {
+            (Layout::Count(_, inner), column) => {
+                let (offsets, _) = jagged(column, *inner).ok_or_else(|| wrong("lists"))?;
                 let mut data = Vec::with_capacity(4 * offsets.len());
                 for w in offsets.windows(2) {
                     let n = w[1].saturating_sub(w[0]);

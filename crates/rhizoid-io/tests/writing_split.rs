@@ -68,6 +68,11 @@ struct Row {
     counted: Vec<Counted>,
     nested: Vec<Vec<Part>>,
     maps: Maps,
+    xy: Vec<[f32; 2]>,
+    tp: (i32, f32, String),
+    vt: Vec<(i32, f32, String)>,
+    mt: BTreeMap<i32, (i32, u8, f64)>,
+    vvt: Vec<Vec<(i32, f32, String)>>,
 }
 
 fn part(k: usize) -> Part {
@@ -117,6 +122,13 @@ fn row(e: usize) -> Row {
             pair: (int(e), 0.25),
             pairs: (0..e).map(|k| (int(k), 0.125)).collect(),
         },
+        xy: (0..e).map(|k| [num(k), num(k) + 0.5]).collect(),
+        tp: (int(e), num(e), "t".repeat(e)),
+        vt: (0..e).map(|k| (int(k), num(k), "t".repeat(k))).collect(),
+        mt: (0..e).map(|k| (int(k), (int(k), 1, 0.5))).collect(),
+        vvt: (0..e)
+            .map(|k| vec![(int(k), num(k), "t".repeat(k)); k])
+            .collect(),
     }
 }
 
@@ -165,6 +177,14 @@ fn what_is_written_is_read() {
     assert_eq!(names("items"), wanted);
     assert_eq!(names("msv"), ["msv.first", "msv.second"]);
     assert_eq!(names("pr."), ["pr.first", "pr.second"]);
+    assert_eq!(names("vt"), ["vt._0", "vt._1", "vt._2"]);
+    assert_eq!(
+        names("mt"),
+        ["mt.first", "mt.second._0", "mt.second._1", "mt.second._2"]
+    );
+    let xy = tree.find_branch("xy").expect("xy");
+    assert_eq!(xy.title(), "xy[n_xy][2]/F");
+    assert_eq!(xy.field_type().expect("type").to_string(), "Vec<[f32; 2]>");
     assert_eq!(names("vp"), ["vp.first", "vp.second"]);
     // Not split: sets, collections of collections, and of arrays behind
     // pointers.
@@ -222,10 +242,11 @@ fn root_reads_what_is_split() {
            printf(\"%s=%g;\", x, s); }; \
          for (auto x : {\"items.i\", \"items.s.size()\", \"items.part.p\", \"items.part.q\", \
                         \"items.parts.p\", \"mif.second\", \"mis.first\", \"pr.second\", \
-                        \"vp.first\", \"si\"}) sum(x);";
+                        \"vp.first\", \"si\", \"n_xy\", \"xy\", \"tp._1\", \"vt._0\", \"mt.second._2\"}) sum(x);";
     if let Some(out) = root(&path, body) {
         let wanted = "items.i=10;items.s.size()=2000;items.part.p=20;items.part.q=20;\
-             items.parts.p=5;mif.second=5;mis.first=10;pr.second=2.5;vp.first=10;si=10;";
+             items.parts.p=5;mif.second=5;mis.first=10;pr.second=2.5;vp.first=10;si=10;\
+             n_xy=10;xy=25;tp._1=10;vt._0=10;mt.second._2=5;";
         assert!(out.contains(wanted), "{out}");
     }
     std::fs::remove_file(&path).ok();
@@ -263,11 +284,11 @@ fn what_trees_have_no_branch_for_is_refused() {
     }
     for e in [
         refused::<Option<i32>>(),
-        refused::<(i32, i32, i32)>(),
         refused::<Vec<Option<i32>>>(),
-        refused::<Vec<Vec<(i32, f32, i32)>>>(),
-        refused::<BTreeMap<i32, (i32, i32, i32)>>(),
-        refused::<Vec<[f32; 2]>>(),
+        refused::<(i32, Option<i32>)>(),
+        refused::<BTreeMap<i32, Option<i32>>>(),
+        refused::<Vec<[String; 2]>>(),
+        refused::<Vec<Vec<[f32; 2]>>>(),
     ] {
         assert!(e.contains("field x"), "{e}");
     }

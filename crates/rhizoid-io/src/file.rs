@@ -1240,7 +1240,7 @@ impl Iterator for Walk {
 
 impl core::iter::FusedIterator for Walk {}
 
-fn split_cycle(part: &str) -> Result<(&str, Option<u16>)> {
+pub(crate) fn split_cycle(part: &str) -> Result<(&str, Option<u16>)> {
     match part.split_once(';') {
         None => Ok((part, None)),
         Some((name, c)) => {

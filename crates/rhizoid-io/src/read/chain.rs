@@ -11,7 +11,7 @@ use super::{
     Wanted, check_columns, wanted_of,
 };
 use crate::columnar::Batch;
-use crate::columnar::{Column, ColumnType, ColumnTypes};
+use crate::columnar::{Column, ColumnType, ColumnTypes, FieldType};
 use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow};
@@ -539,6 +539,20 @@ impl<H: Part> ChainReaderBuilder<H> {
         self
     }
 
+    /// Keeps, of the columns projected, those that `keep` is true of, by name
+    /// and type in the first file; see [`ReaderBuilder::retain`].
+    pub fn retain(mut self, keep: impl FnMut(&str, &FieldType) -> bool) -> Self {
+        if let Columns::Projected(projection) = &self.columns {
+            let first = ReaderBuilder::new(self.chain.inner.first.clone());
+            let first = first.projection(projection.clone()).retain(keep).checked();
+            // An error is the projection's, which building reports.
+            if let Ok(first) = first {
+                self.columns = Columns::Projected(Projection::names(first.columns()));
+            }
+        }
+        self
+    }
+
     /// Skips the first `n` selected entries.
     pub fn offset(mut self, n: u64) -> Self {
         self.offset = n;
@@ -645,6 +659,64 @@ impl<H: Part> ChainReaderBuilder<H> {
         Ok(batches.into_par_iter().map(|(part, columns, runs, start)| {
             super::read_batch(&part, &columns, runs).map(|b| b.starting(start))
         }))
+    }
+
+    /// Typed rows, read in parallel on the current rayon pool, a batch at a
+    /// time: in order when collected. Every file is opened first.
+    ///
+    /// # Errors
+    ///
+    /// As [`rows`](Self::rows), for every file.
+    #[cfg(feature = "rayon")]
+    pub fn par_rows<R: Row + Send>(
+        self,
+    ) -> Result<impl rayon::iter::ParallelIterator<Item = Result<R>>> {
+        self.par_typed(Vec::new())
+    }
+
+    /// Typed rows of a tuple, as [`rows_of`](Self::rows_of), in parallel as
+    /// [`par_rows`](Self::par_rows).
+    ///
+    /// # Errors
+    ///
+    /// As [`rows_of`](Self::rows_of), for every file.
+    #[cfg(feature = "rayon")]
+    pub fn par_rows_of<R: TupleRow + Send>(
+        self,
+        names: R::Names<'_>,
+    ) -> Result<impl rayon::iter::ParallelIterator<Item = Result<R>>> {
+        self.par_typed(names.as_ref().iter().map(|&n| n.to_owned()).collect())
+    }
+
+    #[cfg(feature = "rayon")]
+    fn par_typed<R: Row + Send>(
+        self,
+        names: Vec<String>,
+    ) -> Result<impl rayon::iter::ParallelIterator<Item = Result<R>>> {
+        use rayon::iter::{IntoParallelIterator, ParallelIterator};
+        let mut rows = self.typed::<R>(names)?;
+        let mut batches = Vec::new();
+        while let Some((i, _, builder)) = rows.parts.next()? {
+            let chain = &rows.parts.walk.chain;
+            let builder = row_of::<H, R>(builder, &rows.names).checked();
+            let builder = builder.map_err(|e| chain.at(i, e))?;
+            let absent: Arc<[usize]> = builder.absent().into();
+            let (part, columns, plan) = builder.into_plan();
+            let columns: Arc<[_]> = columns.into();
+            batches.extend(plan.into_iter().map(|runs| {
+                (
+                    part.clone(),
+                    Arc::clone(&columns),
+                    Arc::clone(&absent),
+                    runs,
+                )
+            }));
+        }
+        Ok(batches
+            .into_par_iter()
+            .flat_map_iter(|(part, columns, absent, runs)| {
+                super::rows_in(super::read_batch(&part, &columns, runs), &absent)
+            }))
     }
 }
 

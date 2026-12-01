@@ -12,6 +12,7 @@ use crate::columnar::Batch;
 use crate::columnar::{Column, FieldType};
 use crate::core::error::{Error, Result};
 use crate::element::Row;
+use crate::file::File;
 use crate::ntuple::{RNTupleOptions, RNTupleWriter};
 use crate::streamer::ToDyn;
 use crate::tree::write::Target;
@@ -150,6 +151,42 @@ impl<'f> DirWriter<'f> {
         let (at, name) = self.place(name)?;
         let object = object.to_dyn();
         with(self.file, |f| f.put_dyn(at.dir, name, &object))
+    }
+
+    /// Copies what `from` has under `path` into this directory, under its own
+    /// name: an object, a tree, an `RNTuple`, or a directory and all that is
+    /// in it. The last cycle of a name is copied, unless `path` says which
+    /// (`"h;1"`); of a directory, all cycles are.
+    ///
+    /// Nothing is decompressed and compressed again: baskets, pages and
+    /// objects keep their bytes, so this is fast. The descriptions of the
+    /// classes of `from` come with it.
+    ///
+    /// ```
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-copy-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # std::env::set_current_dir(&dir)?;
+    /// # rhizoid_io::create("all.root", |f| {
+    /// #     f.put_tree("data/Events", [("x", vec![0.5_f32, 1.5].into())])?;
+    /// #     f.put_tree("Runs", [("run", vec![1].into())])
+    /// # })?;
+    /// let all = rhizoid_io::File::open("all.root")?;
+    /// rhizoid_io::create("events.root", |f| f.copy_from(&all, "data/Events"))?;
+    ///
+    /// assert_eq!(rhizoid_io::File::open("events.root")?.tree("Events")?.len(), 2);
+    /// # std::env::set_current_dir(std::env::temp_dir())?;
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`; `AlreadyExists` if this directory has the name;
+    /// `Unsupported` for what [`compact`](crate::compact) refuses, and for
+    /// classes that both files describe, but differently; read and I/O
+    /// errors.
+    pub fn copy_from(&self, from: &File, path: &str) -> Result<()> {
+        with(self.file, |f| f.copy_from(self.dir, from, path))
     }
 
     /// Removes an object from this directory: every cycle of `name`, or one
@@ -505,6 +542,16 @@ impl FileWriter {
         options: TreeOptions,
     ) -> Result<ColumnWriter<'_>> {
         self.root().tree_columns_with(name, columns, options)
+    }
+
+    /// Copies what `from` has under `path` into the root directory; see
+    /// [`DirWriter::copy_from`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::copy_from`].
+    pub fn copy_from(&self, from: &File, path: &str) -> Result<()> {
+        self.root().copy_from(from, path)
     }
 
     /// Writes a whole tree of these columns into the root directory; see
