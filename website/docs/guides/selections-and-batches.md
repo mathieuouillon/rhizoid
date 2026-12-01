@@ -124,6 +124,7 @@ assert_eq!(entries, 1001);
 | `build()` | an iterator of batches |
 | `rows::<R>()` | an iterator of [typed rows](typed-rows.md) |
 | `par_batches()` | a rayon parallel iterator (feature `rayon`) |
+| `par_rows::<R>()`, `par_rows_of` | the same, of typed rows |
 
 Mistakes (an unknown branch, entries outside the tree) are reported by the
 builder method that receives them, before anything is read.

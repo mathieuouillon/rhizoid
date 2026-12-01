@@ -233,35 +233,24 @@ assert_eq!(new.get::<Hist1<f64>>("h1d")?.title(), "renamed");
 
 ## Any histogram {#any-histogram}
 
-The `Histogram` trait is implemented by every dimension and cell type, with the
-cells as `f64`. Choose the type from the key's class:
+A `Box<dyn Histogram>` reads a histogram of any dimension and type of cells, with the
+cells as `f64`:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::objects::{Hist1, Hist2, Histogram};
-use rhizoid_io::{Directory, File, Result};
-
-fn load(dir: &Directory, name: &str, class: &str) -> Result<Option<Box<dyn Histogram>>> {
-    Ok(Some(match class {
-        "TH1F" => Box::new(dir.get::<Hist1<f32>>(name)?),
-        "TH1D" => Box::new(dir.get::<Hist1<f64>>(name)?),
-        "TH2F" => Box::new(dir.get::<Hist2<f32>>(name)?),
-        "TH2D" => Box::new(dir.get::<Hist2<f64>>(name)?),
-        _ => return Ok(None),
-    }))
-}
+use rhizoid_io::File;
+use rhizoid_io::objects::Histogram;
 
 let file = File::open("hists.root")?;
 let mut seen = 0;
-for key in file.keys() {
-    if let Some(h) = load(&file.root(), key.name(), key.class_name())? {
-        let total: f64 = h.values_flow_f64().iter().sum();
-        println!("{}: {}D, sum {total}", key.name(), h.dimension());
-        seen += 1;
-    }
+for key in file.keys().filter(|k| k.class_name().starts_with("TH")) {
+    let h: Box<dyn Histogram> = file.get(key.name())?;
+    let total: f64 = h.values_flow_f64().iter().sum();
+    println!("{} ({}): {}D, sum {total}", h.name(), h.class_name(), h.dimension());
+    seen += 1;
 }
 assert!(seen >= 4);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -269,31 +258,41 @@ assert!(seen >= 4);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+A histogram also reads as one whose cells hold all the values of its own: a `TH1F` as
+`Hist1<f64>` (and so a `TH1I`, but not a `TH1L`, whose cells may not fit). It is written
+back as what it was read as: a `TH1D`.
+
 ## Converting to and from a histogram library
 
 The same trait is the bridge: `axes()`, `values_flow_f64()`, `sumw2()` and
 `stats()` are everything another library needs, and `Hist1::new` with
-`with_values_flow`, `with_sumw2` and `stats_mut` is the way back.
+`with_values_flow`, `with_sumw2` and `stats_mut` is the way back. With
+[`ndhistogram`](https://docs.rs/ndhistogram):
 
 ```rust
+use ndhistogram::axis::Variable;
+use ndhistogram::{Hist1D, Histogram as _, ndhistogram};
 use rhizoid_io::objects::{Axis, Hist1, Histogram};
 
-/// Stands for any histogram library's type.
-struct MyHist { edges: Vec<f64>, counts: Vec<f64> }
+type Mine = Hist1D<Variable<f64>, f64>;
 
-impl MyHist {
-    fn from_root(h: &dyn Histogram) -> Self {
-        MyHist { edges: h.axes()[0].edges(), counts: h.values_flow_f64() }
+fn from_root(h: &dyn Histogram) -> Result<Mine, Box<dyn std::error::Error>> {
+    let mut mine = ndhistogram!(Variable::new(h.axes()[0].edges())?);
+    for (to, from) in mine.values_mut().zip(h.values_flow_f64()) {
+        *to = from;
     }
+    Ok(mine)
+}
 
-    fn to_root(&self, name: &str) -> rhizoid_io::Result<Hist1<f64>> {
-        Hist1::new(name, "", Axis::variable(&self.edges)?).with_values_flow(self.counts.clone())
-    }
+fn to_root(mine: &Mine, edges: &[f64], name: &str) -> rhizoid_io::Result<Hist1<f64>> {
+    let cells = mine.values().copied().collect();
+    Hist1::new(name, "", Axis::variable(edges)?).with_values_flow(cells)
 }
 
 let h = Hist1::<i32>::new("h", "", Axis::uniform(2, 0.0, 2.0)?)
     .with_values_flow(vec![0, 5, 7, 1])?;
-let mine = MyHist::from_root(&h);
-assert_eq!(mine.to_root("h")?.values(), [5.0, 7.0]);
-# Ok::<(), rhizoid_io::Error>(())
+let mut mine = from_root(&h)?;
+mine.fill(&0.5);
+assert_eq!(to_root(&mine, &h.axes()[0].edges(), "h")?.values(), [6.0, 7.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```

@@ -96,21 +96,13 @@ pub(crate) fn copy(
     let set = file.streamer_set()?;
     out.sources.push(std::sync::Arc::clone(&set));
     out.register_infos(&set.iter().cloned().collect::<Vec<_>>());
-    let mut mover = Mover {
-        file,
-        out,
-        records: file.records()?,
-        moved: HashMap::new(),
-        entered: HashSet::new(),
-    };
-    mover.directory(&file.root(), 0)?;
-    mover.out.close()
+    Mover::new(file)?.directory(&mut out, &file.root(), 0)?;
+    out.close()
 }
 
 /// A file being copied into another.
-struct Mover<'f> {
-    file: &'f File,
-    out: WritableFile,
+pub(super) struct Mover<'f> {
+    pub(super) file: &'f File,
     /// Where every record of `file` starts, and its length, in order.
     records: Vec<(u64, u32)>,
     /// Where the records copied so far went, by where they were.
@@ -120,12 +112,12 @@ struct Mover<'f> {
     entered: HashSet<u64>,
 }
 
-fn unsupported(message: impl Into<String>) -> Error {
+pub(super) fn unsupported(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Unsupported, message)
 }
 
 /// Puts `bytes` at `at` in `buffer`.
-fn put(buffer: &mut [u8], at: usize, bytes: &[u8]) -> Result<()> {
+pub(super) fn put(buffer: &mut [u8], at: usize, bytes: &[u8]) -> Result<()> {
     buffer
         .get_mut(at..)
         .and_then(|rest| rest.get_mut(..bytes.len()))
@@ -133,10 +125,24 @@ fn put(buffer: &mut [u8], at: usize, bytes: &[u8]) -> Result<()> {
         .ok_or_else(|| Error::malformed("a place past the end of its object"))
 }
 
-impl Mover<'_> {
+impl<'f> Mover<'f> {
+    pub(super) fn new(file: &'f File) -> Result<Self> {
+        Ok(Self {
+            file,
+            records: file.records()?,
+            moved: HashMap::new(),
+            entered: HashSet::new(),
+        })
+    }
+
     /// Copies the keys of `dir`, and its subdirectories, into directory
     /// `at` of the new file.
-    fn directory(&mut self, dir: &Directory, at: usize) -> Result<()> {
+    pub(super) fn directory(
+        &mut self,
+        out: &mut WritableFile,
+        dir: &Directory,
+        at: usize,
+    ) -> Result<()> {
         let mut made = HashSet::new();
         for key in dir.raw_keys() {
             if key.is_directory() {
@@ -148,28 +154,45 @@ impl Mover<'_> {
                             dir.full_path(&key.name)
                         )));
                     }
-                    let sub = self.out.mkdir_titled(at, &key.name, &key.title)?;
-                    self.directory(&dir.subdir(&key.name)?, sub)?;
+                    let sub = out.mkdir_titled(at, &key.name, &key.title)?;
+                    self.directory(out, &dir.subdir(&key.name)?, sub)?;
                 }
                 continue;
             }
-            let moved = match key.class_name.as_str() {
-                "ROOT::RNTuple" | "ROOT::Experimental::RNTuple" => self.rntuple(key, at),
-                class if self.is_tree(class) => self.tree(key, at),
-                _ => self.record(at, key.seek_key.get()).and_then(|(_, key)| {
-                    key.ok_or_else(|| {
-                        Error::malformed("two keys of a directory name the same record")
-                    })
-                }),
-            }
-            .map_err(|e| e.with_context(Context::Key(dir.full_path(&key.name))))?;
-            self.out.list_key(at, moved);
+            let moved = self
+                .key(out, key, at, key.cycle)
+                .map_err(|e| e.with_context(Context::Key(dir.full_path(&key.name))))?;
+            out.list_key(at, moved);
         }
         Ok(())
     }
 
+    /// Copies what a key names, and the records it refers to, into directory
+    /// `at`, as a cycle of its name.
+    pub(super) fn key(
+        &mut self,
+        out: &mut WritableFile,
+        key: &KeyHeader,
+        at: usize,
+        cycle: i16,
+    ) -> Result<KeyHeader> {
+        let key = KeyHeader {
+            cycle,
+            ..key.clone()
+        };
+        match key.class_name.as_str() {
+            "ROOT::RNTuple" | "ROOT::Experimental::RNTuple" => self.rntuple(out, &key, at),
+            class if self.is_tree(class) => self.tree(out, &key, at),
+            _ => {
+                let (_, moved) = self.record(out, at, key.seek_key.get(), Some(cycle))?;
+                moved
+                    .ok_or_else(|| Error::malformed("two keys of a directory name the same record"))
+            }
+        }
+    }
+
     /// Whether `class` is `TTree` or derives from it, by its description.
-    fn is_tree(&self, class: &str) -> bool {
+    pub(super) fn is_tree(&self, class: &str) -> bool {
         fn derives(set: &streamer::StreamerSet, class: &str, depth: u32) -> bool {
             if class == "TTree" {
                 return true;
@@ -196,7 +219,13 @@ impl Mover<'_> {
     /// it was not copied yet, as a record of directory `dir`. Returns where
     /// that byte is in the new file, and the record's new key if this call
     /// copied it.
-    fn record(&mut self, dir: usize, offset: u64) -> Result<(u64, Option<KeyHeader>)> {
+    fn record(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        offset: u64,
+        cycle: Option<i16>,
+    ) -> Result<(u64, Option<KeyHeader>)> {
         let (start, nbytes) = self
             .records
             .partition_point(|&(start, _)| start <= offset)
@@ -209,7 +238,7 @@ impl Mover<'_> {
             return Ok((to + within, None));
         }
         let stored = self.file.stored_record(FileOffset::new(start), nbytes)?;
-        let key = self.out.copy_record(dir, stored)?;
+        let key = out.copy_record(dir, stored, cycle)?;
         let to = key.seek_key.get();
         self.moved.insert(start, to);
         Ok((to + within, Some(key)))
@@ -218,19 +247,24 @@ impl Mover<'_> {
     /// Copies what is at each of `offsets`, in the order it has in the old
     /// file, so that what was read in one sweep still is. Returns where
     /// each went.
-    fn records(&mut self, dir: usize, offsets: &[u64]) -> Result<HashMap<u64, u64>> {
+    pub(super) fn records(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        offsets: &[u64],
+    ) -> Result<HashMap<u64, u64>> {
         let mut sorted = offsets.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
         sorted
             .into_iter()
-            .map(|offset| Ok((offset, self.record(dir, offset)?.0)))
+            .map(|offset| Ok((offset, self.record(out, dir, offset, None)?.0)))
             .collect()
     }
 
     /// Copies a tree: its baskets, then its object, with the places of the
     /// baskets rewritten in it.
-    fn tree(&mut self, key: &KeyHeader, dir: usize) -> Result<KeyHeader> {
+    fn tree(&mut self, out: &mut WritableFile, key: &KeyHeader, dir: usize) -> Result<KeyHeader> {
         let mut object = self.file.read_object(key, &key.name)?;
         let set = self.file.streamer_set()?;
         let mut decoder =
@@ -261,14 +295,14 @@ impl Mover<'_> {
         // Zero is no basket: one still in memory, or not written yet.
         let wanted: Vec<u64> = seeks.iter().copied().filter(|&seek| seek != 0).collect();
         for &seek in &wanted {
-            if !self.records.iter().any(|&(start, _)| start == seek) {
+            if !self.is_record(seek) {
                 return Err(unsupported(format!(
                     "a tree with a basket at {seek}, where this file has no record \
                      (baskets in another file?)"
                 )));
             }
         }
-        let moved = self.records(dir, &wanted)?;
+        let moved = self.records(out, dir, &wanted)?;
         for (&at, seek) in places.iter().zip(&seeks) {
             if let Some(to) = moved.get(seek) {
                 put(&mut object, at, &to.to_be_bytes())?;
@@ -280,15 +314,23 @@ impl Mover<'_> {
             stored
                 .get(usize::from(key.key_len)..)
                 .and_then(compress::setting_of)
-                .unwrap_or_else(|| self.out.compression_setting_value())
+                .unwrap_or_else(|| out.compression_setting_value())
         } else {
             Compression::NONE
         };
-        self.out.copy_object(dir, key, &object, compression)
+        out.copy_object(dir, key, &object, compression)
+    }
+
+    /// Whether a record starts at `offset`.
+    pub(super) fn is_record(&self, offset: u64) -> bool {
+        let at = self
+            .records
+            .binary_search_by_key(&offset, |&(start, _)| start);
+        at.is_ok()
     }
 
     /// Reads an envelope of `len` bytes stored as `nbytes` at `offset`.
-    fn envelope(&self, offset: u64, nbytes: u64, len: u64) -> Result<Vec<u8>> {
+    pub(super) fn envelope(&self, offset: u64, nbytes: u64, len: u64) -> Result<Vec<u8>> {
         if len > self.file.max_object_bytes() {
             return Err(Error::new(
                 ErrorKind::LimitExceeded,
@@ -308,10 +350,54 @@ impl Mover<'_> {
         }
     }
 
+    /// Copies the pages of a page list, and reads it with their new places.
+    pub(super) fn page_list(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        link: format::EnvLink,
+        checksum: u64,
+    ) -> Result<(Vec<u8>, Vec<format::Cluster>)> {
+        let mut list = self.envelope(link.locator.offset, link.locator.nbytes, link.len)?;
+        let clusters = format::page_list(&list, checksum)?;
+        // A page of no bytes is nowhere.
+        let pages: Vec<format::Locator> = clusters
+            .iter()
+            .flat_map(|cluster| &cluster.columns)
+            .flat_map(|column| &column.pages)
+            .map(|page| page.locator)
+            .filter(|locator| locator.nbytes > 0)
+            .collect();
+        let offsets: Vec<u64> = pages.iter().map(|locator| locator.offset).collect();
+        let moved = self.records(out, dir, &offsets)?;
+        for locator in &pages {
+            let to = moved
+                .get(&locator.offset)
+                .ok_or_else(|| Error::malformed("a page that was not copied"))?;
+            locator.rewrite(&mut list, *to, locator.nbytes)?;
+        }
+        Ok((list, clusters))
+    }
+
+    /// Copies the header of an `RNTuple`; where it went.
+    pub(super) fn header(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        anchor: &format::Anchor,
+    ) -> Result<u64> {
+        Ok(self.record(out, dir, anchor.seek_header, None)?.0)
+    }
+
     /// Copies an `RNTuple`: its header and pages as they are, then its
     /// page lists, its footer and its anchor, each naming where what it
     /// refers to went.
-    fn rntuple(&mut self, key: &KeyHeader, dir: usize) -> Result<KeyHeader> {
+    fn rntuple(
+        &mut self,
+        out: &mut WritableFile,
+        key: &KeyHeader,
+        dir: usize,
+    ) -> Result<KeyHeader> {
         let mut object = self.file.read_object(key, &key.name)?;
         let anchor = format::Anchor::decode(&object)?;
         let header = self.envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)?;
@@ -322,29 +408,13 @@ impl Mover<'_> {
         if read.attribute_sets > 0 {
             return Err(unsupported("an RNTuple with attribute sets"));
         }
-        let (seek_header, _) = self.record(dir, anchor.seek_header)?;
+        let (seek_header, _) = self.record(out, dir, anchor.seek_header, None)?;
 
         for group in &read.groups {
             let link = group.page_list;
-            let mut list = self.envelope(link.locator.offset, link.locator.nbytes, link.len)?;
-            // A page of no bytes is nowhere.
-            let pages: Vec<format::Locator> = format::page_list(&list, checksum)?
-                .iter()
-                .flat_map(|cluster| &cluster.columns)
-                .flat_map(|column| &column.pages)
-                .map(|page| page.locator)
-                .filter(|locator| locator.nbytes > 0)
-                .collect();
-            let offsets: Vec<u64> = pages.iter().map(|locator| locator.offset).collect();
-            let moved = self.records(dir, &offsets)?;
-            for locator in &pages {
-                let to = moved
-                    .get(&locator.offset)
-                    .ok_or_else(|| Error::malformed("a page that was not copied"))?;
-                locator.rewrite(&mut list, *to, locator.nbytes)?;
-            }
+            let (mut list, _) = self.page_list(out, dir, link, checksum)?;
             format::reseal(&mut list)?;
-            let written = self.out.append_envelope(dir, &list)?;
+            let written = out.append_envelope(dir, &list)?;
             // The link is the envelope's length, then its locator.
             let length_at = link
                 .locator
@@ -356,21 +426,30 @@ impl Mover<'_> {
                 .rewrite(&mut footer, written.offset, written.nbytes)?;
         }
         format::reseal(&mut footer)?;
-        let written = self.out.append_envelope(dir, &footer)?;
+        let written = out.append_envelope(dir, &footer)?;
 
-        // The anchor: six big-endian numbers after its versions, then the
-        // checksum of everything after the byte count and class version.
-        let field = |i: usize| 14 + 8 * i;
-        put(&mut object, field(0), &seek_header.to_be_bytes())?;
-        put(&mut object, field(3), &written.offset.to_be_bytes())?;
-        put(&mut object, field(4), &written.nbytes.to_be_bytes())?;
-        put(&mut object, field(5), &written.len.to_be_bytes())?;
-        let end = object
-            .len()
-            .checked_sub(8)
-            .ok_or_else(|| Error::malformed("RNTuple anchor too short"))?;
-        let sum = xxhash_rust::xxh3::xxh3_64(object.get(6..end).unwrap_or_default());
-        put(&mut object, end, &sum.to_be_bytes())?;
-        self.out.copy_object(dir, key, &object, Compression::NONE)
+        rewrite_anchor(&mut object, seek_header, written)?;
+        out.copy_object(dir, key, &object, Compression::NONE)
     }
+}
+
+/// Rewrites an anchor to name where its header and footer are now.
+pub(super) fn rewrite_anchor(
+    object: &mut [u8],
+    seek_header: u64,
+    footer: super::EnvelopeRecord,
+) -> Result<()> {
+    // Six big-endian numbers after its versions, then the checksum of
+    // everything after the byte count and class version.
+    let field = |i: usize| 14 + 8 * i;
+    put(object, field(0), &seek_header.to_be_bytes())?;
+    put(object, field(3), &footer.offset.to_be_bytes())?;
+    put(object, field(4), &footer.nbytes.to_be_bytes())?;
+    put(object, field(5), &footer.len.to_be_bytes())?;
+    let end = object
+        .len()
+        .checked_sub(8)
+        .ok_or_else(|| Error::malformed("RNTuple anchor too short"))?;
+    let sum = xxhash_rust::xxh3::xxh3_64(object.get(6..end).unwrap_or_default());
+    put(object, end, &sum.to_be_bytes())
 }

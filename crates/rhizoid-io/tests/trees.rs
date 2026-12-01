@@ -493,6 +493,55 @@ mod reader {
             })
             .sum();
         assert_eq!(n, 1001);
+        // Rows, in order.
+        let names = ["f32", "jet_pt"];
+        let seq: Vec<_> = tree
+            .rows_of::<(f32, Vec<f32>)>(names)
+            .expect("rows")
+            .collect::<rhizoid_io::Result<_>>()
+            .expect("seq");
+        let par: Vec<_> = tree
+            .reader()
+            .par_rows_of::<(f32, Vec<f32>)>(names)
+            .expect("rows")
+            .collect::<rhizoid_io::Result<_>>()
+            .expect("par");
+        assert_eq!(seq, par);
+        let wrong = tree.reader().par_rows_of::<(bool,)>(["f32"]);
+        assert_eq!(
+            wrong.map(drop).expect_err("a float").kind(),
+            ErrorKind::TypeMismatch
+        );
+    }
+
+    #[test]
+    fn columns_are_chosen_by_name_and_type() {
+        let file = File::open(fixture()).expect("open");
+        let tree = file.tree("events").expect("tree");
+        let vectors = || {
+            let reader = tree.reader().projection("jet_*");
+            reader.retain(|name, ty| name != "jet_id" && matches!(ty, FieldType::Vec(_)))
+        };
+        assert!(vectors().columns().iter().all(|c| c.starts_with("jet_")));
+        assert!(vectors().columns().contains(&"jet_pt".to_owned()));
+        let batch = vectors().build().expect("reader").next();
+        assert!(
+            batch
+                .expect("a batch")
+                .expect("a batch")
+                .column("f32")
+                .is_none()
+        );
+        let none = tree.reader().retain(|_, _| false);
+        assert_eq!(none.columns(), &[] as &[String]);
+        // A row needs its columns.
+        let row = tree.reader().with_row_names::<(f32,)>(&["f32"]);
+        let e = row
+            .retain(|_, _| false)
+            .build()
+            .map(drop)
+            .expect_err("a row");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
     }
 }
 

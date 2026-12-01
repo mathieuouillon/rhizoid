@@ -345,6 +345,39 @@ impl<'s> Decoder<'s> {
         }
     }
 
+    /// `n` objects of a member, one after another behind one header; its
+    /// bytes, if they cannot be decoded.
+    fn objects_in_place(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        n: usize,
+    ) -> Result<Value> {
+        let start = r.position();
+        let class = el.class_name();
+        let h = read_header(r)?;
+        let mut objects = Vec::new();
+        for _ in 0..n {
+            self.spend(r, size_of::<Value>())?;
+            match self.object(r, class) {
+                Ok(o) => objects.push(Value::Object(Box::new(o))),
+                Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
+                    r.seek(h.end.unwrap_or(start))?;
+                    self.spend(r, class.len())?;
+                    let name = el.name();
+                    self.note(r, format!("kept member {name} undecoded: {e}"));
+                    return Ok(Value::Opaque {
+                        class: el.type_name().to_owned(),
+                        bytes: r.since(start).to_vec(),
+                    });
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        frame::finish(r, h.end, el.name(), self.on_mismatch, &mut self.diagnostics)?;
+        Ok(Value::List(objects))
+    }
+
     /// A pointed-to object, behind a class tag (`ReadObjectAny`).
     pub(crate) fn object_any(&mut self, r: &mut RBuffer<'_>) -> Result<Value> {
         match read_tag(r, &mut self.classes)? {
@@ -479,6 +512,14 @@ impl<'s> Decoder<'s> {
                 // Its type is parsed for every object.
                 self.spend(r, value_type.len())?;
                 self.stl(r, container, value_type, true)?
+            }
+            ElementKind::Loop { count } => {
+                let n = obj.get(count).and_then(Value::as_i64).ok_or_else(|| {
+                    Error::malformed(format!("count member {count} of {name} not read"))
+                })?;
+                let n = usize::try_from(n)
+                    .map_err(|_| Error::malformed(format!("negative count {count} = {n}")))?;
+                self.objects_in_place(r, el, n)?
             }
             // A custom-streamed member (kStreamer) or a pointer to an STL
             // collection (kSTLp) has a byte count and version around it:
@@ -1267,8 +1308,11 @@ impl<'t> CppType<'t> {
         }
         match split_template(t) {
             Some(_) if depth >= MAX_DEPTH => Self::TooDeep,
-            Some((container, args)) => Self::Template(Template::parse(container, args, depth)),
-            None => Self::Class(t),
+            // A tuple is described in the file, as classes are.
+            Some((container, args)) if container != "tuple" => {
+                Self::Template(Template::parse(container, args, depth))
+            }
+            _ => Self::Class(t),
         }
     }
 
@@ -1642,7 +1686,7 @@ mod tests {
         assert_eq!(typed("map<char,char>", true, &earlier), 4 * value + pairs);
         // What is not read is kept, under its name.
         let kept = [0x40, 0, 0, 3, 0, 9, 7];
-        assert_eq!(typed("tuple<int>", true, &kept), 5 + 3);
+        assert_eq!(typed("queue<int>", true, &kept), 5 + 3);
         // An object: its class, and its members by name.
         let mut d = decoder();
         let bytes = [0, 1, 7, 0x40, 0, 0, 6, 0, 9, 0, 0, 0, 0];

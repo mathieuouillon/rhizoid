@@ -51,13 +51,13 @@ time underneath, so iterating is not one read per entry.
 | `Vec` of one | a collection of objects | a split collection (kept whole if a member is an array behind a counter) | a collection of records |
 | an enum that derives `Root` | a `std::variant` of an RNTuple | no | a `std::variant` of its variants |
 | `Vec<String>`, `Vec<Vec<String>>` | collections of strings | a branch of `std::vector<std::string>` (or of vectors of them), kept whole | `std::vector<std::string>`, … |
-| `Vec<[T; N]>` | a collection of arrays of an RNTuple | no | `std::vector<std::array<T,N>>` |
+| `Vec<[T; N]>` of numbers | a variable array of arrays | `x[n_x][N]/F` behind a counter | `std::vector<std::array<T,N>>` |
 | `Option<T>` | a `std::optional` of an RNTuple, or any `T` | no | `std::optional<T>` |
 | `BTreeMap<K, V>`, `HashMap<K, V>` | a map | a split `std::map`, `std::unordered_map` | `std::map<K,V>`, `std::unordered_map<K,V>` |
 | `BTreeSet<T>`, `HashSet<T>` | a set, or a list | a branch of `std::set`, `std::unordered_set`, kept whole | `std::set<T>`, `std::unordered_set<T>` |
 | `(A, B)` | a pair | a split `std::pair` | `std::pair<A,B>` |
-| `(A, B, C)`, … | a tuple of an RNTuple | no | `std::tuple<A,B,C>` |
-| `Vec` of a pair | a collection of pairs | a split collection | `std::vector<std::pair<A,B>>` |
+| `(A, B, C)`, … | a tuple | a split `std::tuple` | `std::tuple<A,B,C>` |
+| `Vec` of a pair or a tuple | a collection of these | a split collection | `std::vector<std::pair<A,B>>` |
 | `Vec` of a map, of a set, of a `Vec` of records | collections of these | a branch of the `std::vector`, kept whole | `std::vector` of these |
 | `Vec` of an `Option`, of an enum | collections of these | no | `std::vector` of these |
 | `Value` | any object | no | no |

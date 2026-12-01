@@ -75,6 +75,9 @@ struct Deep {
     set: BTreeSet<String>,
     nested: Vec<Vec<Part>>,
     maps: Vec<BTreeMap<i32, i64>>,
+    grid: Vec<[i16; 3]>,
+    tuple: (i32, u64, String),
+    tuples: Vec<(i32, String, u8)>,
 }
 
 /// Every field type the writers take.

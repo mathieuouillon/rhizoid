@@ -73,7 +73,7 @@ fn reads_uproot_histograms() {
     let note: StringObject = file.get("note").expect("TObjString");
     assert_eq!(note.as_str(), "hello rhizoid");
 
-    let e = file.get::<Hist1<f64>>("h_f").expect_err("wrong class");
+    let e = file.get::<Hist1<i32>>("h_f").expect_err("wrong class");
     assert_eq!(e.kind(), ErrorKind::ClassMismatch);
     assert_eq!(e.object_path(), Some("h_f"));
     assert_eq!(

@@ -1,0 +1,56 @@
+---
+sidebar_position: 10
+---
+
+# Merge files
+
+Jobs leave a file each. `merge` makes one of them: the trees and the `RNTuple`s of one path
+become one, the entries of each file after those of the files before it. Baskets and pages
+are copied as they are stored, so it takes the time of a copy.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{File, MergeOptions, Repeated};
+
+for job in 0..4 {
+    rhizoid_io::create(format!("job{job}.root"), |f| {
+        f.put_tree("Events", [("job", vec![job; 25].into())])
+    })?;
+}
+let jobs = (0..4).map(|job| format!("job{job}.root"));
+rhizoid_io::merge(jobs, "all.root")?;
+assert_eq!(File::open("all.root")?.tree("Events")?.len(), 100);
+
+// What to do about the other objects that several files have.
+let options = MergeOptions::new().repeated(Repeated::Cycles);
+options.merge(["job0.root", "job1.root"], "two.root")?;
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+From a shell: `rhizoid merge all.root job*.root`.
+
+- **Histograms are not added**: that is a histogram library's job. An object that several
+  files have is refused, unless it is the same in all of them. `Repeated::First` keeps the
+  first, `Repeated::Cycles` all of them, as `h;1`, `h;2`, ….
+- Trees must have the same branches, and `RNTuple`s the same fields (`InvalidInput`).
+- A tree's index is left out, as it is of the entries of one file.
+- To read several files as one without writing them, use a
+  [chain](../guides/reading-trees.md#chains).
+
+`copy_from` copies one object, tree, `RNTuple` or directory, the same way:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# rhizoid_io::create("all.root", |f| f.put_tree("Events", [("x", vec![1, 2].into())]))?;
+let all = rhizoid_io::File::open("all.root")?;
+rhizoid_io::create("events.root", |f| f.copy_from(&all, "Events"))?;
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```

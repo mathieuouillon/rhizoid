@@ -68,11 +68,11 @@ a field says it holds (`field_type()`). It prints as the Rust type: `Vec<f32>`. 
 | `Scalar(scalar)` | a number, `bool` | yes | yes |
 | `String` | `std::string` | yes | yes |
 | `Array { len, item }` | `std::array` | of numbers | yes |
-| `Vec(item)` | `std::vector` | of anything in this column but arrays | yes |
+| `Vec(item)` | `std::vector` | of anything in this column, and arrays of numbers | yes |
 | `Optional(item)` | `std::optional` | no | yes |
 | `Set { item, ordered }` | `std::set`, `std::unordered_set` | yes | yes |
 | `Map { key, value, ordered }` | `std::map`, `std::unordered_map` | yes | yes |
-| `Tuple(items)` | `std::pair`, `std::tuple` | pairs | yes |
+| `Tuple(items)` | `std::pair`, `std::tuple` | yes | yes |
 | `Record(record)` | a class | yes | yes |
 | `Variant(items)` | `std::variant` | no | yes |
 | `Any` | any object | read only | read only |

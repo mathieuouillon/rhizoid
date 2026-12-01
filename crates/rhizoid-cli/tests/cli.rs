@@ -262,3 +262,26 @@ fn directories_inside_themselves_end_the_listing() {
     assert!(error.contains("contains itself"), "{error}");
     assert!(compact.contains("itself"), "{compact}");
 }
+
+#[test]
+fn merge_makes_one_tree_of_several() {
+    let dir = std::env::temp_dir().join(format!("rhizoid-cli-merge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = |name: &str| dir.join(name).display().to_string();
+    for (name, title) in [("a.root", "one"), ("b.root", "two")] {
+        rhizoid_io::create(path(name), |f| {
+            f.put_tree("t", [("x", vec![1, 2, 3].into())])?;
+            f.put("n", &rhizoid_io::objects::Named::new("n", title))
+        })
+        .expect("write");
+    }
+    let (a, b, to) = (path("a.root"), path("b.root"), path("out.root"));
+    let said = fails(&["merge", &to, &a, &b]);
+    assert!(said.contains("there") || said.contains("before"), "{said}");
+    let said = ok(&["merge", "--repeated", "cycles", &to, &a, &b]);
+    assert!(said.contains("from 2 files"), "{said}");
+    let file = rhizoid_io::File::open(&to).expect("open");
+    assert_eq!(file.tree("t").expect("tree").len(), 6);
+    assert!(file.contains("n;1") && file.contains("n;2"));
+    std::fs::remove_dir_all(&dir).ok();
+}

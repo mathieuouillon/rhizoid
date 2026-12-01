@@ -135,32 +135,26 @@ assert_eq!(hardest, 55.0);
 
 ## 5. Write a histogram
 
-Histograms are data. Fill the cells yourself, underflow first and overflow
-last:
+Histograms are data: fill one with a histogram library, here
+[`ndhistogram`](https://docs.rs/ndhistogram), and write its cells, underflow first and
+overflow last:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
+use ndhistogram::axis::Uniform;
+use ndhistogram::{Histogram, ndhistogram};
 use rhizoid_io::File;
 use rhizoid_io::objects::{Axis, Hist1};
 
-let values = [12.5_f64, 8.0, 31.0, 250.0];
-let (bins, low, high) = (4_u32, 0.0, 100.0);
-
-let mut cells = vec![0.0; bins as usize + 2];
-for v in values {
-    let cell = if v < low {
-        0
-    } else if v >= high {
-        bins as usize + 1
-    } else {
-        1 + ((v - low) / (high - low) * f64::from(bins)) as usize
-    };
-    cells[cell] += 1.0;
+let mut met = ndhistogram!(Uniform::new(4, 0.0, 100.0)?);
+for v in [12.5, 8.0, 31.0, 250.0] {
+    met.fill(&v);
 }
 
-let axis = Axis::uniform(bins, low, high)?.with_title("MET [GeV]");
+let cells: Vec<f64> = met.values().copied().collect();
+let axis = Axis::uniform(4, 0.0, 100.0)?.with_title("MET [GeV]");
 let mut h = Hist1::<f64>::new("h_met", "missing energy", axis).with_values_flow(cells)?;
 h.stats_mut().entries = 4.0;
 

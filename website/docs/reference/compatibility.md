@@ -22,6 +22,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Any class with a description | yes |
 | Classes with hand-written streamers | ROOT's common ones; others kept as opaque bytes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
+| Arrays of objects counted by a member (`TH2Poly`, `TSpline3`) | yes. Objects that several refer to (a `TH2Poly`'s bins) are written back as copies; `compact` keeps them |
 | Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
 | Strings and collections in split collections | yes |
 | STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
@@ -49,9 +50,10 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
 | Trees: `std::vector<std::string>`, and vectors of them | yes, as a collection kept whole |
 | Trees: vectors of classes, with strings, collections and objects in them | yes, split; whole if a member is an array behind a pointer |
-| Trees: `std::map`, `std::pair`, vectors of pairs | yes, split |
+| Trees: `std::map`, `std::pair`, `std::tuple`, vectors of pairs and tuples | yes, split |
+| Trees: vectors of arrays of numbers | yes: `x[n][2]/F` |
 | Trees: `std::set`, vectors of maps, sets and vectors of classes | yes, as a collection kept whole |
-| Trees: `std::optional`, `std::tuple`, `std::variant`, vectors of arrays | no |
+| Trees: `std::optional`, `std::variant` | no: ROOT has no branch for them |
 | Trees: branches added to one that is there | yes |
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
@@ -61,6 +63,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
 | Updates: objects, directories, trees, RNTuples | yes |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
+| Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
 
 ## Compression

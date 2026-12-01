@@ -761,16 +761,6 @@ impl NTupleState {
         })?;
         let page_list = file.append_envelope(self.dir, &Le::envelope(PAGE_LIST, &b.0))?;
 
-        let mut b = Le::default();
-        b.u64(0); // feature flags
-        b.u64(self.header_checksum);
-        b.record(|b| {
-            // The schema extension: nothing added after the header.
-            for _ in 0..4 {
-                b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?;
-            }
-            Ok(())
-        })?;
         // The groups of the RNTuple continued, then the new clusters'.
         let first_new = self.extends.as_ref().map_or(0, |e| e.first_new);
         let mut groups = self
@@ -787,17 +777,7 @@ impl NTupleState {
                 locator: super::format::Locator::new(page_list.offset, page_list.nbytes),
             },
         });
-        b.list(groups.iter(), |b, g| {
-            b.record(|b| {
-                b.u64(g.first_entry);
-                b.u64(g.entries); // flags (top byte) 0
-                b.u32(g.num_clusters);
-                b.u64(g.page_list.len);
-                b.locator(g.page_list.locator.nbytes, g.page_list.locator.offset)
-            })
-        })?;
-        b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?; // attribute sets
-        let footer = file.append_envelope(self.dir, &Le::envelope(FOOTER, &b.0))?;
+        let footer = file.append_envelope(self.dir, &footer(self.header_checksum, &groups)?)?;
 
         file.put_anchor(self.dir, &self.name, &anchor(self.header, footer))?;
         if let Some(e) = self.extends.take() {
@@ -805,6 +785,31 @@ impl NTupleState {
         }
         Ok(())
     }
+}
+
+/// A footer envelope, of no schema extension and no attribute set.
+pub(crate) fn footer(header_checksum: u64, groups: &[ClusterGroup]) -> Result<Vec<u8>> {
+    let mut b = Le::default();
+    b.u64(0); // feature flags
+    b.u64(header_checksum);
+    b.record(|b| {
+        // The schema extension: nothing added after the header.
+        for _ in 0..4 {
+            b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?;
+        }
+        Ok(())
+    })?;
+    b.list(groups.iter(), |b, g| {
+        b.record(|b| {
+            b.u64(g.first_entry);
+            b.u64(g.entries); // flags (top byte) 0
+            b.u32(g.num_clusters);
+            b.u64(g.page_list.len);
+            b.locator(g.page_list.locator.nbytes, g.page_list.locator.offset)
+        })
+    })?;
+    b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?; // attribute sets
+    Ok(Le::envelope(FOOTER, &b.0))
 }
 
 /// Compresses every page, in parallel with the `rayon` feature.

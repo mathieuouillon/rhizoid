@@ -105,8 +105,8 @@ pub fn zstd_levels(data: &[u8]) {
     }
 }
 
-/// A file copied without its free space, into memory: every offset the
-/// copy follows is the file's claim.
+/// A file copied without its free space, and merged with itself, into
+/// memory: every offset the copy follows is the file's claim.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn compact(data: &[u8]) {
     let limits = crate::ReadLimits::untrusted().max_object_bytes(8 << 20);
@@ -114,10 +114,12 @@ pub fn compact(data: &[u8]) {
     let Ok(file) = options.open_source(data.to_vec()) else {
         return;
     };
-    let _ = crate::write::copy(&file, |options| {
+    let create = |options| {
         let sink = Box::new(crate::io::MemorySink::new());
         crate::write::WritableFile::to_sink(sink, "copy.root", options)
-    });
+    };
+    let _ = crate::write::copy(&file, create);
+    let _ = crate::write::twice(&file, create);
 }
 
 #[cfg(test)]

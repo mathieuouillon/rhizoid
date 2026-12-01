@@ -8,6 +8,7 @@
 
 mod columns;
 mod compact;
+mod merge;
 mod scope;
 mod update;
 
@@ -21,6 +22,9 @@ pub use columns::ColumnWriter;
 pub use compact::compact;
 #[cfg(feature = "_fuzz")]
 pub(crate) use compact::copy;
+#[cfg(feature = "_fuzz")]
+pub(crate) use merge::twice;
+pub use merge::{MergeOptions, Repeated, merge};
 pub use scope::{DirWriter, FileWriter, create, update};
 pub use update::UpdateOptions;
 
@@ -463,7 +467,12 @@ impl WritableFile {
     /// Copies a record of another file as it is stored, key and data, to
     /// the end of this one, as a record of directory `dir`: only where it
     /// is, and where its directory is, change. Returns its new key.
-    pub(crate) fn copy_record(&mut self, dir: usize, mut record: Vec<u8>) -> Result<KeyHeader> {
+    pub(crate) fn copy_record(
+        &mut self,
+        dir: usize,
+        mut record: Vec<u8>,
+        cycle: Option<i16>,
+    ) -> Result<KeyHeader> {
         let key = KeyHeader::decode(&mut crate::core::buffer::RBuffer::new(&record, 0))?;
         if usize::try_from(key.nbytes).ok() != Some(record.len()) {
             return Err(Error::malformed(format!(
@@ -472,7 +481,8 @@ impl WritableFile {
                 key.nbytes
             )));
         }
-        let key = self.moved_key(dir, &key)?;
+        let mut key = self.moved_key(dir, &key)?;
+        key.cycle = cycle.unwrap_or(key.cycle);
         let mut w = WBuffer::new();
         key.encode(&mut w)?;
         let header = w.into_inner();
@@ -768,7 +778,7 @@ impl WritableFile {
         Ok(())
     }
 
-    fn next_cycle(&self, dir: usize, name: &str) -> Result<i16> {
+    pub(super) fn next_cycle(&self, dir: usize, name: &str) -> Result<i16> {
         self.dirs[dir]
             .keys
             .iter()

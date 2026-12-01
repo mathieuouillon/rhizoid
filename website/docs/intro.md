@@ -54,7 +54,8 @@ important to know what it leaves out:
   [`Histogram` trait](guides/histograms.md#converting-to-and-from-a-histogram-library).
 - **It does not analyse.** There are no cuts, no derived columns and no event loop, as
   `RDataFrame` and `TTree::Draw` have. Read columns, batches, rows or
-  [Arrow](guides/arrow.md), and compute with Rust, `ndarray`, Polars or DataFusion.
+  [Arrow](guides/arrow.md), and compute with Rust, `ndarray`, or
+  [DataFusion or Polars](cookbook/query-with-datafusion.md).
 - **It does not run C++.** There is no interpreter, no dictionary and no
   custom streamer. Classes whose bytes only their C++ code understands read
   as [opaque members](guides/dynamic-objects.md#opaque-members).

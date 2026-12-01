@@ -566,6 +566,9 @@ pub trait Readable: sealed::Sealed + Clone {
     /// to be readable.
     #[doc(hidden)]
     fn expand(&self, name: &str) -> Result<Vec<String>>;
+    /// What a column holds.
+    #[doc(hidden)]
+    fn field_type_of(&self, name: &str) -> Result<FieldType>;
     /// How a column reads.
     #[doc(hidden)]
     fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation>;
@@ -644,6 +647,9 @@ impl Readable for Tree {
             return self.objects_interpretation(name);
         }
         self.branch_or_err(name)?.interpretation().cloned()
+    }
+    fn field_type_of(&self, name: &str) -> Result<FieldType> {
+        self.branch_or_err(name)?.field_type()
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         let b = self.branch_or_err(name)?;
@@ -771,6 +777,40 @@ impl<H: Readable> ReaderBuilder<H> {
         })
     }
 
+    /// Keeps, of the columns projected, those that `keep` is true of, by name
+    /// and type.
+    ///
+    /// ```
+    /// use rhizoid_io::columnar::{FieldType, Scalar};
+    /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+    /// # let tree = rhizoid_io::File::open(path)?.tree("events")?;
+    /// let floats = tree.reader().retain(|_, ty| *ty == FieldType::Scalar(Scalar::F32));
+    /// assert!(floats.columns().contains(&"f32".to_owned()));
+    /// assert!(!floats.columns().contains(&"jet_pt".to_owned()));
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// `InvalidInput`, when the reader is built, after
+    /// [`with_row`](Self::with_row): a row needs its columns.
+    pub fn retain(self, mut keep: impl FnMut(&str, &FieldType) -> bool) -> Self {
+        self.step(|b| {
+            if !b.wanted.is_empty() || !b.absent.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "`retain` would take columns from a row",
+                ));
+            }
+            let mut kept = Vec::with_capacity(b.columns.len());
+            for name in core::mem::take(&mut b.columns) {
+                if keep(&name, &b.handle.field_type_of(&name)?) {
+                    kept.push(name);
+                }
+            }
+            b.columns = kept;
+            Ok(())
+        })
+    }
+
     /// Which entries to read. A selection of entries the tree or `RNTuple`
     /// does not have (`InvalidInput`) is reported when the reader is built.
     pub fn selection(self, selection: impl Into<EntrySelection>) -> Self {
@@ -800,7 +840,7 @@ impl<H: Readable> ReaderBuilder<H> {
     }
 
     /// The fields of the row it reads that no column is read for.
-    #[cfg(feature = "async")]
+    #[cfg(any(feature = "async", feature = "rayon"))]
     pub(crate) fn absent(&self) -> &[usize] {
         &self.absent
     }
@@ -1030,6 +1070,75 @@ impl<H: SyncReadable> ReaderBuilder<H> {
             .into_par_iter()
             .map(move |runs| read_batch(&handle, &columns, runs)))
     }
+
+    /// Typed rows, read in parallel on the current rayon pool, a batch at a
+    /// time: in order when collected.
+    ///
+    /// # Errors
+    ///
+    /// As [`rows`](Self::rows).
+    #[cfg(feature = "rayon")]
+    pub fn par_rows<R: Row + Send>(
+        self,
+    ) -> Result<impl rayon::iter::ParallelIterator<Item = Result<R>>>
+    where
+        H: Send + Sync,
+    {
+        self.with_row::<R>().into_par_rows()
+    }
+
+    /// Typed rows of a tuple, as [`rows_of`](Self::rows_of), in parallel as
+    /// [`par_rows`](Self::par_rows).
+    ///
+    /// # Errors
+    ///
+    /// As [`rows_of`](Self::rows_of).
+    #[cfg(feature = "rayon")]
+    pub fn par_rows_of<R: TupleRow + Send>(
+        self,
+        names: R::Names<'_>,
+    ) -> Result<impl rayon::iter::ParallelIterator<Item = Result<R>>>
+    where
+        H: Send + Sync,
+    {
+        self.with_row_names::<R>(names.as_ref()).into_par_rows()
+    }
+
+    #[cfg(feature = "rayon")]
+    fn into_par_rows<R: Row + Send>(
+        self,
+    ) -> Result<impl rayon::iter::ParallelIterator<Item = Result<R>>>
+    where
+        H: Send + Sync,
+    {
+        use rayon::iter::{IntoParallelIterator, ParallelIterator};
+        let absent = self.absent.clone();
+        let (handle, columns, plan) = self.checked()?.into_plan();
+        Ok(plan
+            .into_par_iter()
+            .flat_map_iter(move |runs| rows_in(read_batch(&handle, &columns, runs), &absent)))
+    }
+}
+
+/// The rows of a batch, or its error.
+#[cfg(feature = "rayon")]
+pub(crate) fn rows_in<R: Row>(
+    batch: Result<Batch>,
+    absent: &[usize],
+) -> impl Iterator<Item = Result<R>> + use<R> {
+    let rows = batch.and_then(|batch| batch_rows(batch, absent));
+    let (rows, error) = match rows {
+        Ok(rows) => (rows, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    rows.into_iter().map(Ok).chain(error.map(Err))
+}
+
+/// The rows of a batch.
+fn batch_rows<R: Row>(batch: Batch, absent: &[usize]) -> Result<Vec<R>> {
+    let len = batch.len();
+    let columns = batch.into_columns().into_iter().map(|(_, c)| c).collect();
+    rows_of::<R>(len, columns, absent)
 }
 
 /// Reads one batch: every column over `runs`.
@@ -1115,9 +1224,7 @@ impl<H: SyncReadable, R: Row> Iterator for Rows<H, R> {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
-            let len = batch.len();
-            let columns = batch.into_columns().into_iter().map(|(_, c)| c).collect();
-            match rows_of::<R>(len, columns, &self.absent) {
+            match batch_rows(batch, &self.absent) {
                 Ok(rows) => self.batch = rows.into_iter(),
                 Err(e) => return Some(Err(e)),
             }

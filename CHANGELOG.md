@@ -68,11 +68,23 @@ stay on 1.x, as nothing is on crates.io yet.
   `FieldType::of::<Vec<f32>>()`.
 - **More in trees:** collections of classes with strings, collections and
   objects in them, split as ROOT splits them; `std::map`, `std::pair` and
-  vectors of pairs, split; sets, and nested collections of anything, whole.
+  vectors of pairs, split; tuples of any length; vectors of arrays (`x[n][2]/F`); sets, and nested
+  collections of anything, whole.
   A class may have members that are maps, sets and pairs.
 - **Branches added** to a tree that is there, ours or ROOT's:
   `IfExists::AddBranches`.
 - **Compression** of a tree, an `RNTuple` or a branch of its own.
+- **Merging and copying** without decompressing: `rhizoid_io::merge`,
+  `MergeOptions` and `rhizoid merge` make one tree and one `RNTuple` of those
+  of several files; `copy_from` copies an object, a tree, an `RNTuple` or a
+  directory from another file.
+- **Any histogram:** `get::<Box<dyn Histogram>>`; and `Hist1<f64>` reads a
+  `TH1F`, as any histogram does one whose values all fit its cells.
+  `Histogram` has the name, the title and the class.
+- **Rows in parallel:** `par_rows` and `par_rows_of`. **Columns by name and
+  type:** `reader().retain(|name, ty| …)`.
+- **Arrays of objects** counted by a member (`TH2Poly`, `TSpline3`) are read
+  and written.
 - **Bin labels** can be set: `Axis::set_label`, `Axis::categories`.
 - **More of what ROOT writes is read:** collections of classes streamed
   member by member (its default for a `std::vector` of objects that is not

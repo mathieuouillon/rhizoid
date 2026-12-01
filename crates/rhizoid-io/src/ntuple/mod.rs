@@ -568,6 +568,18 @@ impl Readable for RNTuple {
             .map(|f| f.name().to_owned())
             .collect()
     }
+    fn field_type_of(&self, name: &str) -> Result<FieldType> {
+        let target = self.target(name)?;
+        self.interpretation_at(&target)?;
+        let own = self.inner.model.field_type(target.id);
+        Ok(target.via.iter().rev().fold(own, |item, via| match via {
+            Via::Collection(_) => FieldType::Vec(Box::new(item)),
+            Via::Array(n) => FieldType::Array {
+                len: usize::try_from(*n).unwrap_or(usize::MAX),
+                item: Box::new(item),
+            },
+        }))
+    }
     fn interpretation_of(&self, name: &str, _: Wanted) -> Result<Interpretation> {
         self.interpretation_at(&self.target(name)?)
     }
@@ -1908,11 +1920,13 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
         .map(|_| {
             let entries = c.one_of(&COUNTS);
             let cluster = Cluster {
+                at: 0,
                 first_entry: first,
                 entries,
                 columns: columns
                     .iter()
                     .map(|column| format::ColumnPages {
+                        at: 0,
                         pages: (0..c.one_of(&[0, 1, 1, 2, 40]))
                             .map(|_| {
                                 let nbytes = c.one_of(&[0, 1, 64, 1 << 10, 1 << 14, 1 << 14]);
@@ -2089,11 +2103,13 @@ mod tests {
             column(6, 0x0C),
         ];
         let no_pages = format::ColumnPages {
+            at: 0,
             pages: Vec::new(),
             first_element: None,
         };
         let mut pages = vec![no_pages; 6];
         pages.push(format::ColumnPages {
+            at: 0,
             pages: vec![format::Page {
                 elements: 3,
                 checksum: false,
@@ -2102,6 +2118,7 @@ mod tests {
             first_element: Some(4),
         });
         let cluster = Cluster {
+            at: 0,
             first_entry: 0,
             entries: 10,
             columns: pages,
