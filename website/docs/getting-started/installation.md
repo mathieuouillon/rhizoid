@@ -10,7 +10,7 @@ rhizoid is not on crates.io yet. Depend on a tag of the repository:
 
 ```toml title="Cargo.toml"
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.4.1" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.5.0" }
 ```
 
 It needs **Rust 1.89** or later, and nothing else: no ROOT, no C or C++
@@ -29,7 +29,7 @@ compiler, no system library. Every codec is Rust too.
 ```toml title="Cargo.toml"
 [dependencies.rhizoid-io]
 git = "https://github.com/mathieuouillon/rhizoid"
-tag = "v1.4.1"
+tag = "v1.5.0"
 features = ["http", "xrootd", "rayon"]
 ```
 
@@ -41,7 +41,7 @@ would make a file unreadable.
 ```toml title="Cargo.toml"
 [dependencies]
 # Files in S3, GCS and Azure.
-rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.4.1", features = ["aws"] }
+rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.5.0", features = ["aws"] }
 ```
 
 Keep every rhizoid crate on the same tag. `rhizoid-object-store` exposes the
@@ -50,7 +50,7 @@ types of `object_store` 0.14, so its own version number follows that crate.
 ## The command
 
 ```bash
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.4.1 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.5.0 rhizoid-cli
 rhizoid --help
 ```
 

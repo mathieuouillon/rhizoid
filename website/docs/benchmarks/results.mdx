@@ -102,6 +102,24 @@ Reading 100 entries out of a million from a jagged branch, zlib:
 
 The price is a file 1 to 2 % larger with zlib, LZ4 and Zstandard, and 13 to 29 % with LZMA.
 
+## 1.5.0 against 1.4.1
+
+Both built with Rust 1.100 and run in turn, three times each, on one machine
+([`tools/bench-compare.sh`](running.md#against-an-older-version)); another than the one of
+the tables above, so only the ratios compare.
+
+| Benchmark | 1.4.1 | 1.5.0 | Time |
+|---|---:|---:|---:|
+| `read/f32/rntuple` | 1.61 ms | **0.66 ms** | −59 % |
+| `read/jagged_f32/rntuple` | 12.5 ms | **6.8 ms** | −45 % |
+| `write/rntuple/lz4` | 3.10 ms | **2.14 ms** | −31 % |
+| `write/rntuple/zlib` | 3.59 ms | **2.64 ms** | −27 % |
+| `write/tree/lz4` | 2.24 ms | **1.71 ms** | −24 % |
+| `write/tree/zlib` | 7.57 ms | **7.03 ms** | −7 % |
+
+Opening a file and reading a tree did not change: within −4 and +3 %.
+1 December 2026. Apple M4 Pro, macOS, files in the page cache.
+
 ## What made the difference
 
 | Change | Effect | Version |
@@ -110,4 +128,5 @@ The price is a file 1 to 2 % larger with zlib, LZ4 and Zstandard, and 13 to 29 %
 | baskets decoded one at a time, straight into the column, reserved once | 35 to 60 % less time on ROOT's small baskets | 1.2.0 |
 | baskets of bounded size | 130 times faster for a few entries | 1.2.0 |
 | zlib level 2 by default | ratio 2.22 instead of 1.70, on ROOT's Event data | 1.2.0 |
+| RNTuple pages put together from all their byte planes at once, vectorised | 45 to 59 % less time reading floats | 1.5.0 |
 | RNTuple offsets decoded page by page | about 15 % less time on jagged fields | 1.2.1 |

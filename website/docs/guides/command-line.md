@@ -5,7 +5,7 @@ sidebar_position: 20
 # The command line
 
 ```bash
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.4.1 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.5.0 rhizoid-cli
 ```
 
 Wherever a command takes a `FILE`, it takes a path or a URL (`https://…`,
