@@ -221,6 +221,24 @@ impl<'a> RBuffer<'a> {
     }
 }
 
+/// Appends values, each as its bytes: in chunks, so that the loop is
+/// vectorised.
+pub(crate) fn push_chunks<T: Copy, const S: usize>(
+    values: &[T],
+    out: &mut Vec<u8>,
+    bytes: impl Fn(T) -> [u8; S],
+) {
+    let start = out.len();
+    out.resize(start + values.len() * S, 0);
+    let (chunks, _) = out
+        .get_mut(start..)
+        .unwrap_or_default()
+        .as_chunks_mut::<S>();
+    for (chunk, value) in chunks.iter_mut().zip(values) {
+        *chunk = bytes(*value);
+    }
+}
+
 /// A big-endian write buffer.
 ///
 /// `origin` is where `data[0]` will sit within its key, mirroring

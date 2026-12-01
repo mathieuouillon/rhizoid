@@ -1949,19 +1949,27 @@ fn push_jagged(
         let mask = element.is_power_of_two().then(|| element - 1);
         let mut whole = true;
         offsets.reserve(entries.len());
-        offsets.extend(starts.iter().skip(1).map(|&s| {
-            let bytes = s.wrapping_sub(first);
-            whole &= s >= first
-                && match mask {
-                    Some(m) => bytes & m == 0,
-                    None => bytes % element == 0,
-                };
-            total
-                + match shift {
-                    Some(s) => bytes >> s,
-                    None => bytes / size,
-                }
-        }));
+        let ends = starts.get(1..).unwrap_or_default();
+        if let (Some(shift), Some(mask)) = (shift, mask) {
+            // Every distance at once, so that the loop is vectorised.
+            let mut every = 0;
+            offsets.extend(ends.iter().map(|&s| {
+                let bytes = s.wrapping_sub(first);
+                every |= bytes;
+                total + (bytes >> shift)
+            }));
+            whole = every & mask == 0 && ends.iter().all(|&s| s >= first);
+        } else {
+            offsets.extend(ends.iter().map(|&s| {
+                let bytes = s.wrapping_sub(first);
+                whole &= s >= first && bytes % element == 0;
+                total
+                    + match shift {
+                        Some(s) => bytes >> s,
+                        None => bytes / size,
+                    }
+            }));
+        }
         if !whole {
             return Err(Error::malformed(format!(
                 "an entry is not a whole number of {element}-byte elements"
@@ -2359,7 +2367,7 @@ fn clusters(tree: &DynObject, entries: u64, branches: &[Branch]) -> Result<Vec<R
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_basket(data: &[u8]) {
     lists::fuzz(data);
-    let _ = basket::decode(data, 16 << 20);
+    let _ = basket::decode(&bytes::Bytes::copy_from_slice(data), 16 << 20);
     let _ = basket::decode_embedded(data);
 }
 
@@ -2420,7 +2428,7 @@ mod tests {
         let basket = basket::Basket {
             entries: 2,
             offsets: Some(vec![0, 0, data.len()]),
-            data,
+            data: data.into(),
             entry_size: 0,
             uncompressed: 10,
             key_len: 0,
@@ -2456,7 +2464,7 @@ mod tests {
         ] {
             let size = scalar.size();
             let basket = basket::Basket {
-                data: vec![0; 3 * size],
+                data: vec![0_u8; 3 * size].into(),
                 offsets: Some(vec![0, size, size, 3 * size]),
                 entries: 3,
                 entry_size: 0,

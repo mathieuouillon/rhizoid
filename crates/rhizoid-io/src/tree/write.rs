@@ -19,6 +19,7 @@ use super::stored::{
 use crate::class;
 use crate::columnar::{Column, FieldType, decoded};
 use crate::compress::Compression;
+use crate::core::buffer::push_chunks;
 use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
 use crate::core::names;
@@ -244,21 +245,27 @@ fn nested_checksum(scalar: Scalar) -> u32 {
 
 /// The values of an array as a basket stores them.
 pub(crate) fn be_bytes(values: &Scalars) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_be(values, 0..values.len(), &mut out);
+    out
+}
+
+/// Appends `values[range]`, big-endian.
+fn push_be(values: &Scalars, range: core::ops::Range<usize>, out: &mut Vec<u8>) {
     macro_rules! each {
-        ($($v:ident),*) => {
+        ($($v:ident: $t:ty),*) => {
             match values {
-                Scalars::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
+                Scalars::Bool(v) => {
+                    out.extend(v.get(range).unwrap_or_default().iter().map(|&b| u8::from(b)));
+                }
                 $(Scalars::$v(v) => {
-                    let mut out = Vec::with_capacity(size_of_val(v.as_slice()));
-                    for x in v {
-                        out.extend_from_slice(&x.to_be_bytes());
-                    }
-                    out
+                    let v = v.get(range).unwrap_or_default();
+                    push_chunks(v, out, <$t>::to_be_bytes);
                 })*
             }
         };
     }
-    each!(I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+    each!(I8: i8, U8: u8, I16: i16, U16: u16, I32: i32, U32: u32, I64: i64, U64: u64, F32: f32, F64: f64);
 }
 
 /// A string's length as ROOT stores it: a byte, or 255 and four.
@@ -282,7 +289,7 @@ pub(crate) fn item_bytes(column: &Column, i: usize, data: &mut Vec<u8>) -> Optio
         Column::Jagged { offsets, values } => {
             let items = span(offsets)?;
             data.extend_from_slice(&i32::try_from(items.len()).ok()?.to_be_bytes());
-            data.extend_from_slice(&be_bytes(&crate::ntuple::slice(values, items)));
+            push_be(values, items, data);
             Some(())
         }
         Column::List { offsets, items } => {

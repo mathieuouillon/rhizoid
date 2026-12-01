@@ -32,7 +32,8 @@ pub use write::{RNTupleOptions, RNTupleWriter};
 use core::cell::Cell;
 use core::fmt;
 use core::ops::Range;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rhizoid_source::FileOffset;
 
@@ -477,7 +478,13 @@ enum Via {
 pub struct RNTuple {
     inner: Arc<Inner>,
     file: File,
+    kept: Option<Arc<Kept>>,
 }
+
+/// The last page each column was read of, and what it decodes to, by column.
+/// The next batch of entries starts in it. The whole page says which it is:
+/// ROOT stores equal bytes once, for pages of other lengths too.
+type Kept = Mutex<HashMap<u32, (format::Page, Arc<Decoded>)>>;
 
 struct Inner {
     path: String,
@@ -616,7 +623,7 @@ impl SyncReadable for RNTuple {
 struct Segment {
     cluster: usize,
     start: u64,
-    data: Decoded,
+    data: Arc<Decoded>,
 }
 
 fn zeros(s: Scalar, n: usize) -> Scalars {
@@ -647,19 +654,51 @@ pub(crate) fn slice(a: &Scalars, r: Range<usize>) -> Scalars {
     s!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
 }
 
+/// Makes room for `n` values.
+fn reserve(a: &mut Scalars, n: usize) {
+    macro_rules! each {
+        ($($v:ident),*) => {
+            match a {
+                $(Scalars::$v(v) => v.reserve_exact(n),)*
+            }
+        };
+    }
+    each!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64);
+}
+
+/// Adds `src[r]` to `dst`, of the same type.
+fn extend_from(dst: &mut Scalars, src: &Scalars, r: Range<usize>) -> Result<()> {
+    macro_rules! ext {
+        ($($v:ident),*) => {
+            match (dst, src) {
+                $((Scalars::$v(d), Scalars::$v(s)) => {
+                    d.extend_from_slice(s.get(r).unwrap_or_default());
+                    Ok(())
+                })*
+                _ => Err(Error::malformed("baskets of one branch decode to different types")),
+            }
+        };
+    }
+    ext!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+}
+
 /// A page of an offset column: the offsets wanted of it, counted from the
 /// start of its cluster.
 struct Offsets {
     /// Where they lie among the elements asked for.
     at: usize,
     cluster: usize,
-    values: Vec<u64>,
+    /// Offsets, of `u64`.
+    data: Arc<Decoded>,
     wanted: Range<usize>,
 }
 
 impl Offsets {
     fn locals(&self) -> &[u64] {
-        self.values.get(self.wanted.clone()).unwrap_or_default()
+        match &*self.data {
+            Decoded::Values(Scalars::U64(v)) => v.get(self.wanted.clone()).unwrap_or_default(),
+            _ => &[],
+        }
     }
 }
 
@@ -791,6 +830,7 @@ impl RNTuple {
             .collect();
         let schema = footer.full_schema(&header);
         Ok(Self {
+            kept: None,
             file,
             inner: Arc::new(Inner {
                 path,
@@ -811,13 +851,17 @@ impl RNTuple {
         Self {
             inner: Arc::clone(&self.inner),
             file: self.file.with_source(source),
+            kept: None,
         }
     }
 
     /// A reader of every readable top-level field over every entry, one
     /// batch per cluster; narrow it with the builder's methods.
     pub fn reader(&self) -> ReaderBuilder<Self> {
-        ReaderBuilder::new(self.clone())
+        ReaderBuilder::new(Self {
+            kept: Some(Arc::default()),
+            ..self.clone()
+        })
     }
 
     /// Where a page's bytes are: its locator, and the checksum after it.
@@ -1178,6 +1222,14 @@ impl Reading<'_> {
         Ok(())
     }
 
+    /// A page that was kept, decoded.
+    fn kept_page(&self, column: u32, page: &format::Page) -> Option<Arc<Decoded>> {
+        let kept = self.kept.as_ref()?.lock();
+        let kept = kept.unwrap_or_else(PoisonError::into_inner);
+        let (kept, data) = kept.get(&column)?;
+        (kept == page).then(|| Arc::clone(data))
+    }
+
     /// Fetches and decodes the pages of a column that hold `range`.
     fn segments(&self, alts: &[u32], range: &Range<u64>) -> Result<Vec<Segment>> {
         let m = &self.inner.model;
@@ -1198,41 +1250,67 @@ impl Reading<'_> {
                 start = end;
             }
         }
-        let ranges: Vec<Range<FileOffset>> =
-            plan.iter().map(|(_, _, _, p)| self.page_range(p)).collect();
+        let plan: Vec<_> = plan
+            .into_iter()
+            .map(|(c, col, start, page)| (c, col, start, page, self.kept_page(col, &page)))
+            .collect();
+        let ranges: Vec<Range<FileOffset>> = plan
+            .iter()
+            .filter(|(.., kept)| kept.is_none())
+            .map(|(_, _, _, p, _)| self.page_range(p))
+            .collect();
         let fetched = if ranges.is_empty() {
             Vec::new()
         } else {
             self.file.source().read_ranges(&ranges)?
         };
+        let mut fetched = fetched.into_iter();
         let mut out = Vec::with_capacity(plan.len());
-        for ((c, col, start, page), bytes) in plan.into_iter().zip(fetched) {
+        let mut last = None;
+        for (c, col, start, page, kept) in plan {
             let rec = m
                 .column(col)
                 .ok_or_else(|| Error::malformed("page of an unknown column"))?;
-            let n = to_usize(page.elements)?;
-            let payload = page_payload(&bytes, page.locator.nbytes, page.checksum)?;
-            let expected = pages::page_bytes(rec.kind, rec.bits, page.elements);
-            if expected > self.file.max_object_bytes() {
-                return Err(Error::limit_exceeded(format!("a page of {expected} bytes")));
-            }
             // Bits and packed numbers take more once decoded.
             let width = pages::scalar_of(rec.kind).map_or(16, Scalar::size);
-            self.elements(page.elements, width)?;
-            self.spend(page.elements, width)?;
-            let raw = if u64::try_from(payload.len()).unwrap_or(u64::MAX) < expected {
-                std::borrow::Cow::Owned(compress::decompress(payload, to_usize(expected)?)?)
-            } else {
-                std::borrow::Cow::Borrowed(payload)
+            let spend = || {
+                self.elements(page.elements, width)?;
+                self.spend(page.elements, width)
             };
-            let data = pages::decode(rec.kind, rec.bits, rec.range, &raw, n).map_err(|e| {
-                e.with_context(Context::Offset(FileOffset::new(page.locator.offset)))
-            })?;
+            let data = if let Some(data) = kept {
+                spend()?;
+                data
+            } else {
+                let Some(bytes) = fetched.next() else { break };
+                let n = to_usize(page.elements)?;
+                let payload = page_payload(&bytes, page.locator.nbytes, page.checksum)?;
+                let expected = pages::page_bytes(rec.kind, rec.bits, page.elements);
+                if expected > self.file.max_object_bytes() {
+                    return Err(Error::limit_exceeded(format!("a page of {expected} bytes")));
+                }
+                spend()?;
+                let raw = if u64::try_from(payload.len()).unwrap_or(u64::MAX) < expected {
+                    std::borrow::Cow::Owned(compress::decompress(payload, to_usize(expected)?)?)
+                } else {
+                    std::borrow::Cow::Borrowed(payload)
+                };
+                let data = pages::decode(rec.kind, rec.bits, rec.range, &raw, n).map_err(|e| {
+                    e.with_context(Context::Offset(FileOffset::new(page.locator.offset)))
+                })?;
+                Arc::new(data)
+            };
+            // The next batch needs the rest of it, or the last of its offsets.
+            let more = start + page.elements > range.end || pages::is_index(rec.kind);
+            last = more.then(|| (col, page, Arc::clone(&data)));
             out.push(Segment {
                 cluster: c,
                 start,
                 data,
             });
+        }
+        if let (Some(kept), Some((col, page, data))) = (&self.kept, last) {
+            let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.insert(col, (page, data));
         }
         Ok(out)
     }
@@ -1255,8 +1333,19 @@ impl Reading<'_> {
         // Elements no page holds read as zeros; those that some do, are
         // counted as their pages are decoded.
         let mut at = range.start;
-        for seg in self.segments(alts, range)? {
-            let Decoded::Values(a) = seg.data else {
+        let segments = self.segments(alts, range)?;
+        let single = segments.len() == 1;
+        if !single {
+            // What the pages hold is in memory already: as much again, once.
+            let held = segments.iter().map(|seg| match &*seg.data {
+                Decoded::Values(a) => a.len(),
+                Decoded::Switch(_) => 0,
+            });
+            let wanted = usize::try_from(range.end - range.start).unwrap_or(usize::MAX);
+            reserve(&mut out, held.fold(0, usize::saturating_add).min(wanted));
+        }
+        for seg in segments {
+            let Decoded::Values(a) = &*seg.data else {
                 return Err(Error::malformed("a switch column read as values"));
             };
             let end = seg.start + u64::try_from(a.len()).unwrap_or(0);
@@ -1267,16 +1356,25 @@ impl Reading<'_> {
             if lo > at {
                 extend_array(&mut out, zeros(scalar, self.missing(lo - at, scalar)?))?;
             }
-            let part = slice(&a, to_usize(lo - seg.start)?..to_usize(hi - seg.start)?);
-            extend_array(
-                &mut out,
-                match (scalar, part) {
-                    (Scalar::F64, Scalars::F32(v)) => {
-                        Scalars::F64(v.into_iter().map(f64::from).collect())
-                    }
-                    (_, part) => part,
-                },
-            )?;
+            // A page wanted whole is the values, if it is the first of them.
+            let whole = (lo, hi) == (seg.start, end);
+            match (&mut out, a) {
+                (Scalars::F64(out), Scalars::F32(v)) => {
+                    let part = to_usize(lo - seg.start)?..to_usize(hi - seg.start)?;
+                    let part = v.get(part).unwrap_or_default();
+                    out.extend(part.iter().copied().map(f64::from));
+                }
+                (out, a) if single && whole && out.is_empty() && out.scalar() == a.scalar() => {
+                    *out = match Arc::unwrap_or_clone(seg.data) {
+                        Decoded::Values(a) => a,
+                        Decoded::Switch(_) => zeros(scalar, 0),
+                    };
+                }
+                (out, a) => {
+                    let part = to_usize(lo - seg.start)?..to_usize(hi - seg.start)?;
+                    extend_from(out, a, part)?;
+                }
+            }
             at = hi;
         }
         if at < range.end {
@@ -1602,7 +1700,7 @@ impl Reading<'_> {
         let mut out: Vec<Offsets> = Vec::new();
         let mut next = 0;
         for seg in self.segments(index, range)? {
-            let Decoded::Values(Scalars::U64(values)) = seg.data else {
+            let Decoded::Values(Scalars::U64(values)) = &*seg.data else {
                 return Err(Error::malformed("an offset column of another type"));
             };
             let end = seg.start + u64::try_from(values.len()).unwrap_or(0);
@@ -1618,8 +1716,8 @@ impl Reading<'_> {
             out.push(Offsets {
                 at,
                 cluster: seg.cluster,
-                values,
                 wanted: to_usize(lo - seg.start)?..to_usize(hi - seg.start)?,
+                data: seg.data,
             });
         }
         Ok(out)
@@ -1634,7 +1732,7 @@ impl Reading<'_> {
         // (element, alternative, global index)
         let mut picks: Vec<Option<(usize, u64)>> = vec![None; n];
         for seg in self.segments(switch, range)? {
-            let Decoded::Switch(v) = seg.data else {
+            let Decoded::Switch(v) = &*seg.data else {
                 return Err(Error::malformed("a variant without a switch column"));
             };
             for (k, &(index, tag)) in v.iter().enumerate() {
@@ -1973,6 +2071,7 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
         aliases: Vec::new(),
     };
     let ntuple = RNTuple {
+        kept: None,
         file,
         inner: Arc::new(Inner {
             path: "nt".to_owned(),
@@ -2150,6 +2249,7 @@ mod tests {
             aliases: Vec::new(),
         };
         let ntuple = RNTuple {
+            kept: None,
             file: File::open(path).expect("open"),
             inner: Arc::new(Inner {
                 path: "nt".to_owned(),
