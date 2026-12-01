@@ -70,3 +70,26 @@ fn batches_are_what_their_entries_are() {
     }
     std::fs::remove_file(&path).ok();
 }
+
+/// Pages that are the same bytes of the file may be of other lengths: what
+/// is kept of one is not the other.
+#[test]
+fn pages_stored_once_are_not_one_another() {
+    let file = File::open("tests/data/root_ntuple_merged.root").expect("open");
+    let ntuple = file.rntuple("n").expect("ntuple");
+    for size in 1..140 {
+        let size_of = BatchSize::Entries(NonZeroU64::new(size).expect("some"));
+        let reader = ntuple.reader().batch_size(size_of).build().expect("reader");
+        let mut start = 0;
+        for batch in reader {
+            let batch = batch.expect("batch");
+            let end = start + u64::try_from(batch.len()).expect("few");
+            for name in ["b", "i"] {
+                let whole = ntuple.read(name, start..end).expect("read");
+                assert_eq!(batch.column(name), Some(&whole), "{name} {start}..{end}");
+            }
+            start = end;
+        }
+        assert_eq!(start, 375);
+    }
+}

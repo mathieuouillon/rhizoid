@@ -481,9 +481,10 @@ pub struct RNTuple {
     kept: Option<Arc<Kept>>,
 }
 
-/// The last page each column was read of, decoded, by column: where its
-/// bytes are. The next batch of entries starts in it.
-type Kept = Mutex<HashMap<u32, (u64, Arc<Decoded>)>>;
+/// The last page each column was read of, and what it decodes to, by column.
+/// The next batch of entries starts in it. The whole page says which it is:
+/// ROOT stores equal bytes once, for pages of other lengths too.
+type Kept = Mutex<HashMap<u32, (format::Page, Arc<Decoded>)>>;
 
 struct Inner {
     path: String,
@@ -1225,8 +1226,8 @@ impl Reading<'_> {
     fn kept_page(&self, column: u32, page: &format::Page) -> Option<Arc<Decoded>> {
         let kept = self.kept.as_ref()?.lock();
         let kept = kept.unwrap_or_else(PoisonError::into_inner);
-        let (at, data) = kept.get(&column)?;
-        (*at == page.locator.offset).then(|| Arc::clone(data))
+        let (kept, data) = kept.get(&column)?;
+        (kept == page).then(|| Arc::clone(data))
     }
 
     /// Fetches and decodes the pages of a column that hold `range`.
@@ -1300,16 +1301,16 @@ impl Reading<'_> {
             };
             // The next batch needs the rest of it, or the last of its offsets.
             let more = start + page.elements > range.end || pages::is_index(rec.kind);
-            last = more.then(|| (col, page.locator.offset, Arc::clone(&data)));
+            last = more.then(|| (col, page, Arc::clone(&data)));
             out.push(Segment {
                 cluster: c,
                 start,
                 data,
             });
         }
-        if let (Some(kept), Some((col, at, data))) = (&self.kept, last) {
+        if let (Some(kept), Some((col, page, data))) = (&self.kept, last) {
             let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.insert(col, (at, data));
+            kept.insert(col, (page, data));
         }
         Ok(out)
     }

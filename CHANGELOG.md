@@ -49,6 +49,13 @@ All notable changes, per release.
   instructions.
 - Lists in an `RNTuple` take about 80 % of the time they did to read: their
   offsets are checked a page at a time.
+- Batches of an `RNTuple` that end inside pages take about a tenth of the time:
+  a reader keeps the page a batch ends in. They read less of the source.
+- `put` into a directory of many keys takes constant time, for a new name.
+- Uncompressed baskets are read where they are: 10 to 60 % less time. Lists in a
+  tree, and integers in an `RNTuple`, take less too.
+- Nested lists in a tree take 40 % less time to write, histograms 15 % to `put`,
+  and `get_dyn` a third less.
 
 ### Fixes
 
