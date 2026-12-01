@@ -210,8 +210,7 @@ fn what_is_written_is_read() {
 
 /// What ROOT prints of the file at `path`, if there is a ROOT; it must not
 /// complain of more than the dictionaries it has not. The file is closed
-/// before ROOT ends: versions before 6.42 may no longer have the
-/// descriptions by which to destroy objects then.
+/// before ROOT ends.
 fn root(path: &Path, body: &str) -> Option<String> {
     let root = std::env::var("RHIZOID_ROOT").ok()?;
     let run = std::process::Command::new(root)
