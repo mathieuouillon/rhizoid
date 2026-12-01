@@ -206,6 +206,9 @@ fn children_do_not_keep_files_locked() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let dir = Dir::new("children");
     let path = dir.0.join("f.root");
+    let mut bytes = DIRS.to_vec();
+    bytes[239] ^= 1;
+    let damaged = dir.file("damaged.root", &bytes);
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
         for _ in 0..4 {
@@ -220,6 +223,11 @@ fn children_do_not_keep_files_locked() {
                 rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "t")))?;
                 rhizoid_io::update(&path, |f| f.put("m", &Named::new("m", "t")))?;
                 rhizoid_io::compact(&path, dir.0.join("g.root"))?;
+                // Nor one that was refused.
+                let refused = rhizoid_io::update(&damaged, |_| Ok::<_, rhizoid_io::Error>(()));
+                if kind(refused) != ErrorKind::Unsupported {
+                    return Err(std::io::Error::other("locked").into());
+                }
             }
             Ok::<_, rhizoid_io::Error>(())
         };

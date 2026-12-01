@@ -268,7 +268,7 @@ fn replace(
     let to = there.as_deref().unwrap_or(to);
     // What is there is kept from other writers meanwhile.
     let lock = match &there {
-        Some(path) => Some(update::LockGuard(update::lock(path)?)),
+        Some(path) => Some(update::lock(path)?),
         None => None,
     };
     let name = file_name(to);
