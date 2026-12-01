@@ -296,7 +296,7 @@ pub(crate) fn item_bytes(column: &Column, i: usize, data: &mut Vec<u8>) -> Optio
         Column::Jagged { offsets, values } => {
             let items = span(offsets)?;
             data.extend_from_slice(&i32::try_from(items.len()).ok()?.to_be_bytes());
-            data.extend_from_slice(&be_bytes(&crate::ntuple::slice(values, items)));
+            push_be(values, items, data);
             Some(())
         }
         Column::List { offsets, items } => {
