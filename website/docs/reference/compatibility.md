@@ -48,7 +48,11 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Trees and RNTuples from columns typed at run time, and from Arrow | yes |
 | Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
 | Trees: `std::vector<std::string>`, and vectors of them | yes, as a collection kept whole |
-| Trees: other nested collections, maps | no |
+| Trees: vectors of classes, with strings, collections and objects in them | yes, split; whole if a member is an array behind a pointer |
+| Trees: `std::map`, `std::pair`, vectors of pairs | yes, split |
+| Trees: `std::set`, vectors of maps, sets and vectors of classes | yes, as a collection kept whole |
+| Trees: `std::optional`, `std::tuple`, `std::variant`, vectors of arrays | no |
+| Trees: branches added to one that is there | yes |
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
 | RNTuples: records of user classes, and vectors of them | yes |

@@ -30,7 +30,7 @@ struct Event {
 rhizoid_io::create("out.root", |f| {
     let mut t = f.tree_with::<Event>("events", TreeOptions::new().title("simulated"))?;
     for i in 0..100_u16 {
-        t.fill(&Event {
+        t.fill(Event {
             run: 7,
             good: i % 2 == 0,
             p: [0.0, 0.0, f64::from(i), f64::from(i)],
@@ -77,10 +77,10 @@ rhizoid_io::create("two.root", |f| {
     for run in 1..=3 {
         let mut n = 0;
         for i in 0..10_u8 {
-            events.fill(&Event { run, x: f32::from(i) })?;
+            events.fill(Event { run, x: f32::from(i) })?;
             n += 1;
         }
-        runs.fill(&Run { run, events: n })?;
+        runs.fill(Run { run, events: n })?;
     }
     events.finish()?;
     runs.finish()
@@ -97,47 +97,74 @@ assert_eq!(file.tree("data/Events")?.len(), 30);
 A tree whose writer is dropped without `finish` is finished when the file closes.
 Calling `finish` is better: that is where you learn about an error.
 
-## Columns typed when the program runs
+## Columns you already have
 
-A converter does not know its columns when it is compiled. `tree_columns` (and
-`rntuple_columns`) takes their names and types, and its writer takes batches of
-columns: the `Column`s a reader gives, so a tree read in batches can be written again
-as it comes.
+`put_tree` (and `put_rntuple`) writes a whole tree of columns at once, a branch for each.
+Vectors of numbers, of strings, of arrays, of vectors and of records are columns:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::Array;
+use rhizoid_io::columnar::Jagged;
+
+let run = vec![1_i32, 1];
+let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
+let label = vec!["a".to_string(), "b".to_string()];
+
+rhizoid_io::create("columns.root", |f| {
+    f.put_tree("Events", [("run", run.into()), ("pt", pt.into()), ("label", label.into())])
+})?;
+
+let tree = rhizoid_io::File::open("columns.root")?.tree("Events")?;
+assert_eq!(tree.len(), 2);
+assert_eq!(tree.branch::<Jagged<f32>>("pt")?.read(..)?.get(1), Some(&[7.0][..]));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+So are the `Column`s a reader gives: what is read can be written again.
+
+## Columns typed when the program runs
+
+A converter does not know its columns when it is compiled, nor has it all of them at
+once. `tree_columns` (and `rntuple_columns`) takes their names and types, and its writer
+takes batches of columns, so a tree read in batches can be written again as it comes.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::{Column, FieldType};
-use rhizoid_io::streamer::Scalar;
 use rhizoid_io::tree::Batch;
 
 let fields = [
-    ("run", FieldType::Scalar(Scalar::I32)),
-    ("pt", FieldType::Vec(Box::new(FieldType::Scalar(Scalar::F32)))),
-    ("label", FieldType::String),
+    ("run", FieldType::of::<i32>()),
+    ("pt", FieldType::of::<Vec<f32>>()),
+    ("label", FieldType::of::<String>()),
 ];
 rhizoid_io::create("columns.root", |f| {
     let mut tree = f.tree_columns("Events", &fields)?;
-    tree.write(&Batch::from_columns([
-        ("run", Column::Values(Array::I32(vec![1, 1]))),
-        // Entry 0 has two values, entry 1 has one.
-        ("pt", Column::Jagged { offsets: vec![0, 2, 3], values: Array::F32(vec![41.5, 20.25, 7.0]) }),
-        ("label", Column::Strings(["a", "b"].into())),
-    ])?)?;
+    for run in 1..=3 {
+        tree.write(&Batch::from_columns([
+            ("run", Column::from(vec![run, run])),
+            ("pt", Column::from(vec![vec![41.5_f32, 20.25], vec![7.0]])),
+            ("label", Column::from(vec!["a".to_string(), "b".to_string()])),
+        ])?)?;
+    }
     tree.finish()
 })?;
-assert_eq!(rhizoid_io::File::open("columns.root")?.tree("Events")?.len(), 2);
+assert_eq!(rhizoid_io::File::open("columns.root")?.tree("Events")?.len(), 6);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 A `FieldType` is what a field of a [row](typed-rows.md) can be, and is written the
-same way: numbers, strings, arrays, lists, and, nested, records (`columnar::Record`)
-and, to an `RNTuple`, optional values, maps, sets, tuples and variants. A batch whose
-column has another type than it was declared with is refused whole.
+same way: numbers, strings, arrays, lists, maps, sets, pairs, records
+(`columnar::Record`) and, to an `RNTuple`, optional values, tuples and variants. The type
+of a column is `FieldType::try_from(&column)`. A batch whose column has another type than it was declared with is refused whole.
 [Arrow record batches](arrow.md#writing) are written this way.
 
 ## Clusters and baskets
@@ -148,6 +175,9 @@ column has another type than it was declared with is refused whole.
 | `cluster_bytes` | 30 MB | uncompressed size at which the first cluster ends; later clusters hold as many entries. ROOT's rule (`fAutoFlush`) |
 | `cluster_entries` | – | a cluster every `n` entries instead |
 | `basket_bytes` | 128,000 | largest uncompressed basket, what reading one entry costs |
+| `compression` | the file's | how the baskets are compressed |
+| `branch_compression` | the tree's | the same, of one branch |
+| `if_exists` | `Refuse` | what to do about [a tree that is there](updating-files.md#extending-a-tree) |
 
 - Memory while writing is about one cluster per open tree.
 - Smaller baskets make reading single entries cheaper and compress a little
@@ -162,5 +192,5 @@ file.
 
 ## Split trees of your classes
 
-A field of a `#[derive(Root)]` type becomes a split branch. See
-[user classes](user-classes.md#in-trees).
+A field of a `#[derive(Root)]` type becomes a split branch, and so do a `Vec` of one, a
+map and a pair. See [user classes](user-classes.md#in-trees).

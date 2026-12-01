@@ -260,7 +260,7 @@ fn split_tree_object_matches_roots() {
         .scope(|f| {
             let options = rhizoid_io::tree::TreeOptions::default().title("user classes");
             let mut t = f.tree_with::<Rec>("t", options)?;
-            t.extend(&rows())?;
+            t.extend(rows())?;
             t.finish()
         })
         .expect("write");
@@ -306,7 +306,7 @@ fn collections_larger_than_their_members_are_refused() {
         .expect("open")
         .scope(|f| {
             let mut t = f.tree::<Rec>("t")?;
-            t.extend(&rows())?;
+            t.extend(rows())?;
             t.finish()
         })
         .expect("write");
@@ -334,9 +334,8 @@ fn collections_larger_than_their_members_are_refused() {
 fn what_cannot_be_split_yet_is_refused() {
     let path = out("refused.root");
     rhizoid_io::create(&path, |f| {
-        // Strings and vectors inside a collection's elements.
-        let e = f.tree::<Events>("t").expect_err("not yet");
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        // Strings and vectors inside a collection's elements can be.
+        f.tree::<Events>("t")?.finish()?;
         let e = f.rntuple::<One>("n").expect_err("not yet");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         Ok::<_, rhizoid_io::Error>(())
@@ -540,7 +539,10 @@ fn split_trees_are_extended() {
     write(&path, &all[..2]);
     for more in [&all[2..4], &all[4..]] {
         rhizoid_io::update(&path, |f| {
-            let mut t = f.tree::<Rec>("t")?;
+            let mut t = f.tree_with::<Rec>(
+                "t",
+                rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            )?;
             t.extend(more)?;
             t.finish()
         })
@@ -589,8 +591,14 @@ fn split_trees_are_extended_only_by_their_rows() {
     }
     let path = out("extended_other.root");
     write(&path, &rows());
-    let e =
-        rhizoid_io::update(&path, |f| f.tree::<Other>("t").map(drop)).expect_err("another class");
+    let e = rhizoid_io::update(&path, |f| {
+        f.tree_with::<Other>(
+            "t",
+            rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+        )
+        .map(drop)
+    })
+    .expect_err("another class");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     assert_eq!(read(&path), rows(), "the tree is unchanged");
 }

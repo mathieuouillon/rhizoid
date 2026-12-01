@@ -75,11 +75,11 @@ fn files() -> [(&'static str, PathBuf); 3] {
             .scope(|f| {
                 if *name == "rntuple" {
                     let mut w = f.rntuple::<Event>("events")?;
-                    (0..ENTRIES).try_for_each(|i| w.fill(&event(i)))?;
+                    (0..ENTRIES).try_for_each(|i| w.fill(event(i)))?;
                     w.finish()
                 } else {
                     let mut w = f.tree::<Event>("events")?;
-                    (0..ENTRIES).try_for_each(|i| w.fill(&event(i)))?;
+                    (0..ENTRIES).try_for_each(|i| w.fill(event(i)))?;
                     w.finish()
                 }
             })

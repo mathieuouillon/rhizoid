@@ -40,8 +40,8 @@
 //!   browser's `fetch`.
 //!
 //! - **Directories and updates**: [`FileWriter::mkdir`] writes into
-//!   subdirectories; [`update`] adds objects, directories, trees (extending
-//!   an existing tree) and `RNTuple`s to an existing file, all or nothing:
+//!   subdirectories; [`update`] adds objects, directories, trees (and to
+//!   an existing one, entries or branches) and `RNTuple`s to an existing file, all or nothing:
 //!   the file reads as it was until the update is complete, even after a
 //!   crash, and other writers are locked out meanwhile.
 //!

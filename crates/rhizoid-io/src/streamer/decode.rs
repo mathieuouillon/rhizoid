@@ -1611,7 +1611,7 @@ mod tests {
         let member = size_of::<(String, Value)>();
         let elements = vec![
             StreamerElement::new_scalar("fX", Scalar::I8),
-            StreamerElement::new_vector("fLong", "int", 3),
+            StreamerElement::new_stl("fLong", "vector<int>", 24, (1, 3)),
         ];
         let info = StreamerInfo::new_class(9, "Class", 1, elements, |_, _| None);
         let set = StreamerSet::new(vec![info]);

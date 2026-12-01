@@ -31,8 +31,11 @@ fn main() -> rhizoid_io::Result<()> {
 
     for hour in 0..3 {
         rhizoid_io::update(&path, |f| {
-            let mut t = f.tree::<Sample>("samples")?;
-            t.extend(&samples(hour))?;
+            let mut t = f.tree_with::<Sample>(
+                "samples",
+                rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            )?;
+            t.extend(samples(hour))?;
             t.finish()
         })?;
         let n = File::open(&path)?.tree("samples")?.len();

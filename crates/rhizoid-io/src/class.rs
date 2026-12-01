@@ -5,6 +5,7 @@
 //! description ROOT knows (`TStreamerInfo`) is made from it, checksum
 //! included.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::columnar::{FieldType, Member, Record, Role};
@@ -43,6 +44,82 @@ fn size(record: &Record, info: &StreamerInfo) -> i32 {
         .map(StreamerElement::size)
         .sum::<i32>()
         + tobject
+}
+
+/// ROOT's name of a type (`vector<vector<float> >`, `map<string,int>`), of
+/// the types that have one: no arrays, optional values, tuples but pairs.
+pub(crate) fn type_name(ty: &FieldType) -> Option<String> {
+    let template = |class: &str, args: &[&FieldType]| {
+        let args: Vec<String> = args.iter().map(|a| type_name(a)).collect::<Option<_>>()?;
+        let args = args.join(",");
+        let space = if args.ends_with('>') { " " } else { "" };
+        Some(format!("{class}<{args}{space}>"))
+    };
+    match ty {
+        FieldType::Scalar(s) => Some(StreamerElement::scalar_info(*s).2.to_owned()),
+        FieldType::String => Some("string".to_owned()),
+        FieldType::Vec(item) => template("vector", &[item]),
+        FieldType::Set { item, ordered } => {
+            template(if *ordered { "set" } else { "unordered_set" }, &[item])
+        }
+        FieldType::Map {
+            key,
+            value,
+            ordered,
+        } => template(
+            if *ordered { "map" } else { "unordered_map" },
+            &[key, value],
+        ),
+        FieldType::Tuple(items) => match items.as_slice() {
+            [first, second] => template("pair", &[first, second]),
+            _ => None,
+        },
+        FieldType::Record(record) if !record.name.is_empty() => Some(record.name.clone()),
+        _ => None,
+    }
+}
+
+/// The record of a type that is one object: a record, or the `std::pair`
+/// a tuple of two is.
+pub(crate) fn record(ty: &FieldType) -> Option<Cow<'_, Record>> {
+    match ty {
+        FieldType::Record(record) => Some(Cow::Borrowed(record)),
+        FieldType::Tuple(items) => match items.as_slice() {
+            [first, second] => pair(first, second).map(Cow::Owned),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The record of a `std::pair`.
+pub(crate) fn pair(first: &FieldType, second: &FieldType) -> Option<Record> {
+    let class = type_name(&FieldType::Tuple(vec![first.clone(), second.clone()]))?;
+    let record = Record::new(class);
+    let record =
+        [("first", first), ("second", second)]
+            .into_iter()
+            .fold(record, |record, (name, ty)| match ty {
+                FieldType::String => record.std_string(name),
+                ty => record.member(name, ty.clone()),
+            });
+    Some(record.version(1))
+}
+
+/// The element of a member that is an STL collection.
+pub(crate) fn collection(name: &str, ty: &FieldType) -> Option<StreamerElement> {
+    let (code, size, item) = match ty {
+        FieldType::Vec(item) => (1, 24, &**item),
+        FieldType::Set { item, ordered } => (if *ordered { 6 } else { 10 }, 48, &**item),
+        FieldType::Map { ordered, .. } => (if *ordered { 4 } else { 12 }, 48, ty),
+        _ => return None,
+    };
+    let of = match item {
+        FieldType::Scalar(scalar) => StreamerElement::scalar_info(*scalar).0,
+        _ => 61,
+    };
+    let class = type_name(ty)?;
+    Some(StreamerElement::new_stl(name, &class, size, (code, of)))
 }
 
 /// One member's element.
@@ -103,15 +180,12 @@ fn element(record: &Record, member: &Member) -> Result<StreamerElement> {
             ),
             _ => return none(),
         },
-        (FieldType::Vec(item), _) => match &**item {
-            FieldType::Scalar(scalar) => {
-                let (code, _, of) = StreamerElement::scalar_info(*scalar);
-                StreamerElement::new_vector(name, of, code)
+        (ty @ (FieldType::Vec(_) | FieldType::Set { .. } | FieldType::Map { .. }), _) => {
+            match collection(name, ty) {
+                Some(element) => element,
+                None => return none(),
             }
-            FieldType::String => StreamerElement::new_vector(name, "string", 61),
-            FieldType::Record(item) => StreamerElement::new_vector(name, &item.name, 61),
-            _ => return none(),
-        },
+        }
         (FieldType::Record(class), _) => {
             let info = info(class)?;
             StreamerElement::new_object(
@@ -121,6 +195,13 @@ fn element(record: &Record, member: &Member) -> Result<StreamerElement> {
                 inherits_tobject(class),
             )
         }
+        (ty @ FieldType::Tuple(_), _) => {
+            let Some(class) = self::record(ty) else {
+                return none();
+            };
+            let info = info(&class)?;
+            StreamerElement::new_object(name, &class.name, size(&class, &info), false)
+        }
         _ => return none(),
     })
 }
@@ -128,7 +209,7 @@ fn element(record: &Record, member: &Member) -> Result<StreamerElement> {
 /// The class description of a record type.
 ///
 /// `Unsupported` for one with a member ROOT has no class member for: an
-/// optional value, a map, a variant, …
+/// optional value, a tuple of other than two, a variant, …
 pub(crate) fn info(record: &Record) -> Result<Arc<StreamerInfo>> {
     if BASES.iter().any(|(class, _)| *class == record.name) {
         return streamer::builtin()
@@ -171,42 +252,56 @@ pub(crate) fn info(record: &Record) -> Result<Arc<StreamerInfo>> {
 }
 
 /// The descriptions of the classes a type holds, each after the class it
-/// is in; ROOT's own are left out.
-pub(crate) fn infos(ty: &FieldType, out: &mut Vec<Arc<StreamerInfo>>) -> Result<()> {
+/// is in; ROOT's own are left out. Those of the pairs (and the maps' ones)
+/// are among them if wanted: trees and objects hold them, an `RNTuple`
+/// does not.
+pub(crate) fn infos(ty: &FieldType, pairs: bool, out: &mut Vec<Arc<StreamerInfo>>) -> Result<()> {
+    let add = |record: &Record, out: &mut Vec<Arc<StreamerInfo>>| {
+        if BASES.iter().any(|(class, _)| *class == record.name)
+            || out.iter().any(|i| i.class_name() == record.name)
+        {
+            return Ok(false);
+        }
+        out.push(info(record)?);
+        Ok::<_, Error>(true)
+    };
     match ty {
         FieldType::Scalar(_) | FieldType::String | FieldType::Any => Ok(()),
         FieldType::Array { item, .. }
         | FieldType::Vec(item)
         | FieldType::Optional(item)
-        | FieldType::Set { item, .. } => infos(item, out),
+        | FieldType::Set { item, .. } => infos(item, pairs, out),
         FieldType::Map { key, value, .. } => {
-            infos(key, out)?;
-            infos(value, out)
+            if pairs && let Some(record) = pair(key, value) {
+                add(&record, out)?;
+            }
+            infos(key, pairs, out)?;
+            infos(value, pairs, out)
         }
         FieldType::Tuple(items) | FieldType::Variant(items) => {
-            items.iter().try_for_each(|item| infos(item, out))
+            if pairs && let Some(record) = record(ty) {
+                add(&record, out)?;
+            }
+            items.iter().try_for_each(|item| infos(item, pairs, out))
         }
         FieldType::Record(record) => {
-            if BASES.iter().any(|(class, _)| *class == record.name)
-                || out.iter().any(|i| i.class_name() == record.name)
-            {
+            if !add(record, out)? {
                 return Ok(());
             }
-            out.push(info(record)?);
             record
                 .members
                 .iter()
-                .try_for_each(|member| infos(&member.ty, out))
+                .try_for_each(|member| infos(&member.ty, pairs, out))
         }
     }
 }
 
 /// [`infos`] of the classes that have a description, the others left out.
-pub(crate) fn known_infos(types: &[&FieldType]) -> Vec<Arc<StreamerInfo>> {
+pub(crate) fn known_infos(types: &[&FieldType], pairs: bool) -> Vec<Arc<StreamerInfo>> {
     let mut all: Vec<Arc<StreamerInfo>> = Vec::new();
     for ty in types {
         let mut own = all.clone();
-        if infos(ty, &mut own).is_ok() {
+        if infos(ty, pairs, &mut own).is_ok() {
             all = own;
         }
     }
@@ -216,7 +311,7 @@ pub(crate) fn known_infos(types: &[&FieldType]) -> Vec<Arc<StreamerInfo>> {
 /// The descriptions an object of the type is written with, if it has one.
 pub(crate) fn descriptions(ty: &FieldType) -> Result<Arc<StreamerSet>> {
     let mut all = Vec::new();
-    infos(ty, &mut all)?;
+    infos(ty, true, &mut all)?;
     Ok(Arc::new(StreamerSet::from_arcs(all)))
 }
 
@@ -255,7 +350,7 @@ mod tests {
             )
             .std_string("fLabel");
         let mut all = Vec::new();
-        infos(&FieldType::Record(outer.clone()), &mut all).expect("described");
+        infos(&FieldType::Record(outer.clone()), true, &mut all).expect("described");
         let names: Vec<&str> = all.iter().map(|i| i.class_name()).collect();
         assert_eq!(names, ["Outer", "Inner"]);
         assert_eq!(all[0].class_version(), 3);

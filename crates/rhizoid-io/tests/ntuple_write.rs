@@ -213,7 +213,7 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
             "tree",
             rhizoid_io::tree::TreeOptions::new().branch_names(["x"]),
         )?;
-        t.fill(&(7,))?;
+        t.fill((7,))?;
         w.finish()?;
         t.finish()
     })
@@ -496,7 +496,7 @@ fn root_reads_edge_cases() {
             "tree",
             rhizoid_io::tree::TreeOptions::new().branch_names(["x"]),
         )?;
-        t.fill(&(7,))?;
+        t.fill((7,))?;
         w.finish()?;
         t.finish()
     })
@@ -577,7 +577,7 @@ fn finish_writes_the_ntuple_at_once() {
     let f = FileWriter::to_sink(Box::new(sink.clone()), "finish.root").expect("create");
     let mut w = f.rntuple::<Every>("t").expect("rntuple");
     assert_eq!(w.len(), 0);
-    w.extend(&rows()).expect("fill");
+    w.extend(rows()).expect("fill");
     assert_eq!(w.len(), 20);
     let before = sink.len();
     w.finish().expect("finish");
@@ -604,7 +604,10 @@ fn ntuples_are_extended() {
     write_every(&path, &all[..7], RNTupleOptions::default());
     for more in [&all[7..14], &all[14..]] {
         rhizoid_io::update(&path, |f| {
-            let mut w = f.rntuple::<Every>("t")?;
+            let mut w = f.rntuple_with::<Every>(
+                "t",
+                RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            )?;
             w.extend(more)?;
             w.finish()
         })

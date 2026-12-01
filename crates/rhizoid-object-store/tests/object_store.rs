@@ -321,7 +321,7 @@ fn files_are_written_from_async_code() {
             .expect("put");
         let options = rhizoid_io::tree::TreeOptions::new().branch_names(["run"]);
         let mut tree = file.tree_with::<(i32,)>("t", options).expect("tree");
-        tree.extend(&(0..300).map(|i| (i,)).collect::<Vec<_>>())
+        tree.extend((0..300).map(|i| (i,)).collect::<Vec<_>>())
             .expect("fill");
         tree.finish().expect("tree");
         file.finish().expect("finish");

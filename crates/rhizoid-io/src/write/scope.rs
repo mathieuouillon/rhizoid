@@ -7,13 +7,13 @@ use std::sync::{Mutex, PoisonError};
 use rhizoid_source::WriteAt;
 
 use super::{UpdateOptions, WritableFile, WriteOptions};
-use crate::columnar::FieldType;
+use crate::columnar::{Column, FieldType};
 use crate::core::error::{Error, Result};
 use crate::element::Row;
 use crate::ntuple::{RNTupleOptions, RNTupleWriter};
 use crate::streamer::ToDyn;
 use crate::tree::write::Target;
-use crate::tree::{ColumnWriter, TreeOptions, TreeWriter};
+use crate::tree::{Batch, ColumnWriter, TreeOptions, TreeWriter};
 
 /// A file being written: a new one ([`create`](Self::create)) or an
 /// existing one being added to ([`update`](Self::update)).
@@ -100,6 +100,18 @@ fn with<T>(
         .ok_or_else(|| Error::malformed("file already closed"))?)
 }
 
+/// The names and the types of a batch's columns.
+fn types_of(batch: &Batch) -> Result<Vec<(&str, FieldType)>> {
+    batch
+        .columns()
+        .map(|(name, column)| {
+            let ty = FieldType::try_from(column)
+                .map_err(|e| Error::new(e.kind(), format!("column `{name}`: {e}")))?;
+            Ok((name, ty))
+        })
+        .collect()
+}
+
 impl<'f> DirWriter<'f> {
     /// The directory's path from the root (`""` for the root).
     pub fn path(&self) -> String {
@@ -111,19 +123,31 @@ impl<'f> DirWriter<'f> {
             .unwrap_or_default()
     }
 
-    /// Writes an object into this directory under `name`. Writing the same
-    /// name again adds a new cycle (`h;2` next to `h;1`), as ROOT does.
+    /// The directory a path names, made if it is not there, and the name in
+    /// it: `"a/b/h"` is `h` in `a/b`.
+    fn place<'n>(&self, path: &'n str) -> Result<(DirWriter<'f>, &'n str)> {
+        match path.rsplit_once('/') {
+            Some((dir, name)) if !name.is_empty() => Ok((self.mkdir(dir)?, name)),
+            _ => Ok((*self, path)),
+        }
+    }
+
+    /// Writes an object into this directory under `name`, which may be a
+    /// path (`"a/b/h"`): the directories it names are made. Writing the
+    /// same name again adds a new cycle (`h;2` next to `h;1`), as ROOT
+    /// does.
     ///
     /// The key's title is the object's title (`fTitle`), when it has one.
     ///
     /// # Errors
     ///
-    /// `InvalidPath` for an empty name or one with `/` or `;`;
-    /// `Unsupported` if the object's class has no known description;
+    /// `InvalidPath` for an empty name or one with `;`; as
+    /// [`mkdir`](Self::mkdir) for a path; `Unsupported` if the object's class has no known description;
     /// `InvalidInput` if a member does not fit it; I/O errors.
     pub fn put<T: ToDyn + ?Sized>(&self, name: &str, object: &T) -> Result<()> {
+        let (at, name) = self.place(name)?;
         let object = object.to_dyn();
-        with(self.file, |f| f.put_dyn(self.dir, name, &object))
+        with(self.file, |f| f.put_dyn(at.dir, name, &object))
     }
 
     /// Removes an object from this directory: every cycle of `name`, or one
@@ -177,13 +201,12 @@ impl<'f> DirWriter<'f> {
     }
 
     /// Starts a tree of `R` rows, a `#[derive(Root)]` type, in this
-    /// directory; see [`TreeWriter`]. In an update, a tree of that name
-    /// with the same branches is extended: its new entries follow the old
-    /// ones.
+    /// directory; see [`TreeWriter`]. In an update, to extend the tree of
+    /// that name or add branches to it, see [`TreeOptions::if_exists`].
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a tuple row (name its branches with
+    /// `AlreadyExists` for a name that is taken; `InvalidInput` for a tuple row (name its branches with
     /// [`TreeOptions::branch_names`]), bad or duplicate branch names, or,
     /// in an update, an existing tree with other branches; `Unsupported`
     /// for fields that cannot be written (`Value`).
@@ -198,7 +221,8 @@ impl<'f> DirWriter<'f> {
     ///
     /// As [`tree`](Self::tree).
     pub fn tree_with<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'f, R>> {
-        TreeWriter::new(Target::scope(self.file, self.dir), name, options)
+        let (at, name) = self.place(name)?;
+        TreeWriter::new(Target::scope(self.file, at.dir), name, options)
     }
 
     /// Starts a tree whose branches are named and typed here, written a
@@ -227,7 +251,56 @@ impl<'f> DirWriter<'f> {
         columns: &[(&str, FieldType)],
         options: TreeOptions,
     ) -> Result<ColumnWriter<'f>> {
-        ColumnWriter::tree(Target::scope(self.file, self.dir), name, columns, options)
+        let (at, name) = self.place(name)?;
+        ColumnWriter::tree(Target::scope(self.file, at.dir), name, columns, options)
+    }
+
+    /// Writes a whole tree of these columns, a branch for each, named and
+    /// typed as they are.
+    ///
+    /// ```
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-put-tree-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("t.root");
+    /// let (x, pt) = (vec![0.5_f32, 1.5], vec![vec![41.5_f64], vec![]]);
+    /// rhizoid_io::create(&path, |f| f.put_tree("Events", [("x", x.into()), ("pt", pt.into())]))?;
+    /// # let tree = rhizoid_io::File::open(&path)?.tree("Events")?;
+    /// # assert_eq!((tree.len(), tree.branch::<f32>("x")?.read(..)?), (2, vec![0.5, 1.5]));
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for columns of different lengths, or two of one name;
+    /// `Unsupported` for one of a type a tree has no branch for; as
+    /// [`tree`](Self::tree).
+    pub fn put_tree<S: Into<String>>(
+        &self,
+        name: &str,
+        columns: impl IntoIterator<Item = (S, Column)>,
+    ) -> Result<()> {
+        let batch = Batch::from_columns(columns)?;
+        let mut writer = self.tree_columns(name, &types_of(&batch)?)?;
+        writer.write(&batch)?;
+        writer.finish()
+    }
+
+    /// Writes a whole `RNTuple` of these columns, a field for each; see
+    /// [`put_tree`](Self::put_tree).
+    ///
+    /// # Errors
+    ///
+    /// As [`put_tree`](Self::put_tree) and [`rntuple`](Self::rntuple).
+    pub fn put_rntuple<S: Into<String>>(
+        &self,
+        name: &str,
+        columns: impl IntoIterator<Item = (S, Column)>,
+    ) -> Result<()> {
+        let batch = Batch::from_columns(columns)?;
+        let mut writer = self.rntuple_columns(name, &types_of(&batch)?)?;
+        writer.write(&batch)?;
+        writer.finish()
     }
 
     /// Starts an `RNTuple` whose fields are named and typed here, written
@@ -256,16 +329,17 @@ impl<'f> DirWriter<'f> {
         columns: &[(&str, FieldType)],
         options: RNTupleOptions,
     ) -> Result<ColumnWriter<'f>> {
-        ColumnWriter::rntuple(Target::scope(self.file, self.dir), name, columns, options)
+        let (at, name) = self.place(name)?;
+        ColumnWriter::rntuple(Target::scope(self.file, at.dir), name, columns, options)
     }
 
     /// Starts an `RNTuple` of `R` entries, a `#[derive(Root)]` type, in this
-    /// directory; see [`RNTupleWriter`]. In an update, an `RNTuple` of that
-    /// name the file has is continued: the entries follow its own.
+    /// directory; see [`RNTupleWriter`]. In an update, to continue the
+    /// `RNTuple` of that name, see [`RNTupleOptions::if_exists`].
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a tuple row (name its fields with
+    /// `AlreadyExists` for a name that is taken; `InvalidInput` for a tuple row (name its fields with
     /// [`RNTupleOptions::field_names`]) or bad or duplicate field names, or
     /// for an `RNTuple` the file has with other fields; `Unsupported` for
     /// fields that cannot be written (`Value`), or for an `RNTuple` the
@@ -285,7 +359,8 @@ impl<'f> DirWriter<'f> {
         name: &str,
         options: RNTupleOptions,
     ) -> Result<RNTupleWriter<'f, R>> {
-        RNTupleWriter::new(Target::scope(self.file, self.dir), name, options)
+        let (at, name) = self.place(name)?;
+        RNTupleWriter::new(Target::scope(self.file, at.dir), name, options)
     }
 }
 
@@ -306,8 +381,8 @@ impl FileWriter {
         WriteOptions::new().create(path)
     }
 
-    /// Opens an existing file to add to it: objects, directories, trees
-    /// (an existing tree is extended), `RNTuple`s. Nothing the file refers
+    /// Opens an existing file to add to it: objects, directories, trees and
+    /// `RNTuple`s, new or extended. Nothing the file refers
     /// to changes until [`finish`](Self::finish) commits; see [`update`]
     /// for what that promises, and [`UpdateOptions::update`] for options.
     ///
@@ -428,6 +503,34 @@ impl FileWriter {
         options: TreeOptions,
     ) -> Result<ColumnWriter<'_>> {
         self.root().tree_columns_with(name, columns, options)
+    }
+
+    /// Writes a whole tree of these columns into the root directory; see
+    /// [`DirWriter::put_tree`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::put_tree`].
+    pub fn put_tree<S: Into<String>>(
+        &self,
+        name: &str,
+        columns: impl IntoIterator<Item = (S, Column)>,
+    ) -> Result<()> {
+        self.root().put_tree(name, columns)
+    }
+
+    /// Writes a whole `RNTuple` of these columns into the root directory;
+    /// see [`DirWriter::put_rntuple`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DirWriter::put_rntuple`].
+    pub fn put_rntuple<S: Into<String>>(
+        &self,
+        name: &str,
+        columns: impl IntoIterator<Item = (S, Column)>,
+    ) -> Result<()> {
+        self.root().put_rntuple(name, columns)
     }
 
     /// Starts an `RNTuple` of columns named and typed here, in the root

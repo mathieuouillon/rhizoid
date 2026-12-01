@@ -233,7 +233,7 @@ fn trees_are_extended_as_a_new_cycle() {
     let path = out("extend.root");
     rhizoid_io::create(&path, |f| {
         let mut t = f.tree::<X>("t")?;
-        t.extend(&(0..20).map(|x| X { x }).collect::<Vec<_>>())?;
+        t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())?;
         t.finish()?;
         let mut d = f.mkdir("d")?.tree::<X>("t")?;
         d.fill(&X { x: -1 })?;
@@ -242,13 +242,17 @@ fn trees_are_extended_as_a_new_cycle() {
     .expect("write");
     for (round, more) in [(1, 20..35), (2, 35..40)] {
         rhizoid_io::update(&path, |f| {
-            let mut t = f.tree::<X>("t")?;
+            let mut t = f.tree_with::<X>(
+                "t",
+                TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            )?;
             for x in more.clone() {
                 t.fill(&X { x })?;
             }
             t.finish()?;
-            let mut d = f.mkdir("d")?.tree::<X>("t")?;
-            d.fill(&X { x: -1 - round })?;
+            let extend = TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend);
+            let mut d = f.mkdir("d")?.tree_with::<X>("t", extend)?;
+            d.fill(X { x: -1 - round })?;
             d.finish()
         })
         .expect("update");
@@ -281,7 +285,14 @@ fn trees_are_extended_as_a_new_cycle() {
         assert_eq!(x, (0..=round).map(|r| -1 - r).collect::<Vec<_>>());
     }
     // Other rows do not fit.
-    let e = rhizoid_io::update(&path, |f| f.tree::<Y>("t").map(drop)).expect_err("other branches");
+    let e = rhizoid_io::update(&path, |f| {
+        f.tree_with::<Y>(
+            "t",
+            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+        )
+        .map(drop)
+    })
+    .expect_err("other branches");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
 }
 
@@ -321,13 +332,16 @@ fn extended_trees_keep_their_metadata() {
     let path = out("extend_meta.root");
     rhizoid_io::create(&path, |f| {
         let mut t = f.tree_with::<Labelled>("t", TreeOptions::default().cluster_entries(8))?;
-        t.extend(&labelled(0..20, 5))?;
+        t.extend(labelled(0..20, 5))?;
         t.finish()
     })
     .expect("write");
     let extend = |rows: Vec<Labelled>| {
         rhizoid_io::update(&path, |f| {
-            let mut t = f.tree::<Labelled>("t")?;
+            let mut t = f.tree_with::<Labelled>(
+                "t",
+                TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            )?;
             t.extend(&rows)?;
             t.finish()
         })
@@ -392,13 +406,16 @@ fn trees_cut_into_baskets_are_extended() {
     let options = |n| TreeOptions::default().basket_bytes(n);
     rhizoid_io::create(&path, |f| {
         let mut t = f.tree_with::<Labelled>("t", options(16))?;
-        t.extend(&labelled(0..20, 5))?;
+        t.extend(labelled(0..20, 5))?;
         t.finish()
     })
     .expect("write");
     rhizoid_io::update(&path, |f| {
-        let mut t = f.tree_with::<Labelled>("t", options(9))?;
-        t.extend(&labelled(20..35, 3))?;
+        let mut t = f.tree_with::<Labelled>(
+            "t",
+            options(9).if_exists(rhizoid_io::tree::IfExists::Extend),
+        )?;
+        t.extend(labelled(20..35, 3))?;
         t.finish()
     })
     .expect("update");
@@ -419,7 +436,7 @@ fn basket_tables_as_long_as_the_baskets_will_do() {
     let path = out("short_tables.root");
     rhizoid_io::create(&path, |f| {
         let mut t = f.tree_with::<X>("t", TreeOptions::default().cluster_entries(8))?;
-        t.extend(&(0..20).map(|x| X { x }).collect::<Vec<_>>())?;
+        t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())?;
         t.finish()
     })
     .expect("write");
@@ -454,8 +471,11 @@ fn basket_tables_as_long_as_the_baskets_will_do() {
     );
     rhizoid_io::update(&path, |f| f.put("t", &tree)).expect("rewrite");
     rhizoid_io::update(&path, |f| {
-        let mut t = f.tree::<X>("t")?;
-        t.extend(&(20..25).map(|x| X { x }).collect::<Vec<_>>())?;
+        let mut t = f.tree_with::<X>(
+            "t",
+            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+        )?;
+        t.extend((20..25).map(|x| X { x }).collect::<Vec<_>>())?;
         t.finish()
     })
     .expect("extend");
@@ -486,10 +506,18 @@ fn rntuples_are_added_and_extended() {
     .expect("write");
     for (round, x) in [(1, 2), (2, 3)] {
         rhizoid_io::update(&path, |f| {
-            let mut w = f.rntuple::<X>("nt")?;
+            let mut w = f.rntuple_with::<X>(
+                "nt",
+                rhizoid_io::ntuple::RNTupleOptions::new()
+                    .if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            )?;
             w.extend(&[X { x }, X { x: x + 100 }])?;
             w.finish()?;
-            let mut w = f.mkdir("sub")?.rntuple::<X>("nt2")?;
+            let mut w = f.mkdir("sub")?.rntuple_with::<X>(
+                "nt2",
+                rhizoid_io::ntuple::RNTupleOptions::new()
+                    .if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            )?;
             w.fill(&X { x: 10 + x })?;
             w.finish()
         })
@@ -523,11 +551,26 @@ fn rntuples_are_added_and_extended() {
     assert_eq!(ends, [1, 3, 5], "a cluster per session");
     assert!(file.check().expect("check").is_ok());
 
-    let e =
-        rhizoid_io::update(&path, |f| f.rntuple::<Y>("nt").map(drop)).expect_err("other fields");
+    let e = rhizoid_io::update(&path, |f| {
+        f.rntuple_with::<Y>(
+            "nt",
+            rhizoid_io::ntuple::RNTupleOptions::new()
+                .if_exists(rhizoid_io::ntuple::IfExists::Extend),
+        )
+        .map(drop)
+    })
+    .expect_err("other fields");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     // Nothing added: the RNTuple stays as it was.
-    rhizoid_io::update(&path, |f| f.rntuple::<X>("nt")?.finish()).expect("empty");
+    rhizoid_io::update(&path, |f| {
+        f.rntuple_with::<X>(
+            "nt",
+            rhizoid_io::ntuple::RNTupleOptions::new()
+                .if_exists(rhizoid_io::ntuple::IfExists::Extend),
+        )?
+        .finish()
+    })
+    .expect("empty");
     assert_eq!(read("nt"), [1, 2, 102, 3, 103]);
 }
 
@@ -807,7 +850,7 @@ fn root_reads_extended_trees_and_new_classes() {
     let path = out("root_extend.root");
     rhizoid_io::create(&path, |f| {
         let mut t = f.tree::<X>("t")?;
-        t.extend(&(0..20).map(|x| X { x }).collect::<Vec<_>>())?;
+        t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())?;
         t.finish()
     })
     .expect("write");
@@ -818,7 +861,10 @@ fn root_reads_extended_trees_and_new_classes() {
     );
     rhizoid_io::update(&path, |f| {
         f.put("h", &h)?;
-        let mut t = f.tree::<X>("t")?;
+        let mut t = f.tree_with::<X>(
+            "t",
+            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+        )?;
         for x in 20..35 {
             t.fill(&X { x })?;
         }

@@ -10,7 +10,9 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use crate::core::error::{Error, ErrorKind, Result};
-use crate::streamer::{Array, Scalar};
+use crate::element::Element;
+use crate::streamer::Array;
+pub use crate::streamer::Scalar;
 
 mod ops;
 mod strings;
@@ -328,6 +330,122 @@ impl fmt::Display for FieldType {
             }
             Self::Any => f.write_str("Value"),
         }
+    }
+}
+
+impl FieldType {
+    /// The type of a Rust type, as the fields of a row have.
+    ///
+    /// ```
+    /// use rhizoid_io::columnar::{FieldType, Scalar};
+    ///
+    /// assert_eq!(FieldType::of::<f32>(), FieldType::Scalar(Scalar::F32));
+    /// assert_eq!(FieldType::of::<Vec<f32>>().to_string(), "Vec<f32>");
+    /// ```
+    pub fn of<T: Element>() -> Self {
+        T::field_type()
+    }
+}
+
+/// The entries as a column: numbers as they are, anything else as a row
+/// would hold it.
+///
+/// ```
+/// use rhizoid_io::columnar::Column;
+///
+/// let pt = Column::from(vec![vec![41.5_f32, 20.25], vec![]]);
+/// assert_eq!(pt.len(), 2);
+/// ```
+impl<T: Element> From<Vec<T>> for Column {
+    fn from(entries: Vec<T>) -> Self {
+        T::into_column(entries)
+    }
+}
+
+impl<T: NativeType + Element> From<JaggedVec<T>> for Column {
+    fn from(entries: JaggedVec<T>) -> Self {
+        let (offsets, values) = entries.into_parts();
+        match T::into_column(values) {
+            Self::Values(values) => Self::Jagged { offsets, values },
+            items => Self::List {
+                offsets,
+                items: Box::new(items),
+            },
+        }
+    }
+}
+
+impl From<Array> for Column {
+    fn from(values: Array) -> Self {
+        Self::Values(values)
+    }
+}
+
+impl From<Strings> for Column {
+    fn from(strings: Strings) -> Self {
+        Self::Strings(strings)
+    }
+}
+
+impl TryFrom<&Column> for FieldType {
+    type Error = Error;
+
+    /// The type a column is written as: of records without a name whose
+    /// fields are `_0`, `_1`, …, a tuple.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a column of values decoded one by one, which have
+    /// no type of their own.
+    fn try_from(column: &Column) -> Result<Self> {
+        let boxed = |items: &Column| Self::try_from(items).map(Box::new);
+        Ok(match column {
+            Column::Values(a) => Self::Scalar(a.scalar()),
+            Column::Fixed { len, values } => Self::Array {
+                len: *len,
+                item: Box::new(Self::Scalar(values.scalar())),
+            },
+            Column::Jagged { values, .. } => Self::Vec(Box::new(Self::Scalar(values.scalar()))),
+            Column::Strings(_) => Self::String,
+            Column::List { items, .. } => Self::Vec(boxed(items)?),
+            Column::Array { len, items } => Self::Array {
+                len: *len,
+                item: boxed(items)?,
+            },
+            Column::Struct { name, fields, .. } => {
+                let tuple = name.is_empty()
+                    && fields
+                        .iter()
+                        .enumerate()
+                        .all(|(i, (field, _))| *field == format!("_{i}"));
+                if tuple {
+                    let items = fields.iter().map(|(_, c)| Self::try_from(c));
+                    return Ok(Self::Tuple(items.collect::<Result<_>>()?));
+                }
+                let mut record = Record::new(name.as_str());
+                for (field, c) in fields {
+                    let ty = Self::try_from(c)?;
+                    record = if field.starts_with(":_") {
+                        record.base(ty)
+                    } else {
+                        record.member(field.as_str(), ty)
+                    };
+                }
+                Self::Record(record)
+            }
+            Column::Union { alternatives, .. } => Self::Variant(
+                alternatives
+                    .iter()
+                    .map(Self::try_from)
+                    .collect::<Result<_>>()?,
+            ),
+            Column::Objects(_) => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "a column of values has no type to write them as",
+                ));
+            }
+        })
     }
 }
 
@@ -1007,7 +1125,7 @@ mod tests {
             values: Array::F32(vec![1.0, 2.0, 3.0, 4.0]),
         };
         assert_eq!(
-            <[f32; 2]>::from_column(fixed).expect("ok"),
+            <[f32; 2] as ColumnType>::from_column(fixed).expect("ok"),
             [[1.0, 2.0], [3.0, 4.0]]
         );
     }

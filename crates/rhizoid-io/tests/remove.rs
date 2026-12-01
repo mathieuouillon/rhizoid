@@ -47,20 +47,20 @@ fn sample(path: &Path) {
         f.put("b", &Named::new("b", "two"))?;
         let small = TreeOptions::new().cluster_entries(50).basket_bytes(256);
         let mut t = f.tree_with::<Event>("gone", small.clone())?;
-        t.extend(&events(1000))?;
+        t.extend(events(1000))?;
         t.finish()?;
         let mut t = f.tree_with::<Event>("kept", small.clone())?;
-        t.extend(&events(300))?;
+        t.extend(events(300))?;
         t.finish()?;
         for name in ["nt_gone", "nt_kept"] {
             let mut nt = f.rntuple::<Event>(name)?;
-            nt.extend(&events(200))?;
+            nt.extend(events(200))?;
             nt.finish()?;
         }
         let deep = f.mkdir("dir/deep")?;
         deep.put("n", &Named::new("n", "deep"))?;
         let mut t = deep.tree_with::<Event>("t", small)?;
-        t.extend(&events(400))?;
+        t.extend(events(400))?;
         t.finish()?;
         f.mkdir("dir")?.put("m", &Named::new("m", "in dir"))?;
         f.mkdir("other")?.put("o", &Named::new("o", "stays"))

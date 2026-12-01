@@ -78,9 +78,9 @@ fn apply(f: &FileWriter, ops: &[Op], model: &mut Model) -> rhizoid_io::Result<()
                 trees_this_step.push((dir, name.clone()));
                 let rows: Vec<Entry> = rows.iter().take(16).cloned().collect();
                 let mut w = if dir == 0 {
-                    f.tree::<Entry>(&name)?
+                    f.tree_with::<Entry>(&name, extend())?
                 } else {
-                    f.mkdir(DIRS[dir])?.tree::<Entry>(&name)?
+                    f.mkdir(DIRS[dir])?.tree_with::<Entry>(&name, extend())?
                 };
                 w.extend(&rows)?;
                 w.finish()?;
@@ -133,6 +133,11 @@ fn check(model: &Model) {
             );
         }
     }
+}
+
+/// A tree of the name that is there is extended.
+fn extend() -> rhizoid_io::tree::TreeOptions {
+    rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend)
 }
 
 fuzz_target!(|steps: Vec<Step>| {

@@ -691,11 +691,6 @@ impl WritableFile {
         self.options.compression
     }
 
-    /// The file's compression setting (`fCompress`).
-    pub(crate) fn compression_setting(&self) -> i32 {
-        self.options.compression.setting()
-    }
-
     /// Appends an `RBlob` record: a large key, cycle 1, no name,
     /// holding `stored` as is, with `ObjLen` = `obj_len`. Returns where
     /// `stored` starts.
@@ -771,16 +766,13 @@ impl WritableFile {
     /// the entries and, for entries of variable size, their offsets
     /// (counted from the key's start; the last is written as 0, as ROOT
     /// does: readers take the end from `fLast`).
-    #[expect(clippy::too_many_arguments, reason = "the basket header's fields")]
     pub(crate) fn append_basket(
         &mut self,
-        dir: usize,
-        branch: &str,
-        tree: &str,
+        (dir, branch, tree): (usize, &str, &str),
         data: &[u8],
         starts: Option<&[usize]>,
-        nev_buf: i32,
-        nev_buf_size: i32,
+        (nev_buf, nev_buf_size): (i32, i32),
+        compression: Compression,
     ) -> Result<BasketRecord> {
         let too_large = || Error::new(ErrorKind::LimitExceeded, "basket too large");
         let key_len = u16::try_from(KeyHeader::encoded_len("TBasket", branch, tree, true))
@@ -799,7 +791,7 @@ impl WritableFile {
             }
             object.extend_from_slice(&0i32.to_be_bytes());
         }
-        let stored = compress::compress_basket(self.options.compression, &object)?;
+        let stored = compress::compress_basket(compression, &object)?;
         let stored = stored.as_deref().unwrap_or(&object);
         let obj_len = u32::try_from(object.len()).map_err(|_| too_large())?;
         let data_len = u32::try_from(stored.len()).map_err(|_| too_large())?;

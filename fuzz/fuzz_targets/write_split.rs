@@ -5,6 +5,8 @@
 //! exactly.
 #![no_main]
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
@@ -39,6 +41,42 @@ struct Split {
     hits: Vec<Hit>,
 }
 
+/// Collections in collections: strings, lists, maps and objects in the
+/// objects of one, maps, pairs and sets, split or whole.
+#[derive(Root, Arbitrary, Clone, Debug, PartialEq)]
+#[root(class = "Part", version = 1)]
+struct Part {
+    id: i32,
+    name: String,
+}
+
+#[derive(Root, Arbitrary, Clone, Debug, PartialEq)]
+#[root(class = "Item", version = 1)]
+struct Item {
+    #[root(std_string)]
+    s: String,
+    v: Vec<i16>,
+    names: Vec<String>,
+    map: BTreeMap<i32, String>,
+    set: BTreeSet<u8>,
+    part: Part,
+    pair: (i32, u64),
+    parts: Vec<Part>,
+    pairs: Vec<(i32, i64)>,
+}
+
+#[derive(Root, Arbitrary, Clone, Debug, PartialEq)]
+struct Deep {
+    items: Vec<Item>,
+    one: Item,
+    map: BTreeMap<String, Vec<i32>>,
+    of_parts: BTreeMap<i32, Part>,
+    pairs: Vec<(i32, String)>,
+    set: BTreeSet<String>,
+    nested: Vec<Vec<Part>>,
+    maps: Vec<BTreeMap<i32, i64>>,
+}
+
 /// Every field type the writers take.
 #[derive(Root, Arbitrary, Clone, Debug)]
 struct Wide {
@@ -62,6 +100,7 @@ struct Wide {
 struct Input {
     split: Vec<Split>,
     wide: Vec<Wide>,
+    deep: Vec<Deep>,
     rntuple: bool,
 }
 
@@ -97,6 +136,7 @@ fuzz_target!(|input: Input| {
         })
         .collect();
     let wide: Vec<Wide> = input.wide.into_iter().take(64).collect();
+    let deep: Vec<Deep> = input.deep.into_iter().take(16).collect();
     let sink = Shared::default();
     let file = WriteOptions::default()
         .reproducible(true)
@@ -104,6 +144,9 @@ fuzz_target!(|input: Input| {
         .expect("create");
     let mut t = file.tree::<Split>("split").expect("split tree");
     t.extend(&split).expect("fill");
+    t.finish().expect("finish");
+    let mut t = file.tree::<Deep>("deep").expect("deep tree");
+    t.extend(&deep).expect("fill");
     t.finish().expect("finish");
     if input.rntuple {
         let mut w = file.rntuple::<Wide>("wide").expect("rntuple");
@@ -134,6 +177,14 @@ fuzz_target!(|input: Input| {
             b.hits.iter().map(hit_bits).collect::<Vec<_>>()
         );
     }
+    let back: Vec<Deep> = file
+        .tree("deep")
+        .expect("tree")
+        .rows::<Deep>()
+        .expect("rows")
+        .map(|r| r.expect("row"))
+        .collect();
+    assert_eq!(back, deep);
     let back: Vec<Wide> = if input.rntuple {
         let nt = file.rntuple("wide").expect("rntuple");
         nt.rows::<Wide>()

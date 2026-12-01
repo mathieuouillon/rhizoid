@@ -38,9 +38,27 @@ stay on 1.x, as nothing is on crates.io yet.
 - **Rows of tuples:** `rows_of::<(i32, f32)>(["run", "met"])` has no `N`, and
   a wrong number of names does not compile. `RecordBatches` of Arrow is
   generic over the reader.
+- **Trees that are there:** in an update, `tree` and `rntuple` refuse a name
+  that is taken (`AlreadyExists`), where they extended what had it. Say
+  `TreeOptions::if_exists(IfExists::Extend)`, or the same of
+  `RNTupleOptions`.
+- **Paths:** the names `put`, `tree` and `rntuple` take may be paths
+  (`put("a/b/h", …)`), whose directories are made.
+- **Rows by value:** `fill` and `extend` take rows or references to them.
 
 ### Added
 
+- **Columns in one line:** `f.put_tree("Events", [("x", x.into()), …])` and
+  `put_rntuple`, `Column` from a `Vec` of anything a field can be, and
+  `FieldType::of::<Vec<f32>>()`.
+- **More in trees:** collections of classes with strings, collections and
+  objects in them, split as ROOT splits them; `std::map`, `std::pair` and
+  vectors of pairs, split; sets, and nested collections of anything, whole.
+  A class may have members that are maps, sets and pairs.
+- **Branches added** to a tree that is there, ours or ROOT's:
+  `IfExists::AddBranches`.
+- **Compression** of a tree, an `RNTuple` or a branch of its own.
+- **Bin labels** can be set: `Axis::set_label`, `Axis::categories`.
 - **More of what ROOT writes is read:** collections of classes streamed
   member by member (its default for a `std::vector` of objects that is not
   split), of pairs and in members; strings in the items of split
@@ -82,6 +100,8 @@ write to a tree.
 
 - A `std::vector` member of the objects of a split collection read as empty
   in rows. It reads as it was written.
+- An object in the objects of a split collection (`items.part.x`) read as
+  its default. It reads as it was written.
 
 ## 1.4.1 — 2026-11-30
 

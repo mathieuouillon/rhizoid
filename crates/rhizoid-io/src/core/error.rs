@@ -39,6 +39,8 @@ pub enum ErrorKind {
     TypeMismatch,
     /// A value given to a writer does not fit its class description.
     InvalidInput,
+    /// A tree or an `RNTuple` of that name is there already.
+    AlreadyExists,
     /// An error raised by user code through [`Error::custom`].
     Other,
 }
@@ -61,6 +63,7 @@ impl ErrorKind {
             Self::ClassMismatch => "class mismatch",
             Self::TypeMismatch => "type mismatch",
             Self::InvalidInput => "invalid input",
+            Self::AlreadyExists => "already exists",
             Self::Other => "error",
         }
     }

@@ -27,7 +27,8 @@ pub(crate) mod write;
 
 /// The readers of an `RNTuple`, shared with trees (defined in [`tree`](crate::tree)).
 pub use crate::tree::{
-    EntrySelection, Projection, RNTupleChain, RNTupleReader, RNTupleReaderBuilder, RNTupleRows,
+    EntrySelection, IfExists, Projection, RNTupleChain, RNTupleReader, RNTupleReaderBuilder,
+    RNTupleRows,
 };
 pub use write::{RNTupleOptions, RNTupleWriter};
 

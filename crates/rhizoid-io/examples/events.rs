@@ -32,8 +32,8 @@ fn main() -> rhizoid_io::Result<()> {
         let mut tree = f.tree::<Event>("Events")?;
         let mut ntuple = f.rntuple::<Event>("EventsNT")?;
         for i in 0..1000 {
-            tree.fill(&event(i))?;
-            ntuple.fill(&event(i))?;
+            tree.fill(event(i))?;
+            ntuple.fill(event(i))?;
         }
         tree.finish()?;
         ntuple.finish()

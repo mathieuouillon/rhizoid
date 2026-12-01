@@ -53,14 +53,16 @@ assert!(File::open("f.root")?.get_dyn("b").is_err());
 
 ## Extending a tree
 
-Opening a tree of the same name and the same row type continues it. The old
-baskets are not touched; a new cycle of the tree describes old and new entries
-together.
+A tree is not written where there is one of its name already (`AlreadyExists`),
+unless the options say what to do about it. `IfExists::Extend` continues it, with the
+same row type. The old baskets are not touched; a new cycle of the tree describes old
+and new entries together.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
+use rhizoid_io::tree::{IfExists, TreeOptions};
 use rhizoid_io::{ErrorKind, File, Root};
 
 #[derive(Root)]
@@ -72,9 +74,10 @@ rhizoid_io::create("f.root", |f| {
     t.finish()
 })?;
 
+let extend = TreeOptions::new().if_exists(IfExists::Extend);
 rhizoid_io::update("f.root", |f| {
-    let mut t = f.tree::<Event>("t")?;
-    t.fill(&Event { run: 2, x: 2.5 })?;
+    let mut t = f.tree_with::<Event>("t", extend.clone())?;
+    t.fill(Event { run: 2, x: 2.5 })?;
     t.finish()
 })?;
 
@@ -84,14 +87,51 @@ assert_eq!(tree.branch::<i32>("run")?.read(..)?, [1, 1, 2]);
 // The rows must be the same: another type is refused, and the file kept.
 #[derive(Root)]
 struct Other { run: i32, y: f64 }
-let refused = rhizoid_io::update("f.root", |f| f.tree::<Other>("t").map(drop));
+let refused = rhizoid_io::update("f.root", |f| f.tree_with::<Other>("t", extend).map(drop));
 assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput);
+
+// Without saying so, a tree is not added to one that is there.
+let refused = rhizoid_io::update("f.root", |f| f.tree::<Event>("t").map(drop));
+assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`RNTuple`s are continued the same way, with `f.rntuple::<Event>("nt")`.
+`RNTuple`s are continued the same way, with `RNTupleOptions::if_exists`.
+
+## Adding branches
+
+`IfExists::AddBranches` adds branches to a tree, for the entries it has: a score
+computed from them, say. The others are neither read nor copied.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::tree::{IfExists, TreeOptions};
+use rhizoid_io::File;
+
+rhizoid_io::create("f.root", |f| f.put_tree("t", [("x", vec![0.5_f32, 1.5].into())]))?;
+
+let x = File::open("f.root")?.tree("t")?.branch::<f32>("x")?.read(..)?;
+rhizoid_io::update("f.root", |f| {
+    let add = TreeOptions::new().if_exists(IfExists::AddBranches).branch_names(["twice"]);
+    let mut t = f.tree_with::<(f32,)>("t", add)?;
+    t.extend(x.iter().map(|x| (2.0 * x,)))?;
+    t.finish()
+})?;
+
+let tree = File::open("f.root")?.tree("t")?;
+assert_eq!(tree.branch::<f32>("twice")?.read(..)?, [1.0, 3.0]);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+As many entries as the tree has must be written (`InvalidInput` otherwise, and the file
+is kept). Trees that ROOT wrote take branches too; an `RNTuple` does not
+(`Unsupported`).
 
 ## Two programs at once
 

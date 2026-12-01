@@ -230,21 +230,30 @@ fn an_rntuple_of_records_is_extended() {
     let path = dir.0.join("records.root");
     rhizoid_io::create(&path, |f| {
         let mut nt = f.rntuple::<Event>("events")?;
-        nt.extend(&events(0..120))?;
+        nt.extend(events(0..120))?;
         nt.finish()
     })
     .expect("write");
     rhizoid_io::update(&path, |f| {
-        let mut nt = f.rntuple::<Event>("events")?;
-        nt.extend(&events(120..300))?;
+        let mut nt = f.rntuple_with::<Event>(
+            "events",
+            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+        )?;
+        nt.extend(events(120..300))?;
         nt.finish()
     })
     .expect("extend");
     assert_eq!(rows(&File::open(&path).expect("open")), events(0..300));
 
     // Other members are other fields: the rows do not continue it.
-    let err = rhizoid_io::update(&path, |f| f.rntuple::<changed::Event>("events").map(|_| ()))
-        .expect_err("other fields");
+    let err = rhizoid_io::update(&path, |f| {
+        f.rntuple_with::<changed::Event>(
+            "events",
+            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+        )
+        .map(|_| ())
+    })
+    .expect_err("other fields");
     assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
 }
 
@@ -335,7 +344,7 @@ fn root_shows_the_records() {
     let path = dir.0.join("records.root");
     rhizoid_io::create(&path, |f| {
         let mut nt = f.rntuple::<Event>("events")?;
-        nt.extend(&events(0..50))?;
+        nt.extend(events(0..50))?;
         nt.finish()
     })
     .expect("write");

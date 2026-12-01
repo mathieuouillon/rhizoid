@@ -13,9 +13,12 @@
 use std::sync::Arc;
 
 use super::write::{
-    BASKET_SIZE, Entries, be_bytes, collection_header, is_whole, string_bytes, whole_entries,
+    BASKET_SIZE, Entries, be_bytes, collection_header, is_whole, item_bytes, string_bytes,
+    whole_entries,
 };
+use crate::class;
 use crate::columnar::{Column, FieldType};
+use crate::compress::Compression;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::streamer::{
@@ -27,6 +30,9 @@ use crate::write::WritableFile;
 /// counters, and of a variable array's leaf, as ROOT 6.42 writes them.
 const NODE_BITS: u32 = 0x0050_1000;
 const MEMBER_BITS: u32 = 0x0050_0000;
+/// Of a branch whose entries are streamed object by object: without
+/// `kDoNotUseBufferMap`, as the objects are put in the buffer's map.
+const OBJECTS_BITS: u32 = 0x0012_0000;
 const COUNTER_BITS: u32 = 0x0052_0000;
 const VAR_LEAF_BITS: u32 = 0x0400_0000;
 /// `fEntryOffsetLen` of containers, and of members of variable size.
@@ -63,6 +69,8 @@ enum Fill {
     },
     /// The size of the collection.
     Count,
+    /// The field, a collection kept whole.
+    Whole(Box<StreamerElement>),
 }
 
 #[derive(Clone, Debug)]
@@ -122,15 +130,14 @@ pub(crate) struct Node {
 /// The descriptions a split field is built from: its own, then ROOT's.
 struct Infos<'a>(&'a StreamerSet);
 
-/// The class of a record.
-fn class_of(ty: &FieldType) -> &str {
-    match ty {
-        FieldType::Record(record) => record.name(),
-        _ => "",
-    }
-}
-
 impl Infos<'_> {
+    /// The description of the class of an object's type.
+    fn of(&self, ty: &FieldType) -> Result<Arc<StreamerInfo>> {
+        let record = class::record(ty);
+        let record = record.ok_or_else(|| unsupported(format!("{ty} is not a class")))?;
+        self.get(record.name())
+    }
+
     fn get(&self, class: &str) -> Result<Arc<StreamerInfo>> {
         self.0
             .latest(class)
@@ -142,7 +149,7 @@ impl Infos<'_> {
 
 /// `TClass::GetCheckSum` of a class without members of its own, such as an
 /// STL collection: the hash of its name.
-fn name_checksum(name: &str) -> u32 {
+pub(super) fn name_checksum(name: &str) -> u32 {
     name.bytes()
         .fold(0u32, |id, c| id.wrapping_mul(3).wrapping_add(u32::from(c)))
 }
@@ -178,8 +185,25 @@ fn is_unsigned(s: streamer::Scalar) -> bool {
 /// vectors), described as 500 in the class, are 300 (`kSTL`) in branches.
 fn branch_type(el: &StreamerElement) -> i32 {
     match (el.kind(), el.type_code()) {
-        (ElementKind::Stl { .. } | ElementKind::StdString, 500) => 300,
+        (ElementKind::Stl { .. } | ElementKind::StdString, 365 | 500) => 300,
         (_, code) => code,
+    }
+}
+
+/// The bits of a member's branch, by whether it is a collection of other
+/// than numbers and strings.
+fn member_bits(el: &StreamerElement) -> u32 {
+    fn holds(ty: &str) -> bool {
+        let ty = ty.trim().trim_start_matches("std::");
+        match streamer::split_template(ty) {
+            Some(("vector" | "set" | "unordered_set", item)) => holds(item),
+            _ => ty != "string" && streamer::Scalar::from_type_name(ty).is_none(),
+        }
+    }
+    if matches!(el.kind(), ElementKind::Stl { .. }) && holds(el.class_name()) {
+        OBJECTS_BITS
+    } else {
+        MEMBER_BITS
     }
 }
 
@@ -200,17 +224,27 @@ impl Node {
         owner: &StreamerInfo,
         split: i32,
     ) -> Self {
+        let mut node = Self::blank(name, kind, id, el_code, split);
+        owner.class_name().clone_into(&mut node.class_name);
+        owner.class_name().clone_into(&mut node.parent_name);
+        node.checksum = owner.checksum();
+        node.class_version = i16::try_from(owner.class_version()).unwrap_or(0);
+        node
+    }
+
+    /// A branch of no class yet.
+    fn blank(name: String, kind: i32, id: i32, streamer_type: i32, split: i32) -> Self {
         Self {
             title: name.clone(),
             name,
             kind,
             id,
-            streamer_type: el_code,
-            class_name: owner.class_name().to_owned(),
-            parent_name: owner.class_name().to_owned(),
+            streamer_type,
+            class_name: String::new(),
+            parent_name: String::new(),
             clones_name: String::new(),
-            checksum: owner.checksum(),
-            class_version: i16::try_from(owner.class_version()).unwrap_or(0),
+            checksum: 0,
+            class_version: 0,
             split_level: split,
             entry_offset_len: NODE_OFFSET_LEN,
             bits: NODE_BITS,
@@ -231,7 +265,7 @@ impl Node {
     /// The branch of an object field: `name` ends with a dot.
     pub(crate) fn object(name: &str, ty: &FieldType, set: &StreamerSet) -> Result<Self> {
         let infos = Infos(set);
-        let info = infos.get(class_of(ty))?;
+        let info = infos.of(ty)?;
         let mut top = Self::container(name.to_owned(), 0, -2, -1, &info, 99);
         top.parent_name = String::new();
         top.leaf = Some(LeafSpec {
@@ -249,11 +283,56 @@ impl Node {
         Ok(top)
     }
 
-    /// The branch of a `std::vector` field of objects.
-    pub(crate) fn collection(name: &str, ty: &FieldType, set: &StreamerSet) -> Result<Self> {
+    /// The branch of a field that is a collection kept whole.
+    pub(crate) fn whole(name: &str, ty: &FieldType) -> Result<Self> {
+        let element = class::collection(name, ty)
+            .filter(|_| is_streamed(ty))
+            .ok_or_else(|| {
+                unsupported(format!(
+                    "field {name}: a tree has no branch written for {ty}; write it to an RNTuple"
+                ))
+            })?;
+        let mut top = Self::blank(name.to_owned(), 0, -1, -1, 99);
+        element.class_name().clone_into(&mut top.class_name);
+        top.checksum = name_checksum(element.class_name());
+        top.class_version = VECTOR_VERSION;
+        top.entry_offset_len = MEMBER_OFFSET_LEN;
+        top.bits = OBJECTS_BITS;
+        top.fill = Fill::Whole(Box::new(element));
+        top.leaf = Some(LeafSpec {
+            name: name.to_owned(),
+            title: name.to_owned(),
+            len: 1,
+            len_type: 0,
+            unsigned: false,
+            id: -1,
+            kind: -1,
+            bits: 0,
+            count: None,
+        });
+        Ok(top)
+    }
+
+    /// The branch of a field that is a collection of objects (a map is one
+    /// of pairs), and one for each of their members; `None` if a member
+    /// has none.
+    pub(crate) fn collection(
+        name: &str,
+        ty: &FieldType,
+        set: &StreamerSet,
+    ) -> Result<Option<Self>> {
         let infos = Infos(set);
-        let info = infos.get(class_of(ty))?;
-        let class = format!("vector<{}>", info.class_name());
+        let info = match ty {
+            FieldType::Map { key, value, .. } => match class::pair(key, value) {
+                Some(pair) => infos.get(pair.name())?,
+                None => return Ok(None),
+            },
+            FieldType::Vec(item) if class::record(item).is_some() => infos.of(item)?,
+            _ => return Ok(None),
+        };
+        let Some(class) = class::type_name(ty) else {
+            return Ok(None);
+        };
         let count = format!("{name}_");
         let mut top = Self::container(name.to_owned(), 4, -1, -1, &info, 99);
         top.title.clone_from(&count);
@@ -276,8 +355,16 @@ impl Node {
             bits: 0,
             count: None,
         });
-        top.children = items(&infos, &info, info.class_name(), name, &count, &[])?;
-        Ok(top)
+        let place = Place {
+            item: info.class_name(),
+            collection: name,
+            count: &count,
+        };
+        let Some(children) = items(&infos, &info, &place, name, &[])? else {
+            return Ok(None);
+        };
+        top.children = children;
+        Ok(Some(top))
     }
 
     /// The branch's name.
@@ -287,6 +374,15 @@ impl Node {
 
     /// Appends the entries of a column: records, or lists of them.
     pub(crate) fn fill(&mut self, column: &Column, set: &Arc<StreamerSet>) -> Result<()> {
+        if let Fill::Whole(element) = &self.fill {
+            let before = self.data.len();
+            let (bytes, starts) = streamed(element, column, column, set)?;
+            self.data.extend_from_slice(&bytes);
+            if let Starts::At(starts) = starts {
+                self.starts.extend(starts.iter().map(|at| before + at));
+            }
+            return Ok(());
+        }
         match column {
             Column::List { offsets, items } => self.fill_from(items, Some(offsets), set),
             records => self.fill_from(records, None, set),
@@ -301,7 +397,8 @@ impl Node {
         set: &Arc<StreamerSet>,
     ) -> Result<()> {
         match (&self.fill, offsets) {
-            (Fill::None, _) => {}
+            // Filled whole.
+            (Fill::None | Fill::Whole(_), _) => {}
             (Fill::Count, Some(offsets)) => {
                 for w in offsets.windows(2) {
                     let n = w[1].saturating_sub(w[0]);
@@ -320,11 +417,16 @@ impl Node {
                     self.maximum = self.maximum.max(usize::try_from(most).unwrap_or(0));
                 }
                 let before = self.data.len();
-                let (bytes, starts) = streamed(element, owner, member, set)?;
+                let (bytes, starts) = match offsets {
+                    Some(offsets) if !is_simple(element) => {
+                        streamed_items(element, member, offsets, set)?
+                    }
+                    _ => streamed(element, owner, member, set)?,
+                };
                 self.data.extend_from_slice(&bytes);
                 if self.entry_offset_len > 0 {
                     match (starts, offsets) {
-                        (Starts::At(starts), None) => {
+                        (Starts::At(starts), _) => {
                             self.starts.extend(starts.iter().map(|at| before + at));
                         }
                         (Starts::Every(size), None) => {
@@ -335,12 +437,6 @@ impl Node {
                             let entries = offsets.len().saturating_sub(1);
                             self.starts
                                 .extend(offsets.iter().take(entries).map(|o| before + o * size));
-                        }
-                        (Starts::At(_), Some(_)) => {
-                            return Err(unsupported(format!(
-                                "member {} of a split collection",
-                                element.name()
-                            )));
                         }
                     }
                 }
@@ -353,15 +449,15 @@ impl Node {
     }
 
     /// Writes the buffered entries of every branch that holds data, in
-    /// baskets of at most `limit` bytes; whether one took several.
+    /// baskets of a size at most and compressed so; whether one took
+    /// several.
     pub(crate) fn flush(
         &mut self,
         file: &mut WritableFile,
-        dir: usize,
-        tree: &str,
+        (dir, tree): (usize, &str),
         first: i64,
         count: usize,
-        limit: usize,
+        how: (usize, Compression),
     ) -> Result<bool> {
         let mut cut = false;
         if !matches!(self.fill, Fill::None) {
@@ -381,7 +477,7 @@ impl Node {
             };
             let before = self.baskets.len();
             let (baskets, tot, zip) = (&mut self.baskets, &mut self.tot_bytes, &mut self.zip_bytes);
-            entries.write(file, (dir, &self.name, tree), limit, |w, entry| {
+            entries.write(file, (dir, &self.name, tree), how, |w, entry| {
                 *tot += i64::from(w.key_len) + i64::from(w.obj_len);
                 *zip += i64::from(w.nbytes);
                 baskets.push(Basket {
@@ -396,7 +492,7 @@ impl Node {
             self.starts.clear();
         }
         for c in &mut self.children {
-            cut |= c.flush(file, dir, tree, first, count, limit)?;
+            cut |= c.flush(file, (dir, tree), first, count, how)?;
         }
         Ok(cut)
     }
@@ -643,6 +739,12 @@ fn member_of<'c>(
     path: &[Step],
     name: &str,
 ) -> Result<(&'c Column, &'c Column)> {
+    // The members of a pair are named as a tuple's in a column.
+    let alias = |wanted: &str| match wanted {
+        "first" => "_0",
+        "second" => "_1",
+        _ => "",
+    };
     let field = |column: &'c Column, wanted: &dyn Fn(&str, &Column) -> bool| match column {
         Column::Struct { fields, .. } => {
             let found = fields.iter().find(|(name, c)| wanted(name, c));
@@ -650,17 +752,21 @@ fn member_of<'c>(
         }
         _ => None,
     };
+    let named = |owner: &'c Column, wanted: &str| {
+        field(owner, &|name, _| name == wanted)
+            .or_else(|| field(owner, &|name, _| name == alias(wanted)))
+    };
     let mut owner = Some(records);
     for step in path {
         owner = owner.and_then(|owner| match step {
             Step::Base(class) => field(owner, &|name, c| {
                 name.starts_with(":_") && matches!(c, Column::Struct { name, .. } if name == class)
             }),
-            Step::Member(member) => field(owner, &|name, _| name == member),
+            Step::Member(member) => named(owner, member),
         });
     }
     owner
-        .and_then(|owner| Some((owner, field(owner, &|n, _| n == name)?)))
+        .and_then(|owner| Some((owner, named(owner, name)?)))
         .ok_or_else(|| {
             Error::new(
                 ErrorKind::InvalidInput,
@@ -676,6 +782,9 @@ enum Starts {
     At(Vec<usize>),
 }
 
+/// The header of an STL member: a byte count and a version.
+const HEADER: usize = 6;
+
 /// The entries of a member, each as it is streamed in its object; `fBits`
 /// without the bits ROOT does not store.
 fn streamed(
@@ -684,8 +793,6 @@ fn streamed(
     column: &Column,
     set: &Arc<StreamerSet>,
 ) -> Result<(Vec<u8>, Starts)> {
-    /// The header of an STL member: a byte count and a version.
-    const HEADER: usize = 6;
     let too_long = || unsupported(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
         (_, Column::Values(Array::U32(bits))) if el.type_code() == 15 => {
@@ -733,7 +840,7 @@ fn streamed(
         (ElementKind::TString | ElementKind::StdString, Column::Strings(strings)) => {
             // A `std::string` streamed as a collection has a header.
             let headed =
-                *el.kind() == ElementKind::StdString && matches!(el.type_code(), 300 | 500);
+                *el.kind() == ElementKind::StdString && matches!(el.type_code(), 300 | 365 | 500);
             let mut data = Vec::with_capacity(strings.text().len() + strings.len());
             let mut starts = Vec::with_capacity(strings.len());
             for s in strings.iter() {
@@ -772,6 +879,63 @@ fn streamed(
             }
             Ok((data, Starts::At(starts)))
         }
+    }
+}
+
+/// Whether a member has as many bytes in every object.
+fn is_simple(el: &StreamerElement) -> bool {
+    matches!(
+        el.kind(),
+        ElementKind::Scalar(_) | ElementKind::FixedArray { .. }
+    )
+}
+
+/// The entries of a member of the objects of a split collection that is a
+/// string or a collection: those of the objects of an entry back to back,
+/// after one header for all but a `TString`.
+fn streamed_items(
+    el: &StreamerElement,
+    column: &Column,
+    offsets: &[usize],
+    set: &Arc<StreamerSet>,
+) -> Result<(Vec<u8>, Starts)> {
+    let too_long = || unsupported(format!("member {}: too long an entry", el.name()));
+    let headed = *el.kind() != ElementKind::TString;
+    let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
+    let mut data = Vec::new();
+    let mut starts = Vec::with_capacity(offsets.len());
+    for entry in offsets.windows(2) {
+        let own = entry[0]..entry[1];
+        let start = data.len();
+        starts.push(start);
+        if !is_whole(column) {
+            let mut w = WBuffer::new();
+            encoder.member_of_items(&mut w, el, &column.slice(own).values())?;
+            data.extend_from_slice(&w.into_inner());
+            continue;
+        }
+        if headed {
+            data.extend_from_slice(&[0; HEADER]);
+        }
+        for item in own {
+            item_bytes(column, item, &mut data).ok_or_else(too_long)?;
+        }
+        if headed {
+            collection_header(&mut data, start).ok_or_else(too_long)?;
+        }
+    }
+    Ok((data, Starts::At(starts)))
+}
+
+/// Whether the encoder streams a collection of this type as ROOT does one
+/// in another: of numbers, strings, objects, and collections of them.
+fn is_streamed(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Scalar(_) | FieldType::String | FieldType::Record(_) => true,
+        FieldType::Vec(item) | FieldType::Set { item, .. } => is_streamed(item),
+        FieldType::Map { key, value, .. } => is_streamed(key) && is_streamed(value),
+        FieldType::Tuple(items) => items.len() == 2 && items.iter().all(is_streamed),
+        _ => false,
     }
 }
 
@@ -871,7 +1035,7 @@ fn members(
                 } else {
                     MEMBER_OFFSET_LEN
                 };
-                node.bits = MEMBER_BITS;
+                node.bits = member_bits(el);
                 node.branch_count.clone_from(&counter);
                 node.fill = Fill::Member {
                     path: path.to_vec(),
@@ -904,67 +1068,86 @@ fn members(
     Ok(out)
 }
 
+/// Where a member of the objects of a collection is.
+struct Place<'a> {
+    /// The class of the objects.
+    item: &'a str,
+    /// The collection's branch.
+    collection: &'a str,
+    /// The title of its size.
+    count: &'a str,
+}
+
 /// The branches of the members of the elements of a collection: one per
-/// member of `info` and of its bases (flattened).
+/// member of `info`, of its bases and of the objects in it (flattened).
+/// `None` if a member has no such branch.
 fn items(
     infos: &Infos<'_>,
     info: &StreamerInfo,
-    item_class: &str,
+    place: &Place<'_>,
     prefix: &str,
-    count: &str,
     path: &[Step],
-) -> Result<Vec<Node>> {
+) -> Result<Option<Vec<Node>>> {
     let mut out = Vec::new();
     for (id, el) in info.elements().iter().enumerate() {
         let id = i32::try_from(id).unwrap_or(i32::MAX);
-        match el.kind() {
-            ElementKind::Base { .. } => {
-                let base = infos.get(el.name())?;
-                let mut p = path.to_vec();
-                p.push(Step::Base(el.name().to_owned()));
-                out.extend(items(infos, &base, item_class, prefix, count, &p)?);
-            }
-            ElementKind::Scalar(_) | ElementKind::FixedArray { .. } => {
-                let (len_type, unsigned, len) = leaf_shape(el);
-                let base = format!("{prefix}.{}", el.name());
-                let name = match el.kind() {
-                    ElementKind::FixedArray { len, .. } => format!("{base}[{len}]"),
-                    _ => base.clone(),
-                };
-                let title = format!("{}[{count}]", el.name());
-                let mut node = Node::container(name, 41, id, el.type_code(), info, 0);
-                node.title.clone_from(&title);
-                item_class.clone_into(&mut node.parent_name);
-                node.counted_by = Some(prefix.to_owned());
-                node.entry_offset_len = MEMBER_OFFSET_LEN;
-                node.bits = MEMBER_BITS;
-                node.fill = Fill::Member {
-                    path: path.to_vec(),
-                    element: Box::new(el.clone()),
-                };
-                node.leaf = Some(LeafSpec {
-                    name: base,
-                    title,
-                    len,
-                    len_type,
-                    unsigned,
-                    id,
-                    kind: el.type_code(),
-                    bits: 0,
-                    count: Some(Vec::new()),
-                });
-                out.push(node);
-            }
-            _ => {
-                return Err(unsupported(format!(
-                    "member {} of {} ({}) cannot be written in a split collection yet: \
-                     only numbers and arrays of them",
-                    el.name(),
-                    info.class_name(),
-                    el.type_name()
-                )));
-            }
+        let base = format!("{prefix}.{}", el.name());
+        let inner = match el.kind() {
+            ElementKind::Base { .. } => Some((el.name(), prefix, Step::Base(el.name().to_owned()))),
+            ElementKind::Object | ElementKind::ObjectAny => Some((
+                el.class_name(),
+                base.as_str(),
+                Step::Member(el.name().to_owned()),
+            )),
+            _ => None,
+        };
+        if let Some((class, prefix, step)) = inner {
+            let class = infos.get(class)?;
+            let path: Vec<Step> = path.iter().cloned().chain([step]).collect();
+            let Some(inner) = items(infos, &class, place, prefix, &path)? else {
+                return Ok(None);
+            };
+            out.extend(inner);
+            continue;
         }
+        if !matches!(
+            el.kind(),
+            ElementKind::Scalar(_)
+                | ElementKind::FixedArray { .. }
+                | ElementKind::TString
+                | ElementKind::StdString
+                | ElementKind::Stl { .. }
+        ) {
+            return Ok(None);
+        }
+        let (len_type, unsigned, len) = leaf_shape(el);
+        let name = match el.kind() {
+            ElementKind::FixedArray { len, .. } => format!("{base}[{len}]"),
+            _ => base.clone(),
+        };
+        let title = format!("{}[{}]", el.name(), place.count);
+        let mut node = Node::container(name, 41, id, branch_type(el), info, 0);
+        node.title.clone_from(&title);
+        place.item.clone_into(&mut node.parent_name);
+        node.counted_by = Some(place.collection.to_owned());
+        node.entry_offset_len = MEMBER_OFFSET_LEN;
+        node.bits = member_bits(el);
+        node.fill = Fill::Member {
+            path: path.to_vec(),
+            element: Box::new(el.clone()),
+        };
+        node.leaf = Some(LeafSpec {
+            name: base,
+            title,
+            len,
+            len_type,
+            unsigned,
+            id,
+            kind: branch_type(el),
+            bits: 0,
+            count: Some(Vec::new()),
+        });
+        out.push(node);
     }
-    Ok(out)
+    Ok(Some(out))
 }

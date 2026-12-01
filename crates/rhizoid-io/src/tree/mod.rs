@@ -44,7 +44,7 @@ pub use select::{
 #[cfg(feature = "async")]
 pub(crate) use select::{Request, check_columns, wanted_of};
 pub(crate) use select::{Wanted, sealed};
-pub use write::{TreeOptions, TreeWriter};
+pub use write::{IfExists, TreeOptions, TreeWriter};
 
 use core::fmt;
 use core::marker::PhantomData;

@@ -188,18 +188,18 @@ fn worn(path: &Path) {
         f.put("b", &Named::new("b", "two"))?;
         for name in ["gone", "kept"] {
             let mut t = f.tree_with::<Event>(name, small.clone())?;
-            t.extend(&events(1000))?;
+            t.extend(events(1000))?;
             t.finish()?;
         }
         for name in ["nt_gone", "nt_kept"] {
             let mut nt = f.rntuple::<Event>(name)?;
-            nt.extend(&events(700))?;
+            nt.extend(events(700))?;
             nt.finish()?;
         }
         let deep = f.mkdir("dir/deep")?;
         deep.put("note", &Named::new("note", "deep down"))?;
         let mut t = deep.tree_with::<Event>("events", small.clone())?;
-        t.extend(&events(400))?;
+        t.extend(events(400))?;
         t.finish()
     })
     .expect("create");
@@ -219,8 +219,11 @@ fn worn(path: &Path) {
         .expect("update");
     }
     rhizoid_io::update(path, |f| {
-        let mut t = f.mkdir("dir/deep")?.tree::<Event>("events")?;
-        t.extend(&events(250))?;
+        let mut t = f.mkdir("dir/deep")?.tree_with::<Event>(
+            "events",
+            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+        )?;
+        t.extend(events(250))?;
         t.finish()
     })
     .expect("extend");
