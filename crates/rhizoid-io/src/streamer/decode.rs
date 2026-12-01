@@ -281,6 +281,7 @@ impl<'s> Decoder<'s> {
             ))
         })?;
         let mut obj = DynObject::with_version(class, h.version);
+        obj.reserve_members(info.elements().len());
         for el in info.elements() {
             self.element(r, el, &mut obj)?;
         }

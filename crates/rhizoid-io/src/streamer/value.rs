@@ -189,6 +189,11 @@ impl DynObject {
         self.bases.push(base);
     }
 
+    /// Makes room for members.
+    pub(crate) fn reserve_members(&mut self, n: usize) {
+        self.members.reserve_exact(n);
+    }
+
     pub(crate) fn push_member(&mut self, name: impl Into<String>, value: Value) {
         self.members.push((name.into(), value));
     }
