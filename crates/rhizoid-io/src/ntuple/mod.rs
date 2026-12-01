@@ -653,6 +653,18 @@ pub(crate) fn slice(a: &Scalars, r: Range<usize>) -> Scalars {
     s!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
 }
 
+/// Makes room for `n` values.
+fn reserve(a: &mut Scalars, n: usize) {
+    macro_rules! each {
+        ($($v:ident),*) => {
+            match a {
+                $(Scalars::$v(v) => v.reserve_exact(n),)*
+            }
+        };
+    }
+    each!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64);
+}
+
 /// Adds `src[r]` to `dst`, of the same type.
 fn extend_from(dst: &mut Scalars, src: &Scalars, r: Range<usize>) -> Result<()> {
     macro_rules! ext {
@@ -1320,7 +1332,18 @@ impl Reading<'_> {
         // Elements no page holds read as zeros; those that some do, are
         // counted as their pages are decoded.
         let mut at = range.start;
-        for seg in self.segments(alts, range)? {
+        let segments = self.segments(alts, range)?;
+        let single = segments.len() == 1;
+        if !single {
+            // What the pages hold is in memory already: as much again, once.
+            let held = segments.iter().map(|seg| match &*seg.data {
+                Decoded::Values(a) => a.len(),
+                Decoded::Switch(_) => 0,
+            });
+            let wanted = usize::try_from(range.end - range.start).unwrap_or(usize::MAX);
+            reserve(&mut out, held.fold(0, usize::saturating_add).min(wanted));
+        }
+        for seg in segments {
             let Decoded::Values(a) = &*seg.data else {
                 return Err(Error::malformed("a switch column read as values"));
             };
@@ -1340,7 +1363,7 @@ impl Reading<'_> {
                     let part = v.get(part).unwrap_or_default();
                     out.extend(part.iter().copied().map(f64::from));
                 }
-                (out, a) if whole && out.is_empty() && out.scalar() == a.scalar() => {
+                (out, a) if single && whole && out.is_empty() && out.scalar() == a.scalar() => {
                     *out = match Arc::unwrap_or_clone(seg.data) {
                         Decoded::Values(a) => a,
                         Decoded::Switch(_) => zeros(scalar, 0),
