@@ -13,6 +13,7 @@ mod scope;
 mod update;
 
 use core::fmt;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -171,6 +172,9 @@ pub(crate) struct DirState {
     /// A subdirectory's own key (its record follows the key header).
     pub(crate) key: Option<KeyHeader>,
     pub(crate) keys: Vec<KeyHeader>,
+    /// The names of `keys`, and perhaps of some removed: a name that is not
+    /// there is not looked for among them, however many they are.
+    pub(super) names: HashSet<String>,
     /// Changed by this session.
     pub(crate) dirty: bool,
     /// Created by this session (its records are not yet referenced).
@@ -180,6 +184,14 @@ pub(crate) struct DirState {
 }
 
 impl DirState {
+    /// Lists a key.
+    fn list(&mut self, key: KeyHeader) {
+        if !self.names.contains(&key.name) {
+            self.names.insert(key.name.clone());
+        }
+        self.keys.push(key);
+    }
+
     /// Where the directory record is.
     fn record_at(&self) -> Result<FileOffset> {
         let at = match &self.key {
@@ -431,6 +443,7 @@ impl WritableFile {
             record,
             key: None,
             keys: Vec::new(),
+            names: HashSet::new(),
             dirty: true,
             new: true,
             gone: false,
@@ -601,7 +614,7 @@ impl WritableFile {
 
     /// Lists `key` in directory `dir`.
     pub(crate) fn list_key(&mut self, dir: usize, key: KeyHeader) {
-        self.dirs[dir].keys.push(key);
+        self.dirs[dir].list(key);
         self.dirs[dir].dirty = true;
     }
 
@@ -721,7 +734,7 @@ impl WritableFile {
         key.encode(&mut w)?;
         record.encode(&mut w)?;
         self.write_at_end(&w.into_inner(), key.nbytes)?;
-        self.dirs[parent].keys.push(key.clone());
+        self.dirs[parent].list(key.clone());
         self.dirs[parent].dirty = true;
         self.dirs.push(DirState {
             name: name.to_owned(),
@@ -730,6 +743,7 @@ impl WritableFile {
             record,
             key: Some(key),
             keys: Vec::new(),
+            names: HashSet::new(),
             dirty: true,
             new: true,
             gone: false,
@@ -748,11 +762,12 @@ impl WritableFile {
 
     /// The key of `name` in a directory, the highest cycle.
     pub(crate) fn find_key(&self, dir: usize, name: &str) -> Option<&KeyHeader> {
-        self.dirs[dir]
-            .keys
-            .iter()
-            .filter(|k| k.name == name)
-            .max_by_key(|k| k.cycle)
+        let dir = &self.dirs[dir];
+        if !dir.names.contains(name) {
+            return None;
+        }
+        let keys = dir.keys.iter().filter(|k| k.name == name);
+        keys.max_by_key(|k| k.cycle)
     }
 
     /// The path of a directory from the root, for messages.
@@ -1117,7 +1132,7 @@ impl WritableFile {
         }
         let cycle = self.next_cycle(dir, name)?;
         let key = self.append_record(dir, class, name, "", anchor, Compression::NONE, cycle)?;
-        self.dirs[dir].keys.push(key);
+        self.dirs[dir].list(key);
         self.dirs[dir].dirty = true;
         Ok(())
     }
@@ -1240,7 +1255,7 @@ impl WritableFile {
         let compression = self.options.compression;
         let key =
             self.append_record(dir, class, name, title, &w.into_inner(), compression, cycle)?;
-        self.dirs[dir].keys.push(key);
+        self.dirs[dir].list(key);
         self.dirs[dir].dirty = true;
         Ok(())
     }
