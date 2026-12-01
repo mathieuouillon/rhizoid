@@ -1018,7 +1018,10 @@ impl WritableFile {
         };
         for info in infos {
             let first = self.described(old.as_ref(), info).next();
-            if let Some(first) = first.filter(|i| !i.is_laid_out_as(info, &is_class)) {
+            let differs = |i: &&Arc<StreamerInfo>| {
+                !Arc::ptr_eq(i, info) && !i.is_laid_out_as(info, &is_class)
+            };
+            if let Some(first) = first.filter(differs) {
                 return Err(class::two_layouts(first, info));
             }
         }
