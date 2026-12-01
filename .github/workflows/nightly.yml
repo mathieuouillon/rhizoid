@@ -68,9 +68,10 @@ jobs:
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
           for f in crates/rhizoid-io/tests/data/*.root; do
             # These need their dictionaries: ROOT cannot emulate the
-            # std::bitset of root_members.root, nor the classes of an RNTuple.
+            # std::bitset of root_members.root, nor the classes of an RNTuple, nor
+            # those of some collections.
             case "$f" in
-              *root_members.root | *root_member_wise.root | *root_ntuple_types.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_ntuple_types.root | *root_odd_objects.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
@@ -143,6 +144,7 @@ jobs:
           - compact
           - zstd_levels
           - write_nested
+          - edited_files
     runs-on: ubuntu-latest
     name: fuzz ${{ matrix.target }}
     steps:
@@ -168,8 +170,11 @@ jobs:
           esac
           mkdir -p fuzz/corpus/${{ matrix.target }}
           echo "corpus: $(ls fuzz/corpus/${{ matrix.target }} | wc -l) inputs"
+          len="-max_len=262144"
+          # Twelve edits of five bytes, after two that choose what is edited.
+          if [ "${{ matrix.target }}" = edited_files ]; then len="-max_len=62 -len_control=0"; fi
           cargo fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} $seeds -- \
-            -max_total_time=300 -timeout=10 -rss_limit_mb=2048 -max_len=262144
+            -max_total_time=300 -timeout=10 -rss_limit_mb=2048 $len
       - name: Minimize the corpus
         run: cargo fuzz cmin ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -rss_limit_mb=2048
       - name: Keep the corpus

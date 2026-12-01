@@ -85,11 +85,9 @@ pub(crate) fn weight(v: &Value) -> Weight {
 /// Classes whose hand-written streamers this version does not implement.
 /// Their objects are kept as [`Value::Opaque`] when they have a byte count.
 const NOT_IMPLEMENTED: &[&str] = &[
-    "TClonesArray",
     "TRefArray",
     "TBits",
     "TExMap",
-    "TProcessID",
     "TProcessUUID",
     "TDirectory",
     "TDirectoryFile",
@@ -115,7 +113,7 @@ pub(crate) fn is_not_implemented(class: &str) -> bool {
 
 /// Classes the decoder reads by hand but the encoder cannot write.
 pub(crate) fn is_not_writable(class: &str) -> bool {
-    is_not_implemented(class) || matches!(class, "TRef" | "TMap")
+    is_not_implemented(class) || matches!(class, "TRef" | "TMap" | "TClonesArray" | "TProcessID")
 }
 
 /// Decodes objects of one key.
@@ -424,7 +422,11 @@ impl<'s> Decoder<'s> {
                     // streamers (TBasket) write no header of their own.
                     (Err(e), Some(end)) if e.kind() == ErrorKind::Unsupported => {
                         r.seek(end)?;
-                        self.note(r, format!("kept an object of class {class} undecoded: {e}"));
+                        // A tree decodes its baskets and its index itself.
+                        if !matches!(class.as_str(), "TBasket" | "TTreeIndex") {
+                            let kept = format!("kept an object of class {class} undecoded: {e}");
+                            self.note(r, kept);
+                        }
                         Value::Opaque {
                             class: class.clone(),
                             bytes: r.since(start).to_vec(),
@@ -1066,6 +1068,7 @@ impl<'s> Decoder<'s> {
             }
             "TList" | "THashList" | "TObjArray" => self.collection(r, class)?,
             "TMap" => self.map(r)?,
+            "TClonesArray" => self.clones(r)?,
             _ => return Ok(None),
         }))
     }
@@ -1098,6 +1101,69 @@ impl<'s> Decoder<'s> {
         frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
         obj.push_member("fName", Value::String(name));
         obj.push_member("fObjects", Value::List(items));
+        Ok(obj)
+    }
+
+    /// `TClonesArray` (`TClonesArray::Streamer`): the name and the version of
+    /// the class of its objects, then those, member by member unless
+    /// `kBypassStreamer` is off; each behind a byte then, 0 for none.
+    fn clones(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
+        const BYPASS: u32 = 1 << 12;
+        let h = read_header(r)?;
+        let mut obj = DynObject::with_version("TClonesArray", h.version);
+        let mut bits = 0;
+        if h.version > 2 {
+            let (unique_id, read) = read_tobject(r)?;
+            bits = read;
+            obj.push_base(
+                DynObject::with_version("TObject", 1)
+                    .with("fUniqueID", unique_id)
+                    .with("fBits", bits),
+            );
+        }
+        let name = if h.version > 1 {
+            r.read_string()?
+        } else {
+            String::new()
+        };
+        let of = r.read_string()?;
+        let (class, version) = of.split_once(';').unwrap_or((&of, "0"));
+        let version: i16 = version.parse().unwrap_or(0);
+        let n = usize::try_from(r.read_i32()?.unsigned_abs())
+            .map_err(|_| Error::malformed("collection too large"))?;
+        let lower_bound = r.read_i32()?;
+        let mut items = Vec::new();
+        if n > 0 && bits & BYPASS != 0 {
+            let info = self.info(class, version).ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Unsupported,
+                    format!("no description of class {class} version {version}"),
+                )
+            })?;
+            let objects = self.members_of(r, &info, version, n)?;
+            items.extend(objects.into_iter().map(|o| Value::Object(Box::new(o))));
+        } else {
+            for _ in 0..n {
+                self.spend(r, size_of::<Value>())?;
+                items.push(if r.read_u8()? == 0 {
+                    Value::Null
+                } else {
+                    Value::Object(Box::new(self.object(r, class)?))
+                });
+            }
+        }
+        let end = h.end;
+        obj.push_member("fName", Value::String(name));
+        obj.push_member("fClass", Value::String(of));
+        obj.push_member("fLowerBound", Value::I32(lower_bound));
+        obj.push_member("fObjects", Value::List(items));
+        frame::finish(
+            r,
+            end,
+            "TClonesArray",
+            self.on_mismatch,
+            &mut self.diagnostics,
+        )?;
         Ok(obj)
     }
 

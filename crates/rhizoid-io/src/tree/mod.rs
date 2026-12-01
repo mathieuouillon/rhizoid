@@ -268,6 +268,8 @@ pub struct Branch {
     tot_bytes: u64,
     zip_bytes: u64,
     element: Option<ElementInfo>,
+    /// The class of the objects of a `TBranchObject`.
+    object_class: Option<String>,
     interpretation: core::result::Result<Interpretation, String>,
     codec: Codec,
 }
@@ -397,6 +399,9 @@ enum Codec {
     Plain { header: usize },
     /// An object with its header, by the class's description.
     Object(String),
+    /// An object with its header, behind the name of its class if it says it
+    /// (`TLeafObject::fVirtual`): a length byte, the name and a zero.
+    Streamed { class: String, named: bool },
     /// A value of a C++ type (STL collections with their header).
     Typed(String),
     /// A pointer: a class tag, then the object.
@@ -426,6 +431,8 @@ pub struct Leaf {
     len: u32,
     unsigned: bool,
     is_counter: bool,
+    /// Objects behind the names of their classes (`fVirtual`).
+    named: bool,
     count: Option<String>,
 }
 
@@ -445,6 +452,9 @@ impl Leaf {
                 .is_some_and(|v| bool::try_from(v).unwrap_or(false)),
             is_counter: obj
                 .get("fIsRange")
+                .is_some_and(|v| bool::try_from(v).unwrap_or(false)),
+            named: obj
+                .get("fVirtual")
                 .is_some_and(|v| bool::try_from(v).unwrap_or(false)),
             count,
         })
@@ -543,60 +553,7 @@ impl Branch {
                 .map(Branch::from_dyn)
                 .collect::<Result<Vec<_>>>()?;
             let entries = count(obj, "fEntries")?;
-            let written = usize::try_from(count(obj, "fWriteBasket")?).unwrap_or(usize::MAX);
-            let (bytes, starts, seeks) = (
-                i64_array(obj, "fBasketBytes")?,
-                i64_array(obj, "fBasketEntry")?,
-                i64_array(obj, "fBasketSeek")?,
-            );
-            let mut baskets = Vec::with_capacity(written.min(bytes.len()));
-            for i in 0..written {
-                let field = |v: &[i64], what: &str| -> Result<u64> {
-                    v.get(i)
-                        .and_then(|&x| u64::try_from(x).ok())
-                        .ok_or_else(|| Error::malformed(format!("basket {i} has no valid {what}")))
-                };
-                let first = field(&starts, "first entry")?;
-                let end = if i + 1 < written {
-                    starts
-                        .get(i + 1)
-                        .and_then(|&x| u64::try_from(x).ok())
-                        .ok_or_else(|| Error::malformed("basket entry table is too short"))?
-                } else {
-                    entries
-                };
-                if end < first || end > entries {
-                    return Err(Error::malformed(format!(
-                        "basket {i} holds entries {first}..{end} of {entries}"
-                    )));
-                }
-                baskets.push(BasketRef {
-                    loc: Loc::Disk {
-                        seek: FileOffset::new(field(&seeks, "position")?),
-                        bytes: u32::try_from(field(&bytes, "size")?)
-                            .map_err(|_| Error::malformed("basket size"))?,
-                    },
-                    entries: first..end,
-                });
-            }
-            // Baskets not yet written when the tree was saved live in the
-            // tree object; they hold the entries after the written ones.
-            let mut covered = baskets.last().map_or(0, |b| b.entries.end);
-            for item in list(obj, "fBaskets") {
-                if let Value::Opaque { class, bytes } = item
-                    && class == "TBasket"
-                {
-                    let b = basket::decode_embedded(bytes)?;
-                    let n = u64::try_from(b.entries).unwrap_or(0);
-                    if n > 0 {
-                        baskets.push(BasketRef {
-                            loc: Loc::Embedded(Arc::new(b)),
-                            entries: covered..covered + n,
-                        });
-                        covered += n;
-                    }
-                }
-            }
+            let baskets = baskets_of(obj, entries)?;
             let element = if obj.class() == "TBranchElement" {
                 let int = |n: &str| -> Result<i32> { i32::try_from(obj.member(n)?) };
                 Some(ElementInfo {
@@ -621,6 +578,11 @@ impl Branch {
                 tot_bytes: count(obj, "fTotBytes").unwrap_or(0),
                 zip_bytes: count(obj, "fZipBytes").unwrap_or(0),
                 element,
+                object_class: if obj.class() == "TBranchObject" {
+                    Some(obj.str("fClassName")?.to_owned())
+                } else {
+                    None
+                },
                 interpretation: Err("not resolved".to_owned()),
                 codec: Codec::Plain { header: 0 },
             })
@@ -639,6 +601,7 @@ impl Branch {
                 .interpret_leaves()
                 .map(|i| (i, Codec::Plain { header: 0 })),
             "TBranchElement" => self.interpret_element(infos),
+            "TBranchObject" => self.interpret_object(),
             c => Err(format!("branches of class {c} are not supported yet")),
         };
         match resolved {
@@ -712,6 +675,22 @@ impl Branch {
             .or(at_id)
             .ok_or_else(|| format!("class {} has no member {}", e.class_name, e.id))?;
         self.interpret_member(e, el)
+    }
+
+    /// An object of a class derived from `TObject`, whole (`TBranchObject`).
+    fn interpret_object(&self) -> core::result::Result<(Interpretation, Codec), String> {
+        let (Some(class), [leaf]) = (&self.object_class, self.leaves.as_slice()) else {
+            return Err("an object branch without its class".to_owned());
+        };
+        Ok((
+            Interpretation::Objects {
+                class: class.clone(),
+            },
+            Codec::Streamed {
+                class: class.clone(),
+                named: leaf.named,
+            },
+        ))
     }
 
     /// A member branch (`fID` ≥ 0): one member per entry (`fType` 0, 1, 2),
@@ -2187,6 +2166,17 @@ fn decode_entry(
     }
     let value = match codec {
         Codec::Object(class) => Value::Object(Box::new(decoder.object(&mut reader, class)?)),
+        Codec::Streamed { class, named } => {
+            let class = if *named {
+                let n = usize::from(reader.read_u8()?);
+                let name = reader.take(n)?;
+                reader.skip(1)?;
+                String::from_utf8_lossy(name)
+            } else {
+                std::borrow::Cow::Borrowed(class.as_str())
+            };
+            Value::Object(Box::new(decoder.object(&mut reader, &class)?))
+        }
         Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
         Codec::Pointer => decoder.object_any(&mut reader)?,
         Codec::Members { class, version } => Value::Object(Box::new(decoder.object_members(
@@ -2222,6 +2212,72 @@ fn decode_entry(
     cx.diagnostics
         .extend(decoder.into_diagnostics().into_iter().take(room));
     Ok(value)
+}
+
+/// The baskets of a branch of so many entries: those on disk, then those
+/// the tree object holds.
+fn baskets_of(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
+    let written = usize::try_from(count(obj, "fWriteBasket")?).unwrap_or(usize::MAX);
+    let (bytes, starts, seeks) = (
+        i64_array(obj, "fBasketBytes")?,
+        i64_array(obj, "fBasketEntry")?,
+        i64_array(obj, "fBasketSeek")?,
+    );
+    let mut baskets = Vec::with_capacity(written.min(bytes.len()));
+    for i in 0..written {
+        let field = |v: &[i64], what: &str| -> Result<u64> {
+            v.get(i)
+                .and_then(|&x| u64::try_from(x).ok())
+                .ok_or_else(|| Error::malformed(format!("basket {i} has no valid {what}")))
+        };
+        let first = field(&starts, "first entry")?;
+        let end = if i + 1 < written {
+            starts
+                .get(i + 1)
+                .and_then(|&x| u64::try_from(x).ok())
+                .ok_or_else(|| Error::malformed("basket entry table is too short"))?
+        } else {
+            // Where the next one starts, which the tree object holds
+            // if the tree was saved before it was written.
+            starts
+                .get(written)
+                .and_then(|&x| u64::try_from(x).ok())
+                .filter(|&next| next > first && next <= entries)
+                .unwrap_or(entries)
+        };
+        if end < first || end > entries {
+            return Err(Error::malformed(format!(
+                "basket {i} holds entries {first}..{end} of {entries}"
+            )));
+        }
+        baskets.push(BasketRef {
+            loc: Loc::Disk {
+                seek: FileOffset::new(field(&seeks, "position")?),
+                bytes: u32::try_from(field(&bytes, "size")?)
+                    .map_err(|_| Error::malformed("basket size"))?,
+            },
+            entries: first..end,
+        });
+    }
+    // Baskets not yet written when the tree was saved live in the
+    // tree object; they hold the entries after the written ones.
+    let mut covered = baskets.last().map_or(0, |b| b.entries.end);
+    for item in list(obj, "fBaskets") {
+        if let Value::Opaque { class, bytes } = item
+            && class == "TBasket"
+        {
+            let b = basket::decode_embedded(bytes)?;
+            let n = u64::try_from(b.entries).unwrap_or(0);
+            if n > 0 {
+                baskets.push(BasketRef {
+                    loc: Loc::Embedded(Arc::new(b)),
+                    entries: covered..covered + n,
+                });
+                covered += n;
+            }
+        }
+    }
+    Ok(baskets)
 }
 
 /// The most clusters a tree may have for each of its baskets, and besides:

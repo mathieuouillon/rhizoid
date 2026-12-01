@@ -58,6 +58,10 @@ fn out_of_range() -> Error {
     Error::malformed("entry outside its basket")
 }
 
+/// `kGenerateOffsetMap` of `fIOBits`: entry offsets are made from what counts
+/// the entries' values.
+const GENERATED_OFFSETS: u8 = 1;
+
 /// Decodes a basket record (key and data), allowing at most `max_bytes`
 /// after decompression.
 pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
@@ -67,11 +71,12 @@ pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
     cursor.read_i16()?; // TBasket version
     cursor.read_i32()?; // fBufferSize
     let mut entry_size = cursor.read_i32()?;
+    let mut io_bits = 0;
     if entry_size < 0 {
         entry_size = entry_size
             .checked_neg()
             .ok_or_else(|| Error::malformed("fNevBufSize"))?;
-        cursor.read_u8()?; // fIOBits
+        io_bits = cursor.read_u8()?;
     }
     let entries = cursor.read_len32("fNevBuf")?;
     let last = cursor.read_len32("fLast")?;
@@ -114,33 +119,9 @@ pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
     let offsets = if border == raw.len() {
         None
     } else {
-        // A count, then entries + 1 positions counted from the key start;
-        // the last one is not reliable, so the border replaces it.
         let tail = raw.get(border..).unwrap_or_default();
-        let mut offsets_buf = RBuffer::new(tail, 0);
-        let n = usize::try_from(offsets_buf.read_len32("offset count")?)
-            .map_err(|_| Error::malformed("offset count"))?;
-        if n < entries || n.saturating_mul(4) > offsets_buf.remaining() {
-            return Err(Error::malformed(format!(
-                "basket of {entries} entries has {n} entry offsets"
-            )));
-        }
-        let mut offsets = Vec::with_capacity(entries + 1);
-        let mut previous = 0;
-        for raw in offsets_buf.take(entries * 4)?.as_chunks::<4>().0 {
-            let at = usize::try_from(i32::from_be_bytes(*raw))
-                .ok()
-                .and_then(|p| p.checked_sub(key_len))
-                .filter(|&p| p <= border)
-                .ok_or_else(|| Error::malformed("entry offset outside the basket"))?;
-            if at < previous {
-                return Err(Error::malformed("entry offsets go backwards"));
-            }
-            previous = at;
-            offsets.push(at);
-        }
-        offsets.push(border);
-        Some(offsets)
+        let steps = io_bits & GENERATED_OFFSETS != 0;
+        Some(entry_offsets(tail, entries, border, key_len, steps)?)
     };
     let uncompressed = raw.len();
     raw.truncate(border);
@@ -154,6 +135,58 @@ pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
     })
 }
 
+/// Where the entries of a basket start, and where the last one ends, from
+/// what is stored after them. With offsets to be made from counts, but none
+/// here, that is how far each is from the one before (`steps`).
+fn entry_offsets(
+    tail: &[u8],
+    entries: usize,
+    border: usize,
+    key_len: usize,
+    steps: bool,
+) -> Result<Vec<usize>> {
+    // A count, then entries + 1 positions counted from the key start;
+    // the last one is not reliable, so the border replaces it.
+    let mut offsets_buf = RBuffer::new(tail, 0);
+    let n = usize::try_from(offsets_buf.read_len32("offset count")?)
+        .map_err(|_| Error::malformed("offset count"))?;
+    if n < entries || n.saturating_mul(4) > offsets_buf.remaining() {
+        return Err(Error::malformed(format!(
+            "basket of {entries} entries has {n} entry offsets"
+        )));
+    }
+    let mut offsets = Vec::with_capacity(entries + 1);
+    let mut previous = 0_usize;
+    for (i, raw) in offsets_buf
+        .take(entries * 4)?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let at = usize::try_from(i32::from_be_bytes(*raw)).ok();
+        let at = if steps {
+            if i == 0 {
+                Some(0)
+            } else {
+                at.and_then(|step| previous.checked_add(step))
+            }
+        } else {
+            at.and_then(|p| p.checked_sub(key_len))
+        };
+        let at = at
+            .filter(|&p| p <= border)
+            .ok_or_else(|| Error::malformed("entry offset outside the basket"))?;
+        if at < previous {
+            return Err(Error::malformed("entry offsets go backwards"));
+        }
+        previous = at;
+        offsets.push(at);
+    }
+    offsets.push(border);
+    Ok(offsets)
+}
+
 /// Decodes a basket embedded in the tree object (`TBranch::fBaskets`), as
 /// `TBasket::Streamer` writes it: the key with the basket fields, the entry
 /// offsets when entries vary in size, then the buffer (a copy of the key,
@@ -161,55 +194,70 @@ pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
 pub(crate) fn decode_embedded(bytes: &[u8]) -> Result<Basket> {
     // The key of an embedded basket has `fNbytes` 0, so it is not a valid
     // record key: read the fields uproot reads. The basket fields are the
-    // last 19 bytes of the key.
+    // last 19 bytes of the key, or 20 with `fIOBits`, which a negative entry
+    // size announces.
     let mut cursor = RBuffer::new(bytes, 0);
-    cursor.skip(4 + 2 + 4 + 4)?; // fNbytes, version, fObjlen, fDatime
+    cursor.skip(4)?; // fNbytes
+    let large = cursor.read_i16()? > 1000;
+    cursor.skip(4 + 4)?; // fObjlen, fDatime
     let key_len =
         usize::try_from(cursor.read_i16()?).map_err(|_| Error::malformed("negative key length"))?;
-    let fields = key_len
-        .checked_sub(19)
-        .ok_or_else(|| Error::malformed(format!("embedded basket key of {key_len} bytes")))?;
-    cursor.seek(fields)?;
+    cursor.skip(2 + if large { 16 } else { 8 })?; // fCycle, fSeekKey, fSeekPdir
+    for _ in 0..3 {
+        cursor.read_string_bytes()?; // the class, the name and the title
+    }
     cursor.read_i16()?; // TBasket version
     cursor.read_i32()?; // fBufferSize
-    let entry_size = cursor.read_i32()?.unsigned_abs();
+    let entry_size = cursor.read_i32()?;
+    if entry_size < 0 {
+        cursor.read_u8()?; // fIOBits
+    }
+    let entry_size = entry_size.unsigned_abs();
     let entries =
         usize::try_from(cursor.read_len32("fNevBuf")?).map_err(|_| Error::malformed("fNevBuf"))?;
     let last =
         usize::try_from(cursor.read_len32("fLast")?).map_err(|_| Error::malformed("fLast"))?;
+    let flag = cursor.read_u8()?;
+    if cursor.position() > key_len {
+        return Err(Error::malformed(format!(
+            "embedded basket key of {key_len} bytes"
+        )));
+    }
     cursor.seek(key_len)?;
     let entry_size = usize::try_from(entry_size).map_err(|_| Error::malformed("fNevBufSize"))?;
     let border = last
         .checked_sub(key_len)
         .ok_or_else(|| Error::malformed(format!("fLast {last} before the end of the key")))?;
-    let offsets = if entry_size.saturating_mul(entries).saturating_add(key_len) == last {
-        None
-    } else {
-        let n = usize::try_from(cursor.read_len32("offset count")?)
-            .map_err(|_| Error::malformed("offset count"))?;
-        if n < entries || n.saturating_mul(4) > cursor.remaining() {
-            return Err(Error::malformed(format!(
-                "embedded basket of {entries} entries has {n} offsets"
-            )));
-        }
-        let mut offsets = Vec::with_capacity(entries + 1);
-        for i in 0..n {
-            let at = cursor.read_i32()?;
-            if i < entries {
-                let at = usize::try_from(at)
-                    .ok()
-                    .and_then(|p| p.checked_sub(key_len))
-                    .filter(|&p| p <= border)
-                    .ok_or_else(|| Error::malformed("entry offset outside the basket"))?;
-                offsets.push(at);
+    // Offsets that counts make are not stored (64 in the flag).
+    let offsets =
+        if flag >= 64 || entry_size.saturating_mul(entries).saturating_add(key_len) == last {
+            None
+        } else {
+            let n = usize::try_from(cursor.read_len32("offset count")?)
+                .map_err(|_| Error::malformed("offset count"))?;
+            if n < entries || n.saturating_mul(4) > cursor.remaining() {
+                return Err(Error::malformed(format!(
+                    "embedded basket of {entries} entries has {n} offsets"
+                )));
             }
-        }
-        offsets.push(border);
-        if offsets.windows(2).any(|w| matches!(w, [a, b] if a > b)) {
-            return Err(Error::malformed("entry offsets go backwards"));
-        }
-        Some(offsets)
-    };
+            let mut offsets = Vec::with_capacity(entries + 1);
+            for i in 0..n {
+                let at = cursor.read_i32()?;
+                if i < entries {
+                    let at = usize::try_from(at)
+                        .ok()
+                        .and_then(|p| p.checked_sub(key_len))
+                        .filter(|&p| p <= border)
+                        .ok_or_else(|| Error::malformed("entry offset outside the basket"))?;
+                    offsets.push(at);
+                }
+            }
+            offsets.push(border);
+            if offsets.windows(2).any(|w| matches!(w, [a, b] if a > b)) {
+                return Err(Error::malformed("entry offsets go backwards"));
+            }
+            Some(offsets)
+        };
     cursor.skip(key_len)?; // the buffer starts with a copy of the key
     let data = cursor.take(border)?.to_vec();
     Ok(Basket {

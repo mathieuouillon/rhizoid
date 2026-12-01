@@ -64,21 +64,16 @@ fn root_sums(root: &str, file: &Path) -> Readings {
             .output()
             .expect("run root");
         let stdout = String::from_utf8_lossy(&run.stdout);
+        let word = |name: &str| name.replace("%20", " ");
         let mut pending: Option<(usize, String, String)> = None;
         for line in stdout.lines() {
             let parts: Vec<&str> = line.splitn(5, ' ').collect();
             match parts.as_slice() {
                 ["BEGIN", i, tree, branch] => {
-                    pending = Some((
-                        i.parse().unwrap_or(0),
-                        (*tree).to_owned(),
-                        (*branch).to_owned(),
-                    ));
+                    pending = Some((i.parse().unwrap_or(0), (*tree).to_owned(), word(branch)));
                 }
                 [kind @ ("SUM" | "DRAW"), tree, branch, count, sum] => {
-                    let r: &mut Root = out
-                        .entry(((*tree).to_owned(), (*branch).to_owned()))
-                        .or_default();
+                    let r: &mut Root = out.entry(((*tree).to_owned(), word(branch))).or_default();
                     let reading = (count.parse().unwrap_or(0), sum.parse().unwrap_or(f64::NAN));
                     if *kind == "SUM" {
                         pending = None;
@@ -89,12 +84,11 @@ fn root_sums(root: &str, file: &Path) -> Readings {
                 }
                 ["NOREAD", tree, branch] => {
                     pending = None;
-                    out.entry(((*tree).to_owned(), (*branch).to_owned()))
-                        .or_default();
+                    out.entry(((*tree).to_owned(), word(branch))).or_default();
                 }
                 ["SKIP", tree, branch, why @ ..] => {
                     pending = None;
-                    out.entry(((*tree).to_owned(), (*branch).to_owned()))
+                    out.entry(((*tree).to_owned(), word(branch)))
                         .or_default()
                         .skip = Some(why.join(" "));
                 }

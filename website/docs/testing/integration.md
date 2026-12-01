@@ -161,6 +161,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_tree.root` | ROOT, `root_tree.C` | every leaf type |
 | `root_leaflist.root` | ROOT, `root_leaflist.C` | leaf lists |
 | `root_gaps.root` | ROOT, `root_gaps.C` | what is stored as nothing: empty C strings, a branch made after its tree was filled |
+| `root_odd_leaves.root`, `root_odd_objects.root`, `root_odd_layout.root` | ROOT, `root_odd.C` | what ROOT's users write and tests seldom do; not compressed |
 | `root_unsplit.root` | ROOT, `root_unsplit.C` | unsplit objects and collections |
 | `root_loops.root` | ROOT, `root_loops.C` | `TH2Poly` and splines: arrays of objects counted by a member |
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |

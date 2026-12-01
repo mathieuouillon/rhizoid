@@ -22,6 +22,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Any class with a description | yes |
 | Classes with hand-written streamers | ROOT's common ones; others kept as opaque bytes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
+| Unsplit objects of ROOT's classes (`TBranchObject`), `TClonesArray` | yes |
+| Trees saved with baskets still in memory (`AutoSave`) | yes; `merge` and extending refuse them |
 | Arrays of objects counted by a member (`TH2Poly`, `TSpline3`) | yes. Objects that several refer to (a `TH2Poly`'s bins) are written back as copies; `compact` keeps them |
 | Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
 | Strings and collections in split collections | yes |
