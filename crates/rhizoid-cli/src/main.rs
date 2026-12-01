@@ -7,8 +7,9 @@ use std::process::ExitCode;
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use rhizoid_io::columnar::Column;
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::tree::Branch;
-use rhizoid_io::{Array, DynObject, File, Value, WriteOptions};
+use rhizoid_io::{DynObject, File, Value, WriteOptions};
 
 /// Inspect and check CERN ROOT files, local or over HTTP(S).
 #[derive(Debug, Parser)]
@@ -339,7 +340,7 @@ fn describe_field(
     depth: usize,
 ) -> Result<()> {
     let read_as = f
-        .interpretation()
+        .field_type()
         .map_or_else(|e| format!("({e})"), |i| i.to_string());
     writeln!(
         out,
@@ -399,7 +400,7 @@ fn scan(
         let names = if branches.is_empty() {
             nt.fields()
                 .iter()
-                .filter(|f| f.interpretation().is_ok())
+                .filter(|f| f.field_type().is_ok())
                 .map(|f| f.name().to_owned())
                 .collect()
         } else {
@@ -437,7 +438,7 @@ fn branch_row([name, ty, entries, baskets, bytes, disk, title]: [String; 7]) -> 
 }
 
 fn describe(out: &mut impl Write, b: &Branch, depth: usize) -> Result<()> {
-    let ty = match b.interpretation() {
+    let ty = match b.field_type() {
         Ok(i) => i.to_string(),
         Err(_) => format!("({})", b.class_name()),
     };
@@ -457,7 +458,7 @@ fn describe(out: &mut impl Write, b: &Branch, depth: usize) -> Result<()> {
     Ok(())
 }
 
-fn values(a: &Array, range: std::ops::Range<usize>) -> String {
+fn values(a: &Scalars, range: std::ops::Range<usize>) -> String {
     let items: Vec<String> = range
         .filter_map(|i| a.get(i))
         .map(|v| v.to_string())

@@ -269,7 +269,7 @@ fn a_file_is_put_whole_when_it_is_finished() {
 
     let write = |file: &rhizoid_io::FileWriter| -> rhizoid_io::Result<()> {
         file.put("note", &Named::new("note", "sent whole"))?;
-        let options = rhizoid_io::tree::TreeOptions::new().branch_names(["run"]);
+        let options = rhizoid_io::tree::TreeOptions::new().column_names(["run"]);
         let mut tree = file.mkdir("data")?.tree_with::<(i32,)>("events", options)?;
         tree.extend((0..5000).map(|i| (i,)).collect::<Vec<_>>())?;
         tree.finish()

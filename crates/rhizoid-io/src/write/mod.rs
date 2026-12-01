@@ -6,6 +6,7 @@
 //! [`update`] adds to an existing file with one commit point: the file
 //! reads as before until the update is complete.
 
+mod columns;
 mod compact;
 mod scope;
 mod update;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 use rhizoid_source::{FileOffset, WriteAt};
 
+pub use columns::ColumnWriter;
 pub use compact::compact;
 #[cfg(feature = "_fuzz")]
 pub(crate) use compact::copy;
@@ -62,6 +64,22 @@ pub(crate) struct BasketRecord {
     pub(crate) key_len: u16,
     pub(crate) obj_len: u32,
     pub(crate) nbytes: u32,
+}
+
+/// What to do about a tree or an `RNTuple` of the same name that the
+/// directory has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IfExists {
+    /// Refuse (`AlreadyExists`): the default.
+    #[default]
+    Refuse,
+    /// Extend it: the new entries follow its own. It must have the same
+    /// branches or fields.
+    Extend,
+    /// Add these branches to it, for the entries it has: as many must be
+    /// written. An `RNTuple` has no such thing (`Unsupported`).
+    AddBranches,
 }
 
 /// Options for writing.

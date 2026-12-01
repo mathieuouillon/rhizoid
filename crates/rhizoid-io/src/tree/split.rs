@@ -22,7 +22,8 @@ use crate::compress::Compression;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::streamer::{
-    self, Array, DynObject, ElementKind, Encoder, StreamerElement, StreamerInfo, StreamerSet, Value,
+    self, DynObject, ElementKind, Encoder, Scalars, StreamerElement, StreamerInfo, StreamerSet,
+    Value,
 };
 use crate::write::WritableFile;
 
@@ -411,7 +412,7 @@ impl Node {
             (Fill::Member { path, element }, _) => {
                 let (owner, member) = member_of(records, path, element.name())?;
                 if element.type_code() == 6
-                    && let Column::Values(Array::I32(counts)) = member
+                    && let Column::Values(Scalars::I32(counts)) = member
                 {
                     let most = counts.iter().copied().max().unwrap_or(0);
                     self.maximum = self.maximum.max(usize::try_from(most).unwrap_or(0));
@@ -706,9 +707,9 @@ impl Node {
                     Vec::new()
                 }),
             )
-            .with("fBasketBytes", Array::I32(bytes))
-            .with("fBasketEntry", Array::I64(first))
-            .with("fBasketSeek", Array::I64(seeks))
+            .with("fBasketBytes", Scalars::I32(bytes))
+            .with("fBasketEntry", Scalars::I64(first))
+            .with("fBasketSeek", Scalars::I64(seeks))
             .with("fFileName", "")
             .with("fClassName", self.class_name.as_str())
             .with("fParentName", self.parent_name.as_str())
@@ -795,9 +796,9 @@ fn streamed(
 ) -> Result<(Vec<u8>, Starts)> {
     let too_long = || unsupported(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
-        (_, Column::Values(Array::U32(bits))) if el.type_code() == 15 => {
+        (_, Column::Values(Scalars::U32(bits))) if el.type_code() == 15 => {
             let stored = bits.iter().map(|b| b & !HEAP_BITS).collect();
-            Ok((be_bytes(&Array::U32(stored)), Starts::Every(4)))
+            Ok((be_bytes(&Scalars::U32(stored)), Starts::Every(4)))
         }
         (ElementKind::Scalar(scalar), Column::Values(values)) if values.scalar() == *scalar => {
             Ok((be_bytes(values), Starts::Every(scalar.size())))
@@ -811,7 +812,7 @@ fn streamed(
             if values.scalar() == *scalar =>
         {
             let (_, counter) = member_of(owner, &[], count)?;
-            let Column::Values(Array::I32(counts)) = counter else {
+            let Column::Values(Scalars::I32(counts)) = counter else {
                 return Err(unsupported(format!("{count} of another type than `i32`")));
             };
             let all = be_bytes(values);

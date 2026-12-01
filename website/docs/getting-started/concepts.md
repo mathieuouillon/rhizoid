@@ -22,6 +22,22 @@ flowchart LR
     S -. decode .-> O
 ```
 
+## Where names are
+
+`use rhizoid_io::prelude::*;` brings the names most programs use. The others are where
+what they are about is:
+
+| Module | Holds |
+|---|---|
+| `rhizoid_io` | files, trees, `RNTuple`s and chains, writing them, errors |
+| `columnar` | columns, batches of them, and their types |
+| `read` | what reads trees, `RNTuple`s and chains alike: selections, projections, readers |
+| `tree`, `ntuple` | branches and fields, options, row writers |
+| `objects` | histograms, graphs and other objects as data |
+| `streamer` | class descriptions |
+| `io` | byte sources |
+| `asynchronous` | async handles and streams |
+
 ## File, directory, key, cycle
 
 A ROOT file is a small filesystem. It has a root **directory**; directories
@@ -59,7 +75,7 @@ floats), and the values of a column are cut into **pages**.
 
 Reading a branch or a field gives a column:
 
-- **typed**: you name the Rust type (`tree.branch::<f32>("x")`), it is checked
+- **typed**: you name the Rust type (`tree.column::<f32>("x")`), it is checked
   once, and you get a `Vec<f32>`;
 - **untyped**: `tree.read("x", ..)` gives a [`Column`](../reference/types.md#column),
   an enum holding whatever the branch holds.

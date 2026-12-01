@@ -12,7 +12,8 @@ whenever it opens the file.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::tree::{IfExists, TreeOptions};
+use rhizoid_io::IfExists;
+use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{File, Root, WriteOptions};
 
 #[derive(Root)]
@@ -39,7 +40,7 @@ for minute in 0..5_u64 {
 
 let tree = File::open("log.root")?.tree("samples")?;
 assert_eq!(tree.len(), 300);
-let times = tree.branch::<u64>("time")?.read(..)?;
+let times = tree.column::<u64>("time")?.read(..)?;
 assert!(times.windows(2).all(|w| w[0] < w[1]));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

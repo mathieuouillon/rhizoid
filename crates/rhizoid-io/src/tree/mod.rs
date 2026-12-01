@@ -1,4 +1,6 @@
-//! Reading `TTree`s: [`Tree`], [`Branch`], [`BranchReader`].
+//! Trees: [`Tree`], [`Branch`], and what writing one takes
+//! ([`TreeOptions`], [`TreeWriter`]). What reads them is in
+//! [`read`](crate::read).
 //!
 //! The tree object itself is decoded by the dynamic decoder from the
 //! file's class descriptions; this module turns it into branches, basket
@@ -11,8 +13,8 @@
 //! let tree = file.tree("events")?;
 //! assert_eq!(tree.len(), 1001);
 //!
-//! let f32s: Vec<f32> = tree.branch::<f32>("f32")?.read(..)?;
-//! let jets = tree.branch::<Jagged<f32>>("jet_pt")?.read(0..10)?;
+//! let f32s: Vec<f32> = tree.column::<f32>("f32")?.read(..)?;
+//! let jets = tree.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
 //! for (entry, pts) in jets.iter().enumerate() {
 //!     assert_eq!(pts.len(), entry % 4);
 //! }
@@ -20,34 +22,16 @@
 //! ```
 
 mod basket;
-mod chain;
-mod columns;
 mod lists;
 mod objects;
 #[cfg(feature = "_fuzz")]
 pub(crate) use objects::fuzz_build;
-mod select;
 pub(crate) mod split;
 pub(crate) mod write;
 
-pub use chain::{
-    Chain, ChainColumnReader, ChainOf, ChainReader, ChainReaderBuilder, ChainRows, Part,
-    RNTupleChain,
-};
-pub use columns::ColumnWriter;
-#[cfg(feature = "async")]
-pub(crate) use select::read_batch;
-pub use select::{
-    Batch, BatchSize, EntrySelection, Projection, RNTupleReader, RNTupleReaderBuilder, RNTupleRows,
-    Readable, Reader, ReaderBuilder, Rows, SyncReadable, TreeReader, TreeReaderBuilder, TreeRows,
-};
-#[cfg(feature = "async")]
-pub(crate) use select::{Request, check_columns, wanted_of};
-pub(crate) use select::{Wanted, sealed};
-pub use write::{IfExists, TreeOptions, TreeWriter};
+pub use write::{TreeOptions, TreeWriter};
 
 use core::fmt;
-use core::marker::PhantomData;
 use core::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,13 +39,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use self::lists::Lists;
-use crate::columnar::{Column, ColumnType, Interpretation, Strings, extend_array, reserve_array};
+use crate::columnar::{Column, FieldType, Interpretation, Strings, extend_array, reserve_array};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Error, ErrorKind, Result, ResultExt};
 use crate::core::names::instead;
 use crate::file::File;
+use crate::read::EntrySelection;
 use crate::streamer::{
-    self, Array, Decoder, DynObject, ElementKind, OnMismatch, Packing, Scalar, StreamerInfo,
+    self, Decoder, DynObject, ElementKind, OnMismatch, Packing, Scalar, Scalars, StreamerInfo,
     StreamerSet, Value,
 };
 
@@ -515,8 +500,8 @@ fn i64_array(obj: &DynObject, name: &str) -> Result<Vec<i64>> {
         Some(Value::Array(a)) => (0..a.len())
             .map(|i| {
                 match a {
-                    Array::I32(v) => v.get(i).map(|&x| i64::from(x)),
-                    Array::I64(v) => v.get(i).copied(),
+                    Scalars::I32(v) => v.get(i).map(|&x| i64::from(x)),
+                    Scalars::I64(v) => v.get(i).copied(),
                     _ => None,
                 }
                 .ok_or_else(|| Error::malformed(format!("{name} is not an integer array")))
@@ -996,18 +981,31 @@ impl Branch {
         self.zip_bytes
     }
 
-    /// How the values are laid out.
+    /// What an entry holds, as the type of a [row](crate::Row)'s field:
+    /// [`FieldType::Any`] for an object, or a collection of objects, that
+    /// its class describes (ask for a [`Value`], or a type that derives
+    /// [`Root`](trait@crate::Root)).
     ///
     /// # Errors
     ///
-    /// `Unsupported` for branches this version cannot read, saying why.
-    pub fn interpretation(&self) -> Result<&Interpretation> {
+    /// `Unsupported` for branches this version cannot read, saying why, and
+    /// for those that only group others.
+    pub fn field_type(&self) -> Result<FieldType> {
+        let own = self.interpretation()?;
+        Ok(match Lists::of(&self.codec) {
+            Some(lists) => lists.field_type(),
+            None => own.field_type(),
+        })
+    }
+
+    /// How the values are laid out.
+    pub(crate) fn interpretation(&self) -> Result<&Interpretation> {
         self.interpretation
             .as_ref()
             .map_err(|why| Error::new(ErrorKind::Unsupported, why.clone()))
     }
 
-    fn readable(&self) -> Vec<&Branch> {
+    pub(crate) fn readable(&self) -> Vec<&Branch> {
         let mut out: Vec<&Branch> = if self.interpretation.is_ok() {
             vec![self]
         } else {
@@ -1255,7 +1253,7 @@ impl Tree {
         }
     }
 
-    fn branch_or_err(&self, name: &str) -> Result<&Branch> {
+    pub(crate) fn branch_or_err(&self, name: &str) -> Result<&Branch> {
         self.find_branch(name).ok_or_else(|| self.no_branch(name))
     }
 
@@ -1279,34 +1277,12 @@ impl Tree {
         )
     }
 
-    /// Opens a branch for typed reading. The type is checked here, once.
-    ///
-    /// # Errors
-    ///
-    /// `NotFound`; `Unsupported` for branches this version cannot read;
-    /// `TypeMismatch` if `T` does not match the branch.
-    pub fn branch<T: ColumnType>(&self, name: &str) -> Result<BranchReader<'_, T>> {
-        let branch = self.branch_or_err(name)?;
-        let i = branch.interpretation()?;
-        if !T::accepts(i) {
-            return Err(Error::new(
-                ErrorKind::TypeMismatch,
-                format!("branch `{name}` holds {i}, not {}", T::describe()),
-            ));
-        }
-        Ok(BranchReader {
-            tree: self,
-            branch,
-            _type: PhantomData,
-        })
-    }
-
     /// Reads a branch over a selection of entries (`..`, `0..1000`, an
     /// [`EntrySelection`]), without naming its type.
     ///
     /// # Errors
     ///
-    /// As [`Tree::branch`], plus `InvalidInput` for a selection outside the
+    /// As [`Tree::column`], plus `InvalidInput` for a selection outside the
     /// branch, and read, decompression and format errors.
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let branch = self.branch_or_err(name)?;
@@ -1314,7 +1290,11 @@ impl Tree {
     }
 
     /// The entries of a branch selected.
-    fn runs(&self, branch: &Branch, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
+    pub(crate) fn runs(
+        &self,
+        branch: &Branch,
+        selection: &EntrySelection,
+    ) -> Result<Vec<Range<u64>>> {
         selection.resolve(branch.entries).map_err(|e| {
             e.with_context(Context::Key(format!("{}:{}", self.inner.path, branch.name)))
         })
@@ -1571,14 +1551,14 @@ impl Tree {
             };
         }
         match &counts {
-            Array::I8(v) => walk!(v),
-            Array::U8(v) => walk!(v),
-            Array::I16(v) => walk!(v),
-            Array::U16(v) => walk!(v),
-            Array::I32(v) => walk!(v),
-            Array::U32(v) => walk!(v),
-            Array::I64(v) => walk!(v),
-            Array::U64(v) => walk!(v),
+            Scalars::I8(v) => walk!(v),
+            Scalars::U8(v) => walk!(v),
+            Scalars::I16(v) => walk!(v),
+            Scalars::U16(v) => walk!(v),
+            Scalars::I32(v) => walk!(v),
+            Scalars::U32(v) => walk!(v),
+            Scalars::I64(v) => walk!(v),
+            Scalars::U64(v) => walk!(v),
             _ => ok = false,
         }
         if !ok {
@@ -1588,44 +1568,6 @@ impl Tree {
         }
         basket.offsets = Some(offsets);
         Ok(())
-    }
-}
-
-/// Reads one branch as `T`; made by [`Tree::branch`].
-pub struct BranchReader<'t, T> {
-    tree: &'t Tree,
-    branch: &'t Branch,
-    _type: PhantomData<fn() -> T>,
-}
-
-impl<T> fmt::Debug for BranchReader<'_, T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BranchReader")
-            .field("branch", &self.branch.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<T: ColumnType> BranchReader<'_, T> {
-    /// Reads a selection of entries: `..` for all of them, a range, or an
-    /// [`EntrySelection`].
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` for a selection outside the branch; read,
-    /// decompression and format errors.
-    pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        let runs = self.tree.runs(self.branch, &selection.into())?;
-        T::from_column(if T::VALUES {
-            self.tree.read_values(self.branch, &runs)?
-        } else {
-            self.tree.read_runs(self.branch, &runs)?
-        })
-    }
-
-    /// The branch read.
-    pub fn branch(&self) -> &Branch {
-        self.branch
     }
 }
 
@@ -1726,13 +1668,13 @@ enum Kind {
     Values {
         scalar: Scalar,
         len: usize,
-        values: Option<Array>,
+        values: Option<Scalars>,
     },
     Jagged {
         scalar: Scalar,
         inner: usize,
         offsets: Vec<usize>,
-        values: Option<Array>,
+        values: Option<Scalars>,
     },
     Strings {
         bytes: Vec<u8>,
@@ -1801,7 +1743,7 @@ impl Builder {
         }
     }
 
-    fn append(slot: &mut Option<Array>, a: Array) -> Result<()> {
+    fn append(slot: &mut Option<Scalars>, a: Scalars) -> Result<()> {
         if let Some(dst) = slot {
             return extend_array(dst, a);
         }
@@ -1950,7 +1892,7 @@ fn push_values(
     entries: Range<usize>,
     scalar: Scalar,
     len: usize,
-    values: &mut Option<Array>,
+    values: &mut Option<Scalars>,
 ) -> Result<()> {
     let n = entries.len() * len;
     let bytes = if basket.offsets.is_some() {
@@ -1980,7 +1922,7 @@ fn push_jagged(
     scalar: Scalar,
     inner: usize,
     offsets: &mut Vec<usize>,
-    values: &mut Option<Array>,
+    values: &mut Option<Scalars>,
 ) -> Result<()> {
     let size = scalar.size();
     let element = size * inner;
@@ -2061,7 +2003,7 @@ fn push_bits(
     basket: &basket::Basket,
     entries: Range<usize>,
     offsets: &mut Vec<usize>,
-    values: &mut Option<Array>,
+    values: &mut Option<Scalars>,
 ) -> Result<()> {
     let mut out = Vec::new();
     let mut total = offsets.last().copied().unwrap_or(0);
@@ -2077,7 +2019,7 @@ fn push_bits(
         }
         offsets.push(total);
     }
-    Builder::append(values, Array::U32(out))
+    Builder::append(values, Scalars::U32(out))
 }
 
 /// The parsed type of a codec that has one.

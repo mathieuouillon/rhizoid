@@ -19,6 +19,7 @@ About three and a half minutes.
 | `wasm` | clippy, build and tests under Node |
 | `supply-chain` | licences and advisories of every dependency (`cargo-deny`) |
 | `semver` | no breaking change since the last tag (`cargo-semver-checks`) |
+| `package` | every crate packages, and builds as it would be published |
 | `docs` (its own workflow) | this site builds, with broken links as errors, and is published from `main` |
 
 ## Every night

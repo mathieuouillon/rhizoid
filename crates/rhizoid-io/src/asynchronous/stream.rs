@@ -9,13 +9,15 @@ use core::task::{Context, Poll, ready};
 use std::sync::Arc;
 
 use futures_core::Stream;
-use rhizoid_source::{AsyncReadAt, FileOffset};
+use rhizoid_source::FileOffset;
 
 use super::{AsyncRNTuple, AsyncSource, AsyncTree, MAX_ROUNDS, Prefetched, normalize, within};
+use crate::columnar::Batch;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::element::{Row, TupleRow, rows_of};
 use crate::ntuple::RNTuple;
-use crate::tree::{Batch, Readable, ReaderBuilder, Request, SyncReadable, Tree, read_batch};
+use crate::read::{Readable, ReaderBuilder, Request, SyncReadable, read_batch};
+use crate::tree::Tree;
 
 /// An async handle a [`BatchStream`] reads: [`AsyncTree`] or
 /// [`AsyncRNTuple`]. Sealed; its items are internal.
@@ -44,12 +46,6 @@ impl<S: AsyncSource> AsyncReadable for AsyncRNTuple<S> {
     }
 }
 
-/// The batches of an [`AsyncTree`].
-pub type TreeStream<S = Arc<dyn AsyncReadAt>> = BatchStream<AsyncTree<S>>;
-
-/// The batches of an [`AsyncRNTuple`].
-pub type RNTupleStream<S = Arc<dyn AsyncReadAt>> = BatchStream<AsyncRNTuple<S>>;
-
 impl<S: AsyncSource> ReaderBuilder<AsyncTree<S>> {
     /// The reader: a [`Stream`] of batches, each fetched in one request
     /// and then decoded.
@@ -57,7 +53,7 @@ impl<S: AsyncSource> ReaderBuilder<AsyncTree<S>> {
     /// # Errors
     ///
     /// The error of the first step of the builder that failed.
-    pub fn build(self) -> Result<TreeStream<S>> {
+    pub fn build(self) -> Result<BatchStream<AsyncTree<S>>> {
         Ok(BatchStream::new(self.checked()?))
     }
 
@@ -88,7 +84,7 @@ impl<S: AsyncSource> ReaderBuilder<AsyncRNTuple<S>> {
     /// # Errors
     ///
     /// The error of the first step of the builder that failed.
-    pub fn build(self) -> Result<RNTupleStream<S>> {
+    pub fn build(self) -> Result<BatchStream<AsyncRNTuple<S>>> {
         Ok(BatchStream::new(self.checked()?))
     }
 

@@ -67,7 +67,7 @@ use rhizoid_io::File;
 use rhizoid_io::ntuple::Field;
 
 fn show(field: &Field<'_>, depth: usize) {
-    let read_as = field.interpretation().map_or_else(|e| e.to_string(), |i| i.to_string());
+    let read_as = field.field_type().map_or_else(|e| e.to_string(), |ty| ty.to_string());
     println!("{:depth$}{}: {} -> {read_as}", "", field.name(), field.type_name());
     for child in field.fields() {
         show(&child, depth + 2);
@@ -99,8 +99,8 @@ use rhizoid_io::{File, Root};
 let nt = File::open("nt.root")?.rntuple("events")?;
 
 // A field, typed and checked once.
-let x: Vec<f64> = nt.field::<f64>("x")?.read(..)?;
-let jets = nt.field::<Jagged<f32>>("jet_pt")?.read(0..10)?;
+let x: Vec<f64> = nt.column::<f64>("x")?.read(..)?;
+let jets = nt.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
 
 // A field, untyped.
 let ids = nt.read("ids", 0..10)?;

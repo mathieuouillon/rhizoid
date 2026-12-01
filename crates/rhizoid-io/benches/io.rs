@@ -112,12 +112,12 @@ fn read(c: &mut Criterion) {
         if *name == "rntuple" {
             let nt = file.rntuple("events").expect("rntuple");
             g.bench_function(BenchmarkId::new("f32", name), |b| {
-                b.iter(|| black_box(nt.field::<f32>("x").expect("x").read(..).expect("read")));
+                b.iter(|| black_box(nt.column::<f32>("x").expect("x").read(..).expect("read")));
             });
             g.bench_function(BenchmarkId::new("jagged_f32", name), |b| {
                 b.iter(|| {
                     black_box(
-                        nt.field::<Jagged<f32>>("pt")
+                        nt.column::<Jagged<f32>>("pt")
                             .expect("pt")
                             .read(..)
                             .expect("read"),
@@ -127,15 +127,15 @@ fn read(c: &mut Criterion) {
         } else {
             let t = file.tree("events").expect("tree");
             g.bench_function(BenchmarkId::new("f32", name), |b| {
-                b.iter(|| black_box(t.branch::<f32>("x").expect("x").read(..).expect("read")));
+                b.iter(|| black_box(t.column::<f32>("x").expect("x").read(..).expect("read")));
             });
             g.bench_function(BenchmarkId::new("i32", name), |b| {
-                b.iter(|| black_box(t.branch::<i32>("id").expect("id").read(..).expect("read")));
+                b.iter(|| black_box(t.column::<i32>("id").expect("id").read(..).expect("read")));
             });
             g.bench_function(BenchmarkId::new("jagged_f32", name), |b| {
                 b.iter(|| {
                     black_box(
-                        t.branch::<Jagged<f32>>("pt")
+                        t.column::<Jagged<f32>>("pt")
                             .expect("pt")
                             .read(..)
                             .expect("read"),

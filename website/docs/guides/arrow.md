@@ -15,7 +15,7 @@ arrays and record batches, to hand to DataFusion, Polars, Parquet or Python.
 use arrow_array::RecordBatch;
 use rhizoid_arrow::TreeExt;
 use rhizoid_io::File;
-use rhizoid_io::tree::BatchSize;
+use rhizoid_io::read::BatchSize;
 
 let tree = File::open("events.root")?.tree("events")?;
 let mut rows = 0;
@@ -92,7 +92,7 @@ the three:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data/uproot_rntuple.root"), "nt.root")?;
 use rhizoid_arrow::RNTupleExt;
-use rhizoid_io::tree::BatchSize;
+use rhizoid_io::read::BatchSize;
 
 let nt = rhizoid_io::File::open("nt.root")?.rntuple("events")?;
 let mut rows = 0;

@@ -180,7 +180,7 @@ let first = tree.rows::<Event>()?.next().expect("an entry")?;
 assert_eq!(first.hits, [hit(1), hit(2)]);
 
 // Or one member, without reading the others.
-let ids = tree.branch::<Jagged<i32>>("hits.fId")?.read(..)?;
+let ids = tree.column::<Jagged<i32>>("hits.fId")?.read(..)?;
 assert_eq!(ids.get(0), Some(&[1, 2][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -228,8 +228,8 @@ let nt = File::open("hits.root")?.rntuple("events")?;
 assert_eq!(nt.rows::<Event>()?.next().expect("an entry")?, event);
 
 // One member, without reading the others.
-assert_eq!(nt.field::<i32>("best.fId")?.read(..)?, [7]);
-let ids = nt.field::<Jagged<i32>>("hits._0.fId")?.read(..)?;
+assert_eq!(nt.column::<i32>("best.fId")?.read(..)?, [7]);
+let ids = nt.column::<Jagged<i32>>("hits._0.fId")?.read(..)?;
 assert_eq!(ids.get(0), Some(&[1, 2][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -289,7 +289,7 @@ let back = nt.rows::<Event>()?.collect::<rhizoid_io::Result<Vec<_>>>()?;
 assert_eq!(back, events);
 
 // Without the enum, an entry reads as what it holds.
-let held = nt.field::<Value>("seed")?.read(..)?;
+let held = nt.column::<Value>("seed")?.read(..)?;
 assert_eq!(held[0], Value::F32(0.5));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

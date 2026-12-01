@@ -11,7 +11,7 @@ use super::frame::{
     self, ClassMap, MEMBER_WISE, OnMismatch, Tag, read_header, read_tag, read_tobject,
 };
 use super::info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet};
-use super::value::{Array, DynObject, Value};
+use super::value::{DynObject, Scalars, Value};
 
 /// Objects and collections nested deeper than this are refused (untrusted
 /// input).
@@ -1153,7 +1153,7 @@ pub(super) fn read_packed(r: &mut RBuffer<'_>, p: Packing) -> Result<f64> {
 }
 
 /// Reads `n` values, checking first that they fit in what is left.
-pub(crate) fn read_array(r: &mut RBuffer<'_>, s: Scalar, n: usize) -> Result<Array> {
+pub(crate) fn read_array(r: &mut RBuffer<'_>, s: Scalar, n: usize) -> Result<Scalars> {
     let mut a = super::empty_array(s);
     read_array_into(r, s, n, &mut a)?;
     Ok(a)
@@ -1164,7 +1164,7 @@ pub(crate) fn read_array_into(
     r: &mut RBuffer<'_>,
     scalar: Scalar,
     n: usize,
-    dst: &mut Array,
+    dst: &mut Scalars,
 ) -> Result<()> {
     if n.checked_mul(scalar.size())
         .is_none_or(|b| b > r.remaining())
@@ -1188,24 +1188,24 @@ pub(crate) fn read_array_into(
         }};
     }
     match (scalar, dst) {
-        (Scalar::Bool, Array::Bool(v)) => v.extend(r.take(n)?.iter().map(|&b| b != 0)),
-        (Scalar::I8, Array::I8(v)) => chunks!(v, i8),
-        (Scalar::U8, Array::U8(v)) => v.extend_from_slice(r.take(n)?),
-        (Scalar::I16, Array::I16(v)) => chunks!(v, i16),
-        (Scalar::U16, Array::U16(v)) => chunks!(v, u16),
-        (Scalar::I32, Array::I32(v)) => chunks!(v, i32),
-        (Scalar::U32, Array::U32(v)) => chunks!(v, u32),
-        (Scalar::I64, Array::I64(v)) => chunks!(v, i64),
-        (Scalar::U64, Array::U64(v)) => chunks!(v, u64),
-        (Scalar::F32, Array::F32(v)) => chunks!(v, f32),
-        (Scalar::F64, Array::F64(v)) => chunks!(v, f64),
-        (Scalar::Float16(p), Array::F32(v)) => {
+        (Scalar::Bool, Scalars::Bool(v)) => v.extend(r.take(n)?.iter().map(|&b| b != 0)),
+        (Scalar::I8, Scalars::I8(v)) => chunks!(v, i8),
+        (Scalar::U8, Scalars::U8(v)) => v.extend_from_slice(r.take(n)?),
+        (Scalar::I16, Scalars::I16(v)) => chunks!(v, i16),
+        (Scalar::U16, Scalars::U16(v)) => chunks!(v, u16),
+        (Scalar::I32, Scalars::I32(v)) => chunks!(v, i32),
+        (Scalar::U32, Scalars::U32(v)) => chunks!(v, u32),
+        (Scalar::I64, Scalars::I64(v)) => chunks!(v, i64),
+        (Scalar::U64, Scalars::U64(v)) => chunks!(v, u64),
+        (Scalar::F32, Scalars::F32(v)) => chunks!(v, f32),
+        (Scalar::F64, Scalars::F64(v)) => chunks!(v, f64),
+        (Scalar::Float16(p), Scalars::F32(v)) => {
             v.reserve(n);
             for _ in 0..n {
                 v.push(narrow(read_packed(r, p)?));
             }
         }
-        (Scalar::Double32(p), Array::F64(v)) => {
+        (Scalar::Double32(p), Scalars::F64(v)) => {
             v.reserve(n);
             for _ in 0..n {
                 v.push(read_packed(r, p)?);
@@ -1577,7 +1577,7 @@ mod tests {
         let bytes = |v: &Value| weight(v).bytes;
         assert_eq!(bytes(&Value::I8(1)), value);
         assert_eq!(bytes(&Value::String("four".to_owned())), value + 4);
-        assert_eq!(bytes(&Value::Array(Array::U8(vec![0; 5]))), value + 40);
+        assert_eq!(bytes(&Value::Array(Scalars::U8(vec![0; 5]))), value + 40);
         let opaque = Value::Opaque {
             class: "Class".to_owned(),
             bytes: vec![0; 7],

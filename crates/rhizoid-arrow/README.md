@@ -8,7 +8,7 @@ size.
 ```rust
 use rhizoid_arrow::TreeExt;
 use rhizoid_io::Root;
-use rhizoid_io::tree::BatchSize;
+use rhizoid_io::read::BatchSize;
 # let dir = std::env::temp_dir().join(format!("rhizoid-arrow-readme-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("events.root");

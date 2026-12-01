@@ -1,4 +1,6 @@
-//! Reading `RNTuple`s: [`RNTuple`], [`Field`], [`FieldReader`].
+//! `RNTuple`s: [`RNTuple`], [`Field`], and what writing one takes
+//! ([`RNTupleOptions`], [`RNTupleWriter`]). What reads them is in
+//! [`read`](crate::read).
 //!
 //! An `RNTuple` stored in a ROOT file is found by its anchor key
 //! (`ROOT::RNTuple`); the anchor points at the header and footer
@@ -6,7 +8,7 @@
 //!
 //! Fields of simple types read into the same [`Column`]s as `TTree`
 //! branches (scalars, fixed arrays, `std::vector`/`RVec` of scalars,
-//! strings), typed with the same [`ColumnType`]s; every other field
+//! strings), typed with the same [`ColumnType`](crate::columnar::ColumnType)s; every other field
 //! (records, nested collections, variants, tuples, …) reads as one
 //! [`Value`] per entry.
 //!
@@ -15,8 +17,8 @@
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_rntuple.root");
 //! let file = rhizoid_io::File::open(path)?;
 //! let ntuple = file.rntuple("events")?;
-//! let x: Vec<f64> = ntuple.field::<f64>("x")?.read(..)?;
-//! let jets = ntuple.field::<Jagged<f32>>("jet_pt")?.read(0..10)?;
+//! let x: Vec<f64> = ntuple.column::<f64>("x")?.read(..)?;
+//! let jets = ntuple.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
 //! assert_eq!(x.len(), usize::try_from(ntuple.len()).unwrap_or_default());
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
@@ -25,30 +27,23 @@ pub(crate) mod format;
 mod pages;
 pub(crate) mod write;
 
-/// The readers of an `RNTuple`, shared with trees (defined in [`tree`](crate::tree)).
-pub use crate::tree::{
-    EntrySelection, IfExists, Projection, RNTupleChain, RNTupleReader, RNTupleReaderBuilder,
-    RNTupleRows,
-};
 pub use write::{RNTupleOptions, RNTupleWriter};
 
 use core::cell::Cell;
 use core::fmt;
-use core::marker::PhantomData;
 use core::ops::Range;
 use std::sync::Arc;
 
 use rhizoid_source::FileOffset;
 
-use crate::columnar::{Column, ColumnType, Interpretation, Strings, extend_array};
+use crate::columnar::{Column, FieldType, Interpretation, Record, Strings, extend_array};
 use crate::compress;
 use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::instead;
 use crate::file::File;
-use crate::streamer::{self, Array, Scalar, Value};
-use crate::tree::Wanted;
+use crate::read::{EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, sealed};
+use crate::streamer::{self, Scalar, Scalars, Value};
 use crate::tree::{PRINTED_DEPTH, write_table};
-use crate::tree::{Readable, ReaderBuilder, SyncReadable, sealed};
 use rhizoid_source::ReadAt;
 
 use format::{COLLECTION, Cluster, ColumnRecord, FieldRecord, LEAF, RECORD, STREAMER, VARIANT};
@@ -349,6 +344,76 @@ impl Model {
             .find_map(|&c| cl.columns.get(usize::try_from(c).ok()?)?.first_element)
     }
 
+    /// The type of a field; `Any` for what cannot be read.
+    fn field_type(&self, f: u32) -> FieldType {
+        let rec = self.fields.get(usize::try_from(f).unwrap_or(usize::MAX));
+        let class = rec.map_or("", |r| r.type_name.as_str());
+        let of = |child: u32| Box::new(self.field_type(child));
+        let array = |n: u64, item| FieldType::Array {
+            len: usize::try_from(n).unwrap_or(usize::MAX),
+            item,
+        };
+        match self.kind_of(f) {
+            Kind::Scalar { scalar, .. } => FieldType::Scalar(*scalar),
+            Kind::Fixed { scalar, n, .. } => array(*n, Box::new(FieldType::Scalar(*scalar))),
+            Kind::Repeated { child, n } => array(*n, of(*child)),
+            Kind::Text { .. } => FieldType::String,
+            Kind::Collection { children, .. } => {
+                let item = match children.as_slice() {
+                    [child] => of(*child),
+                    children => Box::new(self.record_type("", children)),
+                };
+                let template = class.split('<').next().unwrap_or_default();
+                match (template.trim_start_matches("std::"), *item) {
+                    ("optional", item) => FieldType::Optional(Box::new(item)),
+                    (set @ ("set" | "unordered_set"), item) => FieldType::Set {
+                        item: Box::new(item),
+                        ordered: set == "set",
+                    },
+                    (map @ ("map" | "unordered_map"), FieldType::Tuple(pair)) => {
+                        match <[FieldType; 2]>::try_from(pair) {
+                            Ok([key, value]) => FieldType::Map {
+                                key: Box::new(key),
+                                value: Box::new(value),
+                                ordered: map == "map",
+                            },
+                            Err(items) => FieldType::Vec(Box::new(FieldType::Tuple(items))),
+                        }
+                    }
+                    (_, item) => FieldType::Vec(Box::new(item)),
+                }
+            }
+            Kind::Record { children } => self.record_type(class, children),
+            Kind::Variant { alternatives, .. } => {
+                FieldType::Variant(alternatives.iter().map(|&c| self.field_type(c)).collect())
+            }
+            Kind::Cardinality { wide, .. } => {
+                FieldType::Scalar(if *wide { Scalar::U64 } else { Scalar::U32 })
+            }
+            Kind::Transparent { child } => self.field_type(*child),
+            Kind::Streamed { .. } | Kind::Unsupported(_) => FieldType::Any,
+        }
+    }
+
+    /// The type of a record of a class: of a pair or a tuple, a tuple.
+    fn record_type(&self, class: &str, children: &[u32]) -> FieldType {
+        if class.starts_with("std::pair<") || class.starts_with("std::tuple<") {
+            return FieldType::Tuple(children.iter().map(|&c| self.field_type(c)).collect());
+        }
+        let mut record = Record::new(class);
+        for &child in children {
+            let ty = self.field_type(child);
+            let at = usize::try_from(child).unwrap_or(usize::MAX);
+            let name = self.fields.get(at).map_or("", |r| r.name.as_str());
+            record = match ty {
+                ty if name.starts_with(":_") => record.base(ty),
+                FieldType::String => record.std_string(name),
+                ty => record.member(name, ty),
+            };
+        }
+        FieldType::Record(record)
+    }
+
     fn interpretation(&self, f: u32) -> Result<Interpretation> {
         let rec = self.fields.get(usize::try_from(f).unwrap_or(usize::MAX));
         let class = || rec.map_or_else(String::new, |r| r.type_name.clone());
@@ -499,7 +564,7 @@ impl Readable for RNTuple {
     fn every_column(&self) -> Vec<String> {
         self.fields()
             .iter()
-            .filter(|f| f.interpretation().is_ok())
+            .filter(|f| f.field_type().is_ok())
             .map(|f| f.name().to_owned())
             .collect()
     }
@@ -538,28 +603,28 @@ struct Segment {
     data: Decoded,
 }
 
-fn zeros(s: Scalar, n: usize) -> Array {
+fn zeros(s: Scalar, n: usize) -> Scalars {
     match s {
-        Scalar::Bool => Array::Bool(vec![false; n]),
-        Scalar::I8 => Array::I8(vec![0; n]),
-        Scalar::U8 => Array::U8(vec![0; n]),
-        Scalar::I16 => Array::I16(vec![0; n]),
-        Scalar::U16 => Array::U16(vec![0; n]),
-        Scalar::I32 => Array::I32(vec![0; n]),
-        Scalar::U32 => Array::U32(vec![0; n]),
-        Scalar::I64 => Array::I64(vec![0; n]),
-        Scalar::U64 => Array::U64(vec![0; n]),
-        Scalar::F32 | Scalar::Float16(_) => Array::F32(vec![0.0; n]),
-        _ => Array::F64(vec![0.0; n]),
+        Scalar::Bool => Scalars::Bool(vec![false; n]),
+        Scalar::I8 => Scalars::I8(vec![0; n]),
+        Scalar::U8 => Scalars::U8(vec![0; n]),
+        Scalar::I16 => Scalars::I16(vec![0; n]),
+        Scalar::U16 => Scalars::U16(vec![0; n]),
+        Scalar::I32 => Scalars::I32(vec![0; n]),
+        Scalar::U32 => Scalars::U32(vec![0; n]),
+        Scalar::I64 => Scalars::I64(vec![0; n]),
+        Scalar::U64 => Scalars::U64(vec![0; n]),
+        Scalar::F32 | Scalar::Float16(_) => Scalars::F32(vec![0.0; n]),
+        _ => Scalars::F64(vec![0.0; n]),
     }
 }
 
 /// `a[r]` as a new array.
-pub(crate) fn slice(a: &Array, r: Range<usize>) -> Array {
+pub(crate) fn slice(a: &Scalars, r: Range<usize>) -> Scalars {
     macro_rules! s {
         ($($v:ident),*) => {
             match a {
-                $(Array::$v(v) => Array::$v(v.get(r).unwrap_or_default().to_vec()),)*
+                $(Scalars::$v(v) => Scalars::$v(v.get(r).unwrap_or_default().to_vec()),)*
             }
         };
     }
@@ -717,7 +782,7 @@ impl RNTuple {
 
     /// A reader of every readable top-level field over every entry, one
     /// batch per cluster; narrow it with the builder's methods.
-    pub fn reader(&self) -> RNTupleReaderBuilder {
+    pub fn reader(&self) -> ReaderBuilder<Self> {
         ReaderBuilder::new(self.clone())
     }
 
@@ -976,33 +1041,11 @@ impl RNTuple {
         })
     }
 
-    /// Opens a field for typed reading; the type is checked here, once.
-    ///
-    /// # Errors
-    ///
-    /// `NotFound`; `Unsupported` for fields this version cannot read;
-    /// `TypeMismatch` if `T` does not match the field.
-    pub fn field<T: ColumnType>(&self, path: &str) -> Result<FieldReader<'_, T>> {
-        let target = self.target(path)?;
-        let i = self.interpretation_at(&target)?;
-        if !T::accepts(&i) {
-            return Err(Error::new(
-                ErrorKind::TypeMismatch,
-                format!("field `{path}` holds {i}, not {}", T::describe()),
-            ));
-        }
-        Ok(FieldReader {
-            ntuple: self,
-            target,
-            _type: PhantomData,
-        })
-    }
-
     /// Reads a field over a selection of entries, without naming its type.
     ///
     /// # Errors
     ///
-    /// As [`RNTuple::field`], plus `InvalidInput` for a selection outside
+    /// As [`RNTuple::column`], plus `InvalidInput` for a selection outside
     /// the `RNTuple`, and read, decompression and format errors.
     pub fn read(&self, path: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let target = self.target(path)?;
@@ -1170,7 +1213,7 @@ impl Reading<'_> {
 
     /// The values of a column over `range`; elements in no page (a column
     /// added after them) read as zero.
-    fn values_of(&self, alts: &[u32], range: &Range<u64>) -> Result<Array> {
+    fn values_of(&self, alts: &[u32], range: &Range<u64>) -> Result<Scalars> {
         let m = &self.inner.model;
         let scalar = alts
             .first()
@@ -1196,8 +1239,8 @@ impl Reading<'_> {
             extend_array(
                 &mut out,
                 match (scalar, part) {
-                    (Scalar::F64, Array::F32(v)) => {
-                        Array::F64(v.into_iter().map(f64::from).collect())
+                    (Scalar::F64, Scalars::F32(v)) => {
+                        Scalars::F64(v.into_iter().map(f64::from).collect())
                     }
                     (_, part) => part,
                 },
@@ -1387,9 +1430,9 @@ impl Reading<'_> {
             Kind::Cardinality { index, wide } => {
                 let counts = self.counts(index, &range)?;
                 Column::Values(if *wide {
-                    Array::U64(counts)
+                    Scalars::U64(counts)
                 } else {
-                    Array::U32(
+                    Scalars::U32(
                         counts
                             .into_iter()
                             .map(|c| u32::try_from(c).unwrap_or(u32::MAX))
@@ -1482,7 +1525,7 @@ impl Reading<'_> {
             range,
         )?;
         let end = ends.last().copied().unwrap_or(start);
-        let Array::U8(data) = self.values_of(bytes, &(start..end))? else {
+        let Scalars::U8(data) = self.values_of(bytes, &(start..end))? else {
             return Err(Error::malformed("streamed bytes of another type"));
         };
         // The values first, then what the objects decode to: the decoder
@@ -1521,7 +1564,7 @@ impl Reading<'_> {
             range,
         )?;
         let end = ends.last().copied().unwrap_or(start);
-        let Array::U8(bytes) = self.values_of(chars, &(start..end))? else {
+        let Scalars::U8(bytes) = self.values_of(chars, &(start..end))? else {
             return Err(Error::malformed("string characters of another type"));
         };
         let ends = ends
@@ -1537,7 +1580,7 @@ impl Reading<'_> {
         let mut out: Vec<Offsets> = Vec::new();
         let mut next = 0;
         for seg in self.segments(index, range)? {
-            let Decoded::Values(Array::U64(values)) = seg.data else {
+            let Decoded::Values(Scalars::U64(values)) = seg.data else {
                 return Err(Error::malformed("an offset column of another type"));
             };
             let end = seg.start + u64::try_from(values.len()).unwrap_or(0);
@@ -1664,7 +1707,7 @@ impl fmt::Display for Field<'_> {
 impl Field<'_> {
     /// The type to ask for to read it, or why it cannot be read.
     fn reads_as(&self) -> String {
-        match self.interpretation() {
+        match self.ntuple.inner.model.interpretation(self.id) {
             Ok(i) => i.to_string(),
             Err(why) => format!("({why})"),
         }
@@ -1722,44 +1765,16 @@ impl<'a> Field<'a> {
             .unwrap_or_default()
     }
 
-    /// How the values are laid out.
+    /// What an element of the field holds, as the type of a
+    /// [row](crate::Row)'s field, to any depth.
     ///
     /// # Errors
     ///
     /// `Unsupported` for fields this version cannot read, saying why.
-    pub fn interpretation(&self) -> Result<Interpretation> {
-        self.ntuple.inner.model.interpretation(self.id)
-    }
-}
-
-/// Reads one field as `T`; made by [`RNTuple::field`].
-pub struct FieldReader<'a, T> {
-    ntuple: &'a RNTuple,
-    target: Target,
-    _type: PhantomData<fn() -> T>,
-}
-
-impl<T> fmt::Debug for FieldReader<'_, T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FieldReader")
-            .field("field", &self.target.id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<T: ColumnType> FieldReader<'_, T> {
-    /// Reads a selection of entries: `..`, a range, or an
-    /// [`EntrySelection`].
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` for a selection outside the `RNTuple`; read,
-    /// decompression and format errors.
-    pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        let column = self
-            .ntuple
-            .read_field(&self.target, &selection.into(), T::VALUES)?;
-        T::from_column(column)
+    pub fn field_type(&self) -> Result<FieldType> {
+        let model = &self.ntuple.inner.model;
+        model.interpretation(self.id)?;
+        Ok(model.field_type(self.id))
     }
 }
 
@@ -2021,7 +2036,7 @@ mod tests {
         let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
         let mut read = 0;
         for field in nt.fields() {
-            if field.interpretation().is_err() {
+            if field.field_type().is_err() {
                 continue;
             }
             let within = |left: u64| {

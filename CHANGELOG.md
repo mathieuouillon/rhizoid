@@ -45,9 +45,24 @@ stay on 1.x, as nothing is on crates.io yet.
 - **Paths:** the names `put`, `tree` and `rntuple` take may be paths
   (`put("a/b/h", …)`), whose directories are made.
 - **Rows by value:** `fill` and `extend` take rows or references to them.
+- **One word for a column:** `column::<T>(name)` reads one of a tree, an
+  `RNTuple`, a chain and their async handles, in place of `branch` and
+  `field`, and gives a `read::ColumnReader` in place of five types.
+  `TreeOptions::column_names` and `RNTupleOptions::column_names` replace
+  `branch_names` and `field_names`.
+- **One place for a name:** what reads is in `read` (`EntrySelection`,
+  `Projection`, `BatchSize`, `Reader`, …), columns and their types in
+  `columnar` (`Batch`, `Scalar` and `Scalars` too); `Chain`, `RNTupleChain`,
+  `IfExists` and `ColumnWriter` are at the root. The aliases `TreeReader`,
+  `RNTupleReader`, `TreeRows`, `TreeStream`, … are gone.
+- **`Scalars`** is the vector of one basic type, which was `Array`: `Array`
+  is a kind of column, of type and of value.
+- **Types of branches and fields:** `field_type()` gives a `FieldType`, to any
+  depth, in place of `interpretation()` and `Interpretation`.
 
 ### Added
 
+- **`prelude`:** the names most programs use, in one `use`.
 - **Columns in one line:** `f.put_tree("Events", [("x", x.into()), …])` and
   `put_rntuple`, `Column` from a `Vec` of anything a field can be, and
   `FieldType::of::<Vec<f32>>()`.

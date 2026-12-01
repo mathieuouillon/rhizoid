@@ -25,7 +25,7 @@ struct Event { run: i32, x: f64 }
 let mut sum = 0.0;
 for path in ["a.root", "b.root", "c.root"] {
     let tree = File::open(path)?.tree("events")?;
-    sum += tree.branch::<f64>("x")?.read(..)?.iter().sum::<f64>();
+    sum += tree.column::<f64>("x")?.read(..)?.iter().sum::<f64>();
 }
 assert_eq!(sum, 135.0);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -56,7 +56,7 @@ let sum = ["a.root", "b.root", "c.root"]
     .par_iter()
     .map(|path| {
         let tree = File::open(path)?.tree("events")?;
-        Ok(tree.branch::<f64>("x")?.read(..)?.iter().sum::<f64>())
+        Ok(tree.column::<f64>("x")?.read(..)?.iter().sum::<f64>())
     })
     .sum::<rhizoid_io::Result<f64>>()?;
 assert_eq!(sum, 135.0);

@@ -189,7 +189,7 @@ fn our_split_tree_reads_back() {
     // Each member is a branch of its own, read as ROOT's are.
     let tree = file.tree("t").expect("tree");
     let run: Vec<i32> = tree
-        .branch::<i32>("event.fRun")
+        .column::<i32>("event.fRun")
         .expect("fRun")
         .read(..)
         .expect("read");
@@ -541,7 +541,7 @@ fn split_trees_are_extended() {
         rhizoid_io::update(&path, |f| {
             let mut t = f.tree_with::<Rec>(
                 "t",
-                rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+                rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
             )?;
             t.extend(more)?;
             t.finish()
@@ -594,7 +594,7 @@ fn split_trees_are_extended_only_by_their_rows() {
     let e = rhizoid_io::update(&path, |f| {
         f.tree_with::<Other>(
             "t",
-            rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )
         .map(drop)
     })
@@ -699,8 +699,10 @@ fn classes_of_two_bases_round_trip() {
     assert_eq!(collect(nt.rows().expect("rows").collect()), events);
     assert_eq!(file.get::<Muon>("muon").expect("object"), muon(7));
     let weights = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25];
-    let field = nt.field::<f64>("best.:_1.weight").expect("a base's member");
+    let field = nt
+        .column::<f64>("best.:_1.weight")
+        .expect("a base's member");
     assert_eq!(field.read(..).expect("read"), weights);
-    let branch = tree.branch::<f64>("best.Weighted.weight");
+    let branch = tree.column::<f64>("best.Weighted.weight");
     assert_eq!(branch.expect("branch").read(..).expect("read"), weights);
 }

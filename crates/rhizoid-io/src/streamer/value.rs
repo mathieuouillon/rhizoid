@@ -1,4 +1,4 @@
-//! Objects without a Rust model: [`DynObject`], [`Value`], [`Array`].
+//! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
 use super::StreamerSet;
 use core::fmt;
@@ -210,7 +210,7 @@ impl DynObject {
 /// A typed array, as stored in the file.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum Array {
+pub enum Scalars {
     /// `Bool_t[]`.
     Bool(Vec<bool>),
     /// `Char_t[]`.
@@ -238,23 +238,23 @@ pub enum Array {
 macro_rules! for_each_array {
     ($a:expr, $v:ident => $e:expr) => {
         match $a {
-            Array::Bool($v) => $e,
-            Array::I8($v) => $e,
-            Array::U8($v) => $e,
-            Array::I16($v) => $e,
-            Array::U16($v) => $e,
-            Array::I32($v) => $e,
-            Array::U32($v) => $e,
-            Array::I64($v) => $e,
-            Array::U64($v) => $e,
-            Array::F32($v) => $e,
-            Array::F64($v) => $e,
+            Scalars::Bool($v) => $e,
+            Scalars::I8($v) => $e,
+            Scalars::U8($v) => $e,
+            Scalars::I16($v) => $e,
+            Scalars::U16($v) => $e,
+            Scalars::I32($v) => $e,
+            Scalars::U32($v) => $e,
+            Scalars::I64($v) => $e,
+            Scalars::U64($v) => $e,
+            Scalars::F32($v) => $e,
+            Scalars::F64($v) => $e,
         }
     };
 }
 pub(crate) use for_each_array;
 
-impl Array {
+impl Scalars {
     /// The number of values.
     pub fn len(&self) -> usize {
         for_each_array!(self, v => v.len())
@@ -358,7 +358,7 @@ pub enum Value {
     /// `TString`, `std::string` or `char*`.
     String(String),
     /// An array of a basic type.
-    Array(Array),
+    Array(Scalars),
     /// A collection of values (`TList`, `std::vector<T>` of non-basic `T`, …).
     List(Vec<Value>),
     /// An object.
@@ -445,7 +445,7 @@ impl Value {
     }
 
     /// An array.
-    pub fn as_array(&self) -> Option<&Array> {
+    pub fn as_array(&self) -> Option<&Scalars> {
         match self {
             Self::Array(a) => Some(a),
             _ => None,
@@ -484,11 +484,11 @@ macro_rules! value_from {
         impl From<$t> for Value {
             fn from(v: $t) -> Self { Self::$v(v) }
         }
-        impl From<Vec<$t>> for Array {
+        impl From<Vec<$t>> for Scalars {
             fn from(v: Vec<$t>) -> Self { Self::$v(v) }
         }
         impl From<Vec<$t>> for Value {
-            fn from(v: Vec<$t>) -> Self { Self::Array(Array::$v(v)) }
+            fn from(v: Vec<$t>) -> Self { Self::Array(Scalars::$v(v)) }
         }
     )*};
 }
@@ -507,8 +507,8 @@ impl From<&str> for Value {
     }
 }
 
-impl From<Array> for Value {
-    fn from(v: Array) -> Self {
+impl From<Scalars> for Value {
+    fn from(v: Scalars) -> Self {
         Self::Array(v)
     }
 }

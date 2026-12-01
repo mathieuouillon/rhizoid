@@ -22,10 +22,10 @@ Every read takes a selection. Ranges convert to one:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::tree::EntrySelection;
+use rhizoid_io::read::EntrySelection;
 
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
-let x = tree.branch::<f32>("f32")?;
+let x = tree.column::<f32>("f32")?;
 
 assert_eq!(x.read(0..10)?.len(), 10);
 assert_eq!(x.read(1000..)?.len(), 1);
@@ -46,7 +46,7 @@ and without duplicates, so what is read comes back in entry order.
 ### Combining
 
 ```rust
-use rhizoid_io::tree::EntrySelection;
+use rhizoid_io::read::EntrySelection;
 
 let good_runs = EntrySelection::from_ranges([0..100, 200..300]);
 let triggered = EntrySelection::from_entry_list(&[5, 150, 250, 299]);
@@ -71,15 +71,15 @@ entries that pass. Baskets without any such entry are never fetched:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::tree::EntrySelection;
+use rhizoid_io::read::EntrySelection;
 
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
 
-let f = tree.branch::<f32>("f32")?.read(..)?;
+let f = tree.column::<f32>("f32")?.read(..)?;
 let passing: Vec<u64> = (0_u64..).zip(&f).filter(|(_, v)| **v > 240.0).map(|(i, _)| i).collect();
 let cut = EntrySelection::from_entry_list(&passing);
 
-let jets = tree.branch::<Jagged<f32>>("jet_pt")?.read(&cut)?;
+let jets = tree.column::<Jagged<f32>>("jet_pt")?.read(&cut)?;
 assert_eq!(jets.len(), passing.len());
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -133,7 +133,7 @@ builder method that receives them, before anything is read.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::tree::{BatchSize, EntrySelection};
+use rhizoid_io::read::{BatchSize, EntrySelection};
 
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
 let sizes: Vec<usize> = tree

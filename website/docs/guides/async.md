@@ -16,7 +16,7 @@ let source = AsyncHttpSource::open("https://example.org/events.root").await?;
 let file = File::open_async(source).await?;
 
 let tree = file.tree("Events").await?;
-let met: Vec<f32> = tree.branch::<f32>("MET_pt")?.read(..).await?;   // one request
+let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..).await?;   // one request
 println!("{}", met.len());
 # Ok(())
 # }

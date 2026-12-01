@@ -1,7 +1,7 @@
 //! [`Axis`]: ROOT's `TAxis`.
 
 use crate::core::error::{Error, ErrorKind, Result};
-use crate::streamer::{Array, DynObject, FromDyn, RootClass, ToDyn, Value};
+use crate::streamer::{DynObject, FromDyn, RootClass, Scalars, ToDyn, Value};
 
 /// A histogram axis: uniform or variable bins, plus under- and overflow.
 ///
@@ -213,7 +213,7 @@ impl FromDyn for Axis {
         let mut origin = obj.clone();
         origin.set(
             "fXbins",
-            DynObject::new("TArrayD").with("fArray", Array::F64(Vec::new())),
+            DynObject::new("TArrayD").with("fArray", Scalars::F64(Vec::new())),
         );
         // Labels: TObjStrings whose fUniqueID is the bin.
         let labels = labels_of(obj);

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use super::{Branch, Tree};
 use crate::columnar::{Column, Interpretation, budget_of};
 use crate::core::error::{Error, ErrorKind, Result};
-use crate::streamer::{Array, DynObject, ElementKind, StreamerInfo, StreamerSet, Value};
+use crate::streamer::{DynObject, ElementKind, Scalars, StreamerInfo, StreamerSet, Value};
 
 /// `kIsOnHeap | kNotDeleted`: split branches do not store them in `fBits`;
 /// ROOT sets them again when it reads, and so do we.
@@ -18,7 +18,7 @@ const HEAP_BITS: i64 = 0x0300_0000;
 /// A member's column as read, `fBits` (`kBits`, type 15) with the heap bits.
 fn restored(type_code: i32, column: Column) -> Column {
     match column {
-        Column::Values(a) if type_code == 15 => Column::Values(Array::U32(
+        Column::Values(a) if type_code == 15 => Column::Values(Scalars::U32(
             (0..a.len())
                 .map(|i| {
                     let bits = a.get(i).and_then(|v| v.as_i64()).unwrap_or(0);
@@ -364,7 +364,7 @@ pub(crate) fn fuzz_build(set: &StreamerSet, class: &str, budget: u64) {
         .iter()
         .flat_map(|i| i.elements().iter().map(|e| (i.class_name(), e.name())))
         .map(|(c, n)| {
-            let column = Column::Values(Array::I32(vec![1]));
+            let column = Column::Values(Scalars::I32(vec![1]));
             ((String::new(), c.to_owned(), n.to_owned()), column)
         })
         .collect();
@@ -475,7 +475,7 @@ mod tests {
         use crate::streamer::Scalar;
         let jagged = |offsets: &[usize]| Column::Jagged {
             offsets: offsets.to_vec(),
-            values: Array::U8((0..6).collect()),
+            values: Scalars::U8((0..6).collect()),
         };
         let scalar = ElementKind::Scalar(Scalar::U8);
         let pair = ElementKind::FixedArray {
@@ -484,13 +484,13 @@ mod tests {
         };
         assert_eq!(
             per_item(jagged(&[0, 2, 6]), &[0, 2, 6], Some(&scalar)),
-            Some(Column::Values(Array::U8((0..6).collect())))
+            Some(Column::Values(Scalars::U8((0..6).collect())))
         );
         assert_eq!(
             per_item(jagged(&[0, 2, 6]), &[0, 1, 3], Some(&pair)),
             Some(Column::Fixed {
                 len: 2,
-                values: Array::U8((0..6).collect()),
+                values: Scalars::U8((0..6).collect()),
             })
         );
         // Other counts, another type, or an unknown one.

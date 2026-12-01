@@ -113,7 +113,7 @@ fn first_update(f: &mut FileWriter) -> rhizoid_io::Result<()> {
     f.put("h", &h)?;
     // An extended tree: a new cycle, the old one freed.
     let options = rhizoid_io::tree::TreeOptions::new();
-    let extend = options.if_exists(rhizoid_io::tree::IfExists::Extend);
+    let extend = options.if_exists(rhizoid_io::IfExists::Extend);
     let mut t = f.tree_with::<X>("t", extend)?;
     for x in 20..30 {
         t.fill(&X { x })?;
@@ -144,7 +144,7 @@ fn content(bytes: &[u8]) -> Result<String, String> {
                 }
                 "TTree" => {
                     let t = dir.tree(&at)?;
-                    let x: Vec<i32> = t.branch::<i32>("x")?.read(..)?;
+                    let x: Vec<i32> = t.column::<i32>("x")?.read(..)?;
                     let _ = writeln!(out, "  {x:?} {:?}", t.clusters());
                 }
                 _ => {

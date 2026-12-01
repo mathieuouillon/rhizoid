@@ -93,12 +93,11 @@ fn nested_arrays_are_written_and_read_back() {
     rhizoid_io::update(&path, |f| {
         let mut tree = f.tree_with::<Event>(
             "t",
-            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+            TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )?;
         let mut ntuple = f.rntuple_with::<Event>(
             "nt",
-            rhizoid_io::ntuple::RNTupleOptions::new()
-                .if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            rhizoid_io::ntuple::RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )?;
         tree.extend(&more)?;
         ntuple.extend(&more)?;

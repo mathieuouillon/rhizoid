@@ -10,20 +10,21 @@
 mod decode;
 mod encode;
 mod frame;
-mod info;
-mod value;
+pub(crate) mod info;
+pub(crate) mod value;
 
 use std::sync::{Arc, OnceLock};
 
-pub use info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo};
-pub use value::{Array, DynObject, Value};
+pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{
     CppType, Decoder, MAX_DIAGNOSTICS, read_array, read_array_into, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch};
-pub(crate) use info::{StreamerSet, append_to_list, decode_list, encode_list};
+pub(crate) use info::{Scalar, StreamerSet, append_to_list, decode_list, encode_list};
+
+pub(crate) use value::{DynObject, Scalars, Value};
 
 use crate::core::error::Result;
 
@@ -122,19 +123,19 @@ impl ToDyn for DynObject {
 }
 
 /// An empty array of the type `s` decodes to.
-pub(crate) fn empty_array(s: Scalar) -> Array {
+pub(crate) fn empty_array(s: Scalar) -> Scalars {
     match s {
-        Scalar::Bool => Array::Bool(Vec::new()),
-        Scalar::I8 => Array::I8(Vec::new()),
-        Scalar::U8 => Array::U8(Vec::new()),
-        Scalar::I16 => Array::I16(Vec::new()),
-        Scalar::U16 => Array::U16(Vec::new()),
-        Scalar::I32 => Array::I32(Vec::new()),
-        Scalar::U32 => Array::U32(Vec::new()),
-        Scalar::I64 => Array::I64(Vec::new()),
-        Scalar::U64 => Array::U64(Vec::new()),
-        Scalar::F32 | Scalar::Float16(_) => Array::F32(Vec::new()),
-        Scalar::F64 | Scalar::Double32(_) => Array::F64(Vec::new()),
+        Scalar::Bool => Scalars::Bool(Vec::new()),
+        Scalar::I8 => Scalars::I8(Vec::new()),
+        Scalar::U8 => Scalars::U8(Vec::new()),
+        Scalar::I16 => Scalars::I16(Vec::new()),
+        Scalar::U16 => Scalars::U16(Vec::new()),
+        Scalar::I32 => Scalars::I32(Vec::new()),
+        Scalar::U32 => Scalars::U32(Vec::new()),
+        Scalar::I64 => Scalars::I64(Vec::new()),
+        Scalar::U64 => Scalars::U64(Vec::new()),
+        Scalar::F32 | Scalar::Float16(_) => Scalars::F32(Vec::new()),
+        Scalar::F64 | Scalar::Double32(_) => Scalars::F64(Vec::new()),
     }
 }
 
@@ -579,7 +580,7 @@ mod tests {
             // An array where a number is expected, and the other way round.
             let h = Hist1::<f64>::new("h", "t", Axis::uniform(2, 0.0, 1.0).expect("axis"))
                 .to_dyn()
-                .with("fEntries", Value::Array(Array::F64(vec![1.0])));
+                .with("fEntries", Value::Array(Scalars::F64(vec![1.0])));
             refused(&h, "fEntries");
             // Every member valid: written.
             assert!(encode(&Named::new("n", "t").to_dyn()).is_ok());

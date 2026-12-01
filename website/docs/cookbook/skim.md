@@ -54,14 +54,14 @@ only the events that pass. Baskets without any of them are not read:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::tree::EntrySelection;
+use rhizoid_io::read::EntrySelection;
 use rhizoid_io::{File, Root};
 
 #[derive(Root)]
 struct Event { i32: i32, f64: f64, xyz: [f32; 3] }
 
 let input = File::open("events.root")?.tree("events")?;
-let x = input.branch::<f32>("f32")?.read(..)?;
+let x = input.column::<f32>("f32")?.read(..)?;
 let passing: Vec<u64> = (0_u64..).zip(&x).filter(|(_, x)| **x >= 245.0).map(|(i, _)| i).collect();
 
 rhizoid_io::create("skim.root", |f| {

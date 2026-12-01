@@ -26,7 +26,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Strings and collections in split collections | yes |
 | STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
 | A leaf list counted by another branch | yes, when the counted array is the last leaf |
-| `TChain` | yes: `tree::Chain`, and `ntuple::RNTupleChain` |
+| `TChain` | yes: `Chain`, and `RNTupleChain` |
 | Friends | named (`Tree::friends`); read both trees |
 | `TTree` aliases, index | read (`Tree::aliases`, `Tree::index`); formulas are not evaluated |
 | `TTree` user info | read as objects, not used |

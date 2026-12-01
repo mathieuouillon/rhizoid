@@ -12,7 +12,7 @@
 //!
 //! ```
 //! use rhizoid_arrow::TreeExt;
-//! use rhizoid_io::tree::BatchSize;
+//! use rhizoid_io::read::BatchSize;
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rhizoid-io/tests/data/uproot_trees.root");
 //!
 //! let file = rhizoid_io::File::open(path)?;
@@ -38,12 +38,12 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{Field, Fields, Schema, UnionFields};
+use rhizoid_io::columnar::Batch;
+use rhizoid_io::columnar::Scalar;
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::columnar::{Column, FieldType, Record};
-use rhizoid_io::streamer::Scalar;
-use rhizoid_io::tree::{
-    Batch, BatchSize, ChainOf, ChainReader, Part, Projection, Reader, SyncReadable,
-};
-use rhizoid_io::{Array, DynObject, Error, ErrorKind, RNTuple, Result, Tree, Value};
+use rhizoid_io::read::{BatchSize, ChainOf, ChainReader, Part, Projection, Reader, SyncReadable};
+use rhizoid_io::{DynObject, Error, ErrorKind, RNTuple, Result, Tree, Value};
 
 #[cold]
 fn arrow_error(e: &arrow_schema::ArrowError) -> Error {
@@ -56,19 +56,19 @@ fn unsupported(what: impl Into<String>) -> Error {
 }
 
 /// A rhizoid array as an Arrow array.
-fn array_to_arrow(a: &Array) -> ArrayRef {
+fn array_to_arrow(a: &Scalars) -> ArrayRef {
     match a {
-        Array::Bool(v) => Arc::new(BooleanArray::from(v.clone())),
-        Array::I8(v) => Arc::new(PrimitiveArray::<Int8Type>::from(v.clone())),
-        Array::U8(v) => Arc::new(PrimitiveArray::<UInt8Type>::from(v.clone())),
-        Array::I16(v) => Arc::new(PrimitiveArray::<Int16Type>::from(v.clone())),
-        Array::U16(v) => Arc::new(PrimitiveArray::<UInt16Type>::from(v.clone())),
-        Array::I32(v) => Arc::new(PrimitiveArray::<Int32Type>::from(v.clone())),
-        Array::U32(v) => Arc::new(PrimitiveArray::<UInt32Type>::from(v.clone())),
-        Array::I64(v) => Arc::new(PrimitiveArray::<Int64Type>::from(v.clone())),
-        Array::U64(v) => Arc::new(PrimitiveArray::<UInt64Type>::from(v.clone())),
-        Array::F32(v) => Arc::new(PrimitiveArray::<Float32Type>::from(v.clone())),
-        Array::F64(v) => Arc::new(PrimitiveArray::<Float64Type>::from(v.clone())),
+        Scalars::Bool(v) => Arc::new(BooleanArray::from(v.clone())),
+        Scalars::I8(v) => Arc::new(PrimitiveArray::<Int8Type>::from(v.clone())),
+        Scalars::U8(v) => Arc::new(PrimitiveArray::<UInt8Type>::from(v.clone())),
+        Scalars::I16(v) => Arc::new(PrimitiveArray::<Int16Type>::from(v.clone())),
+        Scalars::U16(v) => Arc::new(PrimitiveArray::<UInt16Type>::from(v.clone())),
+        Scalars::I32(v) => Arc::new(PrimitiveArray::<Int32Type>::from(v.clone())),
+        Scalars::U32(v) => Arc::new(PrimitiveArray::<UInt32Type>::from(v.clone())),
+        Scalars::I64(v) => Arc::new(PrimitiveArray::<Int64Type>::from(v.clone())),
+        Scalars::U64(v) => Arc::new(PrimitiveArray::<UInt64Type>::from(v.clone())),
+        Scalars::F32(v) => Arc::new(PrimitiveArray::<Float32Type>::from(v.clone())),
+        Scalars::F64(v) => Arc::new(PrimitiveArray::<Float64Type>::from(v.clone())),
         _ => Arc::new(NullArray::new(a.len())),
     }
 }
@@ -498,7 +498,7 @@ pub fn to_record_batch(batch: &Batch) -> Result<RecordBatch> {
 }
 
 /// The values of an Arrow array of numbers or booleans.
-fn array_from_arrow(a: &dyn arrow_array::Array) -> Result<Array> {
+fn array_from_arrow(a: &dyn arrow_array::Array) -> Result<Scalars> {
     use arrow_schema::DataType as T;
     if a.null_count() > 0 {
         return Err(unsupported(
@@ -509,14 +509,14 @@ fn array_from_arrow(a: &dyn arrow_array::Array) -> Result<Array> {
         ($arrow:ty, $variant:ident) => {
             a.as_any()
                 .downcast_ref::<PrimitiveArray<$arrow>>()
-                .map(|p| Array::$variant(p.values().to_vec()))
+                .map(|p| Scalars::$variant(p.values().to_vec()))
         };
     }
     let values = match a.data_type() {
         T::Boolean => a
             .as_any()
             .downcast_ref::<BooleanArray>()
-            .map(|b| Array::Bool(b.values().iter().collect())),
+            .map(|b| Scalars::Bool(b.values().iter().collect())),
         T::Int8 => primitive!(Int8Type, I8),
         T::UInt8 => primitive!(UInt8Type, U8),
         T::Int16 => primitive!(Int16Type, I16),
@@ -566,7 +566,7 @@ fn lists(offsets: Vec<usize>, items: &dyn arrow_array::Array) -> Result<Column> 
 /// An Arrow array as a column to write: numbers and booleans, strings, and
 /// lists, fixed-size lists, maps and structs of these, to any depth. The
 /// inverse of [`to_arrow`] for the columns a
-/// [`ColumnWriter`](rhizoid_io::tree::ColumnWriter) takes.
+/// [`ColumnWriter`](rhizoid_io::ColumnWriter) takes.
 ///
 /// # Errors
 ///
@@ -650,7 +650,7 @@ pub fn from_record_batch(batch: &RecordBatch) -> Result<Batch> {
 }
 
 /// How the fields of an Arrow schema are written: the names and types a
-/// [`ColumnWriter`](rhizoid_io::tree::ColumnWriter) is made with.
+/// [`ColumnWriter`](rhizoid_io::ColumnWriter) is made with.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -681,7 +681,7 @@ pub fn from_record_batch(batch: &RecordBatch) -> Result<Batch> {
 /// })?;
 ///
 /// let tree = rhizoid_io::File::open(&path)?.tree("Events")?;
-/// assert_eq!(tree.branch::<i32>("run")?.read(..)?, [1, 2, 3]);
+/// assert_eq!(tree.column::<i32>("run")?.read(..)?, [1, 2, 3]);
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -790,7 +790,7 @@ mod sealed {
     pub trait Sealed {}
     impl Sealed for rhizoid_io::Tree {}
     impl Sealed for rhizoid_io::RNTuple {}
-    impl<H> Sealed for rhizoid_io::tree::ChainOf<H> {}
+    impl<H> Sealed for rhizoid_io::read::ChainOf<H> {}
 }
 
 /// Arrow methods on [`Tree`]. Sealed: implemented for [`Tree`] only, so
@@ -802,7 +802,7 @@ pub trait TreeExt: sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// As [`rhizoid_io::tree::TreeReaderBuilder::projection`].
+    /// As [`rhizoid_io::read::ReaderBuilder::projection`].
     fn record_batches(
         &self,
         projection: impl Into<Projection>,
@@ -835,7 +835,7 @@ pub trait RNTupleExt: sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// As [`rhizoid_io::tree::ReaderBuilder::projection`].
+    /// As [`rhizoid_io::read::ReaderBuilder::projection`].
     fn record_batches(
         &self,
         projection: impl Into<Projection>,
@@ -866,7 +866,7 @@ pub trait ChainExt<H>: sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// As [`rhizoid_io::tree::ReaderBuilder::projection`].
+    /// As [`rhizoid_io::read::ReaderBuilder::projection`].
     fn record_batches(
         &self,
         projection: impl Into<Projection>,
@@ -923,15 +923,15 @@ mod tests {
 
     #[test]
     fn values_become_primitive_arrays() {
-        let a = to_arrow(&Column::Values(Array::F64(vec![1.5, -2.0, f64::NAN]))).expect("f64");
+        let a = to_arrow(&Column::Values(Scalars::F64(vec![1.5, -2.0, f64::NAN]))).expect("f64");
         let f = downcast::<Float64Array>(&a);
         assert_eq!((f.value(0), f.value(1)), (1.5, -2.0));
         assert!(f.value(2).is_nan());
-        let a = to_arrow(&Column::Values(Array::I32(vec![7, -8]))).expect("i32");
+        let a = to_arrow(&Column::Values(Scalars::I32(vec![7, -8]))).expect("i32");
         assert_eq!(downcast::<Int32Array>(&a).values().to_vec(), [7, -8]);
-        let a = to_arrow(&Column::Values(Array::U64(vec![u64::MAX]))).expect("u64");
+        let a = to_arrow(&Column::Values(Scalars::U64(vec![u64::MAX]))).expect("u64");
         assert_eq!(downcast::<UInt64Array>(&a).value(0), u64::MAX);
-        let a = to_arrow(&Column::Values(Array::Bool(vec![true, false]))).expect("bool");
+        let a = to_arrow(&Column::Values(Scalars::Bool(vec![true, false]))).expect("bool");
         let b = downcast::<BooleanArray>(&a);
         assert!(b.value(0) && !b.value(1));
         assert_eq!(a.null_count(), 0);
@@ -941,7 +941,7 @@ mod tests {
     fn fixed_arrays_become_fixed_size_lists() {
         let column = Column::Fixed {
             len: 3,
-            values: Array::F32((0..6_u8).map(f32::from).collect()),
+            values: Scalars::F32((0..6_u8).map(f32::from).collect()),
         };
         let a = to_arrow(&column).expect("fixed");
         let l = downcast::<FixedSizeListArray>(&a);
@@ -958,7 +958,7 @@ mod tests {
     fn jagged_arrays_become_lists_with_their_offsets() {
         let column = Column::Jagged {
             offsets: vec![0, 2, 2, 5],
-            values: Array::I16(vec![1, 2, 3, 4, 5]),
+            values: Scalars::I16(vec![1, 2, 3, 4, 5]),
         };
         let a = to_arrow(&column).expect("jagged");
         let l = downcast::<ListArray>(&a);
@@ -1014,7 +1014,7 @@ mod tests {
     fn every_basic_type_keeps_its_values() {
         macro_rules! check {
             ($($variant:ident, $arrow:ty, $a:expr, $b:expr;)*) => {$(
-                let a = to_arrow(&Column::Values(Array::$variant(vec![$a, $b]))).expect("column");
+                let a = to_arrow(&Column::Values(Scalars::$variant(vec![$a, $b]))).expect("column");
                 let p = a.as_primitive::<$arrow>();
                 assert_eq!(p.values().to_vec(), [$a, $b], stringify!($variant));
                 assert_eq!(a.null_count(), 0);
@@ -1063,7 +1063,7 @@ mod tests {
     #[test]
     fn lists_and_arrays_become_lists() {
         let a = values_to_arrow(&[
-            Value::Array(Array::I32(vec![1, 2])),
+            Value::Array(Scalars::I32(vec![1, 2])),
             Value::Null,
             Value::List(vec![Value::I32(3)]),
             Value::List(vec![]),
@@ -1077,8 +1077,8 @@ mod tests {
             [1, 2, 3]
         );
         let nested = Value::List(vec![
-            Value::Array(Array::F32(vec![0.5])),
-            Value::Array(Array::F32(vec![])),
+            Value::Array(Scalars::F32(vec![0.5])),
+            Value::Array(Scalars::F32(vec![])),
         ]);
         let a = values_to_arrow(&[nested, Value::List(vec![])]).expect("nested");
         let outer = a.as_list::<i32>();
@@ -1157,7 +1157,7 @@ mod tests {
             Value::I32(1),
             Value::String("x".to_owned()),
             Value::Null,
-            Value::Array(Array::I32(vec![5, 6])),
+            Value::Array(Scalars::I32(vec![5, 6])),
             Value::I32(2),
             Value::List(vec![]),
         ])
@@ -1188,7 +1188,7 @@ mod tests {
     /// more values than there are, offsets past 2^31 included.
     #[test]
     fn inconsistent_columns_are_errors() {
-        let values = || Array::U8(vec![1, 2, 3]);
+        let values = || Scalars::U8(vec![1, 2, 3]);
         for offsets in [
             vec![0, 4],
             vec![0, usize::try_from(1_u64 << 33).expect("64-bit")],

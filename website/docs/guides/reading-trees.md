@@ -18,8 +18,8 @@ let tree = file.tree("events")?;
 
 println!("{}: {} entries, {} clusters", tree.name(), tree.len(), tree.clusters().len());
 for b in tree.branches() {
-    match b.interpretation() {
-        Ok(i) => println!("{:10} {i:20} {} -> {} bytes", b.name(), b.uncompressed_bytes(), b.compressed_bytes()),
+    match b.field_type() {
+        Ok(ty) => println!("{:10} {ty:20} {} -> {} bytes", b.name(), b.uncompressed_bytes(), b.compressed_bytes()),
         Err(e) => println!("{:10} not readable: {e}", b.name()),
     }
 }
@@ -31,7 +31,8 @@ for b in tree.branches() {
 Opening a tree reads its description (branches and where every basket is) and no
 data. A `Tree` is cheap to clone and can be shared between threads.
 
-`interpretation()` says how a branch reads. A branch this version cannot read
+`field_type()` says what a branch holds, as the type of a [row](typed-rows.md)'s field:
+`Vec<f32>`, which `column` reads as `Jagged<f32>`. A branch this version cannot read
 gives an `Unsupported` error there, and the other branches are unaffected.
 `tree.readable_branches()` lists every one that does read, sub-branches
 included.
@@ -50,9 +51,9 @@ use rhizoid_io::columnar::Jagged;
 let file = rhizoid_io::File::open("events.root")?;
 let tree = file.tree("events")?;
 
-let x: Vec<f32> = tree.branch::<f32>("f32")?.read(..)?;           // a number
-let p: Vec<[f32; 3]> = tree.branch::<[f32; 3]>("xyz")?.read(..)?;  // a fixed array
-let pt = tree.branch::<Jagged<f32>>("jet_pt")?.read(0..100)?;      // a variable array
+let x: Vec<f32> = tree.column::<f32>("f32")?.read(..)?;           // a number
+let p: Vec<[f32; 3]> = tree.column::<[f32; 3]>("xyz")?.read(..)?;  // a fixed array
+let pt = tree.column::<Jagged<f32>>("jet_pt")?.read(0..100)?;      // a variable array
 
 assert_eq!((x.len(), p.len(), pt.len()), (1001, 1001, 100));
 
@@ -86,7 +87,7 @@ A mismatch is reported when the branch is opened, and says what the branch holds
 use rhizoid_io::ErrorKind;
 
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
-let e = tree.branch::<f64>("jet_pt").unwrap_err();
+let e = tree.column::<f64>("jet_pt").unwrap_err();
 assert_eq!(e.kind(), ErrorKind::TypeMismatch);
 assert!(e.to_string().contains("holds Jagged<f32>"));
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -157,12 +158,12 @@ let tree = File::open("user.root")?.tree("t")?;
 for b in tree.branches() {
     println!("{} ({}), {} sub-branches", b.name(), b.class_name(), b.branches().len());
 }
-let runs: Vec<i32> = tree.branch::<i32>("event.fRun")?.read(..)?;
+let runs: Vec<i32> = tree.column::<i32>("event.fRun")?.read(..)?;
 assert_eq!(runs, [100, 101, 102, 103, 104]);
 
 // A std::vector<Hit> is split into one jagged branch per member.
 use rhizoid_io::columnar::Jagged;
-let ids = tree.branch::<Jagged<i32>>("hits.fId")?.read(..)?;
+let ids = tree.column::<Jagged<i32>>("hits.fId")?.read(..)?;
 assert_eq!(ids.get(2), Some(&[20, 21][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -191,7 +192,7 @@ let tree = {
     file.tree(&key.expect("a tree"))?
 };
 for b in tree.readable_branches() {
-    if let Ok(reader) = tree.branch::<Value>(b.name()) {
+    if let Ok(reader) = tree.column::<Value>(b.name()) {
         let values = reader.read(0..1)?;
         println!("{}: {}", b.name(), values[0].type_name());
     }
@@ -212,7 +213,7 @@ request, then decompressed. `read_stats` counts:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
-tree.branch::<f32>("f32")?.read(0..1)?;
+tree.column::<f32>("f32")?.read(0..1)?;
 let s = tree.read_stats();
 assert_eq!((s.requests, s.baskets), (1, 1));
 println!("{} bytes read, {} decompressed", s.bytes_read, s.bytes_decompressed);
@@ -245,7 +246,7 @@ assert_eq!(friend.len(), tree.len());
 
 let index = tree.index().expect("an index");
 let entry = index.entry(2, 4).expect("run 2, event 4");
-assert_eq!(tree.branch::<i32>("event")?.read(entry..entry + 1)?, [4]);
+assert_eq!(tree.column::<i32>("event")?.read(entry..entry + 1)?, [4]);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -260,7 +261,7 @@ a branch, a reader of batches, typed rows.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::Root;
-use rhizoid_io::tree::Chain;
+use rhizoid_io::Chain;
 
 #[derive(Root)]
 struct Event {
@@ -278,7 +279,7 @@ for (run, name) in [(1, "run1.root"), (2, "run2.root")] {
 let chain = Chain::open(["run1.root", "run2.root"], "Events")?;
 assert_eq!(chain.num_entries()?, 6);
 // Entries 2..4 are the last of the first file and the first of the second.
-assert_eq!(chain.branch::<i32>("run")?.read(2..4)?, [1, 2]);
+assert_eq!(chain.column::<i32>("run")?.read(2..4)?, [1, 2]);
 for batch in chain.reader().projection(["run"]).build()? {
     println!("{} entries", batch?.len());
 }
@@ -295,6 +296,6 @@ an error when its entries are read; a field of a row with `#[root(default)]` may
 some of the files only.
 
 `Chain::new` takes trees you opened yourself, and `Chain::from_fn` opens them with a
-function of yours, from any source. `ntuple::RNTupleChain` is the same for `RNTuple`s.
+function of yours, from any source. `RNTupleChain` is the same for `RNTuple`s.
 To read many files *independently*, in parallel, see the
 [cookbook](../cookbook/many-files.md).

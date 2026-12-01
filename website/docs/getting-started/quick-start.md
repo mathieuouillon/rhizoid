@@ -73,19 +73,19 @@ let tree = file.tree("Events")?;
 assert_eq!(tree.len(), 3);
 
 // A whole branch, as a Vec.
-let met: Vec<f32> = tree.branch::<f32>("met")?.read(..)?;
+let met: Vec<f32> = tree.column::<f32>("met")?.read(..)?;
 assert_eq!(met, [12.5, 8.0, 31.0]);
 
 // A variable-length branch: one slice per entry.
-let muons = tree.branch::<Jagged<f32>>("Muon_pt")?.read(..)?;
+let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(..)?;
 let counts: Vec<usize> = muons.iter().map(<[f32]>::len).collect();
 assert_eq!(counts, [2, 0, 1]);
 
 // The type is checked when the branch is opened, not while it is read.
-assert!(tree.branch::<i32>("met").is_err());
+assert!(tree.column::<i32>("met").is_err());
 
 // A wider type reads it, without loss.
-let met: Vec<f64> = tree.branch::<f64>("met")?.read(..)?;
+let met: Vec<f64> = tree.column::<f64>("met")?.read(..)?;
 assert_eq!(met, [12.5, 8.0, 31.0]);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

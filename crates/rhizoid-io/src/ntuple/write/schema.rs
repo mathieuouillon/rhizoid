@@ -18,7 +18,7 @@ use crate::class;
 use crate::columnar::{Column, FieldType};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::ntuple::format::{RECORD, VARIANT};
-use crate::streamer::{Array, Scalar};
+use crate::streamer::{Scalar, Scalars};
 
 /// How deep types may hold types.
 const MAX_DEPTH: u32 = 32;
@@ -274,12 +274,12 @@ impl Schema<'_> {
 }
 
 /// The values of an array, little-endian, a byte for a `bool`.
-fn le_bytes(values: &Array) -> Vec<u8> {
+fn le_bytes(values: &Scalars) -> Vec<u8> {
     macro_rules! each {
         ($($v:ident),*) => {
             match values {
-                Array::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
-                $(Array::$v(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),)*
+                Scalars::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
+                $(Scalars::$v(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),)*
             }
         };
     }
@@ -418,7 +418,7 @@ impl Node {
     }
 
     /// Fills a number's column.
-    fn numbers(&self, scalar: Scalar, values: &Array, out: &mut [Vec<u8>]) -> Result<usize> {
+    fn numbers(&self, scalar: Scalar, values: &Scalars, out: &mut [Vec<u8>]) -> Result<usize> {
         if values.scalar() != scalar {
             return Err(invalid(format!(
                 "values of {} where {} are expected",

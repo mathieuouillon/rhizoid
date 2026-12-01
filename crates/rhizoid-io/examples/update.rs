@@ -33,7 +33,7 @@ fn main() -> rhizoid_io::Result<()> {
         rhizoid_io::update(&path, |f| {
             let mut t = f.tree_with::<Sample>(
                 "samples",
-                rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+                rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
             )?;
             t.extend(samples(hour))?;
             t.finish()

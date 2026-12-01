@@ -18,7 +18,8 @@ use crate::compress::Compression;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::core::key::KeyHeader;
 use crate::element::{Builder, Row, RowField, field_columns, named_fields};
-use crate::streamer::{Array, DynObject, Scalar, StreamerSet, Value};
+use crate::streamer::{DynObject, Scalar, Scalars, StreamerSet, Value};
+use crate::write::IfExists;
 use crate::write::{BasketRecord, WritableFile};
 
 /// `TBranch::fBasketSize` and `TBasket::fBufferSize`, as ROOT and uproot
@@ -77,22 +78,6 @@ pub struct TreeOptions {
     if_exists: IfExists,
 }
 
-/// What to do about a tree or an `RNTuple` of the same name that the
-/// directory has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum IfExists {
-    /// Refuse (`AlreadyExists`): the default.
-    #[default]
-    Refuse,
-    /// Extend it: the new entries follow its own. It must have the same
-    /// branches or fields.
-    Extend,
-    /// Add these branches to it, for the entries it has: as many must be
-    /// written. An `RNTuple` has no such thing (`Unsupported`).
-    AddBranches,
-}
-
 impl Default for TreeOptions {
     fn default() -> Self {
         Self {
@@ -125,7 +110,7 @@ impl TreeOptions {
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
     /// rhizoid_io::create(&path, |f| {
-    ///     let options = TreeOptions::new().branch_names(["run", "pt"]);
+    ///     let options = TreeOptions::new().column_names(["run", "pt"]);
     ///     let mut t = f.tree_with::<(i32, Vec<f32>)>("t", options)?;
     ///     t.fill(&(1, vec![41.5, 20.25]))?;
     ///     t.finish()
@@ -134,7 +119,7 @@ impl TreeOptions {
     /// # Ok::<(), rhizoid_io::Error>(())
     /// ```
     #[must_use]
-    pub fn branch_names<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+    pub fn column_names<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
         self.names = Some(names.into_iter().map(Into::into).collect());
         self
     }
@@ -148,7 +133,8 @@ impl TreeOptions {
     /// is to refuse.
     ///
     /// ```
-    /// use rhizoid_io::tree::{IfExists, TreeOptions};
+    /// use rhizoid_io::IfExists;
+    /// use rhizoid_io::tree::TreeOptions;
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-exists-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
@@ -255,12 +241,12 @@ fn nested_checksum(scalar: Scalar) -> u32 {
 }
 
 /// The values of an array as a basket stores them.
-pub(crate) fn be_bytes(values: &Array) -> Vec<u8> {
+pub(crate) fn be_bytes(values: &Scalars) -> Vec<u8> {
     macro_rules! each {
         ($($v:ident),*) => {
             match values {
-                Array::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
-                $(Array::$v(v) => {
+                Scalars::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
+                $(Scalars::$v(v) => {
                     let mut out = Vec::with_capacity(size_of_val(v.as_slice()));
                     for x in v {
                         out.extend_from_slice(&x.to_be_bytes());
@@ -1202,9 +1188,9 @@ impl TreeState {
             obj_array(0, vec![Value::Object(Box::new(self.leaf(b)?))]),
         )
         .with("fBaskets", obj_array(0, Vec::new()))
-        .with("fBasketBytes", Array::I32(bytes))
-        .with("fBasketEntry", Array::I64(first))
-        .with("fBasketSeek", Array::I64(seeks))
+        .with("fBasketBytes", Scalars::I32(bytes))
+        .with("fBasketEntry", Scalars::I64(first))
+        .with("fBasketSeek", Scalars::I64(seeks))
         .with("fFileName", "");
         let Some((class, checksum)) = whole else {
             return Ok(object);
@@ -1304,8 +1290,8 @@ impl TreeState {
             .with("fAutoSave", -300_000_000i64)
             .with("fAutoFlush", auto_flush)
             .with("fEstimate", 1_000_000i64)
-            .with("fClusterRangeEnd", Array::I64(range_ends))
-            .with("fClusterSize", Array::I64(range_sizes))
+            .with("fClusterRangeEnd", Scalars::I64(range_ends))
+            .with("fClusterSize", Scalars::I64(range_sizes))
             .with("fIOFeatures", io_features())
             .with("fBranches", obj_array(OWNER_LIST_BITS, branches))
             .with("fLeaves", obj_array(0, leaves))
@@ -1353,7 +1339,7 @@ impl BranchState {
                 column.kind_name()
             ))
         };
-        let numbers = |values: &Array, scalar: Scalar| {
+        let numbers = |values: &Scalars, scalar: Scalar| {
             if values.scalar() == decoded(scalar) {
                 Ok(be_bytes(values))
             } else {

@@ -3,10 +3,12 @@
 
 use std::path::PathBuf;
 
+use rhizoid_io::columnar::Batch;
+use rhizoid_io::columnar::Scalar;
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::columnar::{Column, FieldType, Record};
-use rhizoid_io::streamer::Scalar;
-use rhizoid_io::tree::{Batch, TreeOptions};
-use rhizoid_io::{Array, ErrorKind, File};
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{ErrorKind, File};
 
 fn scalar(scalar: Scalar) -> FieldType {
     FieldType::Scalar(scalar)
@@ -41,11 +43,11 @@ fn batch(first: u32, n: u32) -> Batch {
     Batch::from_columns([
         (
             "flag",
-            Column::Values(Array::Bool(entries.clone().map(|i| i % 3 == 0).collect())),
+            Column::Values(Scalars::Bool(entries.clone().map(|i| i % 3 == 0).collect())),
         ),
         (
             "run",
-            Column::Values(Array::I32(
+            Column::Values(Scalars::I32(
                 entries
                     .clone()
                     .map(|i| i32::try_from(i).expect("small") - 5)
@@ -54,7 +56,7 @@ fn batch(first: u32, n: u32) -> Batch {
         ),
         (
             "id",
-            Column::Values(Array::U64(
+            Column::Values(Scalars::U64(
                 entries.clone().map(|i| u64::from(i) << 40).collect(),
             )),
         ),
@@ -62,7 +64,7 @@ fn batch(first: u32, n: u32) -> Batch {
             "xyz",
             Column::Fixed {
                 len: 3,
-                values: Array::F32(
+                values: Scalars::F32(
                     entries
                         .clone()
                         .flat_map(|i| [0.5, 1.5, f32::from(u16::try_from(i).expect("small"))])
@@ -74,7 +76,7 @@ fn batch(first: u32, n: u32) -> Batch {
             "pt",
             Column::Jagged {
                 offsets,
-                values: Array::F64(pt),
+                values: Scalars::F64(pt),
             },
         ),
         (
@@ -128,7 +130,7 @@ fn columns_are_written_as_given() {
         );
         // What a branch reads as says how it is written.
         let reads = tree.find_branch(name).expect(name);
-        let ty = FieldType::try_from(reads.interpretation().expect(name)).expect(name);
+        let ty = reads.field_type().expect(name);
         assert_eq!(
             ty,
             fields.iter().find(|(n, _)| *n == name).expect(name).1,
@@ -192,13 +194,13 @@ fn columns_that_do_not_fit_are_refused() {
             }))
         };
         // Another type, another length of array, offsets past the values.
-        let wrong = swap("run", Column::Values(Array::I64(vec![0; 4]))).expect("batch");
+        let wrong = swap("run", Column::Values(Scalars::I64(vec![0; 4]))).expect("batch");
         assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
         let wrong = swap(
             "xyz",
             Column::Fixed {
                 len: 2,
-                values: Array::F32(vec![0.0; 8]),
+                values: Scalars::F32(vec![0.0; 8]),
             },
         )
         .expect("batch");
@@ -207,7 +209,7 @@ fn columns_that_do_not_fit_are_refused() {
             "pt",
             Column::Jagged {
                 offsets: vec![0, 1, 2, 3, 9],
-                values: Array::F64(vec![0.0; 4]),
+                values: Scalars::F64(vec![0.0; 4]),
             },
         )
         .expect("batch");
@@ -253,13 +255,13 @@ fn columns_that_do_not_fit_are_refused() {
     );
 
     let uneven = Batch::from_columns([
-        ("a", Column::Values(Array::I32(vec![1, 2]))),
-        ("b", Column::Values(Array::I32(vec![1]))),
+        ("a", Column::Values(Scalars::I32(vec![1, 2]))),
+        ("b", Column::Values(Scalars::I32(vec![1]))),
     ]);
     assert_eq!(uneven.expect_err("uneven").kind(), ErrorKind::InvalidInput);
     let twice = Batch::from_columns([
-        ("a", Column::Values(Array::I32(vec![1]))),
-        ("a", Column::Values(Array::I32(vec![1]))),
+        ("a", Column::Values(Scalars::I32(vec![1]))),
+        ("a", Column::Values(Scalars::I32(vec![1]))),
     ]);
     assert_eq!(twice.expect_err("twice").kind(), ErrorKind::InvalidInput);
     std::fs::remove_dir_all(&dir).ok();
@@ -305,7 +307,7 @@ fn nested() -> (Vec<(&'static str, FieldType)>, Vec<Column>) {
                 fields: vec![
                     (
                         "x".to_owned(),
-                        Column::Values(Array::F32(vec![0.5, 1.5, 2.5])),
+                        Column::Values(Scalars::F32(vec![0.5, 1.5, 2.5])),
                     ),
                     (
                         "tags".to_owned(),
@@ -316,7 +318,7 @@ fn nested() -> (Vec<(&'static str, FieldType)>, Vec<Column>) {
         ),
         Column::Jagged {
             offsets: vec![0, 0, 1, 2],
-            values: Array::I16(vec![7, -8]),
+            values: Scalars::I16(vec![7, -8]),
         },
         list(
             vec![0, 1, 1, 2],
@@ -325,13 +327,16 @@ fn nested() -> (Vec<(&'static str, FieldType)>, Vec<Column>) {
                 len: 2,
                 fields: vec![
                     ("_0".to_owned(), strings(&["k", "l"])),
-                    ("_1".to_owned(), Column::Values(Array::U8(vec![3, 4]))),
+                    ("_1".to_owned(), Column::Values(Scalars::U8(vec![3, 4]))),
                 ],
             },
         ),
         Column::Union {
             tags: vec![2, 1, 2],
-            alternatives: vec![Column::Values(Array::F64(vec![0.25])), strings(&["s", "t"])],
+            alternatives: vec![
+                Column::Values(Scalars::F64(vec![0.25])),
+                strings(&["s", "t"]),
+            ],
         },
     ];
     (fields, columns)
@@ -376,20 +381,20 @@ fn nested_columns_of_another_type_are_refused() {
     rhizoid_io::create(dir.join("bad.root"), |f| {
         let mut nt = f.rntuple_columns("nt", &fields)?;
         let good: Vec<&Column> = columns.iter().collect();
-        let refused = |nt: &mut rhizoid_io::tree::ColumnWriter<'_>, at: usize, c: Column| {
+        let refused = |nt: &mut rhizoid_io::ColumnWriter<'_>, at: usize, c: Column| {
             let mut own = good.clone();
             own[at] = &c;
             nt.write_columns(&own).expect_err("refused").kind()
         };
         let two = Column::Jagged {
             offsets: vec![0, 2, 2, 2],
-            values: Array::I16(vec![7, -8]),
+            values: Scalars::I16(vec![7, -8]),
         };
         assert_eq!(refused(&mut nt, 2, two), ErrorKind::TypeMismatch);
         let unpicked = Column::Union {
             tags: vec![2, 2, 2],
             alternatives: vec![
-                Column::Values(Array::F64(vec![0.25])),
+                Column::Values(Scalars::F64(vec![0.25])),
                 strings(&["s", "t", "u"]),
             ],
         };
@@ -413,7 +418,7 @@ fn types_nested_too_deep_are_refused() {
         let mut nt = f.rntuple_columns("deep", &deep)?;
         let mut column = Column::Jagged {
             offsets: vec![0, 2],
-            values: Array::I32(vec![7, 8]),
+            values: Scalars::I32(vec![7, 8]),
         };
         for _ in 1..32 {
             column = Column::List {
@@ -443,6 +448,6 @@ fn types_nested_too_deep_are_refused() {
         };
         read = *items;
     }
-    assert!(matches!(read, Column::Jagged { values: Array::I32(v), .. } if v == [7, 8]));
+    assert!(matches!(read, Column::Jagged { values: Scalars::I32(v), .. } if v == [7, 8]));
     std::fs::remove_dir_all(&dir).ok();
 }

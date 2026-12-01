@@ -6,8 +6,9 @@
 //! uproot read them in `tree_write.rs`.
 
 use rhizoid_io::columnar::Column;
+use rhizoid_io::columnar::Scalars;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{Algorithm, Array, Compression, File, WriteOptions};
+use rhizoid_io::{Algorithm, Compression, File, WriteOptions};
 use std::path::{Path, PathBuf};
 
 const CODECS: [&str; 7] = ["zlib", "zlib9", "lzma", "old", "lz4", "zstd", "none"];
@@ -29,7 +30,7 @@ fn title() -> String {
 }
 
 fn x() -> Column {
-    Column::Values(Array::F64(
+    Column::Values(Scalars::F64(
         (0..ENTRIES)
             .map(|i| f64::from(u32::try_from(i).expect("small")) * 0.25)
             .collect(),
@@ -37,7 +38,7 @@ fn x() -> Column {
 }
 
 fn k() -> Column {
-    Column::Values(Array::I32(
+    Column::Values(Scalars::I32(
         (0..ENTRIES)
             .map(|i| i32::try_from(i % 13).expect("small"))
             .collect(),

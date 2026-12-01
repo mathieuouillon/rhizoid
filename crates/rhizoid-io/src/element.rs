@@ -26,7 +26,7 @@ use crate::class;
 use crate::columnar::{Column, FieldType, NativeType, Record, Strings, other_kind, widens};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::objects::{Named, Object};
-use crate::streamer::{Array, DynObject, FromDyn, RootClass, Scalar, StreamerInfo, ToDyn, Value};
+use crate::streamer::{DynObject, FromDyn, RootClass, Scalar, Scalars, StreamerInfo, ToDyn, Value};
 
 /// What a file can store: numbers, `bool`, `String`, `Vec`, arrays,
 /// `Option`, maps, sets and tuples of elements, and the structs and enums
@@ -183,7 +183,7 @@ impl<T> Default for ScalarBuilder<T> {
 
 impl<T: NativeType> Builder for ScalarBuilder<T>
 where
-    Array: From<Vec<T>>,
+    Scalars: From<Vec<T>>,
 {
     type Item = T;
     fn push(&mut self, item: &T) {
@@ -199,13 +199,13 @@ where
         size_of_val(self.0.as_slice())
     }
     fn take(&mut self) -> Column {
-        Column::Values(Array::from(core::mem::take(&mut self.0)))
+        Column::Values(Scalars::from(core::mem::take(&mut self.0)))
     }
 }
 
 /// The numbers of an array as another type: what a class's member was when
 /// the file was written, read as what it is now.
-fn converted<T: Element>(array: &Array) -> Result<Vec<T>> {
+fn converted<T: Element>(array: &Scalars) -> Result<Vec<T>> {
     (0..array.len())
         .map(|i| T::from_value(&array.get(i).unwrap_or(Value::Null)))
         .collect()
@@ -220,7 +220,7 @@ macro_rules! scalar_elements {
             }
             fn from_column(column: Column) -> Result<Vec<Self>> {
                 match column {
-                    Column::Values(Array::$v(values)) => Ok(values),
+                    Column::Values(Scalars::$v(values)) => Ok(values),
                     Column::Values(other) if widens(other.scalar(), Scalar::$v) => {
                         Ok(<$t as NativeType>::from_array(other).unwrap_or_default())
                     }
@@ -240,13 +240,13 @@ macro_rules! scalar_elements {
                     .collect())
             }
             fn into_column(entries: Vec<Self>) -> Column {
-                Column::Values(Array::$v(entries))
+                Column::Values(Scalars::$v(entries))
             }
             fn to_value(&self) -> Value {
                 Value::$v(*self)
             }
             fn list_value(items: &[Self]) -> Value {
-                Value::Array(Array::$v(items.to_vec()))
+                Value::Array(Scalars::$v(items.to_vec()))
             }
             fn from_value(value: &Value) -> Result<Self> {
                 let from: fn(&Value) -> Result<$t> = $from;
@@ -1114,7 +1114,7 @@ impl Builder for ObjectBuilder {
     }
     fn take(&mut self) -> Column {
         let len = self.bits.len();
-        let numbers = |v: &mut Vec<u32>| Column::Values(Array::U32(core::mem::take(v)));
+        let numbers = |v: &mut Vec<u32>| Column::Values(Scalars::U32(core::mem::take(v)));
         Column::Struct {
             name: "TObject".to_owned(),
             len,
@@ -1299,7 +1299,7 @@ pub(crate) fn named_fields<R: Row>(names: Option<Vec<String>>) -> Result<Vec<Row
         None if fields.iter().any(|f| f.name.is_empty()) => {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "a tuple row needs names: `TreeOptions::branch_names` or `RNTupleOptions::field_names`",
+                "a tuple row needs names: `TreeOptions::column_names` or `RNTupleOptions::column_names`",
             ));
         }
         None => {}
@@ -1349,7 +1349,8 @@ pub mod __private {
 
     pub use super::{Builder, Element, Fields, Records, Root, Row, records};
     pub use crate::columnar::{Column, FieldType, Record};
-    pub use crate::streamer::{DynObject, FromDyn, RootClass, ToDyn, Value};
+    pub use crate::streamer::value::{DynObject, Value};
+    pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 
     use super::{Error, ErrorKind, class, mismatch};
     use crate::streamer::StreamerSet;

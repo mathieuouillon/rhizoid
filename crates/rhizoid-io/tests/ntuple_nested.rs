@@ -172,7 +172,7 @@ fn nested_types_round_trip() {
     // Arrays in a collection, read as a column across clusters: their
     // offsets count arrays, where their column counts numbers.
     let points = read("plain")
-        .field::<rhizoid_io::Value>("points")
+        .column::<rhizoid_io::Value>("points")
         .expect("points")
         .read(..)
         .expect("read");
@@ -182,7 +182,7 @@ fn nested_types_round_trip() {
             rhizoid_io::Value::List(items) => items
                 .iter()
                 .map(|item| match item {
-                    rhizoid_io::Value::Array(rhizoid_io::Array::F32(v)) => v.clone(),
+                    rhizoid_io::Value::Array(rhizoid_io::columnar::Scalars::F32(v)) => v.clone(),
                     other => vec![f32::NAN; usize::from(other.as_object().is_none())],
                 })
                 .collect(),
@@ -261,7 +261,7 @@ fn nested_types_are_extended_and_refused_by_trees() {
     rhizoid_io::update(&path, |f| {
         let mut nt = f.rntuple_with::<Rich>(
             "rich",
-            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+            RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
         )?;
         nt.extend((90..260).map(rich).collect::<Vec<_>>())?;
         nt.finish()
@@ -486,7 +486,7 @@ fn sets_pairs_and_tuples_round_trip() {
     }
     // A tuple's members are fields like others.
     let seconds = nt
-        .field::<String>("pair._1")
+        .column::<String>("pair._1")
         .expect("pair._1")
         .read(..3)
         .expect("read");

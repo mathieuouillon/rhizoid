@@ -23,23 +23,27 @@ fn reads_uproot_rntuple() {
     assert_eq!(nt.clusters(), [0..300, 300..500]);
     assert_eq!(nt.format_version()[0], 1);
 
-    let i32s = nt.field::<i32>("i32").expect("i32").read(..).expect("read");
+    let i32s = nt
+        .column::<i32>("i32")
+        .expect("i32")
+        .read(..)
+        .expect("read");
     assert!(i32s.iter().zip(0_i32..).all(|(&v, i)| v == i * 7 - 100));
     let x = nt
-        .field::<f64>("x")
+        .column::<f64>("x")
         .expect("x")
         .read(295..305)
         .expect("read");
     assert!((x[0] - 147.5).abs() < f64::EPSILON);
     assert_eq!(x.len(), 10);
     let flags = nt
-        .field::<bool>("flag")
+        .column::<bool>("flag")
         .expect("flag")
         .read(..)
         .expect("read");
     assert!(flags.iter().enumerate().all(|(i, &f)| f == (i % 2 == 0)));
     let labels = nt
-        .field::<String>("label")
+        .column::<String>("label")
         .expect("label")
         .read(298..302)
         .expect("read");
@@ -48,7 +52,7 @@ fn reads_uproot_rntuple() {
     // Jagged across the cluster boundary: entry i has i % 3 values,
     // counting from the start of its chunk (0 and 300).
     let jets = nt
-        .field::<Jagged<f32>>("jet_pt")
+        .column::<Jagged<f32>>("jet_pt")
         .expect("jets")
         .read(298..303)
         .expect("read");
@@ -56,18 +60,18 @@ fn reads_uproot_rntuple() {
     assert_eq!(lens, [1, 2, 0, 1, 2]);
     assert_eq!(jets.get(3), Some(&[0.0][..]));
     let ids = nt
-        .field::<Jagged<i64>>("ids")
+        .column::<Jagged<i64>>("ids")
         .expect("ids")
         .read(..)
         .expect("read");
     assert_eq!(ids.len(), 500);
 
     assert_eq!(
-        nt.field::<f32>("x").expect_err("type").kind(),
+        nt.column::<f32>("x").expect_err("type").kind(),
         ErrorKind::TypeMismatch
     );
     assert_eq!(
-        nt.field::<f64>("nope").expect_err("absent").kind(),
+        nt.column::<f64>("nope").expect_err("absent").kind(),
         ErrorKind::NotFound
     );
     assert_eq!(
@@ -186,7 +190,7 @@ fn compare_file(python: &str, path: &Path, t: &mut Tally) {
             else {
                 continue;
             };
-            if let Err(e) = field.interpretation() {
+            if let Err(e) = field.field_type() {
                 t.unsupported.push(format!("{label}: {e}"));
                 continue;
             }
@@ -321,7 +325,7 @@ fn packed_reals_read_as_root_wrote_them() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_packed.root");
     let file = File::open(path).expect("open");
     let nt = file.rntuple("nt").expect("rntuple");
-    let floats = |name: &str| nt.field::<f32>(name).expect(name).read(..).expect(name);
+    let floats = |name: &str| nt.column::<f32>(name).expect(name).read(..).expect(name);
     let close = |got: &[f64], want: &[f64], within: f64| {
         assert_eq!(got.len(), want.len());
         for (g, w) in got.iter().zip(want) {
@@ -333,7 +337,7 @@ fn packed_reals_read_as_root_wrote_them() {
     // 20 bits over a width of 8.
     close(&quant, &want, 8.0 / f64::from((1 << 20) - 1));
     let dquant = nt
-        .field::<f64>("dquant")
+        .column::<f64>("dquant")
         .expect("dquant")
         .read(..)
         .expect("dquant");
@@ -347,7 +351,7 @@ fn packed_reals_read_as_root_wrote_them() {
     // Added after four entries, in the footer's schema extension: the
     // entries before read it as zero.
     let late = nt
-        .field::<i32>("late")
+        .column::<i32>("late")
         .expect("late")
         .read(..)
         .expect("late");

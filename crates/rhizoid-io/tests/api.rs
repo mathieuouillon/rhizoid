@@ -144,16 +144,16 @@ fn trees_and_rntuples_refuse_misuse() {
     assert_eq!(kind(file.rntuple("missing")), ErrorKind::NotFound);
 
     let t = file.tree("t").expect("tree");
-    assert_eq!(kind(t.branch::<f32>("id")), ErrorKind::TypeMismatch);
-    assert_eq!(kind(t.branch::<i32>("missing")), ErrorKind::NotFound);
+    assert_eq!(kind(t.column::<f32>("id")), ErrorKind::TypeMismatch);
+    assert_eq!(kind(t.column::<i32>("missing")), ErrorKind::NotFound);
     assert_eq!(kind(t.read("missing", ..)), ErrorKind::NotFound);
     assert_eq!(kind(t.read("id", 40..60)), ErrorKind::InvalidInput);
     assert_eq!(kind(t.read("id", 60..)), ErrorKind::InvalidInput);
     assert_eq!(t.read("id", 50..50).map(|c| c.len()).expect("empty"), 0);
 
     let nt = file.rntuple("nt").expect("rntuple");
-    assert_eq!(kind(nt.field::<f32>("id")), ErrorKind::TypeMismatch);
-    assert_eq!(kind(nt.field::<i32>("missing")), ErrorKind::NotFound);
+    assert_eq!(kind(nt.column::<f32>("id")), ErrorKind::TypeMismatch);
+    assert_eq!(kind(nt.column::<i32>("missing")), ErrorKind::NotFound);
     assert_eq!(kind(nt.read("id", 0..51)), ErrorKind::InvalidInput);
 
     // A row type whose names are not in the tree.
@@ -184,13 +184,13 @@ fn trees_and_rntuples_read_back_typed_and_untyped() {
     assert_eq!(rows, want);
     // Typed columns over a range, from both.
     let ids: Vec<i32> = t
-        .branch::<i32>("id")
+        .column::<i32>("id")
         .expect("id")
         .read(10..20)
         .expect("read");
     assert_eq!(ids, (10..20).collect::<Vec<_>>());
     let ids: Vec<i32> = nt
-        .field::<i32>("id")
+        .column::<i32>("id")
         .expect("id")
         .read(10..20)
         .expect("read");
@@ -368,7 +368,7 @@ fn handles_are_shared_across_threads() {
                     // Each thread reads a different window, and all of it.
                     let lo = k * 500;
                     let ids: Vec<i32> = tree
-                        .branch::<i32>("id")
+                        .column::<i32>("id")
                         .expect("id")
                         .read(lo..lo + 500)
                         .expect("read");
@@ -437,7 +437,7 @@ fn public_types_are_send_and_sync() {
     send_sync::<rhizoid_io::columnar::Column>();
     send_sync::<rhizoid_io::DynObject>();
     send_sync::<rhizoid_io::Value>();
-    send_sync::<rhizoid_io::Array>();
+    send_sync::<rhizoid_io::columnar::Scalars>();
     send_sync::<File>();
     send_sync::<rhizoid_io::Directory>();
     send_sync::<rhizoid_io::Tree>();

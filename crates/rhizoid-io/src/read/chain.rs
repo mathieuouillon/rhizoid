@@ -2,22 +2,22 @@
 
 use core::fmt;
 use core::iter::FusedIterator;
-use core::marker::PhantomData;
 use core::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use super::select::{
-    Batch, BatchSize, EntrySelection, Projection, Reader, ReaderBuilder, SyncReadable,
-    check_columns, wanted_of,
+use super::{
+    BatchSize, ColumnReader, EntrySelection, Projection, Reader, ReaderBuilder, Rows, SyncReadable,
+    Wanted, check_columns, wanted_of,
 };
-use super::{Rows, Tree, Wanted};
+use crate::columnar::Batch;
 use crate::columnar::{Column, ColumnType, ColumnTypes};
 use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow};
 use crate::file::File;
 use crate::ntuple::RNTuple;
+use crate::tree::Tree;
 
 /// What a chain is made of: a [`Tree`] or an [`RNTuple`]. Sealed.
 pub trait Part: SyncReadable + fmt::Debug + Send + Sync + 'static {
@@ -50,7 +50,7 @@ impl Part for RNTuple {
 ///
 /// ```
 /// use rhizoid_io::Root;
-/// use rhizoid_io::tree::Chain;
+/// use rhizoid_io::Chain;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-chain-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 ///
@@ -72,7 +72,7 @@ impl Part for RNTuple {
 ///     assert!(event?.run > 0);
 /// }
 /// assert_eq!(chain.num_entries()?, 4);
-/// assert_eq!(chain.branch::<i32>("run")?.read(1..3)?, [1, 2]);
+/// assert_eq!(chain.column::<i32>("run")?.read(1..3)?, [1, 2]);
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
@@ -356,24 +356,14 @@ impl<H: Part> ChainOf<H> {
         T::from_columns(columns)
     }
 
-    /// A typed reader of a column, checked against the first part; the
-    /// others are as they are read.
-    fn typed<T: ColumnType>(&self, name: &str) -> Result<ChainColumnReader<'_, T, H>> {
-        let found = self
-            .inner
-            .first
-            .interpretation_of(name, wanted_of(T::VALUES))?;
-        if !T::accepts(&found) {
-            return Err(Error::new(
-                ErrorKind::TypeMismatch,
-                format!("column `{name}` holds {found}, not {}", T::describe()),
-            ));
-        }
-        Ok(ChainColumnReader {
-            chain: self,
-            name: name.to_owned(),
-            _type: PhantomData,
-        })
+    /// A typed reader of a column, checked against the first part: reading
+    /// gives the errors of the others.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::column`], for the first part.
+    pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
+        ColumnReader::new(self, &self.inner.first, name)
     }
 
     /// A reader of every readable column (of the first part) over every
@@ -408,30 +398,6 @@ impl<H: Part> ChainOf<H> {
     /// As [`rows`](Self::rows).
     pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<ChainRows<H, R>> {
         self.reader().rows_of::<R>(names)
-    }
-}
-
-impl Chain {
-    /// A typed reader of a branch; see [`Tree::branch`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Tree::branch`], for the first tree; reading gives those of the
-    /// others.
-    pub fn branch<T: ColumnType>(&self, name: &str) -> Result<ChainColumnReader<'_, T, Tree>> {
-        self.typed(name)
-    }
-}
-
-impl RNTupleChain {
-    /// A typed reader of a field; see [`RNTuple::field`].
-    ///
-    /// # Errors
-    ///
-    /// As [`RNTuple::field`], for the first `RNTuple`; reading gives those
-    /// of the others.
-    pub fn field<T: ColumnType>(&self, path: &str) -> Result<ChainColumnReader<'_, T, RNTuple>> {
-        self.typed(path)
     }
 }
 
@@ -677,7 +643,7 @@ impl<H: Part> ChainReaderBuilder<H> {
             );
         }
         Ok(batches.into_par_iter().map(|(part, columns, runs, start)| {
-            super::select::read_batch(&part, &columns, runs).map(|b| b.starting(start))
+            super::read_batch(&part, &columns, runs).map(|b| b.starting(start))
         }))
     }
 }
@@ -856,23 +822,7 @@ impl<H: Part, R: Row> Iterator for ChainRows<H, R> {
 
 impl<H: Part, R: Row> FusedIterator for ChainRows<H, R> {}
 
-/// A typed reader of one column of a chain; made by [`Chain::branch`] and
-/// [`RNTupleChain::field`].
-pub struct ChainColumnReader<'c, T, H> {
-    chain: &'c ChainOf<H>,
-    name: String,
-    _type: PhantomData<fn() -> T>,
-}
-
-impl<T, H> fmt::Debug for ChainColumnReader<'_, T, H> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ChainColumnReader")
-            .field("column", &self.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<T: ColumnType, H: Part> ChainColumnReader<'_, T, H> {
+impl<T: ColumnType, H: Part> ColumnReader<'_, T, ChainOf<H>> {
     /// Reads the column over a selection of entries of the chain.
     ///
     /// # Errors
@@ -880,7 +830,7 @@ impl<T: ColumnType, H: Part> ChainColumnReader<'_, T, H> {
     /// As [`ChainOf::read`].
     pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
         let wanted = wanted_of(T::VALUES);
-        T::from_column(self.chain.read_as(&self.name, wanted, selection.into())?)
+        T::from_column(self.handle.read_as(&self.name, wanted, selection.into())?)
     }
 }
 

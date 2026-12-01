@@ -150,7 +150,7 @@ rhizoid_io::create("muons.root", |f| {
 
 let tree = File::open("muons.root")?.tree("Events")?;
 assert_eq!(tree.len(), 1);
-assert_eq!(tree.branch::<i32>("nMuon")?.read(..)?, [2]);
+assert_eq!(tree.column::<i32>("nMuon")?.read(..)?, [2]);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -181,8 +181,11 @@ And when writing:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
+use rhizoid_io::prelude::*;
+
 rhizoid_io::create("pairs.root", |f| {
-    let mut t = f.tree_with::<(i32, f64)>("t", rhizoid_io::tree::TreeOptions::new().branch_names(["run", "x"]))?;
+    let options = TreeOptions::new().column_names(["run", "x"]);
+    let mut t = f.tree_with::<(i32, f64)>("t", options)?;
     for i in 0..10 {
         t.fill(&(1, f64::from(i)))?;
     }

@@ -25,10 +25,16 @@ which are shown too.
 The message says why. `rhizoid tree file.root:tree` shows each branch, with its class. If
 ROOT reads it, it is a bug worth reporting, ideally with a small file.
 
-### Why does `branch::<f32>` fail on a double?
+### Why does `column::<f32>` fail on a double?
 
 Conversions that lose something hide mistakes. Read the branch's own type, or a wider one
 (`f32` as `f64`, `i32` as `i64`), and convert.
+
+### Where is `RDataFrame`?
+
+Out of scope, as histogramming is: rhizoid reads and writes. Read
+[batches](../guides/selections-and-batches.md) or [Arrow](../guides/arrow.md), and compute
+with the library you like.
 
 ### Can I fill histograms?
 

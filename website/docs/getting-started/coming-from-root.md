@@ -19,9 +19,9 @@ files are of course unchanged (`TH1D`, `fEntries`).
 | Any object | `f.Get("x")` | `f["x"]` | `f.get_dyn("x")?` |
 | A member | `x->fValue` | `x.member("fValue")` | `x.member("fValue")?` |
 | Tree | `f.Get<TTree>("t")` | `f["t"]` | `f.tree("t")?` |
-| One branch | `SetBranchAddress` and a loop | `t["x"].array()` | `t.branch::<f32>("x")?.read(..)?` |
+| One branch | `SetBranchAddress` and a loop | `t["x"].array()` | `t.column::<f32>("x")?.read(..)?` |
 | Some entries | a loop from `a` to `b` | `entry_start=a, entry_stop=b` | `.read(a..b)?` |
-| Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.branch::<Jagged<f32>>("x")?` |
+| Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.column::<Jagged<f32>>("x")?` |
 | Several branches | `TTreeReader` | `t.iterate([...])` | `t.reader().projection([...]).build()?` |
 | Rows | `TTreeReader` | – | `t.rows::<Event>()?` |
 | Several files | `TChain` | `uproot.iterate("*.root:t")` | `Chain::glob("*.root", "t")?` |
@@ -29,6 +29,8 @@ files are of course unchanged (`TH1D`, `fEntries`).
 | An STL collection | `f.Get<std::vector<float>>("v")` | – | `f.get::<Vec<f32>>("v")?` |
 | RNTuple | `RNTupleReader::Open` | `f["nt"]` | `f.rntuple("nt")?` |
 | Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…")?` |
+| RNTuples of several files | `RNTupleProcessor::CreateChain` | – | `RNTupleChain::glob("*.root", "nt")?` |
+| A branch's type | `b->GetLeaf("x")->GetTypeName()` | `t["x"].interpretation` | `t.find_branch("x")?.field_type()?` |
 | Describe a tree | `t->Print()` | `t.show()` | `println!("{t}")`, or `rhizoid tree a.root:t` |
 
 ## Writing
@@ -41,6 +43,8 @@ files are of course unchanged (`TH1D`, `fEntries`).
 | Directory | `f.mkdir("a/b")` | `f.mkdir("a/b")` | `f.mkdir("a/b")?` |
 | Tree | `TTree`, `Branch`, `Fill` | `f.mktree` | `f.tree::<Event>("t")?` |
 | RNTuple | `RNTupleWriter` | `f.mkrntuple` | `f.rntuple::<Event>("nt")?` |
+| Columns at hand | – | `f["t"] = {"x": x}` | `f.put_tree("t", [("x", x.into())])?` |
+| Add a branch | `t->Branch(…)`, `b->Fill()` | `f.add_branches("t", {…})` | `IfExists::AddBranches` |
 | Compression | `SetCompressionSettings(505)` | `compression=uproot.ZSTD(5)` | `Compression::zstd::<5>()` |
 
 ## Types

@@ -14,7 +14,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use rhizoid_io::asynchronous::AsyncSource;
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::io::{Coalesce, Counted, Inline};
-use rhizoid_io::tree::{BatchSize, EntrySelection};
+use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::{AsyncFile, Compression, File, Root, Value, WriteOptions};
 
 const FIXTURES: [&str; 3] = [
@@ -245,14 +245,14 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
     let sync = File::from_source(bytes.clone()).expect("open");
     let t = sync.tree("t").expect("tree");
     let want = t
-        .branch::<Jagged<f32>>("pt")
+        .column::<Jagged<f32>>("pt")
         .expect("pt")
         .read(..)
         .expect("sync");
     let counter = t.read("n", ..).expect_err("the counter").kind();
     let file = block_on(File::open_async(bytes)).expect("open");
     let t = block_on(file.tree("t")).expect("tree");
-    let got = block_on(t.branch::<Jagged<f32>>("pt").expect("pt").read(..)).expect("async");
+    let got = block_on(t.column::<Jagged<f32>>("pt").expect("pt").read(..)).expect("async");
     assert_eq!(got, want);
     assert_eq!(
         block_on(t.read("n", ..)).expect_err("the counter").kind(),
@@ -625,7 +625,7 @@ fn rows_match_the_sync_ones() {
     assert_eq!(seen, 1001);
     let reader = tree.reader().selection(10..).limit(3);
     let mut pairs = reader.rows_of::<(i32, f32)>(["i32", "f32"]).expect("rows");
-    let i32s = sync.branch::<i32>("i32").expect("i32");
+    let i32s = sync.column::<i32>("i32").expect("i32");
     let wanted = i32s.read(10..13).expect("read");
     for wanted in wanted {
         assert_eq!(next(&mut pairs).expect("a row").expect("read").0, wanted);

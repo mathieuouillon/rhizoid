@@ -16,7 +16,7 @@
 //! let bytes: Vec<u8> = std::fs::read(path)?;
 //! let file = rhizoid_io::File::open_async(bytes).await?;
 //! let tree = file.tree("events").await?;
-//! let f32s: Vec<f32> = tree.branch::<f32>("f32")?.read(0..10).await?;
+//! let f32s: Vec<f32> = tree.column::<f32>("f32")?.read(0..10).await?;
 //! assert_eq!(f32s.len(), 10);
 //! # Ok::<(), rhizoid_io::Error>(())
 //! # }).unwrap();
@@ -68,11 +68,11 @@ use rhizoid_source::{
 use crate::core::error::{Diagnostic, Error, ErrorKind, Result};
 use crate::core::header::FileHeader;
 use crate::file::{Directory, File, KeyInfo, ReadOptions};
+use crate::read::sealed;
 use crate::streamer::{DynObject, FromDyn, StreamerInfo};
-use crate::tree::sealed;
 
-pub use handles::{AsyncBranchReader, AsyncFieldReader, AsyncRNTuple, AsyncTree};
-pub use stream::{AsyncReadable, BatchStream, ClusterReader, RNTupleStream, RowStream, TreeStream};
+pub use handles::{AsyncRNTuple, AsyncTree};
+pub use stream::{AsyncReadable, BatchStream, ClusterReader, RowStream};
 
 /// An async byte source a file reads from: `Arc<dyn AsyncReadAt>` (`Send`
 /// futures) or `Rc<dyn LocalAsyncReadAt>`. Sealed; its methods are

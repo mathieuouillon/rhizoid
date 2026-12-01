@@ -70,7 +70,7 @@ fn main() -> rhizoid_io::Result<()> {
     println!("as version 2: {:?}", file.get::<HitV2>("best")?);
 
     let tree = file.tree("Events")?;
-    let ids = tree.branch::<Jagged<i32>>("hits.fId")?.read(..)?;
+    let ids = tree.column::<Jagged<i32>>("hits.fId")?.read(..)?;
     println!("one member: {:?}", ids.iter().collect::<Vec<_>>());
     for e in tree.rows::<Event>()? {
         let e = e?;
