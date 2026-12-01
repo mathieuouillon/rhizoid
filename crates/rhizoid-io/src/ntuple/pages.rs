@@ -77,6 +77,11 @@ pub(crate) fn page_bytes(column: u16, bits: u16, n: u64) -> u64 {
     (n * bits).div_ceil(8)
 }
 
+/// Whether a column is of the offsets of collections.
+pub(crate) fn is_index(column: u16) -> bool {
+    matches!(column, INDEX32 | INDEX64 | SPLIT_INDEX32 | SPLIT_INDEX64)
+}
+
 /// A decoded page.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Decoded {
