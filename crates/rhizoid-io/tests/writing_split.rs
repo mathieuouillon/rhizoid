@@ -72,7 +72,7 @@ struct Row {
     tp: (i32, f32, String),
     vt: Vec<(i32, f32, String)>,
     mt: BTreeMap<i32, (i32, u8, f64)>,
-    vvt: Vec<Vec<(i32, f32, String)>>,
+    vvp: Vec<Vec<(i32, String)>>,
 }
 
 fn part(k: usize) -> Part {
@@ -126,9 +126,7 @@ fn row(e: usize) -> Row {
         tp: (int(e), num(e), "t".repeat(e)),
         vt: (0..e).map(|k| (int(k), num(k), "t".repeat(k))).collect(),
         mt: (0..e).map(|k| (int(k), (int(k), 1, 0.5))).collect(),
-        vvt: (0..e)
-            .map(|k| vec![(int(k), num(k), "t".repeat(k)); k])
-            .collect(),
+        vvp: (0..e).map(|k| vec![(int(k), "t".repeat(k)); k]).collect(),
     }
 }
 
@@ -211,12 +209,13 @@ fn what_is_written_is_read() {
 }
 
 /// What ROOT prints of the file at `path`, if there is a ROOT; it must not
-/// complain of more than the dictionaries it has not.
+/// complain of more than the dictionaries it has not. The file is closed
+/// before ROOT ends.
 fn root(path: &Path, body: &str) -> Option<String> {
     let root = std::env::var("RHIZOID_ROOT").ok()?;
     let run = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!("TFile f(\"{}\"); {body}", path.display()))
+        .arg(format!("{{ TFile f(\"{}\"); {body} }}", path.display()))
         .output()
         .expect("run root");
     let stderr = String::from_utf8_lossy(&run.stderr);
@@ -249,6 +248,39 @@ fn root_reads_what_is_split() {
              n_xy=10;xy=25;tp._1=10;vt._0=10;mt.second._2=5;";
         assert!(out.contains(wanted), "{out}");
     }
+    std::fs::remove_file(&path).ok();
+}
+
+/// With a tuple, which ROOT does not read in an object.
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+#[root(class = "WsTuple", version = 1)]
+struct Tupled {
+    t: (i32, f32, u8),
+    v: Vec<(i32, f32, u8)>,
+}
+
+/// A tuple in a pair: split in both.
+type Split = (i32, (i32, f32, u8));
+
+#[test]
+fn tuples_are_split_or_refused() {
+    let path = std::env::temp_dir().join(format!("rhizoid-wsplit-t-{}.root", std::process::id()));
+    rhizoid_io::create(&path, |file| {
+        let options = || TreeOptions::new().column_names(["x"]);
+        for e in [
+            file.put("t", &Tupled::default()),
+            file.tree_with::<(Tupled,)>("t", options()).map(drop),
+            file.tree_with::<(Vec<Tupled>,)>("t", options()).map(drop),
+        ] {
+            let e = e.expect_err("a tuple in an object");
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        }
+        // Split, in a pair, a map, or an object that is.
+        file.tree_with::<(Split,)>("t", options())?.finish()?;
+        file.tree_with::<(BTreeMap<i32, Split>,)>("u", options())?
+            .finish()
+    })
+    .expect("written");
     std::fs::remove_file(&path).ok();
 }
 
@@ -288,6 +320,8 @@ fn what_trees_have_no_branch_for_is_refused() {
         refused::<(i32, Option<i32>)>(),
         refused::<BTreeMap<i32, Option<i32>>>(),
         refused::<Vec<[String; 2]>>(),
+        refused::<Vec<Vec<(i32, f32, i32)>>>(),
+        refused::<BTreeSet<(i32, u8, i32)>>(),
         refused::<Vec<Vec<[f32; 2]>>>(),
     ] {
         assert!(e.contains("field x"), "{e}");

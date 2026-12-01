@@ -46,7 +46,8 @@ impl Part for RNTuple {
 /// others as they are reached, and no more than a few are kept open: rows
 /// and batches of any number of files are read in order. What needs to
 /// know how many entries there are, such as
-/// [`num_entries`](Self::num_entries), opens each of them once.
+/// [`num_entries`](Self::num_entries), opens each of them once. What is read
+/// in parallel keeps all of its files open.
 ///
 /// ```
 /// use rhizoid_io::Root;
@@ -410,6 +411,7 @@ fn after(start: u64, len: u64) -> Result<u64> {
 /// The files whose paths match a pattern, in order.
 fn matching(pattern: &Path) -> Result<Vec<PathBuf>> {
     let mut found = vec![PathBuf::new()];
+    let mut matched = false;
     for part in pattern.components() {
         let name = part.as_os_str();
         let Some(text) = name.to_str().filter(|text| is_pattern(text)) else {
@@ -427,8 +429,17 @@ fn matching(pattern: &Path) -> Result<Vec<PathBuf>> {
             };
             let entries = match std::fs::read_dir(listed) {
                 Ok(entries) => entries,
-                // A path that a pattern made, and that is no directory.
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotADirectory) => continue,
+                // A path that a pattern made, and that is no directory, or
+                // is not there.
+                Err(e)
+                    if matched
+                        && matches!(
+                            e.kind(),
+                            std::io::ErrorKind::NotADirectory | std::io::ErrorKind::NotFound
+                        ) =>
+                {
+                    continue;
+                }
                 Err(e) => {
                     let e = Error::from(e);
                     return Err(e.with_context(Context::Key(listed.display().to_string())));
@@ -443,6 +454,7 @@ fn matching(pattern: &Path) -> Result<Vec<PathBuf>> {
         }
         next.sort();
         found = next;
+        matched = true;
     }
     found.retain(|path| path.is_file());
     Ok(found)

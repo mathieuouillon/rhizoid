@@ -576,7 +576,17 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
             format!("field {name}: {what}; write it to an RNTuple"),
         ))
     };
-    let described = |ty: &FieldType| class::descriptions(ty);
+    // What is split of the field: the objects of a collection, or it.
+    let split = match ty {
+        FieldType::Vec(item) => class::splits_tuples(item),
+        FieldType::Map { key, value, .. } => {
+            class::splits_tuples(key) && class::splits_tuples(value)
+        }
+        ty => class::splits_tuples(ty),
+    };
+    if !split {
+        return unsupported("a tree has no branch for a std::tuple in a collection or an object");
+    }
     Ok(match ty {
         FieldType::Scalar(scalar) => Layout::One(*scalar),
         FieldType::String => Layout::Text,
@@ -608,7 +618,7 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
         FieldType::Record(_) | FieldType::Tuple(_) => {
             // An object's sub-branches are named after it: `name.`.
             let dotted = format!("{}.", name.trim_end_matches('.'));
-            let set = described(ty)?;
+            let set = class::descriptions(ty)?;
             Layout::Split(Box::new(Node::object(&dotted, ty, &set)?), set)
         }
         FieldType::Variant(_) => return unsupported("a tree has no branch for a std::variant"),
@@ -630,6 +640,15 @@ fn objects(o: &DynObject, member: &str) -> Vec<DynObject> {
         .and_then(Value::as_list)
         .map(|l| l.iter().filter_map(Value::as_object).cloned().collect())
         .unwrap_or_default()
+}
+
+/// Checks that a branch, and those in it, have as many entries as their
+/// tree, in baskets to continue after.
+fn whole(branch: &DynObject, entries: i64) -> Result<()> {
+    crate::write::baskets_of(branch, entries)?;
+    objects(branch, "fBranches")
+        .iter()
+        .try_for_each(|inner| whole(inner, entries))
 }
 
 /// A tree being written, independent of its row type.
@@ -795,6 +814,12 @@ impl TreeState {
             ))
         };
         let branches = objects(old, "fBranches");
+        for branch in &branches {
+            whole(
+                branch,
+                old.get("fEntries").and_then(Value::as_i64).unwrap_or(0),
+            )?;
+        }
         if branches.len() != self.branches.len() {
             return Err(mismatch(format!(
                 "it has {} branches, the rows {}",
@@ -1523,7 +1548,6 @@ impl<'a> Target<'a> {
     }
 }
 
-/// In update mode, the tree of that name the file had: its key and object.
 /// The error for a name that is taken.
 #[cold]
 pub(crate) fn already(class: &str, name: &str) -> Error {
@@ -1537,6 +1561,7 @@ pub(crate) fn already(class: &str, name: &str) -> Error {
     )
 }
 
+/// In update mode, the tree of that name the file had: its key and object.
 fn existing_tree(
     file: &WritableFile,
     dir: usize,

@@ -745,7 +745,19 @@ pub(crate) fn metadata(file: &File, anchor_bytes: &[u8]) -> Result<Metadata> {
         }
         clusters.extend(list);
     }
-    clusters.sort_by_key(|c| c.first_entry);
+    clusters.sort_by_key(|c| (c.first_entry, c.entries));
+    let mut end = 0_u64;
+    for c in &clusters {
+        if c.first_entry != end {
+            return Err(Error::malformed(format!(
+                "an RNTuple cluster starts at entry {}, not at {end}",
+                c.first_entry
+            )));
+        }
+        end = end
+            .checked_add(c.entries)
+            .ok_or_else(|| Error::malformed("too many entries in an RNTuple"))?;
+    }
     Ok(Metadata {
         anchor,
         header,
@@ -1088,6 +1100,9 @@ impl RNTuple {
             ntuple: self,
             left: Cell::new(self.file.read_budget()),
         };
+        let wanted = runs.iter().fold(0_usize, |n, r| {
+            n.saturating_add(usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
+        });
         let mut out: Option<Column> = None;
         for run in runs {
             let col = reading
@@ -1104,6 +1119,10 @@ impl RNTuple {
                 .at(target, 0..0)
                 .map_err(|e| e.with_context(label()))?,
         };
+        if out.len() != wanted {
+            let message = format!("{} entries read of {wanted}", out.len());
+            return Err(Error::malformed(message).with_context(label()));
+        }
         if !values {
             return Ok(out);
         }

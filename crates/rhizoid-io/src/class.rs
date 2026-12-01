@@ -103,6 +103,32 @@ fn tuple(ty: &FieldType, items: &[FieldType]) -> Option<Record> {
     }))
 }
 
+/// Whether a type holds a `std::tuple`, to any depth. ROOT reads one split
+/// into branches, and not one streamed as an object: where the C++ library
+/// lays it out backwards it knows no description by the checksum.
+pub(crate) fn holds_tuple(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Scalar(_) | FieldType::String | FieldType::Any => false,
+        FieldType::Array { item, .. }
+        | FieldType::Vec(item)
+        | FieldType::Optional(item)
+        | FieldType::Set { item, .. } => holds_tuple(item),
+        FieldType::Map { key, value, .. } => holds_tuple(key) || holds_tuple(value),
+        FieldType::Tuple(items) => items.len() != 2 || items.iter().any(holds_tuple),
+        FieldType::Variant(items) => items.iter().any(holds_tuple),
+        FieldType::Record(record) => record.members.iter().any(|m| holds_tuple(&m.ty)),
+    }
+}
+
+/// Whether the tuples in an object split into branches are split too.
+pub(crate) fn splits_tuples(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Tuple(items) => items.iter().all(splits_tuples),
+        FieldType::Record(record) => record.members.iter().all(|m| splits_tuples(&m.ty)),
+        ty => !holds_tuple(ty),
+    }
+}
+
 /// The record of a `std::pair`.
 pub(crate) fn pair(first: &FieldType, second: &FieldType) -> Option<Record> {
     let class = type_name(&FieldType::Tuple(vec![first.clone(), second.clone()]))?;

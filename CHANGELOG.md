@@ -2,7 +2,7 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.5.0 — 2026-12-01
 
 One way to do each thing: one derive, one trait for what a field can be, one
 model of nested data. The API breaks where there were several; the crates
@@ -64,10 +64,10 @@ stay on 1.x, as nothing is on crates.io yet.
   `put_rntuple`, `Column` from a `Vec` of anything a field can be, and
   `FieldType::of::<Vec<f32>>()`.
 - **More in trees:** collections of classes with strings, collections and
-  objects in them, split as ROOT splits them; `std::map`, `std::pair` and
-  vectors of pairs, split; tuples of any length; vectors of arrays (`x[n][2]/F`); sets, and nested
-  collections of anything, whole.
-  A class may have members that are maps, sets and pairs.
+  objects in them, split as ROOT splits them; `std::map`, pairs and tuples,
+  and vectors of these, split; vectors of arrays (`x[n][2]/F`); sets, and
+  nested collections of anything, whole. A class may have members that are
+  maps, sets and pairs.
 - **Branches added** to a tree that is there, ours or ROOT's:
   `IfExists::AddBranches`.
 - **Compression** of a tree, an `RNTuple` or a branch of its own.
@@ -105,8 +105,8 @@ stay on 1.x, as nothing is on crates.io yet.
   the path of a file that cannot be opened, created or updated; what a
   batch's column holds. `Display` for trees, `RNTuple`s, branches and fields.
   `split_target` for `FILE:path`.
-- Run-time columns of nested types: lists of anything,
-  records, optional values, maps, sets, tuples and variants.
+- Run-time columns of nested types: lists of anything, records, optional
+  values, maps, sets, tuples and variants.
 - In an `RNTuple`, a `String` member of a class is a `std::string` and a
   counted array a `std::vector`, where the class was refused.
 - `Column::get`: an entry as a `Value`, whatever the column.
@@ -114,11 +114,14 @@ stay on 1.x, as nothing is on crates.io yet.
 
 ### Performance
 
-Uncompressed, against 1.4.1, on one machine: rows of objects are written to
-a tree 40 times as fast and to an `RNTuple` 15 times, and read 20 and 13
-times as fast; rows with optional values, maps and variants, 9 and 6 times;
-rows of numbers are 1.4 times as fast to write. Strings are 20 % slower to
-write to a tree.
+Against 1.4.1, on one machine: an `RNTuple` of floats is read in 41 % of the
+time, and of jagged arrays in 55 %, as the byte planes of a page are put
+together with vector instructions; the benchmark's rows are written to an
+`RNTuple` in 69 to 73 % of the time and to a tree in 76 to 93 %.
+Uncompressed: rows of objects are written to a tree 40 times as fast and to
+an `RNTuple` 15 times, and read 20 and 13 times as fast; rows with optional
+values, maps and variants, 9 and 6 times; rows of numbers are 1.4 times as
+fast to write. Strings are 20 % slower to write to a tree.
 
 ### Fixes
 
@@ -126,6 +129,24 @@ write to a tree.
   in rows. It reads as it was written.
 - An object in the objects of a split collection (`items.part.x`) read as
   its default. It reads as it was written.
+- A C string branch of ROOT's (`c/C`) with an empty string in it, or a leaf
+  list with one at its end, was an error.
+- Entries of a branch that are in no basket, as when it was made after its
+  tree was filled, were left out of what was read. They are an error. Neither
+  `merge` nor an extension takes a tree with such a branch, which they
+  corrupted.
+- A crafted tree could claim so many clusters that opening it took all the
+  memory.
+- An update of a file whose root record is not where the header says, or with
+  records past its end, could lose objects. It is refused.
+- `merge` and `compact` write a new file and rename it: on an error, the one
+  that was there is as it was. They emptied their source when their target
+  was a hard link to it.
+- Creating a file that another writer holds is refused, as updating it was.
+- A `double` member too large for the `f32` it is read as is an error, not
+  infinity.
+- `Chain::glob` skips directories that its pattern matches and that do not
+  have the path after it.
 
 ## 1.4.1 — 2026-11-30
 

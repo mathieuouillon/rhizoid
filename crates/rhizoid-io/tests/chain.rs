@@ -287,6 +287,12 @@ fn files_are_found_by_a_pattern() {
     assert_eq!(chain.num_entries().expect("len"), 3);
     let chain = Chain::glob(&f.paths[0], "Events").expect("chain");
     assert_eq!(chain.num_entries().expect("len"), 2);
+    // A directory a pattern matches need not have the one after it.
+    std::fs::create_dir_all(f.dir.join("run1/data")).expect("dir");
+    std::fs::create_dir_all(f.dir.join("run2")).expect("dir");
+    std::fs::copy(&f.paths[0], f.dir.join("run1/data/a.root")).expect("copied");
+    let chain = Chain::glob(f.dir.join("*/data/*.root"), "Events").expect("chain");
+    assert_eq!(chain.num_parts(), 1);
     let e = Chain::glob(f.dir.join("*.txt"), "Events").expect_err("none");
     assert_eq!(e.kind(), ErrorKind::NotFound);
     let e = Chain::glob(f.dir.join("nowhere/*.root"), "Events").expect_err("none");

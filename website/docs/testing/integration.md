@@ -160,6 +160,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_hists.root` | ROOT, `root_make.C` | every histogram class, profiles, graphs, a fitted function |
 | `root_tree.root` | ROOT, `root_tree.C` | every leaf type |
 | `root_leaflist.root` | ROOT, `root_leaflist.C` | leaf lists |
+| `root_gaps.root` | ROOT, `root_gaps.C` | what is stored as nothing: empty C strings, a branch made after its tree was filled |
 | `root_unsplit.root` | ROOT, `root_unsplit.C` | unsplit objects and collections |
 | `root_loops.root` | ROOT, `root_loops.C` | `TH2Poly` and splines: arrays of objects counted by a member |
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |

@@ -1,5 +1,5 @@
-//! Columns: what reading a branch produces, shared by `TTree` and
-//! (later) `RNTuple`.
+//! Columns: what reading a branch of a tree or a field of an `RNTuple`
+//! produces, and what writing one takes.
 //!
 //! Reading untyped gives a [`Column`]. Reading typed picks the Rust type at
 //! compile time ([`ColumnType`]: a [`NativeType`] such as `f32`, a fixed

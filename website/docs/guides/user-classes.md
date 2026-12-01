@@ -103,7 +103,9 @@ A struct reads *any* version of its class. Members are matched by name:
 
 - a member the file does not have is zero or empty;
 - a member the struct does not have is skipped;
-- numbers convert between types, and fail if a value does not fit;
+- numbers convert between types: one that is out of range fails, a float is rounded to
+  what the type holds, and any number but 0 is `true`;
+- an array of another length is cut, or filled with zeros;
 - `alias` follows a member that was renamed.
 
 ```rust

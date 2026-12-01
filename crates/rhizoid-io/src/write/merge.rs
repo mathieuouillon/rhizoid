@@ -3,7 +3,7 @@
 //! stored, as [`compact`](super::compact) copies them; what lists them is
 //! written again, for all of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,7 +68,7 @@ impl MergeOptions {
     ) -> Result<u64> {
         let from: Vec<PathBuf> = from.into_iter().map(|p| p.as_ref().to_owned()).collect();
         let to = to.as_ref();
-        // Creating `to` empties it: it must not be one of those read.
+        // It would take the place of one of those read.
         if let Ok(to) = to.canonicalize()
             && from.iter().any(|f| f.canonicalize().is_ok_and(|f| f == to))
         {
@@ -77,22 +77,24 @@ impl MergeOptions {
                 "files are merged into another file, not into one of them",
             ));
         }
-        let mut merge: Option<Merge> = None;
-        for path in &from {
-            let in_file = |e: Error| e.with_context(Context::Key(path.display().to_string()));
-            let file = File::open(path)?;
-            let merge = match &mut merge {
-                Some(merge) => merge,
-                None => merge.insert(Merge::new(&file, self.clone(), |options| {
-                    WritableFile::create(to, options)
-                })?),
-            };
-            merge.add(&file).map_err(in_file)?;
+        if from.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no files to merge"));
         }
-        merge
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no files to merge"))?
-            .finish()?;
-        Ok(std::fs::metadata(to)?.len())
+        super::replace(to, |create| {
+            let mut merge: Option<Merge> = None;
+            for path in &from {
+                let in_file = |e: Error| e.with_context(Context::Key(path.display().to_string()));
+                let file = File::open(path)?;
+                let merge = match &mut merge {
+                    Some(merge) => merge,
+                    None => merge.insert(Merge::new(&file, self.clone(), &mut *create)?),
+                };
+                merge.add(&file).map_err(in_file)?;
+            }
+            merge
+                .ok_or_else(|| Error::malformed("a merge of no file"))?
+                .finish()
+        })
     }
 }
 
@@ -133,7 +135,7 @@ impl MergeOptions {
 /// different things; `Unsupported` for what [`compact`](super::compact)
 /// refuses, a tree that keeps baskets in itself, an `RNTuple` whose schema
 /// was extended, and classes that the files describe differently under one
-/// version. On an error `to` is left unfinished, and is not a file to read.
+/// version. On an error `to` is as it was.
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,
@@ -150,10 +152,9 @@ enum Item {
     Directory(usize),
 }
 
-/// An `RNTuple` being merged: of the first file, its key, anchor and header;
+/// An `RNTuple` being merged: of the first file, its anchor and header;
 /// of all of them, the clusters.
 struct Ntuple {
-    key: KeyHeader,
     anchor: Vec<u8>,
     seek_header: u64,
     checksum: u64,
@@ -171,6 +172,8 @@ struct Merge {
     items: HashMap<(usize, String), (String, Item)>,
     /// The order in which trees and `RNTuple`s came.
     order: Vec<(usize, String)>,
+    /// The directories of the file being added, by where their keys are.
+    entered: HashSet<u64>,
 }
 
 fn differ(message: String) -> Error {
@@ -192,6 +195,7 @@ impl Merge {
             options,
             items: HashMap::new(),
             order: Vec::new(),
+            entered: HashSet::new(),
         })
     }
 
@@ -199,23 +203,11 @@ impl Merge {
         let set = file.streamer_set()?;
         self.out.add_descriptions(&set)?;
         let mut mover = Mover::new(file)?;
-        self.directory(&mut mover, &file.root(), 0, 0)
+        self.entered.clear();
+        self.directory(&mut mover, &file.root(), 0)
     }
 
-    fn directory(
-        &mut self,
-        mover: &mut Mover<'_>,
-        dir: &Directory,
-        at: usize,
-        depth: usize,
-    ) -> Result<()> {
-        // A crafted file may put a directory inside itself.
-        if depth > 256 {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                "directories nested too deep",
-            ));
-        }
+    fn directory(&mut self, mover: &mut Mover<'_>, dir: &Directory, at: usize) -> Result<()> {
         let mut last: HashMap<&str, &KeyHeader> = HashMap::new();
         for key in dir.raw_keys() {
             let kept = last.entry(key.name.as_str()).or_insert(key);
@@ -232,7 +224,7 @@ impl Merge {
             }
             // Cycles of a directory are one directory.
             last.remove(key.name.as_str());
-            self.key(mover, dir, key, at, depth)
+            self.key(mover, dir, key, at)
                 .map_err(|e| e.with_context(Context::Key(dir.full_path(&key.name))))?;
         }
         Ok(())
@@ -244,7 +236,6 @@ impl Merge {
         dir: &Directory,
         key: &KeyHeader,
         at: usize,
-        depth: usize,
     ) -> Result<()> {
         let place = (at, key.name.clone());
         let found = self.items.remove(&place);
@@ -263,7 +254,14 @@ impl Merge {
                 Some(Item::Directory(sub)) => sub,
                 _ => self.out.mkdir_titled(at, &key.name, &key.title)?,
             };
-            self.directory(mover, &dir.subdir(&key.name)?, sub, depth + 1)?;
+            // A crafted file may have a directory in several places, or in
+            // itself.
+            if !self.entered.insert(key.seek_key.get()) {
+                return Err(Error::malformed(
+                    "a directory that is in the file twice, or inside itself",
+                ));
+            }
+            self.directory(mover, &dir.subdir(&key.name)?, sub)?;
             Item::Directory(sub)
         } else if matches!(
             key.class_name.as_str(),
@@ -399,7 +397,6 @@ impl Merge {
             }
             Some(all) => all,
             None => ntuple.insert(Box::new(Ntuple {
-                key: key.clone(),
                 seek_header: mover.header(&mut self.out, at, &anchor)?,
                 anchor: object,
                 checksum,
@@ -462,27 +459,21 @@ impl Merge {
         for (dir, name) in core::mem::take(&mut self.order) {
             match self.items.remove(&(dir, name.clone())) {
                 Some((_, Item::Tree(tree))) => self.out.put_dyn(dir, &name, &tree)?,
-                Some((_, Item::RNTuple(ntuple))) => self.write_ntuple(dir, *ntuple)?,
+                Some((_, Item::RNTuple(ntuple))) => self.write_ntuple(dir, &name, *ntuple)?,
                 _ => {}
             }
         }
         self.out.close()
     }
 
-    fn write_ntuple(&mut self, dir: usize, ntuple: Ntuple) -> Result<()> {
+    fn write_ntuple(&mut self, dir: usize, name: &str, ntuple: Ntuple) -> Result<()> {
         let footer = crate::ntuple::write::footer(ntuple.checksum, &ntuple.groups)?;
         let written: EnvelopeRecord = self.out.append_envelope(dir, &footer)?;
         let mut anchor = ntuple.anchor;
         rewrite_anchor(&mut anchor, ntuple.seek_header, written)?;
-        let key = KeyHeader {
-            cycle: 1,
-            ..ntuple.key
-        };
-        let key = self
-            .out
-            .copy_object(dir, &key, &anchor, Compression::NONE)?;
-        self.out.list_key(dir, key);
-        Ok(())
+        // Under a key of its own: that of the first file may be too short
+        // for where the file ends now.
+        self.out.put_anchor(dir, name, &anchor)
     }
 }
 
@@ -607,8 +598,9 @@ fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()
     Ok(())
 }
 
-/// How many baskets a branch has, all of them on disk and in this file.
-fn baskets_of(branch: &DynObject, entries: i64) -> Result<usize> {
+/// How many baskets a branch has, all of them on disk and in this file, for
+/// as many entries as the tree has.
+pub(crate) fn baskets_of(branch: &DynObject, entries: i64) -> Result<usize> {
     let n = usize::try_from(int(branch, "fWriteBasket")).unwrap_or(0);
     let name = text(branch, "fName");
     if !text(branch, "fFileName").is_empty() {
@@ -632,7 +624,15 @@ fn baskets_of(branch: &DynObject, entries: i64) -> Result<usize> {
             )));
         }
     }
-    if n > 0 && branch.get("fEntries").and_then(Value::as_i64) != Some(entries) {
+    // A branch that only holds others may say what it will of entries.
+    let holds = branch
+        .get("fBranches")
+        .and_then(Value::as_object)
+        .and_then(|b| b.get("fObjects"))
+        .and_then(Value::as_list)
+        .is_some_and(|b| b.iter().any(|b| !b.is_null()));
+    let counted = branch.get("fEntries").and_then(Value::as_i64);
+    if (n > 0 || !holds) && counted != Some(entries) {
         return Err(unsupported(format!(
             "branch `{name}` has {} entries of the tree's {entries}",
             int(branch, "fEntries")

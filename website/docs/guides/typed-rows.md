@@ -56,9 +56,9 @@ time underneath, so iterating is not one read per entry.
 | `BTreeMap<K, V>`, `HashMap<K, V>` | a map | a split `std::map`, `std::unordered_map` | `std::map<K,V>`, `std::unordered_map<K,V>` |
 | `BTreeSet<T>`, `HashSet<T>` | a set, or a list | a branch of `std::set`, `std::unordered_set`, kept whole | `std::set<T>`, `std::unordered_set<T>` |
 | `(A, B)` | a pair | a split `std::pair` | `std::pair<A,B>` |
-| `(A, B, C)`, … | a tuple | a split `std::tuple` | `std::tuple<A,B,C>` |
+| `(A, B, C)`, … | a tuple | a split `std::tuple`; not in an object or a collection that is kept whole | `std::tuple<A,B,C>` |
 | `Vec` of a pair or a tuple | a collection of these | a split collection | `std::vector<std::pair<A,B>>` |
-| `Vec` of a map, of a set, of a `Vec` of records | collections of these | a branch of the `std::vector`, kept whole | `std::vector` of these |
+| `Vec` of a map, of a set, of a `Vec` of records or pairs | collections of these | a branch of the `std::vector`, kept whole | `std::vector` of these |
 | `Vec` of an `Option`, of an enum | collections of these | no | `std::vector` of these |
 | `Value` | any object | no | no |
 

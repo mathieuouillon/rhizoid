@@ -209,6 +209,13 @@ fn compare(
     branch: &str,
     r: &Root,
 ) {
+    // Made after its tree was filled (`tests/gaps.rs`): ROOT has an error, and
+    // the values it read last.
+    if (name, tree, branch) == ("root_gaps.root", "gap", "late") {
+        let kind = "entries in no basket".to_owned();
+        *tally.skipped.entry(kind).or_default() += 1;
+        return;
+    }
     let id = format!("{name}: {tree}/{branch}");
     let readings: Vec<(u64, f64)> = r.entry.iter().chain(&r.draw).copied().collect();
     if readings.is_empty() {

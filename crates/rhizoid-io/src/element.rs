@@ -279,10 +279,17 @@ fn integer<T: TryFrom<i128>>(value: &Value, name: &str) -> Result<T> {
 fn narrowed(value: &Value) -> Result<f32> {
     match value {
         Value::F32(x) => Ok(*x),
-        other => other
-            .as_f64()
-            .map(|x| x as f32)
-            .ok_or_else(|| mismatch("a number", other)),
+        other => {
+            let x = other.as_f64().ok_or_else(|| mismatch("a number", other))?;
+            let narrow = x as f32;
+            if narrow.is_infinite() && x.is_finite() {
+                return Err(Error::new(
+                    ErrorKind::TypeMismatch,
+                    format!("{x} does not fit f32"),
+                ));
+            }
+            Ok(narrow)
+        }
     }
 }
 

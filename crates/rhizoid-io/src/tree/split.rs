@@ -931,6 +931,9 @@ fn streamed_items(
 /// Whether the encoder streams a collection of this type as ROOT does one
 /// in another: of numbers, strings, objects, and collections of them.
 fn is_streamed(ty: &FieldType) -> bool {
+    if class::holds_tuple(ty) {
+        return false;
+    }
     match ty {
         FieldType::Scalar(_) | FieldType::String | FieldType::Record(_) => true,
         FieldType::Vec(item) | FieldType::Set { item, .. } => is_streamed(item),

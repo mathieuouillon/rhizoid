@@ -710,8 +710,8 @@ where
 }
 
 /// Opens an existing file, runs `body`, then commits what it added,
-/// returning `body`'s result: objects, directories, trees (an existing tree
-/// is extended), `RNTuple`s.
+/// returning `body`'s result: objects, directories, trees, `RNTuple`s, and
+/// entries of those there are ([`IfExists::Extend`](crate::IfExists::Extend)).
 ///
 /// **All or nothing**: the file reads as it was until the update is
 /// complete. If `body` returns an error or panics, or the commit fails,

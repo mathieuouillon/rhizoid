@@ -183,7 +183,7 @@ impl Drop for UpdateState {
 /// Holds the file's lock, and releases it explicitly when dropped: on Unix
 /// a lock goes with the open file, which a child process forked at that
 /// moment by another thread still holds until it execs.
-struct LockGuard(std::fs::File);
+pub(super) struct LockGuard(pub(super) std::fs::File);
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
@@ -191,7 +191,7 @@ impl Drop for LockGuard {
     }
 }
 
-fn locked() -> Error {
+pub(super) fn locked() -> Error {
     Error::new(
         ErrorKind::Io,
         "the file is being written by another writer (it is locked)",
@@ -209,14 +209,14 @@ fn still_there(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
 }
 
 /// Opens the file at `path` and locks it.
-fn lock_once(path: &Path) -> Result<std::fs::File> {
+fn lock_once(path: &Path) -> Result<LockGuard> {
     let original = std::fs::File::options()
         .read(true)
         .write(true)
         .open(path)
         .map_err(|e| at_path("update", path, e))?;
     match original.try_lock() {
-        Ok(()) => Ok(original),
+        Ok(()) => Ok(LockGuard(original)),
         Err(std::fs::TryLockError::WouldBlock) => Err(locked()),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
@@ -224,12 +224,12 @@ fn lock_once(path: &Path) -> Result<std::fs::File> {
 
 /// Opens and locks the file at `path`.
 #[cfg(unix)]
-fn lock(path: &Path) -> Result<std::fs::File> {
+pub(super) fn lock(path: &Path) -> Result<LockGuard> {
     // A file replaced between its opening and its locking is opened again;
     // writers that keep replacing it are, to this one, a lock.
     for _ in 0..8 {
         let original = lock_once(path)?;
-        if still_there(&original, path)? {
+        if still_there(&original.0, path)? {
             return Ok(original);
         }
     }
@@ -239,7 +239,7 @@ fn lock(path: &Path) -> Result<std::fs::File> {
 /// Opens and locks the file at `path`: elsewhere than on Unix, a file open
 /// here cannot be replaced by a rename.
 #[cfg(not(unix))]
-fn lock(path: &Path) -> Result<std::fs::File> {
+pub(super) fn lock(path: &Path) -> Result<LockGuard> {
     lock_once(path)
 }
 
@@ -268,8 +268,8 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
         let copy = path.with_file_name(format!(".{name}.rhizoid-update"));
         // Copied through the locked handle (Windows keeps others out).
         let prepared = (|| {
-            let mut sink = create_copy(&copy, &original)?;
-            std::io::copy(&mut &original, &mut sink)?;
+            let mut sink = create_copy(&copy, &original.0)?;
+            std::io::copy(&mut &original.0, &mut sink)?;
             sink.sync_all()?;
             let reader = strict().open(&copy)?;
             open_sink(reader, Box::new(sink), options, true)
@@ -283,19 +283,19 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
         };
         if let Some(u) = file.update.as_mut() {
             u.rename = Some((copy, path.to_path_buf()));
-            u.lock = Some(LockGuard(original));
+            u.lock = Some(original);
         }
         return Ok(file);
     }
     // Reads and writes go through the locked handle: Windows' locks keep
     // every other handle out.
-    let len = original.metadata()?.len();
-    let reader = strict().open_source(original.try_clone()?)?;
-    let sink = original.try_clone()?;
+    let len = original.0.metadata()?.len();
+    let reader = strict().open_source(original.0.try_clone()?)?;
+    let sink = original.0.try_clone()?;
     let mut file = open_sink(reader, Box::new(sink), options, false)?;
     if let Some(u) = file.update.as_mut() {
         u.undo = Some(len);
-        u.lock = Some(LockGuard(original));
+        u.lock = Some(original);
     }
     Ok(file)
 }
@@ -312,6 +312,43 @@ fn borne_out(gaps: &[(u64, u64)], s: &FreeSegment) -> bool {
         .checked_sub(1)
         .and_then(|i| gaps.get(i))
         .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
+}
+
+/// Checks that a record is before the end the header gives: what is written
+/// after it would be over the record.
+fn in_file(header: &FileHeader, at: FileOffset, nbytes: u32) -> Result<()> {
+    if at
+        .checked_add(u64::from(nbytes))
+        .is_some_and(|end| end <= header.end)
+    {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::Unsupported,
+        format!(
+            "a record at {at} is past the end of the file, {}",
+            header.end
+        ),
+    ))
+}
+
+/// Checks that what is written over is what it is taken for.
+fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader]) -> Result<()> {
+    // The record is written where it says it is, and what is past the end
+    // the header gives is written over: both must be as they are.
+    if record.seek_dir != header.begin() || record.nbytes_name != header.nbytes_name {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "the root directory's record does not say where it is",
+        ));
+    }
+    in_file(header, record.seek_keys, record.nbytes_keys)?;
+    in_file(header, header.seek_free, header.nbytes_free)?;
+    in_file(header, header.seek_info, header.nbytes_info)?;
+    for key in keys {
+        in_file(header, key.seek_key, key.nbytes)?;
+    }
+    Ok(())
 }
 
 /// Opens a file for update from a reader of its current bytes and a sink
@@ -345,6 +382,7 @@ pub(crate) fn open_sink(
     let raw = source.read_at(record_at..FileOffset::new(record_at.get() + len))?;
     let record = DirectoryRecord::decode(&mut RBuffer::new(&raw, 0).at(record_at))?;
     let keys = reader.root().raw_keys().to_vec();
+    check_places(&header, &record, &keys)?;
 
     // The free list, checked against the records: an interior segment is
     // kept only where the walk finds a gap (ROOT marks freed space).
@@ -403,6 +441,7 @@ pub(crate) fn open_sink(
         sources: Vec::new(),
         pending: Vec::new(),
         pending_ntuples: Vec::new(),
+        lock: None,
         update: Some(Box::new(UpdateState {
             free_record: (header.seek_free, header.nbytes_free),
             old_end: header.end,
@@ -434,6 +473,10 @@ pub(super) fn load_dir(file: &WritableFile, parent: usize, key: &KeyHeader) -> R
         }
     };
     let (record, keys) = u.reader.root().dir_raw(&path)?;
+    in_file(&u.header, record.seek_keys, record.nbytes_keys)?;
+    for key in &keys {
+        in_file(&u.header, key.seek_key, key.nbytes)?;
+    }
     Ok(DirState {
         name: key.name.clone(),
         title: key.title.clone(),

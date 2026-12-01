@@ -72,7 +72,7 @@ fn root(path: &Path, body: &str) -> Option<String> {
     let root = std::env::var("RHIZOID_ROOT").ok()?;
     let run = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!("TFile f(\"{}\"); {body}", path.display()))
+        .arg(format!("{{ TFile f(\"{}\"); {body} }}", path.display()))
         .output()
         .expect("run root");
     let stderr = String::from_utf8_lossy(&run.stderr);
