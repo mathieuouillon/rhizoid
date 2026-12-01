@@ -1,9 +1,9 @@
-#[derive(rhizoid_io::Row)]
+#[derive(rhizoid_io::Root)]
 struct Event {
     run: i32,
 }
 
-#[derive(rhizoid_io::Row)]
+#[derive(rhizoid_io::Root)]
 struct Run {
     number: i32,
 }

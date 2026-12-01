@@ -202,8 +202,16 @@ fn compare_file(python: &str, path: &Path, t: &mut Tally) {
                 continue;
             }
             let col = match col {
-                Column::Objects(v) => Column::Objects(v.into_iter().map(uproot_order).collect()),
-                c => c,
+                c @ (Column::Values(_)
+                | Column::Fixed { .. }
+                | Column::Jagged { .. }
+                | Column::Strings(_)) => c,
+                nested => Column::Objects(
+                    (0..nested.len())
+                        .filter_map(|i| nested.get(i))
+                        .map(uproot_order)
+                        .collect(),
+                ),
             };
             let Some(ours) = column_leaves(&col) else {
                 t.unsupported.push(format!("{label}: undecoded values"));

@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use rhizoid_source::{FileOffset, ReadAt};
 
+use super::Wanted;
 use super::select::{EntrySelection, Readable, ReaderBuilder, SyncReadable, sealed};
 use super::{Rows, Tree};
-use crate::columnar::{Column, ColumnType, Interpretation, extend_array};
+use crate::columnar::{Column, ColumnType, Interpretation};
 use crate::core::error::{Context, Error, ErrorKind, Result};
+use crate::element::Row;
 use crate::file::File;
-use crate::user::Row;
 
 /// Trees of the same branches, in several files, read as one tree: its
 /// entries are those of the first, then of the second, and so on (ROOT's
@@ -25,12 +26,12 @@ use crate::user::Row;
 /// known; their baskets are read on demand.
 ///
 /// ```
-/// use rhizoid_io::Row;
+/// use rhizoid_io::Root;
 /// use rhizoid_io::tree::Chain;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-chain-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 ///
-/// #[derive(Row)]
+/// #[derive(Root)]
 /// struct Event {
 ///     run: i32,
 /// }
@@ -188,7 +189,7 @@ impl Chain {
     /// with another type than the first.
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let runs = selection.into().resolve(self.len())?;
-        self.read_column(name, &runs)
+        self.read_column(name, Wanted::Own, &runs)
     }
 
     /// A reader of every readable branch (of the first tree) over every
@@ -243,55 +244,6 @@ impl<T: ColumnType> ChainBranchReader<'_, T> {
     }
 }
 
-/// Appends the entries of `src` to `dst`: columns of one branch, from two
-/// trees.
-fn append(dst: &mut Column, src: Column) -> Result<()> {
-    let other = || {
-        Error::new(
-            ErrorKind::TypeMismatch,
-            "the trees of the chain hold this branch in different shapes",
-        )
-    };
-    match (dst, src) {
-        (Column::Values(d), Column::Values(s)) => extend_array(d, s),
-        (
-            Column::Fixed { len, values },
-            Column::Fixed {
-                len: other_len,
-                values: more,
-            },
-        ) if *len == other_len => extend_array(values, more),
-        (
-            Column::Jagged { offsets, values },
-            Column::Jagged {
-                offsets: more_offsets,
-                values: more,
-            },
-        ) => {
-            let base = offsets.last().copied().unwrap_or(0);
-            for o in more_offsets.iter().skip(1) {
-                offsets.push(
-                    base.checked_add(*o)
-                        .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "too many values"))?,
-                );
-            }
-            if offsets.is_empty() {
-                offsets.push(0);
-            }
-            extend_array(values, more)
-        }
-        (Column::Strings(d), Column::Strings(s)) => {
-            d.extend(s);
-            Ok(())
-        }
-        (Column::Objects(d), Column::Objects(s)) => {
-            d.extend(s);
-            Ok(())
-        }
-        _ => Err(other()),
-    }
-}
-
 impl sealed::Sealed for Chain {}
 
 impl Readable for Chain {
@@ -308,8 +260,8 @@ impl Readable for Chain {
             .map(Readable::every_column)
             .unwrap_or_default()
     }
-    fn interpretation_of(&self, name: &str) -> Result<Interpretation> {
-        self.first()?.interpretation_of(name)
+    fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation> {
+        self.first()?.interpretation_of(name, wanted)
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         self.first()?.expand(name)
@@ -317,8 +269,8 @@ impl Readable for Chain {
 }
 
 impl SyncReadable for Chain {
-    fn read_column(&self, name: &str, runs: &[Range<u64>]) -> Result<Column> {
-        let wanted = self.interpretation_of(name)?;
+    fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
+        let expected = self.interpretation_of(name, wanted)?;
         let mut out: Option<Column> = None;
         for (i, tree) in self.inner.trees.iter().enumerate() {
             let Some(span) = self.entries_of(i) else {
@@ -338,16 +290,16 @@ impl SyncReadable for Chain {
                 continue;
             }
             let named = |e: Error| e.with_context(Context::Key(format!("tree {i} of the chain")));
-            let found = tree.interpretation_of(name).map_err(named)?;
-            if found != wanted {
+            let found = tree.interpretation_of(name, wanted).map_err(named)?;
+            if found != expected {
                 return Err(named(Error::new(
                     ErrorKind::TypeMismatch,
-                    format!("branch `{name}` holds {found} here, and {wanted} in the first tree"),
+                    format!("branch `{name}` holds {found} here, and {expected} in the first tree"),
                 )));
             }
-            let column = tree.read_column(name, &local).map_err(named)?;
+            let column = tree.read_column(name, wanted, &local).map_err(named)?;
             match out.as_mut() {
-                Some(all) => append(all, column).map_err(named)?,
+                Some(all) => all.append(column).map_err(named)?,
                 None => out = Some(column),
             }
         }

@@ -39,11 +39,12 @@ use std::sync::Arc;
 
 use rhizoid_source::FileOffset;
 
-use crate::columnar::{Column, ColumnType, Interpretation, extend_array};
+use crate::columnar::{Column, ColumnType, Interpretation, Strings, extend_array};
 use crate::compress;
 use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::file::File;
-use crate::streamer::{self, Array, DynObject, Scalar, Value};
+use crate::streamer::{self, Array, Scalar, Value};
+use crate::tree::Wanted;
 use crate::tree::{Readable, ReaderBuilder, SyncReadable, sealed};
 use rhizoid_source::ReadAt;
 
@@ -471,90 +472,26 @@ impl Readable for RNTuple {
             .map(|f| f.name().to_owned())
             .collect()
     }
-    fn interpretation_of(&self, name: &str) -> Result<Interpretation> {
-        let target = self.target(whole(name))?;
-        let interpretation = self.interpretation_at(target)?;
-        // A typed row reads such a field as values, whatever columns the
-        // field would read as on its own.
-        if name.starts_with(crate::tree::OBJECTS) {
-            let class = self
-                .inner
-                .model
-                .fields
-                .get(usize::try_from(target.id).unwrap_or(usize::MAX))
-                .map_or_else(String::new, |field| field.type_name.clone());
-            return Ok(Interpretation::Objects { class });
-        }
-        Ok(interpretation)
+    fn interpretation_of(&self, name: &str, _: Wanted) -> Result<Interpretation> {
+        self.interpretation_at(self.target(name)?)
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
-        self.interpretation_at(self.target(whole(name))?)?;
+        self.interpretation_at(self.target(name)?)?;
         Ok(vec![name.to_owned()])
     }
 }
 
-/// The class of the object a variant's entry is read as, for typed rows:
-/// which alternative it holds (`index`) and its `value`.
-const TAGGED: &str = "@variant";
-
-/// An entry of a variant field: alternative `index`, holding `value`.
-pub(crate) fn tagged(index: u32, value: Value) -> Value {
-    Value::Object(Box::new(
-        DynObject::new(TAGGED)
-            .with("index", index)
-            .with("value", value),
-    ))
-}
-
-/// The alternative an entry of a variant field holds, and its value.
-pub(crate) fn untagged(entry: &Value) -> Result<(u32, &Value)> {
-    let parts = entry.as_object().and_then(|o| untagged_object(o).ok());
-    match (parts, entry) {
-        (Some(parts), _) => Ok(parts),
-        (None, Value::Null) => Err(Error::new(
-            ErrorKind::TypeMismatch,
-            "a variant that holds nothing (valueless by exception)",
-        )),
-        (None, other) => Err(other.mismatch("an entry of a variant")),
-    }
-}
-
-/// As [`untagged`], of the object an entry is.
-pub(crate) fn untagged_object(entry: &DynObject) -> Result<(u32, &Value)> {
-    Some(entry)
-        .filter(|o| o.class() == TAGGED)
-        .and_then(|o| {
-            let index = o.get("index")?.as_i64()?;
-            Some((u32::try_from(index).ok()?, o.get("value")?))
-        })
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::TypeMismatch,
-                format!("an object of {}, not an entry of a variant", entry.class()),
-            )
-        })
-}
-
-/// The field a column of a typed row names. A row field of a user class
-/// asks for its column as objects, which a tree assembles from split
-/// branches; here a record field reads as objects as it is.
-fn whole(name: &str) -> &str {
-    name.strip_prefix(crate::tree::OBJECTS).unwrap_or(name)
-}
-
 impl SyncReadable for RNTuple {
-    fn read_column(&self, name: &str, runs: &[Range<u64>]) -> Result<Column> {
+    fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
         let selection = EntrySelection::from_ranges(runs.iter().cloned());
-        // A typed row's field of a variant needs to know which alternative
-        // each entry holds.
-        let typed = name.starts_with(crate::tree::OBJECTS);
-        self.read_field_as(self.target(whole(name))?, &selection, typed)
+        let values = wanted == Wanted::Values;
+        self.read_field(self.target(name)?, &selection, values)
     }
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         RNTuple::with_source(self, source)
     }
     fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        self.target(whole(name))
+        self.target(name)
             .map(|t| RNTuple::plan(self, t, runs))
             .unwrap_or_default()
     }
@@ -1003,19 +940,16 @@ impl RNTuple {
     /// the `RNTuple`, and read, decompression and format errors.
     pub fn read(&self, path: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let target = self.target(path)?;
-        self.read_field(target, &selection.into())
+        self.read_field(target, &selection.into(), false)
     }
 
-    fn read_field(&self, target: Target, selection: &EntrySelection) -> Result<Column> {
-        self.read_field_as(target, selection, false)
-    }
-
-    /// Reads a field; `tagged` as [`Reading::tagged`].
-    fn read_field_as(
+    /// Reads a field, as a column of its own kind or (`values`) of one
+    /// value an entry.
+    fn read_field(
         &self,
         target: Target,
         selection: &EntrySelection,
-        tagged: bool,
+        values: bool,
     ) -> Result<Column> {
         let id = target.id;
         let runs = selection.resolve(self.inner.entries)?;
@@ -1032,24 +966,29 @@ impl RNTuple {
         let reading = Reading {
             ntuple: self,
             left: Cell::new(self.file.read_budget()),
-            tagged,
         };
         let mut out: Option<Column> = None;
         for run in runs {
             let col = reading
                 .at(target, run)
                 .map_err(|e| e.with_context(label()))?;
-            out = Some(match out {
-                None => col,
-                Some(prev) => concat(prev, col)?,
-            });
+            match out.as_mut() {
+                None => out = Some(col),
+                Some(all) => all.append(col)?,
+            }
         }
-        match out {
-            Some(c) => Ok(c),
+        let out = match out {
+            Some(column) => column,
             None => reading
                 .at(target, 0..0)
-                .map_err(|e| e.with_context(label())),
+                .map_err(|e| e.with_context(label()))?,
+        };
+        if !values {
+            return Ok(out);
         }
+        out.into_values(&|bytes| reading.spend(bytes as u64, 1))
+            .map(Column::Objects)
+            .map_err(|e| e.with_context(label()))
     }
 
     /// The number of elements one read holds, checked against the read
@@ -1072,9 +1011,6 @@ impl RNTuple {
 struct Reading<'a> {
     ntuple: &'a RNTuple,
     left: Cell<u64>,
-    /// Whether a variant's entry says which alternative it holds (typed
-    /// rows), or is only its value.
-    tagged: bool,
 }
 
 impl core::ops::Deref for Reading<'_> {
@@ -1303,9 +1239,6 @@ impl Reading<'_> {
     /// What `target` reads over entries `range`.
     fn at(&self, target: Target, range: Range<u64>) -> Result<Column> {
         let Some(collection) = target.via else {
-            if self.tagged {
-                return Ok(Column::Objects(self.values(target.id, &range)?));
-            }
             return self.column(target.id, range);
         };
         let Kind::Collection { index, children } = self.inner.model.kind_of(collection) else {
@@ -1374,7 +1307,70 @@ impl Reading<'_> {
             }
             Kind::Transparent { child } => self.column(*child, range)?,
             Kind::Unsupported(why) => return Err(Error::new(ErrorKind::Unsupported, why.clone())),
-            _ => Column::Objects(self.values(id, &range)?),
+            Kind::Streamed { index, bytes } => {
+                Column::Objects(self.streamed(self.type_name(id), index, bytes, &range)?)
+            }
+            Kind::Repeated { child, n } => Column::Array {
+                len: to_usize(*n)?,
+                items: Box::new(self.column(*child, times(&range, *n)?)?),
+            },
+            Kind::Collection { index, children } => {
+                let (start, ends) = self.spans(index, children, &range)?;
+                self.spend(range.end - range.start, size_of::<usize>())?;
+                let end = ends.last().copied().unwrap_or(start);
+                let mut offsets = Vec::with_capacity(ends.len() + 1);
+                offsets.push(0);
+                for e in ends {
+                    offsets.push(to_usize(e.saturating_sub(start))?);
+                }
+                let items = match children.as_slice() {
+                    [c] => self.column(*c, start..end)?,
+                    cs => self.record("", cs, start..end)?,
+                };
+                Column::List {
+                    offsets,
+                    items: Box::new(items),
+                }
+            }
+            Kind::Record { children } => self.record(self.type_name(id), children, range)?,
+            Kind::Variant {
+                switch,
+                alternatives,
+            } => self.variants(switch, alternatives, &range)?,
+        })
+    }
+
+    /// The type of a field, as the file names it.
+    fn type_name(&self, id: u32) -> &str {
+        self.inner
+            .model
+            .fields
+            .get(usize::try_from(id).unwrap_or(usize::MAX))
+            .map_or("", |field| field.type_name.as_str())
+    }
+
+    /// Records: a column for each sub-field; those named `:_N` are base
+    /// classes.
+    fn record(&self, name: &str, children: &[u32], range: Range<u64>) -> Result<Column> {
+        let mut fields = Vec::with_capacity(children.len());
+        for &child in children {
+            let field = self
+                .inner
+                .model
+                .fields
+                .get(usize::try_from(child).unwrap_or(usize::MAX))
+                .ok_or_else(|| Error::malformed("unknown field"))?;
+            self.spend(1, size_of::<(String, Column)>() + field.name.len())?;
+            fields.push((field.name.clone(), self.column(child, range.clone())?));
+        }
+        if children.is_empty() {
+            // Nothing read says how many there are: each counts.
+            self.spend(range.end - range.start, size_of::<Value>())?;
+        }
+        Ok(Column::Struct {
+            name: name.to_owned(),
+            len: self.elements(range.end - range.start, 1)?,
+            fields,
         })
     }
 
@@ -1424,9 +1420,8 @@ impl Reading<'_> {
         Ok(out)
     }
 
-    fn strings(&self, index: &[u32], chars: &[u32], range: &Range<u64>) -> Result<Vec<String>> {
+    fn strings(&self, index: &[u32], chars: &[u32], range: &Range<u64>) -> Result<Strings> {
         self.spend(range.end - range.start, size_of::<String>())?;
-        let mut out = Vec::with_capacity(to_usize(range.end - range.start)?.min(1 << 16));
         // The offsets point into the string's own characters column.
         let (start, ends) = self.spans_of(
             index,
@@ -1437,13 +1432,11 @@ impl Reading<'_> {
         let Array::U8(bytes) = self.values_of(chars, &(start..end))? else {
             return Err(Error::malformed("string characters of another type"));
         };
-        let mut prev = start;
-        for e in ends {
-            let (a, b) = (to_usize(prev - start)?, to_usize(e.saturating_sub(start))?);
-            out.push(String::from_utf8_lossy(bytes.get(a..b).unwrap_or_default()).into_owned());
-            prev = e;
-        }
-        Ok(out)
+        let ends = ends
+            .into_iter()
+            .map(|e| to_usize(e.saturating_sub(start)))
+            .collect::<Result<_>>()?;
+        Ok(Strings::from_bytes(bytes, ends))
     }
 
     /// The offsets stored for elements `range` of an offset column, page by
@@ -1475,111 +1468,12 @@ impl Reading<'_> {
         Ok(out)
     }
 
-    /// The values of field `id` over elements `range`, one per element.
-    fn values(&self, id: u32, range: &Range<u64>) -> Result<Vec<Value>> {
+    /// Variants: which alternative each element holds, and each alternative's
+    /// elements, in the order they are picked.
+    fn variants(&self, switch: &[u32], alternatives: &[u32], range: &Range<u64>) -> Result<Column> {
         let m = &self.inner.model;
-        self.spend(range.end - range.start, size_of::<Value>())?;
-        let n = to_usize(range.end - range.start)?;
-        let rec = m
-            .fields
-            .get(usize::try_from(id).unwrap_or(usize::MAX))
-            .ok_or_else(|| Error::malformed("unknown field"))?;
-        Ok(match m.kind_of(id) {
-            Kind::Scalar { column, .. } => {
-                let a = self.values_of(column, range)?;
-                (0..n).map(|i| a.get(i).unwrap_or(Value::Null)).collect()
-            }
-            Kind::Fixed { column, n: len, .. } => {
-                let a = self.values_of(column, &times(range, *len)?)?;
-                let len = to_usize(*len)?;
-                (0..n)
-                    .map(|i| Value::Array(slice(&a, i * len..(i + 1) * len)))
-                    .collect()
-            }
-            Kind::Repeated { child, n: len } => {
-                let items = self.values(*child, &times(range, *len)?)?;
-                let len = to_usize(*len)?;
-                group(items, &(0..=n).map(|i| i * len).collect::<Vec<_>>())
-            }
-            Kind::Text { index, chars } => self
-                .strings(index, chars, range)?
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-            Kind::Streamed { index, bytes } => {
-                self.streamed(&rec.type_name, index, bytes, range)?
-            }
-            Kind::Collection { index, children } => {
-                let (start, ends) = self.spans(index, children, range)?;
-                let end = ends.last().copied().unwrap_or(start);
-                let items = match children.as_slice() {
-                    [c] => self.values(*c, &(start..end))?,
-                    cs => self.record_values("", cs, &(start..end))?,
-                };
-                let mut bounds = vec![0];
-                for e in ends {
-                    bounds.push(to_usize(e.saturating_sub(start))?);
-                }
-                group(items, &bounds)
-            }
-            Kind::Record { children } => self.record_values(&rec.type_name, children, range)?,
-            Kind::Variant {
-                switch,
-                alternatives,
-            } => self.variant_values(switch, alternatives, range)?,
-            Kind::Transparent { child } => self.values(*child, range)?,
-            Kind::Cardinality { .. } => {
-                let Column::Values(a) = self.column(id, range.clone())? else {
-                    return Err(Error::malformed("a cardinality of another type"));
-                };
-                (0..n).map(|i| a.get(i).unwrap_or(Value::Null)).collect()
-            }
-            Kind::Unsupported(why) => return Err(Error::new(ErrorKind::Unsupported, why.clone())),
-        })
-    }
-
-    /// Records: one object per element, a member per sub-field; sub-fields
-    /// named `:_N` are base classes.
-    fn record_values(
-        &self,
-        class: &str,
-        children: &[u32],
-        range: &Range<u64>,
-    ) -> Result<Vec<Value>> {
-        let m = &self.inner.model;
-        let wanted = range.end - range.start;
-        let n = self.elements(wanted, size_of::<DynObject>())?;
-        self.spend(wanted, size_of::<DynObject>() + class.len())?;
-        let mut objects: Vec<DynObject> = (0..n).map(|_| DynObject::new(class)).collect();
-        for &c in children {
-            let rec = m
-                .fields
-                .get(usize::try_from(c).unwrap_or(usize::MAX))
-                .ok_or_else(|| Error::malformed("unknown field"))?;
-            self.spend(wanted, size_of::<(String, Value)>() + rec.name.len())?;
-            let values = self.values(c, range)?;
-            for (o, v) in objects.iter_mut().zip(values) {
-                match (rec.name.starts_with(":_"), v) {
-                    (true, Value::Object(base)) => o.push_base(*base),
-                    (_, v) => o.push_member(rec.name.clone(), v),
-                }
-            }
-        }
-        Ok(objects
-            .into_iter()
-            .map(|o| Value::Object(Box::new(o)))
-            .collect())
-    }
-
-    fn variant_values(
-        &self,
-        switch: &[u32],
-        alternatives: &[u32],
-        range: &Range<u64>,
-    ) -> Result<Vec<Value>> {
-        let m = &self.inner.model;
-        let n = self.elements(range.end - range.start, size_of::<Value>())?;
-        self.spend(range.end - range.start, 2 * size_of::<Value>())?;
+        let n = self.elements(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
+        self.spend(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
         // (element, alternative, global index)
         let mut picks: Vec<Option<(usize, u64)>> = vec![None; n];
         for seg in self.segments(switch, range)? {
@@ -1608,111 +1502,37 @@ impl Reading<'_> {
                 }
             }
         }
-        let mut out = vec![Value::Null; n];
+        let tags = picks
+            .iter()
+            .map(|pick| pick.map_or(0, |(alt, _)| u32::try_from(alt + 1).unwrap_or(0)))
+            .collect();
+        let mut columns = Vec::with_capacity(alternatives.len());
         for (alt, &field) in alternatives.iter().enumerate() {
-            let wanted: Vec<(usize, u64)> = picks
+            let wanted: Vec<u64> = picks
                 .iter()
-                .enumerate()
-                .filter_map(|(i, p)| p.filter(|(a, _)| *a == alt).map(|(_, g)| (i, g)))
+                .filter_map(|p| p.filter(|(a, _)| *a == alt).map(|(_, g)| g))
                 .collect();
-            let (Some(lo), Some(hi)) = (
-                wanted.iter().map(|(_, g)| *g).min(),
-                wanted.iter().map(|(_, g)| *g).max(),
-            ) else {
+            let (Some(&lo), Some(&hi)) = (wanted.iter().min(), wanted.iter().max()) else {
+                columns.push(self.column(field, 0..0)?);
                 continue;
             };
-            let values = self.values(field, &(lo..hi + 1))?;
-            for (i, g) in wanted {
-                if let (Some(slot), Some(v)) = (out.get_mut(i), values.get(to_usize(g - lo)?)) {
-                    // Many elements may pick the same value.
-                    self.spend(1, streamer::weight(v).bytes)?;
-                    *slot = if self.tagged {
-                        tagged(u32::try_from(alt).unwrap_or(u32::MAX), v.clone())
-                    } else {
-                        v.clone()
-                    };
-                }
+            let column = self.column(field, lo..hi + 1)?;
+            // What a writer gives: each element picked once, in order.
+            if wanted.iter().copied().eq(lo..=hi) {
+                columns.push(column);
+                continue;
             }
+            let picked = wanted
+                .iter()
+                .map(|g| to_usize(g - lo))
+                .collect::<Result<Vec<_>>>()?;
+            columns.push(column.gather(&picked, &|bytes| self.spend(bytes as u64, 1))?);
         }
-        Ok(out)
-    }
-}
-
-/// Splits `items` at `bounds` (`[0, …, len]`) into lists; lists of scalars
-/// become arrays.
-fn group(items: Vec<Value>, bounds: &[usize]) -> Vec<Value> {
-    let mut items = items.into_iter();
-    bounds
-        .windows(2)
-        .map(|w| {
-            let chunk: Vec<Value> = items.by_ref().take(w[1].saturating_sub(w[0])).collect();
-            scalars_to_array(chunk)
+        Ok(Column::Union {
+            tags,
+            alternatives: columns,
         })
-        .collect()
-}
-
-/// A list whose items are all one scalar type, as an array.
-fn scalars_to_array(chunk: Vec<Value>) -> Value {
-    macro_rules! try_array {
-        ($($v:ident),*) => {
-            match chunk.first() {
-                $(Some(Value::$v(_)) => {
-                    let v: Option<Vec<_>> = chunk.iter().map(|x| if let Value::$v(y) = x { Some(*y) } else { None }).collect();
-                    if let Some(v) = v { return Value::Array(Array::$v(v)); }
-                })*
-                _ => {}
-            }
-        };
     }
-    try_array!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64);
-    Value::List(chunk)
-}
-
-/// Appends one column to another of the same shape.
-fn concat(first: Column, more: Column) -> Result<Column> {
-    Ok(match (first, more) {
-        (Column::Values(mut acc), Column::Values(next)) => {
-            extend_array(&mut acc, next)?;
-            Column::Values(acc)
-        }
-        (
-            Column::Fixed {
-                len,
-                values: mut acc,
-            },
-            Column::Fixed { values: next, .. },
-        ) => {
-            extend_array(&mut acc, next)?;
-            Column::Fixed { len, values: acc }
-        }
-        (
-            Column::Jagged {
-                mut offsets,
-                values: mut acc,
-            },
-            Column::Jagged {
-                offsets: next_offsets,
-                values: next,
-            },
-        ) => {
-            let base = offsets.last().copied().unwrap_or(0);
-            offsets.extend(next_offsets.iter().skip(1).map(|v| v + base));
-            extend_array(&mut acc, next)?;
-            Column::Jagged {
-                offsets,
-                values: acc,
-            }
-        }
-        (Column::Strings(mut acc), Column::Strings(next)) => {
-            acc.extend(next);
-            Column::Strings(acc)
-        }
-        (Column::Objects(mut acc), Column::Objects(next)) => {
-            acc.extend(next);
-            Column::Objects(acc)
-        }
-        _ => return Err(Error::malformed("columns of different shapes")),
-    })
 }
 
 /// The payload of a page, with its checksum (when it has one) checked:
@@ -1827,7 +1647,10 @@ impl<T: ColumnType> FieldReader<'_, T> {
     /// `InvalidInput` for a selection outside the `RNTuple`; read,
     /// decompression and format errors.
     pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        T::from_column(self.ntuple.read_field(self.target, &selection.into())?)
+        let column = self
+            .ntuple
+            .read_field(self.target, &selection.into(), T::VALUES)?;
+        T::from_column(column)
     }
 }
 
@@ -2096,7 +1919,6 @@ mod tests {
                 let reading = Reading {
                     ntuple: &nt,
                     left: Cell::new(left),
-                    tagged: false,
                 };
                 let out = reading.column(field.id, 0..nt.len());
                 out.map(|_| left - reading.left.get())
@@ -2111,8 +1933,8 @@ mod tests {
         assert!(read > 10, "{read} fields");
     }
 
-    /// What a read counts, to the byte: values, objects and their names,
-    /// strings, elements in no page, and pages whole.
+    /// What a read counts, to the byte: columns and their names, strings,
+    /// variants, records of nothing, elements in no page, and pages whole.
     #[test]
     fn what_is_read_is_counted() {
         let named = |name: &str, type_name: &str, parent: u32, role: u16| FieldRecord {
@@ -2128,6 +1950,7 @@ mod tests {
             named("variant", "V", 4, VARIANT),
             named("x", "float", 4, LEAF),
             named("late", "float", 6, LEAF),
+            named("empty", "Nothing", 7, RECORD),
         ];
         // Columns: the members, the text's offsets and characters, the
         // variant's switch and its alternative, one whose only page holds
@@ -2182,24 +2005,49 @@ mod tests {
             let reading = Reading {
                 ntuple: &ntuple,
                 left: Cell::new(u64::MAX),
-                tagged: false,
             };
             let id = ntuple.find_field(name).expect(name).id;
             reading.column(id, range).expect(name);
             usize::try_from(u64::MAX - reading.left.get()).expect("small")
         };
-        let (value, object) = (size_of::<Value>(), size_of::<DynObject>());
-        let member = size_of::<(String, Value)>();
+        let member = size_of::<(String, Column)>();
         // Three of ten elements: their number counts, not where they are.
-        let record = value + (object + 3) + (member + 1) + (member + 3) + 2 * (value + 4);
-        assert_eq!(counted("record", 2..5), 3 * record);
+        let record = (member + 1) + (member + 3) + 3 * (4 + 4);
+        assert_eq!(counted("record", 2..5), record);
+        assert_eq!(counted("empty", 2..5), 3 * size_of::<Value>());
         assert_eq!(counted("text", 2..5), 3 * size_of::<String>());
-        assert_eq!(counted("variant", 2..5), 3 * (value + 2 * value));
+        let pick = size_of::<Option<(usize, u64)>>();
+        assert_eq!(counted("variant", 2..5), 3 * pick);
         assert_eq!(counted("record.a", 2..5), 3 * 4);
         // Three before the page, the page whole, two after it.
         assert_eq!(counted("late", 1..9), 4 * 3 + 4 * 3 + 4 * 2);
         assert_eq!(counted("late", 5..6), 4 * 3);
         assert_eq!(counted("late", 8..9), 4);
+    }
+
+    /// Offsets of collections of fixed arrays count arrays, where the items'
+    /// column counts numbers: a bitset's own, or a nested array's.
+    #[test]
+    fn first_items_are_counted_in_items() {
+        let fields = vec![
+            field(0, COLLECTION, 0),
+            field(0, LEAF, 4),
+            field(2, COLLECTION, 0),
+            field(2, LEAF, 3),
+            field(3, LEAF, 4),
+        ];
+        // A vector of bitsets, and one of arrays of three bitsets.
+        let columns = vec![
+            column(0, 0x0F),
+            column(1, 0x00),
+            column(2, 0x0F),
+            column(4, 0x00),
+        ];
+        let m = model(fields, columns);
+        assert_eq!(m.principal_per_element(1, 0), Some((&vec![1], 4)));
+        assert_eq!(m.principal_per_element(3, 0), Some((&vec![3], 12)));
+        // A collection's own column has an element for each collection.
+        assert_eq!(m.principal_per_element(0, 0), Some((&vec![0], 1)));
     }
 
     /// The fields read recursively: ones nested too deep are refused before

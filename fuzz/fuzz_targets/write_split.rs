@@ -9,10 +9,10 @@ use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
 use rhizoid_io::objects::Object;
-use rhizoid_io::{File, RootObject, Row, WriteOptions};
+use rhizoid_io::{File, Root, WriteOptions};
 
 /// A user class, split in trees as ROOT splits it.
-#[derive(RootObject, Clone, Debug, Default)]
+#[derive(Root, Clone, Debug, Default)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -31,16 +31,16 @@ impl<'a> Arbitrary<'a> for Hit {
     }
 }
 
-#[derive(Row, Arbitrary, Clone, Debug)]
+#[derive(Root, Arbitrary, Clone, Debug)]
 struct Split {
     run: i32,
-    #[row(rename = "hit.")]
+    #[root(rename = "hit.")]
     hit: Hit,
     hits: Vec<Hit>,
 }
 
 /// Every field type the writers take.
-#[derive(Row, Arbitrary, Clone, Debug)]
+#[derive(Root, Arbitrary, Clone, Debug)]
 struct Wide {
     a: i16,
     b: u16,
@@ -49,11 +49,11 @@ struct Wide {
     e: u8,
     f: [f64; 2],
     g: bool,
-    #[row(count = "ng")]
+    #[root(count = "ng")]
     h: Vec<i16>,
-    #[row(count = "nu")]
+    #[root(count = "nu")]
     u: Vec<u64>,
-    #[row(count = "nb")]
+    #[root(count = "nb")]
     flags: Vec<bool>,
     s: String,
 }

@@ -36,7 +36,7 @@ futures-timer = { version = "3.0", optional = true, features = ["wasm-bindgen"] 
 
 [features]
 default = ["derive"]
-## `#[derive(RootObject)]` and `#[derive(Row)]` (rhizoid-derive).
+## `#[derive(Root)]` (rhizoid-derive).
 derive = ["dep:rhizoid-derive"]
 ## Async reading: `AsyncFile`, `AsyncTree`, `AsyncRNTuple`, batch streams.
 async = ["dep:futures-core", "dep:futures-util", "dep:futures-timer"]

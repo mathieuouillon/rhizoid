@@ -14,12 +14,12 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::tree::{Branch, TreeOptions};
-use rhizoid_io::{Compression, ErrorKind, File, FileWriter, Row, WriteOptions};
+use rhizoid_io::{Compression, ErrorKind, File, FileWriter, Root, WriteOptions};
 
 mod support;
 
 /// The rows of `root_tree.C`.
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Every {
     b: bool,
     i8: i8,
@@ -33,7 +33,7 @@ struct Every {
     f32: f32,
     f64: f64,
     xyz: [f32; 3],
-    #[row(count = "n")]
+    #[root(count = "n")]
     jag: Vec<f64>,
     str: String,
 }
@@ -261,11 +261,11 @@ fn the_first_cluster_ends_at_the_byte_budget_and_sets_the_size() {
     assert_eq!(read, rows());
 }
 
-#[derive(Row, Debug, PartialEq, Clone)]
+#[derive(Root, Debug, PartialEq, Clone)]
 struct Muons {
-    #[row(count = "nMuon")]
+    #[root(count = "nMuon")]
     pt: Vec<f32>,
-    #[row(count = "nMuon")]
+    #[root(count = "nMuon")]
     eta: Vec<f32>,
     // Default counter: n_jets.
     jets: Vec<i32>,
@@ -829,10 +829,10 @@ fn byte_totals_are_the_baskets() {
     assert_eq!(baskets, 4 * 15);
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Budget {
     a: i32,
-    #[row(count = "n")]
+    #[root(count = "n")]
     v: Vec<f64>,
     s: String,
 }

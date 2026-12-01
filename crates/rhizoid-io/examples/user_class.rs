@@ -9,10 +9,10 @@
 
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::objects::Object;
-use rhizoid_io::{File, RootObject, Row};
+use rhizoid_io::{File, Root};
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) };`
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -22,7 +22,7 @@ struct Hit {
 }
 
 /// The class two years later: an energy renamed, a member added.
-#[derive(RootObject, Debug)]
+#[derive(Root, Debug)]
 #[root(class = "Hit", version = 2, rename_all = "root")]
 struct HitV2 {
     #[root(base)]
@@ -33,7 +33,7 @@ struct HitV2 {
     comment: String,
 }
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: i32,
     hits: Vec<Hit>,
@@ -62,7 +62,7 @@ fn main() -> rhizoid_io::Result<()> {
         t.finish()
     })?;
 
-    let info = Hit::streamer_info();
+    let info = Hit::streamer_info()?;
     println!("{} checksum {:#x}", info.class_name(), info.checksum());
 
     let file = File::open(&path)?;

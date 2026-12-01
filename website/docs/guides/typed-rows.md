@@ -4,21 +4,21 @@ sidebar_position: 7
 
 # Typed rows
 
-A row type describes one entry. The same type reads trees and `RNTuple`s, and
-writes both.
+A row type describes one entry: a struct that derives `Root`, or a tuple. The same type
+reads trees and `RNTuple`s, and writes both.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     i32: i32,
     xyz: [f32; 3],
-    #[row(rename = "jet_pt")]
+    #[root(rename = "jet_pt")]
     jets: Vec<f32>,
 }
 
@@ -47,24 +47,22 @@ time underneath, so iterating is not one read per entry.
 | `Vec<T>` of numbers | a variable array | `x[n_x]/F` behind a counter | `std::vector<T>` |
 | `Vec<Vec<T>>` of numbers | arrays of arrays | a branch of `std::vector<std::vector<T>>`, kept whole | `std::vector<std::vector<T>>` |
 | `String` | a string | `x/C` | `std::string` |
-| a `RootObject` type | a split or unsplit object, a record | a split branch | a record of its members |
-| `Vec` of a `RootObject` type | a collection of objects | a split collection | a collection of records |
-| an enum deriving `Variant` | a `std::variant` of an RNTuple | – | a `std::variant` of its variants |
+| a struct that derives `Root` | a split or unsplit object, a record | a split branch | a record of its members |
+| `Vec` of one | a collection of objects | a split collection | a collection of records |
+| an enum that derives `Root` | a `std::variant` of an RNTuple | – | a `std::variant` of its variants |
 | `Vec<String>`, `Vec<Vec<String>>` | collections of strings | a branch of `std::vector<std::string>` (or of vectors of them), kept whole | `std::vector<std::string>`, … |
 | `Vec<[T; N]>` | a collection of arrays of an RNTuple | – | `std::vector<std::array<T,N>>` |
 | `Option<T>` | a `std::optional` of an RNTuple | – | `std::optional<T>` |
 | `BTreeMap<K, V>`, `HashMap<K, V>` | a map of an RNTuple | – | `std::map<K,V>`, `std::unordered_map<K,V>` |
 | `BTreeSet<T>`, `HashSet<T>` | a set of an RNTuple | – | `std::set<T>`, `std::unordered_set<T>` |
-| `(A, B)`, `(A, B, C)` | a pair or a tuple of an RNTuple | – | `std::pair<A,B>`, `std::tuple<A,B,C>` |
-| `Vec` of an `Option`, of a map, of a `Variant` enum | collections of these | – | `std::vector` of these |
+| `(A, B)`, `(A, B, C)`, … | a pair or a tuple of an RNTuple | – | `std::pair<A,B>`, `std::tuple<A,B,C>` |
+| `Vec` of an `Option`, of a map, of an enum | collections of these | – | `std::vector` of these |
 | `Value` | any object | – | – |
 
-In an `Option`, a map or a variant, `T`, `K` and `V` are numbers, `bool`, `String`,
-`RootObject` types, `Variant` enums, and `Vec`, `[T; N]`, `Option`, maps, sets and
-tuples (of up to six) of these, to any depth: `Option<Vec<Option<Hit>>>`,
+Any of these nest in any other, to any depth, in an `RNTuple`: `Option<Vec<Option<Hit>>>`,
 `BTreeMap<(i32, i32), Vec<f32>>`. A tuple's members are the fields `_0`, `_1`, …:
-`"pair._1"` reads the second of each entry.
-Anything else is a compile error that says what a field can be.
+`"pair._1"` reads the second of each entry. What a tree has no branch for is refused when
+its writer is made; what is no field at all is a compile error that says what can be.
 
 ROOT reads a tree's branch of `std::vector<std::vector<T>>` once it has a dictionary
 for the collection, as for one it wrote itself: in a macro,
@@ -75,9 +73,13 @@ needs none.
 
 | Attribute | Meaning |
 |---|---|
-| `#[row(rename = "Muon_pt")]` | the branch or field name, when it is not the field's |
-| `#[row(count = "nMuon")]` | the counter branch a `Vec` is written with |
-| `#[row(crate = "path")]` | where `rhizoid_io` is, for re-exports |
+| `#[root(rename = "Muon_pt")]` | the branch or field name, when it is not the field's |
+| `#[root(count = "nMuon")]` | the counter branch a `Vec` is written with |
+| `#[root(skip)]` | not stored; `Default` when read |
+| `#[root(crate = "path")]` | where `rhizoid_io` is, for re-exports |
+
+A row and a [class](user-classes.md) are the same derive: the attributes of a class work
+in a row, and a row type can be a field of another.
 
 Several `Vec` fields may share one counter, as ROOT trees often do. Then their
 lengths must agree in every entry, which `fill` checks:
@@ -86,13 +88,13 @@ lengths must agree in every entry, which `fill` checks:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{ErrorKind, File, Row};
+use rhizoid_io::{ErrorKind, File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Muons {
-    #[row(rename = "Muon_pt", count = "nMuon")]
+    #[root(rename = "Muon_pt", count = "nMuon")]
     pt: Vec<f32>,
-    #[row(rename = "Muon_charge", count = "nMuon")]
+    #[root(rename = "Muon_charge", count = "nMuon")]
     charge: Vec<i32>,
 }
 
@@ -158,9 +160,9 @@ Rows go through the same reader, so selections, limits and batch sizes apply:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::Row;
+use rhizoid_io::Root;
 
-#[derive(Row)]
+#[derive(Root)]
 struct E { i32: i32 }
 
 let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
@@ -173,6 +175,6 @@ assert_eq!(rows.len(), 5);
 
 ## Rows or columns?
 
-Columns are faster: a `Vec<f32>` per branch, with no allocation per entry. Rows
-allocate a `Vec` for each variable-length field of each entry. Use rows where the
-code is clearer and columns where the time goes.
+Rows are read from columns, and written to them: both cost little more than the columns
+themselves. What rows add is a `Vec` or a `String` allocated for each such field of each
+entry. Use rows where the code is clearer and columns where the time goes.

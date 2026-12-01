@@ -12,6 +12,12 @@ use core::marker::PhantomData;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::streamer::{Array, Scalar};
 
+mod ops;
+mod strings;
+
+pub(crate) use ops::{budget_of, other_kind};
+pub use strings::Strings;
+
 /// How the values of a branch are laid out.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -42,6 +48,287 @@ pub enum Interpretation {
         /// The C++ type of each entry.
         class: String,
     },
+}
+
+/// The type of a field: what a row holds under one name, to any depth. It
+/// is what a typed row describes itself with, and what columns given at
+/// run time are checked against.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum FieldType {
+    /// A number or a `bool`.
+    Scalar(Scalar),
+    /// A string (`std::string`).
+    String,
+    /// So many of one type (`std::array<T, N>`).
+    Array {
+        /// How many.
+        len: usize,
+        /// Of what.
+        item: Box<FieldType>,
+    },
+    /// Any number of one type (`std::vector<T>`).
+    Vec(Box<FieldType>),
+    /// None or one (`std::optional<T>`).
+    Optional(Box<FieldType>),
+    /// A set (`std::set<T>`, or `std::unordered_set<T>` when not ordered).
+    Set {
+        /// Of what.
+        item: Box<FieldType>,
+        /// Whether its items are kept in order.
+        ordered: bool,
+    },
+    /// A map (`std::map<K, V>`, or `std::unordered_map<K, V>`).
+    Map {
+        /// From what.
+        key: Box<FieldType>,
+        /// To what.
+        value: Box<FieldType>,
+        /// Whether its keys are kept in order.
+        ordered: bool,
+    },
+    /// Several types side by side, without names (`std::pair`,
+    /// `std::tuple`).
+    Tuple(Vec<FieldType>),
+    /// A record: a struct of named members, or a class.
+    Record(Record),
+    /// One of several types (`std::variant`).
+    Variant(Vec<FieldType>),
+    /// An object decoded by its class's description: read, not written.
+    Any,
+}
+
+/// A record type: a struct of named members, or a class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub(crate) name: String,
+    /// The class version.
+    pub(crate) version: i16,
+    pub(crate) members: Vec<Member>,
+}
+
+/// What a member of a record is to its class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// The part of a base class.
+    Base,
+    Member,
+    /// A string that is a `std::string`, not a `TString`.
+    StdString,
+    /// An `int` counting the arrays that name it.
+    Counter,
+}
+
+/// A member of a [`Record`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Member {
+    pub(crate) name: String,
+    pub(crate) role: Role,
+    pub(crate) ty: FieldType,
+    /// For an array counted by another member (`//[fN]`), or in a tree by
+    /// a branch: its name.
+    pub(crate) count: Option<String>,
+}
+
+impl Record {
+    /// A record type named `name`, with no member yet.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: 1,
+            members: Vec::new(),
+        }
+    }
+
+    /// The same, a class of this version. The default is 1.
+    #[must_use]
+    pub fn version(mut self, version: i16) -> Self {
+        self.version = version;
+        self
+    }
+
+    fn push(mut self, name: impl Into<String>, role: Role, ty: FieldType) -> Self {
+        self.members.push(Member {
+            name: name.into(),
+            role,
+            ty,
+            count: None,
+        });
+        self
+    }
+
+    /// The same, with one more member.
+    #[must_use]
+    pub fn member(self, name: impl Into<String>, ty: FieldType) -> Self {
+        self.push(name, Role::Member, ty)
+    }
+
+    /// The same, with one more base class, of the record type `ty`.
+    #[must_use]
+    pub fn base(self, ty: FieldType) -> Self {
+        let n = self.members.iter().filter(|m| m.role == Role::Base).count();
+        self.push(format!(":_{n}"), Role::Base, ty)
+    }
+
+    /// The same, with one more string, a `std::string` where the class
+    /// would have a `TString`.
+    #[must_use]
+    pub fn std_string(self, name: impl Into<String>) -> Self {
+        self.push(name, Role::StdString, FieldType::String)
+    }
+
+    /// The same, with one more `int`, counting the arrays that name it.
+    #[must_use]
+    pub fn counter(self, name: impl Into<String>) -> Self {
+        self.push(name, Role::Counter, FieldType::Scalar(Scalar::I32))
+    }
+
+    /// The same, with one more array, of as many values as `count` says.
+    #[must_use]
+    pub fn counted(
+        mut self,
+        name: impl Into<String>,
+        ty: FieldType,
+        count: impl Into<String>,
+    ) -> Self {
+        self = self.push(name, Role::Member, ty);
+        if let Some(member) = self.members.last_mut() {
+            member.count = Some(count.into());
+        }
+        self
+    }
+
+    /// The record's name: its class, for a class.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The members' names and types, base classes included.
+    pub fn members(&self) -> impl Iterator<Item = (&str, &FieldType)> {
+        self.members.iter().map(|m| (m.name.as_str(), &m.ty))
+    }
+}
+
+impl FieldType {
+    /// Whether a column of it is flat: numbers, strings, and arrays of
+    /// numbers of any or a fixed length.
+    pub(crate) fn is_flat(&self) -> bool {
+        match self {
+            Self::Scalar(_) | Self::String => true,
+            Self::Array { item, .. } => matches!(**item, Self::Scalar(_)),
+            Self::Vec(item) => match &**item {
+                Self::Scalar(_) => true,
+                Self::Array { item, .. } => matches!(**item, Self::Scalar(_)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether a branch or field laid out like this can be read as it.
+    pub(crate) fn reads(&self, i: &Interpretation) -> bool {
+        let same = |a: &Self, b: Scalar| matches!(a, Self::Scalar(s) if decoded(*s) == decoded(b));
+        match (self, i) {
+            (Self::Scalar(_), Interpretation::Primitive(s)) => same(self, *s),
+            (Self::String, Interpretation::Strings)
+            | (Self::Any, Interpretation::Objects { .. }) => true,
+            (Self::Array { len, item }, Interpretation::FixedArray { scalar, len: n }) => {
+                len == n && same(item, *scalar)
+            }
+            (Self::Vec(item), Interpretation::Jagged { scalar, inner }) => match &**item {
+                Self::Array { len, item } => len == inner && same(item, *scalar),
+                item => same(item, *scalar),
+            },
+            (
+                Self::Optional(item) | Self::Set { item, .. },
+                Interpretation::Jagged { scalar, .. },
+            ) => same(item, *scalar),
+            // A list of arrays is flat in a tree, and nested in an RNTuple.
+            (Self::Vec(item), Interpretation::Objects { .. }) => !matches!(**item, Self::Scalar(_)),
+            (ty, Interpretation::Objects { .. }) => !ty.is_flat(),
+            _ => false,
+        }
+    }
+}
+
+/// As Rust names the type.
+impl fmt::Display for FieldType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |f: &mut fmt::Formatter<'_>, items: &[Self]| {
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{item}")?;
+            }
+            Ok(())
+        };
+        match self {
+            Self::Scalar(s) => f.write_str(scalar_name(*s)),
+            Self::String => f.write_str("String"),
+            Self::Array { len, item } => write!(f, "[{item}; {len}]"),
+            Self::Vec(item) => write!(f, "Vec<{item}>"),
+            Self::Optional(item) => write!(f, "Option<{item}>"),
+            Self::Set { item, ordered } => {
+                write!(
+                    f,
+                    "{}<{item}>",
+                    if *ordered { "BTreeSet" } else { "HashSet" }
+                )
+            }
+            Self::Map {
+                key,
+                value,
+                ordered,
+            } => write!(
+                f,
+                "{}<{key}, {value}>",
+                if *ordered { "BTreeMap" } else { "HashMap" }
+            ),
+            Self::Tuple(items) => {
+                f.write_str("(")?;
+                list(f, items)?;
+                f.write_str(")")
+            }
+            Self::Record(record) => f.write_str(&record.name),
+            Self::Variant(items) => {
+                f.write_str("a variant of ")?;
+                list(f, items)
+            }
+            Self::Any => f.write_str("Value"),
+        }
+    }
+}
+
+impl TryFrom<&Interpretation> for FieldType {
+    type Error = Error;
+
+    /// The type of a branch laid out flat. Objects have none: what they
+    /// hold is in their class's description, not in the layout.
+    fn try_from(interpretation: &Interpretation) -> Result<Self> {
+        Ok(match interpretation {
+            Interpretation::Primitive(scalar) => Self::Scalar(*scalar),
+            Interpretation::FixedArray { scalar, len } => Self::Array {
+                len: *len,
+                item: Box::new(Self::Scalar(*scalar)),
+            },
+            Interpretation::Jagged { scalar, inner: 1 } => {
+                Self::Vec(Box::new(Self::Scalar(*scalar)))
+            }
+            Interpretation::Jagged { scalar, inner } => Self::Vec(Box::new(Self::Array {
+                len: *inner,
+                item: Box::new(Self::Scalar(*scalar)),
+            })),
+            Interpretation::Strings => Self::String,
+            other @ Interpretation::Objects { .. } => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    format!("{other} has no field type"),
+                ));
+            }
+        })
+    }
 }
 
 /// The type values are decoded to (`Double32_t` → `f64`, `Float16_t` → `f32`).
@@ -106,9 +393,44 @@ pub enum Column {
         values: Array,
     },
     /// One string per entry.
-    Strings(Vec<String>),
+    Strings(Strings),
     /// One decoded value per entry.
     Objects(Vec<crate::Value>),
+    /// Entry `i` holds items `offsets[i]..offsets[i + 1]` of a column of
+    /// any kind: collections of strings, of records, of collections.
+    List {
+        /// `entries + 1` offsets into `items`, starting at 0.
+        offsets: Vec<usize>,
+        /// The items of every entry, back to back.
+        items: Box<Column>,
+    },
+    /// `len` items per entry, of a column of any kind.
+    Array {
+        /// Items per entry.
+        len: usize,
+        /// The items of every entry, back to back.
+        items: Box<Column>,
+    },
+    /// One record per entry: a column for each of its fields, all of as
+    /// many entries.
+    Struct {
+        /// The record's type, as the file names it; may be empty.
+        name: String,
+        /// The number of entries.
+        len: usize,
+        /// The fields, by name, in order. Those of a base class are a
+        /// record of their own, named `:_0`, `:_1`, …
+        fields: Vec<(String, Column)>,
+    },
+    /// One of several alternatives per entry.
+    Union {
+        /// For each entry, which alternative it holds, counted from 1; 0
+        /// is an entry that holds nothing.
+        tags: Vec<u32>,
+        /// A column for each alternative, holding in order the entries
+        /// that picked it.
+        alternatives: Vec<Column>,
+    },
 }
 
 impl Column {
@@ -117,9 +439,29 @@ impl Column {
         match self {
             Self::Values(a) => a.len(),
             Self::Fixed { len, values } => values.len().checked_div(*len).unwrap_or(0),
-            Self::Jagged { offsets, .. } => offsets.len().saturating_sub(1),
+            Self::Jagged { offsets, .. } | Self::List { offsets, .. } => {
+                offsets.len().saturating_sub(1)
+            }
             Self::Strings(s) => s.len(),
             Self::Objects(v) => v.len(),
+            Self::Array { len, items } => items.len().checked_div(*len).unwrap_or(0),
+            Self::Struct { len, .. } => *len,
+            Self::Union { tags, .. } => tags.len(),
+        }
+    }
+
+    /// What kind of column it is, for messages.
+    pub(crate) fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Values(a) | Self::Fixed { values: a, .. } | Self::Jagged { values: a, .. } => {
+                a.type_name()
+            }
+            Self::Strings(_) => "strings",
+            Self::Objects(_) => "objects",
+            Self::List { .. } => "lists",
+            Self::Array { .. } => "arrays",
+            Self::Struct { .. } => "records",
+            Self::Union { .. } => "variants",
         }
     }
 
@@ -259,17 +601,14 @@ pub trait ColumnType: sealed::Sealed {
     fn describe() -> String;
     #[doc(hidden)]
     fn from_column(c: Column) -> Result<Self::Output>;
+    /// Whether it is read from values, not from columns.
+    #[doc(hidden)]
+    const VALUES: bool = false;
 }
 
 #[cold]
 fn mismatch(c: &Column, wanted: &str) -> Error {
-    let found = match c {
-        Column::Values(a) | Column::Fixed { values: a, .. } | Column::Jagged { values: a, .. } => {
-            a.type_name()
-        }
-        Column::Strings(_) => "strings",
-        Column::Objects(_) => "objects",
-    };
+    let found = c.kind_name();
     Error::new(
         ErrorKind::TypeMismatch,
         format!("expected {wanted}, decoded {found}"),
@@ -347,7 +686,7 @@ impl ColumnType for String {
     }
     fn from_column(c: Column) -> Result<Vec<String>> {
         match c {
-            Column::Strings(s) => Ok(s),
+            Column::Strings(s) => Ok(s.iter().map(str::to_owned).collect()),
             c => Err(mismatch(&c, "String")),
         }
     }
@@ -356,6 +695,7 @@ impl ColumnType for String {
 impl sealed::Sealed for crate::Value {}
 impl ColumnType for crate::Value {
     type Output = Vec<crate::Value>;
+    const VALUES: bool = true;
     fn accepts(i: &Interpretation) -> bool {
         matches!(i, Interpretation::Objects { .. })
     }
@@ -365,7 +705,7 @@ impl ColumnType for crate::Value {
     fn from_column(c: Column) -> Result<Vec<crate::Value>> {
         match c {
             Column::Objects(v) => Ok(v),
-            c => Err(mismatch(&c, "Value")),
+            c => c.into_values(&budget_of(crate::file::DEFAULT_READ_BUDGET)),
         }
     }
 }
@@ -429,7 +769,7 @@ mod tests {
             offsets: vec![0, 1, 1],
             values: Array::U8(vec![7]),
         };
-        let strings = Column::Strings(vec!["a".into()]);
+        let strings = Column::Strings(["a"].into());
         let objects = Column::Objects(Vec::new());
         let degenerate = Column::Fixed {
             len: 0,

@@ -1,0 +1,448 @@
+//! From field types to the fields and columns of an `RNTuple`, and from
+//! columns of values to the elements of those columns.
+//!
+//! Each type becomes the fields ROOT makes for its C++ counterpart. A
+//! number is a field with one column; a string, its end offsets and its
+//! characters. A `std::vector`, a `std::set` and a `std::optional` are
+//! collections with one sub-field `_0`; a `std::map` is a collection of
+//! `std::pair` records; a record has a sub-field for each member (a base
+//! class is the sub-field `:_N`); a `std::variant` is a switch column,
+//! which says for each entry which alternative it holds and where, and a
+//! sub-field `_N` for each, holding only the entries that picked it.
+//!
+//! The same tree of nodes is then walked with a cluster's columns, each
+//! node taking its own: no value is looked at one by one but offsets.
+
+use super::{COLLECTION, ColumnSpec, FieldSpec, LEAF, column_kind, kind, type_name};
+use crate::class;
+use crate::columnar::{Column, FieldType};
+use crate::core::error::{Error, ErrorKind, Result};
+use crate::ntuple::format::{RECORD, VARIANT};
+use crate::streamer::{Array, Scalar};
+
+/// How deep types may hold types.
+const MAX_DEPTH: u32 = 32;
+
+fn unsupported(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::Unsupported, message)
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::InvalidInput, message)
+}
+
+/// What a node of a field's tree is, and so which columns it fills.
+#[derive(Clone, Debug)]
+enum Kind {
+    /// A number: one column.
+    Leaf(Scalar),
+    /// A string: its end offsets, then its characters.
+    Text,
+    /// Any number of items: their end offsets.
+    Collection(Box<Node>),
+    /// So many items, with no column of its own.
+    Array(usize, Box<Node>),
+    /// Members side by side, with no column of its own.
+    Record(Vec<Node>),
+    /// One of several: the switch.
+    Variant(Vec<Node>),
+}
+
+/// A node of a field's tree, and its first column among the `RNTuple`'s.
+#[derive(Clone, Debug)]
+pub(super) struct Node {
+    kind: Kind,
+    column: usize,
+}
+
+/// The number an `RNTuple` stores: it has no packed floats.
+fn plain(scalar: Scalar) -> Scalar {
+    match scalar {
+        Scalar::Float16(_) => Scalar::F32,
+        Scalar::Double32(_) => Scalar::F64,
+        other => other,
+    }
+}
+
+/// The C++ type ROOT names a type with: none (`""`) for a record that has
+/// no name, and for what holds one.
+fn cpp_type(ty: &FieldType) -> Result<String> {
+    // A template of the names of its arguments, if they all have one.
+    let of = |template: &str, items: &[&FieldType], rest: &str| -> Result<String> {
+        let names = items
+            .iter()
+            .map(|item| cpp_type(item))
+            .collect::<Result<Vec<_>>>()?;
+        if names.iter().any(String::is_empty) {
+            return Ok(String::new());
+        }
+        Ok(format!("std::{template}<{}{rest}>", names.join(",")))
+    };
+    let ordered = |ordered: bool, name: &'static str, other: &'static str| {
+        if ordered { name } else { other }
+    };
+    match ty {
+        FieldType::Scalar(scalar) => Ok(type_name(plain(*scalar)).to_owned()),
+        FieldType::String => Ok("std::string".to_owned()),
+        FieldType::Array { len, item } => of("array", &[item], &format!(",{len}")),
+        FieldType::Vec(item) => of("vector", &[item], ""),
+        FieldType::Optional(item) => of("optional", &[item], ""),
+        FieldType::Set { item, ordered: o } => of(ordered(*o, "set", "unordered_set"), &[item], ""),
+        FieldType::Map {
+            key,
+            value,
+            ordered: o,
+        } => of(ordered(*o, "map", "unordered_map"), &[key, value], ""),
+        FieldType::Tuple(items) => {
+            let items: Vec<&FieldType> = items.iter().collect();
+            of(if items.len() == 2 { "pair" } else { "tuple" }, &items, "")
+        }
+        FieldType::Record(record) => Ok(record.name.clone()),
+        FieldType::Variant(items) => {
+            let items: Vec<&FieldType> = items.iter().collect();
+            of("variant", &items, "")
+        }
+        FieldType::Any => Err(unsupported("objects decoded by their description")),
+    }
+}
+
+/// The fields and columns being made.
+pub(super) struct Schema<'s> {
+    pub(super) fields: &'s mut Vec<FieldSpec>,
+    pub(super) columns: &'s mut Vec<ColumnSpec>,
+}
+
+impl Schema<'_> {
+    /// The field named `name`, of the type `ty`, at the top of the
+    /// `RNTuple`, and everything under it.
+    pub(super) fn field(&mut self, name: &str, ty: &FieldType) -> Result<Node> {
+        self.node(None, name, ty, 0)
+            .map_err(|e| e.with_context(crate::Context::Key(name.to_owned())))
+    }
+
+    /// A field under `parent` (itself, at the top): its id.
+    fn add(&mut self, parent: Option<u32>, role: u16, name: &str, ty: String) -> Result<u32> {
+        let id = u32::try_from(self.fields.len()).map_err(|_| super::too_large())?;
+        self.fields.push(FieldSpec {
+            parent: parent.unwrap_or(id),
+            role,
+            name: name.to_owned(),
+            type_name: ty,
+            repetition: 0,
+            class: None,
+        });
+        Ok(id)
+    }
+
+    /// A column of field `field`: its index.
+    fn column(&mut self, field: u32, kind: (u16, u16)) -> usize {
+        self.columns.push(ColumnSpec {
+            kind: kind.0,
+            bits: kind.1,
+            field,
+            written: 0,
+        });
+        self.columns.len() - 1
+    }
+
+    /// A collection field named `name` of the C++ type `ty`, whose items
+    /// are of the type `item`.
+    fn collection(
+        &mut self,
+        parent: Option<u32>,
+        name: &str,
+        ty: String,
+        item: &FieldType,
+        depth: u32,
+    ) -> Result<Node> {
+        let id = self.add(parent, COLLECTION, name, ty)?;
+        let column = self.column(id, (kind::SPLIT_INDEX64, 64));
+        let item = self.node(Some(id), "_0", item, depth + 1)?;
+        Ok(Node {
+            kind: Kind::Collection(Box::new(item)),
+            column,
+        })
+    }
+
+    /// A record field with a sub-field for each of `members`.
+    fn record<'m>(
+        &mut self,
+        id: u32,
+        members: impl Iterator<Item = (&'m str, &'m FieldType)>,
+        depth: u32,
+    ) -> Result<Node> {
+        let mut nodes = Vec::new();
+        for (name, ty) in members {
+            nodes.push(self.node(Some(id), name, ty, depth + 1)?);
+        }
+        Ok(Node {
+            kind: Kind::Record(nodes),
+            column: 0,
+        })
+    }
+
+    fn node(
+        &mut self,
+        parent: Option<u32>,
+        name: &str,
+        ty: &FieldType,
+        depth: u32,
+    ) -> Result<Node> {
+        if depth > MAX_DEPTH {
+            return Err(unsupported("types nested too deep"));
+        }
+        let cpp = cpp_type(ty)?;
+        Ok(match ty {
+            FieldType::Scalar(scalar) => {
+                let scalar = plain(*scalar);
+                let id = self.add(parent, LEAF, name, cpp)?;
+                Node {
+                    kind: Kind::Leaf(scalar),
+                    column: self.column(id, column_kind(scalar)),
+                }
+            }
+            FieldType::String => {
+                let id = self.add(parent, LEAF, name, cpp)?;
+                let column = self.column(id, (kind::SPLIT_INDEX64, 64));
+                self.column(id, (kind::CHAR, 8));
+                Node {
+                    kind: Kind::Text,
+                    column,
+                }
+            }
+            FieldType::Array { len, item } => {
+                let id = self.add(parent, LEAF, name, cpp)?;
+                if let Some(field) = self.fields.last_mut() {
+                    field.repetition = *len as u64;
+                }
+                let item = self.node(Some(id), "_0", item, depth + 1)?;
+                Node {
+                    kind: Kind::Array(*len, Box::new(item)),
+                    column: 0,
+                }
+            }
+            FieldType::Vec(item) | FieldType::Optional(item) | FieldType::Set { item, .. } => {
+                self.collection(parent, name, cpp, item, depth)?
+            }
+            FieldType::Map { key, value, .. } => {
+                // A collection of pairs, as ROOT makes a map's field.
+                let pair = FieldType::Tuple(vec![(**key).clone(), (**value).clone()]);
+                self.collection(parent, name, cpp, &pair, depth)?
+            }
+            FieldType::Tuple(items) => {
+                let id = self.add(parent, RECORD, name, cpp)?;
+                let names: Vec<String> = (0..items.len()).map(|i| format!("_{i}")).collect();
+                let members = names.iter().map(String::as_str).zip(items);
+                self.record(id, members, depth)?
+            }
+            FieldType::Record(record) => {
+                // ROOT has no field for a class that streams itself.
+                if record.name == "TNamed" {
+                    return Err(unsupported(
+                        "a TNamed (as a base class or a member), which an RNTuple has no field for",
+                    ));
+                }
+                let id = self.add(parent, RECORD, name, cpp)?;
+                if let Some(field) = self.fields.last_mut() {
+                    field.class = class::field_class(record);
+                }
+                self.record(id, record.members(), depth)?
+            }
+            FieldType::Variant(alternatives) => {
+                if alternatives.is_empty() {
+                    return Err(unsupported("a variant of nothing"));
+                }
+                let id = self.add(parent, VARIANT, name, cpp)?;
+                let column = self.column(id, (kind::SWITCH, 96));
+                let mut nodes = Vec::with_capacity(alternatives.len());
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    nodes.push(self.node(
+                        Some(id),
+                        &format!("_{index}"),
+                        alternative,
+                        depth + 1,
+                    )?);
+                }
+                Node {
+                    kind: Kind::Variant(nodes),
+                    column,
+                }
+            }
+            FieldType::Any => return Err(unsupported("objects decoded by their description")),
+        })
+    }
+}
+
+/// The values of an array, little-endian, a byte for a `bool`.
+fn le_bytes(values: &Array) -> Vec<u8> {
+    macro_rules! each {
+        ($($v:ident),*) => {
+            match values {
+                Array::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
+                $(Array::$v(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),)*
+            }
+        };
+    }
+    each!(I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+}
+
+/// Offsets as a column's elements: the end of each entry, counted from the
+/// first. They must start somewhere, never go back, and end at `items`.
+fn ends(offsets: &[usize], items: usize, out: &mut Vec<u8>) -> Result<()> {
+    let first = offsets.first().copied().unwrap_or(0);
+    let ordered = offsets.windows(2).all(|w| matches!(w, [a, b] if a <= b));
+    if !ordered || offsets.last().is_some_and(|&last| last - first != items) || first != 0 {
+        return Err(invalid("offsets that do not cover their items in order"));
+    }
+    for &end in offsets.iter().skip(1) {
+        out.extend_from_slice(&(end as u64).to_le_bytes());
+    }
+    Ok(())
+}
+
+impl Node {
+    /// Fills this node's columns, and those of the nodes under it, with
+    /// what `column` holds: `out` has the elements of every column of the
+    /// `RNTuple`, little-endian. Returns how many elements the node has.
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of column")]
+    pub(super) fn fill(&self, column: &Column, out: &mut [Vec<u8>]) -> Result<usize> {
+        let wrong = |expected: &str| {
+            invalid(format!(
+                "a column of {} where {expected} are expected",
+                column.kind_name()
+            ))
+        };
+        match (&self.kind, column) {
+            (Kind::Leaf(scalar), Column::Values(values)) => self.numbers(*scalar, values, out),
+            (Kind::Text, Column::Strings(strings)) => {
+                let mut end = 0u64;
+                let mut offsets = Vec::with_capacity(8 * strings.len());
+                let chars = slot(out, self.column + 1)?;
+                for s in strings.iter() {
+                    chars.extend_from_slice(s.as_bytes());
+                    end += s.len() as u64;
+                    offsets.extend_from_slice(&end.to_le_bytes());
+                }
+                slot(out, self.column)?.append(&mut offsets);
+                Ok(strings.len())
+            }
+            (Kind::Collection(item), Column::Jagged { offsets, values }) => {
+                // The numbers of one item: more than one for arrays.
+                let (per, scalar, leaf) = match &item.kind {
+                    Kind::Leaf(scalar) => (1, *scalar, item),
+                    Kind::Array(len, of) => match &of.kind {
+                        Kind::Leaf(scalar) => ((*len).max(1), *scalar, of),
+                        _ => return Err(wrong("lists")),
+                    },
+                    _ => return Err(wrong("lists")),
+                };
+                let items = leaf.numbers(scalar, values, out)?;
+                let own: Vec<usize> = offsets.iter().map(|o| o / per).collect();
+                ends(&own, items / per, slot(out, self.column)?)?;
+                Ok(offsets.len().saturating_sub(1))
+            }
+            (Kind::Collection(item), Column::List { offsets, items }) => {
+                let n = item.fill(items, out)?;
+                ends(offsets, n, slot(out, self.column)?)?;
+                Ok(offsets.len().saturating_sub(1))
+            }
+            (Kind::Array(len, item), Column::Fixed { len: found, values }) if len == found => {
+                let Kind::Leaf(scalar) = item.kind else {
+                    return Err(wrong("arrays"));
+                };
+                Self::whole(item.numbers(scalar, values, out)?, *len)
+            }
+            (Kind::Array(len, item), Column::Array { len: found, items }) if len == found => {
+                Self::whole(item.fill(items, out)?, *len)
+            }
+            (Kind::Record(members), Column::Struct { len, fields, .. }) => {
+                if members.len() != fields.len() {
+                    return Err(invalid(format!(
+                        "a record of {} members where {} are expected",
+                        fields.len(),
+                        members.len()
+                    )));
+                }
+                for (member, (name, field)) in members.iter().zip(fields) {
+                    let n = member.fill(field, out)?;
+                    if n != *len {
+                        return Err(invalid(format!(
+                            "member {name} has {n} values in {len} records"
+                        )));
+                    }
+                }
+                Ok(*len)
+            }
+            (Kind::Variant(nodes), Column::Union { tags, alternatives }) => {
+                if nodes.len() != alternatives.len() {
+                    return Err(invalid("a variant of other alternatives"));
+                }
+                let mut picked = vec![0u64; nodes.len()];
+                let switch = slot(out, self.column)?;
+                for &tag in tags {
+                    // The index of the entry among those that picked its
+                    // alternative, then the alternative, from 1.
+                    let index = match usize::try_from(tag).ok().and_then(|t| t.checked_sub(1)) {
+                        None => 0,
+                        Some(alternative) => {
+                            let count = picked.get_mut(alternative).ok_or_else(|| {
+                                invalid(format!(
+                                    "alternative {tag} of a variant of {}",
+                                    nodes.len()
+                                ))
+                            })?;
+                            *count += 1;
+                            *count - 1
+                        }
+                    };
+                    switch.extend_from_slice(&index.to_le_bytes());
+                    switch.extend_from_slice(&tag.to_le_bytes());
+                }
+                for ((node, alternative), count) in nodes.iter().zip(alternatives).zip(&picked) {
+                    let n = node.fill(alternative, out)?;
+                    if n as u64 != *count {
+                        return Err(invalid(
+                            "a variant whose alternatives do not hold what its tags say",
+                        ));
+                    }
+                }
+                Ok(tags.len())
+            }
+            (Kind::Leaf(_), _) => Err(wrong("numbers")),
+            (Kind::Text, _) => Err(wrong("strings")),
+            (Kind::Collection(_), _) => Err(wrong("lists")),
+            (Kind::Array(len, _), _) => Err(wrong(&format!("arrays of {len}"))),
+            (Kind::Record(_), _) => Err(wrong("records")),
+            (Kind::Variant(_), _) => Err(wrong("variants")),
+        }
+    }
+
+    /// Fills a number's column.
+    fn numbers(&self, scalar: Scalar, values: &Array, out: &mut [Vec<u8>]) -> Result<usize> {
+        if values.scalar() != scalar {
+            return Err(invalid(format!(
+                "values of {} where {} are expected",
+                values.type_name(),
+                type_name(scalar)
+            )));
+        }
+        slot(out, self.column)?.append(&mut le_bytes(values));
+        Ok(values.len())
+    }
+
+    /// How many arrays of `len` items `items` items make.
+    fn whole(items: usize, len: usize) -> Result<usize> {
+        match (items.checked_div(len), items.checked_rem(len)) {
+            (Some(entries), Some(0)) => Ok(entries),
+            (None, _) => Ok(0),
+            _ => Err(invalid(format!(
+                "{items} items do not make arrays of {len}"
+            ))),
+        }
+    }
+}
+
+fn slot(out: &mut [Vec<u8>], column: usize) -> Result<&mut Vec<u8>> {
+    out.get_mut(column)
+        .ok_or_else(|| Error::malformed("a field with fewer columns than its tree"))
+}

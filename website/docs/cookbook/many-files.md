@@ -10,9 +10,9 @@ sidebar_position: 3
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event { run: i32, x: f64 }
 
 # for (i, name) in ["a.root", "b.root", "c.root"].iter().enumerate() {
@@ -40,9 +40,9 @@ In parallel, one file per thread, with rayon:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rayon::prelude::*;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event { run: i32, x: f64 }
 
 # for (i, name) in ["a.root", "b.root", "c.root"].iter().enumerate() {
@@ -71,9 +71,9 @@ assert_eq!(sum, 135.0);
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event { run: i32, x: f64 }
 
 # for (i, name) in ["a.root", "b.root"].iter().enumerate() {

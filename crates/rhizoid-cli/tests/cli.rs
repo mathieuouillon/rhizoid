@@ -115,6 +115,21 @@ fn tree_rntuple_and_scan_show_columns() {
         "2",
     ]);
     assert!(window.contains("0.75"), "entry 3 is 0.75: {window}");
+    // Nested fields: records, lists, variants.
+    let nested = ok(&[
+        "scan",
+        &format!("{}:nt", data("root_ntuple_types.root")),
+        "-b",
+        "point,vs,var",
+        "-s",
+        "1",
+        "-n",
+        "1",
+    ]);
+    assert!(
+        nested.contains("0.5") && nested.contains("s1") && nested.contains("v1"),
+        "{nested}"
+    );
 }
 
 #[test]

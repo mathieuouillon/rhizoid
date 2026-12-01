@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, FileWriter, Row, UpdateOptions};
+use rhizoid_io::{File, FileWriter, Root, UpdateOptions};
 
 /// Directories, from the top one: names never collide with keys.
 const DIRS: [&str; 4] = ["", "d0", "d1", "d0/d2"];
 
-#[derive(Row, Clone, Debug, PartialEq, Arbitrary)]
+#[derive(Root, Clone, Debug, PartialEq, Arbitrary)]
 struct Entry {
     a: i32,
     b: f32,

@@ -17,18 +17,18 @@ use std::path::PathBuf;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{Compression, File, Row, WriteOptions};
+use rhizoid_io::{Compression, File, Root, WriteOptions};
 
 /// Entries in the generated files.
 const ENTRIES: u64 = 1_000_000;
 /// Rows written per write benchmark.
 const WRITTEN: u64 = 100_000;
 
-#[derive(Row, Clone)]
+#[derive(Root, Clone)]
 struct Event {
     id: i32,
     x: f32,
-    #[row(count = "n")]
+    #[root(count = "n")]
     pt: Vec<f32>,
 }
 

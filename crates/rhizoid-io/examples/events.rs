@@ -8,13 +8,13 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row, Clone)]
+#[derive(Root, Clone)]
 struct Event {
     run: i32,
     met: f32,
-    #[row(rename = "Muon_pt", count = "nMuon")]
+    #[root(rename = "Muon_pt", count = "nMuon")]
     muon_pt: Vec<f32>,
 }
 

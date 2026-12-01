@@ -4,7 +4,7 @@ sidebar_position: 10
 
 # User classes
 
-`#[derive(RootObject)]` gives a struct a ROOT class description: the same members,
+`#[derive(Root)]`, the derive of a [row](typed-rows.md), gives a struct a ROOT class description: the same members,
 the same types and the same **checksum** as ROOT computes for the C++ class. Files
 written with it are read by ROOT with the class's dictionary, or without one, and
 by uproot.
@@ -14,10 +14,10 @@ by uproot.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{File, RootObject};
+use rhizoid_io::{File, Root};
 
 /// class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) };
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -26,7 +26,7 @@ struct Hit {
     e: [f32; 3],              // Float_t fE[3]
 }
 
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Run", version = 3, rename_all = "root")]
 struct Run {
     #[root(base)]
@@ -82,7 +82,8 @@ On a field:
 | `base` | a base class: `Object`, `Named`, or another derived class |
 | `rename = "fX"` | the stored name |
 | `alias = "fOld"` | a name it is also read from; may be repeated |
-| `count = n` | a `Vec` of numbers stored as a `//[fN]` array; `n` is an earlier `i32` field |
+| `count = n` | a `Vec` of numbers stored as a `//[fN]` array; `n` is an earlier `i32` field, and is written as the length of the `Vec` |
+| `count = "nMuon"` | in a row: the counter branch of a `Vec` |
 | `std_string` | a `String` stored as `std::string` instead of `TString` |
 | `skip` | not stored; `Default` when read |
 
@@ -92,7 +93,9 @@ reported in one build.
 ## Members
 
 Numbers, `bool`, `String`, `[T; N]` of numbers, `Vec` of numbers, strings or
-classes, and other derived classes.
+classes, and other derived classes. A struct with members ROOT's class descriptions
+have no place for here, such as an enum, is a record of an `RNTuple`, and is refused
+elsewhere.
 
 ## Reading other versions
 
@@ -107,13 +110,13 @@ A struct reads *any* version of its class. Members are matched by name:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, RootObject};
+use rhizoid_io::{File, Root};
 
-#[derive(RootObject)]
+#[derive(Root)]
 #[root(class = "Config", version = 1)]
 struct ConfigV1 { threshold: f32, channels: i16, obsolete: bool }
 
-#[derive(RootObject)]
+#[derive(Root)]
 #[root(class = "Config", version = 2)]
 struct Config {
     #[root(alias = "threshold")]
@@ -144,9 +147,9 @@ splits it (one sub-branch per member) and read back whole:
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::objects::Object;
-use rhizoid_io::{File, RootObject, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -155,7 +158,7 @@ struct Hit {
     e: [f32; 3],
 }
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: i32,
     hits: Vec<Hit>,
@@ -194,9 +197,9 @@ objects is a collection of records:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{File, RootObject, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     id: i32,
@@ -205,7 +208,7 @@ struct Hit {
     layer: String,
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
     best: Hit,
@@ -232,40 +235,38 @@ assert_eq!(ids.get(0), Some(&[1, 2][..]));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-A member may be a number, a fixed array, a `Vec` of numbers, a `std::string`,
-another user class, and the class may have base classes (the sub-fields `:_0`,
-`:_1`, …). An `RNTuple` has no field for a `TString`, for an array behind a
-pointer (`#[root(count = …)]`) or for a `TNamed` base: a row with one is refused
-when its writer is made, with the member's name.
+A member may be anything a [field](typed-rows.md#fields) may, and the class may have
+base classes (the sub-fields `:_0`, `:_1`, …). An `RNTuple` has no field for a
+`TString`, nor for an array behind a pointer: a `String` is a `std::string` there,
+and a counted `Vec` a `std::vector`; the record then differs from the class, and has
+no checksum of it. A class with a `TNamed` base is refused when the writer is made.
 
 ### Variants
 
-An enum that derives `Variant` is a `std::variant` field: its variants are the
-alternatives, in order, and each holds one value: a number, a `bool`, a `String`
-(`std::string`), a `RootObject` type, another `Variant` enum, or a `Vec`, an
-array, an `Option` or a map of these.
+An enum that derives `Root` is a `std::variant` field: its variants are the
+alternatives, in order, and each holds one value, of any type a field may have.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, RootObject, Row, Value, Variant};
+use rhizoid_io::{File, Root, Value};
 
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     id: i32,
 }
 
 /// std::variant<float, std::string, Hit>
-#[derive(Variant, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 enum Seed {
     Radius(f32),
     Label(String),
     Hit(Hit),
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
     seed: Seed,
@@ -304,13 +305,14 @@ alternatives than the enum is a `TypeMismatch`. ROOT reads the field as the
 The checksum ROOT compares is in the description. Print both and compare:
 
 ```rust
-use rhizoid_io::RootObject;
+use rhizoid_io::Root;
 
-#[derive(RootObject)]
+#[derive(Root)]
 #[root(class = "Hit", version = 1)]
 struct Hit { fId: i32 }
 
-println!("{:#x}", Hit::streamer_info().checksum());
+println!("{:#x}", Hit::streamer_info()?.checksum());
+# Ok::<(), rhizoid_io::Error>(())
 ```
 
 and in ROOT, `TClass::GetClass("Hit")->GetCheckSum()`. When they match, ROOT

@@ -1,20 +1,20 @@
 # rhizoid-derive
 
-The derive macros of [`rhizoid-io`](https://crates.io/crates/rhizoid-io),
+The derive macro of [`rhizoid-io`](https://crates.io/crates/rhizoid-io),
 re-exported by it (feature `derive`, on by default): use them through
 `rhizoid_io`, not this crate.
 
-- `#[derive(RootObject)]`: a user class with its own class description,
-  checksum included as ROOT computes it, written with it and read back
-  from any version of the class.
-- `#[derive(Row)]`: a typed row of a `TTree` or an `RNTuple`.
+`#[derive(Root)]` makes a struct something a ROOT file stores: a class with
+its own description, checksum included as ROOT computes it, read back from
+any version of it; and a row of a `TTree` or an `RNTuple`, a branch or a
+field for each member. An enum is a `std::variant` of an `RNTuple`.
 
 ```rust
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{RootObject, Row};
+use rhizoid_io::Root;
 
 /// ROOT's `class Hit : public TObject { Int_t fId; Float_t fE[3]; ... }`.
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 2, rename_all = "root")]
 struct Hit {
     #[root(base)]
@@ -26,15 +26,15 @@ struct Hit {
 }
 
 /// A row of a tree: a branch per field.
-#[derive(Row)]
+#[derive(Root)]
 struct Muons {
-    #[row(rename = "nMuon")]
+    #[root(rename = "nMuon")]
     n: u32,
-    #[row(rename = "Muon_pt")]
+    #[root(rename = "Muon_pt")]
     pt: Vec<f32>,
 }
 # let _ = (Named::new("n", "t"), std::any::type_name::<Hit>(), std::any::type_name::<Muons>());
 ```
 
 Field attributes, mistakes and what each refuses are documented on the
-derives in `rhizoid-io`. License: MIT.
+derive in `rhizoid-io`. License: MIT.

@@ -182,7 +182,7 @@ fn keys_are_found_by_name_and_cycle() {
 /// takes an `RNTuple`'s blobs as they are: damage in an object is found.
 #[test]
 fn check_counts_records_and_finds_damage() {
-    #[derive(rhizoid_io::Row)]
+    #[derive(rhizoid_io::Root)]
     struct Entry {
         x: i32,
     }

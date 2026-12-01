@@ -33,6 +33,7 @@ file's size does not justify.
 | RNTuple types (nested templates) | 64 deep | schema |
 | Bases of a class, when assembling split objects | 64 deep, 4096 parts | split reader |
 | Objects of a split collection | as many as its members have values | split reader |
+| Records of an RNTuple without members | counted as values | RNTuple reader |
 | Room reserved for a column | 16 × the stored bytes (it grows if needed) | tree reader |
 | Fetch-and-decode rounds of an async read | 4096 | async |
 | Key headers probed by the walker | 64 KiB | `check`, recovery |

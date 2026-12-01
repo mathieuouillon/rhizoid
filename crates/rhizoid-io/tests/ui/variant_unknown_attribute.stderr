@@ -1,5 +1,5 @@
 error: unknown attribute: expected crate
- --> tests/ui/variant_unknown_attribute.rs:4:11
+ --> tests/ui/variant_unknown_attribute.rs:4:8
   |
-4 | #[variant(rename = "Other")]
-  |           ^^^^^^
+4 | #[root(rename = "Other")]
+  |        ^^^^^^

@@ -1,6 +1,6 @@
 [package]
 name = "rhizoid-derive"
-description = "#[derive(RootObject)] and #[derive(Row)] for rhizoid-io: user classes and typed rows of ROOT files."
+description = "#[derive(Root)] for rhizoid-io: user classes and typed rows of ROOT files."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

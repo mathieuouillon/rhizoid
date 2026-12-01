@@ -7,13 +7,13 @@
 use std::path::PathBuf;
 
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
     names: Vec<String>,
-    #[row(count = "n")]
+    #[root(count = "n")]
     pt: Vec<f32>,
     groups: Vec<Vec<String>>,
     tag: String,

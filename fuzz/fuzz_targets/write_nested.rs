@@ -9,9 +9,9 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{File, RootObject, Row, Variant, WriteOptions};
+use rhizoid_io::{File, Root, WriteOptions};
 
-#[derive(RootObject, Arbitrary, Clone, Debug, Default, PartialEq)]
+#[derive(Root, Arbitrary, Clone, Debug, Default, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     id: i32,
@@ -21,7 +21,7 @@ struct Hit {
     label: String,
 }
 
-#[derive(Variant, Arbitrary, Clone, Debug, PartialEq)]
+#[derive(Root, Arbitrary, Clone, Debug, PartialEq)]
 enum Seed {
     Count(i32),
     Label(String),
@@ -31,7 +31,7 @@ enum Seed {
     Pair((i16, String)),
 }
 
-#[derive(Row, Arbitrary, Clone, Debug, PartialEq)]
+#[derive(Root, Arbitrary, Clone, Debug, PartialEq)]
 struct Nested {
     run: i32,
     names: Vec<String>,

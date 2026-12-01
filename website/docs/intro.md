@@ -39,7 +39,7 @@ fn main() -> rhizoid_io::Result<()> {
 | **Objects** | Reads any object through the class descriptions stored in the file. Histograms of every dimension and cell type, profiles, graphs, `TF1`, `TNamed` and `TObjString` are data models, read and written. |
 | **Trees** | Reads branches typed or untyped, flat or split (`std::vector`, `TClonesArray`, maps, whole objects), with projection, entry selection and parallel batches. Writes flat and split trees from typed rows. |
 | **RNTuple** | Reads every column type and encoding of format 1.0, typed or untyped. Writes them from typed rows. |
-| **Your types** | `#[derive(Row)]` for typed rows, `#[derive(RootObject)]` for a struct with its own ROOT class description. |
+| **Your types** | `#[derive(Root)]` makes a struct a typed row, and a class with its own ROOT description; an enum, a `std::variant`. |
 | **Remote and async** | HTTP(S), XRootD (`root://`), S3, GCS and Azure, synchronously or with `async`/`.await`, and the browser through WASM. |
 | **Compression** | zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm, in both directions. |
 | **Updates** | Adds objects, directories, trees and entries to an existing file, all or nothing. |

@@ -154,7 +154,7 @@ assert_eq!(back.str("fTag")?, event.str("fTag")?);
 ```
 
 For a class you own, a struct with
-[`#[derive(RootObject)]`](user-classes.md) is better: the compiler checks it.
+[`#[derive(Root)]`](user-classes.md) is better: the compiler checks it.
 
 ## Opaque members
 

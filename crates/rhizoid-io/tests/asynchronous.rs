@@ -15,7 +15,7 @@ use rhizoid_io::asynchronous::{AsyncReadable, AsyncSource, BatchStream};
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::io::{Coalesce, Counted, Inline};
 use rhizoid_io::tree::{Batch, BatchSize, EntrySelection};
-use rhizoid_io::{AsyncFile, Compression, File, Row, Value, WriteOptions};
+use rhizoid_io::{AsyncFile, Compression, File, Root, Value, WriteOptions};
 
 const FIXTURES: [&str; 3] = [
     "uproot_trees.root",
@@ -195,9 +195,9 @@ fn every_file_reads_the_same_async() {
     }
 }
 
-#[derive(Row)]
+#[derive(Root)]
 struct Jets {
-    #[row(count = "n")]
+    #[root(count = "n")]
     pt: Vec<f32>,
 }
 

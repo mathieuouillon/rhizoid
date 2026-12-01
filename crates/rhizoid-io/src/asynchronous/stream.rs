@@ -14,7 +14,7 @@ use rhizoid_source::{AsyncReadAt, FileOffset};
 use super::{AsyncRNTuple, AsyncSource, AsyncTree, MAX_ROUNDS, Prefetched, normalize, within};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::ntuple::RNTuple;
-use crate::tree::{Batch, Readable, ReaderBuilder, SyncReadable, Tree, read_batch};
+use crate::tree::{Batch, Readable, ReaderBuilder, Request, SyncReadable, Tree, read_batch};
 
 /// An async handle a [`BatchStream`] reads: [`AsyncTree`] or
 /// [`AsyncRNTuple`]. Sealed; its items are internal.
@@ -96,7 +96,8 @@ enum State<F> {
 /// [`next_cluster`](Self::next_cluster) instead.
 pub struct BatchStream<H: AsyncReadable> {
     handle: H,
-    columns: Arc<[String]>,
+    columns: Arc<[Request]>,
+    names: Arc<[String]>,
     plan: std::vec::IntoIter<Vec<Range<u64>>>,
     state: State<<H::Source as AsyncSource>::Fetch>,
 }
@@ -104,7 +105,7 @@ pub struct BatchStream<H: AsyncReadable> {
 impl<H: AsyncReadable> fmt::Debug for BatchStream<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BatchStream")
-            .field("columns", &self.columns)
+            .field("columns", &self.names)
             .field("batches_left", &self.plan.len())
             .finish_non_exhaustive()
     }
@@ -112,9 +113,11 @@ impl<H: AsyncReadable> fmt::Debug for BatchStream<H> {
 
 impl<H: AsyncReadable> BatchStream<H> {
     fn new(builder: ReaderBuilder<H>) -> Self {
+        let names = builder.columns().to_vec();
         let (handle, columns, plan) = builder.into_plan();
         Self {
             handle,
+            names: names.into(),
             columns: columns.into(),
             plan: plan.into_iter(),
             state: State::Idle,
@@ -123,7 +126,7 @@ impl<H: AsyncReadable> BatchStream<H> {
 
     /// The columns read, in order.
     pub fn columns(&self) -> &[String] {
-        &self.columns
+        &self.names
     }
 
     /// Starts fetching `ranges` into `store` for `runs`.
@@ -154,7 +157,7 @@ impl<H: AsyncReadable> BatchStream<H> {
                         return Poll::Ready(Ok(None));
                     };
                     let sync = self.handle.parts().0;
-                    let plan = self.columns.iter().flat_map(|c| sync.plan(c, &runs));
+                    let plan = self.columns.iter().flat_map(|c| sync.plan(&c.name, &runs));
                     let ranges = normalize(within(plan.collect(), sync.file_len()));
                     let store = Arc::new(Prefetched::new(sync.file_len()));
                     if ranges.is_empty() {
@@ -251,7 +254,7 @@ impl<H: AsyncReadable> Stream for BatchStream<H> {
 /// while the stream fetches the next one.
 pub struct ClusterReader<H> {
     handle: H,
-    columns: Arc<[String]>,
+    columns: Arc<[Request]>,
     runs: Vec<Range<u64>>,
     store: Arc<Prefetched>,
 }

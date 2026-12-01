@@ -7,16 +7,16 @@ size.
 
 ```rust
 use rhizoid_arrow::TreeExt;
-use rhizoid_io::Row;
+use rhizoid_io::Root;
 use rhizoid_io::tree::BatchSize;
 # let dir = std::env::temp_dir().join(format!("rhizoid-arrow-readme-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("events.root");
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: i32,
-    #[row(count = "n")]
+    #[root(count = "n")]
     pt: Vec<f32>,
 }
 rhizoid_io::create(&path, |f| {

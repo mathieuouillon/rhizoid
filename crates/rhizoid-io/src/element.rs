@@ -1,0 +1,1475 @@
+//! [`Element`]: what a row, and anything inside a row, can be.
+//!
+//! An element says what its type is ([`FieldType`]) and goes to and from
+//! columns. Written, it is pushed into its builder: a typed, columnar
+//! buffer that gives a [`Column`] back. A `Vec<f32>` pushes into a vector
+//! of `f32` and a vector of offsets; a struct into a builder for each of
+//! its fields; an enum into one for each of its variants. Nothing is boxed,
+//! converted or looked up by name on the way: pushing a row is a handful of
+//! pushes onto vectors, found at compile time. Read, all the entries of a
+//! column are made at once.
+//!
+//! Writers take columns and readers give them. They do not know the Rust
+//! type at the other end: columns given at run time, and Arrow's, go the
+//! same way.
+//!
+//! An element also goes to and from a [`Value`], for what is not columns:
+//! an object under a key, and the objects a tree assembles from its split
+//! branches. There numbers convert, and what a file does not have is zero
+//! or empty, as ROOT's schema evolution does.
+
+use core::hash::{BuildHasher, Hash};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::class;
+use crate::columnar::{Column, FieldType, NativeType, Record, Strings, other_kind};
+use crate::core::error::{Error, ErrorKind, Result};
+use crate::objects::{Named, Object};
+use crate::streamer::{Array, DynObject, FromDyn, RootClass, Scalar, StreamerInfo, ToDyn, Value};
+
+/// What a file can store: numbers, `bool`, `String`, `Vec`, arrays,
+/// `Option`, maps, sets and tuples of elements, and the structs and enums
+/// that derive [`Root`](macro@crate::Root).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be stored in a file",
+    note = "numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`"
+)]
+pub trait Element: Sized {
+    /// The columnar buffer entries of this type are pushed into.
+    #[doc(hidden)]
+    type Builder: Builder<Item = Self>;
+    /// The type, as files describe it.
+    fn field_type() -> FieldType;
+    /// The entries of a column.
+    #[doc(hidden)]
+    fn from_column(column: Column) -> Result<Vec<Self>>;
+    /// The entries of a column of lists of it: `items`, cut at `offsets`.
+    #[doc(hidden)]
+    fn from_lists(offsets: &[usize], items: Column) -> Result<Vec<Vec<Self>>> {
+        let mut items = Self::from_column(items)?.into_iter();
+        Ok(offsets
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => items.by_ref().take(b.saturating_sub(*a)).collect(),
+                _ => Vec::new(),
+            })
+            .collect())
+    }
+    /// The value an object holds it as.
+    #[doc(hidden)]
+    fn to_value(&self) -> Value;
+    /// The value an object holds several of it as.
+    #[doc(hidden)]
+    fn list_value(items: &[Self]) -> Value {
+        Value::List(items.iter().map(Self::to_value).collect())
+    }
+    /// What an object holds, as it.
+    #[doc(hidden)]
+    fn from_value(value: &Value) -> Result<Self>;
+    /// The value of a member the file does not have.
+    #[doc(hidden)]
+    fn missing() -> Self;
+    /// How many values it holds, for a list.
+    #[doc(hidden)]
+    fn count(&self) -> usize {
+        1
+    }
+}
+
+/// A row of a tree or an `RNTuple`: a struct that derives
+/// [`Root`](macro@crate::Root), one column for each of its fields, or a
+/// tuple of up to 16 elements, whose columns are named where it is used.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a row",
+    note = "a row is a struct that derives `Root`, or a tuple"
+)]
+pub trait Row: Element {
+    /// How many values each field holds, for lists.
+    #[doc(hidden)]
+    fn counts(&self, out: &mut Vec<usize>);
+}
+
+/// A struct that derives [`Root`](macro@crate::Root), as a ROOT class.
+///
+/// [`FileWriter::put`](crate::FileWriter::put) writes one with the class's
+/// description, and [`File::get`](crate::File::get) reads it back from any
+/// version of the class: members are matched by name, those missing from
+/// the file are zero or empty, those the struct does not have are skipped,
+/// and numbers convert between types.
+pub trait Root: Row + RootClass + FromDyn + ToDyn {
+    /// The class's description, with its checksum.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a struct with a member no ROOT class has: an
+    /// `Option`, a map, a set, a tuple or an enum. It is a row and a record
+    /// all the same, and is not written with `put`.
+    fn streamer_info() -> Result<Arc<StreamerInfo>> {
+        match Self::field_type() {
+            FieldType::Record(record) => class::info(&record),
+            other => Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("{other} is not a class"),
+            )),
+        }
+    }
+}
+
+fn mismatch(expected: &str, found: &Value) -> Error {
+    Error::new(
+        ErrorKind::TypeMismatch,
+        format!("expected {expected}, found {}", found.type_name()),
+    )
+}
+
+/// A typed, columnar buffer of elements. Not part of the API.
+#[doc(hidden)]
+pub trait Builder: Default {
+    /// What it buffers.
+    type Item;
+    /// Appends one.
+    fn push(&mut self, item: &Self::Item);
+    /// Appends several: one copy for the types that can be copied at once.
+    fn extend(&mut self, items: &[Self::Item]) {
+        for item in items {
+            self.push(item);
+        }
+    }
+    /// How many were appended since the last [`take`](Self::take).
+    fn len(&self) -> usize;
+    /// Whether none was.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// About how many bytes they take.
+    fn bytes(&self) -> usize;
+    /// What was appended, as a column; the builder is left empty.
+    fn take(&mut self) -> Column;
+}
+
+// Numbers and `bool`.
+
+/// A vector of numbers.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ScalarBuilder<T>(Vec<T>);
+
+impl<T> Default for ScalarBuilder<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: NativeType> Builder for ScalarBuilder<T>
+where
+    Array: From<Vec<T>>,
+{
+    type Item = T;
+    fn push(&mut self, item: &T) {
+        self.0.push(*item);
+    }
+    fn extend(&mut self, items: &[T]) {
+        self.0.extend_from_slice(items);
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn bytes(&self) -> usize {
+        size_of_val(self.0.as_slice())
+    }
+    fn take(&mut self) -> Column {
+        Column::Values(Array::from(core::mem::take(&mut self.0)))
+    }
+}
+
+/// The numbers of an array as another type: what a class's member was when
+/// the file was written, read as what it is now.
+fn converted<T: Element>(array: &Array) -> Result<Vec<T>> {
+    (0..array.len())
+        .map(|i| T::from_value(&array.get(i).unwrap_or(Value::Null)))
+        .collect()
+}
+
+macro_rules! scalar_elements {
+    ($($t:ty => $v:ident, $from:expr;)*) => {$(
+        impl Element for $t {
+            type Builder = ScalarBuilder<$t>;
+            fn field_type() -> FieldType {
+                FieldType::Scalar(Scalar::$v)
+            }
+            fn from_column(column: Column) -> Result<Vec<Self>> {
+                match column {
+                    Column::Values(Array::$v(values)) => Ok(values),
+                    Column::Values(other) => converted(&other),
+                    Column::Objects(values) => values.iter().map(Self::from_value).collect(),
+                    other => Err(other_kind(&other, stringify!($t))),
+                }
+            }
+            fn from_lists(offsets: &[usize], items: Column) -> Result<Vec<Vec<Self>>> {
+                let items = Self::from_column(items)?;
+                Ok(offsets
+                    .windows(2)
+                    .map(|w| match w {
+                        [a, b] => items.get(*a..*b).unwrap_or_default().to_vec(),
+                        _ => Vec::new(),
+                    })
+                    .collect())
+            }
+            fn to_value(&self) -> Value {
+                Value::$v(*self)
+            }
+            fn list_value(items: &[Self]) -> Value {
+                Value::Array(Array::$v(items.to_vec()))
+            }
+            fn from_value(value: &Value) -> Result<Self> {
+                let from: fn(&Value) -> Result<$t> = $from;
+                from(value)
+            }
+            fn missing() -> Self {
+                <$t>::default()
+            }
+        }
+    )*};
+}
+
+fn integer<T: TryFrom<i128>>(value: &Value, name: &str) -> Result<T> {
+    let n = match value {
+        Value::U64(n) => i128::from(*n),
+        other => i128::from(
+            other
+                .as_i64()
+                .ok_or_else(|| mismatch("an integer", other))?,
+        ),
+    };
+    T::try_from(n)
+        .map_err(|_| Error::new(ErrorKind::TypeMismatch, format!("{n} does not fit {name}")))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "schema evolution narrows doubles to floats, as ROOT does"
+)]
+fn narrowed(value: &Value) -> Result<f32> {
+    match value {
+        Value::F32(x) => Ok(*x),
+        other => other
+            .as_f64()
+            .map(|x| x as f32)
+            .ok_or_else(|| mismatch("a number", other)),
+    }
+}
+
+scalar_elements!(
+    bool => Bool, |v| v.as_i64().map(|n| n != 0).ok_or_else(|| mismatch("a bool", v));
+    i8 => I8, |v| integer(v, "i8");
+    u8 => U8, |v| integer(v, "u8");
+    i16 => I16, |v| integer(v, "i16");
+    u16 => U16, |v| integer(v, "u16");
+    i32 => I32, |v| integer(v, "i32");
+    u32 => U32, |v| integer(v, "u32");
+    i64 => I64, |v| integer(v, "i64");
+    u64 => U64, |v| integer(v, "u64");
+    f32 => F32, narrowed;
+    f64 => F64, |v| v.as_f64().ok_or_else(|| mismatch("a number", v));
+);
+
+// Strings.
+
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct StringBuilder(Strings);
+
+impl Builder for StringBuilder {
+    type Item = String;
+    fn push(&mut self, item: &String) {
+        self.0.push(item);
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn bytes(&self) -> usize {
+        self.0.text().len() + 5 * self.0.len()
+    }
+    fn take(&mut self) -> Column {
+        Column::Strings(core::mem::take(&mut self.0))
+    }
+}
+
+impl Element for String {
+    type Builder = StringBuilder;
+    fn field_type() -> FieldType {
+        FieldType::String
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        match column {
+            Column::Strings(strings) => Ok(strings.iter().map(str::to_owned).collect()),
+            Column::Objects(values) => values.iter().map(Self::from_value).collect(),
+            other => Err(other_kind(&other, "String")),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::String(self.clone())
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        match value {
+            Value::String(s) => Ok(s.clone()),
+            Value::Null => Ok(Self::new()),
+            other => Err(mismatch("a string", other)),
+        }
+    }
+    fn missing() -> Self {
+        Self::new()
+    }
+}
+
+// Objects decoded by their class's description.
+
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct ValueBuilder(Vec<Value>);
+
+impl Builder for ValueBuilder {
+    type Item = Value;
+    fn push(&mut self, item: &Value) {
+        self.0.push(item.clone());
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn bytes(&self) -> usize {
+        size_of_val(self.0.as_slice())
+    }
+    fn take(&mut self) -> Column {
+        Column::Objects(core::mem::take(&mut self.0))
+    }
+}
+
+/// Read, and not written: a value has no type of its own.
+impl Element for Value {
+    type Builder = ValueBuilder;
+    fn field_type() -> FieldType {
+        FieldType::Any
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        match column {
+            Column::Objects(values) => Ok(values),
+            other => Ok(other.values()),
+        }
+    }
+    fn to_value(&self) -> Value {
+        self.clone()
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        Ok(value.clone())
+    }
+    fn missing() -> Self {
+        Self::Null
+    }
+}
+
+// Lists: vectors, optional values, sets, maps.
+
+/// Entries of any number of items: where each entry ends, and the items.
+#[derive(Debug, Default)]
+struct Lists<B> {
+    ends: Vec<usize>,
+    items: B,
+}
+
+/// Ends as offsets, the ends left empty.
+fn offsets(ends: &mut Vec<usize>) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(ends.len() + 1);
+    offsets.push(0);
+    offsets.append(ends);
+    offsets
+}
+
+impl<B: Builder> Lists<B> {
+    /// Ends the entry whose items were just pushed.
+    fn end(&mut self) {
+        self.ends.push(self.items.len());
+    }
+
+    fn bytes(&self) -> usize {
+        self.items.bytes() + 4 * self.ends.len()
+    }
+
+    /// The entries as a column: of numbers, the jagged column readers
+    /// know; of anything else, a list.
+    fn take(&mut self) -> Column {
+        let offsets = offsets(&mut self.ends);
+        match self.items.take() {
+            Column::Values(values) => Column::Jagged { offsets, values },
+            items => Column::List {
+                offsets,
+                items: Box::new(items),
+            },
+        }
+    }
+}
+
+/// The offsets and the items of a column of lists of `T`.
+fn lists<T: Element>(column: Column) -> Result<(Vec<usize>, Column)> {
+    match column {
+        Column::Jagged {
+            mut offsets,
+            values,
+        } => {
+            // Values in groups, where the items are arrays of them.
+            if let FieldType::Array { len, .. } = T::field_type()
+                && len > 0
+            {
+                for offset in &mut offsets {
+                    *offset /= len;
+                }
+                return Ok((offsets, Column::Fixed { len, values }));
+            }
+            Ok((offsets, Column::Values(values)))
+        }
+        Column::List { offsets, items } => Ok((offsets, *items)),
+        other => Err(other_kind(&other, "lists")),
+    }
+}
+
+/// The items of a list read as a value.
+fn items(value: &Value) -> Result<Vec<Value>> {
+    match value {
+        Value::List(items) => Ok(items.clone()),
+        Value::Array(array) => Ok((0..array.len()).filter_map(|i| array.get(i)).collect()),
+        Value::Null => Ok(Vec::new()),
+        other => Err(mismatch("a list", other)),
+    }
+}
+
+/// Entries of a column of lists, each made of its items' iterator.
+fn collected<T: Element, C: FromIterator<T>>(column: Column) -> Result<Vec<C>> {
+    let (offsets, items) = lists::<T>(column)?;
+    let mut items = T::from_column(items)?.into_iter();
+    Ok(offsets
+        .windows(2)
+        .map(|w| match w {
+            [a, b] => items.by_ref().take(b.saturating_sub(*a)).collect(),
+            _ => core::iter::empty().collect(),
+        })
+        .collect())
+}
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct VecBuilder<T: Element>(Lists<T::Builder>);
+
+impl<T: Element> Default for VecBuilder<T> {
+    fn default() -> Self {
+        Self(Lists::default())
+    }
+}
+
+impl<T: Element> Builder for VecBuilder<T> {
+    type Item = Vec<T>;
+    fn push(&mut self, item: &Vec<T>) {
+        self.0.items.extend(item);
+        self.0.end();
+    }
+    fn len(&self) -> usize {
+        self.0.ends.len()
+    }
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+    fn take(&mut self) -> Column {
+        self.0.take()
+    }
+}
+
+impl<T: Element> Element for Vec<T> {
+    type Builder = VecBuilder<T>;
+    fn field_type() -> FieldType {
+        FieldType::Vec(Box::new(T::field_type()))
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        if let Column::Objects(values) = column {
+            return values.iter().map(Self::from_value).collect();
+        }
+        let (offsets, items) = lists::<T>(column)?;
+        T::from_lists(&offsets, items)
+    }
+    fn to_value(&self) -> Value {
+        T::list_value(self)
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        items(value)?.iter().map(T::from_value).collect()
+    }
+    fn missing() -> Self {
+        Self::new()
+    }
+    fn count(&self) -> usize {
+        self.len()
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct OptionBuilder<T: Element>(Lists<T::Builder>);
+
+impl<T: Element> Default for OptionBuilder<T> {
+    fn default() -> Self {
+        Self(Lists::default())
+    }
+}
+
+impl<T: Element> Builder for OptionBuilder<T> {
+    type Item = Option<T>;
+    fn push(&mut self, item: &Option<T>) {
+        if let Some(value) = item {
+            self.0.items.push(value);
+        }
+        self.0.end();
+    }
+    fn len(&self) -> usize {
+        self.0.ends.len()
+    }
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+    fn take(&mut self) -> Column {
+        self.0.take()
+    }
+}
+
+/// An optional value is a list of none or one.
+impl<T: Element> Element for Option<T> {
+    type Builder = OptionBuilder<T>;
+    fn field_type() -> FieldType {
+        FieldType::Optional(Box::new(T::field_type()))
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        if let Column::Objects(values) = column {
+            return values.iter().map(Self::from_value).collect();
+        }
+        let (offsets, items) = lists::<T>(column)?;
+        let mut items = T::from_column(items)?.into_iter();
+        offsets
+            .windows(2)
+            .map(|w| match w {
+                [a, b] if a == b => Ok(None),
+                [a, b] if b.saturating_sub(*a) == 1 => Ok(items.next()),
+                _ => Err(Error::new(
+                    ErrorKind::TypeMismatch,
+                    "lists of several values, read as optional values",
+                )),
+            })
+            .collect()
+    }
+    fn to_value(&self) -> Value {
+        self.as_ref().map_or(Value::Null, T::to_value)
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        match items(value)?.as_slice() {
+            [] => Ok(None),
+            [one] => T::from_value(one).map(Some),
+            _ => Err(mismatch("an optional value", value)),
+        }
+    }
+    fn missing() -> Self {
+        None
+    }
+}
+
+/// Sets: lists of their items, in the order the set gives them.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SetBuilder<T: Element, C> {
+    lists: Lists<T::Builder>,
+    set: core::marker::PhantomData<fn(&C)>,
+}
+
+impl<T: Element, C> Default for SetBuilder<T, C> {
+    fn default() -> Self {
+        Self {
+            lists: Lists::default(),
+            set: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<T: Element, C> Builder for SetBuilder<T, C>
+where
+    for<'c> &'c C: IntoIterator<Item = &'c T>,
+{
+    type Item = C;
+    fn push(&mut self, item: &C) {
+        for value in item {
+            self.lists.items.push(value);
+        }
+        self.lists.end();
+    }
+    fn len(&self) -> usize {
+        self.lists.ends.len()
+    }
+    fn bytes(&self) -> usize {
+        self.lists.bytes()
+    }
+    fn take(&mut self) -> Column {
+        self.lists.take()
+    }
+}
+
+/// Maps: lists of pairs, a column of keys and one of values.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct MapBuilder<K: Element, V: Element, C> {
+    ends: Vec<usize>,
+    keys: K::Builder,
+    values: V::Builder,
+    map: core::marker::PhantomData<fn(&C)>,
+}
+
+impl<K: Element, V: Element, C> Default for MapBuilder<K, V, C> {
+    fn default() -> Self {
+        Self {
+            ends: Vec::new(),
+            keys: K::Builder::default(),
+            values: V::Builder::default(),
+            map: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<K: Element, V: Element, C> Builder for MapBuilder<K, V, C>
+where
+    for<'c> &'c C: IntoIterator<Item = (&'c K, &'c V)>,
+{
+    type Item = C;
+    fn push(&mut self, item: &C) {
+        for (key, value) in item {
+            self.keys.push(key);
+            self.values.push(value);
+        }
+        self.ends.push(self.keys.len());
+    }
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+    fn bytes(&self) -> usize {
+        self.keys.bytes() + self.values.bytes() + 4 * self.ends.len()
+    }
+    fn take(&mut self) -> Column {
+        let offsets = offsets(&mut self.ends);
+        Column::List {
+            offsets,
+            items: Box::new(Column::Struct {
+                name: String::new(),
+                len: self.keys.len(),
+                fields: vec![
+                    ("_0".to_owned(), self.keys.take()),
+                    ("_1".to_owned(), self.values.take()),
+                ],
+            }),
+        }
+    }
+}
+
+/// The members of a pair or a tuple read as a value: an object's, whatever
+/// they are named, or a list's.
+fn members(value: &Value) -> Result<Vec<Value>> {
+    match value.as_object() {
+        Some(object) => Ok(object
+            .own_members()
+            .iter()
+            .map(|(_, member)| member.clone())
+            .collect()),
+        None => items(value),
+    }
+}
+
+macro_rules! set_elements {
+    ($([$($generics:tt)*] $set:ty, $ordered:literal;)*) => {$(
+        impl<$($generics)*> Element for $set {
+            type Builder = SetBuilder<T, Self>;
+            fn field_type() -> FieldType {
+                FieldType::Set {
+                    item: Box::new(T::field_type()),
+                    ordered: $ordered,
+                }
+            }
+            fn from_column(column: Column) -> Result<Vec<Self>> {
+                if let Column::Objects(values) = column {
+                    return values.iter().map(Self::from_value).collect();
+                }
+                collected::<T, Self>(column)
+            }
+            fn to_value(&self) -> Value {
+                Value::List(self.iter().map(T::to_value).collect())
+            }
+            fn from_value(value: &Value) -> Result<Self> {
+                items(value)?.iter().map(T::from_value).collect()
+            }
+            fn missing() -> Self {
+                Self::default()
+            }
+        }
+    )*};
+}
+
+set_elements!(
+    [T: Element + Ord] BTreeSet<T>, true;
+    [T: Element + Eq + Hash, S: BuildHasher + Default] HashSet<T, S>, false;
+);
+
+macro_rules! map_elements {
+    ($([$($generics:tt)*] $map:ty, $ordered:literal;)*) => {$(
+        impl<$($generics)*> Element for $map {
+            type Builder = MapBuilder<K, V, Self>;
+            fn field_type() -> FieldType {
+                FieldType::Map {
+                    key: Box::new(K::field_type()),
+                    value: Box::new(V::field_type()),
+                    ordered: $ordered,
+                }
+            }
+            fn from_column(column: Column) -> Result<Vec<Self>> {
+                if let Column::Objects(values) = column {
+                    return values.iter().map(Self::from_value).collect();
+                }
+                collected::<(K, V), Self>(column)
+            }
+            fn to_value(&self) -> Value {
+                let pair = |(key, value): (&K, &V)| {
+                    Value::List(vec![key.to_value(), value.to_value()])
+                };
+                Value::List(self.iter().map(pair).collect())
+            }
+            fn from_value(value: &Value) -> Result<Self> {
+                items(value)?.iter().map(<(K, V)>::from_value).collect()
+            }
+            fn missing() -> Self {
+                Self::default()
+            }
+        }
+    )*};
+}
+
+map_elements!(
+    [K: Element + Ord, V: Element] BTreeMap<K, V>, true;
+    [K: Element + Eq + Hash, V: Element, S: BuildHasher + Default] HashMap<K, V, S>, false;
+);
+
+// Arrays.
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ArrayBuilder<T: Element, const N: usize> {
+    items: T::Builder,
+    entries: usize,
+}
+
+impl<T: Element, const N: usize> Default for ArrayBuilder<T, N> {
+    fn default() -> Self {
+        Self {
+            items: T::Builder::default(),
+            entries: 0,
+        }
+    }
+}
+
+impl<T: Element, const N: usize> Builder for ArrayBuilder<T, N> {
+    type Item = [T; N];
+    fn push(&mut self, item: &[T; N]) {
+        self.items.extend(item);
+        self.entries += 1;
+    }
+    fn len(&self) -> usize {
+        self.entries
+    }
+    fn bytes(&self) -> usize {
+        self.items.bytes()
+    }
+    fn take(&mut self) -> Column {
+        self.entries = 0;
+        match self.items.take() {
+            Column::Values(values) => Column::Fixed { len: N, values },
+            items => Column::Array {
+                len: N,
+                items: Box::new(items),
+            },
+        }
+    }
+}
+
+impl<T: Element, const N: usize> Element for [T; N] {
+    type Builder = ArrayBuilder<T, N>;
+    fn field_type() -> FieldType {
+        FieldType::Array {
+            len: N,
+            item: Box::new(T::field_type()),
+        }
+    }
+    /// An array of another length is cut, or filled with missing values.
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        let entries = column.len();
+        let (len, items) = match column {
+            Column::Objects(values) => return values.iter().map(Self::from_value).collect(),
+            Column::Fixed { len, values } => (len, Column::Values(values)),
+            Column::Array { len, items } => (len, *items),
+            other => return Err(other_kind(&other, &Self::field_type().to_string())),
+        };
+        let mut items = T::from_column(items)?.into_iter();
+        Ok((0..entries)
+            .map(|_| {
+                let mut own = items.by_ref().take(len);
+                let array = core::array::from_fn(|_| own.next().unwrap_or_else(T::missing));
+                own.for_each(drop);
+                array
+            })
+            .collect())
+    }
+    fn to_value(&self) -> Value {
+        T::list_value(self)
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        let read: Vec<T> = items(value)?
+            .iter()
+            .map(T::from_value)
+            .collect::<Result<_>>()?;
+        let mut read = read.into_iter();
+        Ok(core::array::from_fn(|_| {
+            read.next().unwrap_or_else(T::missing)
+        }))
+    }
+    fn missing() -> Self {
+        core::array::from_fn(|_| T::missing())
+    }
+}
+
+// Records.
+
+/// The fields of a column of records, to be taken by name. Not part of the
+/// API.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Fields {
+    class: String,
+    len: usize,
+    columns: Vec<(String, Column)>,
+}
+
+/// A column of records of `class`, or of the objects read for them.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum Records {
+    /// Columns.
+    Fields(Fields),
+    /// Objects.
+    Values(Vec<Value>),
+}
+
+/// What a column of records of `class` is.
+#[doc(hidden)]
+pub fn records(column: Column, class: &str) -> Result<Records> {
+    match column {
+        Column::Objects(values) => Ok(Records::Values(values)),
+        // A row's columns are in a record of no name.
+        Column::Struct { name, .. } if !name.is_empty() && name != class => Err(Error::new(
+            ErrorKind::ClassMismatch,
+            format!("the field is a {name}, not a {class}"),
+        )),
+        Column::Struct { len, fields, .. } => Ok(Records::Fields(Fields {
+            class: class.to_owned(),
+            len,
+            columns: fields,
+        })),
+        other => Err(other_kind(&other, &format!("records of {class}"))),
+    }
+}
+
+impl Fields {
+    /// How many records there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there is none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The values of the field of the first of `names` found, or missing
+    /// ones: the file's version of the record may not have it.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the column as `T`.
+    pub fn take<T: Element>(&mut self, names: &[&str]) -> Result<std::vec::IntoIter<T>> {
+        let found = names
+            .iter()
+            .find_map(|name| self.columns.iter().position(|(field, _)| field == name));
+        let Some(at) = found else {
+            let missing: Vec<T> = (0..self.len).map(|_| T::missing()).collect();
+            return Ok(missing.into_iter());
+        };
+        let (name, column) = self.columns.swap_remove(at);
+        let values = T::from_column(column)
+            .map_err(|e| Error::new(e.kind(), format!("member {name} of {}: {e}", self.class)))?;
+        Ok(values.into_iter())
+    }
+}
+
+/// Tuples: a builder for each member, the members named `_0`, `_1`, … as
+/// ROOT names those of a `std::pair` and a `std::tuple`.
+macro_rules! tuple_elements {
+    ($(($builder:ident: $($t:ident $i:tt),+))*) => {$(
+        #[doc(hidden)]
+        #[derive(Debug)]
+        pub struct $builder<$($t: Element),+>($($t::Builder),+);
+
+        impl<$($t: Element),+> Default for $builder<$($t),+> {
+            fn default() -> Self {
+                Self($($t::Builder::default()),+)
+            }
+        }
+
+        impl<$($t: Element),+> Builder for $builder<$($t),+> {
+            type Item = ($($t,)+);
+            fn push(&mut self, item: &Self::Item) {
+                $(self.$i.push(&item.$i);)+
+            }
+            fn len(&self) -> usize {
+                self.0.len()
+            }
+            fn bytes(&self) -> usize {
+                0 $(+ self.$i.bytes())+
+            }
+            fn take(&mut self) -> Column {
+                Column::Struct {
+                    name: String::new(),
+                    len: self.0.len(),
+                    fields: vec![$((concat!("_", stringify!($i)).to_owned(), self.$i.take())),+],
+                }
+            }
+        }
+
+        #[diagnostic::do_not_recommend]
+        impl<$($t: Element),+> Element for ($($t,)+) {
+            type Builder = $builder<$($t),+>;
+            fn field_type() -> FieldType {
+                FieldType::Tuple(vec![$($t::field_type()),+])
+            }
+            #[allow(non_snake_case, reason = "one iterator per type parameter")]
+            fn from_column(column: Column) -> Result<Vec<Self>> {
+                // A pair is of any type that has its members.
+                let (len, fields) = match column {
+                    Column::Objects(values) => {
+                        return values.iter().map(Self::from_value).collect();
+                    }
+                    Column::Struct { len, fields, .. } => (len, fields),
+                    other => return Err(other_kind(&other, "tuples")),
+                };
+                let mut fields = fields.into_iter();
+                $(
+                    let (_, column) = fields.next().ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::TypeMismatch,
+                            concat!("a tuple without a member ", stringify!($i)),
+                        )
+                    })?;
+                    let mut $t = $t::from_column(column)?.into_iter();
+                )+
+                let mut out = Vec::with_capacity(len);
+                while let ($(Some($t),)+) = ($($t.next(),)+) {
+                    out.push(($($t,)+));
+                }
+                Ok(out)
+            }
+            fn to_value(&self) -> Value {
+                Value::Object(Box::new(
+                    DynObject::new("")
+                        $(.with(concat!("_", stringify!($i)), self.$i.to_value()))+,
+                ))
+            }
+            fn from_value(value: &Value) -> Result<Self> {
+                let members = members(value)?;
+                Ok(($(
+                    $t::from_value(members.get($i).ok_or_else(|| mismatch("a longer tuple", value))?)?,
+                )+))
+            }
+            fn missing() -> Self {
+                ($($t::missing(),)+)
+            }
+        }
+
+        impl<$($t: Element),+> Row for ($($t,)+) {
+            fn counts(&self, out: &mut Vec<usize>) {
+                $(out.push(self.$i.count());)+
+            }
+        }
+    )*};
+}
+
+tuple_elements!(
+    (Tuple1Builder: A 0)
+    (Tuple2Builder: A 0, B 1)
+    (Tuple3Builder: A 0, B 1, C 2)
+    (Tuple4Builder: A 0, B 1, C 2, D 3)
+    (Tuple5Builder: A 0, B 1, C 2, D 3, E 4)
+    (Tuple6Builder: A 0, B 1, C 2, D 3, E 4, F 5)
+    (Tuple7Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6)
+    (Tuple8Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7)
+    (Tuple9Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8)
+    (Tuple10Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9)
+    (Tuple11Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10)
+    (Tuple12Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11)
+    (Tuple13Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12)
+    (Tuple14Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13)
+    (Tuple15Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13, O 14)
+    (Tuple16Builder: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13, O 14, P 15)
+);
+
+// ROOT's own classes, as bases of others.
+
+/// The object of class `C` a value is.
+fn object_of<C: RootClass + FromDyn>(value: &Value) -> Result<C> {
+    match value {
+        Value::Object(object) => C::from_dyn(object),
+        other => Err(mismatch(
+            &format!("an object of class {}", C::CLASS_NAME),
+            other,
+        )),
+    }
+}
+
+/// `TObject`: its two numbers.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct ObjectBuilder {
+    unique_id: Vec<u32>,
+    bits: Vec<u32>,
+}
+
+impl Builder for ObjectBuilder {
+    type Item = Object;
+    fn push(&mut self, item: &Object) {
+        self.unique_id.push(item.unique_id);
+        self.bits.push(item.bits);
+    }
+    fn len(&self) -> usize {
+        self.bits.len()
+    }
+    fn bytes(&self) -> usize {
+        8 * self.bits.len()
+    }
+    fn take(&mut self) -> Column {
+        let len = self.bits.len();
+        let numbers = |v: &mut Vec<u32>| Column::Values(Array::U32(core::mem::take(v)));
+        Column::Struct {
+            name: "TObject".to_owned(),
+            len,
+            fields: vec![
+                ("fUniqueID".to_owned(), numbers(&mut self.unique_id)),
+                ("fBits".to_owned(), numbers(&mut self.bits)),
+            ],
+        }
+    }
+}
+
+impl Element for Object {
+    type Builder = ObjectBuilder;
+    fn field_type() -> FieldType {
+        FieldType::Record(
+            Record::new("TObject")
+                .member("fUniqueID", FieldType::Scalar(Scalar::U32))
+                .member("fBits", FieldType::Scalar(Scalar::U32)),
+        )
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        match records(column, "TObject")? {
+            Records::Values(values) => values.iter().map(Self::from_value).collect(),
+            Records::Fields(mut fields) => {
+                let ids = fields.take::<u32>(&["fUniqueID"])?;
+                let bits = fields.take::<u32>(&["fBits"])?;
+                Ok(ids
+                    .zip(bits)
+                    .map(|(unique_id, bits)| Self { unique_id, bits })
+                    .collect())
+            }
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Object(Box::new(self.to_dyn()))
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        object_of(value)
+    }
+    fn missing() -> Self {
+        Self::default()
+    }
+}
+
+/// `TNamed`: its `TObject`, its name and title.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct NamedBuilder {
+    object: ObjectBuilder,
+    name: StringBuilder,
+    title: StringBuilder,
+}
+
+impl Builder for NamedBuilder {
+    type Item = Named;
+    fn push(&mut self, item: &Named) {
+        self.object.push(&Object::default());
+        self.name.0.push(item.name());
+        self.title.0.push(item.title());
+    }
+    fn len(&self) -> usize {
+        self.name.len()
+    }
+    fn bytes(&self) -> usize {
+        self.object.bytes() + self.name.bytes() + self.title.bytes()
+    }
+    fn take(&mut self) -> Column {
+        Column::Struct {
+            name: "TNamed".to_owned(),
+            len: self.name.len(),
+            fields: vec![
+                (":_0".to_owned(), self.object.take()),
+                ("fName".to_owned(), self.name.take()),
+                ("fTitle".to_owned(), self.title.take()),
+            ],
+        }
+    }
+}
+
+impl Element for Named {
+    type Builder = NamedBuilder;
+    fn field_type() -> FieldType {
+        FieldType::Record(
+            Record::new("TNamed")
+                .base(Object::field_type())
+                .member("fName", FieldType::String)
+                .member("fTitle", FieldType::String),
+        )
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        match records(column, "TNamed")? {
+            Records::Values(values) => values.iter().map(Self::from_value).collect(),
+            Records::Fields(mut fields) => {
+                let names = fields.take::<String>(&["fName"])?;
+                let titles = fields.take::<String>(&["fTitle"])?;
+                Ok(names
+                    .zip(titles)
+                    .map(|(name, title)| Self::new(name, title))
+                    .collect())
+            }
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Object(Box::new(self.to_dyn()))
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        object_of(value)
+    }
+    fn missing() -> Self {
+        Self::default()
+    }
+}
+
+/// The names and types of a row's fields, with the counters of its lists.
+/// Those of a struct are its members'; a tuple's have names where it is
+/// used, and none here.
+pub(crate) fn row_fields<R: Row>() -> Vec<RowField> {
+    let plain = |name: String, ty: FieldType| RowField {
+        name,
+        ty,
+        count: None,
+        counter: false,
+    };
+    match R::field_type() {
+        FieldType::Record(record) => record
+            .members
+            .into_iter()
+            .map(|m| RowField {
+                counter: m.role == crate::columnar::Role::Counter,
+                name: m.name,
+                ty: m.ty,
+                count: m.count,
+            })
+            .collect(),
+        FieldType::Tuple(items) => items
+            .into_iter()
+            .map(|ty| plain(String::new(), ty))
+            .collect(),
+        other => vec![plain(String::new(), other)],
+    }
+}
+
+/// A field of a row.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowField {
+    pub(crate) name: String,
+    pub(crate) ty: FieldType,
+    /// What its values are counted by in a tree.
+    pub(crate) count: Option<String>,
+    /// Whether it counts others.
+    pub(crate) counter: bool,
+}
+
+/// A row's fields named `names`, or by their own names.
+pub(crate) fn named_fields<R: Row>(names: Option<Vec<String>>) -> Result<Vec<RowField>> {
+    let mut fields = row_fields::<R>();
+    match names {
+        Some(names) if names.len() == fields.len() => {
+            for (field, name) in fields.iter_mut().zip(names) {
+                field.name = name;
+            }
+        }
+        Some(names) => {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "a row of {} fields needs {} names, not {}",
+                    fields.len(),
+                    fields.len(),
+                    names.len()
+                ),
+            ));
+        }
+        None if fields.iter().any(|f| f.name.is_empty()) => {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a tuple row needs names: `TreeOptions::branch_names` or `RNTupleOptions::field_names`",
+            ));
+        }
+        None => {}
+    }
+    Ok(fields)
+}
+
+/// The columns of a row's fields, from the column of rows.
+pub(crate) fn field_columns(rows: Column) -> Vec<Column> {
+    match rows {
+        Column::Struct { fields, .. } => fields.into_iter().map(|(_, column)| column).collect(),
+        other => vec![other],
+    }
+}
+
+/// The rows of `R` whose fields' columns are `columns`, in order.
+pub(crate) fn rows_of<R: Row>(columns: Vec<Column>) -> Result<Vec<R>> {
+    let len = columns.first().map_or(0, Column::len);
+    let fields = row_fields::<R>()
+        .into_iter()
+        .map(|field| field.name)
+        .zip(columns)
+        .collect();
+    R::from_column(Column::Struct {
+        name: String::new(),
+        len,
+        fields,
+    })
+}
+
+/// What the derive generates code against. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use core::iter::Iterator;
+    pub use core::option::Option::{self, None, Some};
+    pub use core::result::Result::{self, Err, Ok};
+    pub use std::boxed::Box;
+    pub use std::string::String;
+    pub use std::sync::{Arc, OnceLock};
+    pub use std::vec::{IntoIter, Vec};
+
+    pub use super::{Builder, Element, Fields, Records, Root, Row, records};
+    pub use crate::columnar::{Column, FieldType, Record};
+    pub use crate::streamer::{DynObject, FromDyn, RootClass, ToDyn, Value};
+
+    use super::{Error, ErrorKind, class, mismatch};
+    use crate::streamer::StreamerSet;
+
+    /// The descriptions an object is written with: none for a struct that
+    /// is not a class.
+    #[derive(Debug)]
+    pub struct Descriptions(Option<Arc<StreamerSet>>);
+
+    /// The descriptions of `T` and of the classes it contains.
+    #[must_use]
+    pub fn descriptions<T: Element>() -> Descriptions {
+        Descriptions(class::descriptions(&T::field_type()).ok())
+    }
+
+    /// A new object of a class, to fill member by member.
+    #[must_use]
+    pub fn object(class: &str, version: i16) -> DynObject {
+        DynObject::with_version(class, version)
+    }
+
+    /// Adds a base part to an object.
+    pub fn push_base(object: &mut DynObject, base: Value) {
+        if let Value::Object(base) = base {
+            object.push_base(*base);
+        }
+    }
+
+    /// Marks the object as described by `d`, for writing.
+    pub fn attach(object: &mut DynObject, d: &Descriptions) {
+        if let Some(set) = &d.0 {
+            object.set_source(Arc::clone(set));
+        }
+    }
+
+    /// Checks the class of an object read.
+    ///
+    /// # Errors
+    ///
+    /// `ClassMismatch` for another class.
+    pub fn expect_class(object: &DynObject, class: &str) -> Result<(), Error> {
+        if object.class() == class {
+            Ok(())
+        } else {
+            Err(Error::new(
+                ErrorKind::ClassMismatch,
+                format!("the object is a {}, not a {class}", object.class()),
+            ))
+        }
+    }
+
+    /// A member read by name (the first of `names` found), or its missing
+    /// value when the file's version of the class does not have it.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the value as `T`.
+    pub fn member<T: Element>(object: &DynObject, names: &[&str]) -> Result<T, Error> {
+        let found = names
+            .iter()
+            .find_map(|n| object.own_members().iter().find(|(m, _)| m == n));
+        match found {
+            None => Ok(T::missing()),
+            Some((name, value)) => T::from_value(value).map_err(|e| {
+                Error::new(
+                    e.kind(),
+                    format!("member {name} of {}: {e}", object.class()),
+                )
+            }),
+        }
+    }
+
+    /// A base part read, or its missing value.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the part.
+    pub fn base<T: Element>(object: &DynObject) -> Result<T, Error> {
+        let FieldType::Record(record) = T::field_type() else {
+            return Ok(T::missing());
+        };
+        match object.bases().iter().find(|b| b.class() == record.name()) {
+            Some(part) => T::from_value(&Value::Object(Box::new(part.clone()))),
+            None => Ok(T::missing()),
+        }
+    }
+
+    /// An object member read.
+    ///
+    /// # Errors
+    ///
+    /// `TypeMismatch` for another value; as `T::from_dyn`.
+    pub fn object_from<T: FromDyn>(value: &Value, class: &str) -> Result<T, Error> {
+        match value {
+            Value::Object(object) => T::from_dyn(object),
+            other => Err(mismatch(&format!("an object of class {class}"), other)),
+        }
+    }
+
+    /// The length of an array as its counter.
+    #[must_use]
+    pub fn counter(len: usize) -> i32 {
+        i32::try_from(len).unwrap_or(i32::MAX)
+    }
+
+    /// A struct's columns put together.
+    #[must_use]
+    pub fn record_column(name: &str, len: usize, fields: Vec<(&str, Column)>) -> Column {
+        Column::Struct {
+            name: String::from(name),
+            len,
+            fields: fields
+                .into_iter()
+                .map(|(name, column)| (String::from(name), column))
+                .collect(),
+        }
+    }
+
+    /// The tags and the alternatives of a column of variants.
+    ///
+    /// # Errors
+    ///
+    /// `TypeMismatch` for a column of anything else.
+    pub fn variants(column: Column, of: &str) -> Result<(Vec<u32>, IntoIter<Column>), Error> {
+        match column {
+            Column::Union { tags, alternatives } => Ok((tags, alternatives.into_iter())),
+            other => Err(crate::columnar::other_kind(
+                &other,
+                &format!("variants of `{of}`"),
+            )),
+        }
+    }
+
+    /// The entries that picked one alternative, which must be of its type:
+    /// a number of another one is another alternative.
+    ///
+    /// # Errors
+    ///
+    /// `TypeMismatch` for another type; those of reading the column.
+    pub fn alternative<T: Element>(column: Option<Column>) -> Result<IntoIter<T>, Error> {
+        let Some(column) = column else {
+            return Ok(Vec::new().into_iter());
+        };
+        if let (FieldType::Scalar(wanted), Column::Values(found)) = (T::field_type(), &column)
+            && wanted != found.scalar()
+        {
+            return Err(Error::new(
+                ErrorKind::TypeMismatch,
+                format!(
+                    "the variant holds {}, where the enum has {}",
+                    found.type_name(),
+                    T::field_type()
+                ),
+            ));
+        }
+        T::from_column(column)
+            .map(Vec::into_iter)
+            .map_err(|e| Error::new(ErrorKind::TypeMismatch, e.to_string()))
+    }
+
+    /// The error for an entry whose tag no variant of the enum stands for.
+    #[must_use]
+    pub fn no_variant(tag: u32, of: &str, variants: usize) -> Error {
+        let message = if tag == 0 {
+            String::from("a variant that holds nothing (valueless by exception)")
+        } else {
+            format!(
+                "alternative {} of a variant read as `{of}`, which has {variants}",
+                tag - 1
+            )
+        };
+        Error::new(ErrorKind::TypeMismatch, message)
+    }
+
+    /// The error for a value read as an enum.
+    #[must_use]
+    pub fn not_a_variant(value: &Value, of: &str) -> Error {
+        mismatch(&format!("a variant of `{of}`"), value)
+    }
+
+    /// The column of variants of these tags and alternatives.
+    #[must_use]
+    pub fn tags_column(tags: &mut Vec<u32>, alternatives: Vec<Column>) -> Column {
+        Column::Union {
+            tags: core::mem::take(tags),
+            alternatives,
+        }
+    }
+}

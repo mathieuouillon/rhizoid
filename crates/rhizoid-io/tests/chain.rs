@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::tree::{BatchSize, Chain, TreeOptions};
-use rhizoid_io::{ErrorKind, File, Row};
+use rhizoid_io::{ErrorKind, File, Root};
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
     xyz: [f32; 3],
-    #[row(count = "n")]
+    #[root(count = "n")]
     pt: Vec<f64>,
     label: String,
 }
@@ -171,7 +171,7 @@ fn a_chain_reads_in_batches() {
 
 #[test]
 fn chains_refuse_what_does_not_fit() {
-    #[derive(Row)]
+    #[derive(Root)]
     struct Other {
         run: f32,
     }

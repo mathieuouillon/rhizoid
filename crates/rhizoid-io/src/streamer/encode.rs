@@ -162,6 +162,12 @@ impl<'s> Encoder<'s> {
         obj.bases().iter().try_for_each(|b| self.check_consumed(b))
     }
 
+    /// The same encoder, writing objects by these descriptions.
+    pub(crate) fn described_by(mut self, set: &Arc<StreamerSet>) -> Self {
+        self.source = Some(Arc::clone(set));
+        self
+    }
+
     /// Writes one member of an object, as it is streamed in it (a member of
     /// a split branch); `chain` is the owning object, then those it is a
     /// base part of.
@@ -674,7 +680,7 @@ fn narrow(x: f64) -> f32 {
     x as f32
 }
 
-pub(crate) fn write_scalar(w: &mut WBuffer, s: Scalar, v: Option<&Value>) -> Result<()> {
+fn write_scalar(w: &mut WBuffer, s: Scalar, v: Option<&Value>) -> Result<()> {
     let zero = Value::I32(0);
     let v = match v {
         None | Some(Value::Null) => &zero,
@@ -736,7 +742,7 @@ pub(super) fn write_packed(w: &mut WBuffer, packing: Packing, value: f64) {
 
 /// Writes an array member: `expected` values for fixed arrays (zeros when
 /// absent), all of them otherwise.
-pub(crate) fn write_array(
+fn write_array(
     w: &mut WBuffer,
     s: Scalar,
     v: Option<&Value>,

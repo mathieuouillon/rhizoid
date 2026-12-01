@@ -7,9 +7,9 @@
 use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{ErrorKind, File, RootObject, Row, Value, Variant};
+use rhizoid_io::{ErrorKind, File, Root, Value};
 
-#[derive(RootObject, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
 struct Hit {
     id: i32,
@@ -18,7 +18,7 @@ struct Hit {
 }
 
 /// `std::variant<float, std::string, Hit, bool, std::int64_t>`
-#[derive(Variant, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 enum Shape {
     Radius(f32),
     Label(String),
@@ -27,7 +27,7 @@ enum Shape {
     Count(i64),
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
     shape: Shape,
@@ -35,7 +35,7 @@ struct Event {
 }
 
 /// `std::variant<std::int32_t, double>`
-#[derive(Variant, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 enum Code {
     Int(i32),
     Real(f64),
@@ -186,25 +186,25 @@ fn an_rntuple_of_variants_is_extended() {
 
 /// The same alternatives in another order are another variant.
 mod reordered {
-    use rhizoid_io::{Row, Variant};
+    use rhizoid_io::Root;
 
-    #[derive(Variant, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     pub(super) enum Code {
         Real(f64),
         Int(i32),
     }
 
-    #[derive(Variant, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     pub(super) enum Short {
         Int(i32),
     }
 
-    #[derive(Row, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     pub(super) struct Codes {
         pub(super) code: Code,
     }
 
-    #[derive(Row, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     pub(super) struct Shorts {
         pub(super) code: Short,
     }

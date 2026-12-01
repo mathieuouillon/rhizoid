@@ -2,6 +2,56 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+One way to do each thing: one derive, one trait for what a field can be, one
+model of nested data. The API breaks where there were several; the crates
+stay on 1.x, as nothing is on crates.io yet.
+
+### Breaking
+
+- **One derive:** `#[derive(Root)]`, with `#[root(…)]` attributes, replaces
+  `RootObject`, `Row` and `Variant` (and `#[row(…)]`, `#[variant(…)]`). A
+  struct that derives it is a class and a row; an enum, a `std::variant`.
+- **One trait:** `Element` is what a field can be, in place of `RootType`,
+  `RowField`, `Alternative` and their helpers; `Row` and `Root` are built on
+  it. `Root::streamer_info` gives a `Result`: a class may have members no
+  description has a place for.
+- **Nested columns:** `Column` has `List`, `Array`, `Struct` and `Union`.
+  Nested fields of an `RNTuple`, and collections of collections or strings in
+  a tree, read untyped as these, where they were `Objects`. Asking for
+  `Value` gives what it did.
+- **Strings:** `Column::Strings` holds `columnar::Strings`, packed in one
+  buffer, in place of a `Vec<String>`.
+- **Columns typed at run time:** `tree_columns` and `rntuple_columns` take
+  `columnar::FieldType`s, in place of `Interpretation`s.
+- **Arrow:** nested columns become nested arrays of their own types, in
+  place of types inferred from values; `fields_of` gives `FieldType`s.
+- **Counters:** the field a `#[root(count = n)]` names is written as the
+  length of what it counts, whatever it holds.
+
+### Added
+
+- Run-time columns, and Arrow batches, of nested types: lists of anything,
+  records, optional values, maps, sets, tuples and variants.
+- In an `RNTuple`, a `String` member of a class is a `std::string` and a
+  counted array a `std::vector`, where the class was refused.
+- `Column::get`: an entry as a `Value`, whatever the column.
+- Rows of up to sixteen fields nest as tuples; row types nest in others.
+
+### Performance
+
+Uncompressed, against 1.4.1, on one machine: rows of objects are written to
+a tree 40 times as fast and to an `RNTuple` 15 times, and read 20 and 13
+times as fast; rows with optional values, maps and variants, 9 and 6 times;
+rows of numbers are 1.4 times as fast to write. Strings are 20 % slower to
+write to a tree.
+
+### Fixes
+
+- A `std::vector` member of the objects of a split collection read as empty
+  in rows. It reads as it was written.
+
 ## 1.4.1 — 2026-11-30
 
 ### Added

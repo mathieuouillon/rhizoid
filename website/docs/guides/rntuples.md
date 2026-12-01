@@ -16,9 +16,9 @@ The same [rows](typed-rows.md) as for trees:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: i32,
     met: f32,
@@ -94,7 +94,7 @@ The calls are the trees' calls:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_rntuple.root"), "nt.root")?;
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
 let nt = File::open("nt.root")?.rntuple("events")?;
 
@@ -114,7 +114,7 @@ for batch in nt.reader().projection(["x", "label"]).build()? {
 }
 
 // Rows.
-#[derive(Row)]
+#[derive(Root)]
 struct Event { x: f64, jet_pt: Vec<f32>, label: String }
 for event in nt.rows::<Event>()? {
     let _ = event?.label;
@@ -147,9 +147,9 @@ collection as `Value`.
 | `Double32_t`, half precision, truncated and quantized reals | `f64`, `f32` |
 | `std::optional<T>`, `std::unique_ptr<T>` of numbers | `Jagged<T>`, with 0 or 1 value |
 | `ROOT::RNTupleCardinality` | `u32` or `u64` |
-| records, `std::pair`, `std::tuple` | `Value` (an object; members `_0`, `_1`, … for the last two) |
-| `std::variant` | `Value` (whichever it holds) |
-| collections of anything else, nested ones, maps | `Value` (a list; a map's entries are `_0`, `_1`) |
+| records, `std::pair`, `std::tuple` | `Value` (an object; members `_0`, `_1`, … for the last two); untyped, a `Struct` column |
+| `std::variant` | `Value` (whichever it holds); untyped, a `Union` column |
+| collections of anything else, nested ones, maps | `Value` (a list; a map's entries are `_0`, `_1`); untyped, a `List` column |
 | classes stored by a ROOT streamer | `Value` (an object, decoded from the class's description in the file) |
 
 ## Which format?
@@ -157,7 +157,7 @@ collection as `Value`.
 | | Tree | RNTuple |
 |---|---|---|
 | Readers | every ROOT, uproot, everything | ROOT 6.34 or later, recent uproot |
-| Your classes | split or not | not written by rhizoid |
+| Your classes | split or not | as records |
 | Nested types | through classes | natively |
 | Checksums | LZ4 only | every page and envelope |
 

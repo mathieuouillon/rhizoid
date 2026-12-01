@@ -159,7 +159,9 @@ fn values(col: &Column) -> Vec<f64> {
         }
         Column::Objects(v) => v.iter().for_each(|x| push_values(x, &mut out)),
         Column::Strings(s) => out.extend(s.iter().map(|s| s.len() as f64)),
-        _ => {}
+        nested => (0..nested.len())
+            .filter_map(|i| nested.get(i))
+            .for_each(|x| push_values(&x, &mut out)),
     }
     out
 }

@@ -115,7 +115,8 @@ for name in ["f32", "xyz", "jet_pt"] {
             println!("{name}: {} entries, {} values", offsets.len() - 1, values.len());
         }
         Column::Strings(s) => println!("{name}: {} strings", s.len()),
-        other => println!("{name}: {} objects", other.len()),
+        // Lists, records, objects: nested columns.
+        other => println!("{name}: {} entries", other.len()),
     }
 }
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -157,8 +158,9 @@ To read such a branch back as whole Rust objects, use a
 
 ## Objects that are not split
 
-Nested collections (`vector<vector<float>>`), strings in vectors, maps, and
-classes written unsplit read as one `Value` per entry:
+Nested collections (`vector<vector<float>>`) and strings in vectors read untyped as
+nested columns, lists of lists. Maps and classes written unsplit read as one `Value` per
+entry, and any branch does when asked for as one:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -241,10 +243,10 @@ a branch, a reader of batches, typed rows.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::Row;
+use rhizoid_io::Root;
 use rhizoid_io::tree::Chain;
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     run: i32,
 }

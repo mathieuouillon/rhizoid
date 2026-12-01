@@ -238,11 +238,11 @@ fn http_store_reads_like_a_local_file() {
 /// tree and objects read back, and a file not finished leaves nothing.
 #[test]
 fn files_are_written_to_a_store() {
-    use rhizoid_io::Row;
+    use rhizoid_io::Root;
     use rhizoid_io::objects::Named;
     use rhizoid_object_store::ObjectStoreSink;
 
-    #[derive(Row, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     struct Event {
         run: i32,
         pt: Vec<f32>,

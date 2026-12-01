@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Axis, Graph, Hist1, Named};
-use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Row, WriteOptions};
+use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Root, WriteOptions};
 
 struct TempDir(PathBuf);
 
@@ -43,11 +43,11 @@ fn kind<T: std::fmt::Debug>(r: rhizoid_io::Result<T>) -> ErrorKind {
     r.expect_err("an error").kind()
 }
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     id: i32,
     x: f32,
-    #[row(count = "n")]
+    #[root(count = "n")]
     hits: Vec<f64>,
     label: String,
 }
@@ -124,7 +124,7 @@ fn paths_name_cycles_and_directories() {
 }
 
 /// A row type whose names are in no tree written here.
-#[derive(Row, Debug)]
+#[derive(Root, Debug)]
 struct Other {
     energy: f64,
 }
@@ -218,7 +218,7 @@ fn read_limits_refuse_large_objects() {
 /// read is bounded by the limits and by the file's size.
 #[test]
 fn read_limits_bound_what_a_read_decodes_to() {
-    #[derive(Row)]
+    #[derive(Root)]
     struct Zeros {
         x: Vec<f64>,
     }
@@ -257,7 +257,7 @@ fn read_limits_bound_what_a_read_decodes_to() {
 
 #[test]
 fn empty_writers_and_edge_strings_round_trip() {
-    #[derive(Row, Clone, Debug, PartialEq)]
+    #[derive(Root, Clone, Debug, PartialEq)]
     struct Text {
         s: String,
     }
@@ -455,11 +455,11 @@ fn public_types_are_send_and_sync() {
 /// by side, without a closure.
 #[test]
 fn writers_share_their_file() {
-    #[derive(Row, Debug, PartialEq)]
+    #[derive(Root, Debug, PartialEq)]
     struct A {
         x: i32,
     }
-    #[derive(Row, Debug, PartialEq)]
+    #[derive(Root, Debug, PartialEq)]
     struct B {
         y: f32,
     }

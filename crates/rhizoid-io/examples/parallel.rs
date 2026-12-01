@@ -10,9 +10,9 @@ use std::time::Instant;
 
 use rayon::iter::ParallelIterator;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Result, Row};
+use rhizoid_io::{File, Result, Root};
 
-#[derive(Row)]
+#[derive(Root)]
 struct Event {
     x: f64,
 }

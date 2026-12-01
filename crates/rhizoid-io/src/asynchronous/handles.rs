@@ -188,8 +188,12 @@ impl<S: AsyncSource> Readable for AsyncTree<S> {
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         self.tree.expand(name)
     }
-    fn interpretation_of(&self, name: &str) -> Result<crate::columnar::Interpretation> {
-        self.tree.interpretation_of(name)
+    fn interpretation_of(
+        &self,
+        name: &str,
+        wanted: crate::tree::Wanted,
+    ) -> Result<crate::columnar::Interpretation> {
+        self.tree.interpretation_of(name, wanted)
     }
 }
 
@@ -348,7 +352,11 @@ impl<S: AsyncSource> Readable for AsyncRNTuple<S> {
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         self.ntuple.expand(name)
     }
-    fn interpretation_of(&self, name: &str) -> Result<crate::columnar::Interpretation> {
-        self.ntuple.interpretation_of(name)
+    fn interpretation_of(
+        &self,
+        name: &str,
+        wanted: crate::tree::Wanted,
+    ) -> Result<crate::columnar::Interpretation> {
+        self.ntuple.interpretation_of(name, wanted)
     }
 }

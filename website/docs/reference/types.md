@@ -23,8 +23,14 @@ What `branch::<T>` and `field::<T>` accept, and what reading returns.
 | `Values(Array)` | one value per entry |
 | `Fixed { len, values }` | `len` values per entry, back to back |
 | `Jagged { offsets, values }` | entry *i* is `values[offsets[i]..offsets[i + 1]]` |
-| `Strings(Vec<String>)` | |
-| `Objects(Vec<Value>)` | |
+| `Strings(Strings)` | strings, packed in one buffer: `get(i)`, `iter()` |
+| `List { offsets, items }` | entry *i* is items `offsets[i]..offsets[i + 1]` of a column of any kind |
+| `Array { len, items }` | `len` items per entry, of a column of any kind |
+| `Struct { name, len, fields }` | records: a column for each member; base classes are `:_0`, `:_1`, … |
+| `Union { tags, alternatives }` | variants: `tags[i]` is which alternative entry *i* holds, from 1 (0 for none), and `alternatives` a column of the values of each |
+| `Objects(Vec<Value>)` | one decoded value per entry: what no other column holds |
+
+`get(i)` gives an entry as a `Value`, whatever the column.
 
 The enum may gain variants, so a `match` needs a `_` arm.
 
@@ -61,6 +67,25 @@ How a branch or a field is laid out, printed as the type to ask for:
 | `Jagged { F32, inner: 3 }` | `Jagged<f32> (×3)`: each element is three values |
 | `Strings` | `String` |
 | `Objects { class }` | `Value (class)` |
+
+## FieldType
+
+What a column [writer](../guides/writing-trees.md#columns-typed-when-the-program-runs)
+is made with, and what the fields of a row are.
+
+| Variant | C++ | Trees | RNTuples |
+|---|---|---|---|
+| `Scalar(scalar)` | a number, `bool` | yes | yes |
+| `String` | `std::string` | yes | yes |
+| `Array { len, item }` | `std::array` | of numbers | yes |
+| `Vec(item)` | `std::vector` | of numbers, strings and vectors of these, and of records | yes |
+| `Optional(item)` | `std::optional` | no | yes |
+| `Set { item, ordered }` | `std::set`, `std::unordered_set` | no | yes |
+| `Map { key, value, ordered }` | `std::map`, `std::unordered_map` | no | yes |
+| `Tuple(items)` | `std::pair`, `std::tuple` | no | yes |
+| `Record(record)` | a class | yes | yes |
+| `Variant(items)` | `std::variant` | no | yes |
+| `Any` | any object | read only | read only |
 
 ## C++ to Rust
 

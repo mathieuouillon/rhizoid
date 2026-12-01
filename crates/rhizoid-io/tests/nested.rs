@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Row};
+use rhizoid_io::{File, Root};
 
-#[derive(Row, Clone, Debug, PartialEq)]
+#[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
     run: i32,
     hits: Vec<Vec<f32>>,

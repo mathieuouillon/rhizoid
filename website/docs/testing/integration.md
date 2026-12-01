@@ -111,7 +111,7 @@ larger than its members is refused.
 - `derive.rs`: descriptions equal those ROOT makes for the C++ twins, checksum included;
   ROOT's objects read; ours are read by ROOT with its dictionary; newer versions read
   older objects; rows of trees and RNTuples.
-- `ui.rs`: 14 mistakes that must not compile, each with its message: a bad version, a
+- `ui.rs`: 16 mistakes that must not compile, each with its message: a bad version, a
   counter that is not earlier, a generic class, a writer that outlives its file, a writer
   used after `finish`, a row of the wrong type…
 
@@ -162,6 +162,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_tree.root` | ROOT, `root_tree.C` | every leaf type |
 | `root_leaflist.root` | ROOT, `root_leaflist.C` | leaf lists |
 | `root_unsplit.root` | ROOT, `root_unsplit.C` | unsplit objects and collections |
+| `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
 | `root_members.root` | ROOT, `root_members.C` | rare members |
 | `root_codecs.root` | ROOT, `root_codecs.C` | every codec |

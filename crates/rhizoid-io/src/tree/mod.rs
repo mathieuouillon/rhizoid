@@ -22,8 +22,8 @@
 mod basket;
 mod chain;
 mod columns;
+mod lists;
 mod objects;
-pub(crate) use objects::OBJECTS;
 #[cfg(feature = "_fuzz")]
 pub(crate) use objects::fuzz_build;
 mod select;
@@ -33,14 +33,14 @@ pub(crate) mod write;
 pub use chain::{Chain, ChainBranchReader};
 pub use columns::ColumnWriter;
 #[cfg(feature = "async")]
+pub(crate) use select::Request;
+#[cfg(feature = "async")]
 pub(crate) use select::read_batch;
-pub(crate) use select::sealed;
 pub use select::{
     Batch, BatchSize, EntrySelection, Projection, RNTupleReader, RNTupleReaderBuilder, RNTupleRows,
     Readable, Reader, ReaderBuilder, Rows, SyncReadable, TreeReader, TreeReaderBuilder, TreeRows,
 };
-#[doc(hidden)]
-pub use write::{LeafBuffer, LeafKind, LeafShape};
+pub(crate) use select::{Wanted, sealed};
 pub use write::{TreeOptions, TreeWriter};
 
 use core::fmt;
@@ -51,7 +51,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
-use crate::columnar::{Column, ColumnType, Interpretation, extend_array, reserve_array};
+use self::lists::Lists;
+use crate::columnar::{Column, ColumnType, Interpretation, Strings, extend_array, reserve_array};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Error, ErrorKind, Result, ResultExt};
 use crate::file::File;
@@ -1215,19 +1216,41 @@ impl Tree {
     /// branch, and read, decompression and format errors.
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let branch = self.branch_or_err(name)?;
-        self.read_selection(branch, &selection.into())
+        self.read_runs(branch, &self.runs(branch, &selection.into())?)
     }
 
-    fn read_selection(&self, branch: &Branch, selection: &EntrySelection) -> Result<Column> {
-        let runs = selection.resolve(branch.entries).map_err(|e| {
+    /// The entries of a branch selected.
+    fn runs(&self, branch: &Branch, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
+        selection.resolve(branch.entries).map_err(|e| {
             e.with_context(Context::Key(format!("{}:{}", self.inner.path, branch.name)))
-        })?;
-        self.read_runs(branch, &runs)
+        })
     }
 
     /// Reads the entries of `runs` (sorted, disjoint, within the branch):
     /// only the baskets some run touches are fetched.
     pub(crate) fn read_runs(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        if let Some(lists) = Lists::of(&branch.codec) {
+            match self.read_as(branch, runs, Some(lists)) {
+                // What is not as ROOT writes it is decoded value by value,
+                // which says what is wrong with it, or keeps it as it is.
+                Err(e) if matches!(e.kind(), ErrorKind::Malformed | ErrorKind::UnexpectedEof) => {}
+                read => return read,
+            }
+        }
+        self.read_as(branch, runs, None)
+    }
+
+    /// The same, one value an entry.
+    pub(crate) fn read_values(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        self.read_as(branch, runs, None)
+    }
+
+    fn read_as(
+        &self,
+        branch: &Branch,
+        runs: &[Range<u64>],
+        lists: Option<Lists>,
+    ) -> Result<Column> {
         let total = branch.entries;
         let interp = branch.interpretation()?.clone();
         let read = || -> Result<Column> {
@@ -1262,6 +1285,9 @@ impl Tree {
                 cx.counts = self.element_counts(counts, runs)?;
             }
             let mut out = Builder::new(&interp, &branch.codec, cx);
+            if let Some(lists) = lists {
+                out.kind = Kind::Lists(lists);
+            }
             let fetched: usize = records.as_slice().iter().map(bytes::Bytes::len).sum();
             out.expected = Some(Expected {
                 entries: runs
@@ -1495,7 +1521,12 @@ impl<T: ColumnType> BranchReader<'_, T> {
     /// `InvalidInput` for a selection outside the branch; read,
     /// decompression and format errors.
     pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        T::from_column(self.tree.read_selection(self.branch, &selection.into())?)
+        let runs = self.tree.runs(self.branch, &selection.into())?;
+        T::from_column(if T::VALUES {
+            self.tree.read_values(self.branch, &runs)?
+        } else {
+            self.tree.read_runs(self.branch, &runs)?
+        })
     }
 
     /// The branch read.
@@ -1607,7 +1638,9 @@ enum Kind {
         values: Option<Array>,
     },
     Strings {
-        out: Vec<String>,
+        bytes: Vec<u8>,
+        /// Where each string ends in `bytes`.
+        ends: Vec<usize>,
         /// `char*`: an `i32` length instead of ROOT's 1-byte one.
         long: bool,
     },
@@ -1615,6 +1648,8 @@ enum Kind {
         codec: Codec,
         out: Vec<Value>,
     },
+    /// Collections of collections, or of strings.
+    Lists(Lists),
 }
 
 impl Builder {
@@ -1655,7 +1690,8 @@ impl Builder {
                 values: None,
             },
             (Interpretation::Strings, codec) => Kind::Strings {
-                out: Vec::new(),
+                bytes: Vec::new(),
+                ends: Vec::new(),
                 long: matches!(codec, Codec::CharStar),
             },
         };
@@ -1729,16 +1765,23 @@ impl Builder {
                 offsets,
                 values,
             } => push_jagged(basket, lo..hi, header, *scalar, *inner, offsets, values),
-            Kind::Strings { out, long } => {
+            Kind::Strings { bytes, ends, long } => {
                 for e in lo..hi {
                     let mut r = RBuffer::new(entry_body(basket, e, header)?, 0);
-                    out.push(if *long {
+                    bytes.extend_from_slice(if *long {
                         let n = usize::try_from(r.read_len32("char* length")?)
                             .map_err(|_| Error::malformed("string too long"))?;
-                        String::from_utf8_lossy(r.take(n)?).into_owned()
+                        r.take(n)?
                     } else {
-                        r.read_string()?
+                        r.read_string_bytes()?
                     });
+                    ends.push(bytes.len());
+                }
+                Ok(())
+            }
+            Kind::Lists(lists) => {
+                for e in lo..hi {
+                    self.cx.spend(lists.entry(basket.entry(e)?)?)?;
                 }
                 Ok(())
             }
@@ -1786,8 +1829,9 @@ impl Builder {
                 offsets,
                 values: values.unwrap_or_else(|| empty(scalar)),
             },
-            Kind::Strings { out, .. } => Column::Strings(out),
+            Kind::Strings { bytes, ends, .. } => Column::Strings(Strings::from_bytes(bytes, ends)),
             Kind::Objects { out, .. } => Column::Objects(out),
+            Kind::Lists(lists) => lists.finish(),
         };
         (column, self.cx.diagnostics)
     }
@@ -2170,6 +2214,7 @@ fn clusters(tree: &DynObject, entries: u64, branches: &[Branch]) -> Result<Vec<R
 /// A basket, for the fuzz targets.
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_basket(data: &[u8]) {
+    lists::fuzz(data);
     let _ = basket::decode(data, 16 << 20);
     let _ = basket::decode_embedded(data);
 }
