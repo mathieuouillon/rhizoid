@@ -31,7 +31,7 @@ use super::{DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::directory::{DirectoryRecord, FreeSegment};
-use crate::core::error::{Error, ErrorKind, Result, at_path};
+use crate::core::error::{Context, Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::walk::{Step, walk};
@@ -130,6 +130,9 @@ pub(crate) struct UpdateState {
     pub(crate) freed: Vec<(FileOffset, u32)>,
     /// The class descriptions the file has, by name and version.
     pub(crate) old_infos: Vec<(String, i32)>,
+    /// The keys of this session that go on from an old one, by where they
+    /// are: what they list is also the old one's.
+    pub(crate) continued: Vec<(FileOffset, KeyHeader)>,
     /// Where this session wrote into space the old file listed as free:
     /// before the old end, yet not the old file's.
     pub(crate) reused: Vec<FileOffset>,
@@ -191,11 +194,15 @@ impl Drop for LockGuard {
     }
 }
 
-pub(super) fn locked() -> Error {
+pub(super) fn locked(path: &Path) -> Error {
     Error::new(
         ErrorKind::Io,
-        "the file is being written by another writer (it is locked)",
+        format!(
+            "`{}` is being written by another writer (it is locked)",
+            path.display()
+        ),
     )
+    .naming(Context::file(path))
 }
 
 /// Whether `file`, just locked, is still the file at `path`: a
@@ -217,7 +224,7 @@ fn lock_once(path: &Path) -> Result<LockGuard> {
         .map_err(|e| at_path("update", path, e))?;
     match original.try_lock() {
         Ok(()) => Ok(LockGuard(original)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(locked()),
+        Err(std::fs::TryLockError::WouldBlock) => Err(locked(path)),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
@@ -233,7 +240,7 @@ pub(super) fn lock(path: &Path) -> Result<LockGuard> {
             return Ok(original);
         }
     }
-    Err(locked())
+    Err(locked(path))
 }
 
 /// Opens and locks the file at `path`: elsewhere than on Unix, a file open
@@ -261,6 +268,7 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
     // The original is locked for the whole session, whichever file is
     // written.
     let original = lock(path)?;
+    let in_file = |e: Error| e.with_context(Context::file(path));
     if options.copy_on_write {
         let name = path
             .file_name()
@@ -271,16 +279,17 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
             let mut sink = create_copy(&copy, &original.0)?;
             std::io::copy(&mut &original.0, &mut sink)?;
             sink.sync_all()?;
-            let reader = strict().open(&copy)?;
+            let reader = reader(std::fs::File::open(&copy)?)?;
             open_sink(reader, Box::new(sink), options, true)
         })();
-        let mut file = match prepared {
+        let mut file = match prepared.map_err(in_file) {
             Ok(file) => file,
             Err(e) => {
                 let _ = std::fs::remove_file(&copy);
                 return Err(e);
             }
         };
+        file.file = Some(Context::file(path));
         if let Some(u) = file.update.as_mut() {
             u.rename = Some((copy, path.to_path_buf()));
             u.lock = Some(original);
@@ -290,9 +299,11 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
     // Reads and writes go through the locked handle: Windows' locks keep
     // every other handle out.
     let len = original.0.metadata()?.len();
-    let reader = strict().open_source(original.0.try_clone()?)?;
     let sink = original.0.try_clone()?;
-    let mut file = open_sink(reader, Box::new(sink), options, false)?;
+    let mut file = reader(original.0.try_clone()?)
+        .and_then(|reader| open_sink(reader, Box::new(sink), options, false))
+        .map_err(in_file)?;
+    file.file = Some(Context::file(path));
     if let Some(u) = file.update.as_mut() {
         u.undo = Some(len);
         u.lock = Some(original);
@@ -300,8 +311,18 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
     Ok(file)
 }
 
-pub(super) fn strict() -> ReadOptions {
+fn strict() -> ReadOptions {
     ReadOptions::default().strictness(Strictness::Strict)
+}
+
+/// Reads a file that is to be updated: nothing of it is made up for.
+pub(super) fn reader(source: impl rhizoid_source::ReadAt + 'static) -> Result<crate::File> {
+    strict().open_source(source).map_err(|e| {
+        if e.kind() == ErrorKind::Strict {
+            return super::not_closed().with_source(e);
+        }
+        e
+    })
 }
 
 /// Whether the records bear a free segment out: it lies inside one of
@@ -323,13 +344,10 @@ fn in_file(header: &FileHeader, at: FileOffset, nbytes: u32) -> Result<()> {
     {
         return Ok(());
     }
-    Err(Error::new(
-        ErrorKind::Unsupported,
-        format!(
-            "a record at {at} is past the end of the file, {}",
-            header.end
-        ),
-    ))
+    Err(Error::unsupported(format!(
+        "a record at {at} is past the end of the file, {}",
+        header.end
+    )))
 }
 
 /// Checks that what is written over is what it is taken for.
@@ -337,8 +355,7 @@ fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader
     // The record is written where it says it is, and what is past the end
     // the header gives is written over: both must be as they are.
     if record.seek_dir != header.begin() || record.nbytes_name != header.nbytes_name {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "the root directory's record does not say where it is",
         ));
     }
@@ -360,10 +377,7 @@ pub(crate) fn open_sink(
     copy_on_write: bool,
 ) -> Result<WritableFile> {
     if !reader.diagnostics().is_empty() {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            "the file was not closed cleanly: recover it (`rhizoid check`) before updating it",
-        ));
+        return Err(super::not_closed());
     }
     let header = reader.header().clone();
     let begin = header.begin();
@@ -372,8 +386,7 @@ pub(crate) fn open_sink(
         .ok_or_else(|| Error::malformed("fNbytesName"))?;
     let len = DirectoryRecord::LEN as u64;
     if !copy_on_write && record_at.get() / SECTOR != (record_at.get() + len - 1) / SECTOR {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "the root directory record crosses a 512-byte sector, so it cannot be committed \
              atomically: update with `UpdateOptions::copy_on_write(true)`",
         ));
@@ -427,9 +440,11 @@ pub(crate) fn open_sink(
         keys,
         dirty: false,
         new: false,
+        gone: false,
     };
     Ok(WritableFile {
         sink,
+        file: None,
         options: write_options,
         name: reader.name().to_owned(),
         end: header.end,
@@ -438,9 +453,11 @@ pub(crate) fn open_sink(
         dirs: vec![root],
         classes: Vec::new(),
         infos: Vec::new(),
+        records: Vec::new(),
         sources: Vec::new(),
         pending: Vec::new(),
         pending_ntuples: Vec::new(),
+        open: Vec::new(),
         lock: None,
         update: Some(Box::new(UpdateState {
             free_record: (header.seek_free, header.nbytes_free),
@@ -449,6 +466,7 @@ pub(crate) fn open_sink(
             free,
             freed: Vec::new(),
             old_infos,
+            continued: Vec::new(),
             reused: Vec::new(),
             rename: None,
             undo: None,
@@ -464,14 +482,7 @@ pub(super) fn load_dir(file: &WritableFile, parent: usize, key: &KeyHeader) -> R
     let Some(u) = file.update.as_ref() else {
         return Err(Error::malformed("a directory missing from the session"));
     };
-    let path = {
-        let p = file.dir_path(parent);
-        if p.is_empty() {
-            key.name.clone()
-        } else {
-            format!("{p}/{}", key.name)
-        }
-    };
+    let path = file.path(parent, &key.name);
     let (record, keys) = u.reader.root().dir_raw(&path)?;
     in_file(&u.header, record.seek_keys, record.nbytes_keys)?;
     for key in &keys {
@@ -486,13 +497,14 @@ pub(super) fn load_dir(file: &WritableFile, parent: usize, key: &KeyHeader) -> R
         keys,
         dirty: false,
         new: false,
+        gone: false,
     })
 }
 
 /// The records of the old file that only a key refers to, besides its own:
 /// a tree's baskets, an `RNTuple`'s blobs, and everything in and under a
-/// directory. Nothing for a key written by this session, whose records are
-/// not the old file's to free.
+/// directory. Of a key written by this session, those of the key it goes on
+/// from, if any.
 pub(super) fn records_of(
     file: &WritableFile,
     dir: usize,
@@ -501,24 +513,29 @@ pub(super) fn records_of(
     let Some(u) = file.update.as_ref() else {
         return Ok(Vec::new());
     };
-    if !file.is_old(key.seek_key) {
-        return Ok(Vec::new());
-    }
+    let key = if file.is_old(key.seek_key) {
+        key
+    } else {
+        let continued = u.continued.iter().find(|(at, _)| *at == key.seek_key);
+        match continued {
+            Some((_, old)) => old,
+            None => return Ok(Vec::new()),
+        }
+    };
     let here = u.reader.root().subdir(&file.dir_path(dir))?;
     let mut out = Vec::new();
     if key.is_directory() {
-        let path = match file.dir_path(dir) {
-            p if p.is_empty() => key.name.clone(),
-            p => format!("{p}/{}", key.name),
-        };
+        let path = file.path(dir, &key.name);
         if (0..file.dirs.len()).any(|d| {
-            let open = file.dir_path(d);
-            file.dirs[d].parent.is_some() && (open == path || open.starts_with(&format!("{path}/")))
+            let (open, state) = (file.dir_path(d), &file.dirs[d]);
+            state.parent.is_some()
+                && !state.gone
+                && (state.dirty || state.new)
+                && (open == path || open.starts_with(&format!("{path}/")))
         }) {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                format!("directory `{path}` was written to in this update: it cannot be removed"),
-            ));
+            return Err(Error::invalid_input(format!(
+                "directory `{path}` was written to in this update: it cannot be removed"
+            )));
         }
         for sub in here.subdir(&key.name)?.walk() {
             let sub = sub?;
@@ -583,7 +600,7 @@ fn payload(
 pub(super) fn commit(mut file: WritableFile) -> Result<()> {
     // Changes reach the root through every directory above them.
     for i in 0..file.dirs.len() {
-        if file.dirs[i].dirty {
+        if file.dirs[i].dirty && !file.dirs[i].gone {
             let mut at = file.dirs[i].parent;
             while let Some(p) = at {
                 file.dirs[p].dirty = true;
@@ -627,7 +644,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
         file.end = file
             .end
             .checked_add(u64::from(key.nbytes))
-            .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "file too large"))?;
+            .ok_or_else(|| Error::limit_exceeded("file too large"))?;
         moved[d] = Some(key);
     }
 
@@ -688,7 +705,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
             new_key.encode(&mut w)?;
             dir.record.encode(&mut w)?;
             let bytes = w.into_inner();
-            file.sink.write_all_at(new_key.seek_key, &bytes)?;
+            file.write_out(new_key.seek_key, &bytes)?;
             if let Some(old) = old {
                 freed(&mut file, old.seek_key, old.nbytes);
             }
@@ -698,7 +715,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
             dir.record.encode(&mut w)?;
             let at = dir.record_at()?;
             let bytes = w.into_inner();
-            file.sink.write_all_at(at, &bytes)?;
+            file.write_out(at, &bytes)?;
         }
     }
 
@@ -726,12 +743,12 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
         u.undo = None;
     }
     let header = file.header(seek_free, nbytes_free, seek_info, nbytes_info, nfree)?;
-    file.sink.write_all_at(FileOffset::new(0), &header)?;
+    file.write_out(FileOffset::new(0), &header)?;
     sync(&mut file)?;
     let mut w = WBuffer::new();
     file.dirs[0].record.encode(&mut w)?;
     let at = file.dirs[0].record_at()?;
-    file.sink.write_all_at(at, &w.into_inner())?;
+    file.write_out(at, &w.into_inner())?;
     sync(&mut file)?;
 
     // AFTER 9: what this session made garbage is free.
@@ -753,7 +770,8 @@ fn preorder(file: &WritableFile) -> Vec<usize> {
     let mut i = 0;
     while i < out.len() {
         let d = out[i];
-        out.extend((0..file.dirs.len()).filter(|&c| file.dirs[c].parent == Some(d)));
+        let child = |c: &usize| file.dirs[*c].parent == Some(d) && !file.dirs[*c].gone;
+        out.extend((0..file.dirs.len()).filter(child));
         i += 1;
     }
     out
@@ -770,17 +788,14 @@ fn freed(file: &mut WritableFile, at: FileOffset, nbytes: u32) {
 }
 
 fn sync(file: &mut WritableFile) -> Result<()> {
-    file.sink.flush()?;
-    file.sink.sync().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::Unsupported {
-            Error::new(
-                ErrorKind::Unsupported,
-                "update needs a sink that can sync (its commit depends on it)",
-            )
-        } else {
-            e.into()
-        }
-    })
+    let flushed = file.sink.flush();
+    file.named(flushed)?;
+    match file.sink.sync() {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Err(Error::unsupported(
+            "update needs a sink that can sync (its commit depends on it)",
+        )),
+        synced => file.named(synced),
+    }
 }
 
 /// The `StreamerInfo` record after this session: the old one if it already
@@ -809,8 +824,15 @@ fn streamer_info_union(file: &mut WritableFile) -> Result<(FileOffset, u32)> {
     let (info_class, info_name, info_title) = ("TList", "StreamerInfo", "Doubly linked list");
     let key_len = KeyHeader::encoded_len(info_class, info_name, info_title, file.end.is_large());
     let old = u.reader.raw_record(old_seek, old_nbytes)?;
+    let damaged = |e: Error| {
+        Error::unsupported(format!(
+            "the file's list of class descriptions is damaged: {e}"
+        ))
+        .with_context(Context::Key(info_name.to_owned()))
+    };
     let list = if old.key_len as usize == key_len {
-        streamer::append_to_list(&old.object, &new, u32::try_from(key_len).unwrap_or(0))?
+        streamer::append_to_list(&old.object, &new, u32::try_from(key_len).unwrap_or(0))
+            .map_err(damaged)?
     } else {
         // The key changed form (the file grew past 2 GB): re-encode, which
         // keeps only descriptions.
@@ -826,16 +848,13 @@ fn streamer_info_union(file: &mut WritableFile) -> Result<(FileOffset, u32)> {
         let named = |i: &StreamerInfo| (i.class_name().to_owned(), i.class_version());
         Ok(infos.iter().map(named).collect())
     };
-    let mut all = named(&old.object, u32::from(old.key_len))?;
+    let mut all = named(&old.object, u32::from(old.key_len)).map_err(damaged)?;
     all.extend(
         new.iter()
             .map(|i| (i.class_name().to_owned(), i.class_version())),
     );
-    if named(&list, u32::try_from(key_len).unwrap_or(0))? != all {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            "the file's list of class descriptions is damaged",
-        ));
+    if named(&list, u32::try_from(key_len).unwrap_or(0)).map_err(damaged)? != all {
+        return Err(damaged(Error::malformed("some are lost")));
     }
     let compression = file.options.compression;
     let key = file.append_record(0, info_class, info_name, info_title, &list, compression, 1)?;
@@ -865,7 +884,7 @@ fn mark(file: &mut WritableFile, s: &FreeSegment) -> Result<()> {
     if let Ok(n) = i32::try_from(len)
         && len >= 4
     {
-        file.sink.write_all_at(s.first, &(-n).to_be_bytes())?;
+        file.write_out(s.first, &(-n).to_be_bytes())?;
     }
     Ok(())
 }
@@ -905,7 +924,7 @@ fn release(
     let (seek, nbytes, nfree) = file.write_free_list(&all)?;
     sync(file)?;
     let header = file.header(seek, nbytes, seek_info, nbytes_info, nfree)?;
-    file.sink.write_all_at(FileOffset::new(0), &header)?;
+    file.write_out(FileOffset::new(0), &header)?;
     sync(file)?;
     // Lost, this write leaks the old list's bytes and nothing else: the
     // next update finds a record where a gap is listed, and leaves it.
@@ -1099,7 +1118,7 @@ mod tests {
         let sink = Shared::default();
         drop(FileWriter::to_sink(Box::new(sink.clone()), "open.root"));
         let e = update(&sink.bytes(), UpdateOptions::default(), |_| Ok(())).expect_err("refused");
-        assert_eq!(e.kind(), ErrorKind::Strict, "{e}");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
 
     #[test]

@@ -47,7 +47,7 @@ pub use object::Object;
 pub use profile::{ErrorMode, Profile1, Profile2, Profile3};
 pub use string::StringObject;
 
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::DynObject;
 
 /// Checks the class of an object a model is built from.
@@ -55,10 +55,10 @@ fn expect_class(obj: &DynObject, class: &str) -> Result<()> {
     if obj.class() == class {
         Ok(())
     } else {
-        Err(Error::new(
-            ErrorKind::ClassMismatch,
-            format!("the object is a {}, not a {class}", obj.class()),
-        ))
+        Err(Error::class_mismatch(format!(
+            "the object is a {}, not a {class}",
+            obj.class()
+        )))
     }
 }
 

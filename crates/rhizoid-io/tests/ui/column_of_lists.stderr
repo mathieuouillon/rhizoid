@@ -1,0 +1,46 @@
+error[E0277]: a column cannot be read as `std::vec::Vec<f32>`
+ --> tests/ui/column_of_lists.rs:3:27
+  |
+3 |     let _ = tree.column::<Vec<f32>>("pt");
+  |                  ------   ^^^^^^^^ the trait `NativeType` is not implemented for `std::vec::Vec<f32>`
+  |                  |
+  |                  required by a bound introduced by this call
+  |
+  = note: it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Jagged<T>` for lists of numbers (rows use `Vec<T>`)
+  = help: the following other types implement trait `NativeType`:
+            bool
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+          and $N others
+  = note: required for `std::vec::Vec<f32>` to implement `ColumnType`
+note: required by a bound in `read::<impl Tree>::column`
+ --> src/read/mod.rs
+  |
+  | impl Tree {
+...
+  |     pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
+  |                      ^^^^^^^^^^ required by this bound in `read::<impl Tree>::column`
+
+error[E0277]: a column cannot be read as `std::vec::Vec<f32>`
+ --> tests/ui/column_of_lists.rs:4:18
+  |
+4 |     let _ = tree.read_columns::<(Vec<f32>,)>(["pt"], ..);
+  |                  ^^^^^^^^^^^^ the trait `NativeType` is not implemented for `std::vec::Vec<f32>`
+  |
+  = note: it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Jagged<T>` for lists of numbers (rows use `Vec<T>`)
+  = help: the following other types implement trait `NativeType`:
+            bool
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+          and $N others
+  = note: required for `std::vec::Vec<f32>` to implement `ColumnType`

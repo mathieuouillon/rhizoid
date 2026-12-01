@@ -7,17 +7,19 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::compact::{Mover, rewrite_anchor, unsupported};
+use super::compact::{Mover, rewrite_anchor};
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::compress::Compression;
-use crate::core::error::{Context, Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
+use crate::core::names;
 use crate::file::{Directory, File, split_cycle};
 use crate::ntuple::format;
 use crate::streamer::{DynObject, Scalars, Value};
-
-/// The fewest slots ROOT gives a branch's table of baskets.
-const MIN_MAX_BASKETS: usize = 10;
+use crate::tree::stored::{
+    StoredBasket, basket_tables, check_whole, cluster_ranges, int, ints, stored_baskets,
+    stored_ranges, text,
+};
 
 /// What to do about an object, not a tree or an `RNTuple`, that several files
 /// have under one name.
@@ -72,18 +74,17 @@ impl MergeOptions {
         if let Ok(to) = to.canonicalize()
             && from.iter().any(|f| f.canonicalize().is_ok_and(|f| f == to))
         {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+            return Err(Error::invalid_input(
                 "files are merged into another file, not into one of them",
             ));
         }
         if from.is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput, "no files to merge"));
+            return Err(Error::invalid_input("no files to merge"));
         }
         super::replace(to, |create| {
             let mut merge: Option<Merge> = None;
             for path in &from {
-                let in_file = |e: Error| e.with_context(Context::Key(path.display().to_string()));
+                let in_file = |e: Error| e.with_context(Context::file(path));
                 let file = File::open(path)?;
                 let merge = match &mut merge {
                     Some(merge) => merge,
@@ -176,10 +177,6 @@ struct Merge {
     entered: HashSet<u64>,
 }
 
-fn differ(message: String) -> Error {
-    Error::new(ErrorKind::InvalidInput, message)
-}
-
 impl Merge {
     fn new(
         first: &File,
@@ -200,9 +197,9 @@ impl Merge {
     }
 
     fn add(&mut self, file: &File) -> Result<()> {
+        let mut mover = Mover::new(file)?;
         let set = file.streamer_set()?;
         self.out.add_descriptions(&set)?;
-        let mut mover = Mover::new(file)?;
         self.entered.clear();
         self.directory(&mut mover, &file.root(), 0)
     }
@@ -242,10 +239,10 @@ impl Merge {
         if let Some((class, _)) = &found
             && *class != key.class_name
         {
-            return Err(Error::new(
-                ErrorKind::ClassMismatch,
-                format!("a {} here, and a {class} in a file before", key.class_name),
-            ));
+            return Err(Error::class_mismatch(format!(
+                "a {} here, and a {class} in the files before",
+                key.class_name
+            )));
         }
         let found = found.map(|(_, item)| item);
         let new = found.is_none();
@@ -308,14 +305,11 @@ impl Merge {
                 Repeated::First => return Ok(Item::Object(first)),
                 Repeated::Cycles => {}
                 Repeated::Refuse => {
-                    return Err(Error::new(
-                        ErrorKind::AlreadyExists,
-                        format!(
-                            "another {} of this name is in a file before; \
+                    return Err(Error::already_exists(format!(
+                        "a file before has another {} of this name; \
                              `MergeOptions::repeated` says which to keep",
-                            key.class_name
-                        ),
-                    ));
+                        key.class_name
+                    )));
                 }
             }
         }
@@ -335,25 +329,26 @@ impl Merge {
     ) -> Result<DynObject> {
         let mut tree = dir.get_dyn(&format!("{};{}", key.name, key.cycle))?;
         let entries = tree.get("fEntries").and_then(Value::as_i64);
-        let entries = entries.ok_or_else(|| unsupported("a tree of an old version of ROOT"))?;
+        let entries =
+            entries.ok_or_else(|| Error::unsupported("a tree of an old version of ROOT"))?;
         if tree.get("fBranchRef").is_some_and(|b| !b.is_null()) {
-            return Err(unsupported("a tree with a branch of references"));
+            return Err(Error::unsupported("a tree with a branch of references"));
         }
         let mut seeks = Vec::new();
         each_branch(&mut tree, &mut |branch| {
-            let n = baskets_of(branch, entries)?;
-            let places = ints(branch, "fBasketSeek");
-            for &seek in places.iter().take(n) {
-                let seek = u64::try_from(seek).ok().filter(|&s| mover.is_record(s));
+            for basket in check_whole(branch, entries)? {
+                let seek = u64::try_from(basket.seek)
+                    .ok()
+                    .filter(|&s| mover.is_record(s));
                 seeks.push(seek.ok_or_else(|| {
-                    unsupported("a tree with a basket where this file has no record")
+                    Error::unsupported("a tree with a basket where this file has no record")
                 })?);
             }
             Ok(())
         })?;
         let places = mover.records(&mut self.out, at, &seeks)?;
         each_branch(&mut tree, &mut |branch| {
-            let n = baskets_of(branch, entries)?;
+            let n = stored_baskets(branch)?.len();
             let mut table = ints(branch, "fBasketSeek");
             for place in table.iter_mut().take(n) {
                 let to = u64::try_from(*place).ok().and_then(|s| places.get(&s));
@@ -383,15 +378,15 @@ impl Merge {
         let footer = mover.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
         let footer = format::Footer::decode(&footer, checksum)?;
         if footer.attribute_sets > 0 {
-            return Err(unsupported("an RNTuple with attribute sets"));
+            return Err(Error::unsupported("an RNTuple with attribute sets"));
         }
         if footer.extension != format::Schema::default() {
-            return Err(unsupported("an RNTuple whose schema was extended"));
+            return Err(Error::unsupported("an RNTuple whose schema was extended"));
         }
         let all = match ntuple {
             Some(all) if all.schema != schema => {
-                return Err(differ(
-                    "the fields or columns of the RNTuple differ from those in a file before"
+                return Err(Error::invalid_input(
+                    "the fields or columns of the RNTuple are not those in the files before"
                         .to_owned(),
                 ));
             }
@@ -407,7 +402,7 @@ impl Merge {
             })),
         };
         let before = (all.entries, all.elements.clone());
-        let too_many = || Error::new(ErrorKind::LimitExceeded, "too many entries");
+        let too_many = || Error::limit_exceeded("too many entries");
         for group in &footer.groups {
             let (mut list, clusters) =
                 mover.page_list(&mut self.out, at, group.page_list, checksum)?;
@@ -426,7 +421,7 @@ impl Merge {
                     cluster.columns.iter().zip(&mut all.elements).enumerate()
                 {
                     let Some(first) = column.first_element else {
-                        return Err(unsupported("an RNTuple with suppressed columns"));
+                        return Err(Error::unsupported("an RNTuple with suppressed columns"));
                     };
                     let shift = before.1.get(i).copied().unwrap_or(0);
                     let first = shift.checked_add(first).ok_or_else(too_many)?;
@@ -490,16 +485,23 @@ impl WritableFile {
             Some(cycle) => keys.find(|k| u16::try_from(k.cycle) == Ok(cycle)),
             None => keys.max_by_key(|k| k.cycle),
         };
-        let key =
-            key.ok_or_else(|| Error::new(ErrorKind::NotFound, format!("no key `{path}` to copy")))?;
+        let key = key.ok_or_else(|| {
+            let there = dir.raw_keys().iter().map(|k| k.name.as_str());
+            let message = format!("no key `{path}` to copy{}", names::instead(base, there));
+            Error::not_found(message)
+        })?;
+        self.check_dir(at)?;
+        self.check_open(at, base)?;
         if let Some(there) = self.find_key(at, base) {
-            return Err(Error::new(
-                ErrorKind::AlreadyExists,
-                format!("`{base}` is there already, a {}", there.class_name),
-            ));
+            return Err(Error::already_exists(format!(
+                "`{}` is there already, a {}",
+                self.path(at, base),
+                there.class_name
+            )));
         }
-        self.add_descriptions(&from.streamer_set()?)?;
         let mut mover = Mover::new(from)?;
+        self.add_descriptions(&from.streamer_set()?)
+            .map_err(|e| e.with_context(Context::Key(path.to_owned())))?;
         let copied = if key.is_directory() {
             let sub = self.mkdir_titled(at, &key.name, &key.title)?;
             mover.directory(self, &dir.subdir(&key.name)?, sub)
@@ -516,44 +518,12 @@ impl WritableFile {
         &mut self,
         set: &Arc<crate::streamer::StreamerSet>,
     ) -> Result<()> {
-        let there = match self.reader() {
-            Some(reader) => reader.streamer_set()?.iter().cloned().collect(),
-            None => Vec::new(),
-        };
-        for info in set.iter() {
-            let same = |i: &&Arc<crate::streamer::StreamerInfo>| {
-                i.class_name() == info.class_name() && i.class_version() == info.class_version()
-            };
-            let other = self.infos.iter().chain(&there).find(same);
-            if other.is_some_and(|other| other.checksum() != info.checksum()) {
-                return Err(unsupported(format!(
-                    "class {} version {} is described otherwise by what is here already",
-                    info.class_name(),
-                    info.class_version()
-                )));
-            }
-        }
+        self.check_copied(set)?;
+        let infos: Vec<_> = set.iter().cloned().collect();
         self.sources.push(Arc::clone(set));
-        self.register_infos(&set.iter().cloned().collect::<Vec<_>>());
+        self.register_infos(&infos);
         Ok(())
     }
-}
-
-fn int(o: &DynObject, member: &str) -> i64 {
-    o.get(member).and_then(Value::as_i64).unwrap_or(0)
-}
-
-fn text<'o>(o: &'o DynObject, member: &str) -> &'o str {
-    o.get(member).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn ints(o: &DynObject, member: &str) -> Vec<i64> {
-    let values = o.get(member).and_then(Value::as_array);
-    values.map_or_else(Vec::new, |a| {
-        (0..a.len())
-            .filter_map(|i| a.get(i).and_then(|v| v.as_i64()))
-            .collect()
-    })
 }
 
 fn has(o: &DynObject, member: &str) -> bool {
@@ -598,49 +568,6 @@ fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()
     Ok(())
 }
 
-/// How many baskets a branch has, all of them on disk and in this file, for
-/// as many entries as the tree has.
-pub(crate) fn baskets_of(branch: &DynObject, entries: i64) -> Result<usize> {
-    let n = usize::try_from(int(branch, "fWriteBasket")).unwrap_or(0);
-    let name = text(branch, "fName");
-    if !text(branch, "fFileName").is_empty() {
-        return Err(unsupported(format!(
-            "branch `{name}` has its baskets in another file"
-        )));
-    }
-    let kept = branch.get("fBaskets").and_then(Value::as_object);
-    let kept = kept
-        .and_then(|b| b.get("fObjects"))
-        .and_then(Value::as_list);
-    if kept.is_some_and(|kept| kept.iter().any(|b| !b.is_null())) {
-        return Err(unsupported(format!(
-            "branch `{name}` keeps a basket in the tree itself"
-        )));
-    }
-    for table in ["fBasketBytes", "fBasketEntry", "fBasketSeek"] {
-        if ints(branch, table).len() < n {
-            return Err(Error::malformed(format!(
-                "branch `{name}`: basket tables too short"
-            )));
-        }
-    }
-    // A branch that only holds others may say what it will of entries.
-    let holds = branch
-        .get("fBranches")
-        .and_then(Value::as_object)
-        .and_then(|b| b.get("fObjects"))
-        .and_then(Value::as_list)
-        .is_some_and(|b| b.iter().any(|b| !b.is_null()));
-    let counted = branch.get("fEntries").and_then(Value::as_i64);
-    if (n > 0 || !holds) && counted != Some(entries) {
-        return Err(unsupported(format!(
-            "branch `{name}` has {} entries of the tree's {entries}",
-            int(branch, "fEntries")
-        )));
-    }
-    Ok(n)
-}
-
 /// Adds the entries of the tree `b` after those of `a`.
 fn join_trees(a: &mut DynObject, b: &DynObject) -> Result<()> {
     let entries = int(a, "fEntries");
@@ -654,8 +581,8 @@ fn join(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
     let (kind, other) = (a.class().to_owned(), b.class().to_owned());
     let is_branch = kind.starts_with("TBranch");
     if kind != other {
-        return Err(differ(format!(
-            "{} here is {} in a file before",
+        return Err(Error::invalid_input(format!(
+            "{} here is {} in the files before",
             named(b),
             named(a)
         )));
@@ -666,8 +593,8 @@ fn join(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
         if alike.iter().any(|m| text(a, m) != text(b, m))
             || equal.iter().any(|m| int(a, m) != int(b, m))
         {
-            return Err(differ(format!(
-                "{} `{}` is not as in a file before, `{}`",
+            return Err(Error::invalid_input(format!(
+                "{} is `{}` here, and `{}` in the files before",
                 named(b),
                 text(b, "fTitle"),
                 text(a, "fTitle")
@@ -680,10 +607,10 @@ fn join(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
 /// The same, of a part of an object of a class.
 fn join_parts(a: &mut DynObject, b: &DynObject, entries: i64, class: &str) -> Result<()> {
     if has(a, "fBasketSeek") {
-        join_baskets(a, b, entries);
+        join_baskets(a, b, entries)?;
     }
     if has(a, "fBranches") && !has(a, "fBasketSeek") {
-        join_clusters(a, b, entries);
+        join_clusters(a, b, entries)?;
     }
     // The longest array, string or collection.
     let is_leaf = class.starts_with("TLeaf");
@@ -714,8 +641,8 @@ fn join_parts(a: &mut DynObject, b: &DynObject, entries: i64, class: &str) -> Re
         }
     }
     let mismatch = |a: usize, b: usize| {
-        differ(format!(
-            "{b} branches or leaves of a {class} here, and {a} in a file before"
+        Error::invalid_input(format!(
+            "{b} branches or leaves here, and {a} in the files before"
         ))
     };
     for (name, value) in a.members_mut() {
@@ -742,38 +669,21 @@ fn join_parts(a: &mut DynObject, b: &DynObject, entries: i64, class: &str) -> Re
 }
 
 /// Joins the basket tables of a branch.
-fn join_baskets(a: &mut DynObject, b: &DynObject, entries: i64) {
-    let baskets = |o: &DynObject| usize::try_from(int(o, "fWriteBasket")).unwrap_or(0);
-    let (first, second) = (baskets(a), baskets(b));
-    let n = first + second;
-    let slots = (n + 1).max(MIN_MAX_BASKETS);
-    let table = |a: &DynObject, member: &str, shift: i64| {
-        let mut all = ints(a, member);
-        all.truncate(first);
-        let more = ints(b, member);
-        all.extend(more.iter().take(second).map(|x| x.saturating_add(shift)));
-        all
-    };
-    let mut bytes = table(a, "fBasketBytes", 0);
-    let mut starts = table(a, "fBasketEntry", entries);
-    let mut seeks = table(a, "fBasketSeek", 0);
+fn join_baskets(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
+    let mut all = stored_baskets(a)?;
+    all.extend(stored_baskets(b)?.into_iter().map(|basket| StoredBasket {
+        entry: basket.entry.saturating_add(entries),
+        ..basket
+    }));
+    let n = all.len();
     let total = int(a, "fEntries").saturating_add(int(b, "fEntries"));
-    if n > 0 {
-        starts.push(total);
-    }
-    for table in [&mut bytes, &mut starts, &mut seeks] {
-        table.resize(slots, 0);
-    }
+    let (bytes, starts, seeks) = basket_tables(&all, (n > 0).then_some(total));
     let number = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
-    let bytes: Vec<i32> = bytes
-        .into_iter()
-        .map(|b| i32::try_from(b).unwrap_or(i32::MAX))
-        .collect();
-    a.set("fBasketBytes", Scalars::I32(bytes))
+    a.set("fMaxBaskets", number(bytes.len()))
+        .set("fBasketBytes", Scalars::I32(bytes))
         .set("fBasketEntry", Scalars::I64(starts))
         .set("fBasketSeek", Scalars::I64(seeks))
-        .set("fWriteBasket", number(n))
-        .set("fMaxBaskets", number(slots));
+        .set("fWriteBasket", number(n));
     for member in ["fEntries", "fEntryNumber", "fTotBytes", "fZipBytes"] {
         let sum = int(a, member).saturating_add(int(b, member));
         a.set(member, sum);
@@ -788,32 +698,14 @@ fn join_baskets(a: &mut DynObject, b: &DynObject, entries: i64) {
         list.set("fObjects", Value::List(vec![Value::Null; empty]));
         a.set("fBaskets", Value::Object(Box::new(list)));
     }
+    Ok(())
 }
 
 /// Joins what a tree says of its entries and clusters.
-fn join_clusters(a: &mut DynObject, b: &DynObject, entries: i64) {
-    let ranges = |o: &DynObject| -> Vec<(i64, i64)> {
-        let n = usize::try_from(int(o, "fNClusterRange")).unwrap_or(0);
-        let ends = ints(o, "fClusterRangeEnd");
-        ends.into_iter()
-            .zip(ints(o, "fClusterSize"))
-            .take(n)
-            .collect()
-    };
-    let mut all = ranges(a);
-    let start = all.last().map_or(0, |&(end, _)| end.saturating_add(1));
-    // The clusters after its ranges become one.
-    if start < entries {
-        let auto = int(a, "fAutoFlush");
-        let size = if auto > 0 {
-            auto
-        } else {
-            entries.saturating_sub(start)
-        };
-        all.push((entries.saturating_sub(1), size));
-    }
+fn join_clusters(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
+    let mut all = cluster_ranges(a)?;
     all.extend(
-        ranges(b)
+        stored_ranges(b)?
             .into_iter()
             .map(|(end, size)| (end.saturating_add(entries), size)),
     );
@@ -848,6 +740,7 @@ fn join_clusters(a: &mut DynObject, b: &DynObject, entries: i64) {
     replace(a, "fTreeIndex", Value::Null);
     replace(a, "fIndexValues", empty_like(a, "fIndexValues"));
     replace(a, "fIndex", empty_like(a, "fIndex"));
+    Ok(())
 }
 
 /// Sets a member an object has.

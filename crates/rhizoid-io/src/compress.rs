@@ -123,7 +123,7 @@ impl Compression {
     ///
     /// # Errors
     ///
-    /// `ErrorKind::Unsupported` if the level is not in `0..=9` (`0` means
+    /// `ErrorKind::InvalidInput` if the level is not in `0..=9` (`0` means
     /// none).
     pub fn new(algorithm: Algorithm, level: u8) -> Result<Self> {
         match level {
@@ -132,10 +132,9 @@ impl Compression {
                 algorithm: Some(algorithm),
                 level,
             }),
-            _ => Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("compression level {level} is not in 0..=9"),
-            )),
+            _ => Err(Error::invalid_input(format!(
+                "compression level {level} is not in 0..=9"
+            ))),
         }
     }
 
@@ -178,18 +177,13 @@ impl TryFrom<i32> for Compression {
             4 => Algorithm::Lz4,
             5 => Algorithm::Zstd,
             _ => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    format!("unknown compression setting {setting}"),
-                ));
+                return Err(Error::invalid_input(format!(
+                    "unknown compression setting {setting}"
+                )));
             }
         };
-        let level = u8::try_from(level).map_err(|_| {
-            Error::new(
-                ErrorKind::Unsupported,
-                format!("bad compression setting {setting}"),
-            )
-        })?;
+        let level = u8::try_from(level)
+            .map_err(|_| Error::invalid_input(format!("bad compression setting {setting}")))?;
         Self::new(algorithm, level)
     }
 }
@@ -203,12 +197,7 @@ fn le24(b: &[u8]) -> usize {
 /// Decompresses a record's data into exactly `obj_len` bytes, walking the
 /// 9-byte block headers.
 pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
-    let too_large = |n: usize| {
-        Error::new(
-            ErrorKind::LimitExceeded,
-            format!("cannot allocate {n} bytes"),
-        )
-    };
+    let too_large = |n: usize| Error::limit_exceeded(format!("cannot allocate {n} bytes"));
     // Room for one block at once; for more as the blocks are found: a
     // record of a few bytes cannot reserve the gigabyte it claims.
     let mut out = Vec::new();
@@ -216,23 +205,17 @@ pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
         .map_err(|_| too_large(obj_len))?;
     let mut pos = 0usize;
     while out.len() < obj_len {
-        let header = data.get(pos..pos + HEADER).ok_or_else(|| {
-            Error::new(
-                ErrorKind::UnexpectedEof,
-                "truncated compression block header",
-            )
-        })?;
+        let header = data
+            .get(pos..pos + HEADER)
+            .ok_or_else(|| Error::unexpected_eof("truncated compression block header"))?;
         let (tag, method) = ([header[0], header[1]], header[2]);
         let c_size = le24(&header[3..6]);
         let u_size = le24(&header[6..9]);
         let payload = data
             .get(pos + HEADER..pos + HEADER + c_size)
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "truncated compression block"))?;
+            .ok_or_else(|| Error::unexpected_eof("truncated compression block"))?;
         if out.len() + u_size > obj_len {
-            return Err(Error::new(
-                ErrorKind::Decompress,
-                "blocks decompress to more than ObjLen",
-            ));
+            return Err(Error::decompress("blocks decompress to more than ObjLen"));
         }
         out.try_reserve(u_size).map_err(|_| too_large(obj_len))?;
         let start = out.len();
@@ -253,13 +236,10 @@ pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
             }
         }
         if out.len() - start != u_size {
-            return Err(Error::new(
-                ErrorKind::Decompress,
-                format!(
-                    "block decompressed to {} bytes, expected {u_size}",
-                    out.len() - start
-                ),
-            ));
+            return Err(Error::decompress(format!(
+                "block decompressed to {} bytes, expected {u_size}",
+                out.len() - start
+            )));
         }
         pos += HEADER + c_size;
     }
@@ -270,7 +250,7 @@ fn zlib_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     let mut dec =
         flate2::read::ZlibDecoder::new(payload).take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1);
     dec.read_to_end(out)
-        .map_err(|e| Error::new(ErrorKind::Decompress, "zlib stream is corrupt").with_source(e))?;
+        .map_err(|e| Error::decompress("zlib stream is corrupt").with_source(e))?;
     Ok(())
 }
 
@@ -278,41 +258,37 @@ fn zlib_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
 fn deflate_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     let mut dec = flate2::read::DeflateDecoder::new(payload)
         .take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1);
-    dec.read_to_end(out).map_err(|e| {
-        Error::new(ErrorKind::Decompress, "deflate (CS) stream is corrupt").with_source(e)
-    })?;
+    dec.read_to_end(out)
+        .map_err(|e| Error::decompress("deflate (CS) stream is corrupt").with_source(e))?;
     Ok(())
 }
 
 fn lz4_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     let (checksum, block) = payload
         .split_at_checked(8)
-        .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "truncated LZ4 checksum"))?;
+        .ok_or_else(|| Error::unexpected_eof("truncated LZ4 checksum"))?;
     let expected = u64::from_be_bytes(
         checksum
             .try_into()
             .map_err(|_| Error::malformed("bad LZ4 checksum"))?,
     );
     if crate::CHECKSUMS && xxhash_rust::xxh64::xxh64(block, 0) != expected {
-        return Err(Error::new(
-            ErrorKind::Decompress,
-            "LZ4 block checksum mismatch",
-        ));
+        return Err(Error::decompress("LZ4 block checksum mismatch"));
     }
     let start = out.len();
     out.resize(start + u_size, 0);
     let n = lz4_flex::block::decompress_into(block, &mut out[start..])
-        .map_err(|e| Error::new(ErrorKind::Decompress, format!("LZ4 block is corrupt: {e}")))?;
+        .map_err(|e| Error::decompress("LZ4 block is corrupt").with_source(e))?;
     out.truncate(start + n);
     Ok(())
 }
 
 fn zstd_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     let dec = ruzstd::decoding::StreamingDecoder::new(payload)
-        .map_err(|e| Error::new(ErrorKind::Decompress, format!("zstd frame is corrupt: {e}")))?;
+        .map_err(|e| Error::decompress("zstd frame is corrupt").with_source(e))?;
     dec.take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1)
         .read_to_end(out)
-        .map_err(|e| Error::new(ErrorKind::Decompress, "zstd stream is corrupt").with_source(e))?;
+        .map_err(|e| Error::decompress("zstd stream is corrupt").with_source(e))?;
     Ok(())
 }
 
@@ -320,7 +296,7 @@ fn xz_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     lzma_rust2::XzReader::new_mem_limit(payload, false, XZ_MEMORY)
         .take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1)
         .read_to_end(out)
-        .map_err(|e| Error::new(ErrorKind::Decompress, "xz stream is corrupt").with_source(e))?;
+        .map_err(|e| Error::decompress("xz stream is corrupt").with_source(e))?;
     Ok(())
 }
 
@@ -619,7 +595,7 @@ mod tests {
                 Compression::NONE
             );
             let err = Compression::new(algorithm, 10).expect_err("level 10");
-            assert_eq!(err.kind(), ErrorKind::Unsupported);
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
         }
     }
 

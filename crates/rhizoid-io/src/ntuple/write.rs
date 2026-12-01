@@ -23,13 +23,13 @@ use crate::IfExists;
 use crate::class;
 use crate::columnar::{Column, FieldType};
 use crate::compress::{self, Compression};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
 use crate::element::{Builder, Row, field_columns, named_fields};
 use crate::streamer::Scalar;
-use crate::tree::write::{Target, already, first_reaching};
+use crate::tree::write::{Target, first_reaching};
 
-use crate::write::WritableFile;
+use crate::write::{WritableFile, check_name};
 
 /// The format version written: ROOT 6.42's.
 pub(crate) const FORMAT_VERSION: [u16; 4] = [1, 1, 0, 2];
@@ -37,13 +37,8 @@ pub(crate) const FORMAT_VERSION: [u16; 4] = [1, 1, 0, 2];
 /// be chunked, which this writer does not do.
 pub(crate) const MAX_KEY_SIZE: u64 = 0x4000_0000;
 
-#[cold]
-fn invalid(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::InvalidInput, message)
-}
-
 fn too_large() -> Error {
-    Error::new(ErrorKind::LimitExceeded, "RNTuple too large")
+    Error::limit_exceeded("RNTuple too large")
 }
 
 /// Options for an `RNTuple`.
@@ -152,7 +147,7 @@ impl Le {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
     fn string(&mut self, s: &str) -> Result<()> {
-        self.u32(u32::try_from(s.len()).map_err(|_| invalid("string too long"))?);
+        self.u32(u32::try_from(s.len()).map_err(|_| Error::limit_exceeded("string too long"))?);
         self.0.extend_from_slice(s.as_bytes());
         Ok(())
     }
@@ -361,6 +356,8 @@ pub(crate) struct NTupleState {
     clusters: Vec<ClusterRecord>,
     header: Written,
     header_checksum: u64,
+    /// Whether a cluster was not written: what is there is not whole.
+    failed: bool,
     /// The directory it is written in.
     dir: usize,
     /// The `RNTuple` this one continues (update mode).
@@ -385,24 +382,20 @@ impl NTupleState {
         fields: &[(String, FieldType)],
         dir: usize,
     ) -> Result<Self> {
-        if name.is_empty() || name.contains(['/', ';']) {
-            return Err(Error::new(
-                ErrorKind::InvalidPath,
-                format!("invalid RNTuple name `{name}`"),
+        check_name(name)?;
+        // An RNTuple the file had: these entries continue it.
+        file.check_dir(dir)?;
+        file.check_open(dir, name)?;
+        if options.if_exists == IfExists::AddBranches {
+            return Err(Error::unsupported(
+                "`IfExists::AddBranches` is for trees: fields are not added to an `RNTuple`",
             ));
         }
-        // An RNTuple the file had: these entries continue it.
         let existing = file.find_key(dir, name).cloned();
         if let Some(key) = &existing {
             let old = key.class_name == "ROOT::RNTuple" && file.is_old(key.seek_key);
             if options.if_exists == IfExists::Refuse || !old {
-                return Err(already(&key.class_name, name));
-            }
-            if options.if_exists != IfExists::Extend {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "fields are not added to an RNTuple that is there",
-                ));
+                return Err(file.taken(dir, key, "ROOT::RNTuple", options.if_exists));
             }
         }
         let mut specs: Vec<FieldSpec> = Vec::new();
@@ -410,10 +403,12 @@ impl NTupleState {
         let mut nodes = Vec::with_capacity(fields.len());
         for (i, (name, ty)) in fields.iter().enumerate() {
             if name.is_empty() || name.contains(['.', '/']) {
-                return Err(invalid(format!("invalid field name `{name}`")));
+                return Err(Error::invalid_input(format!("invalid field name `{name}`")));
             }
             if fields[..i].iter().any(|(earlier, _)| earlier == name) {
-                return Err(invalid(format!("two fields are named `{name}`")));
+                return Err(Error::invalid_input(format!(
+                    "two fields are named `{name}`"
+                )));
             }
             let mut schema = schema::Schema {
                 fields: &mut specs,
@@ -428,6 +423,7 @@ impl NTupleState {
             fields,
             columns,
             nodes,
+            failed: false,
             kept: None,
             entries: 0,
             cluster_start: 0,
@@ -514,8 +510,10 @@ impl NTupleState {
         let types: Vec<&FieldType> = fields.iter().map(|(_, ty)| ty).collect();
         let infos = class::known_infos(&types, false);
         target.with(|f| {
-            let state = Self::new(f, name, options, fields, dir)?;
-            f.register_infos(&infos);
+            let state = Self::new(f, name, options, fields, dir);
+            let state = f.of_key(dir, name, state)?;
+            f.open_name(dir, name);
+            f.register_records(&infos);
             Ok(state)
         })
     }
@@ -540,16 +538,11 @@ impl NTupleState {
         let reader = file
             .reader()
             .ok_or_else(|| Error::malformed("an old RNTuple outside update mode"))?;
-        let dir = file.dir_path(self.dir);
-        let anchor = if dir.is_empty() {
-            reader.root()
-        } else {
-            reader.root().subdir(&dir)?
-        }
-        .read_raw(&format!("{};{}", self.name, key.cycle))?;
+        let dir = reader.root().subdir(&file.dir_path(self.dir))?;
+        let anchor = dir.read_raw(&format!("{};{}", self.name, key.cycle))?;
         let old = super::metadata(reader, &anchor)?;
         let mismatch = |what: &str| {
-            invalid(format!(
+            Error::invalid_input(format!(
                 "RNTuple `{}` cannot be extended with these rows: {what}",
                 self.name
             ))
@@ -576,8 +569,20 @@ impl NTupleState {
                 .map(|c| (c.kind, c.bits, c.field, c.representation, c.first_element))
                 .collect()
         };
-        if fields(&ours.schema) != fields(&old.header.schema) {
-            return Err(mismatch("other fields"));
+        let (now, had) = (fields(&ours.schema), fields(&old.header.schema));
+        if now != had {
+            // Their names and types, where they first differ.
+            let at = now.iter().zip(&had).take_while(|(a, b)| a == b).count();
+            let named = |f: Option<&(_, _, String, String, _, _)>| {
+                f.map_or("none".to_owned(), |(_, _, name, ty, ..)| {
+                    format!("`{name}`, {ty}")
+                })
+            };
+            return Err(mismatch(&format!(
+                "the field {} where it has {}",
+                named(now.get(at)),
+                named(had.get(at))
+            )));
         }
         if columns(&ours.schema) != columns(&old.header.schema) {
             return Err(mismatch("the same fields in other columns"));
@@ -588,13 +593,10 @@ impl NTupleState {
             && extension.aliases.is_empty()
             && old.header.schema.aliases.is_empty())
         {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!(
-                    "RNTuple `{}` has a schema extension or alias columns: extending it is not supported",
-                    self.name
-                ),
-            ));
+            return Err(Error::unsupported(format!(
+                "RNTuple `{}` has a schema extension or alias columns: extending it is not supported",
+                self.name
+            )));
         }
         let entries = old.clusters.last().map_or(0, |c| c.first_entry + c.entries);
         for (i, c) in self.columns.iter_mut().enumerate() {
@@ -627,8 +629,33 @@ impl NTupleState {
     /// Writes one cluster: a column for each top-level field, all of as
     /// many entries.
     pub(crate) fn write(&mut self, file: &mut WritableFile, columns: &[Column]) -> Result<()> {
+        self.check_written()?;
+        let written = self.write_cluster(file, columns);
+        self.failed = written.is_err();
+        file.of_key(self.dir, &self.name, written)
+    }
+
+    /// Its directory and its name.
+    pub(crate) fn place(&self) -> (usize, &str) {
+        (self.dir, &self.name)
+    }
+
+    /// Whether it is the `RNTuple` of a name, in a directory.
+    pub(crate) fn is(&self, dir: usize, name: &str) -> bool {
+        self.dir == dir && self.name == name
+    }
+
+    /// Refuses to go on after a cluster that was not written.
+    fn check_written(&self) -> Result<()> {
+        if self.failed {
+            return Err(crate::write::incomplete("RNTuple", &self.name));
+        }
+        Ok(())
+    }
+
+    fn write_cluster(&mut self, file: &mut WritableFile, columns: &[Column]) -> Result<()> {
         if columns.len() != self.nodes.len() {
-            return Err(invalid(format!(
+            return Err(Error::invalid_input(format!(
                 "{} columns for an RNTuple of {} fields",
                 columns.len(),
                 self.nodes.len()
@@ -640,9 +667,9 @@ impl NTupleState {
         for ((node, column), field) in self.nodes.iter().zip(columns).zip(0..) {
             let n = node
                 .fill(column, &mut elements)
-                .map_err(|e| e.with_context(crate::Context::Key(self.top_name(field))))?;
+                .map_err(|e| e.with_context(Context::Column(self.top_name(field))))?;
             if entries.is_some_and(|e| e != n) {
-                return Err(invalid(format!(
+                return Err(Error::invalid_input(format!(
                     "field {} has {n} entries, others {}",
                     self.top_name(field),
                     entries.unwrap_or(0)
@@ -680,8 +707,7 @@ impl NTupleState {
             blob.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(p).to_le_bytes());
         }
         if blob.len() as u64 > MAX_KEY_SIZE {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
+            return Err(Error::limit_exceeded(
                 "an RNTuple cluster larger than 1 GiB once compressed: lower cluster_bytes",
             ));
         }
@@ -731,6 +757,8 @@ impl NTupleState {
 
     /// Writes the last cluster, the page list, the footer and the anchor.
     pub(crate) fn finish(mut self, file: &mut WritableFile) -> Result<()> {
+        file.close_name(self.dir, &self.name);
+        self.check_written()?;
         if let Some(columns) = self.kept.take() {
             self.write(file, &columns)?;
         }
@@ -789,7 +817,7 @@ impl NTupleState {
 
         file.put_anchor(self.dir, &self.name, &anchor(self.header, footer))?;
         if let Some(e) = self.extends.take() {
-            file.drop_key(self.dir, &e.key);
+            file.continue_key(self.dir, &e.key);
         }
         Ok(())
     }
@@ -863,7 +891,7 @@ fn anchor(header: Written, footer: Written) -> Vec<u8> {
 
 /// Writes rows of `R` to an `RNTuple`, from
 /// [`FileWriter::rntuple`](crate::FileWriter::rntuple) or
-/// [`FileWriter::rntuple`](crate::FileWriter::rntuple).
+/// [`DirWriter::rntuple`](crate::DirWriter::rntuple).
 ///
 /// Entries are buffered and written a cluster at a time; with the `rayon`
 /// feature, a cluster's pages are compressed in parallel. The `RNTuple` is
@@ -948,7 +976,7 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     pub fn fill(&mut self, row: impl Borrow<R>) -> Result<()> {
         let row = row.borrow();
         if self.state.is_none() {
-            return Err(Error::malformed("RNTuple already finished"));
+            return Err(Error::invalid_input("the writer is finished"));
         }
         self.rows.push(row);
         if self.rows.bytes() >= self.cluster_bytes {

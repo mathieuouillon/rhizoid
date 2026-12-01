@@ -143,8 +143,7 @@ impl Lists {
     /// Reads one collection, and how many bytes it decodes to. As deep as
     /// its type was parsed.
     fn read(&mut self, r: &mut RBuffer<'_>) -> Result<usize> {
-        let n = usize::try_from(r.read_len32("collection size")?)
-            .map_err(|_| Error::malformed("collection too large"))?;
+        let n = r.read_count("collection size")?;
         let taken = self.items.read(r, n)?;
         self.end();
         Ok(size_of::<usize>() + taken)

@@ -6,23 +6,90 @@ All notable changes, per release.
 
 ### Added
 
+- `remove` takes a path, as `put` does.
+- A `Vec<T>` in a row reads a `TClonesArray` that is not split, of objects of
+  `T`'s class.
 - Branches of unsplit objects of ROOT's classes (`TBranchObject`),
   `TClonesArray` and `TProcessID` are read.
+- `Context::File`, `Context::Column` and `Context::Member`: the file, the column
+  and the member an error is of.
+
+### Changed
+
+- A class has one layout a version in a file. Writing another one (a struct
+  whose members changed, or another struct of the same name) was accepted, in
+  one file, object or row, and what was in one of them read as something else.
+  It is `Unsupported`: give a class that changed another `version`, and another
+  class another `class` name in `#[root(…)]`. So are two versions of a class in
+  one tree, and a struct with other members than ROOT wrote a class with. An
+  `RNTuple` describes its fields itself, and may have them.
+- A name is taken from when its writer is opened to when it is finished, or
+  when the file closes if it is dropped: `put`, `mkdir`, `remove` and another
+  writer are refused. Removing a tree or an `RNTuple` that a writer was
+  extending destroyed it, and a second writer of a tree lost the entries of
+  one of them.
+- Kinds of errors. A member or a `Value` of another type than asked for is
+  `TypeMismatch` (it was `Malformed`), a compression setting that is none is
+  `InvalidInput` (it was `Unsupported`), what is too large for the format is
+  `LimitExceeded` (it was also `Malformed`, `InvalidInput` or `Unsupported`),
+  and a path through what is not a directory is `ClassMismatch` when read, as
+  when written (it was `NotFound`).
+- A `put` of a struct that cannot be a class says why.
+- An error in a column is of the key of its tree or `RNTuple` and of the
+  column (`object_path` gave `"tree:column"`), and one in a member keeps its
+  cause: the member is in its context, not in a message made of the other
+  one's. One in a file of a chain or of a merge is of that `Context::File`
+  (`object_path` gave the file).
+- A name, a class and an alias in `#[root(…)]` are not empty.
 
 ### Performance
 
-- An `RNTuple` is written in 50 to 70 % of the time, by the processor and the
-  codec: the byte planes of its pages are made with vector instructions.
+- An `RNTuple` takes 50 to 70 % of the time it did to write, depending on the
+  processor and the codec: the byte planes of its pages are made with vector
+  instructions.
 
 ### Fixes
 
+Writing:
+
+- What was written into a directory after it was removed, in the same session,
+  was lost. A path makes the directory again; a writer of it from before is
+  refused.
+- A writer of which a cluster could not be written (an I/O error that `fill`
+  returned) could still be finished, without it. It is an error.
+- A failed `remove`, or a `mkdir` of a directory that is there, kept the
+  directory from being removed by the same update.
+- `IfExists::AddBranches` wrote a new tree, or `RNTuple`, if there was none of
+  the name. It is `NotFound` for a tree, and always `Unsupported` for an
+  `RNTuple`.
+- Removing an older cycle of a tree, or an `RNTuple`, extended or given
+  branches in the same update freed the baskets they share.
+- Objects of classes a file of uproot does not describe could not be added to
+  it.
+- `put` refuses a name that a directory has: the object hid the directory.
+- Extending or merging a tree that lists clusters past its entries overflowed.
+- An update that adds class descriptions to a list that is damaged is refused.
+  It could lose them all.
+- A file that was not closed is `Unsupported` to `update`, as documented, and
+  to `compact`, `merge` and `copy_from`.
+
+Reading:
+
 - A tree saved while some of its baskets were still in memory (`AutoSave`,
   `WriteTObject`), with others on disk, did not read.
-- A branch of strings in a tree with `kGenerateOffsetMap` did not read.
-- A tree's baskets and index no longer leave a diagnostic when they are in
-  its object.
-- An update that adds class descriptions to a list that is damaged is
-  refused. It could lose them all.
+- An entry of as many bytes as its basket has offsets read as empty, in a
+  basket held by the tree's object.
+- In a tree with `kGenerateOffsetMap`, strings and arrays behind pointers did
+  not read.
+- A column of pointers to an abstract class did not read if one was null.
+- Opening a tree whose object holds baskets or an index no longer reports a
+  diagnostic.
+
+Messages:
+
+- They say why a tree cannot be extended, which of several files failed, and
+  the path of a file that is locked or is not a ROOT file; where an error
+  happened is in parentheses. The compiler says what a column can be read as.
 
 ## 1.5.0 — 2026-12-01
 

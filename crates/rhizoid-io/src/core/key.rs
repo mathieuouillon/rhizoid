@@ -3,7 +3,7 @@
 use rhizoid_source::FileOffset;
 
 use super::buffer::{RBuffer, WBuffer, string_len};
-use super::error::{Context, Error, Result, ResultExt};
+use super::error::{Error, Result};
 use super::time::Datime;
 
 /// Key versions above this store 8-byte offsets.
@@ -44,6 +44,19 @@ pub(crate) struct KeyHeader {
 impl KeyHeader {
     /// Decodes a key header. Rejects negative sizes and `Nbytes < KeyLen`.
     pub(crate) fn decode(r: &mut RBuffer<'_>) -> Result<Self> {
+        let key = Self::decode_fields(r)?;
+        if key.key_len == 0 || key.nbytes < u32::from(key.key_len) {
+            return Err(Error::malformed(format!(
+                "the sizes of key `{}` are inconsistent (Nbytes {}, KeyLen {})",
+                key.name, key.nbytes, key.key_len
+            )));
+        }
+        Ok(key)
+    }
+
+    /// The fields of a header, whatever they say: that of a basket a tree's
+    /// object holds is of no record.
+    pub(crate) fn decode_fields(r: &mut RBuffer<'_>) -> Result<Self> {
         let nbytes = r.read_len32("Nbytes")?;
         let version = r.read_i16()?;
         let obj_len = r.read_len32("ObjLen")?;
@@ -64,12 +77,6 @@ impl KeyHeader {
         let class_name = r.read_string()?;
         let name = r.read_string()?;
         let title = r.read_string()?;
-        if key_len == 0 || nbytes < u32::from(key_len) {
-            return Err(Error::malformed(format!(
-                "key sizes are inconsistent (Nbytes {nbytes}, KeyLen {key_len})"
-            )))
-            .context(Context::Key(name));
-        }
         Ok(Self {
             nbytes,
             version,
@@ -134,11 +141,11 @@ impl KeyHeader {
     ) -> Result<Self> {
         let large = form == KeyForm::AlwaysLarge || seek_key.is_large();
         let key_len = Self::encoded_len(class_name, name, title, large);
-        let key_len =
-            u16::try_from(key_len).map_err(|_| Error::malformed("key header too long"))?;
+        let key_len = u16::try_from(key_len)
+            .map_err(|_| Error::limit_exceeded("a name, a title and a class too long for a key"))?;
         let nbytes = u32::from(key_len)
             .checked_add(data_len)
-            .ok_or_else(|| Error::malformed("record too large"))?;
+            .ok_or_else(|| Error::limit_exceeded("record too large"))?;
         Ok(Self {
             nbytes,
             version: if large {
@@ -166,7 +173,9 @@ impl KeyHeader {
         w.write_i16(self.version);
         w.write_len32(self.obj_len)?;
         w.write_u32(self.datime.raw());
-        w.write_i16(i16::try_from(self.key_len).map_err(|_| Error::malformed("KeyLen too large"))?);
+        w.write_i16(i16::try_from(self.key_len).map_err(|_| {
+            Error::limit_exceeded("a name, a title and a class too long for a key")
+        })?);
         w.write_i16(self.cycle);
         w.write_seek(self.seek_key, large)?;
         if large {

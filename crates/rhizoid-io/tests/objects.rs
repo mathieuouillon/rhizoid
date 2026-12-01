@@ -281,7 +281,14 @@ fn put_rejects_what_it_cannot_write() {
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     // Where: the innermost class (not each one on the way), then the key.
     let context: Vec<String> = e.context().map(|c| format!("{c:?}")).collect();
-    assert_eq!(context, [r#"Class("MyClass")"#, r#"Key("x")"#]);
+    assert_eq!(
+        context,
+        [
+            r#"Class("MyClass")"#,
+            r#"Member("fLabels", "TAxis")"#,
+            r#"Key("x")"#
+        ]
+    );
     let note = StringObject::new("ok");
     for bad in ["", "a/", "a;1"] {
         assert_eq!(

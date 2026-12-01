@@ -5,7 +5,7 @@ use core::cell::Cell;
 use core::ops::Range;
 
 use super::{Column, Strings, extend_array};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::ntuple::slice;
 use crate::streamer::{self, DynObject, Scalar, Scalars, Value};
 
@@ -19,8 +19,7 @@ pub(crate) fn budget_of(bytes: u64) -> impl Fn(usize) -> Result<()> {
     move |bytes| {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         left.set(left.get().checked_sub(bytes).ok_or_else(|| {
-            Error::new(
-                ErrorKind::LimitExceeded,
+            Error::limit_exceeded(
                 "the values take more than the limits allow: read fewer entries at a time",
             )
         })?);
@@ -238,7 +237,7 @@ impl Column {
                 .try_fold(0usize, |n, &i| {
                     n.checked_add(at(i + 1).saturating_sub(at(i)))
                 })
-                .ok_or_else(|| Error::malformed("too many items"))?;
+                .ok_or_else(|| Error::limit_exceeded("too many items"))?;
             budget((indices.len().saturating_add(total)).saturating_mul(size_of::<usize>()))?;
             let mut items = Vec::with_capacity(total);
             let mut own = Vec::with_capacity(indices.len() + 1);
@@ -253,7 +252,7 @@ impl Column {
             let n = indices
                 .len()
                 .checked_mul(len)
-                .ok_or_else(|| Error::malformed("too many items"))?;
+                .ok_or_else(|| Error::limit_exceeded("too many items"))?;
             budget(n.saturating_mul(size_of::<usize>()))?;
             Ok(indices
                 .iter()
@@ -503,10 +502,7 @@ fn union(
 /// The error for a column of another kind than the one wanted.
 #[cold]
 pub(crate) fn other_kind(column: &Column, wanted: &str) -> Error {
-    Error::new(
-        ErrorKind::TypeMismatch,
-        format!("expected {wanted}, decoded {}", column.kind_name()),
-    )
+    Error::type_mismatch(format!("expected {wanted}, decoded {}", column.kind_name()))
 }
 
 #[cfg(test)]
@@ -612,7 +608,7 @@ mod tests {
                 let rest = left
                     .get()
                     .checked_sub(n)
-                    .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "budget"))?;
+                    .ok_or_else(|| Error::limit_exceeded("budget"))?;
                 left.set(rest);
                 Ok(())
             }

@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::columnar::{FieldType, Member, Record, Role};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::{self, StreamerElement, StreamerInfo, StreamerSet};
 
 /// The classes of ROOT's own that a class here may derive from, and the
@@ -163,13 +163,10 @@ pub(crate) fn collection(name: &str, ty: &FieldType) -> Option<StreamerElement> 
 fn element(record: &Record, member: &Member) -> Result<StreamerElement> {
     let name = member.name.as_str();
     let none = || {
-        Err(Error::new(
-            ErrorKind::Unsupported,
-            format!(
-                "class {}: a member `{name}` of type {} has no ROOT class description",
-                record.name, member.ty
-            ),
-        ))
+        Err(Error::unsupported(format!(
+            "class {}: a member `{name}` of type {} has no ROOT class description",
+            record.name, member.ty
+        )))
     };
     if let Some(count) = &member.count {
         let counted = record
@@ -180,13 +177,10 @@ fn element(record: &Record, member: &Member) -> Result<StreamerElement> {
             return none();
         };
         let (true, FieldType::Scalar(scalar)) = (counted, &**item) else {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!(
-                    "class {}: `{name}` is counted by `{count}`, which is not an `i32` member",
-                    record.name
-                ),
-            ));
+            return Err(Error::unsupported(format!(
+                "class {}: `{name}` is counted by `{count}`, which is not an `i32` member",
+                record.name
+            )));
         };
         let version = i32::from(record.version);
         return Ok(StreamerElement::new_var_array(
@@ -255,10 +249,7 @@ pub(crate) fn info(record: &Record) -> Result<Arc<StreamerInfo>> {
             .ok_or_else(|| Error::malformed("a class without its description"));
     }
     if record.name.is_empty() {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            "a record without a name is not a class",
-        ));
+        return Err(Error::unsupported("a record without a name is not a class"));
     }
     let elements = record
         .members
@@ -289,18 +280,22 @@ pub(crate) fn info(record: &Record) -> Result<Arc<StreamerInfo>> {
 }
 
 /// The descriptions of the classes a type holds, each after the class it
-/// is in; ROOT's own are left out. Those of the pairs (and the maps' ones)
+/// is in; ROOT's own are left out. A class has one for each of its versions
+/// and layouts: see [`check_layouts`]. Those of the pairs (and the maps' ones)
 /// are among them if wanted: trees and objects hold them, an `RNTuple`
 /// does not.
 pub(crate) fn infos(ty: &FieldType, pairs: bool, out: &mut Vec<Arc<StreamerInfo>>) -> Result<()> {
     let add = |record: &Record, out: &mut Vec<Arc<StreamerInfo>>| {
-        if BASES.iter().any(|(class, _)| *class == record.name)
-            || out.iter().any(|i| i.class_name() == record.name)
-        {
-            return Ok(false);
+        if BASES.iter().any(|(class, _)| *class == record.name) {
+            return Ok(());
         }
-        out.push(info(record)?);
-        Ok::<_, Error>(true)
+        let info = info(record)?;
+        let same =
+            |i: &Arc<StreamerInfo>| i.is_same_version(&info) && i.is_laid_out_as(&info, &|_| true);
+        if !out.iter().any(same) {
+            out.push(info);
+        }
+        Ok::<_, Error>(())
     };
     match ty {
         FieldType::Scalar(_) | FieldType::String | FieldType::Any => Ok(()),
@@ -322,9 +317,9 @@ pub(crate) fn infos(ty: &FieldType, pairs: bool, out: &mut Vec<Arc<StreamerInfo>
             items.iter().try_for_each(|item| infos(item, pairs, out))
         }
         FieldType::Record(record) => {
-            if !add(record, out)? {
-                return Ok(());
-            }
+            // Its members too, of a class that is there already: theirs may
+            // be other classes of the same name.
+            add(record, out)?;
             record
                 .members
                 .iter()
@@ -345,10 +340,45 @@ pub(crate) fn known_infos(types: &[&FieldType], pairs: bool) -> Vec<Arc<Streamer
     all
 }
 
+/// Refuses two layouts of one version of a class: what is written in one
+/// would be read in the other.
+pub(crate) fn check_layouts(infos: &[Arc<StreamerInfo>]) -> Result<()> {
+    for (n, info) in infos.iter().enumerate() {
+        let mut others = infos.iter().take(n);
+        if let Some(other) =
+            others.find(|i| i.is_same_version(info) && !i.is_laid_out_as(info, &|_| true))
+        {
+            return Err(two_layouts(other, info));
+        }
+    }
+    Ok(())
+}
+
+/// The error of a class in two layouts at one version.
+#[cold]
+pub(crate) fn two_layouts(first: &StreamerInfo, other: &StreamerInfo) -> Error {
+    let member = |el: Option<&StreamerElement>| {
+        el.map_or_else(
+            || String::from("no such member"),
+            |el| format!("`{}: {}`", el.name(), el.full_type()),
+        )
+    };
+    let (a, b) = first.first_difference(other, &|_| true).unwrap_or_default();
+    Error::unsupported(format!(
+        "class {} version {} has two layouts, with {} in one and {} in the other: a class that \
+         changed needs another `version`, and another class another `class` name",
+        first.class_name(),
+        first.class_version(),
+        member(a),
+        member(b)
+    ))
+}
+
 /// The descriptions an object of the type is written with, if it has one.
 pub(crate) fn descriptions(ty: &FieldType) -> Result<Arc<StreamerSet>> {
     let mut all = Vec::new();
     infos(ty, true, &mut all)?;
+    check_layouts(&all)?;
     Ok(Arc::new(StreamerSet::from_arcs(all)))
 }
 
@@ -369,6 +399,7 @@ pub(crate) fn field_class(record: &Record) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
     use crate::streamer::Scalar;
 
     fn scalar(s: Scalar) -> FieldType {

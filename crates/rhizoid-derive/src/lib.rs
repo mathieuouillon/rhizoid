@@ -104,8 +104,7 @@ fn crate_tokens(path: Option<&LitStr>) -> TokenStream2 {
         quote!(use #path as _rhizoid;)
     } else {
         quote!(
-            #[allow(unused_extern_crates)]
-            extern crate rhizoid_io as _rhizoid;
+            use ::rhizoid_io as _rhizoid;
         )
     }
 }
@@ -192,6 +191,15 @@ fn root(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
     }
 }
 
+/// The name an attribute gives, which is not empty.
+fn name(m: &syn::meta::ParseNestedMeta<'_>, errors: &mut Errors) -> syn::Result<String> {
+    let lit: LitStr = m.value()?.parse()?;
+    if lit.value().is_empty() {
+        errors.push(lit.span(), "a name is not empty");
+    }
+    Ok(lit.value())
+}
+
 fn container(input: &DeriveInput, errors: &mut Errors) -> Container {
     let (mut class, mut version, mut rename_all, mut krate) =
         (input.ident.to_string(), 1_i64, false, None::<LitStr>);
@@ -204,7 +212,7 @@ fn container(input: &DeriveInput, errors: &mut Errors) -> Container {
                 errors.push(m.path.span(), "unknown attribute: expected crate");
                 skip_value(&m)?;
             } else if m.path.is_ident("class") {
-                class = m.value()?.parse::<LitStr>()?.value();
+                class = name(&m, errors)?;
             } else if m.path.is_ident("version") {
                 let lit: LitInt = m.value()?.parse()?;
                 version = lit.base10_parse()?;
@@ -279,9 +287,9 @@ fn fields(named: &syn::FieldsNamed, container: &Container, errors: &mut Errors) 
                 if m.path.is_ident("base") {
                     field.role = Role::Base;
                 } else if m.path.is_ident("rename") {
-                    field.name = m.value()?.parse::<LitStr>()?.value();
+                    field.name = name(&m, errors)?;
                 } else if m.path.is_ident("alias") {
-                    field.aliases.push(m.value()?.parse::<LitStr>()?.value());
+                    field.aliases.push(name(&m, errors)?);
                 } else if m.path.is_ident("count") {
                     let given: Expr = m.value()?.parse()?;
                     match count_name(&given) {

@@ -24,13 +24,16 @@ use std::sync::Arc;
 
 use crate::class;
 use crate::columnar::{Column, FieldType, NativeType, Record, Strings, other_kind, widens};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 use crate::objects::{Named, Object};
 use crate::streamer::{DynObject, FromDyn, RootClass, Scalar, Scalars, StreamerInfo, ToDyn, Value};
 
 /// What a file can store: numbers, `bool`, `String`, `Vec`, arrays,
 /// `Option`, maps, sets and tuples of elements, and the structs and enums
 /// that derive [`Root`](macro@crate::Root).
+///
+/// A `Vec` also reads a `TClonesArray` that is not split into branches; a
+/// `Vec` of `Option`s, one with empty slots.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be stored in a file",
     note = "numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`"
@@ -128,19 +131,13 @@ pub trait Root: Row + RootClass + FromDyn + ToDyn {
     fn streamer_info() -> Result<Arc<StreamerInfo>> {
         match Self::field_type() {
             FieldType::Record(record) => class::info(&record),
-            other => Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("{other} is not a class"),
-            )),
+            other => Err(Error::unsupported(format!("{other} is not a class"))),
         }
     }
 }
 
 fn mismatch(expected: &str, found: &Value) -> Error {
-    Error::new(
-        ErrorKind::TypeMismatch,
-        format!("expected {expected}, found {}", found.type_name()),
-    )
+    Error::type_mismatch(format!("expected {expected}, found {}", found.type_name()))
 }
 
 /// A typed, columnar buffer of elements. Not part of the API.
@@ -268,8 +265,7 @@ fn integer<T: TryFrom<i128>>(value: &Value, name: &str) -> Result<T> {
                 .ok_or_else(|| mismatch("an integer", other))?,
         ),
     };
-    T::try_from(n)
-        .map_err(|_| Error::new(ErrorKind::TypeMismatch, format!("{n} does not fit {name}")))
+    T::try_from(n).map_err(|_| Error::type_mismatch(format!("{n} does not fit {name}")))
 }
 
 #[expect(
@@ -283,10 +279,7 @@ fn narrowed(value: &Value) -> Result<f32> {
             let x = other.as_f64().ok_or_else(|| mismatch("a number", other))?;
             let narrow = x as f32;
             if narrow.is_infinite() && x.is_finite() {
-                return Err(Error::new(
-                    ErrorKind::TypeMismatch,
-                    format!("{x} does not fit f32"),
-                ));
+                return Err(Error::type_mismatch(format!("{x} does not fit f32")));
             }
             Ok(narrow)
         }
@@ -531,6 +524,13 @@ impl<T: Element> Element for Vec<T> {
         T::list_value(self)
     }
     fn from_value(value: &Value) -> Result<Self> {
+        // ROOT's own list of objects of one class.
+        let value = match value {
+            Value::Object(list) if list.class() == "TClonesArray" => {
+                list.get("fObjects").unwrap_or(&Value::Null)
+            }
+            value => value,
+        };
         items(value)?.iter().map(T::from_value).collect()
     }
     fn missing() -> Self {
@@ -591,8 +591,7 @@ impl<T: Element> Element for Option<T> {
             .map(|w| match w {
                 [a, b] if a == b => Ok(None),
                 [a, b] if b.saturating_sub(*a) == 1 => Ok(items.next()),
-                _ => Err(Error::new(
-                    ErrorKind::TypeMismatch,
+                _ => Err(Error::type_mismatch(
                     "lists of several values, read as optional values",
                 )),
             })
@@ -603,7 +602,7 @@ impl<T: Element> Element for Option<T> {
     }
     fn from_value(value: &Value) -> Result<Self> {
         let list = matches!(value, Value::Null | Value::List(_) | Value::Array(_));
-        if !list && T::field_type().levels() == 0 {
+        if !list {
             return T::from_value(value).map(Some);
         }
         match items(value)?.as_slice() {
@@ -911,10 +910,9 @@ pub fn records(column: Column, class: &str) -> Result<Records> {
     match column {
         Column::Objects(values) => Ok(Records::Values(values)),
         // A row's columns are in a record of no name.
-        Column::Struct { name, .. } if !name.is_empty() && name != class => Err(Error::new(
-            ErrorKind::ClassMismatch,
-            format!("the field is a {name}, not a {class}"),
-        )),
+        Column::Struct { name, .. } if !name.is_empty() && name != class => Err(
+            Error::class_mismatch(format!("the field is a {name}, not a {class}")),
+        ),
         Column::Struct { len, fields, .. } => Ok(Records::Fields(Fields {
             class: class.to_owned(),
             len,
@@ -966,7 +964,7 @@ impl Fields {
         };
         let (name, column) = self.columns.swap_remove(at);
         let values = T::from_column(column)
-            .map_err(|e| Error::new(e.kind(), format!("member {name} of {}: {e}", self.class)))?;
+            .map_err(|e| e.with_context(Context::member(name, self.class.as_str())))?;
         Ok(values.into_iter())
     }
 }
@@ -1024,9 +1022,7 @@ macro_rules! tuple_elements {
                 let mut fields = fields.into_iter();
                 $(
                     let (_, column) = fields.next().ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::TypeMismatch,
-                            concat!("a tuple without a member ", stringify!($i)),
+                        Error::type_mismatch(concat!("a tuple without a member ", stringify!($i)),
                         )
                     })?;
                     let mut $t = $t::from_column(column)?.into_iter();
@@ -1293,19 +1289,15 @@ pub(crate) fn named_fields<R: Row>(names: Option<Vec<String>>) -> Result<Vec<Row
             }
         }
         Some(names) => {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                format!(
-                    "a row of {} fields needs {} names, not {}",
-                    fields.len(),
-                    fields.len(),
-                    names.len()
-                ),
-            ));
+            return Err(Error::invalid_input(format!(
+                "a row of {} fields needs {} names, not {}",
+                fields.len(),
+                fields.len(),
+                names.len()
+            )));
         }
         None if fields.iter().any(|f| f.name.is_empty()) => {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+            return Err(Error::invalid_input(
                 "a tuple row needs names: `TreeOptions::column_names` or `RNTupleOptions::column_names`",
             ));
         }
@@ -1359,18 +1351,18 @@ pub mod __private {
     pub use crate::streamer::value::{DynObject, Value};
     pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 
-    use super::{Error, ErrorKind, class, mismatch};
+    use super::{Context, Error, class, mismatch};
     use crate::streamer::StreamerSet;
 
     /// The descriptions an object is written with: none for a struct that
     /// is not a class.
     #[derive(Debug)]
-    pub struct Descriptions(Option<Arc<StreamerSet>>);
+    pub struct Descriptions(Result<Arc<StreamerSet>, Arc<str>>);
 
     /// The descriptions of `T` and of the classes it contains.
     #[must_use]
     pub fn descriptions<T: Element>() -> Descriptions {
-        Descriptions(class::descriptions(&T::field_type()).ok())
+        Descriptions(class::descriptions(&T::field_type()).map_err(|e| e.to_string().into()))
     }
 
     /// A new object of a class, to fill member by member.
@@ -1388,8 +1380,9 @@ pub mod __private {
 
     /// Marks the object as described by `d`, for writing.
     pub fn attach(object: &mut DynObject, d: &Descriptions) {
-        if let Some(set) = &d.0 {
-            object.set_source(Arc::clone(set));
+        match &d.0 {
+            Ok(set) => object.set_source(Arc::clone(set)),
+            Err(why) => object.set_undescribed(Arc::clone(why)),
         }
     }
 
@@ -1402,10 +1395,10 @@ pub mod __private {
         if object.class() == class {
             Ok(())
         } else {
-            Err(Error::new(
-                ErrorKind::ClassMismatch,
-                format!("the object is a {}, not a {class}", object.class()),
-            ))
+            Err(Error::class_mismatch(format!(
+                "the object is a {}, not a {class}",
+                object.class()
+            )))
         }
     }
 
@@ -1434,12 +1427,8 @@ pub mod __private {
             .find_map(|n| object.own_members().iter().find(|(m, _)| m == n));
         match found {
             None => Ok(missing()),
-            Some((name, value)) => T::from_value(value).map_err(|e| {
-                Error::new(
-                    e.kind(),
-                    format!("member {name} of {}: {e}", object.class()),
-                )
-            }),
+            Some((name, value)) => T::from_value(value)
+                .map_err(|e| e.with_context(Context::member(name, object.class()))),
         }
     }
 
@@ -1517,18 +1506,13 @@ pub mod __private {
         if let (FieldType::Scalar(wanted), Column::Values(found)) = (T::field_type(), &column)
             && wanted != found.scalar()
         {
-            return Err(Error::new(
-                ErrorKind::TypeMismatch,
-                format!(
-                    "the variant holds {}, where the enum has {}",
-                    found.type_name(),
-                    T::field_type()
-                ),
-            ));
+            return Err(Error::type_mismatch(format!(
+                "the variant holds {}, where the enum has {}",
+                found.type_name(),
+                T::field_type()
+            )));
         }
-        T::from_column(column)
-            .map(Vec::into_iter)
-            .map_err(|e| Error::new(ErrorKind::TypeMismatch, e.to_string()))
+        T::from_column(column).map(Vec::into_iter)
     }
 
     /// The error for an entry whose tag no variant of the enum stands for.
@@ -1542,7 +1526,7 @@ pub mod __private {
                 tag - 1
             )
         };
-        Error::new(ErrorKind::TypeMismatch, message)
+        Error::type_mismatch(message)
     }
 
     /// The error for a value read as an enum.

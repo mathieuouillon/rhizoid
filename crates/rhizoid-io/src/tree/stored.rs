@@ -1,0 +1,211 @@
+//! What a tree's object, and those of its branches and leaves, hold: their
+//! members by name, zero or empty for what is not there, as an older version
+//! of ROOT wrote them; and the baskets and clusters they list. For those that
+//! rewrite such objects: extension, merging. Reading checks each member
+//! (`Branch::from_dyn`).
+
+use crate::core::error::{Error, Result};
+use crate::streamer::{DynObject, Value};
+use crate::write::BasketRecord;
+
+/// The fewest slots ROOT gives a branch's table of baskets.
+const MIN_MAX_BASKETS: usize = 10;
+
+/// An integer member.
+pub(crate) fn int(o: &DynObject, member: &str) -> i64 {
+    o.get(member).and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// A string member.
+pub(crate) fn text<'o>(o: &'o DynObject, member: &str) -> &'o str {
+    o.get(member).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// A member that is an array of integers.
+pub(crate) fn ints(o: &DynObject, member: &str) -> Vec<i64> {
+    let values = o.get(member).and_then(Value::as_array);
+    values.map_or_else(Vec::new, |a| {
+        (0..a.len())
+            .filter_map(|i| a.get(i).and_then(|v| v.as_i64()))
+            .collect()
+    })
+}
+
+/// What a member that is a list, or an array of objects, holds.
+pub(crate) fn items<'o>(o: &'o DynObject, member: &str) -> &'o [Value] {
+    o.get(member)
+        .and_then(Value::as_object)
+        .and_then(|list| list.get("fObjects"))
+        .and_then(Value::as_list)
+        .unwrap_or_default()
+}
+
+/// The objects among them.
+pub(crate) fn objects<'o>(
+    o: &'o DynObject,
+    member: &str,
+) -> impl Iterator<Item = &'o DynObject> + use<'o> {
+    items(o, member).iter().filter_map(Value::as_object)
+}
+
+/// A `TObjArray`.
+pub(crate) fn obj_array(bits: u32, objects: Vec<Value>) -> DynObject {
+    DynObject::new("TObjArray")
+        .with("fUniqueID", 0u32)
+        .with("fBits", bits)
+        .with("fName", "")
+        .with("fLowerBound", 0i32)
+        .with("fObjects", Value::List(objects))
+}
+
+/// The I/O features of what is written here: none.
+pub(crate) fn io_features() -> DynObject {
+    DynObject::new("ROOT::TIOFeatures").with("fIOBits", 0u8)
+}
+
+/// A basket on disk, as a branch lists it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoredBasket {
+    pub(crate) nbytes: i32,
+    /// Its first entry.
+    pub(crate) entry: i64,
+    pub(crate) seek: i64,
+}
+
+impl StoredBasket {
+    /// The basket just written, from entry `entry` on.
+    pub(crate) fn new(record: &BasketRecord, entry: i64) -> Result<Self> {
+        Ok(Self {
+            nbytes: i32::try_from(record.nbytes)
+                .map_err(|_| Error::limit_exceeded("basket too large"))?,
+            entry,
+            seek: i64::try_from(record.seek)
+                .map_err(|_| Error::limit_exceeded("file too large"))?,
+        })
+    }
+}
+
+/// The baskets on disk that a branch lists.
+pub(crate) fn stored_baskets(branch: &DynObject) -> Result<Vec<StoredBasket>> {
+    let n = usize::try_from(int(branch, "fWriteBasket")).unwrap_or(0);
+    let malformed = |what: &str| {
+        let name = text(branch, "fName");
+        Error::malformed(format!("branch `{name}`: {what}"))
+    };
+    let table = |member: &str| {
+        let mut table = ints(branch, member);
+        if table.len() < n {
+            return Err(malformed("basket tables too short"));
+        }
+        table.truncate(n);
+        Ok(table)
+    };
+    let (sizes, entries, seeks) = (
+        table("fBasketBytes")?,
+        table("fBasketEntry")?,
+        table("fBasketSeek")?,
+    );
+    sizes
+        .into_iter()
+        .zip(entries)
+        .zip(seeks)
+        .map(|((nbytes, entry), seek)| {
+            Ok(StoredBasket {
+                nbytes: i32::try_from(nbytes).map_err(|_| malformed("basket size"))?,
+                entry,
+                seek,
+            })
+        })
+        .collect()
+}
+
+/// The tables of a branch's baskets (`fBasketBytes`, `fBasketEntry`,
+/// `fBasketSeek`), with the slots ROOT gives them. Where the next basket
+/// starts is `end`, for a branch that has entries.
+pub(crate) fn basket_tables(
+    baskets: &[StoredBasket],
+    end: Option<i64>,
+) -> (Vec<i32>, Vec<i64>, Vec<i64>) {
+    let slots = (baskets.len() + 1).max(MIN_MAX_BASKETS);
+    let mut bytes: Vec<i32> = baskets.iter().map(|b| b.nbytes).collect();
+    let mut entries: Vec<i64> = baskets.iter().map(|b| b.entry).collect();
+    let mut seeks: Vec<i64> = baskets.iter().map(|b| b.seek).collect();
+    entries.extend(end);
+    bytes.resize(slots, 0);
+    entries.resize(slots, 0);
+    seeks.resize(slots, 0);
+    (bytes, entries, seeks)
+}
+
+/// Checks that a branch has as many entries as its tree, all of them in
+/// baskets on disk and in this file, so that others can follow them. Returns
+/// those.
+pub(crate) fn check_whole(branch: &DynObject, entries: i64) -> Result<Vec<StoredBasket>> {
+    let name = text(branch, "fName");
+    if !text(branch, "fFileName").is_empty() {
+        return Err(Error::unsupported(format!(
+            "branch `{name}` has its baskets in another file"
+        )));
+    }
+    if items(branch, "fBaskets").iter().any(|b| !b.is_null()) {
+        return Err(Error::unsupported(format!(
+            "branch `{name}` keeps a basket in the tree's object, which was saved before the \
+             basket was written: read the tree and write it as a new one first"
+        )));
+    }
+    let baskets = stored_baskets(branch)?;
+    // A branch that only holds others may say what it will of entries.
+    let holds = objects(branch, "fBranches").next().is_some();
+    let counted = branch.get("fEntries").and_then(Value::as_i64);
+    if (!baskets.is_empty() || !holds) && counted != Some(entries) {
+        return Err(Error::unsupported(format!(
+            "branch `{name}` has {} entries of the tree's {entries}",
+            int(branch, "fEntries")
+        )));
+    }
+    Ok(baskets)
+}
+
+/// The same, of a branch and those in it.
+pub(crate) fn check_all_whole(branch: &DynObject, entries: i64) -> Result<()> {
+    check_whole(branch, entries)?;
+    objects(branch, "fBranches").try_for_each(|inner| check_all_whole(inner, entries))
+}
+
+/// The ranges of clusters a tree lists: the last entry of each, and how many
+/// a cluster of it has.
+///
+/// `Malformed` for clusters past its entries.
+pub(crate) fn stored_ranges(tree: &DynObject) -> Result<Vec<(i64, i64)>> {
+    let n = usize::try_from(int(tree, "fNClusterRange")).unwrap_or(0);
+    let ranges: Vec<(i64, i64)> = ints(tree, "fClusterRangeEnd")
+        .into_iter()
+        .zip(ints(tree, "fClusterSize"))
+        .take(n)
+        .collect();
+    let in_tree = |&(end, size): &(i64, i64)| end < int(tree, "fEntries") && size >= 0;
+    if !ranges.iter().all(in_tree) {
+        return Err(Error::malformed(format!(
+            "tree `{}` has clusters past its entries",
+            text(tree, "fName")
+        )));
+    }
+    Ok(ranges)
+}
+
+/// The same, with the clusters after them as one more range.
+pub(crate) fn cluster_ranges(tree: &DynObject) -> Result<Vec<(i64, i64)>> {
+    let entries = int(tree, "fEntries");
+    let mut ranges = stored_ranges(tree)?;
+    let start = ranges.last().map_or(0, |&(end, _)| end.saturating_add(1));
+    if start < entries {
+        let auto = int(tree, "fAutoFlush");
+        let size = if auto > 0 {
+            auto
+        } else {
+            entries.saturating_sub(start)
+        };
+        ranges.push((entries.saturating_sub(1), size));
+    }
+    Ok(ranges)
+}

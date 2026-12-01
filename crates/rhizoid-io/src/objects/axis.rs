@@ -1,6 +1,6 @@
 //! [`Axis`]: ROOT's `TAxis`.
 
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::{DynObject, FromDyn, RootClass, Scalars, ToDyn, Value};
 
 /// A histogram axis: uniform or variable bins, plus under- and overflow.
@@ -31,10 +31,9 @@ impl Axis {
         // ROOT stores the bin count as an `i32`.
         let too_many = i32::try_from(nbins).is_err();
         if nbins == 0 || too_many || !(min.is_finite() && max.is_finite() && min < max) {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                format!("invalid axis: {nbins} bins over [{min}, {max})"),
-            ));
+            return Err(Error::invalid_input(format!(
+                "invalid axis: {nbins} bins over [{min}, {max})"
+            )));
         }
         Ok(Self {
             name: String::new(),
@@ -59,13 +58,12 @@ impl Axis {
             && edges.iter().all(|e| e.is_finite())
             && edges.windows(2).all(|w| matches!(w, [a, b] if a < b));
         let (Some(&min), Some(&max), true) = (edges.first(), edges.last(), ok) else {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+            return Err(Error::invalid_input(
                 "axis edges must be at least two finite, strictly increasing values",
             ));
         };
-        let nbins = u32::try_from(edges.len() - 1)
-            .map_err(|_| Error::new(ErrorKind::InvalidInput, "too many bins"))?;
+        let nbins =
+            u32::try_from(edges.len() - 1).map_err(|_| Error::limit_exceeded("too many bins"))?;
         Ok(Self {
             bins: edges.to_vec(),
             ..Self::uniform(nbins, min, max)?
@@ -136,10 +134,10 @@ impl Axis {
     /// `InvalidInput` for a bin the axis does not have.
     pub fn set_label(&mut self, bin: u32, label: impl Into<String>) -> Result<()> {
         if bin == 0 || bin > self.nbins {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                format!("no bin {bin} to label, of {}", self.nbins),
-            ));
+            return Err(Error::invalid_input(format!(
+                "no bin {bin} to label, of {}",
+                self.nbins
+            )));
         }
         self.labels.retain(|(b, _)| *b != bin);
         let label = label.into();
@@ -304,6 +302,7 @@ fn label_list(labels: &[(u32, String)]) -> DynObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
 
     #[test]
     fn uniform_axes_refuse_what_root_cannot_store() {

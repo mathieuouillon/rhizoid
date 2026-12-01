@@ -204,10 +204,15 @@ fn compare(
     r: &Root,
 ) {
     // Made after its tree was filled (`tests/gaps.rs`): ROOT has an error, and
-    // the values it read last.
-    if (name, tree, branch) == ("root_gaps.root", "gap", "late") {
-        let kind = "entries in no basket".to_owned();
-        *tally.skipped.entry(kind).or_default() += 1;
+    // the values it read last. And what it needs a dictionary for, and misreads
+    // without (`tests/odd.rs`).
+    let why = match (name, tree, branch) {
+        ("root_gaps.root", "gap", "late") => Some("entries in no basket"),
+        ("root_odd_objects.root", "pointers", _) => Some("arrays behind pointers"),
+        _ => None,
+    };
+    if let Some(why) = why {
+        *tally.skipped.entry(why.to_owned()).or_default() += 1;
         return;
     }
     let id = format!("{name}: {tree}/{branch}");

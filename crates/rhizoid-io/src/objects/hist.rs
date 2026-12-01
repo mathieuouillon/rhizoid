@@ -9,7 +9,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use crate::columnar::NativeType;
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::streamer::{DynObject, FromDyn, RootClass, Scalars, ToDyn, Value};
 
 use super::axis::Axis;
@@ -285,13 +285,10 @@ impl<T: Cell> Core<T> {
             if obj.class() == class {
                 return array.mismatch("the class's cell array");
             }
-            Error::new(
-                ErrorKind::ClassMismatch,
-                format!(
-                    "the object is a {}, whose cells do not all fit a {class}",
-                    obj.class()
-                ),
-            )
+            Error::class_mismatch(format!(
+                "the object is a {}, whose cells do not all fit a {class}",
+                obj.class()
+            ))
         })?;
         let mut stats = HistStats {
             entries: obj.f64("fEntries")?,
@@ -413,10 +410,9 @@ pub(crate) fn check_len(what: &str, got: usize, cells: usize, may_be_empty: bool
     if got == cells || (may_be_empty && got == 0) {
         Ok(())
     } else {
-        Err(Error::new(
-            ErrorKind::InvalidInput,
-            format!("{got} {what} for {cells} cells (with under- and overflow)"),
-        ))
+        Err(Error::invalid_input(format!(
+            "{got} {what} for {cells} cells (with under- and overflow)"
+        )))
     }
 }
 
@@ -741,10 +737,10 @@ impl FromDyn for Box<dyn Histogram> {
             )*};
         }
         of!(i8, i16, i32, i64, f32, f64);
-        Err(Error::new(
-            ErrorKind::ClassMismatch,
-            format!("the object is a {}, not a histogram", obj.class()),
-        ))
+        Err(Error::class_mismatch(format!(
+            "the object is a {}, not a histogram",
+            obj.class()
+        )))
     }
 }
 
@@ -802,6 +798,7 @@ dims!(Hist1 = 1, Hist2 = 2, Hist3 = 3);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
 
     #[test]
     fn cells_are_stored_with_flow_x_fastest() {

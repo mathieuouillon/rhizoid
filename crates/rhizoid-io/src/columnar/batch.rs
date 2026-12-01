@@ -3,7 +3,7 @@
 use core::ops::Range;
 
 use super::{Column, ColumnType};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result, ResultExt};
 use crate::core::names::instead;
 
 /// The columns of one batch of entries.
@@ -46,19 +46,13 @@ impl Batch {
         let entries = columns.first().map_or(0, |(_, c)| c.len());
         for (i, (name, column)) in columns.iter().enumerate() {
             if column.len() != entries {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    format!(
-                        "column `{name}` has {} entries, the first has {entries}",
-                        column.len()
-                    ),
-                ));
+                return Err(Error::invalid_input(format!(
+                    "column `{name}` has {} entries, the first has {entries}",
+                    column.len()
+                )));
             }
             if columns.iter().take(i).any(|(n, _)| n == name) {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("two columns named `{name}`"),
-                ));
+                return Err(Error::invalid_input(format!("two columns named `{name}`")));
             }
         }
         let entries = u64::try_from(entries).unwrap_or(u64::MAX);
@@ -126,24 +120,14 @@ impl Batch {
     }
 
     fn no_column(&self, name: &str) -> Error {
-        Error::new(
-            ErrorKind::NotFound,
-            format!(
-                "the batch has no column `{name}`{}",
-                instead(name, self.columns.iter().map(|(n, _)| n.as_str()))
-            ),
-        )
+        Error::not_found(format!(
+            "the batch has no column `{name}`{}",
+            instead(name, self.columns.iter().map(|(n, _)| n.as_str()))
+        ))
     }
 }
 
 /// A column as `T`; the error of one of another type names it.
 fn named<T: ColumnType>(name: &str, column: Column) -> Result<T::Output> {
-    T::from_column(column).map_err(|e| match e.kind() {
-        ErrorKind::TypeMismatch => {
-            let what = e.to_string();
-            let what = what.strip_prefix("the column ").unwrap_or(&what).to_owned();
-            Error::new(ErrorKind::TypeMismatch, format!("column `{name}` {what}"))
-        }
-        _ => e,
-    })
+    T::from_column(column).context(Context::Column(name.to_owned()))
 }

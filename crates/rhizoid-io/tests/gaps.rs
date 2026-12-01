@@ -12,6 +12,7 @@ use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, FileWriter, IfExists, Root};
 
 const GAPS: &[u8] = include_bytes!("data/root_gaps.root");
+const CYCLES: &[u8] = include_bytes!("data/root_cycles.root");
 const DIRS: &[u8] = include_bytes!("data/root_dirs.root");
 const LEAVES: &[u8] = include_bytes!("data/root_odd_leaves.root");
 const CLUSTERS: &[u8] = include_bytes!("data/fuzz/tree-clusters-past-the-baskets.bin");
@@ -260,4 +261,830 @@ fn children_do_not_keep_files_locked() {
         done.store(true, Ordering::Relaxed);
         written.expect("written");
     });
+}
+
+#[derive(Root, Clone, Copy)]
+struct Run {
+    run: i32,
+}
+
+/// The kind of the error of an update of `path`.
+fn refused(
+    path: &Path,
+    body: impl FnOnce(&FileWriter) -> rhizoid_io::Result<()>,
+) -> (ErrorKind, String) {
+    let before = std::fs::read(path).expect("file");
+    let e = rhizoid_io::update(path, body).expect_err("refused");
+    assert_eq!(std::fs::read(path).expect("file"), before);
+    (e.kind(), e.to_string())
+}
+
+/// A tree, one in a directory, and an `RNTuple`, of one entry each.
+fn written(path: &Path) {
+    rhizoid_io::create(path, |f| {
+        for name in ["t", "d/t"] {
+            let mut t = f.tree::<Run>(name)?;
+            t.fill(Run { run: 1 })?;
+            t.finish()?;
+        }
+        let mut n = f.rntuple::<Run>("n")?;
+        n.fill(Run { run: 1 })?;
+        n.finish()
+    })
+    .expect("written");
+}
+
+/// A name is taken from when its writer is opened, and given back when it is
+/// finished: what two writers, or a writer and a removal, would do to one
+/// tree was lost.
+#[test]
+fn names_being_written_are_taken() {
+    use rhizoid_io::ntuple::RNTupleOptions;
+    let dir = Dir::new("open");
+    let path = dir.0.join("f.root");
+    written(&path);
+    let taken = |body: fn(&FileWriter) -> rhizoid_io::Result<()>| refused(&path, body);
+    for (body, kind) in [
+        (
+            (|f| {
+                let _t = f.tree_with::<Run>("t", TreeOptions::new().if_exists(IfExists::Extend))?;
+                f.remove("t")
+            }) as fn(&FileWriter) -> rhizoid_io::Result<()>,
+            ErrorKind::InvalidInput,
+        ),
+        (
+            |f| {
+                let how = RNTupleOptions::new().if_exists(IfExists::Extend);
+                drop(f.rntuple_with::<Run>("n", how)?);
+                f.remove("n")
+            },
+            ErrorKind::InvalidInput,
+        ),
+        (
+            |f| {
+                let _t =
+                    f.tree_with::<Run>("d/t", TreeOptions::new().if_exists(IfExists::Extend))?;
+                f.remove("d")
+            },
+            ErrorKind::InvalidInput,
+        ),
+        (
+            |f| {
+                let how = || TreeOptions::new().if_exists(IfExists::Extend);
+                let _t = f.tree_with::<Run>("t", how())?;
+                f.tree_with::<Run>("t", how()).map(drop)
+            },
+            ErrorKind::AlreadyExists,
+        ),
+        (
+            |f| {
+                let _t = f.tree::<Run>("new")?;
+                f.rntuple::<Run>("new").map(drop)
+            },
+            ErrorKind::AlreadyExists,
+        ),
+        (
+            |f| {
+                drop(f.tree::<Run>("new")?);
+                f.put("new", &Named::new("new", ""))
+            },
+            ErrorKind::AlreadyExists,
+        ),
+        (
+            |f| {
+                let _t = f.tree::<Run>("new")?;
+                f.mkdir("new").map(drop)
+            },
+            ErrorKind::AlreadyExists,
+        ),
+        // A directory behind an object of its name is out of reach.
+        (
+            |f| f.put("d", &Named::new("d", "")),
+            ErrorKind::AlreadyExists,
+        ),
+    ] {
+        assert_eq!(taken(body).0, kind);
+    }
+}
+
+/// One after the other, both are written.
+#[test]
+fn names_are_given_back() {
+    use rhizoid_io::ntuple::RNTupleOptions;
+    let dir = Dir::new("back");
+    let path = dir.0.join("f.root");
+    written(&path);
+    rhizoid_io::update(&path, |f| {
+        let mut t = f.tree_with::<Run>("t", TreeOptions::new().if_exists(IfExists::Extend))?;
+        t.fill(Run { run: 2 })?;
+        t.finish()?;
+        let mut n =
+            f.rntuple_with::<Run>("n", RNTupleOptions::new().if_exists(IfExists::Extend))?;
+        n.fill(Run { run: 2 })?;
+        n.finish()
+    })
+    .expect("extended");
+    let file = File::open(&path).expect("file");
+    assert_eq!(
+        file.tree("t")
+            .expect("t")
+            .read("run", ..)
+            .expect("run")
+            .len(),
+        2
+    );
+    assert_eq!(
+        file.rntuple("n")
+            .expect("n")
+            .read("run", ..)
+            .expect("run")
+            .len(),
+        2
+    );
+}
+
+/// What is there is not extended for one of several reasons: the message
+/// says which.
+#[test]
+fn extensions_that_cannot_be_say_why() {
+    let dir = Dir::new("why");
+    let path = dir.0.join("f.root");
+    rhizoid_io::create(&path, |f| {
+        f.tree::<Run>("t")?.finish()?;
+        f.rntuple::<Run>("n")?.finish()
+    })
+    .expect("written");
+    let how = |how| TreeOptions::new().if_exists(how);
+    let (kind, message) = refused(&path, |f| f.tree::<Run>("t").map(drop));
+    assert!(
+        kind == ErrorKind::AlreadyExists && message.contains("`if_exists`"),
+        "{message}"
+    );
+    let (_, message) = refused(&path, |f| {
+        f.tree::<Run>("new")?.finish()?;
+        f.tree_with::<Run>("new", how(IfExists::Extend)).map(drop)
+    });
+    assert!(message.contains("another update"), "{message}");
+    let (_, message) = refused(&path, |f| {
+        f.tree_with::<Run>("n", how(IfExists::Extend)).map(drop)
+    });
+    assert!(message.contains("not a TTree"), "{message}");
+    let (kind, message) = refused(&path, |f| {
+        f.tree_with::<Run>("tt", how(IfExists::AddBranches))
+            .map(drop)
+    });
+    assert!(
+        kind == ErrorKind::NotFound && message.contains("did you mean `t`"),
+        "{message}"
+    );
+}
+
+/// A file that was not closed is read, and nothing else.
+#[test]
+fn files_not_closed_are_not_rewritten() {
+    let dir = Dir::new("unclosed");
+    let path = dir.0.join("f.root");
+    let f = FileWriter::create(&path).expect("create");
+    f.put("n", &Named::new("n", "t")).expect("put");
+    drop(f);
+    assert_eq!(keys(&path), ["n"]);
+    let to = dir.0.join("to.root");
+    let (kind, message) = refused(&path, |_| Ok(()));
+    assert!(
+        kind == ErrorKind::Unsupported && message.contains("not closed"),
+        "{message}"
+    );
+    for e in [
+        rhizoid_io::compact(&path, &to).expect_err("refused"),
+        rhizoid_io::merge([&path], &to).expect_err("refused"),
+    ] {
+        assert!(e.to_string().contains("not closed"), "{e}");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+}
+
+/// Clusters past the entries: extending them overflowed.
+#[test]
+fn clusters_past_the_entries_are_not_extended() {
+    let dir = Dir::new("range");
+    let path = dir.0.join("f.root");
+    let plain = rhizoid_io::WriteOptions::new().compression(rhizoid_io::Compression::NONE);
+    let f = plain.create(&path).expect("create");
+    f.tree::<Run>("t").expect("t").finish().expect("finish");
+    f.finish().expect("close");
+    let extend = |path: &Path| {
+        rhizoid_io::update(path, |f| {
+            let mut t = f.tree_with::<Run>("t", TreeOptions::new().if_exists(IfExists::Extend))?;
+            for run in 0..77 {
+                t.fill(Run { run })?;
+            }
+            t.finish()
+        })
+    };
+    extend(&path).expect("extended");
+    extend(&path).expect("extended");
+    // The end of the first range of clusters, 76, then its size, 77.
+    let mut bytes = std::fs::read(&path).expect("file");
+    let ends = [76_i64.to_be_bytes(), 153_i64.to_be_bytes()].concat();
+    let at = bytes.windows(16).rposition(|w| w == ends);
+    let at = at.unwrap_or_else(|| {
+        bytes
+            .windows(8)
+            .rposition(|w| w == 76_i64.to_be_bytes())
+            .expect("a range")
+    });
+    bytes[at..at + 8].copy_from_slice(&i64::MAX.to_be_bytes());
+    std::fs::write(&path, &bytes).expect("file");
+    assert_eq!(kind(extend(&path)), ErrorKind::Malformed);
+}
+
+/// A directory that was removed is made again by what is written into it
+/// then, and not by what still has it: that was lost.
+#[test]
+fn removed_directories_are_gone() {
+    let dir = Dir::new("gone");
+    let path = dir.0.join("f.root");
+    let named = |name: &str| Named::new(name, "");
+    let all = |path: &Path| -> Vec<String> {
+        let file = File::open(path).expect("file");
+        assert!(file.check().expect("check").is_ok());
+        let mut out = Vec::new();
+        for d in file.root().walk() {
+            let d = d.expect("a directory");
+            out.extend(d.keys().map(|k| format!("{}/{}", d.path(), k.name())));
+        }
+        out
+    };
+    rhizoid_io::create(&path, |f| {
+        f.put("d/e/h", &named("h"))?;
+        f.remove("d")?;
+        f.put("d/k", &named("k"))
+    })
+    .expect("written");
+    assert_eq!(all(&path), ["/d", "d/k"]);
+    rhizoid_io::update(&path, |f| {
+        f.put("w/h", &named("h"))?;
+        f.remove("w")?;
+        f.put("w/k", &named("k"))?;
+        f.remove("d")?;
+        f.put("d/l", &named("l"))
+    })
+    .expect("updated");
+    assert_eq!(all(&path), ["/w", "/d", "w/k", "d/l"]);
+    // What has it is told.
+    let (kind, message) = refused(&path, |f| {
+        let d = f.mkdir("new/in")?;
+        f.remove("new")?;
+        d.put("k", &Named::new("k", ""))
+    });
+    assert!(
+        kind == ErrorKind::InvalidInput && message.contains("removed"),
+        "{message}"
+    );
+    // What failed, or only looked, did not write.
+    rhizoid_io::update(&path, |f| {
+        assert!(f.remove("d/nope").is_err() && f.remove("d/l;7").is_err());
+        f.mkdir("w").map(drop)?;
+        f.remove("w")?;
+        f.remove("d")
+    })
+    .expect("removed");
+    assert_eq!(all(&path), [] as [String; 0]);
+}
+
+/// No directory is made for what is refused.
+#[test]
+fn refused_names_make_no_directory() {
+    let dir = Dir::new("none");
+    let path = dir.note("n");
+    rhizoid_io::update(&path, |f| {
+        let add = TreeOptions::new().if_exists(IfExists::AddBranches);
+        assert!(f.tree_with::<Run>("a/t", add).is_err());
+        assert!(f.put("b/x;1", &Named::new("x", "")).is_err());
+        f.put("m", &Named::new("m", ""))
+    })
+    .expect("updated");
+    assert_eq!(keys(&path), ["n", "m"]);
+    let (kind, _) = refused(&path, |f| {
+        let add = rhizoid_io::ntuple::RNTupleOptions::new().if_exists(IfExists::AddBranches);
+        f.rntuple_with::<Run>("new", add).map(drop)
+    });
+    assert_eq!(kind, ErrorKind::Unsupported);
+    let (_, message) = refused(&path, |f| f.remove("n;3"));
+    assert!(message.contains("no cycle 3 of `n`"), "{message}");
+}
+
+/// A sink of which one write fails.
+#[derive(Clone)]
+struct Failing {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    left: std::sync::Arc<std::sync::atomic::AtomicI32>,
+}
+
+impl rhizoid_io::WriteAt for Failing {
+    fn write_all_at(&mut self, at: rhizoid_io::FileOffset, b: &[u8]) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.left.fetch_sub(1, Ordering::Relaxed) == 0 {
+            return Err(std::io::Error::other("full"));
+        }
+        self.bytes.lock().expect("bytes").write_all_at(at, b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn sync(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A writer that lost a cluster does not finish: it was as if it had not.
+#[test]
+fn writers_that_failed_do_not_finish() {
+    #[derive(Root)]
+    struct Two {
+        x: i32,
+        y: f64,
+    }
+    let mut failed = 0;
+    for at in 0..40 {
+        for (ntuple, dropped) in [(false, false), (true, false), (false, true), (true, true)] {
+            let sink = Failing {
+                bytes: std::sync::Arc::default(),
+                left: std::sync::Arc::new(at.into()),
+            };
+            let Ok(f) = FileWriter::to_sink(Box::new(sink.clone()), "f.root") else {
+                continue;
+            };
+            let rows = (0..6).map(|x| Two { x, y: f64::from(x) });
+            let mut lost = false;
+            let finished = if ntuple {
+                let options = rhizoid_io::ntuple::RNTupleOptions::new().cluster_bytes(24);
+                let Ok(mut w) = f.rntuple_with::<Two>("t", options) else {
+                    continue;
+                };
+                rows.for_each(|row| lost |= w.fill(row).is_err());
+                if dropped {
+                    drop(w);
+                    Ok(())
+                } else {
+                    w.finish()
+                }
+            } else {
+                let Ok(mut w) = f.tree_with::<Two>("t", TreeOptions::new().cluster_entries(2))
+                else {
+                    continue;
+                };
+                rows.for_each(|row| lost |= w.fill(row).is_err());
+                if dropped {
+                    drop(w);
+                    Ok(())
+                } else {
+                    w.finish()
+                }
+            };
+            let closed = f.finish();
+            failed += usize::from(lost);
+            if lost {
+                assert!(
+                    finished.is_err() || closed.is_err(),
+                    "{at} {ntuple} {dropped}"
+                );
+            }
+        }
+    }
+    assert!(failed > 10, "{failed}");
+}
+
+/// Only the keys are damaged: what the records say is copied.
+#[test]
+fn files_with_damaged_keys_are_copied() {
+    let dir = Dir::new("keys");
+    let path = dir.0.join("f.root");
+    written(&path);
+    let mut bytes = std::fs::read(&path).expect("file");
+    let name_len = u32::from_be_bytes(bytes[28..32].try_into().expect("fNbytesName"));
+    // The root directory's fSeekKeys, the last of its three places.
+    let at = 100 + usize::try_from(name_len).expect("small") + 2 + 4 + 4 + 4 + 4 + 4 + 4;
+    bytes[at..at + 4].copy_from_slice(&0x7FFF_0000_u32.to_be_bytes());
+    std::fs::write(&path, &bytes).expect("file");
+    assert_eq!(File::open(&path).expect("file").diagnostics().len(), 1);
+    let to = dir.0.join("to.root");
+    rhizoid_io::compact(&path, &to).expect("compacted");
+    assert_eq!(keys(&to), keys(&path));
+    let e = rhizoid_io::update(&path, |_| Ok::<(), rhizoid_io::Error>(())).expect_err("damaged");
+    assert!(
+        e.to_string().contains("f.root") && std::error::Error::source(&e).is_some(),
+        "{e}"
+    );
+}
+
+/// A class has one layout a version in a file: objects of another one would
+/// read as something else.
+#[test]
+fn a_class_has_one_layout_a_version() {
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "Ev")]
+    struct Old {
+        x: f32,
+        n: i32,
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "Ev")]
+    struct New {
+        x: f32,
+        n: i32,
+        extra: f64,
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "Ev", version = 2)]
+    struct Newer {
+        x: f32,
+        n: i32,
+        extra: f64,
+    }
+    #[derive(Root)]
+    struct Row {
+        evs: Vec<New>,
+    }
+    let dir = Dir::new("layouts");
+    let path = dir.0.join("f.root");
+    let (old, new) = (
+        Old { x: 1.0, n: 2 },
+        New {
+            x: 1.0,
+            n: 2,
+            extra: 3.0,
+        },
+    );
+    let newer = Newer {
+        x: 1.0,
+        n: 2,
+        extra: 3.0,
+    };
+    rhizoid_io::create(&path, |f| f.put("a", &old)).expect("create");
+
+    let e = rhizoid_io::update(&path, |f| f.put("b", &new)).expect_err("another layout");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    let text = e.to_string();
+    assert!(
+        text.contains("no such member in one and `extra: double` in the other"),
+        "{text}"
+    );
+    let (kind_of, _) = refused(&path, |f| f.tree::<Row>("t").map(drop));
+    assert_eq!(kind_of, ErrorKind::Unsupported);
+    let fresh = dir.0.join("fresh.root");
+    let e = rhizoid_io::create(&fresh, |f| {
+        f.put("a", &old)?;
+        f.put("b", &new)
+    });
+    assert_eq!(kind(e), ErrorKind::Unsupported);
+
+    // The same layout, and another version.
+    rhizoid_io::update(&path, |f| {
+        f.put("c", &old)?;
+        f.put("d", &newer)
+    })
+    .expect("update");
+    let file = File::open(&path).expect("open");
+    assert_eq!(file.get::<Old>("c").expect("c"), old);
+    assert_eq!(file.get::<Newer>("d").expect("d"), newer);
+}
+
+mod layouts {
+    pub(crate) mod trk {
+        #[derive(rhizoid_io::Root, Clone, Debug, PartialEq)]
+        pub(crate) struct Wrap {
+            pub(crate) h: Hit,
+        }
+        #[derive(rhizoid_io::Root, Clone, Debug, PartialEq)]
+        pub(crate) struct Hit {
+            pub(crate) id: i32,
+        }
+    }
+    pub(crate) mod cal {
+        #[derive(rhizoid_io::Root, Clone, Debug, PartialEq)]
+        pub(crate) struct Wrap {
+            pub(crate) h: Hit,
+        }
+        #[derive(rhizoid_io::Root, Clone, Debug, PartialEq)]
+        pub(crate) struct Hit {
+            pub(crate) cell: i16,
+            pub(crate) e: f64,
+        }
+    }
+    #[derive(rhizoid_io::Root, Clone, Debug, PartialEq)]
+    #[root(class = "Hit", version = 2)]
+    pub(crate) struct HitV2 {
+        pub(crate) id: i32,
+        pub(crate) t: f32,
+    }
+}
+
+/// Two layouts of a class in one object or one row are refused too, and two
+/// versions in one tree. An `RNTuple` describes its own fields: it may have
+/// what it likes.
+#[test]
+fn a_row_has_one_layout_of_a_class() {
+    use layouts::{HitV2, cal, trk};
+    #[derive(Root, Clone, Debug, PartialEq)]
+    struct Both {
+        a: trk::Hit,
+        b: Vec<cal::Hit>,
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    struct Versions {
+        a: trk::Hit,
+        b: HitV2,
+    }
+    // Alike, but for what is in what they hold.
+    #[derive(Root)]
+    struct Wraps {
+        a: trk::Wrap,
+        b: cal::Wrap,
+    }
+    let dir = Dir::new("row-layouts");
+    let path = dir.0.join("f.root");
+    let both = Both {
+        a: trk::Hit { id: 3 },
+        b: vec![cal::Hit { cell: 4, e: 5.0 }],
+    };
+    let versions = Versions {
+        a: trk::Hit { id: 3 },
+        b: HitV2 { id: 4, t: 5.0 },
+    };
+    rhizoid_io::create(&path, |f| {
+        let e = f.put("o", &both).expect_err("two layouts in an object");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(e.to_string().contains("`id: int` in one"), "{e}");
+        assert_eq!(kind(f.tree::<Both>("t")), ErrorKind::Unsupported);
+        let wraps = Wraps {
+            a: trk::Wrap { h: both.a.clone() },
+            b: cal::Wrap {
+                h: both.b[0].clone(),
+            },
+        };
+        assert_eq!(kind(f.put("o", &wraps)), ErrorKind::Unsupported);
+        assert_eq!(kind(f.tree::<Wraps>("d/t")), ErrorKind::Unsupported);
+        let e = f.tree::<Versions>("t").expect_err("two versions in a tree");
+        assert_eq!(e.object_path(), Some("t"));
+        // An object's parts say their versions.
+        f.put("o", &versions)?;
+        let mut n = f.rntuple::<Both>("n")?;
+        n.fill(&both)?;
+        n.finish()
+    })
+    .expect("create");
+    let file = File::open(&path).expect("open");
+    assert_eq!(file.get::<Versions>("o").expect("o"), versions);
+    let rows = file.rntuple("n").expect("n");
+    let rows: Vec<Both> = rows
+        .rows()
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("read");
+    assert_eq!(rows, [both]);
+}
+
+/// Nor does a tree get a second version of a class in branches added to it.
+#[test]
+fn branches_added_have_the_versions_there_are() {
+    use layouts::{HitV2, trk};
+    #[derive(Root)]
+    struct Old {
+        a: Vec<trk::Hit>,
+    }
+    #[derive(Root)]
+    struct New {
+        b: Vec<HitV2>,
+    }
+    #[derive(Root)]
+    struct Same {
+        b: trk::Hit,
+    }
+    let dir = Dir::new("added-versions");
+    let path = dir.0.join("f.root");
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<Old>("t")?;
+        t.fill(Old {
+            a: vec![trk::Hit { id: 1 }],
+        })?;
+        t.finish()
+    })
+    .expect("create");
+    let add = || TreeOptions::new().if_exists(IfExists::AddBranches);
+    let (kind_of, text) = refused(&path, |f| f.tree_with::<New>("t", add()).map(drop));
+    assert_eq!(kind_of, ErrorKind::Unsupported);
+    assert!(text.contains("versions 1 and 2"), "{text}");
+    rhizoid_io::update(&path, |f| {
+        let mut t = f.tree_with::<Same>("t", add())?;
+        t.fill(Same {
+            b: trk::Hit { id: 2 },
+        })?;
+        t.finish()
+    })
+    .expect("the same version");
+}
+
+/// A field added to the records of an `RNTuple` is what its extension says.
+#[test]
+fn rntuples_say_which_field_is_new() {
+    use layouts::{HitV2, trk};
+    #[derive(Root)]
+    struct Old {
+        hits: Vec<trk::Hit>,
+    }
+    #[derive(Root)]
+    struct New {
+        hits: Vec<HitV2>,
+    }
+    let dir = Dir::new("rntuple-layouts");
+    let path = dir.0.join("f.root");
+    rhizoid_io::create(&path, |f| {
+        let mut n = f.rntuple::<Old>("n")?;
+        n.fill(Old { hits: vec![] })?;
+        n.finish()
+    })
+    .expect("create");
+    let (kind_of, text) = refused(&path, |f| {
+        let options = rhizoid_io::ntuple::RNTupleOptions::new().if_exists(IfExists::Extend);
+        f.rntuple_with::<New>("n", options).map(drop)
+    });
+    assert_eq!(kind_of, ErrorKind::InvalidInput);
+    assert!(text.contains("`t`, float where it has none"), "{text}");
+}
+
+/// The baskets an older cycle of a tree shares with one that was extended, or
+/// given branches, in the same update are not the removal's to free.
+#[test]
+fn removing_a_cycle_keeps_the_tree_that_goes_on_from_it() {
+    #[derive(Root)]
+    struct X {
+        x: i32,
+    }
+    #[derive(Root)]
+    struct Y {
+        y: f64,
+    }
+    let dir = Dir::new("cycles");
+    for (how, total) in [(IfExists::Extend, 160), (IfExists::AddBranches, 150)] {
+        let path = dir.file("f.root", CYCLES);
+        rhizoid_io::update(&path, |f| {
+            let options = TreeOptions::new().if_exists(how);
+            if how == IfExists::Extend {
+                let mut t = f.tree_with::<X>("t", options)?;
+                for x in 150..160 {
+                    t.fill(X { x })?;
+                }
+                t.finish()?;
+            } else {
+                let mut t = f.tree_with::<Y>("t", options)?;
+                for _ in 0..150 {
+                    t.fill(Y { y: 0.5 })?;
+                }
+                t.finish()?;
+            }
+            f.remove("t;1")
+        })
+        .expect("update");
+        // What is freed is written over.
+        rhizoid_io::update(&path, |f| f.put("n", &Named::new("n", "x".repeat(300))))
+            .expect("another");
+        let file = File::open(&path).expect("open");
+        assert!(file.check().expect("check").is_ok());
+        assert!(!file.contains("t;1") && file.contains("t;3"));
+        let tree = file.tree("t").expect("tree");
+        let x = tree.column::<i32>("x").expect("x");
+        let wanted: Vec<i32> = (0..total).collect();
+        assert_eq!(x.read(..).expect("read"), wanted);
+    }
+}
+
+/// What is too large for the format is `LimitExceeded`, wherever it is.
+#[test]
+fn names_too_long_to_write_are_past_the_limit() {
+    let dir = Dir::new("long");
+    for n in [40_000, 70_000] {
+        let long = "n".repeat(n);
+        let fails = |body: &dyn Fn(&FileWriter) -> rhizoid_io::Result<()>| {
+            kind(rhizoid_io::create(dir.0.join("f.root"), body))
+        };
+        let named = Named::new("n", "t");
+        let of: [ErrorKind; 4] = [
+            fails(&|f| f.put(&long, &named)),
+            fails(&|f| f.put("n", &Named::new("n", long.clone()))),
+            fails(&|f| f.mkdir(&long).map(drop)),
+            fails(&|f| {
+                let mut t = f.tree::<Run>(&long)?;
+                t.fill(Run { run: 1 })?;
+                t.finish()
+            }),
+        ];
+        assert_eq!(of, [ErrorKind::LimitExceeded; 4], "{n}");
+    }
+}
+
+/// An error says which file, column, tree and member it is of, once, and
+/// `context` has them all.
+#[test]
+fn errors_say_where() {
+    use rhizoid_io::Context;
+    let dir = Dir::new("where");
+    let path = dir.0.join("f.root");
+    written(&path);
+    let file = File::open(&path).expect("open");
+    let tree = file.tree("d/t").expect("tree");
+    let e = tree.column::<String>("run").expect_err("a number");
+    assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    assert_eq!(e.object_path(), Some("d/t"));
+    assert_eq!(
+        e.to_string(),
+        "the column holds i32, not String (in column `run`, in key `d/t`)"
+    );
+    let e = tree.read("run", 5..9).expect_err("past the end");
+    assert_eq!(e.object_path(), Some("d/t"), "{e}");
+    assert!(e.context().any(|c| *c == Context::Column("run".into())));
+
+    let ntuple = file.rntuple("n").expect("ntuple");
+    let e = ntuple.read("run", 5..9).expect_err("past the end");
+    assert_eq!(e.object_path(), Some("n"), "{e}");
+    assert!(e.context().any(|c| *c == Context::Column("run".into())));
+
+    // Of what is written, too.
+    rhizoid_io::create(dir.0.join("w.root"), |f| {
+        use rhizoid_io::columnar::{Column, FieldType};
+        let fields = [("x", FieldType::of::<i32>())];
+        let text = Column::from(vec![String::from("a")]);
+        for mut w in [
+            f.tree_columns("d/t", &fields)?,
+            f.rntuple_columns("d/n", &fields)?,
+        ] {
+            let e = w.write_columns(&[&text]).expect_err("text");
+            assert!(e.object_path().is_some_and(|p| p.starts_with("d/")), "{e}");
+            assert!(e.context().any(|c| *c == Context::Column("x".into())));
+        }
+        let e = f
+            .mkdir("d")?
+            .put("t", &Named::new("t", "t"))
+            .expect_err("taken");
+        assert_eq!(e.object_path(), Some("d/t"));
+        assert_eq!(e.to_string().matches("d/t").count(), 1, "{e}");
+        Ok::<_, rhizoid_io::Error>(())
+    })
+    .expect("create");
+
+    let missing = dir.0.join("none.root");
+    let e = File::open(&missing).expect_err("no file");
+    let named = Context::File(missing.display().to_string());
+    assert!(e.context().any(|c| *c == named));
+    assert_eq!(e.to_string().matches("none.root").count(), 1, "{e}");
+
+    // What is not a directory.
+    assert_eq!(kind(file.root().subdir("t")), ErrorKind::ClassMismatch);
+    assert_eq!(kind(file.get_dyn("t/x")), ErrorKind::ClassMismatch);
+    let e = file.root().subdir("dd").expect_err("no such directory");
+    assert!(e.to_string().contains("did you mean `d`?"), "{e}");
+
+    let (_, text) = refused(&path, |f| {
+        #[derive(Root)]
+        struct Other {
+            run: f64,
+        }
+        let options = rhizoid_io::ntuple::RNTupleOptions::new().if_exists(IfExists::Extend);
+        f.rntuple_with::<Other>("n", options).map(drop)
+    });
+    assert!(
+        text.contains("`run`, double where it has `run`, std::int32_t"),
+        "{text}"
+    );
+}
+
+/// uproot leaves room after the list of class descriptions in its record:
+/// what is added goes into the list, not after the room.
+#[test]
+fn classes_are_added_to_files_of_uproot() {
+    let dir = Dir::new("uproot");
+    for bytes in [
+        &include_bytes!("data/uproot_hists.root")[..],
+        include_bytes!("data/uproot_rntuple.root"),
+        include_bytes!("data/uproot_trees.root"),
+    ] {
+        let path = dir.file("f.root", bytes);
+        let before = keys(&path);
+        let axis = Axis::uniform(3, 0.0, 1.0).expect("axis");
+        rhizoid_io::update(&path, |f| {
+            f.put("zz_h", &Hist1::<f64>::new("zz_h", "t", axis))?;
+            let mut t = f.tree::<Run>("zz_t")?;
+            t.fill(Run { run: 7 })?;
+            t.finish()
+        })
+        .expect("update");
+        let file = File::open(&path).expect("open");
+        assert_eq!(file.diagnostics(), []);
+        assert_eq!(keys(&path).len(), before.len() + 2);
+        let infos = file.streamer_infos().expect("descriptions");
+        for class in ["TH1D", "TTree"] {
+            assert!(infos.iter().any(|i| i.class_name() == class), "{class}");
+        }
+        assert_eq!(file.tree("zz_t").expect("tree").len(), 1);
+    }
 }

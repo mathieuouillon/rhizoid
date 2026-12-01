@@ -10,7 +10,7 @@ use super::{UpdateOptions, WritableFile, WriteOptions};
 use crate::ColumnWriter;
 use crate::columnar::Batch;
 use crate::columnar::{Column, FieldType};
-use crate::core::error::{Error, Result};
+use crate::core::error::{Context, Error, Result, ResultExt};
 use crate::element::Row;
 use crate::file::File;
 use crate::ntuple::{RNTupleOptions, RNTupleWriter};
@@ -100,7 +100,7 @@ fn with<T>(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_mut()
-        .ok_or_else(|| Error::malformed("file already closed"))?)
+        .ok_or_else(|| Error::invalid_input("the file is closed"))?)
 }
 
 /// The names and the types of a batch's columns.
@@ -108,8 +108,7 @@ fn types_of(batch: &Batch) -> Result<Vec<(&str, FieldType)>> {
     batch
         .columns()
         .map(|(name, column)| {
-            let ty = FieldType::try_from(column)
-                .map_err(|e| Error::new(e.kind(), format!("column `{name}`: {e}")))?;
+            let ty = FieldType::try_from(column).context(Context::Column(name.to_owned()))?;
             Ok((name, ty))
         })
         .collect()
@@ -130,8 +129,37 @@ impl<'f> DirWriter<'f> {
     /// it: `"a/b/h"` is `h` in `a/b`.
     fn place<'n>(&self, path: &'n str) -> Result<(DirWriter<'f>, &'n str)> {
         match path.rsplit_once('/') {
-            Some((dir, name)) if !name.is_empty() => Ok((self.mkdir(dir)?, name)),
+            Some((dir, name)) if !name.is_empty() => {
+                // No directory is made for a name that cannot be.
+                super::check_name(name)?;
+                Ok((self.mkdir(dir)?, name))
+            }
             _ => Ok((*self, path)),
+        }
+    }
+
+    /// The same, of a directory that must be there.
+    fn place_there<'n>(&self, path: &'n str) -> Result<(DirWriter<'f>, &'n str)> {
+        match path.rsplit_once('/') {
+            Some((dir, name)) if !name.is_empty() => {
+                let dir = with(self.file, |f| f.find_dir(self.dir, dir))?;
+                let file = self.file;
+                Ok((DirWriter { file, dir }, name))
+            }
+            _ => Ok((*self, path)),
+        }
+    }
+
+    /// Where a tree goes: for one that must be there, no directory is made.
+    fn place_tree<'n>(
+        &self,
+        path: &'n str,
+        options: &TreeOptions,
+    ) -> Result<(DirWriter<'f>, &'n str)> {
+        if options.adds_branches() {
+            self.place_there(path)
+        } else {
+            self.place(path)
         }
     }
 
@@ -145,8 +173,11 @@ impl<'f> DirWriter<'f> {
     /// # Errors
     ///
     /// `InvalidPath` for an empty name or one with `;`; as
-    /// [`mkdir`](Self::mkdir) for a path; `Unsupported` if the object's class has no known description;
-    /// `InvalidInput` if a member does not fit it; I/O errors.
+    /// [`mkdir`](Self::mkdir) for a path; `AlreadyExists` for a directory of
+    /// the name, or a tree or an `RNTuple` being written; `Unsupported` if
+    /// the object's class has no known description, or if the file has the
+    /// class in another layout at the same version; `InvalidInput` if a
+    /// member does not fit it; I/O errors.
     pub fn put<T: ToDyn + ?Sized>(&self, name: &str, object: &T) -> Result<()> {
         let (at, name) = self.place(name)?;
         let object = object.to_dyn();
@@ -189,11 +220,11 @@ impl<'f> DirWriter<'f> {
         with(self.file, |f| f.copy_from(self.dir, from, path))
     }
 
-    /// Removes an object from this directory: every cycle of `name`, or one
-    /// (`"h;2"`). In an update, what only it referred to becomes free
-    /// space, which this update and later ones write into: a tree's
-    /// baskets, an `RNTuple`'s pages, and everything in and under a
-    /// directory. Like the rest of an update, nothing is removed until it
+    /// Removes an object from this directory: every cycle of `name`, which
+    /// may be a path (`"a/b/h"`), or one (`"h;2"`). In an update, what only
+    /// it referred to becomes free space, which this update and later ones
+    /// write into: a tree's baskets, an `RNTuple`'s pages, and everything in
+    /// and under a directory. Like the rest of an update, nothing is removed until it
     /// is committed.
     ///
     /// The file does not get smaller: its free space is reused.
@@ -217,11 +248,14 @@ impl<'f> DirWriter<'f> {
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name the directory does not have; `InvalidPath`
-    /// for a bad name or cycle; `InvalidInput` for a directory this update
-    /// has written to; read and format errors of what is removed.
+    /// `NotFound` for a name the directory does not have; `ClassMismatch`
+    /// for a path through what is not a directory; `InvalidPath` for a bad
+    /// name or cycle; `InvalidInput` for a directory this update has written
+    /// to, and for a tree or an `RNTuple` being written; read and format
+    /// errors of what is removed.
     pub fn remove(&self, name: &str) -> Result<()> {
-        with(self.file, |f| f.remove(self.dir, name))
+        let (at, name) = self.place_there(name)?;
+        with(self.file, |f| f.remove(at.dir, name))
     }
 
     /// Creates a subdirectory and the missing ones above it (`"b/c"`), as
@@ -229,7 +263,8 @@ impl<'f> DirWriter<'f> {
     ///
     /// # Errors
     ///
-    /// `InvalidPath` for an empty component or one with `;`; `ClassMismatch`
+    /// `InvalidPath` for a component with `;` (empty ones are passed over);
+    /// `ClassMismatch`
     /// if a component names an object that is not a directory; I/O errors.
     pub fn mkdir(&self, path: &str) -> Result<DirWriter<'f>> {
         let dir = with(self.file, |f| f.mkdir_in(self.dir, path))?;
@@ -247,8 +282,11 @@ impl<'f> DirWriter<'f> {
     ///
     /// `AlreadyExists` for a name that is taken; `InvalidInput` for a tuple row (name its branches with
     /// [`TreeOptions::column_names`]), bad or duplicate branch names, or,
-    /// in an update, an existing tree with other branches; `Unsupported`
-    /// for fields that cannot be written (`Value`).
+    /// in an update, an existing tree with other branches; `NotFound` to add
+    /// branches to a tree that is not there; `Unsupported` for fields that
+    /// cannot be written (`Value`), for a class the file has otherwise at
+    /// the same version, and for an existing tree whose entries are not all
+    /// in baskets.
     pub fn tree<R: Row>(&self, name: &str) -> Result<TreeWriter<'f, R>> {
         self.tree_with(name, TreeOptions::default())
     }
@@ -260,7 +298,7 @@ impl<'f> DirWriter<'f> {
     ///
     /// As [`tree`](Self::tree).
     pub fn tree_with<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'f, R>> {
-        let (at, name) = self.place(name)?;
+        let (at, name) = self.place_tree(name, &options)?;
         TreeWriter::new(Target::scope(self.file, at.dir), name, options)
     }
 
@@ -290,7 +328,7 @@ impl<'f> DirWriter<'f> {
         columns: &[(&str, FieldType)],
         options: TreeOptions,
     ) -> Result<ColumnWriter<'f>> {
-        let (at, name) = self.place(name)?;
+        let (at, name) = self.place_tree(name, &options)?;
         ColumnWriter::tree(Target::scope(self.file, at.dir), name, columns, options)
     }
 
@@ -413,9 +451,12 @@ impl FileWriter {
     /// Creates (or truncates) a file, with the default options; see
     /// [`WriteOptions::create`] for others.
     ///
+    /// The file is locked until it is finished, against other writers.
+    ///
     /// # Errors
     ///
-    /// I/O errors creating or writing the file.
+    /// I/O errors creating or writing the file; `Io` if another writer holds
+    /// it, which is then left as it is.
     pub fn create(path: impl AsRef<Path>) -> Result<Self> {
         WriteOptions::new().create(path)
     }
@@ -647,7 +688,7 @@ impl FileWriter {
         self.file
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
-            .ok_or_else(|| Error::malformed("file already closed"))?
+            .ok_or_else(|| Error::invalid_input("the file is closed"))?
             .close()
     }
 
@@ -698,7 +739,8 @@ impl FileWriter {
 ///
 /// # Errors
 ///
-/// `body`'s own error, or an error creating or finishing the file.
+/// `body`'s own error, or an error creating or finishing the file; `Io` if
+/// another writer holds the file, which is then left as it is.
 pub fn create<T, E>(
     path: impl AsRef<Path>,
     body: impl FnOnce(&FileWriter) -> core::result::Result<T, E>,

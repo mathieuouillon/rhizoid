@@ -38,7 +38,7 @@ use rhizoid_source::FileOffset;
 
 use crate::columnar::{Column, FieldType, Interpretation, Record, Strings, extend_array};
 use crate::compress;
-use crate::core::error::{Context, Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, Result};
 use crate::core::names::instead;
 use crate::file::File;
 use crate::read::{EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, sealed};
@@ -449,7 +449,7 @@ impl Model {
             Kind::Record { .. } | Kind::Variant { .. } => {
                 Interpretation::Objects { class: class() }
             }
-            Kind::Unsupported(why) => return Err(Error::new(ErrorKind::Unsupported, why.clone())),
+            Kind::Unsupported(why) => return Err(Error::unsupported(why.clone())),
         })
     }
 }
@@ -555,6 +555,10 @@ impl Need {
 impl sealed::Sealed for RNTuple {}
 
 impl Readable for RNTuple {
+    fn path_(&self) -> &str {
+        &self.inner.path
+    }
+
     fn num_entries_(&self) -> u64 {
         self.inner.entries
     }
@@ -593,7 +597,7 @@ impl SyncReadable for RNTuple {
     fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
         let selection = EntrySelection::from_ranges(runs.iter().cloned());
         let values = wanted == Wanted::Values;
-        self.read_field(&self.target(name)?, &selection, values)
+        self.read_field(name, &self.target(name)?, &selection, values)
     }
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         RNTuple::with_source(self, source)
@@ -668,8 +672,7 @@ fn times(range: &Range<u64>, n: u64) -> Result<Range<u64>> {
 }
 
 fn to_usize(n: u64) -> Result<usize> {
-    usize::try_from(n)
-        .map_err(|_| Error::new(ErrorKind::LimitExceeded, "more elements than memory holds"))
+    usize::try_from(n).map_err(|_| Error::limit_exceeded("more elements than memory holds"))
 }
 
 /// An `RNTuple`'s metadata: its anchor, header, footer and every
@@ -706,10 +709,9 @@ pub(crate) fn metadata(file: &File, anchor_bytes: &[u8]) -> Result<Metadata> {
     let anchor = format::Anchor::decode(anchor_bytes)?;
     let read = |seek: u64, nbytes: u64, len: u64| -> Result<Vec<u8>> {
         if len > file.max_object_bytes() {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!("RNTuple metadata of {len} bytes"),
-            ));
+            return Err(Error::limit_exceeded(format!(
+                "RNTuple metadata of {len} bytes"
+            )));
         }
         let at = FileOffset::new(seek);
         let end = at
@@ -1004,13 +1006,10 @@ impl RNTuple {
                 "" => String::new(),
                 parent => format!(" (inside `{parent}`)"),
             };
-            Error::new(
-                ErrorKind::NotFound,
-                format!(
-                    "RNTuple `{}` has no field `{path}`{hint}{inside}",
-                    self.inner.path
-                ),
-            )
+            Error::not_found(format!(
+                "RNTuple `{}` has no field `{path}`{hint}{inside}",
+                self.inner.path
+            ))
         })
     }
 
@@ -1036,10 +1035,9 @@ impl RNTuple {
                 Kind::Repeated { n, .. } => via.push(Via::Array(*n)),
                 // Fields nest to a depth that is checked when it is opened.
                 _ => {
-                    return Err(Error::new(
-                        ErrorKind::Unsupported,
-                        format!("`{path}` is inside a variant; read the variant instead"),
-                    ));
+                    return Err(Error::unsupported(format!(
+                        "`{path}` is inside a variant; read the variant instead"
+                    )));
                 }
             }
             id = parent;
@@ -1073,29 +1071,32 @@ impl RNTuple {
     /// the `RNTuple`, and read, decompression and format errors.
     pub fn read(&self, path: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let target = self.target(path)?;
-        self.read_field(&target, &selection.into(), false)
+        self.read_field(path, &target, &selection.into(), false)
     }
 
     /// Reads a field, as a column of its own kind or (`values`) of one
     /// value an entry.
     fn read_field(
         &self,
+        path: &str,
         target: &Target,
         selection: &EntrySelection,
         values: bool,
     ) -> Result<Column> {
-        let id = target.id;
+        self.read_target(target, selection, values).map_err(|e| {
+            e.with_context(Context::Column(path.to_owned()))
+                .with_context(Context::Key(self.inner.path.clone()))
+        })
+    }
+
+    fn read_target(
+        &self,
+        target: &Target,
+        selection: &EntrySelection,
+        values: bool,
+    ) -> Result<Column> {
         let runs = selection.resolve(self.inner.entries)?;
         self.interpretation_at(target)?;
-        let label = || {
-            let name = self
-                .inner
-                .model
-                .fields
-                .get(usize::try_from(id).unwrap_or(usize::MAX))
-                .map_or("", |r| r.name.as_str());
-            Context::Key(format!("{}:{name}", self.inner.path))
-        };
         let reading = Reading {
             ntuple: self,
             left: Cell::new(self.file.read_budget()),
@@ -1105,30 +1106,27 @@ impl RNTuple {
         });
         let mut out: Option<Column> = None;
         for run in runs {
-            let col = reading
-                .at(target, run)
-                .map_err(|e| e.with_context(label()))?;
+            let column = reading.at(target, run)?;
             match out.as_mut() {
-                None => out = Some(col),
-                Some(all) => all.append(col)?,
+                None => out = Some(column),
+                Some(all) => all.append(column)?,
             }
         }
         let out = match out {
             Some(column) => column,
-            None => reading
-                .at(target, 0..0)
-                .map_err(|e| e.with_context(label()))?,
+            None => reading.at(target, 0..0)?,
         };
         if out.len() != wanted {
-            let message = format!("{} entries read of {wanted}", out.len());
-            return Err(Error::malformed(message).with_context(label()));
+            return Err(Error::malformed(format!(
+                "{} entries read of {wanted}",
+                out.len()
+            )));
         }
         if !values {
             return Ok(out);
         }
         out.into_values(&|bytes| reading.spend(bytes as u64, 1))
             .map(Column::Objects)
-            .map_err(|e| e.with_context(label()))
     }
 
     /// The number of elements one read holds, checked against the read
@@ -1137,10 +1135,9 @@ impl RNTuple {
     fn elements(&self, n: u64, width: usize) -> Result<usize> {
         let bytes = n.saturating_mul(u64::try_from(width.max(1)).unwrap_or(u64::MAX));
         if bytes > self.file.max_object_bytes() {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                format!("a read of {n} elements ({bytes} bytes)"),
-            ));
+            return Err(Error::limit_exceeded(format!(
+                "a read of {n} elements ({bytes} bytes)"
+            )));
         }
         to_usize(n)
     }
@@ -1165,8 +1162,7 @@ impl Reading<'_> {
     fn spend(&self, n: u64, width: usize) -> Result<()> {
         let bytes = n.saturating_mul(u64::try_from(width).unwrap_or(u64::MAX));
         let left = self.left.get().checked_sub(bytes).ok_or_else(|| {
-            Error::new(
-                ErrorKind::LimitExceeded,
+            Error::limit_exceeded(
                 "the read decodes to more than the limits allow: read fewer entries at a time",
             )
         })?;
@@ -1210,10 +1206,7 @@ impl Reading<'_> {
             let payload = page_payload(&bytes, page.locator.nbytes, page.checksum)?;
             let expected = pages::page_bytes(rec.kind, rec.bits, page.elements);
             if expected > self.file.max_object_bytes() {
-                return Err(Error::new(
-                    ErrorKind::LimitExceeded,
-                    format!("a page of {expected} bytes"),
-                ));
+                return Err(Error::limit_exceeded(format!("a page of {expected} bytes")));
             }
             // Bits and packed numbers take more once decoded.
             let width = pages::scalar_of(rec.kind).map_or(16, Scalar::size);
@@ -1472,7 +1465,7 @@ impl Reading<'_> {
                 })
             }
             Kind::Transparent { child } => self.column(*child, range)?,
-            Kind::Unsupported(why) => return Err(Error::new(ErrorKind::Unsupported, why.clone())),
+            Kind::Unsupported(why) => return Err(Error::unsupported(why.clone())),
             Kind::Streamed { index, bytes } => {
                 Column::Objects(self.streamed(self.type_name(id), index, bytes, &range)?)
             }
@@ -1708,12 +1701,12 @@ fn page_payload(bytes: &[u8], nbytes: u64, checksum: bool) -> Result<&[u8]> {
     let n = to_usize(nbytes)?;
     let payload = bytes
         .get(..n)
-        .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "a page is cut short"))?;
+        .ok_or_else(|| Error::unexpected_eof("a page is cut short"))?;
     if checksum {
         let stored = bytes
             .get(n..n + 8)
             .and_then(|s| <[u8; 8]>::try_from(s).ok())
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "a page checksum is cut short"))?;
+            .ok_or_else(|| Error::unexpected_eof("a page checksum is cut short"))?;
         if crate::CHECKSUMS && u64::from_le_bytes(stored) != xxhash_rust::xxh3::xxh3_64(payload) {
             return Err(Error::malformed("RNTuple page checksum mismatch"));
         }
@@ -2024,6 +2017,7 @@ pub(crate) fn fuzz_page(column: u16, bits: u16, range: Option<(f64, f64)>, raw: 
 mod tests {
     use super::format::{COLLECTION, ColumnRecord, LEAF, RECORD, Schema, VARIANT};
     use super::*;
+    use crate::core::error::ErrorKind;
 
     fn field(parent: u32, role: u16, repetition: u64) -> FieldRecord {
         FieldRecord {

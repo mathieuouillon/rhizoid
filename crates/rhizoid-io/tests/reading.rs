@@ -169,7 +169,10 @@ fn several_columns_are_read_at_once() {
     let before = tree.read_stats();
     let (kind, text) = message(tree.read_columns::<(i32, i32)>(["run", "met"], ..));
     assert_eq!(kind, ErrorKind::TypeMismatch);
-    assert!(text.contains("column `met` holds f32, not i32"), "{text}");
+    assert!(
+        text.contains("holds f32, not i32 (in column `met`, in key `t`)"),
+        "{text}"
+    );
     assert_eq!(tree.read_stats(), before);
 }
 
@@ -187,11 +190,11 @@ fn batches_give_their_columns_away() {
     for (text, wanted) in [
         (
             message(batch.get::<u8>("run")).1,
-            "column `run` holds i32, not u8",
+            "holds i32, not u8 (in column `run`)",
         ),
         (
             message(batch.get::<i32>("Muon_pt")).1,
-            "column `Muon_pt` holds Jagged<f32>, not i32",
+            "holds Jagged<f32>, not i32 (in column `Muon_pt`)",
         ),
         (
             message(batch.get::<Jagged<i32>>("Muon_pt")).1,
@@ -199,11 +202,11 @@ fn batches_give_their_columns_away() {
         ),
         (
             message(batch.get::<[f32; 2]>("name")).1,
-            "column `name` holds String, not [f32; 2]",
+            "holds String, not [f32; 2] (in column `name`)",
         ),
         (
             message(batch.get::<String>("run")).1,
-            "column `run` holds i32, not String",
+            "holds i32, not String (in column `run`)",
         ),
     ] {
         assert!(text.contains(wanted), "{text}");

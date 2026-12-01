@@ -24,6 +24,7 @@
 mod basket;
 mod lists;
 mod objects;
+pub(crate) mod stored;
 #[cfg(feature = "_fuzz")]
 pub(crate) use objects::fuzz_build;
 pub(crate) mod split;
@@ -33,6 +34,7 @@ pub use write::{TreeOptions, TreeWriter};
 
 use core::fmt;
 use core::ops::Range;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -524,14 +526,7 @@ fn i64_array(obj: &DynObject, name: &str) -> Result<Vec<i64>> {
     }
 }
 
-fn list<'a>(obj: &'a DynObject, name: &str) -> &'a [Value] {
-    obj.get(name)
-        .and_then(Value::as_object)
-        .and_then(|a| a.get("fObjects"))
-        .and_then(Value::as_list)
-        .unwrap_or_default()
-}
-
+/// A count that must be there, and not negative.
 fn count(obj: &DynObject, name: &str) -> Result<u64> {
     let v = obj.member(name)?;
     let i = i64::try_from(v)?;
@@ -542,18 +537,14 @@ impl Branch {
     fn from_dyn(obj: &DynObject) -> Result<Self> {
         let name = obj.str("fName")?.to_owned();
         let build = || -> Result<Self> {
-            let leaves = list(obj, "fLeaves")
-                .iter()
-                .filter_map(Value::as_object)
+            let leaves = stored::objects(obj, "fLeaves")
                 .map(Leaf::from_dyn)
                 .collect::<Result<Vec<_>>>()?;
-            let branches = list(obj, "fBranches")
-                .iter()
-                .filter_map(Value::as_object)
+            let branches = stored::objects(obj, "fBranches")
                 .map(Branch::from_dyn)
                 .collect::<Result<Vec<_>>>()?;
             let entries = count(obj, "fEntries")?;
-            let baskets = baskets_of(obj, entries)?;
+            let baskets = basket_refs(obj, entries)?;
             let element = if obj.class() == "TBranchElement" {
                 let int = |n: &str| -> Result<i32> { i32::try_from(obj.member(n)?) };
                 Some(ElementInfo {
@@ -587,7 +578,7 @@ impl Branch {
                 codec: Codec::Plain { header: 0 },
             })
         };
-        build().map_err(|e| e.with_context(Context::Key(format!("branch {name}"))))
+        build().map_err(|e| e.with_context(Context::Column(name.clone())))
     }
 
     /// Works out how to read this branch and its sub-branches.
@@ -984,7 +975,7 @@ impl Branch {
     pub(crate) fn interpretation(&self) -> Result<&Interpretation> {
         self.interpretation
             .as_ref()
-            .map_err(|why| Error::new(ErrorKind::Unsupported, why.clone()))
+            .map_err(|why| Error::unsupported(why.clone()))
     }
 
     pub(crate) fn readable(&self) -> Vec<&Branch> {
@@ -1013,16 +1004,11 @@ impl Tree {
             obj
         } else {
             obj.base("TTree").ok_or_else(|| {
-                Error::new(
-                    ErrorKind::ClassMismatch,
-                    format!("`{path}` is a {}, not a TTree", obj.class()),
-                )
+                Error::class_mismatch(format!("`{path}` is a {}, not a TTree", obj.class()))
             })?
         };
         let entries = count(tree, "fEntries")?;
-        let mut branches = list(tree, "fBranches")
-            .iter()
-            .filter_map(Value::as_object)
+        let mut branches = stored::objects(tree, "fBranches")
             .map(Branch::from_dyn)
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
@@ -1039,9 +1025,7 @@ impl Tree {
         }
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
-        let aliases = list(tree, "fAliases")
-            .iter()
-            .filter_map(Value::as_object)
+        let aliases = stored::objects(tree, "fAliases")
             .filter_map(|o| {
                 Some((
                     o.str("fName").ok()?.to_owned(),
@@ -1049,9 +1033,7 @@ impl Tree {
                 ))
             })
             .collect();
-        let friends = list(tree, "fFriends")
-            .iter()
-            .filter_map(Value::as_object)
+        let friends = stored::objects(tree, "fFriends")
             .filter_map(|o| {
                 let base = named(o);
                 let file = base.str("fTitle").ok().filter(|f| !f.is_empty());
@@ -1259,14 +1241,11 @@ impl Tree {
         }
         let mut there = Vec::new();
         names(&self.inner.branches, &mut there);
-        Error::new(
-            ErrorKind::NotFound,
-            format!(
-                "tree `{}` has no branch `{name}`{}",
-                self.inner.path,
-                instead(name, there)
-            ),
-        )
+        Error::not_found(format!(
+            "tree `{}` has no branch `{name}`{}",
+            self.inner.path,
+            instead(name, there)
+        ))
     }
 
     /// Reads a branch over a selection of entries (`..`, `0..1000`, an
@@ -1281,6 +1260,11 @@ impl Tree {
         self.read_runs(branch, &self.runs(branch, &selection.into())?)
     }
 
+    /// The tree's path in the file.
+    pub(crate) fn path(&self) -> &str {
+        &self.inner.path
+    }
+
     /// The entries of a branch selected.
     pub(crate) fn runs(
         &self,
@@ -1288,7 +1272,8 @@ impl Tree {
         selection: &EntrySelection,
     ) -> Result<Vec<Range<u64>>> {
         selection.resolve(branch.entries).map_err(|e| {
-            e.with_context(Context::Key(format!("{}:{}", self.inner.path, branch.name)))
+            e.with_context(Context::Column(branch.name.clone()))
+                .with_context(Context::Key(self.inner.path.clone()))
         })
     }
 
@@ -1408,7 +1393,8 @@ impl Tree {
             Ok(column)
         };
         read().map_err(|e| {
-            e.with_context(Context::Key(format!("{}:{}", self.inner.path, branch.name)))
+            e.with_context(Context::Column(branch.name.clone()))
+                .with_context(Context::Key(self.inner.path.clone()))
         })
     }
 
@@ -1516,7 +1502,8 @@ impl Tree {
         entries: &Range<u64>,
         basket: &mut basket::Basket,
     ) -> Result<()> {
-        let (Interpretation::Jagged { scalar, inner }, Codec::Plain { header: 0 }) =
+        // The bytes before an array behind a pointer are in its entry.
+        let (Interpretation::Jagged { scalar, inner }, &Codec::Plain { header }) =
             (interp, &branch.codec)
         else {
             return Ok(());
@@ -1547,7 +1534,7 @@ impl Tree {
                 for &n in $values {
                     let next = usize::try_from(n)
                         .ok()
-                        .and_then(|n| n.checked_mul(element))
+                        .and_then(|n| n.checked_mul(element)?.checked_add(header))
                         .and_then(|b| at.checked_add(b))
                         .filter(|&a| a <= limit);
                     match next {
@@ -1600,8 +1587,7 @@ impl DecodeCx {
     fn spend(&mut self, bytes: usize) -> Result<()> {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         self.left = self.left.checked_sub(bytes).ok_or_else(|| {
-            Error::new(
-                ErrorKind::LimitExceeded,
+            Error::limit_exceeded(
                 "the read decodes to more than the limits allow: read fewer entries at a time",
             )
         })?;
@@ -1827,8 +1813,7 @@ impl Builder {
                         continue;
                     }
                     bytes.extend_from_slice(if *long {
-                        let n = usize::try_from(r.read_len32("char* length")?)
-                            .map_err(|_| Error::malformed("string too long"))?;
+                        let n = r.read_count("char* length")?;
                         r.take(n)?
                     } else {
                         r.read_string_bytes()?
@@ -2161,7 +2146,12 @@ fn decode_entry(
     let mut reader = RBuffer::new(bytes, origin);
     let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch).within(cx.left);
     // Some writers store nothing for a member (an empty entry).
-    if bytes.is_empty() && matches!(codec, Codec::Typed(_) | Codec::Object(_) | Codec::Pointer) {
+    if bytes.is_empty()
+        && matches!(
+            codec,
+            Codec::Typed(_) | Codec::Object(_) | Codec::Streamed { .. } | Codec::Pointer
+        )
+    {
         return Ok(Value::Null);
     }
     let value = match codec {
@@ -2171,9 +2161,13 @@ fn decode_entry(
                 let n = usize::from(reader.read_u8()?);
                 let name = reader.take(n)?;
                 reader.skip(1)?;
+                // A null pointer, to a class without objects of its own.
+                if name.is_empty() {
+                    return Ok(Value::Null);
+                }
                 String::from_utf8_lossy(name)
             } else {
-                std::borrow::Cow::Borrowed(class.as_str())
+                Cow::Borrowed(class.as_str())
             };
             Value::Object(Box::new(decoder.object(&mut reader, &class)?))
         }
@@ -2216,7 +2210,7 @@ fn decode_entry(
 
 /// The baskets of a branch of so many entries: those on disk, then those
 /// the tree object holds.
-fn baskets_of(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
+fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
     let written = usize::try_from(count(obj, "fWriteBasket")?).unwrap_or(usize::MAX);
     let (bytes, starts, seeks) = (
         i64_array(obj, "fBasketBytes")?,
@@ -2262,7 +2256,7 @@ fn baskets_of(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
     // Baskets not yet written when the tree was saved live in the
     // tree object; they hold the entries after the written ones.
     let mut covered = baskets.last().map_or(0, |b| b.entries.end);
-    for item in list(obj, "fBaskets") {
+    for item in stored::items(obj, "fBaskets") {
         if let Value::Opaque { class, bytes } = item
             && class == "TBasket"
         {
@@ -2372,6 +2366,50 @@ pub(crate) fn fuzz_basket(data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The entries of the baskets a branch lists.
+    fn refs(entries: u64, starts: &[i64], written: i32, kept: usize) -> Result<Vec<Range<u64>>> {
+        let n = starts.len();
+        let basket = Value::Opaque {
+            class: "TBasket".to_owned(),
+            bytes: basket::tests::embedded(4, &[0; 12], None),
+        };
+        let branch = DynObject::new("TBranch")
+            .with("fWriteBasket", written)
+            .with("fBasketBytes", Scalars::I32(vec![100; n]))
+            .with("fBasketEntry", Scalars::I64(starts.to_vec()))
+            .with("fBasketSeek", Scalars::I64(vec![1000; n]))
+            .with(
+                "fBaskets",
+                Value::Object(Box::new(stored::obj_array(0, vec![basket; kept]))),
+            );
+        let refs = basket_refs(&branch, entries)?;
+        Ok(refs.into_iter().map(|b| b.entries).collect())
+    }
+
+    /// Those on disk end where the next one starts, if the table says so;
+    /// those in the tree's object, of three entries each here, follow.
+    #[test]
+    fn baskets_follow_one_another() {
+        let ok = |entries, starts: &[i64], written, kept| {
+            refs(entries, starts, written, kept).expect("baskets")
+        };
+        assert_eq!(ok(9, &[0, 4, 9, 0], 2, 0), [0..4, 4..9]);
+        assert_eq!(ok(10, &[0, 4, 7, 0], 2, 1), [0..4, 4..7, 7..10]);
+        assert_eq!(ok(10, &[0, 4], 1, 2), [0..4, 4..7, 7..10]);
+        assert_eq!(ok(6, &[0, 0], 0, 2), [0..3, 3..6]);
+        // No such thing as a next one: the last holds the rest.
+        for next in [0, 4, 10, -1] {
+            assert_eq!(ok(9, &[0, 4, next], 2, 0), [0..4, 4..9], "{next}");
+        }
+        assert_eq!(ok(9, &[0, 4], 2, 0), [0..4, 4..9]);
+        // An empty one, and those that cannot be.
+        assert_eq!(ok(9, &[0, 4, 4, 9], 3, 0), [0..4, 4..4, 4..9]);
+        for starts in [&[0, 4, 3, 9][..], &[0, 10, 11, 12], &[0, -1, 4, 9]] {
+            let e = refs(9, starts, 3, 0).expect_err("baskets");
+            assert_eq!(e.kind(), ErrorKind::Malformed, "{starts:?}: {e}");
+        }
+    }
 
     /// A collection stored element by element: none in an empty entry, which
     /// has no header either.

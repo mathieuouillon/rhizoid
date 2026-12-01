@@ -3,7 +3,7 @@
 
 use crate::compress;
 use crate::core::buffer::RBuffer;
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, Result};
 use crate::core::key::KeyHeader;
 
 /// A decoded basket: the entry bytes and where each entry starts.
@@ -24,11 +24,16 @@ pub(crate) struct Basket {
 }
 
 impl Basket {
+    /// Where entry `i` starts, when all are of one size.
+    fn fixed(&self, i: usize) -> Result<usize> {
+        i.checked_mul(self.entry_size).ok_or_else(out_of_range)
+    }
+
     /// Where entry `i` starts in `data`.
     pub(crate) fn entry_start(&self, i: usize) -> Result<usize> {
         match &self.offsets {
             Some(o) => o.get(i).copied().ok_or_else(out_of_range),
-            None => Ok(i * self.entry_size),
+            None => self.fixed(i),
         }
     }
 
@@ -38,7 +43,7 @@ impl Basket {
             Some(o) => {
                 *o.get(i).ok_or_else(out_of_range)?..*o.get(i + 1).ok_or_else(out_of_range)?
             }
-            None => i * self.entry_size..(i + 1) * self.entry_size,
+            None => self.fixed(i)?..self.fixed(i + 1)?,
         };
         self.data.get(range).ok_or_else(out_of_range)
     }
@@ -47,7 +52,7 @@ impl Basket {
     pub(crate) fn entries(&self, lo: usize, hi: usize) -> Result<&[u8]> {
         let range = match &self.offsets {
             Some(o) => *o.get(lo).ok_or_else(out_of_range)?..*o.get(hi).ok_or_else(out_of_range)?,
-            None => lo * self.entry_size..hi * self.entry_size,
+            None => self.fixed(lo)?..self.fixed(hi)?,
         };
         self.data.get(range).ok_or_else(out_of_range)
     }
@@ -62,44 +67,79 @@ fn out_of_range() -> Error {
 /// the entries' values.
 const GENERATED_OFFSETS: u8 = 1;
 
+/// The flag of a basket without entry offsets, but for tens that say what
+/// else the tree's object holds of it.
+const NO_OFFSETS: u8 = 2;
+
+/// Added to the flag when the offsets are to be made from counts.
+const OFFSETS_NOT_STORED: u8 = 80;
+
+/// With more than this in the flag, displacements follow the offsets.
+const DISPLACED: u8 = 40;
+
+/// What `TBasket::Streamer` adds to a key header.
+struct Fields {
+    entry_size: usize,
+    io_bits: u8,
+    entries: usize,
+    /// Where the entries end, from the start of the key (`fLast`).
+    last: usize,
+    flag: u8,
+}
+
+impl Fields {
+    /// Reads them, at the end of a header of `key_len` bytes.
+    fn decode(r: &mut RBuffer<'_>, key_len: usize) -> Result<Self> {
+        r.read_i16()?; // TBasket version
+        r.read_i32()?; // fBufferSize
+        let mut entry_size = r.read_i32()?;
+        let mut io_bits = 0;
+        // A negative one announces `fIOBits`.
+        if entry_size < 0 {
+            entry_size = entry_size
+                .checked_neg()
+                .ok_or_else(|| Error::malformed("fNevBufSize"))?;
+            io_bits = r.read_u8()?;
+        }
+        let fields = Self {
+            entry_size: usize::try_from(entry_size).map_err(|_| Error::malformed("fNevBufSize"))?,
+            io_bits,
+            entries: r.read_count("fNevBuf")?,
+            last: r.read_count("fLast")?,
+            flag: r.read_u8()?,
+        };
+        if r.position() > key_len {
+            return Err(Error::malformed("basket fields run past the key"));
+        }
+        Ok(fields)
+    }
+
+    /// The bytes of the entries, of a key of so many.
+    fn border(&self, key_len: usize) -> Result<usize> {
+        self.last.checked_sub(key_len).ok_or_else(|| {
+            Error::malformed(format!("fLast {} before the end of the key", self.last))
+        })
+    }
+}
+
 /// Decodes a basket record (key and data), allowing at most `max_bytes`
 /// after decompression.
 pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
     let mut cursor = RBuffer::new(record, 0);
     let key = KeyHeader::decode(&mut cursor)?;
-    // The basket fields close the key header (TBasket::Streamer).
-    cursor.read_i16()?; // TBasket version
-    cursor.read_i32()?; // fBufferSize
-    let mut entry_size = cursor.read_i32()?;
-    let mut io_bits = 0;
-    if entry_size < 0 {
-        entry_size = entry_size
-            .checked_neg()
-            .ok_or_else(|| Error::malformed("fNevBufSize"))?;
-        io_bits = cursor.read_u8()?;
-    }
-    let entries = cursor.read_len32("fNevBuf")?;
-    let last = cursor.read_len32("fLast")?;
-    cursor.read_u8()?; // flag
     let key_len = usize::from(key.key_len);
-    if cursor.position() > key_len {
-        return Err(Error::malformed("basket fields run past the key"));
-    }
+    let fields = Fields::decode(&mut cursor, key_len)?;
     let nbytes = usize::try_from(key.nbytes).map_err(|_| Error::malformed("Nbytes"))?;
     if nbytes <= key_len {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "baskets embedded in the tree object are not supported yet",
         ));
     }
     if u64::from(key.obj_len) > max_bytes {
-        return Err(Error::new(
-            ErrorKind::LimitExceeded,
-            format!(
-                "basket of {} bytes exceeds the {max_bytes}-byte limit",
-                key.obj_len
-            ),
-        ));
+        return Err(Error::limit_exceeded(format!(
+            "basket of {} bytes exceeds the {max_bytes}-byte limit",
+            key.obj_len
+        )));
     }
     let stored = record
         .get(key_len..nbytes)
@@ -110,36 +150,40 @@ pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
     } else {
         compress::decompress(stored, obj_len)?
     };
-    let border = usize::try_from(last)
-        .ok()
-        .and_then(|l| l.checked_sub(key_len))
-        .filter(|&b| b <= raw.len())
-        .ok_or_else(|| Error::malformed(format!("fLast {last} outside the basket")))?;
-    let entries = usize::try_from(entries).map_err(|_| Error::malformed("fNevBuf"))?;
-    let offsets = if border == raw.len() {
+    let border = fields.border(key_len)?;
+    let tail = raw
+        .get(border..)
+        .ok_or_else(|| Error::malformed(format!("fLast {} outside the basket", fields.last)))?;
+    let offsets = if tail.is_empty() {
         None
     } else {
-        let tail = raw.get(border..).unwrap_or_default();
-        let steps = io_bits & GENERATED_OFFSETS != 0;
-        Some(entry_offsets(tail, entries, border, key_len, steps)?)
+        let steps = fields.io_bits & GENERATED_OFFSETS != 0;
+        let mut tail = RBuffer::new(tail, 0);
+        Some(entry_offsets(
+            &mut tail,
+            fields.entries,
+            border,
+            key_len,
+            steps,
+        )?)
     };
     let uncompressed = raw.len();
     raw.truncate(border);
     Ok(Basket {
         data: raw,
         offsets,
-        entries,
-        entry_size: usize::try_from(entry_size).map_err(|_| Error::malformed("fNevBufSize"))?,
+        entries: fields.entries,
+        entry_size: fields.entry_size,
         uncompressed,
         key_len,
     })
 }
 
-/// Where the entries of a basket start, and where the last one ends, from
-/// what is stored after them. With offsets to be made from counts, but none
-/// here, that is how far each is from the one before (`steps`).
+/// Where the entries of a basket start, and where the last one ends. With
+/// offsets to be made from counts, but stored, they are how far each is from
+/// the one before (`steps`).
 fn entry_offsets(
-    tail: &[u8],
+    r: &mut RBuffer<'_>,
     entries: usize,
     border: usize,
     key_len: usize,
@@ -147,32 +191,21 @@ fn entry_offsets(
 ) -> Result<Vec<usize>> {
     // A count, then entries + 1 positions counted from the key start;
     // the last one is not reliable, so the border replaces it.
-    let mut offsets_buf = RBuffer::new(tail, 0);
-    let n = usize::try_from(offsets_buf.read_len32("offset count")?)
-        .map_err(|_| Error::malformed("offset count"))?;
-    if n < entries || n.saturating_mul(4) > offsets_buf.remaining() {
+    let n = r.read_count("offset count")?;
+    if n < entries || n.saturating_mul(4) > r.remaining() {
         return Err(Error::malformed(format!(
             "basket of {entries} entries has {n} entry offsets"
         )));
     }
+    let stored = r.take(n * 4)?.as_chunks::<4>().0;
     let mut offsets = Vec::with_capacity(entries + 1);
     let mut previous = 0_usize;
-    for (i, raw) in offsets_buf
-        .take(entries * 4)?
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-    {
+    for (i, raw) in stored.iter().take(entries).enumerate() {
         let at = usize::try_from(i32::from_be_bytes(*raw)).ok();
-        let at = if steps {
-            if i == 0 {
-                Some(0)
-            } else {
-                at.and_then(|step| previous.checked_add(step))
-            }
-        } else {
-            at.and_then(|p| p.checked_sub(key_len))
+        let at = match (steps, i) {
+            (true, 0) => Some(0),
+            (true, _) => at.and_then(|step| previous.checked_add(step)),
+            (false, _) => at.and_then(|p| p.checked_sub(key_len)),
         };
         let at = at
             .filter(|&p| p <= border)
@@ -192,90 +225,50 @@ fn entry_offsets(
 /// offsets when entries vary in size, then the buffer (a copy of the key,
 /// then the entries up to `fLast`). Embedded baskets are never compressed.
 pub(crate) fn decode_embedded(bytes: &[u8]) -> Result<Basket> {
-    // The key of an embedded basket has `fNbytes` 0, so it is not a valid
-    // record key: read the fields uproot reads. The basket fields are the
-    // last 19 bytes of the key, or 20 with `fIOBits`, which a negative entry
-    // size announces.
     let mut cursor = RBuffer::new(bytes, 0);
-    cursor.skip(4)?; // fNbytes
-    let large = cursor.read_i16()? > 1000;
-    cursor.skip(4 + 4)?; // fObjlen, fDatime
-    let key_len =
-        usize::try_from(cursor.read_i16()?).map_err(|_| Error::malformed("negative key length"))?;
-    cursor.skip(2 + if large { 16 } else { 8 })?; // fCycle, fSeekKey, fSeekPdir
-    for _ in 0..3 {
-        cursor.read_string_bytes()?; // the class, the name and the title
-    }
-    cursor.read_i16()?; // TBasket version
-    cursor.read_i32()?; // fBufferSize
-    let entry_size = cursor.read_i32()?;
-    if entry_size < 0 {
-        cursor.read_u8()?; // fIOBits
-    }
-    let entry_size = entry_size.unsigned_abs();
-    let entries =
-        usize::try_from(cursor.read_len32("fNevBuf")?).map_err(|_| Error::malformed("fNevBuf"))?;
-    let last =
-        usize::try_from(cursor.read_len32("fLast")?).map_err(|_| Error::malformed("fLast"))?;
-    let flag = cursor.read_u8()?;
-    if cursor.position() > key_len {
-        return Err(Error::malformed(format!(
-            "embedded basket key of {key_len} bytes"
-        )));
-    }
+    let key_len = usize::from(KeyHeader::decode_fields(&mut cursor)?.key_len);
+    let fields = Fields::decode(&mut cursor, key_len)?;
     cursor.seek(key_len)?;
-    let entry_size = usize::try_from(entry_size).map_err(|_| Error::malformed("fNevBufSize"))?;
-    let border = last
-        .checked_sub(key_len)
-        .ok_or_else(|| Error::malformed(format!("fLast {last} before the end of the key")))?;
-    // Offsets that counts make are not stored (64 in the flag).
-    let offsets =
-        if flag >= 64 || entry_size.saturating_mul(entries).saturating_add(key_len) == last {
-            None
-        } else {
-            let n = usize::try_from(cursor.read_len32("offset count")?)
-                .map_err(|_| Error::malformed("offset count"))?;
-            if n < entries || n.saturating_mul(4) > cursor.remaining() {
-                return Err(Error::malformed(format!(
-                    "embedded basket of {entries} entries has {n} offsets"
-                )));
-            }
-            let mut offsets = Vec::with_capacity(entries + 1);
-            for i in 0..n {
-                let at = cursor.read_i32()?;
-                if i < entries {
-                    let at = usize::try_from(at)
-                        .ok()
-                        .and_then(|p| p.checked_sub(key_len))
-                        .filter(|&p| p <= border)
-                        .ok_or_else(|| Error::malformed("entry offset outside the basket"))?;
-                    offsets.push(at);
-                }
-            }
-            offsets.push(border);
-            if offsets.windows(2).any(|w| matches!(w, [a, b] if a > b)) {
-                return Err(Error::malformed("entry offsets go backwards"));
-            }
-            Some(offsets)
-        };
+    let border = fields.border(key_len)?;
+    // ROOT stores none behind a flag of 0, either.
+    let stored =
+        fields.flag > 0 && fields.flag < OFFSETS_NOT_STORED && fields.flag % 10 != NO_OFFSETS;
+    let offsets = if stored && fields.entries > 0 {
+        Some(entry_offsets(
+            &mut cursor,
+            fields.entries,
+            border,
+            key_len,
+            false,
+        )?)
+    } else {
+        None
+    };
+    // How far entries are moved in the buffer, of objects that others refer
+    // to: not needed here.
+    if stored && fields.flag > DISPLACED && fields.entries > 0 {
+        let n = cursor.read_count("displacement count")?;
+        cursor.skip(n.saturating_mul(4))?;
+    }
     cursor.skip(key_len)?; // the buffer starts with a copy of the key
     let data = cursor.take(border)?.to_vec();
     Ok(Basket {
         uncompressed: data.len(),
         data,
         offsets,
-        entries,
-        entry_size,
+        entries: fields.entries,
+        entry_size: fields.entry_size,
         key_len,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use rhizoid_source::FileOffset;
 
     use super::*;
     use crate::core::buffer::WBuffer;
+    use crate::core::error::ErrorKind;
     use crate::core::key::KeyForm;
     use crate::core::time::Datime;
 
@@ -427,13 +420,25 @@ mod tests {
 
     /// An embedded basket: the key (fNbytes 0), the offsets of varying
     /// entries, then a copy of the key and the entries.
-    fn embedded(entry_size: i32, payload: &[u8], offsets: Option<Vec<u8>>) -> Vec<u8> {
+    pub(crate) fn embedded(entry_size: i32, payload: &[u8], offsets: Option<Vec<u8>>) -> Vec<u8> {
         let head = key(entry_size, 3, payload.len(), 0, 0);
         let mut bytes = head.clone();
+        let flag = head.len() - 1;
+        bytes[flag] = if offsets.is_some() { 11 } else { 12 };
         bytes.extend(offsets.unwrap_or_default());
         bytes.extend_from_slice(&head);
         bytes.extend_from_slice(payload);
         bytes
+    }
+
+    /// A key shorter than the fields it ends with.
+    #[test]
+    fn embedded_baskets_hold_their_fields() {
+        let mut bytes = embedded(4, &[0; 12], None);
+        let key_len = u16::try_from(key_len(0) - 1).expect("small");
+        bytes[14..16].copy_from_slice(&key_len.to_be_bytes());
+        let e = decode_embedded(&bytes).expect_err("a short key");
+        assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
     }
 
     #[test]

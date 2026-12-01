@@ -6,7 +6,8 @@ sidebar_position: 18
 
 Every fallible call returns `rhizoid_io::Result<T>`. The error is one pointer
 wide, has a **kind** to match on, a message, and **context** gathered on the way
-up: which object, which class, which byte.
+up: which object, column, class, member and byte, and which file when it is
+opened, or when there are several.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -62,19 +63,20 @@ assert_eq!(e.object_path(), Some("h1d"));
 
 | Kind | Typical cause | What to do |
 |---|---|---|
-| `Io` | disk, network, a locked file | the source's error is in `source()` |
-| `UnexpectedEof` | a truncated file | get the file again |
+| `Io` | disk, network, a locked file | the system's error, if any, is in `source()` |
+| `UnexpectedEof` | a truncated file, read | get the file again |
 | `NotRootFile` | not a ROOT file | check the path |
 | `Malformed` | an inconsistent structure | report it, with the file, if ROOT reads it |
 | `UnsupportedVersion` | a structure newer than this release | update, or report it |
 | `UnknownCompression`, `Decompress` | damaged data | get the file again |
-| `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow | raise the limit if you trust the file |
+| `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow, or than the format can hold | raise the limit if you trust the file; write smaller |
 | `NotFound`, `InvalidPath` | a name, a cycle, a path | list the keys |
-| `Unsupported` | a feature or type not handled | see the message |
+| `Unsupported` | a feature or type not handled; two layouts of a class; a file not closed, to write from | see the message |
 | `Strict` | strict mode met an irregularity | read leniently if you accept it |
-| `ClassMismatch` | `get::<Hist1<f32>>` on a `TH1D` | ask for the right type |
+| `ClassMismatch` | `get::<Hist1<f32>>` on a `TH1D`; a path through an object | ask for the right type |
 | `TypeMismatch` | `column::<f32>` on a `/D` branch | the message says what it holds |
-| `InvalidInput` | a value that cannot be written | the message says why |
+| `InvalidInput` | an argument, or a value that cannot be written | the message says why |
+| `AlreadyExists` | a name that is taken, or being written | `if_exists`, or another name |
 | `Other` | `Error::custom`, from your own code | – |
 
 `ErrorKind` may gain variants in a minor release, so a `match` needs a `_` arm.

@@ -44,7 +44,7 @@ pub use chain::{ChainOf, ChainReader, ChainReaderBuilder, ChainRows, Part};
 
 use crate::columnar::FieldType;
 use crate::columnar::{Batch, Column, ColumnType, ColumnTypes, Interpretation};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
 use crate::ntuple::RNTuple;
@@ -240,24 +240,22 @@ impl EntrySelection {
     /// The runs within `0..total`.
     pub(crate) fn resolve(&self, total: u64) -> Result<Vec<Range<u64>>> {
         if let Some((a, b)) = self.invalid {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                format!("entries {a}..{b} go backwards"),
-            ));
+            return Err(Error::invalid_input(format!(
+                "entries {a}..{b} go backwards"
+            )));
         }
         let mut out = self.ranges.clone();
         if let Some(r) = out.last().filter(|r| r.end > total) {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                format!("entries {}..{} are outside 0..{total}", r.start, r.end),
-            ));
+            return Err(Error::invalid_input(format!(
+                "entries {}..{} are outside 0..{total}",
+                r.start, r.end
+            )));
         }
         if let Some(t) = self.tail {
             if t > total {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("entry {t} is outside 0..{total}"),
-                ));
+                return Err(Error::invalid_input(format!(
+                    "entry {t} is outside 0..{total}"
+                )));
             }
             if t < total {
                 out.push(t..total);
@@ -507,10 +505,20 @@ fn check_type(
     if accepts(&found) {
         return Ok(());
     }
-    Err(Error::new(
-        ErrorKind::TypeMismatch,
-        format!("column `{name}` holds {found}, not {describe}"),
-    ))
+    Err(not_held(handle, name, &found, describe))
+}
+
+/// The error of a column of another type than the one wanted.
+#[cold]
+fn not_held(
+    handle: &impl Readable,
+    name: &str,
+    found: &Interpretation,
+    wanted: impl fmt::Display,
+) -> Error {
+    Error::type_mismatch(format!("the column holds {found}, not {wanted}"))
+        .with_context(Context::Column(name.to_owned()))
+        .with_context(Context::Key(handle.path_().to_owned()))
 }
 
 /// What a type is read as: values, or the column's own kind.
@@ -560,6 +568,8 @@ pub(crate) mod sealed {
 /// What a [`ReaderBuilder`] reads: a [`Tree`] or an [`RNTuple`], or their
 /// async handles. Sealed; its methods are internal.
 pub trait Readable: sealed::Sealed + Clone {
+    #[doc(hidden)]
+    fn path_(&self) -> &str;
     #[doc(hidden)]
     fn num_entries_(&self) -> u64;
     #[doc(hidden)]
@@ -635,6 +645,10 @@ pub trait SyncReadable: Readable {
 impl sealed::Sealed for Tree {}
 
 impl Readable for Tree {
+    fn path_(&self) -> &str {
+        self.path()
+    }
+
     fn num_entries_(&self) -> u64 {
         self.len()
     }
@@ -743,10 +757,9 @@ impl<H: Readable> ReaderBuilder<H> {
                 .saturating_sub(self.offset)
                 .min(self.limit.unwrap_or(u64::MAX));
             if read.div_ceil(n.get()) > MAX_BATCHES {
-                return Err(Error::new(
-                    ErrorKind::LimitExceeded,
-                    format!("{read} entries in batches of {n}: more than {MAX_BATCHES} of them"),
-                ));
+                return Err(Error::limit_exceeded(format!(
+                    "{read} entries in batches of {n}: more than {MAX_BATCHES} of them"
+                )));
             }
         }
         Ok(self)
@@ -774,10 +787,7 @@ impl<H: Readable> ReaderBuilder<H> {
                         let mut all = b.handle.every_column();
                         all.retain(|c| matches(name, c));
                         if all.is_empty() {
-                            return Err(Error::new(
-                                ErrorKind::NotFound,
-                                format!("no column matches `{name}`"),
-                            ));
+                            return Err(Error::not_found(format!("no column matches `{name}`")));
                         }
                         all
                     }
@@ -812,8 +822,7 @@ impl<H: Readable> ReaderBuilder<H> {
     pub fn retain(self, mut keep: impl FnMut(&str, &FieldType) -> bool) -> Self {
         self.step(|b| {
             if !b.wanted.is_empty() || !b.absent.is_empty() {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
+                return Err(Error::invalid_input(
                     "`retain` would take columns from a row",
                 ));
             }
@@ -883,8 +892,7 @@ impl<H: Readable> ReaderBuilder<H> {
         let names: Vec<String> = row_fields::<R>().into_iter().map(|f| f.name).collect();
         if names.iter().any(String::is_empty) {
             return self.step(|_| {
-                Err(Error::new(
-                    ErrorKind::InvalidInput,
+                Err(Error::invalid_input(
                     "a tuple row names no columns: use `rows_of` with the names",
                 ))
             });
@@ -904,14 +912,11 @@ impl<H: Readable> ReaderBuilder<H> {
     fn set_row_names<R: Row>(&mut self, names: &[&str]) -> Result<()> {
         let fields = row_fields::<R>();
         if names.len() != fields.len() {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                format!(
-                    "{} column names for a row of {} fields",
-                    names.len(),
-                    fields.len()
-                ),
-            ));
+            return Err(Error::invalid_input(format!(
+                "{} column names for a row of {} fields",
+                names.len(),
+                fields.len()
+            )));
         }
         let mut columns = Vec::with_capacity(fields.len());
         let mut wanted = Vec::with_capacity(fields.len());
@@ -933,10 +938,7 @@ impl<H: Readable> ReaderBuilder<H> {
                 None => (*name, self.handle.interpretation_of(name, by)?),
             };
             if !field.ty.reads(&interpretation) {
-                return Err(Error::new(
-                    ErrorKind::TypeMismatch,
-                    format!("column `{name}` holds {interpretation}, not {}", field.ty),
-                ));
+                return Err(not_held(&self.handle, name, &interpretation, &field.ty));
             }
             columns.push(name.to_owned());
             wanted.push(by);
@@ -1043,7 +1045,7 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     }
 
     /// Typed rows: the columns `R` names, entry by entry, read one
-    /// batch at a time.
+    /// batch at a time. A projection made before is replaced.
     ///
     /// # Errors
     ///
@@ -1257,7 +1259,7 @@ impl Tree {
     /// # Errors
     ///
     /// `NotFound`; `Unsupported` for a branch this version cannot read;
-    /// `TypeMismatch` if it does not read as `T`.
+    /// `TypeMismatch` if it does not read as `T` (see [`ColumnType`]).
     pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
         ColumnReader::new(self, self, name)
     }
@@ -1312,7 +1314,7 @@ impl RNTuple {
     /// # Errors
     ///
     /// `NotFound`; `Unsupported` for a field this version cannot read;
-    /// `TypeMismatch` if it does not read as `T`.
+    /// `TypeMismatch` if it does not read as `T` (see [`ColumnType`]).
     pub fn column<T: ColumnType>(&self, name: &str) -> Result<ColumnReader<'_, T, Self>> {
         ColumnReader::new(self, self, name)
     }

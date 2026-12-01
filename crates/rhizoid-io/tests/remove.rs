@@ -161,7 +161,8 @@ fn removals_are_refused_or_undone() {
     assert_eq!(kind("nope"), ErrorKind::NotFound);
     assert_eq!(kind("b;7"), ErrorKind::NotFound);
     assert_eq!(kind("b;x"), ErrorKind::InvalidPath);
-    assert_eq!(kind("dir/m"), ErrorKind::InvalidPath);
+    assert_eq!(kind("dir/nope"), ErrorKind::NotFound);
+    assert_eq!(kind("dri/m"), ErrorKind::NotFound);
     // A directory this update has written to.
     let e = rhizoid_io::update(&path, |f| {
         f.mkdir("dir/deep")?.put("late", &Named::new("late", "t"))?;
@@ -179,7 +180,7 @@ fn removals_are_refused_or_undone() {
     assert_eq!(std::fs::read(&path).expect("read"), original);
 
     // In a directory, and in a file being created.
-    rhizoid_io::update(&path, |f| f.mkdir("dir")?.remove("m")).expect("update");
+    rhizoid_io::update(&path, |f| f.remove("dir/m")).expect("update");
     let file = File::open(&path).expect("open");
     assert!(!file.contains("dir/m") && file.contains("dir/deep/n"));
     assert!(file.check().expect("check").is_ok());

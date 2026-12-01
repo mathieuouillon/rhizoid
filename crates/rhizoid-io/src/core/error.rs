@@ -2,6 +2,7 @@
 
 use core::fmt;
 use std::error::Error as StdError;
+use std::path::Path;
 
 use rhizoid_source::FileOffset;
 
@@ -23,7 +24,8 @@ pub enum ErrorKind {
     UnknownCompression,
     /// A compressed block failed to decompress.
     Decompress,
-    /// A value read from the file exceeds a configured [`ReadLimits`](crate::ReadLimits) bound.
+    /// A read would take more than the [`ReadLimits`](crate::ReadLimits)
+    /// allow, or what is written is larger than the format can hold.
     LimitExceeded,
     /// No object at the requested path.
     NotFound,
@@ -35,11 +37,11 @@ pub enum ErrorKind {
     Strict,
     /// The object is not of the class requested.
     ClassMismatch,
-    /// A branch's values are not of the requested type.
+    /// Values are not of the type they are read or written as.
     TypeMismatch,
-    /// A value given to a writer does not fit its class description.
+    /// An argument, or a value given to a writer, is not valid.
     InvalidInput,
-    /// A tree or an `RNTuple` of that name is there already.
+    /// Something of that name is there already, or is being written.
     AlreadyExists,
     /// An error raised by user code through [`Error::custom`].
     Other,
@@ -85,6 +87,64 @@ pub enum Context {
     Key(String),
     /// The class being decoded.
     Class(String),
+    /// The file being read or written, in an error of opening it, of writing
+    /// it, or of one of several.
+    File(String),
+    /// The column being read or written.
+    Column(String),
+    /// The member being read: its name, then its class.
+    Member(String, String),
+}
+
+impl Context {
+    pub(crate) fn file(path: &Path) -> Self {
+        Self::File(path.display().to_string())
+    }
+
+    pub(crate) fn member(name: impl Into<String>, class: impl Into<String>) -> Self {
+        Self::Member(name.into(), class.into())
+    }
+}
+
+impl fmt::Display for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Offset(o) => write!(f, "at offset {o}"),
+            Self::Class(c) => write!(f, "in class {c}"),
+            Self::Key(k) => write!(f, "in key `{k}`"),
+            Self::Column(c) => write!(f, "in column `{c}`"),
+            Self::Member(m, c) => write!(f, "in member {m} of {c}"),
+            Self::File(p) => write!(f, "in file `{p}`"),
+        }
+    }
+}
+
+/// The constructors of [`Error`] for the kinds that are made in many places.
+macro_rules! constructors {
+    ($($name:ident: $kind:ident),+ $(,)?) => {
+        impl Error {
+            $(
+                #[cold]
+                pub(crate) fn $name(message: impl Into<String>) -> Self {
+                    Self::new(ErrorKind::$kind, message)
+                }
+            )+
+        }
+    };
+}
+
+constructors! {
+    unexpected_eof: UnexpectedEof,
+    malformed: Malformed,
+    decompress: Decompress,
+    limit_exceeded: LimitExceeded,
+    not_found: NotFound,
+    invalid_path: InvalidPath,
+    unsupported: Unsupported,
+    class_mismatch: ClassMismatch,
+    type_mismatch: TypeMismatch,
+    invalid_input: InvalidInput,
+    already_exists: AlreadyExists,
 }
 
 /// The error type of `rhizoid-io`: one pointer wide, opaque, with a
@@ -95,6 +155,8 @@ struct Inner {
     kind: ErrorKind,
     message: String,
     context: Vec<Context>,
+    /// The file or the key, if the message names it.
+    named: Option<Context>,
     source: Option<Box<dyn StdError + Send + Sync + 'static>>,
 }
 
@@ -107,6 +169,7 @@ impl Error {
             kind,
             message: message.into(),
             context: Vec::new(),
+            named: None,
             source: None,
         }))
     }
@@ -117,11 +180,6 @@ impl Error {
         Self::new(ErrorKind::Other, message.to_string())
     }
 
-    #[cold]
-    pub(crate) fn malformed(message: impl Into<String>) -> Self {
-        Self::new(ErrorKind::Malformed, message)
-    }
-
     /// This error again, without its source: for an error kept until it
     /// can be returned, in a value that is cloned.
     pub(crate) fn replicate(&self) -> Self {
@@ -129,6 +187,7 @@ impl Error {
             kind: self.0.kind,
             message: self.0.message.clone(),
             context: self.0.context.clone(),
+            named: self.0.named.clone(),
             source: None,
         }))
     }
@@ -140,7 +199,7 @@ impl Error {
 
     /// Returns the innermost file offset recorded in the context, if any.
     pub fn offset(&self) -> Option<FileOffset> {
-        self.0.context.iter().find_map(|c| match c {
+        self.context().find_map(|c| match c {
             Context::Offset(o) => Some(*o),
             _ => None,
         })
@@ -148,7 +207,7 @@ impl Error {
 
     /// Returns the object path recorded in the context, if any.
     pub fn object_path(&self) -> Option<&str> {
-        self.0.context.iter().find_map(|c| match c {
+        self.context().find_map(|c| match c {
             Context::Key(k) => Some(k.as_str()),
             _ => None,
         })
@@ -156,12 +215,30 @@ impl Error {
 
     /// Returns the context, innermost first.
     pub fn context(&self) -> impl Iterator<Item = &Context> {
-        self.0.context.iter()
+        self.0.context.iter().chain(&self.0.named)
     }
 
     #[must_use]
     pub(crate) fn with_context(mut self, context: Context) -> Self {
-        self.0.context.push(context);
+        // Nothing is named twice: a path says the directories it is in.
+        let says = |c: &Context| match (c, &context) {
+            // What another one was read into, or written from.
+            (Context::File(_), Context::File(_)) => true,
+            (Context::Key(path), Context::Key(dir)) => path
+                .strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+            (c, context) => c == context,
+        };
+        if !self.context().any(says) {
+            self.0.context.push(context);
+        }
+        self
+    }
+
+    /// The error with what the message names.
+    #[must_use]
+    pub(crate) fn naming(mut self, context: Context) -> Self {
+        self.0.named = Some(context);
         self
     }
 
@@ -175,12 +252,12 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0.message)?;
-        for c in &self.0.context {
-            match c {
-                Context::Offset(o) => write!(f, " at offset {o}")?,
-                Context::Class(c) => write!(f, " in class {c}")?,
-                Context::Key(k) => write!(f, " in key `{k}`")?,
-            }
+        for (i, c) in self.0.context.iter().enumerate() {
+            f.write_str(if i == 0 { " (" } else { ", " })?;
+            write!(f, "{c}")?;
+        }
+        if !self.0.context.is_empty() {
+            f.write_str(")")?;
         }
         Ok(())
     }
@@ -191,11 +268,7 @@ impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{} ({})", self.0.message, self.0.kind)?;
         for c in &self.0.context {
-            match c {
-                Context::Offset(o) => writeln!(f, "    at offset {o}")?,
-                Context::Class(c) => writeln!(f, "    in class {c}")?,
-                Context::Key(k) => writeln!(f, "    in key `{k}`")?,
-            }
+            writeln!(f, "    {c}")?;
         }
         if let Some(s) = &self.0.source {
             writeln!(f, "    caused by: {s}")?;
@@ -227,10 +300,10 @@ impl From<std::io::Error> for Error {
 
 /// The error of opening, creating or listing the file at `path`, naming it.
 #[cold]
-pub(crate) fn at_path(what: &str, path: &std::path::Path, e: std::io::Error) -> Error {
+pub(crate) fn at_path(what: &str, path: &Path, e: std::io::Error) -> Error {
     let e = Error::from(e);
     let message = format!("cannot {what} `{}`: {e}", path.display());
-    Error(Box::new(Inner { message, ..*e.0 }))
+    Error(Box::new(Inner { message, ..*e.0 })).naming(Context::file(path))
 }
 
 /// `Result` with [`Error`] as the default error type.
@@ -316,20 +389,29 @@ mod tests {
 
     #[test]
     fn display_includes_context_innermost_first() {
-        let e = Error::new(
-            ErrorKind::UnexpectedEof,
-            "unexpected end of buffer (needed 8, had 3)",
-        )
-        .with_context(Context::Offset(FileOffset::new(0x1f3a0)))
-        .with_context(Context::Class("TH1D".into()))
-        .with_context(Context::Key("dir/hist;2".into()));
+        let e = Error::unexpected_eof("unexpected end of buffer (needed 8, had 3)")
+            .with_context(Context::Offset(FileOffset::new(0x1f3a0)))
+            .with_context(Context::Class("TH1D".into()))
+            .with_context(Context::Key("dir/hist;2".into()));
         assert_eq!(
             e.to_string(),
-            "unexpected end of buffer (needed 8, had 3) at offset 0x1f3a0 in class TH1D in key `dir/hist;2`"
+            "unexpected end of buffer (needed 8, had 3) (at offset 0x1f3a0, in class TH1D, in key `dir/hist;2`)"
         );
         assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
         assert_eq!(e.offset(), Some(FileOffset::new(0x1f3a0)));
         assert_eq!(e.object_path(), Some("dir/hist;2"));
+    }
+
+    #[test]
+    fn members_and_columns_are_named() {
+        let e = Error::type_mismatch("expected a number, found a string")
+            .with_context(Context::member("fN", "Hit"))
+            .with_context(Context::Column("hits".into()));
+        assert_eq!(
+            e.to_string(),
+            "expected a number, found a string (in member fN of Hit, in column `hits`)"
+        );
+        assert_eq!(e.kind(), ErrorKind::TypeMismatch);
     }
 
     #[test]

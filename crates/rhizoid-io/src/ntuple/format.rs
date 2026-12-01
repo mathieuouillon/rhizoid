@@ -16,10 +16,7 @@ pub(crate) struct Le<'a> {
 
 #[cold]
 fn short(what: &str) -> Error {
-    Error::new(
-        ErrorKind::UnexpectedEof,
-        format!("RNTuple metadata ends inside {what}"),
-    )
+    Error::unexpected_eof(format!("RNTuple metadata ends inside {what}"))
 }
 
 impl<'a> Le<'a> {
@@ -243,10 +240,9 @@ fn feature_flags(le: &mut Le<'_>) -> Result<()> {
     loop {
         let word = le.u64()?;
         if word & !(1 << 63) != 0 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("RNTuple uses features this version does not know (flags {word:#x})"),
-            ));
+            return Err(Error::unsupported(format!(
+                "RNTuple uses features this version does not know (flags {word:#x})"
+            )));
         }
         if word & (1 << 63) == 0 {
             return Ok(());
@@ -290,7 +286,7 @@ impl Locator {
             put(self.at + 12, &offset.to_le_bytes())
         } else {
             let size = i32::try_from(nbytes)
-                .map_err(|_| Error::new(ErrorKind::LimitExceeded, "an RNTuple locator of 2 GiB"))?;
+                .map_err(|_| Error::limit_exceeded("an RNTuple locator of 2 GiB"))?;
             put(self.at, &size.to_le_bytes())?;
             put(self.at + 4, &offset.to_le_bytes())
         }
@@ -329,10 +325,9 @@ fn locator(le: &mut Le<'_>) -> Result<Locator> {
             wide: true,
         });
     }
-    Err(Error::new(
-        ErrorKind::Unsupported,
-        format!("RNTuple locator type {kind} (object stores, …)"),
-    ))
+    Err(Error::unsupported(format!(
+        "RNTuple locator type {kind} (object stores, …)"
+    )))
 }
 
 /// A link to another envelope: its uncompressed size and where it is.
@@ -618,10 +613,7 @@ pub(crate) fn page_list(data: &[u8], header_checksum: u64) -> Result<Vec<Cluster
             let first = r.u64()?;
             let raw = r.u64()?;
             if raw >> 56 & 0x01 != 0 {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "sharded RNTuple clusters",
-                ));
+                return Err(Error::unsupported("sharded RNTuple clusters"));
             }
             let entries = raw & 0x00FF_FFFF_FFFF_FFFF;
             if first.checked_add(entries).is_none() {

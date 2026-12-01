@@ -212,6 +212,10 @@ impl<T: ColumnType, S: AsyncSource> ColumnReader<'_, T, AsyncTree<S>> {
 impl<S: AsyncSource> sealed::Sealed for AsyncTree<S> {}
 
 impl<S: AsyncSource> Readable for AsyncTree<S> {
+    fn path_(&self) -> &str {
+        self.tree.path_()
+    }
+
     fn num_entries_(&self) -> u64 {
         self.tree.num_entries_()
     }
@@ -394,6 +398,10 @@ impl<T: ColumnType, S: AsyncSource> ColumnReader<'_, T, AsyncRNTuple<S>> {
 impl<S: AsyncSource> sealed::Sealed for AsyncRNTuple<S> {}
 
 impl<S: AsyncSource> Readable for AsyncRNTuple<S> {
+    fn path_(&self) -> &str {
+        self.ntuple.path_()
+    }
+
     fn num_entries_(&self) -> u64 {
         self.ntuple.num_entries_()
     }
