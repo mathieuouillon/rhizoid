@@ -2367,7 +2367,7 @@ fn clusters(tree: &DynObject, entries: u64, branches: &[Branch]) -> Result<Vec<R
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_basket(data: &[u8]) {
     lists::fuzz(data);
-    let _ = basket::decode(data, 16 << 20);
+    let _ = basket::decode(&bytes::Bytes::copy_from_slice(data), 16 << 20);
     let _ = basket::decode_embedded(data);
 }
 
@@ -2428,7 +2428,7 @@ mod tests {
         let basket = basket::Basket {
             entries: 2,
             offsets: Some(vec![0, 0, data.len()]),
-            data,
+            data: data.into(),
             entry_size: 0,
             uncompressed: 10,
             key_len: 0,
@@ -2464,7 +2464,7 @@ mod tests {
         ] {
             let size = scalar.size();
             let basket = basket::Basket {
-                data: vec![0; 3 * size],
+                data: vec![0_u8; 3 * size].into(),
                 offsets: Some(vec![0, size, size, 3 * size]),
                 entries: 3,
                 entry_size: 0,

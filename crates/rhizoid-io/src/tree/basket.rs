@@ -1,6 +1,8 @@
 //! `TBasket` records: a key whose header carries the basket fields,
 //! then the (compressed) entries, then the entry offsets.
 
+use bytes::Bytes;
+
 use crate::compress;
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Error, Result};
@@ -10,7 +12,7 @@ use crate::core::key::KeyHeader;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Basket {
     /// The entry bytes (up to `fLast`).
-    pub(crate) data: Vec<u8>,
+    pub(crate) data: Bytes,
     /// `entries + 1` positions in `data`, when entries vary in size.
     pub(crate) offsets: Option<Vec<usize>>,
     /// `fNevBuf`: the number of entries.
@@ -124,7 +126,7 @@ impl Fields {
 
 /// Decodes a basket record (key and data), allowing at most `max_bytes`
 /// after decompression.
-pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
+pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
     let mut cursor = RBuffer::new(record, 0);
     let key = KeyHeader::decode(&mut cursor)?;
     let key_len = usize::from(key.key_len);
@@ -146,9 +148,10 @@ pub(crate) fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
         .ok_or_else(|| Error::malformed("basket record is truncated"))?;
     let obj_len = usize::try_from(key.obj_len).map_err(|_| Error::malformed("ObjLen"))?;
     let mut raw = if stored.len() == obj_len {
-        stored.to_vec()
+        // As it was read, not a copy of it.
+        record.slice(key_len..nbytes)
     } else {
-        compress::decompress(stored, obj_len)?
+        Bytes::from(compress::decompress(stored, obj_len)?)
     };
     let border = fields.border(key_len)?;
     let tail = raw
@@ -265,7 +268,7 @@ pub(crate) fn decode_embedded(bytes: &[u8]) -> Result<Basket> {
         cursor.skip(n.saturating_mul(4))?;
     }
     cursor.skip(key_len)?; // the buffer starts with a copy of the key
-    let data = cursor.take(border)?.to_vec();
+    let data = Bytes::copy_from_slice(cursor.take(border)?);
     Ok(Basket {
         uncompressed: data.len(),
         data,
@@ -281,6 +284,11 @@ pub(super) mod tests {
     use rhizoid_source::FileOffset;
 
     use super::*;
+
+    fn decode(record: &[u8], max_bytes: u64) -> Result<Basket> {
+        super::decode(&Bytes::copy_from_slice(record), max_bytes)
+    }
+
     use crate::core::buffer::WBuffer;
     use crate::core::error::ErrorKind;
     use crate::core::key::KeyForm;
