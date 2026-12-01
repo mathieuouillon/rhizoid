@@ -201,6 +201,15 @@ pub(crate) fn half_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
+// Of each width, so that the loops are vectorised.
+fn zigzag_i16(u: u16) -> i16 {
+    ((u >> 1) ^ 0_u16.wrapping_sub(u & 1)).cast_signed()
+}
+
+fn zigzag_i32(u: u32) -> i32 {
+    ((u >> 1) ^ 0_u32.wrapping_sub(u & 1)).cast_signed()
+}
+
 fn zigzag(u: u64) -> i64 {
     i64::from_ne_bytes((u >> 1).to_ne_bytes()) ^ -i64::from_ne_bytes((u & 1).to_ne_bytes())
 }
@@ -237,17 +246,13 @@ pub(crate) fn decode(
                 .collect(),
         ),
         INT16 | SPLIT_INT16 => Scalars::I16(if split {
-            elements(raw, n, true, |b| {
-                i16::try_from(zigzag(u64::from(u16::from_le_bytes(b)))).unwrap_or_default()
-            })?
+            elements(raw, n, true, |b| zigzag_i16(u16::from_le_bytes(b)))?
         } else {
             elements(raw, n, false, i16::from_le_bytes)?
         }),
         UINT16 | SPLIT_UINT16 => Scalars::U16(elements(raw, n, split, u16::from_le_bytes)?),
         INT32 | SPLIT_INT32 => Scalars::I32(if split {
-            elements(raw, n, true, |b| {
-                i32::try_from(zigzag(u64::from(u32::from_le_bytes(b)))).unwrap_or_default()
-            })?
+            elements(raw, n, true, |b| zigzag_i32(u32::from_le_bytes(b)))?
         } else {
             elements(raw, n, false, i32::from_le_bytes)?
         }),
