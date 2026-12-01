@@ -118,7 +118,7 @@ assert_eq!(entries, 1001);
 | `projection([...])` | which branches; a group stands for its sub-branches. Default: every readable one |
 | `selection(s)` | which entries. Default: all |
 | `batch_size(BatchSize::Cluster)` | one batch per cluster (default) |
-| `batch_size(BatchSize::entries(n))` | batches of `n` selected entries |
+| `batch_size(BatchSize::entries(n))` | batches of `n` selected entries ([what they cost](#the-size-of-a-batch)) |
 | `offset(n)`, `limit(n)` | skip and stop, counted in selected entries |
 | `columns()` | what will be read |
 | `build()` | an iterator of batches |
@@ -155,6 +155,19 @@ assert_eq!(sizes, [128, 128, 44]);
 
 `batch.entry_ranges()` says which entries a batch holds, and `into_columns()`
 gives the columns by value.
+
+### The size of a batch
+
+A batch of one cluster reads whole baskets and pages. One of another size ends inside
+them, and the next begins where it ended:
+
+| | What is cut | Cost |
+|---|---|---|
+| `RNTuple` | a page | none: the reader keeps the page, decoded, for the next batch. At most one for each column |
+| tree | a basket | it is fetched and decompressed again for each batch that holds part of it |
+
+So small batches of an `RNTuple` are nearly free, and those of a tree should hold a few
+baskets: `rhizoid tree FILE:tree` shows how many entries one has.
 
 ## In parallel
 

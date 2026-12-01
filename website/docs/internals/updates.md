@@ -37,6 +37,10 @@ end. After the header write it still is: `fEND` is larger, `fSeekInfo` points at
 *superset* of the class descriptions, and the root directory is untouched. The write of
 the root directory record is the commit. Afterwards it reads as updated.
 
+A tree or an `RNTuple` that goes on from an old one lists the old one's baskets or pages
+with its own. Removing another cycle of the name in the same update frees what is left
+when those are taken away, so it must know which old key each new one continues.
+
 The last header write lists replaced records (old key lists, old directory records,
 replaced tree cycles) as free space. It can be lost: the space leaks, and nothing else
 happens. It can never give away space that something still refers to.

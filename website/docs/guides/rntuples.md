@@ -56,6 +56,11 @@ assert_eq!(nt.len(), 1000);
 
 With the `rayon` feature, pages are compressed in parallel.
 
+An `RNTuple` describes its fields itself, so its records may be of classes that the rest
+of the file has [in another layout](user-classes.md#one-layout-a-version). To continue
+one in an update, with `RNTupleOptions::if_exists`, its fields must be the same, nested
+ones too: the message says which is not.
+
 ## Fields
 
 ```rust
@@ -106,7 +111,7 @@ let jets = nt.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
 let ids = nt.read("ids", 0..10)?;
 assert_eq!(ids.len(), 10);
 
-// Batches, one per cluster.
+// Batches, one per cluster; smaller ones cost little more.
 for batch in nt.reader().projection(["x", "label"]).build()? {
     let batch = batch?;
     let labels = batch.get::<String>("label")?;

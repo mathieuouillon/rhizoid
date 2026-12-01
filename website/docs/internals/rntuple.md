@@ -32,7 +32,7 @@ The header lists **fields**, as a flat list in which each names its parent, and
 | collection | `std::vector<float>` | an index column; a child field for the items |
 | record | a class, a pair, a tuple | none; a child per member |
 | variant | `std::variant<…>` | a switch column; a child per alternative |
-| streamer | a class streamed whole | an index and a byte column (not read) |
+| streamer | a class streamed whole | an index and a byte column |
 | repeated | `std::array<T, N>` | those of its child, N times as long |
 
 Nesting is limited to 256 levels; a deeper schema is refused when it is opened.
@@ -52,8 +52,22 @@ start of the cluster. To read entries `a..b` of `vector<float>`:
 2. the items wanted are a range of the item column: read those pages;
 3. offsets become those of the column returned.
 
-With several levels this repeats. Offsets are decoded a page at a time rather than
-all at once, which made jagged reads about 15 % faster.
+With several levels this repeats. Offsets are decoded and checked a page at a time, and
+converted in one pass.
+
+## Pages between reads
+
+A read takes the pages that hold its entries. One that is wanted whole becomes the column;
+of several, the column is sized once. A batch that ends inside a page would decode it
+again for the next, so a reader keeps the last page of each column that the next batch
+needs, decoded: the one it ends in, or the one with the offset before the next entry.
+Only readers do: a `read` keeps nothing, nor does an async one, which fetches what it
+needs before it decodes.
+
+What was kept is found again by the whole description of the page, its length included.
+ROOT stores equal pages of a cluster **once**, and pages of 64 and of 61 bits that are all
+zero are equal: their place in the file says nothing of which is meant. The first version
+of this compared places, and a review found it giving values of the wrong page.
 
 ## Page encodings
 

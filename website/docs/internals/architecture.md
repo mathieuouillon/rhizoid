@@ -49,7 +49,7 @@ flowchart TB
 | `compress` | ROOT's compressed blocks and every codec |
 | `streamer` | class descriptions, the object decoder and encoder, dynamic objects |
 | `objects` | data models: histograms, profiles, graphs, strings |
-| `tree` | trees: branches, baskets, selections, readers, writers, split objects |
+| `tree` | trees: branches, baskets, readers, writers, split objects, and (`stored`) the tree objects of files |
 | `ntuple` | RNTuples: envelopes, pages, fields, reader, writer |
 | `columnar` | what both give: columns and column types |
 | `element` | what a Rust type is in a file: its field type, the builder of its column, how it reads back |
@@ -73,6 +73,10 @@ Clippy denies `unwrap`, `panic!` and unchecked casts across the workspace, and
 **A count from a file is a claim.** Nothing is allocated on the strength of one:
 it is checked against the bytes that would have to hold that many items, or
 against a limit.
+
+**An error says what, then where.** Its kind follows from its cause, through one constructor
+a kind. Each layer adds what it knows as context, on the way up: the byte, the class, the
+member, the column, the key, the file, each once.
 
 **Handles are cheap.** `File`, `Tree` and `RNTuple` are reference-counted, and
 reads take `&self`. There is no global state: no current directory, no registry,

@@ -186,9 +186,13 @@ column has another type than it was declared with is refused whole.
 
 ## Errors in the middle
 
-`fill` refuses a row whose lengths disagree and writes nothing of it. An I/O error
-makes the writer fail, and everything up to the last cluster written is in the
-file.
+`fill` refuses a row whose lengths disagree and writes nothing of it. After an I/O
+error the writer is done for: a cluster is missing, so `fill` and `finish` fail from then
+on, and the tree is not in the file. Return the error from the closure of an update, and
+nothing of the update is.
+
+A name belongs to its writer until it is finished:
+[one writer a name](updating-files.md#one-writer-a-name).
 
 ## Split trees of your classes
 

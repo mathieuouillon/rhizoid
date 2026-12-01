@@ -202,6 +202,10 @@ for b in tree.readable_branches() {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+A `TClonesArray` that is not split reads as a `Vec` of a struct that derives `Root`, in a
+row: `hits: Vec<Hit>`, or `Vec<Option<Hit>>` if it has empty slots. Branches of one whole
+object of ROOT's classes (`TBranchObject`) read as objects.
+
 ## What a read costs
 
 Only the baskets that hold selected entries of the branch are fetched, with one

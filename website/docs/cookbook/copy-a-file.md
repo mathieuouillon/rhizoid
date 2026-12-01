@@ -5,8 +5,9 @@ sidebar_position: 6
 # Copy objects between files
 
 Objects copy as dynamic objects, with the class descriptions of the file they come
-from, so classes nobody has described in Rust copy too. Trees are objects whose
-data is elsewhere in the file: copy them as rows.
+from, so classes nobody has described in Rust copy too. To copy something as it is, trees and
+directories included, use [`copy_from`](merge-files.md), which keeps its bytes; the way
+here is for changing objects, or leaving some out, on the way.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
