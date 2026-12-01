@@ -33,7 +33,7 @@ use crate::streamer::{Array, DynObject, FromDyn, RootClass, Scalar, StreamerInfo
 /// that derive [`Root`](macro@crate::Root).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be stored in a file",
-    note = "numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`"
+    note = "numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`"
 )]
 pub trait Element: Sized {
     /// The columnar buffer entries of this type are pushed into.
@@ -55,6 +55,15 @@ pub trait Element: Sized {
                 _ => Vec::new(),
             })
             .collect())
+    }
+    /// The column of these entries.
+    #[doc(hidden)]
+    fn into_column(entries: Vec<Self>) -> Column {
+        let mut builder = Self::Builder::default();
+        for entry in &entries {
+            builder.push(entry);
+        }
+        builder.take()
     }
     /// The value an object holds it as.
     #[doc(hidden)]
@@ -229,6 +238,9 @@ macro_rules! scalar_elements {
                         _ => Vec::new(),
                     })
                     .collect())
+            }
+            fn into_column(entries: Vec<Self>) -> Column {
+                Column::Values(Array::$v(entries))
             }
             fn to_value(&self) -> Value {
                 Value::$v(*self)

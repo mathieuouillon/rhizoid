@@ -145,7 +145,7 @@ let options = WriteOptions::new()
 
 options.create("calib.root")?.scope(|f| {
     f.put("h", &h)?;
-    let dir = f.mkdir("run2/ecal")?;        // makes `run2` too
+    let dir = f.mkdir("run2/ecal")?;        // makes `run2` too, as `put("run2/ecal/h", …)` does
     assert_eq!(dir.path(), "run2/ecal");
     dir.put("comment", &Named::new("comment", "pedestals"))?;
     dir.put("h", &h)

@@ -87,7 +87,7 @@ fn base() -> Vec<u8> {
         a.mkdir("b")?.put("n", &Named::new("n", "in a/b"))?;
         f.mkdir("c")?;
         let mut t = f.tree::<X>("t")?;
-        t.extend(&(0..20).map(|x| X { x }).collect::<Vec<_>>())?;
+        t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())?;
         t.finish()?;
         let mut d = f.mkdir("d")?.tree::<X>("t")?;
         d.fill(&X { x: -1 })?;
@@ -112,7 +112,9 @@ fn first_update(f: &mut FileWriter) -> rhizoid_io::Result<()> {
         .with_values_flow(vec![0.0, 1.0, 2.0, 3.0, 0.0])?;
     f.put("h", &h)?;
     // An extended tree: a new cycle, the old one freed.
-    let mut t = f.tree::<X>("t")?;
+    let options = rhizoid_io::tree::TreeOptions::new();
+    let extend = options.if_exists(rhizoid_io::tree::IfExists::Extend);
+    let mut t = f.tree_with::<X>("t", extend)?;
     for x in 20..30 {
         t.fill(&X { x })?;
     }

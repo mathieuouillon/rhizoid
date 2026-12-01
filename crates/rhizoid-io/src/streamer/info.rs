@@ -799,19 +799,12 @@ impl StreamerElement {
         e.done()
     }
 
-    /// A `std::vector<item>` member; `ctype` is the item's type code (61
-    /// for strings and classes).
-    pub(crate) fn new_vector(name: &str, item: &str, ctype: i32) -> Self {
-        let mut e = Self::blank(
-            ElementClass::Stl,
-            3,
-            name,
-            500,
-            24,
-            &format!("vector<{item}>"),
-        );
-        e.stl_type = 1;
-        e.ctype = ctype;
+    /// A member that is an STL collection, of a type code of its own, as
+    /// its items are (61 for strings and classes).
+    pub(crate) fn new_stl(name: &str, class: &str, size: i32, (stl, item): (i32, i32)) -> Self {
+        let mut e = Self::blank(ElementClass::Stl, 3, name, 500, size, class);
+        e.stl_type = stl;
+        e.ctype = item;
         e.done()
     }
 

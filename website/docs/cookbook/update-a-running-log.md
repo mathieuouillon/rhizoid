@@ -12,6 +12,7 @@ whenever it opens the file.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
+use rhizoid_io::tree::{IfExists, TreeOptions};
 use rhizoid_io::{File, Root, WriteOptions};
 
 #[derive(Root)]
@@ -19,7 +20,8 @@ struct Sample { time: u64, temperature: f32 }
 
 fn append(path: &str, samples: &[Sample]) -> rhizoid_io::Result<()> {
     rhizoid_io::update(path, |f| {
-        let mut t = f.tree::<Sample>("samples")?;
+        let options = TreeOptions::new().if_exists(IfExists::Extend);
+        let mut t = f.tree_with::<Sample>("samples", options)?;
         t.extend(samples)?;
         t.finish()
     })

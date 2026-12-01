@@ -91,7 +91,7 @@ fn out(name: &str) -> PathBuf {
 fn write_every(path: &Path, options: TreeOptions) {
     rhizoid_io::create(path, |f| {
         let mut t = f.tree_with::<Every>("t", options.title("every leaf type"))?;
-        t.extend(&rows())?;
+        t.extend(rows())?;
         t.finish()
     })
     .expect("write");
@@ -104,7 +104,7 @@ fn write_every_with(path: &Path, options: TreeOptions, compression: Compression)
         .expect("open")
         .scope(|f| {
             let mut t = f.tree_with::<Every>("t", options.title("every leaf type"))?;
-            t.extend(&rows())?;
+            t.extend(rows())?;
             t.finish()
         })
         .expect("write");
@@ -873,7 +873,7 @@ fn finish_writes_the_tree_at_once() {
     let f = FileWriter::to_sink(Box::new(sink.clone()), "finish.root").expect("create");
     let mut t = f.tree::<Every>("t").expect("tree");
     assert_eq!(t.len(), 0);
-    t.extend(&rows()).expect("fill");
+    t.extend(rows()).expect("fill");
     assert_eq!(t.len(), 20);
     let before = sink.len();
     t.finish().expect("finish");

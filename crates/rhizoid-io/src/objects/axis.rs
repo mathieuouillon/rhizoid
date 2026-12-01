@@ -128,8 +128,44 @@ impl Axis {
         self.max
     }
 
+    /// Labels a bin, from 1 to `nbins`, as `SetBinLabel` does; an empty
+    /// label takes it away.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a bin the axis does not have.
+    pub fn set_label(&mut self, bin: u32, label: impl Into<String>) -> Result<()> {
+        if bin == 0 || bin > self.nbins {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!("no bin {bin} to label, of {}", self.nbins),
+            ));
+        }
+        self.labels.retain(|(b, _)| *b != bin);
+        let label = label.into();
+        if !label.is_empty() {
+            self.labels.push((bin, label));
+        }
+        Ok(())
+    }
+
+    /// An axis of a bin for each label, over `[0, n)`: of categories.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for no label, or more than ROOT counts.
+    pub fn categories<S: Into<String>>(labels: impl IntoIterator<Item = S>) -> Result<Self> {
+        let labels: Vec<String> = labels.into_iter().map(Into::into).collect();
+        let n = u32::try_from(labels.len()).unwrap_or(u32::MAX);
+        let mut axis = Self::uniform(n, 0.0, f64::from(n))?;
+        for (bin, label) in (1..).zip(labels) {
+            axis.set_label(bin, label)?;
+        }
+        Ok(axis)
+    }
+
     /// The bin labels (`fLabels`), as `(bin, label)`; empty for an axis
-    /// without labels. Read from files and written back.
+    /// without labels.
     pub fn labels(&self) -> &[(u32, String)] {
         &self.labels
     }
@@ -180,20 +216,7 @@ impl FromDyn for Axis {
             DynObject::new("TArrayD").with("fArray", Array::F64(Vec::new())),
         );
         // Labels: TObjStrings whose fUniqueID is the bin.
-        let labels = match obj.get("fLabels") {
-            Some(Value::Object(list)) => list
-                .get("fObjects")
-                .and_then(Value::as_list)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Value::as_object)
-                .filter_map(|s| {
-                    let bin = u32::try_from(s.member("fUniqueID").ok()?).ok()?;
-                    Some((bin, s.str("fString").ok()?.to_owned()))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let labels = labels_of(obj);
         Ok(Self {
             name: obj.str("fName").unwrap_or_default().to_owned(),
             title: obj.str("fTitle").unwrap_or_default().to_owned(),
@@ -224,6 +247,14 @@ impl ToDyn for Axis {
                 .with("fTitleColor", 1)
                 .with("fTitleFont", 42)
         });
+        if labels_of(&o) != self.labels {
+            let labels = if self.labels.is_empty() {
+                Value::Null
+            } else {
+                Value::Object(Box::new(label_list(&self.labels)))
+            };
+            o.set("fLabels", labels);
+        }
         o.set("fName", self.name.as_str())
             .set("fTitle", self.title.as_str())
             .set("fNbins", i32::try_from(self.nbins).unwrap_or(i32::MAX))
@@ -235,6 +266,39 @@ impl ToDyn for Axis {
             );
         o
     }
+}
+
+/// The labels of an axis object: `TObjString`s whose `fUniqueID` is the bin.
+fn labels_of(axis: &DynObject) -> Vec<(u32, String)> {
+    let Some(Value::Object(list)) = axis.get("fLabels") else {
+        return Vec::new();
+    };
+    list.get("fObjects")
+        .and_then(Value::as_list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_object)
+        .filter_map(|s| {
+            let bin = u32::try_from(s.member("fUniqueID").ok()?).ok()?;
+            Some((bin, s.str("fString").ok()?.to_owned()))
+        })
+        .collect()
+}
+
+/// The list an axis holds them in.
+fn label_list(labels: &[(u32, String)]) -> DynObject {
+    let items = labels.iter().map(|(bin, label)| {
+        let object = DynObject::with_version("TObject", 1)
+            .with("fUniqueID", *bin)
+            .with("fBits", 0u32);
+        let string = DynObject::new("TObjString")
+            .with_base(object)
+            .with("fString", label.as_str());
+        Value::Object(Box::new(string))
+    });
+    DynObject::new("THashList")
+        .with("fName", "")
+        .with("fObjects", Value::List(items.collect()))
 }
 
 #[cfg(test)]

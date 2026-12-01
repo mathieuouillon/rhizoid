@@ -74,7 +74,9 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
   levels: files as small as ROOT's, for a C dependency (and a C compiler to build
   it). On a tree of 600 000 entries: 5.5, 4.9 and 4.6 MB at levels 1, 5 and 9 in
   pure Rust; 4.5, 3.7 and 2.8 MB with `zstd-c`. Reading is pure Rust either way.
-- A file may mix settings: each block names its own.
+- A file may mix settings: each block names its own. `TreeOptions::compression` and
+  `RNTupleOptions::compression` set a tree's or an `RNTuple`'s, and
+  `TreeOptions::branch_compression` a branch's.
 
 ## Baskets and compression
 

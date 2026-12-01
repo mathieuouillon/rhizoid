@@ -1,0 +1,273 @@
+//! Collections in trees: of classes with strings, collections and objects
+//! in them, maps, pairs and sets, written as ROOT splits them. With
+//! `RHIZOID_ROOT`, ROOT reads them back.
+
+#![cfg(feature = "derive")]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use rhizoid_io::tree::{IfExists, TreeOptions};
+use rhizoid_io::{ErrorKind, File, Root};
+
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+#[root(class = "WsPart", version = 1)]
+struct Part {
+    p: i32,
+    q: [f32; 2],
+    #[root(std_string)]
+    ps: String,
+}
+
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+#[root(class = "WsItem", version = 2)]
+struct Item {
+    i: i32,
+    #[root(std_string)]
+    s: String,
+    t: String,
+    v: Vec<f32>,
+    vs: Vec<String>,
+    vv: Vec<Vec<i32>>,
+    part: Part,
+    parts: Vec<Part>,
+}
+
+/// With an array behind a pointer: not split in a collection.
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+#[root(class = "WsCounted", version = 1)]
+struct Counted {
+    n: i32,
+    #[root(count = "n")]
+    x: Vec<f32>,
+}
+
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+#[root(class = "WsMaps", version = 1)]
+struct Maps {
+    of_names: BTreeMap<String, i32>,
+    of_lists: BTreeMap<i32, Vec<f32>>,
+    set: BTreeSet<i32>,
+    pair: (i32, f32),
+    pairs: Vec<(i32, f64)>,
+}
+
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+struct Row {
+    items: Vec<Item>,
+    mif: BTreeMap<i32, f32>,
+    msf: HashMap<String, f32>,
+    msv: BTreeMap<String, Vec<f32>>,
+    mis: BTreeMap<i32, String>,
+    pr: (i32, f32),
+    vp: Vec<(i32, String)>,
+    si: BTreeSet<i32>,
+    ss: HashSet<String>,
+    v3: Vec<Vec<Vec<f32>>>,
+    counted: Vec<Counted>,
+    nested: Vec<Vec<Part>>,
+    maps: Maps,
+}
+
+fn part(k: usize) -> Part {
+    Part {
+        p: i32::try_from(k).expect("small"),
+        q: [0.5, 1.5],
+        ps: "p".repeat(k),
+    }
+}
+
+fn row(e: usize) -> Row {
+    let int = |k: usize| i32::try_from(k).expect("small");
+    let num = |k: usize| f32::from(u8::try_from(k).expect("small"));
+    Row {
+        items: (0..e)
+            .map(|k| Item {
+                i: int(k),
+                s: "s".repeat(k * 200),
+                t: "t".repeat(k),
+                v: (0..k).map(num).collect(),
+                vs: (0..k).map(|n| "x".repeat(n)).collect(),
+                vv: (0..k).map(|n| vec![7; n]).collect(),
+                part: part(k + 1),
+                parts: (0..k).map(part).collect(),
+            })
+            .collect(),
+        mif: (0..e).map(|k| (int(k), num(k) / 2.0)).collect(),
+        msf: (0..e).map(|k| ("a".repeat(k), num(k))).collect(),
+        msv: (0..e).map(|k| ("b".repeat(k), vec![2.0; k])).collect(),
+        mis: (0..e).map(|k| (int(k), "c".repeat(k))).collect(),
+        pr: (int(e), num(e) / 4.0),
+        vp: (0..e).map(|k| (int(k), "d".repeat(k))).collect(),
+        si: (0..e).map(int).collect(),
+        ss: (0..e).map(|k| "z".repeat(k + 1)).collect(),
+        v3: (0..e).map(|k| vec![vec![1.0; k]; 2]).collect(),
+        counted: (0..e)
+            .map(|k| Counted {
+                n: int(k),
+                x: vec![3.0; k],
+            })
+            .collect(),
+        nested: (0..e).map(|k| (0..k).map(part).collect()).collect(),
+        maps: Maps {
+            of_names: (0..e).map(|k| ("n".repeat(k), int(k))).collect(),
+            of_lists: (0..e).map(|k| (int(k), vec![0.5; k])).collect(),
+            set: (0..e).map(int).collect(),
+            pair: (int(e), 0.25),
+            pairs: (0..e).map(|k| (int(k), 0.125)).collect(),
+        },
+    }
+}
+
+fn rows() -> Vec<Row> {
+    (0..5).map(row).collect()
+}
+
+fn write(path: &Path) -> rhizoid_io::Result<()> {
+    rhizoid_io::create(path, |file| {
+        let mut tree = file.tree::<Row>("t")?;
+        tree.extend(rows())?;
+        tree.finish()
+    })
+}
+
+#[test]
+fn what_is_written_is_read() {
+    let path = std::env::temp_dir().join(format!("rhizoid-wsplit-{}.root", std::process::id()));
+    write(&path).expect("written");
+    let file = File::open(&path).expect("file");
+    let tree = file.tree("t").expect("tree");
+    let back: Vec<Row> = tree
+        .rows()
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("read");
+    assert_eq!(back, rows());
+    // Split as ROOT splits them.
+    let names = |of: &str| -> Vec<String> {
+        let branch = tree.find_branch(of).expect("a branch");
+        let inner = branch.branches().iter();
+        inner.map(|b| b.name().to_owned()).collect()
+    };
+    let wanted = [
+        "items.i",
+        "items.s",
+        "items.t",
+        "items.v",
+        "items.vs",
+        "items.vv",
+        "items.part.p",
+        "items.part.q[2]",
+        "items.part.ps",
+        "items.parts",
+    ];
+    assert_eq!(names("items"), wanted);
+    assert_eq!(names("msv"), ["msv.first", "msv.second"]);
+    assert_eq!(names("pr."), ["pr.first", "pr.second"]);
+    assert_eq!(names("vp"), ["vp.first", "vp.second"]);
+    // Not split: sets, collections of collections, and of arrays behind
+    // pointers.
+    for whole in ["si", "ss", "v3", "nested", "counted"] {
+        assert!(names(whole).is_empty(), "{whole}");
+    }
+    // It is extended like any other.
+    rhizoid_io::update(&path, |file| {
+        let options = TreeOptions::new().if_exists(IfExists::Extend);
+        let mut tree = file.tree_with::<Row>("t", options)?;
+        tree.extend(rows())?;
+        tree.finish()
+    })
+    .expect("extended");
+    let file = File::open(&path).expect("file");
+    let tree = file.tree("t").expect("tree");
+    let back: Vec<Row> = tree
+        .rows()
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("read");
+    assert_eq!(back, [rows(), rows()].concat());
+    std::fs::remove_file(&path).ok();
+}
+
+/// What ROOT prints of the file at `path`, if there is a ROOT; it must not
+/// complain of more than the dictionaries it has not.
+fn root(path: &Path, body: &str) -> Option<String> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let run = std::process::Command::new(root)
+        .args(["-b", "-q", "-l", "-e"])
+        .arg(format!("TFile f(\"{}\"); {body}", path.display()))
+        .output()
+        .expect("run root");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    for line in stderr.lines().filter(|l| !l.contains("no dictionary")) {
+        assert!(
+            !line.contains("Error") && !line.contains("Warning"),
+            "{stderr}"
+        );
+    }
+    Some(String::from_utf8_lossy(&run.stdout).into_owned())
+}
+
+/// ROOT reads every branch, and the members of the objects in them.
+#[test]
+fn root_reads_what_is_split() {
+    let path = std::env::temp_dir().join(format!("rhizoid-wsplit-r-{}.root", std::process::id()));
+    write(&path).expect("written");
+    let body = "auto t = f.Get<TTree>(\"t\"); \
+         for (int i = 0; i < t->GetEntries(); ++i) t->GetEntry(i); \
+         auto sum = [&](const char *x) { \
+           t->Draw(x, \"\", \"goff\"); double s = 0; \
+           for (int i = 0; i < t->GetSelectedRows(); ++i) s += t->GetV1()[i]; \
+           printf(\"%s=%g;\", x, s); }; \
+         for (auto x : {\"items.i\", \"items.s.size()\", \"items.part.p\", \"items.part.q\", \
+                        \"items.parts.p\", \"mif.second\", \"mis.first\", \"pr.second\", \
+                        \"vp.first\", \"si\"}) sum(x);";
+    if let Some(out) = root(&path, body) {
+        let wanted = "items.i=10;items.s.size()=2000;items.part.p=20;items.part.q=20;\
+             items.parts.p=5;mif.second=5;mis.first=10;pr.second=2.5;vp.first=10;si=10;";
+        assert!(out.contains(wanted), "{out}");
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+/// An object with maps, sets and pairs is put with a key of its own.
+#[test]
+fn objects_hold_maps() {
+    let path = std::env::temp_dir().join(format!("rhizoid-wsplit-p-{}.root", std::process::id()));
+    rhizoid_io::create(&path, |file| file.put("m", &row(4).maps)).expect("written");
+    let file = File::open(&path).expect("file");
+    assert_eq!(file.get::<Maps>("m").expect("maps"), row(4).maps);
+    let body = "auto o = f.Get(\"m\"); printf(\"read\");";
+    assert!(root(&path, body).is_none_or(|out| out.contains("read")));
+    drop(file);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn what_trees_have_no_branch_for_is_refused() {
+    fn refused<T: rhizoid_io::Element>() -> String {
+        let path = std::env::temp_dir().join(format!(
+            "rhizoid-wsplit-no-{}-{:?}.root",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let out = rhizoid_io::create(&path, |file| {
+            let options = TreeOptions::new().branch_names(["x"]);
+            file.tree_with::<(T,)>("t", options)?.finish()
+        });
+        std::fs::remove_file(&path).ok();
+        let e = out.expect_err("no such branch");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        e.to_string()
+    }
+    for e in [
+        refused::<Option<i32>>(),
+        refused::<(i32, i32, i32)>(),
+        refused::<Vec<Option<i32>>>(),
+        refused::<Vec<Vec<(i32, f32, i32)>>>(),
+        refused::<BTreeMap<i32, (i32, i32, i32)>>(),
+        refused::<Vec<[f32; 2]>>(),
+    ] {
+        assert!(e.contains("field x"), "{e}");
+    }
+}

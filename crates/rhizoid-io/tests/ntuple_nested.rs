@@ -249,7 +249,7 @@ fn nested_types_are_extended_and_refused_by_trees() {
     let path = dir.0.join("nested.root");
     rhizoid_io::create(&path, |f| {
         let mut nt = f.rntuple::<Rich>("rich")?;
-        nt.extend(&(0..90).map(rich).collect::<Vec<_>>())?;
+        nt.extend((0..90).map(rich).collect::<Vec<_>>())?;
         nt.finish()?;
         let err = f.tree::<Plain>("tree").map(|_| ()).expect_err("a tree");
         assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
@@ -259,8 +259,11 @@ fn nested_types_are_extended_and_refused_by_trees() {
     })
     .expect("write");
     rhizoid_io::update(&path, |f| {
-        let mut nt = f.rntuple::<Rich>("rich")?;
-        nt.extend(&(90..260).map(rich).collect::<Vec<_>>())?;
+        let mut nt = f.rntuple_with::<Rich>(
+            "rich",
+            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+        )?;
+        nt.extend((90..260).map(rich).collect::<Vec<_>>())?;
         nt.finish()
     })
     .expect("extend");

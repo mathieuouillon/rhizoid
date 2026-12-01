@@ -185,6 +185,37 @@ impl<'s> Encoder<'s> {
         self.element(w, el, chain)
     }
 
+    /// Writes a member of several objects that is a collection: those of the
+    /// objects back to back, after one header (a member of the objects of a
+    /// split collection).
+    pub(crate) fn member_of_items(
+        &mut self,
+        w: &mut WBuffer,
+        el: &StreamerElement,
+        values: &[Value],
+    ) -> Result<()> {
+        let ElementKind::Stl {
+            container,
+            value_type,
+        } = el.kind()
+        else {
+            return Err(invalid(format!("member {} is not a collection", el.name())));
+        };
+        if let Some((types, checksum)) = self.pair_types(container, value_type)? {
+            let start = begin_pairs(w, checksum);
+            for value in values {
+                let pairs = value.as_list().unwrap_or_default();
+                self.pairs(w, &types, pairs)?;
+            }
+            return w.patch_byte_count(start);
+        }
+        let start = begin_object(w, STL_VERSION);
+        for value in values {
+            self.stl(w, container, value_type, Some(value), false)?;
+        }
+        w.patch_byte_count(start)
+    }
+
     /// Finds a member in the object or, failing that, in the derived objects
     /// it was built from, and marks it written.
     fn lookup<'o>(&mut self, name: &str, chain: &[&'o DynObject]) -> Option<&'o Value> {
@@ -269,7 +300,7 @@ impl<'s> Encoder<'s> {
         }
         let version = i16::try_from(info.class_version())
             .map_err(|_| Error::malformed("class version out of range"))?;
-        let s = if version <= 1 && FOREIGN.contains(&class) {
+        let s = if version <= 1 && (FOREIGN.contains(&class) || class.starts_with("pair<")) {
             let s = begin_object(w, 0);
             w.write_u32(info.checksum());
             s
@@ -342,6 +373,10 @@ impl<'s> Encoder<'s> {
             }
             ElementKind::Object | ElementKind::ObjectAny => match self.lookup(name, chain) {
                 None | Some(Value::Null) => self.object(w, &DynObject::new(el.class_name()), &[]),
+                // A tuple, which is the pair of the class's member.
+                Some(v @ Value::Object(o)) if o.class().is_empty() => {
+                    self.pair(w, el.class_name(), v)
+                }
                 Some(Value::Object(o)) => self.object(w, o, &[]),
                 Some(Value::Opaque { bytes, .. }) => {
                     w.write_bytes(bytes);
@@ -426,10 +461,12 @@ impl<'s> Encoder<'s> {
             return Ok(());
         }
         let parts = split_args(args);
-        if let ([item], true, Some(Value::List(pairs))) = (parts.as_slice(), header, v)
-            && let Some(("pair", args)) = split_template(item.trim().trim_start_matches("std::"))
+        if let (true, Some(Value::List(pairs))) = (header, v)
+            && let Some((types, checksum)) = self.pair_types(container, args)?
         {
-            return self.pairs(w, args, pairs);
+            let start = begin_pairs(w, checksum);
+            self.pairs(w, &types, pairs)?;
+            return w.patch_byte_count(start);
         }
         let start = header.then(|| begin_object(w, STL_VERSION));
         let items: &[Value] = match v {
@@ -463,12 +500,12 @@ impl<'s> Encoder<'s> {
             }
             ("map" | "multimap" | "unordered_map" | "unordered_multimap", [key, value, ..]) => {
                 for pair in items {
-                    let Some([k, x]) = pair.as_list().and_then(|p| <&[Value; 2]>::try_from(p).ok())
-                    else {
-                        return Err(invalid("a map entry is not a [key, value] pair"));
-                    };
+                    let [k, x] = two(pair)?;
                     self.stl_item(w, key, k)?;
                     self.stl_item(w, value, x)?;
+                    pair.as_object()
+                        .into_iter()
+                        .for_each(|o| self.mark_consumed(o));
                 }
             }
             _ => {
@@ -481,48 +518,80 @@ impl<'s> Encoder<'s> {
         start.map_or(Ok(()), |s| w.patch_byte_count(s))
     }
 
-    /// A collection of pairs, member by member as ROOT writes one: the
-    /// checksum of the pair's class, how many there are, every first member
-    /// and every second one.
-    fn pairs(&mut self, w: &mut WBuffer, args: &str, pairs: &[Value]) -> Result<()> {
-        let class = format!("pair<{args}>");
-        let types = split_args(args);
-        let [first, second] = types.as_slice() else {
-            return Err(invalid(format!("a {class}")));
-        };
-        let checksum = self
-            .info(&DynObject::new(class.as_str()))
+    /// The checksum of a pair's class, as it is described or as it would be.
+    fn pair_checksum(&self, first: &str, second: &str) -> Option<u32> {
+        let (first, second) = (first.trim(), second.trim());
+        let space = if second.ends_with('>') { " " } else { "" };
+        self.info(&DynObject::new(format!("pair<{first},{second}{space}>")))
             .map(|info| info.checksum())
             .or_else(|| pair_checksum(first, second))
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Unsupported,
-                    format!("writing {class}, which no description is known of"),
-                )
-            })?;
-        let start = begin_object(w, STL_VERSION | MEMBER_WISE);
-        w.write_i16(0);
-        w.write_u32(checksum);
+    }
+
+    /// The types of the pairs a collection is of, if it is, and the checksum
+    /// of their class; of a map, if it is known.
+    fn pair_types<'a>(
+        &self,
+        container: &str,
+        args: &'a str,
+    ) -> Result<Option<([&'a str; 2], u32)>> {
+        let parts = split_args(args);
+        match (container, parts.as_slice()) {
+            ("map" | "unordered_map", &[key, value, ..]) => Ok(self
+                .pair_checksum(key, value)
+                .map(|checksum| ([key, value], checksum))),
+            (_, [item]) => {
+                let Some(("pair", args)) = split_template(item.trim().trim_start_matches("std::"))
+                else {
+                    return Ok(None);
+                };
+                let &[first, second] = split_args(args).as_slice() else {
+                    return Err(invalid(format!("a pair<{args}>")));
+                };
+                let checksum = self.pair_checksum(first, second).ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Unsupported,
+                        format!("writing pair<{args}>, which no description is known of"),
+                    )
+                })?;
+                Ok(Some(([first, second], checksum)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Pairs, member by member as ROOT writes a collection of them: how
+    /// many there are, every first member and every second one.
+    fn pairs(&mut self, w: &mut WBuffer, types: &[&str; 2], pairs: &[Value]) -> Result<()> {
         w.write_len32(u32::try_from(pairs.len()).map_err(|_| invalid("collection too long"))?)?;
         // Of no pairs, nothing more is written.
         let members = if pairs.is_empty() { 0 } else { 2 };
-        for (at, t) in [first, second].into_iter().enumerate().take(members) {
+        for (at, t) in types.iter().enumerate().take(members) {
             // Strings and collections share one header.
             let t = t.trim().trim_start_matches("std::");
             let headed = t == "string" || split_template(t).is_some_and(|(c, _)| c != "pair");
             let start = headed.then(|| begin_object(w, STL_VERSION));
             for pair in pairs {
-                let member = pair.as_object().and_then(|o| o.own_members().get(at));
-                let (_, value) =
-                    member.ok_or_else(|| invalid(format!("a {class} of no object")))?;
-                self.stl_item(w, t, value)?;
+                let [first, second] = two(pair)?;
+                self.stl_item(w, t, if at == 0 { first } else { second })?;
             }
             start.map_or(Ok(()), |s| w.patch_byte_count(s))?;
         }
         for pair in pairs.iter().filter_map(Value::as_object) {
             self.mark_consumed(pair);
         }
-        w.patch_byte_count(start)
+        Ok(())
+    }
+
+    /// A pair of the class, as an object.
+    fn pair(&mut self, w: &mut WBuffer, class: &str, pair: &Value) -> Result<()> {
+        let [first, second] = two(pair)?.map(Clone::clone);
+        let object = DynObject::new(class)
+            .with("first", first)
+            .with("second", second);
+        if let Some(pair) = pair.as_object() {
+            self.mark_consumed(pair);
+        }
+        self.object(w, &object, &[])
     }
 
     /// One element of an STL collection, as the decoder reads it.
@@ -545,6 +614,9 @@ impl<'s> Encoder<'s> {
             return self.pointer(w, Some(v));
         }
         if let Some((container, args)) = split_template(t) {
+            if container == "pair" {
+                return self.pair(w, t, v);
+            }
             return self.stl(w, container, args, Some(v), false);
         }
         match v {
@@ -699,6 +771,29 @@ impl<'s> Encoder<'s> {
         }
         w.patch_byte_count(s)
     }
+}
+
+/// Starts a collection of pairs written member by member.
+fn begin_pairs(w: &mut WBuffer, checksum: u32) -> usize {
+    let start = begin_object(w, STL_VERSION | MEMBER_WISE);
+    w.write_i16(0);
+    w.write_u32(checksum);
+    start
+}
+
+/// The two values of a pair: an object of two members, or a list.
+fn two(pair: &Value) -> Result<[&Value; 2]> {
+    let of_object = match pair.as_object().map(DynObject::own_members) {
+        Some([(_, first), (_, second)]) => Some([first, second]),
+        _ => None,
+    };
+    let of_list = match pair.as_list() {
+        Some([first, second]) => Some([first, second]),
+        _ => None,
+    };
+    of_object
+        .or(of_list)
+        .ok_or_else(|| invalid("a map entry is not a [key, value] pair"))
 }
 
 fn array_len(v: Option<&Value>) -> Result<usize> {

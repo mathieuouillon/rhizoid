@@ -248,9 +248,13 @@ impl Tree {
             let column = per_item(self.read_runs(c, runs)?, &offsets, kind).ok_or_else(|| {
                 Error::malformed(format!("`{}`: not a value for each object", c.name))
             })?;
-            members.insert((ce.class_name.clone(), name), restored(code, column));
+            let within = within(&c.name, &b.name, &name);
+            members.insert(
+                (within, ce.class_name.clone(), name),
+                restored(code, column),
+            );
         }
-        let items = build(&item, set, &mut members, total, 0, &mut { MAX_PARTS })?;
+        let items = build(&item, set, &mut members, "", total, 0, &mut { MAX_PARTS })?;
         Ok(Column::List {
             offsets,
             items: Box::new(items),
@@ -270,12 +274,31 @@ fn info(set: &StreamerSet, class: &str, version: i32) -> Result<std::sync::Arc<S
         .ok_or_else(|| unsupported(format!("no description of class {class}")))
 }
 
-/// `len` records of `info`'s class from the columns of its members, keyed
-/// by owner class and name, its bases built the same way.
+/// The columns of the members of the objects of a collection, by the object
+/// in them they are in (`part.inner`, or nothing), its class and their name.
+type Members = HashMap<(String, String, String), Column>;
+
+/// The object in those of a collection that the member of a branch is in:
+/// `part` of `items.part.x[3]`, the member `x`.
+fn within(branch: &str, collection: &str, member: &str) -> String {
+    let name = branch.split('[').next().unwrap_or_default();
+    let name = name.strip_suffix(member).unwrap_or_default();
+    let collection = collection.trim_end_matches('.');
+    let within = name
+        .strip_prefix(collection)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or_default();
+    within.trim_end_matches('.').to_owned()
+}
+
+/// `len` records of `info`'s class from the columns of its members, its
+/// bases and the objects in it built the same way; `within` is the object
+/// it is in those of the collection.
 fn build(
     info: &StreamerInfo,
     set: &StreamerSet,
-    members: &mut HashMap<(String, String), Column>,
+    members: &mut Members,
+    within: &str,
     len: usize,
     depth: usize,
     parts: &mut usize,
@@ -293,14 +316,35 @@ fn build(
     for el in info.elements() {
         if let ElementKind::Base { .. } = el.kind() {
             if let Some(base) = set.latest(el.name()) {
-                let part = build(base, set, members, len, depth + 1, parts)?;
+                let part = build(base, set, members, within, len, depth + 1, parts)?;
                 fields.push((format!(":_{bases}"), part));
                 bases += 1;
             }
-        } else if let Some(column) =
-            members.remove(&(info.class_name().to_owned(), el.name().to_owned()))
-        {
+            continue;
+        }
+        let key = |within: &str| {
+            let (class, name) = (info.class_name().to_owned(), el.name().to_owned());
+            (within.to_owned(), class, name)
+        };
+        if let Some(column) = members.remove(&key(within)) {
             fields.push((el.name().to_owned(), column));
+            continue;
+        }
+        // An object split into branches of its own members.
+        let inner = match within {
+            "" => el.name().to_owned(),
+            within => format!("{within}.{}", el.name()),
+        };
+        let is_in = |path: &str| {
+            path.strip_prefix(inner.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        if matches!(el.kind(), ElementKind::Object | ElementKind::ObjectAny)
+            && members.keys().any(|(path, _, _)| is_in(path))
+            && let Some(class) = set.latest(el.class_name())
+        {
+            let part = build(class, set, members, &inner, len, depth + 1, parts)?;
+            fields.push((el.name().to_owned(), part));
         }
     }
     Ok(Column::Struct {
@@ -321,10 +365,10 @@ pub(crate) fn fuzz_build(set: &StreamerSet, class: &str, budget: u64) {
         .flat_map(|i| i.elements().iter().map(|e| (i.class_name(), e.name())))
         .map(|(c, n)| {
             let column = Column::Values(Array::I32(vec![1]));
-            ((c.to_owned(), n.to_owned()), column)
+            ((String::new(), c.to_owned(), n.to_owned()), column)
         })
         .collect();
-    if let Ok(column) = build(info, set, &mut members, 1, 0, &mut { MAX_PARTS })
+    if let Ok(column) = build(info, set, &mut members, "", 1, 0, &mut { MAX_PARTS })
         && let Ok(values) = column.into_values(&budget_of(budget))
     {
         let takes: usize = values
@@ -358,7 +402,9 @@ mod tests {
         ]);
         let read = |name: &str| {
             let info = set.latest(name).expect("described").clone();
-            build(&info, &set, &mut HashMap::new(), 3, 0, &mut { MAX_PARTS })
+            build(&info, &set, &mut HashMap::new(), "", 3, 0, &mut {
+                MAX_PARTS
+            })
         };
         for name in ["A", "C"] {
             let e = read(name).expect_err("no end");
@@ -377,7 +423,9 @@ mod tests {
             let last = StreamerInfo::new_class(9, &format!("N{n}"), 1, Vec::new(), |_, _| None);
             let set = StreamerSet::new(classes.chain([last]).collect());
             let info = set.latest("N0").expect("described").clone();
-            build(&info, &set, &mut HashMap::new(), 3, 0, &mut { MAX_PARTS })
+            build(&info, &set, &mut HashMap::new(), "", 3, 0, &mut {
+                MAX_PARTS
+            })
         };
         assert!(chain(MAX_BASES).is_ok());
         assert!(chain(MAX_BASES + 1).is_err());
@@ -390,7 +438,9 @@ mod tests {
         });
         let set = StreamerSet::new(wide.collect());
         let info = set.latest("W0").expect("described").clone();
-        let e = build(&info, &set, &mut HashMap::new(), 3, 0, &mut { MAX_PARTS });
+        let e = build(&info, &set, &mut HashMap::new(), "", 3, 0, &mut {
+            MAX_PARTS
+        });
         assert_eq!(e.expect_err("too many").kind(), ErrorKind::LimitExceeded);
     }
 

@@ -91,8 +91,15 @@ fn nested_arrays_are_written_and_read_back() {
     // An update extends both.
     let more: Vec<Event> = (90..120).map(event).collect();
     rhizoid_io::update(&path, |f| {
-        let mut tree = f.tree::<Event>("t")?;
-        let mut ntuple = f.rntuple::<Event>("nt")?;
+        let mut tree = f.tree_with::<Event>(
+            "t",
+            TreeOptions::new().if_exists(rhizoid_io::tree::IfExists::Extend),
+        )?;
+        let mut ntuple = f.rntuple_with::<Event>(
+            "nt",
+            rhizoid_io::ntuple::RNTupleOptions::new()
+                .if_exists(rhizoid_io::ntuple::IfExists::Extend),
+        )?;
         tree.extend(&more)?;
         ntuple.extend(&more)?;
         tree.finish()?;

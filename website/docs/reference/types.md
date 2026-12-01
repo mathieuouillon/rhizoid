@@ -78,11 +78,11 @@ is made with, and what the fields of a row are.
 | `Scalar(scalar)` | a number, `bool` | yes | yes |
 | `String` | `std::string` | yes | yes |
 | `Array { len, item }` | `std::array` | of numbers | yes |
-| `Vec(item)` | `std::vector` | of numbers, strings and vectors of these, and of records | yes |
+| `Vec(item)` | `std::vector` | of anything in this column but arrays | yes |
 | `Optional(item)` | `std::optional` | no | yes |
-| `Set { item, ordered }` | `std::set`, `std::unordered_set` | no | yes |
-| `Map { key, value, ordered }` | `std::map`, `std::unordered_map` | no | yes |
-| `Tuple(items)` | `std::pair`, `std::tuple` | no | yes |
+| `Set { item, ordered }` | `std::set`, `std::unordered_set` | yes | yes |
+| `Map { key, value, ordered }` | `std::map`, `std::unordered_map` | yes | yes |
+| `Tuple(items)` | `std::pair`, `std::tuple` | pairs | yes |
 | `Record(record)` | a class | yes | yes |
 | `Variant(items)` | `std::variant` | no | yes |
 | `Any` | any object | read only | read only |

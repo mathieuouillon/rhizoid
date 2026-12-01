@@ -15,17 +15,19 @@
 mod schema;
 
 use core::fmt;
+use std::borrow::Borrow;
 
 use super::format::{COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
 use super::pages::kind;
 use crate::class;
 use crate::columnar::{Column, FieldType};
-use crate::compress;
+use crate::compress::{self, Compression};
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::core::key::KeyHeader;
 use crate::element::{Builder, Row, field_columns, named_fields};
 use crate::streamer::Scalar;
-use crate::tree::write::{Target, first_reaching};
+use crate::tree::IfExists;
+use crate::tree::write::{Target, already, first_reaching};
 
 use crate::write::WritableFile;
 
@@ -51,6 +53,8 @@ pub struct RNTupleOptions {
     names: Option<Vec<String>>,
     cluster_bytes: usize,
     page_bytes: usize,
+    compression: Option<Compression>,
+    if_exists: IfExists,
 }
 
 impl Default for RNTupleOptions {
@@ -60,6 +64,8 @@ impl Default for RNTupleOptions {
             names: None,
             cluster_bytes: 64 << 20,
             page_bytes: 1 << 20,
+            compression: None,
+            if_exists: IfExists::Refuse,
         }
     }
 }
@@ -83,6 +89,22 @@ impl RNTupleOptions {
     /// The field names given, taken out.
     pub(crate) fn take_names(&mut self) -> Option<Vec<String>> {
         self.names.take()
+    }
+
+    /// What to do about an `RNTuple` of the same name, in an update. The
+    /// default is to refuse; see [`TreeOptions::if_exists`](crate::tree::TreeOptions::if_exists).
+    #[must_use]
+    pub fn if_exists(mut self, what: IfExists) -> Self {
+        self.if_exists = what;
+        self
+    }
+
+    /// Compresses the pages this way. The default is the file's
+    /// compression.
+    #[must_use]
+    pub fn compression(mut self, c: Compression) -> Self {
+        self.compression = Some(c);
+        self
     }
 
     /// Sets the description. The default is empty.
@@ -362,10 +384,19 @@ impl NTupleState {
             ));
         }
         // An RNTuple the file had: these entries continue it.
-        let existing = file
-            .find_key(dir, name)
-            .filter(|k| k.class_name == "ROOT::RNTuple" && file.is_old(k.seek_key))
-            .cloned();
+        let existing = file.find_key(dir, name).cloned();
+        if let Some(key) = &existing {
+            let old = key.class_name == "ROOT::RNTuple" && file.is_old(key.seek_key);
+            if options.if_exists == IfExists::Refuse || !old {
+                return Err(already(&key.class_name, name));
+            }
+            if options.if_exists != IfExists::Extend {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "fields are not added to an RNTuple that is there",
+                ));
+            }
+        }
         let mut specs: Vec<FieldSpec> = Vec::new();
         let mut columns: Vec<ColumnSpec> = Vec::new();
         let mut nodes = Vec::with_capacity(fields.len());
@@ -473,7 +504,7 @@ impl NTupleState {
     ) -> Result<Self> {
         let dir = target.dir;
         let types: Vec<&FieldType> = fields.iter().map(|(_, ty)| ty).collect();
-        let infos = class::known_infos(&types);
+        let infos = class::known_infos(&types, false);
         target.with(|f| {
             let state = Self::new(f, name, options, fields, dir)?;
             f.register_infos(&infos);
@@ -629,7 +660,7 @@ impl NTupleState {
                 pages.push((ci, n, encode_page(c.kind, width, chunk)));
             }
         }
-        let setting = file.compression_setting_value();
+        let setting = self.compression(file);
         let compressed = compress_pages(setting, &pages)?;
         // One blob: each page as stored, then its checksum.
         let obj_len: usize = pages.iter().map(|(_, _, raw)| raw.len()).sum();
@@ -674,6 +705,12 @@ impl NTupleState {
         Ok(())
     }
 
+    /// How its pages are compressed.
+    fn compression(&self, file: &WritableFile) -> Compression {
+        let own = self.options.compression;
+        own.unwrap_or_else(|| file.compression_setting_value())
+    }
+
     /// The name of top-level field `i`.
     fn top_name(&self, i: usize) -> String {
         self.fields
@@ -696,7 +733,7 @@ impl NTupleState {
         {
             return Ok(()); // nothing added: the RNTuple stays as it was
         }
-        let setting = file.compression_setting();
+        let setting = self.compression(file).setting();
         let compression = u32::try_from(setting).unwrap_or(0);
         let mut b = Le::default();
         b.u64(self.header_checksum);
@@ -771,10 +808,7 @@ impl NTupleState {
 }
 
 /// Compresses every page, in parallel with the `rayon` feature.
-fn compress_pages(
-    setting: crate::Compression,
-    pages: &[(usize, u32, Vec<u8>)],
-) -> Result<Vec<Vec<u8>>> {
+fn compress_pages(setting: Compression, pages: &[(usize, u32, Vec<u8>)]) -> Result<Vec<Vec<u8>>> {
     let one = |raw: &Vec<u8>| -> Result<Vec<u8>> {
         Ok(compress::compress_basket(setting, raw)?.unwrap_or_else(|| raw.clone()))
     };
@@ -898,7 +932,8 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// # Errors
     ///
     /// I/O errors writing a cluster.
-    pub fn fill(&mut self, row: &R) -> Result<()> {
+    pub fn fill(&mut self, row: impl Borrow<R>) -> Result<()> {
+        let row = row.borrow();
         if self.state.is_none() {
             return Err(Error::malformed("RNTuple already finished"));
         }
@@ -914,10 +949,7 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// # Errors
     ///
     /// As [`fill`](Self::fill).
-    pub fn extend<'r>(&mut self, rows: impl IntoIterator<Item = &'r R>) -> Result<()>
-    where
-        R: 'r,
-    {
+    pub fn extend<B: Borrow<R>>(&mut self, rows: impl IntoIterator<Item = B>) -> Result<()> {
         rows.into_iter().try_for_each(|r| self.fill(r))
     }
 
@@ -987,7 +1019,7 @@ mod tests {
             .rntuple_with::<(i32, bool, f64)>("t", options)
             .expect("rntuple");
         for i in 0..n {
-            w.fill(&(i32::try_from(i).unwrap_or(0), i % 3 == 0, 0.5))
+            w.fill((i32::try_from(i).unwrap_or(0), i % 3 == 0, 0.5))
                 .expect("fill");
         }
         w.finish().expect("finish");
@@ -1188,7 +1220,7 @@ mod tests {
                 ]),
             )?;
             for i in 0..20 {
-                w.fill(&every(i))?;
+                w.fill(every(i))?;
             }
             w.finish()
         })

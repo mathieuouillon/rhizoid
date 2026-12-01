@@ -171,13 +171,16 @@ fn an_rntuple_of_variants_is_extended() {
     let path = dir.0.join("variants.root");
     rhizoid_io::create(&path, |f| {
         let mut nt = f.rntuple::<Event>("events")?;
-        nt.extend(&events(0..150))?;
+        nt.extend(events(0..150))?;
         nt.finish()
     })
     .expect("write");
     rhizoid_io::update(&path, |f| {
-        let mut nt = f.rntuple::<Event>("events")?;
-        nt.extend(&events(150..400))?;
+        let mut nt = f.rntuple_with::<Event>(
+            "events",
+            RNTupleOptions::new().if_exists(rhizoid_io::ntuple::IfExists::Extend),
+        )?;
+        nt.extend(events(150..400))?;
         nt.finish()
     })
     .expect("extend");
@@ -216,7 +219,7 @@ fn what_does_not_fit_is_an_error() {
     let path = dir.0.join("variants.root");
     rhizoid_io::create(&path, |f| {
         let mut nt = f.rntuple::<Event>("events")?;
-        nt.extend(&events(295..305))?;
+        nt.extend(events(295..305))?;
         nt.finish()?;
         // A tree has no branch for a variant.
         let err = f.tree::<Event>("tree").map(|_| ()).expect_err("a tree");
@@ -255,7 +258,7 @@ fn root_reads_the_variants() {
     let path = dir.0.join("variants.root");
     rhizoid_io::create(&path, |f| {
         let mut nt = f.rntuple::<Event>("events")?;
-        nt.extend(&events(0..60))?;
+        nt.extend(events(0..60))?;
         nt.finish()
     })
     .expect("write");

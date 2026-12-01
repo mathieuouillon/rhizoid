@@ -283,7 +283,7 @@ fn put_rejects_what_it_cannot_write() {
     let context: Vec<String> = e.context().map(|c| format!("{c:?}")).collect();
     assert_eq!(context, [r#"Class("MyClass")"#, r#"Key("x")"#]);
     let note = StringObject::new("ok");
-    for bad in ["", "a/b", "a;1"] {
+    for bad in ["", "a/", "a;1"] {
         assert_eq!(
             out.put(bad, &note).expect_err("bad name").kind(),
             ErrorKind::InvalidPath

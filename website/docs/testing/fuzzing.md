@@ -41,7 +41,7 @@ Any *operations* must obey a law.
 | Target | Law |
 |---|---|
 | `write_rows` | rows written as a tree or RNTuple, any codec and cluster size, read back exactly, floats by their bits |
-| `write_split` | the same for user classes, split, and for every RNTuple field type |
+| `write_split` | the same for user classes, maps, pairs and collections of them, split or whole, and for every RNTuple field type |
 | `write_nested` | rows of optional values, maps, sets, tuples, variants and collections of them, any cluster and page size, read back exactly, whole and from any entry |
 | `histograms` | any numbers are refused with an error, or written and read back |
 | `update_ops` | sequences of updates, some failing on purpose, with and without copy on write, against a model in memory |

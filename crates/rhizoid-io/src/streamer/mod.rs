@@ -284,7 +284,10 @@ fn fuzz_classes(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<String>, StreamerSet
                     0 => StreamerElement::new_base(other, 1, ""),
                     1 => StreamerElement::new_object(&name, other, 8, false),
                     2 => StreamerElement::new_object(&name, other, 8, true),
-                    3 | 4 => StreamerElement::new_vector(&name, &fuzz_type(c, &classes, 0), 61),
+                    3 | 4 => {
+                        let class = format!("vector<{}>", fuzz_type(c, &classes, 0));
+                        StreamerElement::new_stl(&name, &class, 24, (1, 61))
+                    }
                     5 => StreamerElement::new_scalar(&name, Scalar::I32),
                     6 => StreamerElement::new_fixed_array(
                         &name,

@@ -73,10 +73,10 @@ fn write_data(path: &Path) {
         )?;
         f.mkdir("a/b")?.put("n", &Named::new("n", "nested"))?;
         let mut t = f.tree::<Event>("t")?;
-        t.extend(&events(50))?;
+        t.extend(events(50))?;
         t.finish()?;
         let mut nt = f.rntuple::<Event>("nt")?;
-        nt.extend(&events(50))?;
+        nt.extend(events(50))?;
         nt.finish()
     })
     .expect("write");
@@ -331,10 +331,10 @@ fn reproducible_files_are_byte_identical() {
                 f.put("h", &hist("h", 1.0))?;
                 f.mkdir("d")?.put("n", &Named::new("n", "t"))?;
                 let mut t = f.tree::<Event>("t")?;
-                t.extend(&events(100))?;
+                t.extend(events(100))?;
                 t.finish()?;
                 let mut nt = f.rntuple::<Event>("nt")?;
-                nt.extend(&events(100))?;
+                nt.extend(events(100))?;
                 nt.finish()
             })
             .expect("write");
@@ -353,7 +353,7 @@ fn handles_are_shared_across_threads() {
             "t",
             rhizoid_io::tree::TreeOptions::default().cluster_entries(500),
         )?;
-        t.extend(&events(5_000))?;
+        t.extend(events(5_000))?;
         t.finish()
     })
     .expect("write");
@@ -399,9 +399,9 @@ fn the_writer_refuses_what_it_cannot_write() {
     let path = dir.path("refuse.root");
     let r = rhizoid_io::create(&path, |f| {
         f.put("ok", &Named::new("ok", "kept"))?;
-        f.put("a/b", &Named::new("a/b", "a path is not a name"))
+        f.put("a/", &Named::new("a/", "a path of no name"))
     });
-    assert!(r.is_err(), "a key name with a slash");
+    assert!(r.is_err(), "a key name that ends with a slash");
     let file = File::open(&path).expect("open");
     assert_eq!(file.get::<Named>("ok").expect("ok").title(), "kept");
 

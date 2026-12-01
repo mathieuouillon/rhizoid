@@ -139,7 +139,8 @@ assert_eq!((new.cut, new.channels, new.comment.as_str()), (12.5, 64, ""));
 ## In trees {#in-trees}
 
 A field of a row may be a user class, or a `Vec` of one. It is written as ROOT
-splits it (one sub-branch per member) and read back whole:
+splits it (one sub-branch per member; those of the objects in the items of a `Vec` too)
+and read back whole:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

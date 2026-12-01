@@ -119,7 +119,8 @@ assert!(Axis::uniform(0, 0.0, 1.0).is_err());
 ```
 
 Axes with labelled bins (`SetBinLabel`) keep them:
-`axis.labels()` gives `(bin, label)` pairs, bins counted from 1.
+`axis.labels()` gives `(bin, label)` pairs, bins counted from 1. `set_label(bin, label)`
+sets one, and `Axis::categories(["mu", "el"])` is an axis of a bin for each.
 
 ## Errors and statistics
 
