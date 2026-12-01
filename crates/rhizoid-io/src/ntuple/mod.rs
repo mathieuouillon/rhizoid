@@ -671,6 +671,14 @@ fn times(range: &Range<u64>, n: u64) -> Result<Range<u64>> {
     }
 }
 
+/// The offsets of items that end at `ends`, in order, the first at `start`.
+fn offsets_of(start: u64, ends: &[u64]) -> Result<Vec<usize>> {
+    // The last is the most: the others fit if it does.
+    to_usize(ends.last().map_or(0, |end| end.saturating_sub(start)))?;
+    let offset = |end: &u64| usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX);
+    Ok(core::iter::once(0).chain(ends.iter().map(offset)).collect())
+}
+
 fn to_usize(n: u64) -> Result<usize> {
     usize::try_from(n).map_err(|_| Error::limit_exceeded("more elements than memory holds"))
 }
@@ -1327,16 +1335,18 @@ impl Reading<'_> {
         for part in self.offsets(index, &(from..range.end))? {
             ends.resize(part.at, last);
             let base = first(part.cluster).unwrap_or(0);
-            for &local in part.locals() {
-                let end = base
-                    .checked_add(local)
-                    .ok_or_else(|| Error::malformed("an offset past the last element"))?;
-                if end < last {
-                    return Err(Error::malformed("offsets go backwards"));
-                }
-                last = end;
-                ends.push(end);
+            // Checked together: there are as many as entries.
+            let locals = part.locals();
+            let (Some(&low), Some(&high)) = (locals.first(), locals.last()) else {
+                continue;
+            };
+            if !locals.is_sorted() || base.saturating_add(low) < last {
+                return Err(Error::malformed("offsets go backwards"));
             }
+            last = base
+                .checked_add(high)
+                .ok_or_else(|| Error::malformed("an offset past the last element"))?;
+            ends.extend(locals.iter().map(|local| base.wrapping_add(*local)));
         }
         ends.resize(n, last);
         let start = if range.start == 0 { 0 } else { ends.remove(0) };
@@ -1401,11 +1411,7 @@ impl Reading<'_> {
                 self.spend(range.end - range.start, size_of::<usize>())?;
                 let end = ends.last().copied().unwrap_or(start);
                 let items = self.inside(id, inner, start..end)?;
-                let mut offsets = Vec::with_capacity(ends.len() + 1);
-                offsets.push(0);
-                for e in ends {
-                    offsets.push(to_usize(e.saturating_sub(start))?);
-                }
+                let offsets = offsets_of(start, &ends)?;
                 Ok(match items {
                     Column::Values(values) => Column::Jagged { offsets, values },
                     items => Column::List {
@@ -1444,11 +1450,7 @@ impl Reading<'_> {
                 let Column::Values(values) = self.column(children[0], start..end)? else {
                     return Err(Error::malformed("a scalar field read as another column"));
                 };
-                let mut offsets = Vec::with_capacity(ends.len() + 1);
-                offsets.push(0);
-                for e in ends {
-                    offsets.push(to_usize(e.saturating_sub(start))?);
-                }
+                let offsets = offsets_of(start, &ends)?;
                 Column::Jagged { offsets, values }
             }
             Kind::Cardinality { index, wide } => {
@@ -1477,11 +1479,7 @@ impl Reading<'_> {
                 let (start, ends) = self.spans(index, children, &range)?;
                 self.spend(range.end - range.start, size_of::<usize>())?;
                 let end = ends.last().copied().unwrap_or(start);
-                let mut offsets = Vec::with_capacity(ends.len() + 1);
-                offsets.push(0);
-                for e in ends {
-                    offsets.push(to_usize(e.saturating_sub(start))?);
-                }
+                let offsets = offsets_of(start, &ends)?;
                 let items = match children.as_slice() {
                     [c] => self.column(*c, start..end)?,
                     cs => self.record("", cs, start..end)?,
@@ -2018,6 +2016,15 @@ mod tests {
     use super::format::{COLLECTION, ColumnRecord, LEAF, RECORD, Schema, VARIANT};
     use super::*;
     use crate::core::error::ErrorKind;
+
+    #[test]
+    fn offsets_start_at_the_first_item() {
+        assert_eq!(offsets_of(0, &[]).expect("none"), [0]);
+        assert_eq!(
+            offsets_of(5, &[5, 7, 7, 12]).expect("some"),
+            [0, 0, 2, 2, 7]
+        );
+    }
 
     fn field(parent: u32, role: u16, repetition: u64) -> FieldRecord {
         FieldRecord {

@@ -47,6 +47,8 @@ All notable changes, per release.
 - An `RNTuple` takes 50 to 70 % of the time it did to write, depending on the
   processor and the codec: the byte planes of its pages are made with vector
   instructions.
+- Lists in an `RNTuple` take about 80 % of the time they did to read: their
+  offsets are checked a page at a time.
 
 ### Fixes
 
