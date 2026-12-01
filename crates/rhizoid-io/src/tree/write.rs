@@ -244,21 +244,35 @@ fn nested_checksum(scalar: Scalar) -> u32 {
 
 /// The values of an array as a basket stores them.
 pub(crate) fn be_bytes(values: &Scalars) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_be(values, 0..values.len(), &mut out);
+    out
+}
+
+/// Appends `values[range]`, big-endian. In chunks, so that it is vectorised.
+fn push_be(values: &Scalars, range: core::ops::Range<usize>, out: &mut Vec<u8>) {
+    fn push<T: Copy, const S: usize>(v: &[T], out: &mut Vec<u8>, be: impl Fn(T) -> [u8; S]) {
+        let start = out.len();
+        out.resize(start + v.len() * S, 0);
+        let (chunks, _) = out
+            .get_mut(start..)
+            .unwrap_or_default()
+            .as_chunks_mut::<S>();
+        for (chunk, x) in chunks.iter_mut().zip(v) {
+            *chunk = be(*x);
+        }
+    }
     macro_rules! each {
-        ($($v:ident),*) => {
+        ($($v:ident: $t:ty),*) => {
             match values {
-                Scalars::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
-                $(Scalars::$v(v) => {
-                    let mut out = Vec::with_capacity(size_of_val(v.as_slice()));
-                    for x in v {
-                        out.extend_from_slice(&x.to_be_bytes());
-                    }
-                    out
-                })*
+                Scalars::Bool(v) => {
+                    out.extend(v.get(range).unwrap_or_default().iter().map(|&b| u8::from(b)));
+                }
+                $(Scalars::$v(v) => push(v.get(range).unwrap_or_default(), out, <$t>::to_be_bytes),)*
             }
         };
     }
-    each!(I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+    each!(I8: i8, U8: u8, I16: i16, U16: u16, I32: i32, U32: u32, I64: i64, U64: u64, F32: f32, F64: f64);
 }
 
 /// A string's length as ROOT stores it: a byte, or 255 and four.
