@@ -357,6 +357,17 @@ mod tests {
     use super::*;
     use crate::core::error::ErrorKind;
 
+    /// Of every value of 16 bits, and of those at the ends of 32.
+    #[test]
+    fn zigzags_agree_at_every_width() {
+        for u in 0..=u16::MAX {
+            assert_eq!(i64::from(zigzag_i16(u)), zigzag(u.into()));
+        }
+        for u in [0, 1, 2, 3, u32::MAX - 1, u32::MAX, 1 << 31, (1 << 31) - 1] {
+            assert_eq!(i64::from(zigzag_i32(u)), zigzag(u.into()));
+        }
+    }
+
     /// Planes of one element, of none and of a few, and too few bytes.
     #[test]
     fn planes_are_put_together() {
