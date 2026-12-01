@@ -266,7 +266,7 @@ fn replace(
     let to = there.as_deref().unwrap_or(to);
     // What is there is kept from other writers meanwhile.
     let lock = match &there {
-        Some(path) => Some(update::lock(path)?),
+        Some(path) => Some(update::LockGuard(update::lock(path)?)),
         None => None,
     };
     let name = file_name(to);
@@ -275,7 +275,7 @@ fn replace(
         let f = create_locked(&copy)?;
         if let Some(lock) = &lock {
             // It is as private, or as shared.
-            f.set_permissions(lock.metadata()?.permissions())?;
+            f.set_permissions(lock.0.metadata()?.permissions())?;
         }
         let sink = f.try_clone()?;
         let mut sink = Some(sink);
@@ -289,6 +289,7 @@ fn replace(
         Ok(f.metadata()?.len())
     })();
     // Windows refuses to replace a file that is locked.
+    #[cfg(windows)]
     drop(lock);
     let written = written.and_then(|len| {
         std::fs::rename(&copy, to)?;

@@ -183,7 +183,7 @@ impl Drop for UpdateState {
 /// Holds the file's lock, and releases it explicitly when dropped: on Unix
 /// a lock goes with the open file, which a child process forked at that
 /// moment by another thread still holds until it execs.
-struct LockGuard(std::fs::File);
+pub(super) struct LockGuard(pub(super) std::fs::File);
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
