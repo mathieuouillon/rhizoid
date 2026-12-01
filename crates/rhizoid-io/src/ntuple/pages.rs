@@ -94,21 +94,39 @@ fn short(n: usize, have: usize) -> Error {
     )
 }
 
-/// Undoes the byte-plane split: byte `b` of element `i` is at `b·n + i`.
-fn unsplit<const S: usize>(raw: &[u8], n: usize) -> Result<Vec<[u8; S]>> {
-    if raw.len() < n * S {
-        return Err(short(n, raw.len()));
-    }
-    let mut out = vec![[0u8; S]; n];
-    for (b, plane) in raw.chunks_exact(n.max(1)).take(S).enumerate() {
-        for (i, &byte) in plane.iter().enumerate().take(n) {
-            if let Some(e) = out.get_mut(i) {
-                e[b] = byte;
+/// An element of so many bytes, put together from its bytes' planes.
+trait Unsplit: Sized {
+    /// Undoes the byte-plane split of `n` elements: byte `b` of element `i`
+    /// is at `b·n + i`.
+    fn unsplit(raw: &[u8], n: usize) -> Result<Vec<Self>>;
+}
+
+// All the planes at once, in an iterator without bounds to check, so that
+// the loop is vectorised: this is most of the time of reading a column.
+macro_rules! unsplit {
+    ($size:literal: $first:ident $($plane:ident)*) => {
+        impl Unsplit for [u8; $size] {
+            fn unsplit(raw: &[u8], n: usize) -> Result<Vec<Self>> {
+                let all = raw.get(..n.saturating_mul($size));
+                let all = all.ok_or_else(|| short(n, raw.len()))?;
+                let ($first, rest) = all.split_at(n);
+                $(let ($plane, rest) = rest.split_at(n);)*
+                debug_assert!(rest.is_empty(), "as many planes as bytes");
+                let planes = $first.iter();
+                $(let planes = planes.zip($plane);)*
+                Ok(planes.map(|unsplit!(@pattern ($first) $($plane)*)| [*$first $(, *$plane)*]).collect())
             }
         }
-    }
-    Ok(out)
+    };
+    (@pattern ($($done:tt)*) $next:ident $($plane:ident)*) => {
+        unsplit!(@pattern (($($done)*, $next)) $($plane)*)
+    };
+    (@pattern ($done:tt)) => { $done };
 }
+
+unsplit!(2: a b);
+unsplit!(4: a b c d);
+unsplit!(8: a b c d e f g h);
 
 /// Elements stored back to back, little-endian.
 fn plain<const S: usize>(raw: &[u8], n: usize) -> Result<Vec<[u8; S]>> {
@@ -118,9 +136,12 @@ fn plain<const S: usize>(raw: &[u8], n: usize) -> Result<Vec<[u8; S]>> {
     Ok(raw.as_chunks::<S>().0.iter().take(n).copied().collect())
 }
 
-fn elements<const S: usize>(raw: &[u8], n: usize, split: bool) -> Result<Vec<[u8; S]>> {
+fn elements<const S: usize>(raw: &[u8], n: usize, split: bool) -> Result<Vec<[u8; S]>>
+where
+    [u8; S]: Unsplit,
+{
     if split {
-        unsplit::<S>(raw, n)
+        Unsplit::unsplit(raw, n)
     } else {
         plain::<S>(raw, n)
     }
@@ -375,6 +396,37 @@ fn to_f64(q: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Planes of one element, of none and of a few, and too few bytes.
+    #[test]
+    fn planes_are_put_together() {
+        fn check<const S: usize>()
+        where
+            [u8; S]: Unsplit,
+        {
+            for n in [0, 1, 2, 7, 33] {
+                let raw: Vec<u8> = (0..n * S).map(|i| i.to_le_bytes()[0]).collect();
+                let out = <[u8; S]>::unsplit(&raw, n).expect("planes");
+                assert_eq!(out.len(), n);
+                for (i, element) in out.iter().enumerate() {
+                    for (b, byte) in element.iter().enumerate() {
+                        assert_eq!(*byte, raw[b * n + i], "{S} {n} {i} {b}");
+                    }
+                }
+                if n > 0 {
+                    let e = <[u8; S]>::unsplit(&raw[1..], n).expect_err("short");
+                    assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+                }
+                // What follows the planes is not looked at.
+                let more = [raw.as_slice(), &[0xFF; 3]].concat();
+                assert_eq!(<[u8; S]>::unsplit(&more, n).expect("planes"), out);
+            }
+            assert!(<[u8; S]>::unsplit(&[], usize::MAX).is_err());
+        }
+        check::<2>();
+        check::<4>();
+        check::<8>();
+    }
 
     #[test]
     fn split_zigzag_and_delta_round_trip() {
