@@ -19,6 +19,7 @@ use super::stored::{
 use crate::class;
 use crate::columnar::{Column, FieldType, decoded};
 use crate::compress::Compression;
+use crate::core::buffer::push_chunks;
 use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
 use crate::core::names;
@@ -249,26 +250,18 @@ pub(crate) fn be_bytes(values: &Scalars) -> Vec<u8> {
     out
 }
 
-/// Appends `values[range]`, big-endian. In chunks, so that it is vectorised.
+/// Appends `values[range]`, big-endian.
 fn push_be(values: &Scalars, range: core::ops::Range<usize>, out: &mut Vec<u8>) {
-    fn push<T: Copy, const S: usize>(v: &[T], out: &mut Vec<u8>, be: impl Fn(T) -> [u8; S]) {
-        let start = out.len();
-        out.resize(start + v.len() * S, 0);
-        let (chunks, _) = out
-            .get_mut(start..)
-            .unwrap_or_default()
-            .as_chunks_mut::<S>();
-        for (chunk, x) in chunks.iter_mut().zip(v) {
-            *chunk = be(*x);
-        }
-    }
     macro_rules! each {
         ($($v:ident: $t:ty),*) => {
             match values {
                 Scalars::Bool(v) => {
                     out.extend(v.get(range).unwrap_or_default().iter().map(|&b| u8::from(b)));
                 }
-                $(Scalars::$v(v) => push(v.get(range).unwrap_or_default(), out, <$t>::to_be_bytes),)*
+                $(Scalars::$v(v) => {
+                    let v = v.get(range).unwrap_or_default();
+                    push_chunks(v, out, <$t>::to_be_bytes);
+                })*
             }
         };
     }

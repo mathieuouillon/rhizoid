@@ -16,6 +16,7 @@
 use super::{COLLECTION, ColumnSpec, FieldSpec, LEAF, column_kind, kind, type_name};
 use crate::class;
 use crate::columnar::{Column, FieldType};
+use crate::core::buffer::push_chunks;
 use crate::core::error::{Context, Error, Result};
 use crate::ntuple::format::{RECORD, VARIANT};
 use crate::streamer::{Scalar, Scalars};
@@ -268,34 +269,30 @@ impl Schema<'_> {
 }
 
 /// The values of an array, little-endian, a byte for a `bool`.
-fn le_bytes(values: &Scalars) -> Vec<u8> {
+fn le_bytes(values: &Scalars, out: &mut Vec<u8>) {
     macro_rules! each {
-        ($($v:ident),*) => {
+        ($($v:ident: $t:ty),*) => {
             match values {
-                Scalars::Bool(v) => v.iter().map(|&b| u8::from(b)).collect(),
-                $(Scalars::$v(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),)*
+                Scalars::Bool(v) => out.extend(v.iter().map(|&b| u8::from(b))),
+                $(Scalars::$v(v) => push_chunks(v, out, <$t>::to_le_bytes),)*
             }
         };
     }
-    each!(I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+    each!(I8: i8, U8: u8, I16: i16, U16: u16, I32: i32, U32: u32, I64: i64, U64: u64, F32: f32, F64: f64);
 }
 
 /// Offsets as a column's elements: the end of each entry, counted from the
 /// first. They must start somewhere, never go back, and end at `items`.
 fn ends(offsets: &[usize], items: usize, out: &mut Vec<u8>) -> Result<()> {
     let first = offsets.first().copied().unwrap_or(0);
-    let ordered = offsets.windows(2).all(|w| matches!(w, [a, b] if a <= b));
+    let ordered = offsets.is_sorted();
     if !ordered || offsets.last().is_some_and(|&last| last - first != items) || first != 0 {
         return Err(Error::invalid_input(
             "offsets that do not cover their items in order",
         ));
     }
-    out.extend(
-        offsets
-            .iter()
-            .skip(1)
-            .flat_map(|&end| (end as u64).to_le_bytes()),
-    );
+    let ends = offsets.get(1..).unwrap_or_default();
+    push_chunks(ends, out, |end| (end as u64).to_le_bytes());
     Ok(())
 }
 
@@ -425,7 +422,7 @@ impl Node {
                 type_name(scalar)
             )));
         }
-        slot(out, self.column)?.append(&mut le_bytes(values));
+        le_bytes(values, slot(out, self.column)?);
         Ok(values.len())
     }
 
