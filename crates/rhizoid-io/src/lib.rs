@@ -149,9 +149,9 @@ pub use crate::compress::{Algorithm, Compression};
 pub use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 pub use crate::core::header::FileHeader;
 pub use crate::core::time::{Datime, Uuid};
-pub use crate::element::{__private, Element, Root, Row};
+pub use crate::element::{__private, Element, Root, Row, TupleRow};
 pub use crate::file::{
-    CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness, Walk,
+    CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness, Walk, split_target,
 };
 pub use crate::ntuple::RNTuple;
 pub use crate::streamer::{Array, DynObject, FromDyn, RootClass, ToDyn, Value};

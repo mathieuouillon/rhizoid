@@ -27,7 +27,7 @@ pub(crate) mod write;
 
 /// The readers of an `RNTuple`, shared with trees (defined in [`tree`](crate::tree)).
 pub use crate::tree::{
-    EntrySelection, Projection, RNTupleReader, RNTupleReaderBuilder, RNTupleRows,
+    EntrySelection, Projection, RNTupleChain, RNTupleReader, RNTupleReaderBuilder, RNTupleRows,
 };
 pub use write::{RNTupleOptions, RNTupleWriter};
 
@@ -42,9 +42,11 @@ use rhizoid_source::FileOffset;
 use crate::columnar::{Column, ColumnType, Interpretation, Strings, extend_array};
 use crate::compress;
 use crate::core::error::{Context, Error, ErrorKind, Result};
+use crate::core::names::instead;
 use crate::file::File;
 use crate::streamer::{self, Array, Scalar, Value};
 use crate::tree::Wanted;
+use crate::tree::{PRINTED_DEPTH, write_table};
 use crate::tree::{Readable, ReaderBuilder, SyncReadable, sealed};
 use rhizoid_source::ReadAt;
 
@@ -387,11 +389,21 @@ impl Model {
 }
 
 /// What a path of an `RNTuple` reads: field `id`, as an entry's own value
-/// or, inside the collection `via`, as the values of the entry's items.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// or, inside the collections `via`, outermost first, as the values of the
+/// entry's items.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     id: u32,
-    via: Option<u32>,
+    via: Vec<Via>,
+}
+
+/// What a field is inside.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Via {
+    /// A collection: the field has a value for each of its items.
+    Collection(u32),
+    /// An array of this many items.
+    Array(u64),
 }
 
 /// An `RNTuple`: its fields and clusters. Cheap to clone; `Send + Sync`.
@@ -410,6 +422,24 @@ struct Inner {
     entries: u64,
     clusters: Vec<Range<u64>>,
     model: Model,
+}
+
+/// The fields and the types to ask for to read them.
+impl fmt::Display for RNTuple {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn lines(fields: &[Field<'_>], depth: usize, out: &mut Vec<(usize, String, String)>) {
+            for field in fields {
+                out.push((depth, field.name().to_owned(), field.reads_as()));
+                if depth < PRINTED_DEPTH {
+                    lines(&field.fields(), depth + 1, out);
+                }
+            }
+        }
+        write!(f, "{}: {} entries", self.name(), self.len())?;
+        let mut out = Vec::new();
+        lines(&self.fields(), 0, &mut out);
+        write_table(f, &out)
+    }
 }
 
 impl fmt::Debug for RNTuple {
@@ -473,10 +503,10 @@ impl Readable for RNTuple {
             .collect()
     }
     fn interpretation_of(&self, name: &str, _: Wanted) -> Result<Interpretation> {
-        self.interpretation_at(self.target(name)?)
+        self.interpretation_at(&self.target(name)?)
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
-        self.interpretation_at(self.target(name)?)?;
+        self.interpretation_at(&self.target(name)?)?;
         Ok(vec![name.to_owned()])
     }
 }
@@ -485,14 +515,14 @@ impl SyncReadable for RNTuple {
     fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
         let selection = EntrySelection::from_ranges(runs.iter().cloned());
         let values = wanted == Wanted::Values;
-        self.read_field(self.target(name)?, &selection, values)
+        self.read_field(&self.target(name)?, &selection, values)
     }
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         RNTuple::with_source(self, source)
     }
     fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         self.target(name)
-            .map(|t| RNTuple::plan(self, t, runs))
+            .map(|t| RNTuple::plan(self, &t, runs))
             .unwrap_or_default()
     }
     fn file_len(&self) -> u64 {
@@ -706,18 +736,24 @@ impl RNTuple {
     /// pages holding its elements where they follow from the entries, and
     /// every page of the touched clusters below a collection or variant,
     /// whose element ranges depend on the data.
-    pub(crate) fn plan(&self, target: Target, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
+    pub(crate) fn plan(&self, target: &Target, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         let m = &self.inner.model;
         let mut needs = Vec::new();
-        match target.via.map(|c| m.kind_of(c)) {
-            // A member of a collection: the collection's offsets, and the
-            // member's pages in the clusters touched.
-            Some(Kind::Collection { index, .. }) => {
-                needs.push((index.clone(), Need::Elements(runs.to_vec()).with_previous()));
-                self.plan_field(target.id, Need::Clusters, &mut needs, 0);
-            }
-            _ => self.plan_field(target.id, Need::Elements(runs.to_vec()), &mut needs, 0),
+        // Of a member of a collection, the collection's offsets, and the
+        // member's pages in the clusters touched.
+        let mut need = Need::Elements(runs.to_vec());
+        for via in &target.via {
+            need = match via {
+                Via::Array(n) => need.times(*n),
+                Via::Collection(c) => {
+                    if let Kind::Collection { index, .. } = m.kind_of(*c) {
+                        needs.push((index.clone(), need.with_previous()));
+                    }
+                    Need::Clusters
+                }
+            };
         }
+        self.plan_field(target.id, need, &mut needs, 0);
         let touched = |c: &Cluster| {
             runs.iter()
                 .any(|r| r.start < c.first_entry.saturating_add(c.entries) && r.end > c.first_entry)
@@ -857,28 +893,45 @@ impl RNTuple {
     }
 
     fn field_or_err(&self, path: &str) -> Result<Field<'_>> {
-        let f = self.find_field(path).ok_or_else(|| {
+        self.find_field(path).ok_or_else(|| {
+            // The part of the path that is there, and what it holds.
+            let mut parent = String::new();
+            let mut fields = self.fields();
+            let mut wanted = path;
+            for part in path.split('.') {
+                wanted = part;
+                let Some(field) = fields.iter().find(|f| f.name() == part) else {
+                    break;
+                };
+                let inner = field.fields();
+                parent.push_str(part);
+                parent.push('.');
+                fields = inner;
+            }
+            let there: Vec<&str> = fields.iter().map(Field::name).collect();
+            let hint = instead(wanted, there.iter().copied());
+            let inside = match parent.trim_end_matches('.') {
+                "" => String::new(),
+                parent => format!(" (inside `{parent}`)"),
+            };
             Error::new(
                 ErrorKind::NotFound,
-                format!("RNTuple `{}` has no field `{path}`", self.inner.path),
+                format!(
+                    "RNTuple `{}` has no field `{path}`{hint}{inside}",
+                    self.inner.path
+                ),
             )
-        })?;
-        Ok(f)
+        })
     }
 
-    /// What a path reads: a field whose element is the entry, or a number
-    /// inside one collection of records (`"muons._0.pt"`), which reads as
-    /// the numbers of each entry's items.
+    /// What a path reads: a field whose element is the entry, or one inside
+    /// collections (`"muons._0.pt"`), which reads as a list of the values
+    /// of each entry's items.
     fn target(&self, path: &str) -> Result<Target> {
         let f = self.field_or_err(path)?;
         let m = &self.inner.model;
-        let inside = |why: &str| {
-            Error::new(
-                ErrorKind::Unsupported,
-                format!("`{path}` is inside {why}; read the collection instead"),
-            )
-        };
-        let (mut id, mut via) = (f.id, None);
+        let mut id = f.id;
+        let mut via = Vec::new();
         loop {
             let parent = m
                 .fields
@@ -889,25 +942,37 @@ impl RNTuple {
             }
             match m.kind_of(parent) {
                 Kind::Record { .. } | Kind::Transparent { .. } => {}
-                Kind::Collection { .. } if via.is_none() => via = Some(parent),
-                Kind::Collection { .. } => return Err(inside("a collection of collections")),
-                _ => return Err(inside("a collection")),
+                Kind::Collection { .. } => via.push(Via::Collection(parent)),
+                Kind::Repeated { n, .. } => via.push(Via::Array(*n)),
+                // Fields nest to a depth that is checked when it is opened.
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        format!("`{path}` is inside a variant; read the variant instead"),
+                    ));
+                }
             }
             id = parent;
         }
-        if via.is_some() && !matches!(m.kind_of(f.id), Kind::Scalar { .. }) {
-            return Err(inside("a collection, and is not a number"));
-        }
+        via.reverse();
         Ok(Target { id: f.id, via })
     }
 
-    fn interpretation_at(&self, target: Target) -> Result<Interpretation> {
-        match (target.via, self.inner.model.interpretation(target.id)?) {
-            (Some(_), Interpretation::Primitive(scalar)) => {
-                Ok(Interpretation::Jagged { scalar, inner: 1 })
+    fn interpretation_at(&self, target: &Target) -> Result<Interpretation> {
+        let own = self.inner.model.interpretation(target.id)?;
+        Ok(match (target.via.as_slice(), own) {
+            ([], own) => own,
+            ([Via::Collection(_)], Interpretation::Primitive(scalar)) => {
+                Interpretation::Jagged { scalar, inner: 1 }
             }
-            (_, i) => Ok(i),
-        }
+            ([Via::Array(n)], Interpretation::Primitive(scalar)) => Interpretation::FixedArray {
+                scalar,
+                len: to_usize(*n)?,
+            },
+            (_, own) => Interpretation::Objects {
+                class: format!("{own} of each item"),
+            },
+        })
     }
 
     /// Opens a field for typed reading; the type is checked here, once.
@@ -918,7 +983,7 @@ impl RNTuple {
     /// `TypeMismatch` if `T` does not match the field.
     pub fn field<T: ColumnType>(&self, path: &str) -> Result<FieldReader<'_, T>> {
         let target = self.target(path)?;
-        let i = self.interpretation_at(target)?;
+        let i = self.interpretation_at(&target)?;
         if !T::accepts(&i) {
             return Err(Error::new(
                 ErrorKind::TypeMismatch,
@@ -940,14 +1005,14 @@ impl RNTuple {
     /// the `RNTuple`, and read, decompression and format errors.
     pub fn read(&self, path: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let target = self.target(path)?;
-        self.read_field(target, &selection.into(), false)
+        self.read_field(&target, &selection.into(), false)
     }
 
     /// Reads a field, as a column of its own kind or (`values`) of one
     /// value an entry.
     fn read_field(
         &self,
-        target: Target,
+        target: &Target,
         selection: &EntrySelection,
         values: bool,
     ) -> Result<Column> {
@@ -1237,25 +1302,51 @@ impl Reading<'_> {
     }
 
     /// What `target` reads over entries `range`.
-    fn at(&self, target: Target, range: Range<u64>) -> Result<Column> {
-        let Some(collection) = target.via else {
-            return self.column(target.id, range);
+    fn at(&self, target: &Target, range: Range<u64>) -> Result<Column> {
+        self.inside(target.id, &target.via, range)
+    }
+
+    /// The column of field `id` over elements `range` of the outermost of
+    /// `via`, what it is inside.
+    fn inside(&self, id: u32, via: &[Via], range: Range<u64>) -> Result<Column> {
+        let Some((outer, inner)) = via.split_first() else {
+            return self.column(id, range);
         };
-        let Kind::Collection { index, children } = self.inner.model.kind_of(collection) else {
-            return Err(Error::malformed("a member of no collection"));
-        };
-        // The items of each entry, and the member's value in each item.
-        let (start, ends) = self.spans(index, children, &range)?;
-        let end = ends.last().copied().unwrap_or(start);
-        let Column::Values(values) = self.column(target.id, start..end)? else {
-            return Err(Error::malformed("a scalar field read as another column"));
-        };
-        let mut offsets = Vec::with_capacity(ends.len() + 1);
-        offsets.push(0);
-        for e in ends {
-            offsets.push(to_usize(e.saturating_sub(start))?);
+        match outer {
+            Via::Array(n) => {
+                let len = to_usize(*n)?;
+                Ok(match self.inside(id, inner, times(&range, *n)?)? {
+                    Column::Values(values) => Column::Fixed { len, values },
+                    items => Column::Array {
+                        len,
+                        items: Box::new(items),
+                    },
+                })
+            }
+            Via::Collection(collection) => {
+                let Kind::Collection { index, children } = self.inner.model.kind_of(*collection)
+                else {
+                    return Err(Error::malformed("a member of no collection"));
+                };
+                // The items of each entry, and the member's value in each.
+                let (start, ends) = self.spans(index, children, &range)?;
+                self.spend(range.end - range.start, size_of::<usize>())?;
+                let end = ends.last().copied().unwrap_or(start);
+                let items = self.inside(id, inner, start..end)?;
+                let mut offsets = Vec::with_capacity(ends.len() + 1);
+                offsets.push(0);
+                for e in ends {
+                    offsets.push(to_usize(e.saturating_sub(start))?);
+                }
+                Ok(match items {
+                    Column::Values(values) => Column::Jagged { offsets, values },
+                    items => Column::List {
+                        offsets,
+                        items: Box::new(items),
+                    },
+                })
+            }
         }
-        Ok(Column::Jagged { offsets, values })
     }
 
     /// The column of field `id` over elements `range` of its element space.
@@ -1562,6 +1653,23 @@ pub struct Field<'a> {
     id: u32,
 }
 
+/// Its name, and the type to ask for to read it.
+impl fmt::Display for Field<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.name(), self.reads_as())
+    }
+}
+
+impl Field<'_> {
+    /// The type to ask for to read it, or why it cannot be read.
+    fn reads_as(&self) -> String {
+        match self.interpretation() {
+            Ok(i) => i.to_string(),
+            Err(why) => format!("({why})"),
+        }
+    }
+}
+
 impl fmt::Debug for Field<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Field")
@@ -1649,7 +1757,7 @@ impl<T: ColumnType> FieldReader<'_, T> {
     pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
         let column = self
             .ntuple
-            .read_field(self.target, &selection.into(), T::VALUES)?;
+            .read_field(&self.target, &selection.into(), T::VALUES)?;
         T::from_column(column)
     }
 }

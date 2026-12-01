@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::ntuple::RNTupleChain;
 use rhizoid_io::tree::{BatchSize, Chain, TreeOptions};
 use rhizoid_io::{ErrorKind, File, Root};
 
@@ -77,10 +78,13 @@ fn a_chain_reads_like_one_tree() {
         .expect("open")
         .tree("Events")
         .expect("tree");
-    assert_eq!((chain.len(), chain.is_empty()), (34, false));
-    assert_eq!(chain.trees().len(), 4);
-    assert_eq!(chain.entries_of(2), Some(10..33));
-    assert_eq!(chain.entries_of(4), None);
+    assert_eq!(chain.num_entries().expect("opened"), 34);
+    assert_eq!(chain.num_parts(), 4);
+    assert_eq!(chain.entries_of(2).expect("opened"), 10..33);
+    assert_eq!(chain.part(2).expect("opened").len(), 23);
+    for past in [chain.entries_of(4).map(drop), chain.part(4).map(drop)] {
+        assert_eq!(past.expect_err("past").kind(), ErrorKind::InvalidInput);
+    }
 
     // Every branch, over selections inside a file, across files, and empty.
     for name in ["run", "xyz", "n", "pt", "label"] {
@@ -113,7 +117,7 @@ fn a_chain_reads_like_one_tree() {
         .expect("read");
     assert_eq!(rows, f.events);
     let pairs: Vec<(i32, String)> = chain
-        .rows_of::<(i32, String), 2>(["run", "label"])
+        .rows_of::<(i32, String)>(["run", "label"])
         .expect("rows")
         .collect::<rhizoid_io::Result<_>>()
         .expect("read");
@@ -135,8 +139,9 @@ fn a_chain_reads_in_batches() {
         .collect();
     assert_eq!(sizes, [7, 3, 7, 7, 7, 2]);
 
-    // Batches of a size of ours cross the files.
+    // Batches of a size of ours, each of one file.
     let mut seen = Vec::new();
+    let mut spans = Vec::new();
     for batch in chain
         .reader()
         .projection(["run", "label"])
@@ -152,8 +157,22 @@ fn a_chain_reads_in_batches() {
             runs.len()
         );
         seen.extend(runs);
+        spans.extend(batch.entry_ranges().iter().cloned());
     }
     assert_eq!(seen, (4..30).collect::<Vec<_>>());
+    assert_eq!(spans, [4..10, 10..18, 18..26, 26..30]);
+
+    // An offset and a limit count entries of every file.
+    let runs: Vec<i32> = chain
+        .reader()
+        .selection(2..)
+        .offset(5)
+        .limit(6)
+        .rows_of::<(i32,)>(["run"])
+        .expect("rows")
+        .map(|r| r.expect("a row").0)
+        .collect();
+    assert_eq!(runs, (7..13).collect::<Vec<_>>());
 
     #[cfg(feature = "rayon")]
     {
@@ -180,8 +199,19 @@ fn chains_refuse_what_does_not_fit() {
         Chain::new([]).expect_err("no tree").kind(),
         ErrorKind::InvalidInput
     );
+    let absent = [f.dir.join("absent.root")];
+    let e = Chain::open(&absent, "Events").expect_err("absent");
+    assert!(e.to_string().contains("absent.root"), "{e}");
+    // One that is not the first is missed when it is reached.
     let missing = [f.paths[0].clone(), f.dir.join("absent.root")];
-    let e = Chain::open(&missing, "Events").expect_err("absent");
+    let chain = Chain::open(&missing, "Events").expect("the first");
+    assert_eq!(chain.read("run", 0..5).expect("the first").len(), 5);
+    let mut rows = chain.rows::<Event>().expect("rows");
+    assert!((&mut rows).take(5).all(|r| r.is_ok()));
+    let e = rows.next().expect("an error").expect_err("absent");
+    assert!(e.to_string().contains("absent.root"), "{e}");
+    assert!(rows.next().is_none(), "nothing after an error");
+    let e = chain.num_entries().expect_err("absent");
     assert!(e.to_string().contains("absent.root"), "{e}");
     assert_eq!(
         Chain::open(&f.paths, "Nope").expect_err("no tree").kind(),
@@ -197,20 +227,154 @@ fn chains_refuse_what_does_not_fit() {
     })
     .expect("write");
     let chain = Chain::open([&f.paths[0], &odd], "Events").expect("chain");
-    assert_eq!(
-        chain.branch::<i32>("run").expect_err("typed").kind(),
-        ErrorKind::TypeMismatch
-    );
+    let typed = chain.branch::<i32>("run").expect("the first tree");
+    let e = typed.read(..).expect_err("the second");
+    assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    let e = chain.branch::<f32>("run").expect_err("the first");
+    assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    let batches = chain.reader().projection(["run"]).build().expect("reader");
+    assert!(batches.last().expect("a batch").is_err());
     assert_eq!(chain.read("run", 0..5).expect("the first tree").len(), 5);
     let e = chain.read("run", ..).expect_err("the second");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
-    assert!(e.to_string().contains("tree 1 of the chain"), "{e}");
+    assert!(e.to_string().contains("odd.root"), "{e}");
     assert_eq!(
         chain.read("label", ..).expect_err("missing").kind(),
         ErrorKind::NotFound
     );
+    let whole = Chain::open(&f.paths, "Events").expect("chain");
+    for past in [0..11, 11..12] {
+        let e = whole.read("run", past.clone()).expect_err("past the end");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        let mut batches = whole.reader().selection(past).build().expect("reader");
+        assert!(batches.any(|b| b.is_err()));
+    }
+}
+
+/// Files found by a pattern, in the order of their names.
+#[test]
+fn files_are_found_by_a_pattern() {
+    let f = files("glob", &[2, 3]);
+    let chain = Chain::glob(f.dir.join("part?.root"), "Events").expect("chain");
     assert_eq!(
-        chain.read("run", 0..7).expect_err("past the end").kind(),
-        ErrorKind::InvalidInput
+        (chain.num_parts(), chain.num_entries().expect("len")),
+        (2, 5)
     );
+    // In directories too, and a name without a pattern as it is.
+    let above = f.dir.parent().expect("a parent");
+    let pid = std::process::id();
+    let pattern = above.join(format!("rhizoid-chain-gl*-{pid}/part1.root"));
+    let chain = Chain::glob(pattern, "Events").expect("chain");
+    assert_eq!(chain.num_entries().expect("len"), 3);
+    let chain = Chain::glob(&f.paths[0], "Events").expect("chain");
+    assert_eq!(chain.num_entries().expect("len"), 2);
+    let e = Chain::glob(f.dir.join("*.txt"), "Events").expect_err("none");
+    assert_eq!(e.kind(), ErrorKind::NotFound);
+    let e = Chain::glob(f.dir.join("nowhere/*.root"), "Events").expect_err("none");
+    assert!(e.to_string().contains("nowhere"), "{e}");
+}
+
+/// Files are opened as they are reached, and those not needed are not.
+#[test]
+fn files_are_opened_when_they_are_reached() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let f = files("lazy", &[4, 4, 4]);
+    let opened = Arc::new(AtomicUsize::new(0));
+    let (count, paths) = (Arc::clone(&opened), f.paths.clone());
+    let chain = Chain::from_fn(3, move |i| {
+        count.fetch_add(1, Ordering::Relaxed);
+        File::open(&paths[i])?.tree("Events")
+    })
+    .expect("chain");
+    let opened = || opened.load(Ordering::Relaxed);
+    assert_eq!(opened(), 1);
+    assert_eq!(chain.read("run", 0..4).expect("read").len(), 4);
+    assert_eq!(chain.rows::<Event>().expect("rows").take(3).count(), 3);
+    let limited = chain.reader().limit(4).rows::<Event>().expect("rows");
+    assert_eq!((limited.count(), opened()), (4, 1));
+    assert_eq!(chain.read("run", 3..6).expect("read").len(), 3);
+    assert_eq!(opened(), 2);
+    // The last one opened is kept.
+    assert_eq!(chain.read("run", 5..6).expect("read").len(), 1);
+    assert_eq!(opened(), 2);
+    assert_eq!(chain.num_entries().expect("len"), 12);
+    assert_eq!(opened(), 3);
+    assert_eq!(chain.num_entries().expect("len"), 12);
+    assert_eq!(opened(), 3);
+    let last = chain.rows::<Event>().expect("rows").last();
+    assert_eq!(last.expect("a row").expect("a row"), f.events[11]);
+}
+
+/// Chains of `RNTuple`s, and files that differ: a field absent from some.
+#[test]
+fn rntuples_chain_too() {
+    #[derive(Root)]
+    struct Old {
+        run: i32,
+    }
+    #[derive(Root)]
+    struct New {
+        run: i64,
+        pt: Vec<f32>,
+    }
+    #[derive(Root, Debug, PartialEq)]
+    struct Read {
+        run: i64,
+        #[root(default)]
+        pt: Vec<f64>,
+    }
+    let f = files("rntuples", &[1]);
+    let paths = [f.dir.join("old.root"), f.dir.join("new.root")];
+    rhizoid_io::create(&paths[0], |f| {
+        let mut nt = f.rntuple::<Old>("nt")?;
+        nt.fill(&Old { run: 1 })?;
+        nt.finish()?;
+        let mut t = f.tree::<Old>("t")?;
+        t.fill(&Old { run: 1 })?;
+        t.finish()
+    })
+    .expect("write");
+    let new = New {
+        run: 2,
+        pt: vec![0.5],
+    };
+    rhizoid_io::create(&paths[1], |f| {
+        let mut nt = f.rntuple::<New>("nt")?;
+        nt.fill(&new)?;
+        nt.finish()?;
+        let mut t = f.tree::<New>("t")?;
+        t.fill(&new)?;
+        t.finish()
+    })
+    .expect("write");
+    let wanted = [
+        Read { run: 1, pt: vec![] },
+        Read {
+            run: 2,
+            pt: vec![0.5],
+        },
+    ];
+    let ntuples = RNTupleChain::open(&paths, "nt").expect("chain");
+    let rows: Vec<Read> = ntuples
+        .rows()
+        .expect("rows")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    assert_eq!(rows, wanted);
+    let trees = Chain::open(&paths, "t").expect("chain");
+    let rows: Vec<Read> = trees
+        .rows()
+        .expect("rows")
+        .collect::<rhizoid_io::Result<_>>()
+        .expect("read");
+    assert_eq!(rows, wanted);
+    let same = RNTupleChain::open([&paths[1], &paths[1]], "nt").expect("chain");
+    assert_eq!(same.num_entries().expect("len"), 2);
+    let runs = same.field::<i64>("run").expect("run").read(..);
+    assert_eq!(runs.expect("read"), [2, 2]);
+    let (run, pt) = same
+        .read_columns::<(i64, Jagged<f32>)>(["run", "pt"], 1..)
+        .expect("read");
+    assert_eq!((run, pt.values()), (vec![2], &[0.5][..]));
 }

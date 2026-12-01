@@ -8,5 +8,6 @@ pub(crate) mod directory;
 pub(crate) mod error;
 pub(crate) mod header;
 pub(crate) mod key;
+pub(crate) mod names;
 pub(crate) mod time;
 pub(crate) mod walk;

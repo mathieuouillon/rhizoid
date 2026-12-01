@@ -540,10 +540,342 @@ impl<'s> Decoder<'s> {
         match t {
             CppType::Scalar(s) => read_scalar(r, *s),
             CppType::Text(_) => Ok(Value::String(r.read_string()?)),
+            CppType::Template(t) if t.container == "pair" => self.pair(r, t),
             CppType::Template(t) => self.template(r, t, header),
             CppType::Class(class) => self.object_value(r, class),
             CppType::TooDeep => Err(too_deep("collections")),
         }
+    }
+
+    /// The object of a key, or the collection: `TFile::WriteObject` writes
+    /// any class, STL collections without a header.
+    pub(crate) fn key(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        let t = CppType::parse(class);
+        match t {
+            CppType::Template(_) if t.is_collection() => self.value_of(r, &t, false),
+            CppType::Text(true) => self.value_of(r, &t, false),
+            _ => Ok(Value::Object(Box::new(self.object(r, class)?))),
+        }
+    }
+
+    /// A `std::pair`, an object of two members: as its description says,
+    /// or of the types its name has.
+    fn pair(&mut self, r: &mut RBuffer<'_>, t: &Template<'_>) -> Result<Value> {
+        let class = format!("pair<{}>", t.args);
+        let described = self.info(&class, 0).is_some();
+        let [first, second] = t.parts.as_slice() else {
+            return Err(Error::malformed(format!("a {class}")));
+        };
+        if described {
+            return self.object_value(r, &class);
+        }
+        if self.depth >= MAX_DEPTH {
+            return Err(too_deep("collections"));
+        }
+        self.depth += 1;
+        let h = read_header(r)?;
+        let mut pair = DynObject::with_version(class.as_str(), h.version);
+        for (name, t) in [("first", first), ("second", second)] {
+            // A string has no header here.
+            let values = match t {
+                CppType::Text(_) => self.values(r, t, 1)?,
+                t => self.column(r, t, 1)?,
+            };
+            if let Some(value) = values.into_iter().next() {
+                pair.push_member(name, value);
+            }
+        }
+        self.depth -= 1;
+        frame::finish(r, h.end, &class, self.on_mismatch, &mut self.diagnostics)?;
+        Ok(Value::Object(Box::new(pair)))
+    }
+
+    /// What follows the version of a collection streamed member by member:
+    /// the version of the class of its items, or the checksum of one that
+    /// has none, and so its description.
+    fn item_class(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        item: &CppType<'_>,
+        stl: i16,
+    ) -> Result<ItemClass> {
+        // Collections of earlier versions do not say: the newest is meant.
+        let says = stl & !MEMBER_WISE >= ITEM_CLASS_VERSION;
+        let version = if says { r.read_i16()? } else { 0 };
+        let checksum = if says && version <= 0 {
+            Some(r.read_u32()?)
+        } else {
+            None
+        };
+        match item {
+            CppType::Class(class) => {
+                let by_checksum = checksum.and_then(|sum| {
+                    self.file
+                        .with_checksum(class, sum)
+                        .or_else(|| self.builtin.with_checksum(class, sum))
+                });
+                by_checksum
+                    .cloned()
+                    .or_else(|| self.info(class, version))
+                    .map(|info| ItemClass::Described(info, version.max(0)))
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::Unsupported,
+                            format!("no description of class {class} version {version}"),
+                        )
+                    })
+            }
+            CppType::Template(t) if t.container == "pair" => Ok(ItemClass::Pair),
+            _ => Err(Error::new(
+                ErrorKind::Unsupported,
+                "a collection of no class, member by member",
+            )),
+        }
+    }
+
+    /// `n` items of a collection streamed member by member: the first
+    /// member of all of them, then the second, and so on.
+    fn member_wise(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        item: &CppType<'_>,
+        class: &ItemClass,
+        n: usize,
+    ) -> Result<Vec<Value>> {
+        match (class, item) {
+            (ItemClass::Described(info, version), _) => Ok(self
+                .members_of(r, &Arc::clone(info), *version, n)?
+                .into_iter()
+                .map(|o| Value::Object(Box::new(o)))
+                .collect()),
+            (ItemClass::Pair, CppType::Template(t)) => {
+                let [first, second] = t.parts.as_slice() else {
+                    return Err(Error::malformed("a pair of no two members"));
+                };
+                let class = format!("pair<{}>", t.args);
+                let keys = self.column(r, first, n)?;
+                let values = self.column(r, second, n)?;
+                let mut out = Vec::with_capacity(keys.len());
+                for (key, value) in keys.into_iter().zip(values) {
+                    self.spend_object(r, &class)?;
+                    let mut pair = DynObject::new(class.as_str());
+                    pair.push_member("first", key);
+                    pair.push_member("second", value);
+                    out.push(Value::Object(Box::new(pair)));
+                }
+                Ok(out)
+            }
+            (ItemClass::Pair, _) => Err(Error::malformed("a pair of no template")),
+        }
+    }
+
+    /// `n` objects of a class, member by member: those of its bases first,
+    /// as if they were its own.
+    fn members_of(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        info: &Arc<StreamerInfo>,
+        version: i16,
+        n: usize,
+    ) -> Result<Vec<DynObject>> {
+        // The descriptions are the file's: a class may be its own base.
+        if self.depth >= MAX_DEPTH {
+            return Err(too_deep("objects"));
+        }
+        let class = info.class_name();
+        self.spend(
+            r,
+            n.saturating_mul(size_of::<DynObject>().saturating_add(class.len())),
+        )?;
+        let mut objects: Vec<DynObject> = (0..n)
+            .map(|_| DynObject::with_version(class, version))
+            .collect();
+        self.depth += 1;
+        let read = info
+            .elements()
+            .iter()
+            .try_for_each(|el| self.member_of_all(r, el, &mut objects));
+        self.depth -= 1;
+        read.map_err(|e| e.with_context(Context::Class(class.to_owned())))?;
+        Ok(objects)
+    }
+
+    /// One member of each of `objects`, back to back. Members that are
+    /// collections, `std::string` among them, share one header.
+    fn member_of_all(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        objects: &mut [DynObject],
+    ) -> Result<()> {
+        let n = objects.len();
+        let name = el.name();
+        let values = match el.kind() {
+            ElementKind::Base { version } => {
+                let version = i16::try_from(*version).unwrap_or(0).max(0);
+                let described = if has_own_streamer(name) {
+                    None
+                } else {
+                    self.info(name, version).or_else(|| self.info(name, 0))
+                };
+                let Some(info) = described else {
+                    return objects.iter_mut().try_for_each(|o| self.element(r, el, o));
+                };
+                let bases = self.members_of(r, &info, version, n)?;
+                for (object, base) in objects.iter_mut().zip(bases) {
+                    object.push_base(base);
+                }
+                return Ok(());
+            }
+            ElementKind::StdString if matches!(el.type_code(), 300 | 500) => {
+                self.column(r, &CppType::Text(true), n)?
+            }
+            ElementKind::Stl {
+                container,
+                value_type,
+            } => {
+                self.spend(r, value_type.len())?;
+                let t = CppType::Template(Template::parse(container, value_type, 0));
+                self.column(r, &t, n)?
+            }
+            _ => {
+                return objects.iter_mut().try_for_each(|o| self.element(r, el, o));
+            }
+        };
+        for (object, value) in objects.iter_mut().zip(values) {
+            self.spend(r, size_of::<(String, Value)>() + name.len())?;
+            object.push_member(name, value);
+        }
+        Ok(())
+    }
+
+    /// `n` values of a type, one after the other: those of collections
+    /// behind one header, which says whether they are member by member.
+    fn column(&mut self, r: &mut RBuffer<'_>, t: &CppType<'_>, n: usize) -> Result<Vec<Value>> {
+        if !t.has_header() {
+            return self.values(r, t, n);
+        }
+        let h = read_header(r)?;
+        let values = if let (CppType::Template(template), true) = (t, h.version & MEMBER_WISE != 0)
+        {
+            let items = self.items_class(r, template, h.version)?;
+            let mut out = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
+            for _ in 0..n {
+                self.spend(r, size_of::<Value>())?;
+                out.push(self.items(r, template, &items)?);
+            }
+            out
+        } else {
+            self.values(r, t, n)?
+        };
+        frame::finish(
+            r,
+            h.end,
+            "collection",
+            self.on_mismatch,
+            &mut self.diagnostics,
+        )?;
+        Ok(values)
+    }
+
+    /// `n` values of a type, without a header of their own.
+    fn values(&mut self, r: &mut RBuffer<'_>, t: &CppType<'_>, n: usize) -> Result<Vec<Value>> {
+        // Every value takes at least a byte: bound the allocation.
+        let mut out = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
+        for _ in 0..n {
+            self.spend(r, size_of::<Value>())?;
+            out.push(self.value_of(r, t, false)?);
+        }
+        Ok(out)
+    }
+
+    /// The items of a collection streamed member by member: their type and
+    /// class. Those of a map are pairs.
+    fn items_class<'t>(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        t: &Template<'t>,
+        stl: i16,
+    ) -> Result<(CppType<'t>, ItemClass)> {
+        let item = if t.is_map() {
+            CppType::Template(Template::parse("pair", t.map_args(), 0))
+        } else {
+            match t.parts.as_slice() {
+                [_] => CppType::nested(t.args, 1),
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        format!("member-wise std::{}<{}>", t.container, t.args),
+                    ));
+                }
+            }
+        };
+        let class = self.item_class(r, &item, stl)?;
+        Ok((item, class))
+    }
+
+    /// One collection of such items: how many, then their members.
+    fn items(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        t: &Template<'_>,
+        (item, class): &(CppType<'_>, ItemClass),
+    ) -> Result<Value> {
+        let n = usize::try_from(r.read_len32("collection size")?)
+            .map_err(|_| Error::malformed("collection too large"))?;
+        // Of no items, nothing is written: not even their members' headers.
+        let items = match n {
+            0 => Vec::new(),
+            n => self.member_wise(r, item, class, n)?,
+        };
+        if !t.is_map() {
+            return Ok(Value::List(items));
+        }
+        // An entry of a map is a list of its key and its value.
+        Ok(Value::List(
+            items
+                .into_iter()
+                .map(|pair| match pair {
+                    Value::Object(o) => {
+                        Value::List(o.own_members().iter().map(|(_, v)| v.clone()).collect())
+                    }
+                    other => other,
+                })
+                .collect(),
+        ))
+    }
+
+    /// The values of a member of the items of a split collection, up to
+    /// the end of the entry: behind one header, if they are collections.
+    pub(crate) fn rest(&mut self, r: &mut RBuffer<'_>, t: &CppType<'_>) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        if r.remaining() == 0 {
+            return Ok(out);
+        }
+        let version = if t.has_header() {
+            // The count is of what follows; all of it is read.
+            r.skip(4)?;
+            r.read_i16()?
+        } else {
+            0
+        };
+        if let (CppType::Template(template), true) = (t, version & MEMBER_WISE != 0) {
+            let items = self.items_class(r, template, version)?;
+            while r.remaining() > 0 {
+                self.spend(r, size_of::<Value>())?;
+                out.push(self.items(r, template, &items)?);
+            }
+            return Ok(out);
+        }
+        while r.remaining() > 0 {
+            self.spend(r, size_of::<Value>())?;
+            let before = r.remaining();
+            out.push(self.value_of(r, t, false)?);
+            if r.remaining() == before {
+                return Err(Error::malformed("an item of no bytes"));
+            }
+        }
+        Ok(out)
     }
 
     /// An STL collection: optional header, then the elements.
@@ -564,14 +896,14 @@ impl<'s> Decoder<'s> {
             return Err(too_deep("collections"));
         }
         let start = r.position();
-        let (end, member_wise) = if header {
+        let (end, version) = if header {
             let h = read_header(r)?;
-            (h.end, h.version & MEMBER_WISE != 0)
+            (h.end, h.version)
         } else {
-            (None, false)
+            (None, 0)
         };
         self.depth += 1;
-        let body = self.stl_body(r, t, member_wise);
+        let body = self.stl_body(r, t, version);
         self.depth -= 1;
         match body {
             Ok(v) => {
@@ -597,8 +929,9 @@ impl<'s> Decoder<'s> {
         &mut self,
         r: &mut RBuffer<'_>,
         template: &Template<'_>,
-        member_wise: bool,
+        version: i16,
     ) -> Result<Value> {
+        let member_wise = version & MEMBER_WISE != 0;
         let unsupported = |what: String| Err(Error::new(ErrorKind::Unsupported, what));
         let (container, args) = (template.container, template.args);
         match (container, template.parts.as_slice()) {
@@ -608,7 +941,8 @@ impl<'s> Decoder<'s> {
                 [item],
             ) => {
                 if member_wise {
-                    return unsupported(format!("member-wise std::{container}<{args}>"));
+                    let items = self.items_class(r, template, version)?;
+                    return self.items(r, template, &items);
                 }
                 let n = usize::try_from(r.read_len32("collection size")?)
                     .map_err(|_| Error::malformed("collection too large"))?;
@@ -639,31 +973,9 @@ impl<'s> Decoder<'s> {
                     }
                     return Ok(Value::List(items));
                 }
-                // Member-wise (a branch of a tree): all keys, then all
-                // values. A column of collections has one 6-byte header, and
-                // its elements none (uproot's `AsMap`).
-                r.skip(6)?; // the pair class's version and checksum
-                let n = usize::try_from(r.read_len32("map size")?)
-                    .map_err(|_| Error::malformed("map too large"))?;
-                let mut column = |r: &mut RBuffer<'_>, t: &CppType<'_>| -> Result<Vec<Value>> {
-                    if t.has_header() {
-                        r.skip(6)?;
-                    }
-                    let mut out = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
-                    for _ in 0..n {
-                        self.spend(r, 3 * size_of::<Value>())?;
-                        out.push(self.value_of(r, t, false)?);
-                    }
-                    Ok(out)
-                };
-                let keys = column(r, key)?;
-                let values = column(r, value)?;
-                Ok(Value::List(
-                    keys.into_iter()
-                        .zip(values)
-                        .map(|(k, v)| Value::List(vec![k, v]))
-                        .collect(),
-                ))
+                // Member-wise (a branch of a tree): all keys, then all values.
+                let items = self.items_class(r, template, version)?;
+                self.items(r, template, &items)
             }
             // std::bitset<N>: the number of bits, then one byte per bit.
             ("bitset", [_]) => {
@@ -960,13 +1272,111 @@ impl<'t> CppType<'t> {
         }
     }
 
-    /// Whether a column of it, in a member-wise map, has a header.
-    fn has_header(&self) -> bool {
-        matches!(self, Self::Text(true) | Self::Template(_) | Self::TooDeep)
+    /// Whether values of it, one after the other, share a header.
+    pub(crate) fn has_header(&self) -> bool {
+        match self {
+            Self::Text(true) | Self::TooDeep => true,
+            Self::Template(t) => t.container != "pair",
+            _ => false,
+        }
+    }
+
+    /// Whether it is an STL collection, and not a pair or a bitset.
+    fn is_collection(&self) -> bool {
+        self.items().is_some() || matches!(self, Self::Template(t) if t.is_map())
     }
 }
 
+/// The version of a collection from which one streamed member by member
+/// says what version of their class its items are of.
+const ITEM_CLASS_VERSION: i16 = 8;
+
+/// What a collection streamed member by member holds.
+enum ItemClass {
+    /// A class, at the version its objects have: none, for one without.
+    Described(Arc<StreamerInfo>, i16),
+    Pair,
+}
+
+/// ROOT's classes with a streamer of their own (`TClass`'s
+/// `HasCustomStreamerMember`, asked of ROOT 6.40), as bases: the parts of
+/// the objects of a collection are streamed with it, one by one.
+const OWN_STREAMERS: &[&str] = &[
+    "TArray",
+    "TAttAxis",
+    "TAttPad",
+    "TAxis",
+    "TBox",
+    "TBranch",
+    "TCollection",
+    "TDatime",
+    "TEntryList",
+    "TEventList",
+    "TF1",
+    "TFormula",
+    "TGraph",
+    "TGraph2D",
+    "TGraphErrors",
+    "TH1",
+    "TH2",
+    "TH2D",
+    "TH3",
+    "TLeaf",
+    "TLine",
+    "TList",
+    "THashList",
+    "TLorentzVector",
+    "TMap",
+    "TMarker",
+    "TMatrixT<double>",
+    "TMatrixTBase<double>",
+    "TNamed",
+    "TObjArray",
+    "TObject",
+    "TPad",
+    "TParticle",
+    "TPave",
+    "TPaveText",
+    "TPolyLine",
+    "TProfile",
+    "TQObject",
+    "TRef",
+    "TSeqCollection",
+    "TSpline",
+    "TText",
+    "TTree",
+    "TUrl",
+    "TVector2",
+    "TVector3",
+    "TVectorT<double>",
+];
+
+fn has_own_streamer(class: &str) -> bool {
+    tarray_scalar(class).is_some() || is_not_implemented(class) || OWN_STREAMERS.contains(&class)
+}
+
 impl<'t> Template<'t> {
+    fn is_map(&self) -> bool {
+        matches!(
+            self.container,
+            "map" | "multimap" | "unordered_map" | "unordered_multimap"
+        ) && self.parts.len() >= 2
+    }
+
+    /// The types of a map's keys and values: its arguments without those
+    /// after them.
+    fn map_args(&self) -> &'t str {
+        let args = split_args(self.args);
+        match args.as_slice() {
+            [_, value, _, ..] => {
+                // Up to the end of the second one.
+                let end = value.as_ptr().addr() - self.args.as_ptr().addr() + value.len();
+                self.args.get(..end).unwrap_or(self.args)
+            }
+            _ => self.args,
+        }
+    }
+
     fn parse(container: &'t str, args: &'t str, depth: u32) -> Self {
         let parts = split_args(args)
             .into_iter()
@@ -1221,10 +1631,15 @@ mod tests {
         // A map: each entry is a list of a key and a value.
         let two = [0, 0, 0, 2, 1, 2, 3, 4];
         assert_eq!(typed("map<char,char>", false, &two), 6 * value);
-        // Member by member: a key, or a value, and half of its entry.
+        // Member by member: the keys, the values, and a pair of each.
         let mut by_member = vec![0x40, 0, 0, 16, 0x40, 9, 0, 0, 0, 0, 0, 0];
         by_member.extend_from_slice(&two);
-        assert_eq!(typed("map<char,char>", true, &by_member), 12 * value);
+        let pairs = 2 * (object + "pair<char,char>".len());
+        assert_eq!(typed("map<char,char>", true, &by_member), 4 * value + pairs);
+        // Earlier versions do not say what version their items are of.
+        let mut earlier = vec![0x40, 0, 0, 10, 0x40, 7];
+        earlier.extend_from_slice(&two);
+        assert_eq!(typed("map<char,char>", true, &earlier), 4 * value + pairs);
         // What is not read is kept, under its name.
         let kept = [0x40, 0, 0, 3, 0, 9, 7];
         assert_eq!(typed("tuple<int>", true, &kept), 5 + 3);

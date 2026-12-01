@@ -1,29 +1,52 @@
-//! Trees of several files read as one: [`Chain`].
+//! Trees, or `RNTuple`s, of several files read as one: [`Chain`].
 
 use core::fmt;
+use core::iter::FusedIterator;
 use core::marker::PhantomData;
 use core::ops::Range;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use rhizoid_source::{FileOffset, ReadAt};
-
-use super::Wanted;
-use super::select::{EntrySelection, Readable, ReaderBuilder, SyncReadable, sealed};
-use super::{Rows, Tree};
-use crate::columnar::{Column, ColumnType, Interpretation};
+use super::select::{
+    Batch, BatchSize, EntrySelection, Projection, Reader, ReaderBuilder, SyncReadable,
+    check_columns, wanted_of,
+};
+use super::{Rows, Tree, Wanted};
+use crate::columnar::{Column, ColumnType, ColumnTypes};
 use crate::core::error::{Context, Error, ErrorKind, Result};
-use crate::element::Row;
+use crate::core::names::{is_pattern, matches};
+use crate::element::{Row, TupleRow};
 use crate::file::File;
+use crate::ntuple::RNTuple;
 
-/// Trees of the same branches, in several files, read as one tree: its
-/// entries are those of the first, then of the second, and so on (ROOT's
-/// `TChain`).
+/// What a chain is made of: a [`Tree`] or an [`RNTuple`]. Sealed.
+pub trait Part: SyncReadable + fmt::Debug + Send + Sync + 'static {
+    #[doc(hidden)]
+    fn open_in(file: &File, name: &str) -> Result<Self>;
+}
+
+impl Part for Tree {
+    fn open_in(file: &File, name: &str) -> Result<Self> {
+        file.tree(name)
+    }
+}
+
+impl Part for RNTuple {
+    fn open_in(file: &File, name: &str) -> Result<Self> {
+        file.rntuple(name)
+    }
+}
+
+/// Trees, or `RNTuple`s, of the same columns, in several files, read as
+/// one: its entries are those of the first, then of the second, and so on
+/// (ROOT's `TChain`). [`Chain`] is one of trees, [`RNTupleChain`] one of
+/// `RNTuple`s.
 ///
-/// A chain reads as a [`Tree`] does: one branch, typed or not, several at
-/// a time with [`reader`](Self::reader), or typed rows. The files are
-/// opened when the chain is made, so that their numbers of entries are
-/// known; their baskets are read on demand.
+/// The first file is opened when the chain is made, for its columns; the
+/// others as they are reached, and no more than a few are kept open: rows
+/// and batches of any number of files are read in order. What needs to
+/// know how many entries there are, such as
+/// [`num_entries`](Self::num_entries), opens each of them once.
 ///
 /// ```
 /// use rhizoid_io::Root;
@@ -36,286 +59,833 @@ use crate::file::File;
 ///     run: i32,
 /// }
 ///
-/// let paths = [dir.join("a.root"), dir.join("b.root")];
-/// for (run, path) in (1..).zip(&paths) {
-///     rhizoid_io::create(path, |f| {
+/// for run in 1..3 {
+///     rhizoid_io::create(dir.join(format!("run{run}.root")), |f| {
 ///         let mut t = f.tree::<Event>("Events")?;
 ///         t.extend(&[Event { run }, Event { run }])?;
 ///         t.finish()
 ///     })?;
 /// }
 ///
-/// let chain = Chain::open(&paths, "Events")?;
-/// assert_eq!(chain.len(), 4);
-/// assert_eq!(chain.branch::<i32>("run")?.read(1..3)?, [1, 2]);
+/// let chain = Chain::glob(dir.join("run*.root"), "Events")?;
 /// for event in chain.rows::<Event>()? {
 ///     assert!(event?.run > 0);
 /// }
+/// assert_eq!(chain.num_entries()?, 4);
+/// assert_eq!(chain.branch::<i32>("run")?.read(1..3)?, [1, 2]);
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
-#[derive(Clone)]
-pub struct Chain {
-    inner: Arc<Inner>,
+pub struct ChainOf<H> {
+    inner: Arc<Inner<H>>,
 }
 
-struct Inner {
-    trees: Vec<Tree>,
-    /// Where each tree's entries start in the chain, and where the last
-    /// one's end.
-    starts: Vec<u64>,
-    clusters: Vec<Range<u64>>,
+/// The trees of several files, read as one.
+pub type Chain = ChainOf<Tree>;
+
+/// The `RNTuple`s of several files, read as one.
+pub type RNTupleChain = ChainOf<RNTuple>;
+
+type Open<H> = Box<dyn Fn(usize) -> Result<H> + Send + Sync>;
+
+struct Inner<H> {
+    open: Open<H>,
+    /// What each part is called in messages.
+    labels: Vec<String>,
+    /// How many entries each has, once known.
+    lens: Vec<OnceLock<u64>>,
+    first: H,
+    /// The last one opened, but for the first.
+    last: Mutex<Option<(usize, H)>>,
 }
 
-impl fmt::Debug for Chain {
+impl<H> Clone for ChainOf<H> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<H> fmt::Debug for ChainOf<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Chain")
-            .field("trees", &self.inner.trees.len())
-            .field("entries", &self.len())
+            .field("parts", &self.inner.labels.len())
             .finish_non_exhaustive()
     }
 }
 
-impl Chain {
-    /// A chain of trees already open, in this order.
+impl<H: Part> ChainOf<H> {
+    /// A chain of `n` parts, each opened by `open` when it is reached, and
+    /// possibly again: from any source.
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for no tree at all, or more entries than 64 bits
-    /// count.
-    pub fn new(trees: impl IntoIterator<Item = Tree>) -> Result<Self> {
-        let trees: Vec<Tree> = trees.into_iter().collect();
-        if trees.is_empty() {
+    /// `InvalidInput` for no part at all; the errors of `open` for the
+    /// first.
+    pub fn from_fn(
+        n: usize,
+        open: impl Fn(usize) -> Result<H> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let labels = (0..n).map(|i| format!("part {i} of the chain")).collect();
+        Self::labelled(labels, Box::new(open))
+    }
+
+    fn labelled(labels: Vec<String>, open: Open<H>) -> Result<Self> {
+        let Some(label) = labels.first() else {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "a chain needs at least one tree",
+                "a chain needs at least one file",
             ));
+        };
+        let first = open(0).map_err(|e| e.with_context(Context::Key(label.clone())))?;
+        let lens: Vec<OnceLock<u64>> = labels.iter().map(|_| OnceLock::new()).collect();
+        if let Some(len) = lens.first() {
+            let _ = len.set(first.num_entries_());
         }
-        let mut starts = Vec::with_capacity(trees.len() + 1);
-        let mut clusters = Vec::new();
-        let mut at = 0_u64;
-        for tree in &trees {
-            starts.push(at);
-            let end = at
-                .checked_add(tree.len())
-                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "too many entries"))?;
-            clusters.extend(tree.clusters().iter().filter_map(|c| {
-                let (a, b) = (at.checked_add(c.start)?, at.checked_add(c.end)?.min(end));
-                (a < b).then_some(a..b)
-            }));
-            at = end;
-        }
-        starts.push(at);
         Ok(Self {
             inner: Arc::new(Inner {
-                trees,
-                starts,
-                clusters,
+                open,
+                labels,
+                lens,
+                first,
+                last: Mutex::new(None),
             }),
         })
     }
 
-    /// Opens the tree at `tree` in each of the local files at `paths`.
+    /// A chain of trees, or `RNTuple`s, already open, in this order.
     ///
     /// # Errors
     ///
-    /// As [`File::open`] and [`File::tree`], for the first file that fails
-    /// (the error names it), and as [`Chain::new`].
-    pub fn open<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>, tree: &str) -> Result<Self> {
-        let trees = paths
-            .into_iter()
-            .map(|path| {
-                let path = path.as_ref();
-                File::open(path)
-                    .and_then(|f| f.tree(tree))
-                    .map_err(|e| e.with_context(Context::Key(path.display().to_string())))
-            })
-            .collect::<Result<Vec<Tree>>>()?;
-        Self::new(trees)
+    /// `InvalidInput` for none at all.
+    pub fn new(parts: impl IntoIterator<Item = H>) -> Result<Self> {
+        let parts: Vec<H> = parts.into_iter().collect();
+        Self::from_fn(parts.len(), move |i| {
+            parts
+                .get(i)
+                .cloned()
+                .ok_or_else(|| Error::malformed("a part past the last"))
+        })
     }
 
-    /// The number of entries: the sum of the trees'.
-    pub fn len(&self) -> u64 {
-        self.inner.starts.last().copied().unwrap_or(0)
-    }
-
-    /// Whether there are no entries.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// The trees, in order.
-    pub fn trees(&self) -> &[Tree] {
-        &self.inner.trees
-    }
-
-    /// The entries of the chain that tree `i` holds.
-    pub fn entries_of(&self, i: usize) -> Option<Range<u64>> {
-        let starts = &self.inner.starts;
-        Some(*starts.get(i)?..*starts.get(i + 1)?)
-    }
-
-    /// The first tree: it names the chain's branches and their types.
-    fn first(&self) -> Result<&Tree> {
-        self.inner
-            .trees
-            .first()
-            .ok_or_else(|| Error::malformed("a chain of no tree"))
-    }
-
-    /// A typed reader of a branch, checked against every tree of the
-    /// chain; see [`Tree::branch`].
+    /// The tree or `RNTuple` at `name` in each of the local files at
+    /// `paths`.
     ///
     /// # Errors
     ///
-    /// As [`Tree::branch`], for the first tree it fails for.
-    pub fn branch<T: ColumnType>(&self, name: &str) -> Result<ChainBranchReader<'_, T>> {
-        for tree in &self.inner.trees {
-            tree.branch::<T>(name)?;
+    /// Those of opening the first file, and as [`new`](Self::new). The
+    /// others are opened when they are reached; the error of one that
+    /// fails names it.
+    pub fn open<P: Into<PathBuf>>(paths: impl IntoIterator<Item = P>, name: &str) -> Result<Self> {
+        let paths: Vec<PathBuf> = paths.into_iter().map(Into::into).collect();
+        let labels = paths.iter().map(|p| p.display().to_string()).collect();
+        let name = name.to_owned();
+        Self::labelled(
+            labels,
+            Box::new(move |i| {
+                let path = paths
+                    .get(i)
+                    .ok_or_else(|| Error::malformed("a part past the last"))?;
+                H::open_in(&File::open(path)?, &name)
+            }),
+        )
+    }
+
+    /// The same, of the local files whose paths match `pattern`, in the
+    /// order of their names: in each part of the path, `*` stands for any
+    /// letters and `?` for one.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if no file matches; `Io` for a directory that cannot be
+    /// listed; as [`open`](Self::open).
+    pub fn glob(pattern: impl AsRef<Path>, name: &str) -> Result<Self> {
+        let pattern = pattern.as_ref();
+        let paths = matching(pattern)?;
+        if paths.is_empty() {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                format!("no file matches `{}`", pattern.display()),
+            ));
         }
-        Ok(ChainBranchReader {
+        Self::open(paths, name)
+    }
+
+    /// How many trees or `RNTuple`s there are.
+    pub fn num_parts(&self) -> usize {
+        self.inner.labels.len()
+    }
+
+    /// Part `i`, opened if it is not.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for one past the last; those of opening it.
+    pub fn part(&self, i: usize) -> Result<H> {
+        if i == 0 {
+            return Ok(self.inner.first.clone());
+        }
+        let label = self.inner.labels.get(i).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidInput,
+                format!("part {i} of a chain of {}", self.num_parts()),
+            )
+        })?;
+        let last = || {
+            self.inner
+                .last
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some((at, part)) = &*last()
+            && *at == i
+        {
+            return Ok(part.clone());
+        }
+        let part = (self.inner.open)(i).map_err(|e| e.with_context(Context::Key(label.clone())))?;
+        if let Some(len) = self.inner.lens.get(i) {
+            let _ = len.set(part.num_entries_());
+        }
+        *last() = Some((i, part.clone()));
+        Ok(part)
+    }
+
+    /// How many entries part `i` has.
+    fn len_of(&self, i: usize) -> Result<u64> {
+        match self.inner.lens.get(i).and_then(OnceLock::get) {
+            Some(len) => Ok(*len),
+            None => Ok(self.part(i)?.num_entries_()),
+        }
+    }
+
+    /// The number of entries: the sum of the parts'. Opens those that have
+    /// not been yet.
+    ///
+    /// # Errors
+    ///
+    /// Those of opening a file; `InvalidInput` for more entries than 64
+    /// bits count.
+    pub fn num_entries(&self) -> Result<u64> {
+        Ok(self.entries_of(self.num_parts().saturating_sub(1))?.end)
+    }
+
+    /// The entries of the chain that part `i` holds. Opens the parts before
+    /// it, and it, if they have not been yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`num_entries`](Self::num_entries); `InvalidInput` for a part
+    /// past the last.
+    pub fn entries_of(&self, i: usize) -> Result<Range<u64>> {
+        let mut start = 0;
+        for before in 0..i {
+            start = after(start, self.len_of(before)?)?;
+        }
+        Ok(start..after(start, self.len_of(i)?)?)
+    }
+
+    /// The error for part `i`, naming it.
+    fn at(&self, i: usize, e: Error) -> Error {
+        match self.inner.labels.get(i) {
+            Some(label) => e.with_context(Context::Key(label.clone())),
+            None => e,
+        }
+    }
+
+    /// Reads a column over a selection of entries of the chain, without
+    /// naming its type; see [`Tree::read`] and [`RNTuple::read`].
+    ///
+    /// # Errors
+    ///
+    /// Those of reading it from each part, and of opening them;
+    /// `TypeMismatch` if a part holds it with another type than the first.
+    pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
+        self.read_as(name, Wanted::Own, selection.into())
+    }
+
+    fn read_as(&self, name: &str, wanted: Wanted, selection: EntrySelection) -> Result<Column> {
+        let expected = self.inner.first.interpretation_of(name, wanted)?;
+        let mut out: Option<Column> = None;
+        let mut walk = Walk::new(self.clone(), selection);
+        while let Some((i, part, _, local)) = walk.next()? {
+            let runs = local.resolve(part.num_entries_())?;
+            // The first part is read even for nothing: an empty selection
+            // still has the column's type.
+            if runs.is_empty() && out.is_some() {
+                continue;
+            }
+            let found = part
+                .interpretation_of(name, wanted)
+                .map_err(|e| self.at(i, e))?;
+            if found != expected {
+                let message =
+                    format!("column `{name}` holds {found} here, and {expected} in the first file");
+                return Err(self.at(i, Error::new(ErrorKind::TypeMismatch, message)));
+            }
+            let column = part
+                .read_column(name, wanted, &runs)
+                .map_err(|e| self.at(i, e))?;
+            match out.as_mut() {
+                Some(all) => all.append(column)?,
+                None => out = Some(column),
+            }
+        }
+        out.ok_or_else(|| Error::malformed("a chain of no part"))
+    }
+
+    /// Reads several columns over a selection of entries, each as its own
+    /// type; see [`Tree::read_columns`].
+    ///
+    /// # Errors
+    ///
+    /// `TypeMismatch` for a column of another type; as [`read`](Self::read).
+    pub fn read_columns<T: ColumnTypes>(
+        &self,
+        names: T::Names<'_>,
+        selection: impl Into<EntrySelection>,
+    ) -> Result<T::Output> {
+        let selection = selection.into();
+        let names = names.as_ref();
+        check_columns::<H, T>(&self.inner.first, names)?;
+        let columns = names
+            .iter()
+            .zip(T::each())
+            .map(|(name, (_, _, values))| self.read_as(name, wanted_of(values), selection.clone()))
+            .collect::<Result<_>>()?;
+        T::from_columns(columns)
+    }
+
+    /// A typed reader of a column, checked against the first part; the
+    /// others are as they are read.
+    fn typed<T: ColumnType>(&self, name: &str) -> Result<ChainColumnReader<'_, T, H>> {
+        let found = self
+            .inner
+            .first
+            .interpretation_of(name, wanted_of(T::VALUES))?;
+        if !T::accepts(&found) {
+            return Err(Error::new(
+                ErrorKind::TypeMismatch,
+                format!("column `{name}` holds {found}, not {}", T::describe()),
+            ));
+        }
+        Ok(ChainColumnReader {
             chain: self,
             name: name.to_owned(),
             _type: PhantomData,
         })
     }
 
-    /// Reads a branch over a selection of entries of the chain, without
-    /// naming its type; see [`Tree::read`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Tree::read`], and `TypeMismatch` if a tree holds the branch
-    /// with another type than the first.
-    pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
-        let runs = selection.into().resolve(self.len())?;
-        self.read_column(name, Wanted::Own, &runs)
-    }
-
-    /// A reader of every readable branch (of the first tree) over every
+    /// A reader of every readable column (of the first part) over every
     /// entry, one batch per cluster; narrow it with the builder's methods.
-    pub fn reader(&self) -> ReaderBuilder<Chain> {
-        ReaderBuilder::new(self.clone())
+    pub fn reader(&self) -> ChainReaderBuilder<H> {
+        ChainReaderBuilder {
+            chain: self.clone(),
+            columns: Columns::Projected(Projection::all()),
+            selection: EntrySelection::all(),
+            batch_size: BatchSize::Cluster,
+            offset: 0,
+            limit: None,
+        }
     }
 
-    /// Typed rows, entry by entry; see [`Tree::rows`].
+    /// Typed rows, entry by entry; see [`Tree::rows`]. A field with
+    /// `#[root(default)]` may be in some of the files only.
     ///
     /// # Errors
     ///
-    /// As [`Tree::rows`].
-    pub fn rows<R: Row>(&self) -> Result<Rows<Chain, R>> {
+    /// As [`Tree::rows`], for the first file; the rows give those of the
+    /// others.
+    pub fn rows<R: Row>(&self) -> Result<ChainRows<H, R>> {
         self.reader().rows::<R>()
     }
 
-    /// Typed rows of a tuple of fields, read from the named branches; see
+    /// Typed rows of a tuple of fields, read from the named columns; see
     /// [`Tree::rows_of`].
     ///
     /// # Errors
     ///
-    /// As [`Tree::rows_of`].
-    pub fn rows_of<R: Row, const N: usize>(&self, names: [&str; N]) -> Result<Rows<Chain, R>> {
-        self.reader().rows_of::<R, N>(names)
+    /// As [`rows`](Self::rows).
+    pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<ChainRows<H, R>> {
+        self.reader().rows_of::<R>(names)
     }
 }
 
-/// A typed reader of one branch of a [`Chain`]; made by [`Chain::branch`].
-pub struct ChainBranchReader<'c, T> {
-    chain: &'c Chain,
-    name: String,
-    _type: PhantomData<fn() -> T>,
+impl Chain {
+    /// A typed reader of a branch; see [`Tree::branch`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::branch`], for the first tree; reading gives those of the
+    /// others.
+    pub fn branch<T: ColumnType>(&self, name: &str) -> Result<ChainColumnReader<'_, T, Tree>> {
+        self.typed(name)
+    }
 }
 
-impl<T> fmt::Debug for ChainBranchReader<'_, T> {
+impl RNTupleChain {
+    /// A typed reader of a field; see [`RNTuple::field`].
+    ///
+    /// # Errors
+    ///
+    /// As [`RNTuple::field`], for the first `RNTuple`; reading gives those
+    /// of the others.
+    pub fn field<T: ColumnType>(&self, path: &str) -> Result<ChainColumnReader<'_, T, RNTuple>> {
+        self.typed(path)
+    }
+}
+
+fn after(start: u64, len: u64) -> Result<u64> {
+    start
+        .checked_add(len)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "too many entries"))
+}
+
+/// The files whose paths match a pattern, in order.
+fn matching(pattern: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = vec![PathBuf::new()];
+    for part in pattern.components() {
+        let name = part.as_os_str();
+        let Some(text) = name.to_str().filter(|text| is_pattern(text)) else {
+            for path in &mut found {
+                path.push(name);
+            }
+            continue;
+        };
+        let mut next = Vec::new();
+        for dir in found {
+            let listed = if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir.as_path()
+            };
+            let entries = match std::fs::read_dir(listed) {
+                Ok(entries) => entries,
+                // A path that a pattern made, and that is no directory.
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotADirectory) => continue,
+                Err(e) => {
+                    let e = Error::from(e);
+                    return Err(e.with_context(Context::Key(listed.display().to_string())));
+                }
+            };
+            for entry in entries {
+                let name = entry?.file_name();
+                if name.to_str().is_some_and(|n| matches(text, n)) {
+                    next.push(dir.join(name));
+                }
+            }
+        }
+        next.sort();
+        found = next;
+    }
+    found.retain(|path| path.is_file());
+    Ok(found)
+}
+
+/// The parts of a chain that a selection reaches, opened one after the
+/// other.
+struct Walk<H> {
+    chain: ChainOf<H>,
+    selection: EntrySelection,
+    part: usize,
+    /// Where the next part starts in the chain.
+    start: u64,
+    checked: bool,
+}
+
+impl<H: Part> Walk<H> {
+    fn new(chain: ChainOf<H>, selection: EntrySelection) -> Self {
+        Self {
+            chain,
+            selection,
+            part: 0,
+            start: 0,
+            checked: false,
+        }
+    }
+
+    /// The next part: its number, itself, where it starts, and the entries
+    /// selected in it. `None` after the last the selection needs.
+    fn next(&mut self) -> Result<Option<(usize, H, u64, EntrySelection)>> {
+        let more = self.part == 0 || self.selection.reaches(self.start);
+        if self.part == self.chain.num_parts() || !more {
+            // The selection is checked against what the parts add up to.
+            if !core::mem::replace(&mut self.checked, true) && self.part == self.chain.num_parts() {
+                self.selection.resolve(self.start)?;
+            }
+            return Ok(None);
+        }
+        let i = self.part;
+        let part = self.chain.part(i)?;
+        let start = self.start;
+        let end = after(start, part.num_entries_())?;
+        self.part += 1;
+        self.start = end;
+        Ok(Some((i, part, start, self.selection.within(start..end)?)))
+    }
+}
+
+/// What a chain's reader reads of each part.
+enum Columns {
+    Projected(Projection),
+    Row(Vec<String>),
+}
+
+/// Configures a read of several columns of a chain, as
+/// [`ReaderBuilder`] does of one tree; made by [`ChainOf::reader`]. A batch
+/// holds entries of one file.
+#[must_use]
+pub struct ChainReaderBuilder<H> {
+    chain: ChainOf<H>,
+    columns: Columns,
+    selection: EntrySelection,
+    batch_size: BatchSize,
+    offset: u64,
+    limit: Option<u64>,
+}
+
+impl<H> fmt::Debug for ChainReaderBuilder<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ChainBranchReader")
-            .field("branch", &self.name)
+        f.debug_struct("ChainReaderBuilder")
+            .field("chain", &self.chain)
+            .field("selection", &self.selection)
             .finish_non_exhaustive()
     }
 }
 
-impl<T: ColumnType> ChainBranchReader<'_, T> {
-    /// Reads the branch over a selection of entries of the chain.
+impl<H: Part> ChainReaderBuilder<H> {
+    /// Which columns to read; see [`ReaderBuilder::projection`].
+    pub fn projection(mut self, projection: impl Into<Projection>) -> Self {
+        self.columns = Columns::Projected(projection.into());
+        self
+    }
+
+    /// Which entries of the chain to read. Those it does not have
+    /// (`InvalidInput`) are reported after the last one it has.
+    pub fn selection(mut self, selection: impl Into<EntrySelection>) -> Self {
+        self.selection = selection.into();
+        self
+    }
+
+    /// How many entries a batch holds. The default is one cluster.
+    pub fn batch_size(mut self, size: BatchSize) -> Self {
+        self.batch_size = size;
+        self
+    }
+
+    /// Skips the first `n` selected entries.
+    pub fn offset(mut self, n: u64) -> Self {
+        self.offset = n;
+        self
+    }
+
+    /// Reads at most `n` selected entries (after the offset).
+    pub fn limit(mut self, n: u64) -> Self {
+        self.limit = Some(n);
+        self
+    }
+
+    fn parts(self) -> (Parts<H>, Columns) {
+        let parts = Parts {
+            walk: Walk::new(self.chain, self.selection),
+            batch_size: self.batch_size,
+            skip: self.offset,
+            left: self.limit.unwrap_or(u64::MAX),
+        };
+        (parts, self.columns)
+    }
+
+    /// The reader: an iterator of batches, read on demand, file after
+    /// file.
     ///
     /// # Errors
     ///
-    /// As [`Chain::read`].
-    pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
-        T::from_column(self.chain.read(&self.name, selection)?)
+    /// As [`ReaderBuilder::build`], for the columns of the first file.
+    pub fn build(self) -> Result<ChainReader<H>> {
+        let (parts, columns) = self.parts();
+        let Columns::Projected(projection) = columns else {
+            return Err(Error::malformed("rows read as batches"));
+        };
+        let first = ReaderBuilder::new(parts.walk.chain.inner.first.clone());
+        let names = first.projection(projection).checked()?.columns().to_vec();
+        Ok(ChainReader {
+            parts,
+            names,
+            current: None,
+            failed: false,
+        })
+    }
+
+    /// Typed rows: the columns `R` names, entry by entry.
+    ///
+    /// # Errors
+    ///
+    /// As [`ReaderBuilder::rows`], for the first file.
+    pub fn rows<R: Row>(self) -> Result<ChainRows<H, R>> {
+        self.typed::<R>(Vec::new())
+    }
+
+    /// Typed rows of a tuple of fields, read from the named columns.
+    ///
+    /// # Errors
+    ///
+    /// As [`ReaderBuilder::rows_of`], for the first file.
+    pub fn rows_of<R: TupleRow>(self, names: R::Names<'_>) -> Result<ChainRows<H, R>> {
+        self.typed::<R>(names.as_ref().iter().map(|&n| n.to_owned()).collect())
+    }
+
+    fn typed<R: Row>(mut self, names: Vec<String>) -> Result<ChainRows<H, R>> {
+        self.columns = Columns::Row(names);
+        let (parts, columns) = self.parts();
+        let Columns::Row(names) = columns else {
+            return Err(Error::malformed("batches read as rows"));
+        };
+        let first = ReaderBuilder::new(parts.walk.chain.inner.first.clone());
+        let _ = row_of::<H, R>(first, &names).checked()?;
+        Ok(ChainRows {
+            parts,
+            names,
+            current: None,
+            failed: false,
+        })
+    }
+
+    /// The batches, read in parallel on the current rayon pool, in order.
+    /// Every file is opened first.
+    ///
+    /// # Errors
+    ///
+    /// As [`build`](Self::build), for every file.
+    #[cfg(feature = "rayon")]
+    pub fn par_batches(
+        self,
+    ) -> Result<impl rayon::iter::IndexedParallelIterator<Item = Result<Batch>>> {
+        use rayon::iter::{IntoParallelIterator, ParallelIterator};
+        let mut reader = self.build()?;
+        let mut batches = Vec::new();
+        while let Some((i, start, builder)) = reader.parts.next()? {
+            let chain = &reader.parts.walk.chain;
+            let names: Vec<&str> = reader.names.iter().map(String::as_str).collect();
+            let builder = builder.projection(names.as_slice());
+            let builder = builder.checked().map_err(|e| chain.at(i, e))?;
+            same_types(chain, i, &builder, &reader.names)?;
+            let (part, columns, plan) = builder.into_plan();
+            let columns: Arc<[_]> = columns.into();
+            batches.extend(
+                plan.into_iter()
+                    .map(|runs| (part.clone(), Arc::clone(&columns), runs, start)),
+            );
+        }
+        Ok(batches.into_par_iter().map(|(part, columns, runs, start)| {
+            super::select::read_batch(&part, &columns, runs).map(|b| b.starting(start))
+        }))
     }
 }
 
-impl sealed::Sealed for Chain {}
-
-impl Readable for Chain {
-    fn num_entries_(&self) -> u64 {
-        self.len()
+/// The builder, of rows of `R` whose columns are `names`, or its own.
+fn row_of<H: Part, R: Row>(builder: ReaderBuilder<H>, names: &[String]) -> ReaderBuilder<H> {
+    if names.is_empty() {
+        return builder.with_row::<R>();
     }
-    fn clusters_(&self) -> &[Range<u64>] {
-        &self.inner.clusters
-    }
-    fn every_column(&self) -> Vec<String> {
-        self.inner
-            .trees
-            .first()
-            .map(Readable::every_column)
-            .unwrap_or_default()
-    }
-    fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation> {
-        self.first()?.interpretation_of(name, wanted)
-    }
-    fn expand(&self, name: &str) -> Result<Vec<String>> {
-        self.first()?.expand(name)
-    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    builder.with_row_names::<R>(&names)
 }
 
-impl SyncReadable for Chain {
-    fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
-        let expected = self.interpretation_of(name, wanted)?;
-        let mut out: Option<Column> = None;
-        for (i, tree) in self.inner.trees.iter().enumerate() {
-            let Some(span) = self.entries_of(i) else {
-                continue;
+/// Checks that the columns of part `i` are of the types of the first's.
+fn same_types<H: Part>(
+    chain: &ChainOf<H>,
+    i: usize,
+    part: &ReaderBuilder<H>,
+    names: &[String],
+) -> Result<()> {
+    for name in names {
+        let expected = chain.inner.first.interpretation_of(name, Wanted::Own)?;
+        let found = part.handle().interpretation_of(name, Wanted::Own);
+        let found = found.map_err(|e| chain.at(i, e))?;
+        if found != expected {
+            let message =
+                format!("column `{name}` holds {found} here, and {expected} in the first file");
+            return Err(chain.at(i, Error::new(ErrorKind::TypeMismatch, message)));
+        }
+    }
+    Ok(())
+}
+
+/// The parts of a chain as readers to be built: of the entries selected in
+/// each, less those an offset and a limit leave out.
+struct Parts<H> {
+    walk: Walk<H>,
+    batch_size: BatchSize,
+    skip: u64,
+    left: u64,
+}
+
+impl<H: Part> Parts<H> {
+    /// The next part that has entries to read: its number, where it
+    /// starts, and its reader.
+    fn next(&mut self) -> Result<Option<(usize, u64, ReaderBuilder<H>)>> {
+        while self.left > 0 {
+            let Some((i, part, start, local)) = self.walk.next()? else {
+                return Ok(None);
             };
-            // The runs that fall in this tree, in its own entries.
-            let local: Vec<Range<u64>> = runs
-                .iter()
-                .filter_map(|r| {
-                    let (a, b) = (r.start.max(span.start), r.end.min(span.end));
-                    (a < b).then(|| a - span.start..b - span.start)
-                })
-                .collect();
-            // The first tree is read even for nothing: an empty selection
-            // still has the branch's type.
-            if local.is_empty() && (out.is_some() || i > 0) {
-                continue;
-            }
-            let named = |e: Error| e.with_context(Context::Key(format!("tree {i} of the chain")));
-            let found = tree.interpretation_of(name, wanted).map_err(named)?;
-            if found != expected {
-                return Err(named(Error::new(
-                    ErrorKind::TypeMismatch,
-                    format!("branch `{name}` holds {found} here, and {expected} in the first tree"),
-                )));
-            }
-            let column = tree.read_column(name, wanted, &local).map_err(named)?;
-            match out.as_mut() {
-                Some(all) => all.append(column).map_err(named)?,
-                None => out = Some(column),
+            let selected = local.selected(part.num_entries_());
+            let skipped = self.skip.min(selected);
+            let taken = self.left.min(selected - skipped);
+            self.skip -= skipped;
+            self.left -= taken;
+            if taken > 0 {
+                let builder = ReaderBuilder::new(part)
+                    .selection(local)
+                    .batch_size(self.batch_size)
+                    .offset(skipped)
+                    .limit(taken);
+                return Ok(Some((i, start, builder)));
             }
         }
-        out.ok_or_else(|| Error::malformed("a chain of no tree"))
-    }
-    fn with_source(&self, _: Arc<dyn ReadAt>) -> Self {
-        // A chain reads its files' own sources.
-        self.clone()
-    }
-    fn plan(&self, _: &str, _: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        Vec::new()
-    }
-    fn file_len(&self) -> u64 {
-        self.inner
-            .trees
-            .iter()
-            .fold(0, |n, t| n.saturating_add(SyncReadable::file_len(t)))
+        Ok(None)
     }
 }
+
+/// Batches of entries of a chain, read one at a time; made by
+/// [`ChainReaderBuilder::build`].
+pub struct ChainReader<H> {
+    parts: Parts<H>,
+    names: Vec<String>,
+    current: Option<(usize, u64, Reader<H>)>,
+    failed: bool,
+}
+
+impl<H> fmt::Debug for ChainReader<H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChainReader")
+            .field("columns", &self.names)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<H: Part> ChainReader<H> {
+    /// The columns each batch holds, in order.
+    pub fn columns(&self) -> &[String] {
+        &self.names
+    }
+
+    fn next_batch(&mut self) -> Result<Option<Batch>> {
+        loop {
+            if let Some((i, start, reader)) = &mut self.current
+                && let Some(batch) = reader.next()
+            {
+                let chain = &self.parts.walk.chain;
+                return batch
+                    .map(|b| Some(b.starting(*start)))
+                    .map_err(|e| chain.at(*i, e));
+            }
+            let Some((i, start, builder)) = self.parts.next()? else {
+                return Ok(None);
+            };
+            let chain = &self.parts.walk.chain;
+            let names: Vec<&str> = self.names.iter().map(String::as_str).collect();
+            let builder = builder.projection(names.as_slice());
+            let builder = builder.checked().map_err(|e| chain.at(i, e))?;
+            same_types(chain, i, &builder, &self.names)?;
+            self.current = Some((i, start, builder.build()?));
+        }
+    }
+}
+
+impl<H: Part> Iterator for ChainReader<H> {
+    type Item = Result<Batch>;
+
+    fn next(&mut self) -> Option<Result<Batch>> {
+        if self.failed {
+            return None;
+        }
+        let batch = self.next_batch().transpose();
+        self.failed = matches!(batch, Some(Err(_)) | None);
+        batch
+    }
+}
+
+impl<H: Part> FusedIterator for ChainReader<H> {}
+
+/// Typed rows of a chain, read one batch at a time; made by `rows` and
+/// `rows_of` of a chain, or of its [`ChainReaderBuilder`].
+pub struct ChainRows<H, R> {
+    parts: Parts<H>,
+    names: Vec<String>,
+    current: Option<(usize, Rows<H, R>)>,
+    failed: bool,
+}
+
+impl<H, R> fmt::Debug for ChainRows<H, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChainRows").finish_non_exhaustive()
+    }
+}
+
+impl<H: Part, R: Row> ChainRows<H, R> {
+    fn next_row(&mut self) -> Result<Option<R>> {
+        loop {
+            if let Some((i, rows)) = &mut self.current
+                && let Some(row) = rows.next()
+            {
+                let chain = &self.parts.walk.chain;
+                return row.map(Some).map_err(|e| chain.at(*i, e));
+            }
+            let Some((i, _, builder)) = self.parts.next()? else {
+                return Ok(None);
+            };
+            let rows = row_of::<H, R>(builder, &self.names).into_rows();
+            let rows = rows.map_err(|e| self.parts.walk.chain.at(i, e))?;
+            self.current = Some((i, rows));
+        }
+    }
+}
+
+impl<H: Part, R: Row> Iterator for ChainRows<H, R> {
+    type Item = Result<R>;
+
+    fn next(&mut self) -> Option<Result<R>> {
+        if self.failed {
+            return None;
+        }
+        let row = self.next_row().transpose();
+        self.failed = matches!(row, Some(Err(_)) | None);
+        row
+    }
+}
+
+impl<H: Part, R: Row> FusedIterator for ChainRows<H, R> {}
+
+/// A typed reader of one column of a chain; made by [`Chain::branch`] and
+/// [`RNTupleChain::field`].
+pub struct ChainColumnReader<'c, T, H> {
+    chain: &'c ChainOf<H>,
+    name: String,
+    _type: PhantomData<fn() -> T>,
+}
+
+impl<T, H> fmt::Debug for ChainColumnReader<'_, T, H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChainColumnReader")
+            .field("column", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: ColumnType, H: Part> ChainColumnReader<'_, T, H> {
+    /// Reads the column over a selection of entries of the chain.
+    ///
+    /// # Errors
+    ///
+    /// As [`ChainOf::read`].
+    pub fn read(&self, selection: impl Into<EntrySelection>) -> Result<T::Output> {
+        let wanted = wanted_of(T::VALUES);
+        T::from_column(self.chain.read_as(&self.name, wanted, selection.into())?)
+    }
+}
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Chain>();
+    shared::<RNTupleChain>();
+};

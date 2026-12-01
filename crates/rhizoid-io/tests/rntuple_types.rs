@@ -380,15 +380,12 @@ fn what_cannot_be_read_says_why() {
     let every: Vec<String> = nt.reader().columns().to_vec();
     assert!(every.contains(&"blob".to_owned()), "{every:?}");
     assert_eq!(every.len(), 20, "{every:?}");
-    let inside = nt.read("vp._0", ..).expect_err("inside a collection");
+    let inside = nt.read("var._0", ..).expect_err("inside a variant");
     assert_eq!(inside.kind(), ErrorKind::Unsupported);
-    assert!(
-        inside.to_string().contains("read the collection"),
-        "{inside}"
-    );
+    assert!(inside.to_string().contains("read the variant"), "{inside}");
     let missing = nt.read("point.z", ..).expect_err("no such member");
     assert_eq!(missing.kind(), ErrorKind::NotFound);
-    let wrong = nt.field::<f64>("point.x").expect_err("a float");
+    let wrong = nt.field::<i32>("point.x").expect_err("a float");
     assert_eq!(wrong.kind(), ErrorKind::TypeMismatch);
     let shown = format!("{nt:?}");
     assert!(
@@ -502,21 +499,21 @@ fn members_of_a_collection_read_as_jagged_columns() {
     }
     assert_eq!(seen, 6);
 
-    // In a record of a record inside the collection too; not what is not a
-    // number, nor inside two collections.
+    // In a record of a record inside the collection too.
     let deep = nt
         .field::<Jagged<f32>>("child.points._0.x")
         .expect("deep")
         .read(..)
         .expect("read");
     assert_eq!(deep.len(), 6);
+    // Records, and the numbers inside two collections, are lists.
     assert_eq!(
-        nt.read("vp._0", ..).expect_err("a record").kind(),
-        ErrorKind::Unsupported
+        nt.read("vp._0", ..).expect("records"),
+        nt.read("vp", ..).expect("the collection")
     );
     assert_eq!(
-        nt.read("vv._0._0", ..).expect_err("nested").kind(),
-        ErrorKind::Unsupported
+        nt.read("vv._0._0", ..).expect("numbers"),
+        nt.read("vv", ..).expect("the collection")
     );
     assert_eq!(
         nt.field::<f32>("vp._0.x").expect_err("typed").kind(),

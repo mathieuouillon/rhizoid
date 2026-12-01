@@ -31,7 +31,7 @@ use super::{DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::directory::{DirectoryRecord, FreeSegment};
-use crate::core::error::{Error, ErrorKind, Result};
+use crate::core::error::{Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::walk::{Step, walk};
@@ -210,7 +210,11 @@ fn still_there(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
 
 /// Opens the file at `path` and locks it.
 fn lock_once(path: &Path) -> Result<std::fs::File> {
-    let original = std::fs::File::options().read(true).write(true).open(path)?;
+    let original = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| at_path("update", path, e))?;
     match original.try_lock() {
         Ok(()) => Ok(original),
         Err(std::fs::TryLockError::WouldBlock) => Err(locked()),

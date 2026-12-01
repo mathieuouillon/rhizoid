@@ -792,7 +792,6 @@ impl StreamerElement {
 
     /// A `std::string` as a `pair` description holds it: `kSTLstring`
     /// (365), streamed without a header.
-    #[cfg(test)]
     pub(crate) fn new_pair_string(name: &str) -> Self {
         let mut e = Self::blank(ElementClass::StlString, 2, name, 365, 32, "string");
         e.stl_type = 365;
@@ -868,6 +867,21 @@ fn counter_of(title: &str) -> Option<&str> {
     let start = title.find(|c: char| c != '*' && !c.is_whitespace())?;
     let rest = title.get(start..)?.strip_prefix('[')?;
     rest.find(']').and_then(|end| rest.get(..end))
+}
+
+/// The checksum of a `std::pair` of numbers and strings: ROOT describes no
+/// pair that it has only written in collections.
+pub(crate) fn pair_checksum(first: &str, second: &str) -> Option<u32> {
+    let member = |name: &str, t: &str| {
+        let t = t.trim().trim_start_matches("std::");
+        if t == "string" {
+            return Some(StreamerElement::new_pair_string(name));
+        }
+        Scalar::from_type_name(t).map(|s| StreamerElement::new_scalar(name, s))
+    };
+    let elements = vec![member("first", first)?, member("second", second)?];
+    let class = format!("pair<{},{}>", first.trim(), second.trim());
+    Some(StreamerInfo::new_class(9, &class, 1, elements, |_, _| None).checksum)
 }
 
 /// The description of one version of a class (`TStreamerInfo`).
@@ -1246,6 +1260,15 @@ impl StreamerSet {
             .max_by_key(|info| info.class_version)
     }
 
+    /// The description of `class` with this checksum, if it has one.
+    pub(crate) fn with_checksum(&self, class: &str, checksum: u32) -> Option<&Arc<StreamerInfo>> {
+        self.by_class
+            .get(class)?
+            .iter()
+            .filter_map(|&i| self.infos.get(i))
+            .find(|info| info.checksum() == checksum)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Arc<StreamerInfo>> {
         self.infos.iter()
     }
@@ -1259,6 +1282,15 @@ impl StreamerSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Those ROOT 6.40 writes before the pairs of a collection.
+    #[test]
+    fn pairs_have_their_checksums() {
+        assert_eq!(pair_checksum("double", "double"), Some(0x00D7_BED2));
+        assert_eq!(pair_checksum("int", "float"), Some(0x6903_2978));
+        assert_eq!(pair_checksum("int", "string"), Some(0x24ED_66BA));
+        assert_eq!(pair_checksum("int", "Hit"), None);
+    }
 
     #[test]
     fn ranges_follow_get_range() {

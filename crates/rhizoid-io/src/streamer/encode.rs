@@ -15,10 +15,12 @@ use crate::core::error::{Context, Error, ErrorKind, Result};
 
 use super::decode::{is_not_writable, split_args, split_template, tarray_scalar};
 use super::frame::{
-    ClassTags, HasClassTags, MAP_OFFSET, TOBJECT_DEFAULT_BITS, begin_object, write_tagged,
-    write_tobject,
+    ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
+    write_tagged, write_tobject,
 };
-use super::info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet};
+use super::info::{
+    ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet, pair_checksum,
+};
 use super::value::{Array, DynObject, Value, for_each_array};
 
 /// The version in the header of an STL member: what ROOT 6.42 writes
@@ -423,8 +425,13 @@ impl<'s> Encoder<'s> {
             w.write_bytes(bytes);
             return Ok(());
         }
-        let start = header.then(|| begin_object(w, STL_VERSION));
         let parts = split_args(args);
+        if let ([item], true, Some(Value::List(pairs))) = (parts.as_slice(), header, v)
+            && let Some(("pair", args)) = split_template(item.trim().trim_start_matches("std::"))
+        {
+            return self.pairs(w, args, pairs);
+        }
+        let start = header.then(|| begin_object(w, STL_VERSION));
         let items: &[Value] = match v {
             None | Some(Value::Null) => &[],
             Some(Value::List(items)) => items,
@@ -472,6 +479,50 @@ impl<'s> Encoder<'s> {
             }
         }
         start.map_or(Ok(()), |s| w.patch_byte_count(s))
+    }
+
+    /// A collection of pairs, member by member as ROOT writes one: the
+    /// checksum of the pair's class, how many there are, every first member
+    /// and every second one.
+    fn pairs(&mut self, w: &mut WBuffer, args: &str, pairs: &[Value]) -> Result<()> {
+        let class = format!("pair<{args}>");
+        let types = split_args(args);
+        let [first, second] = types.as_slice() else {
+            return Err(invalid(format!("a {class}")));
+        };
+        let checksum = self
+            .info(&DynObject::new(class.as_str()))
+            .map(|info| info.checksum())
+            .or_else(|| pair_checksum(first, second))
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Unsupported,
+                    format!("writing {class}, which no description is known of"),
+                )
+            })?;
+        let start = begin_object(w, STL_VERSION | MEMBER_WISE);
+        w.write_i16(0);
+        w.write_u32(checksum);
+        w.write_len32(u32::try_from(pairs.len()).map_err(|_| invalid("collection too long"))?)?;
+        // Of no pairs, nothing more is written.
+        let members = if pairs.is_empty() { 0 } else { 2 };
+        for (at, t) in [first, second].into_iter().enumerate().take(members) {
+            // Strings and collections share one header.
+            let t = t.trim().trim_start_matches("std::");
+            let headed = t == "string" || split_template(t).is_some_and(|(c, _)| c != "pair");
+            let start = headed.then(|| begin_object(w, STL_VERSION));
+            for pair in pairs {
+                let member = pair.as_object().and_then(|o| o.own_members().get(at));
+                let (_, value) =
+                    member.ok_or_else(|| invalid(format!("a {class} of no object")))?;
+                self.stl_item(w, t, value)?;
+            }
+            start.map_or(Ok(()), |s| w.patch_byte_count(s))?;
+        }
+        for pair in pairs.iter().filter_map(Value::as_object) {
+            self.mark_consumed(pair);
+        }
+        w.patch_byte_count(start)
     }
 
     /// One element of an STL collection, as the decoder reads it.

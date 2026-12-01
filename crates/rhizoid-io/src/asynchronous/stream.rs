@@ -13,6 +13,7 @@ use rhizoid_source::{AsyncReadAt, FileOffset};
 
 use super::{AsyncRNTuple, AsyncSource, AsyncTree, MAX_ROUNDS, Prefetched, normalize, within};
 use crate::core::error::{Error, ErrorKind, Result};
+use crate::element::{Row, TupleRow, rows_of};
 use crate::ntuple::RNTuple;
 use crate::tree::{Batch, Readable, ReaderBuilder, Request, SyncReadable, Tree, read_batch};
 
@@ -59,6 +60,25 @@ impl<S: AsyncSource> ReaderBuilder<AsyncTree<S>> {
     pub fn build(self) -> Result<TreeStream<S>> {
         Ok(BatchStream::new(self.checked()?))
     }
+
+    /// Typed rows: the columns `R` names, entry by entry, fetched one
+    /// batch at a time.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_row`](Self::with_row).
+    pub fn rows<R: Row>(self) -> Result<RowStream<AsyncTree<S>, R>> {
+        RowStream::new(self.with_row::<R>().checked()?)
+    }
+
+    /// Typed rows of a tuple of fields, read from the named columns.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_row_names`](Self::with_row_names).
+    pub fn rows_of<R: TupleRow>(self, names: R::Names<'_>) -> Result<RowStream<AsyncTree<S>, R>> {
+        RowStream::new(self.with_row_names::<R>(names.as_ref()).checked()?)
+    }
 }
 
 impl<S: AsyncSource> ReaderBuilder<AsyncRNTuple<S>> {
@@ -70,6 +90,28 @@ impl<S: AsyncSource> ReaderBuilder<AsyncRNTuple<S>> {
     /// The error of the first step of the builder that failed.
     pub fn build(self) -> Result<RNTupleStream<S>> {
         Ok(BatchStream::new(self.checked()?))
+    }
+
+    /// Typed rows: the columns `R` names, entry by entry, fetched one
+    /// batch at a time.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_row`](Self::with_row).
+    pub fn rows<R: Row>(self) -> Result<RowStream<AsyncRNTuple<S>, R>> {
+        RowStream::new(self.with_row::<R>().checked()?)
+    }
+
+    /// Typed rows of a tuple of fields, read from the named columns.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_row_names`](Self::with_row_names).
+    pub fn rows_of<R: TupleRow>(
+        self,
+        names: R::Names<'_>,
+    ) -> Result<RowStream<AsyncRNTuple<S>, R>> {
+        RowStream::new(self.with_row_names::<R>(names.as_ref()).checked()?)
     }
 }
 
@@ -246,6 +288,63 @@ impl<H: AsyncReadable> Stream for BatchStream<H> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let n = self.plan.len() + usize::from(matches!(self.state, State::Fetching { .. }));
         (n, Some(n))
+    }
+}
+
+/// Typed rows of an async tree or `RNTuple`, as a [`Stream`]; made by
+/// `rows` and `rows_of` of its [`ReaderBuilder`], or of itself. The entries
+/// of a batch are fetched in one request.
+pub struct RowStream<H: AsyncReadable, R> {
+    batches: BatchStream<H>,
+    absent: Vec<usize>,
+    rows: std::vec::IntoIter<R>,
+}
+
+impl<H: AsyncReadable, R> fmt::Debug for RowStream<H, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RowStream")
+            .field("columns", &self.batches.names)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<H: AsyncReadable, R> RowStream<H, R> {
+    /// Of a builder that reads a row's columns.
+    fn new(builder: ReaderBuilder<H>) -> Result<Self> {
+        let absent = builder.absent().to_vec();
+        Ok(Self {
+            batches: BatchStream::new(builder.checked()?),
+            absent,
+            rows: Vec::new().into_iter(),
+        })
+    }
+}
+
+/// The rows are never pinned: they are given by value.
+impl<H: AsyncReadable, R> Unpin for RowStream<H, R> {}
+
+impl<H: AsyncReadable, R: Row> Stream for RowStream<H, R> {
+    type Item = Result<R>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<R>>> {
+        let this = self.get_mut();
+        loop {
+            if let Some(row) = this.rows.next() {
+                return Poll::Ready(Some(Ok(row)));
+            }
+            match ready!(Pin::new(&mut this.batches).poll_next(cx)) {
+                None => return Poll::Ready(None),
+                Some(Err(e)) => return Poll::Ready(Some(Err(e))),
+                Some(Ok(batch)) => {
+                    let len = batch.len();
+                    let columns = batch.into_columns().into_iter().map(|(_, c)| c).collect();
+                    match rows_of::<R>(len, columns, &this.absent) {
+                        Ok(rows) => this.rows = rows.into_iter(),
+                        Err(e) => return Poll::Ready(Some(Err(e))),
+                    }
+                }
+            }
+        }
     }
 }
 

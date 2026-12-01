@@ -10,6 +10,11 @@ use crate::streamer::{self, Array, CppType, MEMBER_WISE, Scalar};
 
 /// A column of collections being read.
 pub(super) struct Lists {
+    /// Whether an entry says how many items it has, or has as many as there
+    /// are up to its end (of a member of the items of a split collection);
+    /// and whether these have a header.
+    counted: bool,
+    headed: bool,
     offsets: Vec<usize>,
     items: Items,
 }
@@ -22,26 +27,71 @@ enum Items {
     Lists(Box<Lists>),
 }
 
+impl Items {
+    fn of(ty: &CppType<'_>) -> Option<Self> {
+        Some(match ty {
+            CppType::Scalar(scalar) => Self::Numbers(*scalar, streamer::empty_array(*scalar)),
+            CppType::Text(_) => Self::Text(Vec::new(), Vec::new()),
+            item => Self::Lists(Box::new(Lists::counted(item)?)),
+        })
+    }
+
+    /// Reads `n` items, and how many bytes they decode to. Every string and
+    /// every collection takes a byte at least: reading ends where the entry
+    /// does.
+    fn read(&mut self, r: &mut RBuffer<'_>, n: usize) -> Result<usize> {
+        let mut taken = 0;
+        match self {
+            Self::Numbers(scalar, values) => {
+                streamer::read_array_into(r, *scalar, n, values)?;
+                taken += n * scalar.size();
+            }
+            Self::Text(bytes, ends) => {
+                for _ in 0..n {
+                    let s = r.read_string_bytes()?;
+                    bytes.extend_from_slice(s);
+                    ends.push(bytes.len());
+                    taken += size_of::<usize>() + s.len();
+                }
+            }
+            Self::Lists(lists) => {
+                for _ in 0..n {
+                    taken += lists.read(r)?;
+                }
+            }
+        }
+        Ok(taken)
+    }
+}
+
 impl Lists {
     /// Where the entries of a branch go, if they are such collections.
     pub(super) fn of(codec: &Codec) -> Option<Self> {
-        let Codec::Typed(class) = codec else {
-            return None;
-        };
-        let lists = Self::of_type(&CppType::parse(class))?;
-        // Numbers alone have a column of their own kind.
-        (!matches!(lists.items, Items::Numbers(..))).then_some(lists)
+        match codec {
+            Codec::Typed(class) => {
+                let lists = Self::counted(&CppType::parse(class))?;
+                // Numbers alone have a column of their own kind.
+                (!matches!(lists.items, Items::Numbers(..))).then_some(lists)
+            }
+            Codec::Elements { item } => {
+                let item = CppType::parse(item);
+                Some(Self {
+                    counted: false,
+                    headed: item.has_header(),
+                    offsets: vec![0],
+                    items: Items::of(&item)?,
+                })
+            }
+            _ => None,
+        }
     }
 
-    fn of_type(ty: &CppType<'_>) -> Option<Self> {
-        let items = match ty.items()? {
-            CppType::Scalar(scalar) => Items::Numbers(*scalar, streamer::empty_array(*scalar)),
-            CppType::Text(true) => Items::Text(Vec::new(), Vec::new()),
-            item => Items::Lists(Box::new(Self::of_type(item)?)),
-        };
+    fn counted(ty: &CppType<'_>) -> Option<Self> {
         Some(Self {
+            counted: true,
+            headed: true,
             offsets: vec![0],
-            items,
+            items: Items::of(ty.items()?)?,
         })
     }
 
@@ -55,11 +105,21 @@ impl Lists {
             return Ok(size_of::<usize>());
         }
         let mut r = RBuffer::new(bytes, 0);
-        let count = r.read_u32()?;
-        let version = r.read_i16()?;
-        let following = u32::try_from(bytes.len().saturating_sub(4)).unwrap_or(u32::MAX);
-        if count != following | BYTE_COUNT || version & MEMBER_WISE != 0 {
-            return Err(Error::malformed("not a collection as it is streamed"));
+        if self.headed {
+            let count = r.read_u32()?;
+            let version = r.read_i16()?;
+            let following = u32::try_from(bytes.len().saturating_sub(4)).unwrap_or(u32::MAX);
+            if count != following | BYTE_COUNT || version & MEMBER_WISE != 0 {
+                return Err(Error::malformed("not a collection as it is streamed"));
+            }
+        }
+        if !self.counted {
+            let mut taken = size_of::<usize>();
+            while r.remaining() > 0 {
+                taken += self.items.read(&mut r, 1)?;
+            }
+            self.end();
+            return Ok(taken);
         }
         let taken = self.read(&mut r)?;
         if r.remaining() != 0 {
@@ -76,30 +136,9 @@ impl Lists {
     fn read(&mut self, r: &mut RBuffer<'_>) -> Result<usize> {
         let n = usize::try_from(r.read_len32("collection size")?)
             .map_err(|_| Error::malformed("collection too large"))?;
-        let mut taken = size_of::<usize>();
-        match &mut self.items {
-            Items::Numbers(scalar, values) => {
-                streamer::read_array_into(r, *scalar, n, values)?;
-                taken += n * scalar.size();
-            }
-            // Every string and every collection takes a byte at least:
-            // reading ends where the entry does.
-            Items::Text(bytes, ends) => {
-                for _ in 0..n {
-                    let s = r.read_string_bytes()?;
-                    bytes.extend_from_slice(s);
-                    ends.push(bytes.len());
-                    taken += size_of::<usize>() + s.len();
-                }
-            }
-            Items::Lists(lists) => {
-                for _ in 0..n {
-                    taken += lists.read(r)?;
-                }
-            }
-        }
+        let taken = self.items.read(r, n)?;
         self.end();
-        Ok(taken)
+        Ok(size_of::<usize>() + taken)
     }
 
     /// Ends a collection: it has the items read since the one before.
@@ -169,6 +208,7 @@ mod tests {
             "vector<string>",
             "std::vector<std::vector<float> >",
             "list<set<vector<string> > >",
+            "vector<TString>",
         ] {
             assert!(lists(class).is_some(), "{class}");
         }
@@ -178,7 +218,6 @@ mod tests {
             "map<int,float>",
             "vector<Hit>",
             "vector<map<int,int> >",
-            "vector<TString>",
             "string",
             "Hit",
         ] {

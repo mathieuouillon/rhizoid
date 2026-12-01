@@ -40,7 +40,9 @@ use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{Field, Fields, Schema, UnionFields};
 use rhizoid_io::columnar::{Column, FieldType, Record};
 use rhizoid_io::streamer::Scalar;
-use rhizoid_io::tree::{Batch, BatchSize, Chain, Projection, Reader, SyncReadable};
+use rhizoid_io::tree::{
+    Batch, BatchSize, ChainOf, ChainReader, Part, Projection, Reader, SyncReadable,
+};
 use rhizoid_io::{Array, DynObject, Error, ErrorKind, RNTuple, Result, Tree, Value};
 
 #[cold]
@@ -751,20 +753,26 @@ fn field_type(t: &arrow_schema::DataType) -> Option<FieldType> {
     }
 }
 
-/// Record batches, read on demand from a reader of a [`Tree`], an
-/// [`RNTuple`] or a [`Chain`]: `RecordBatches::from(reader)`.
+/// Record batches, read on demand from the reader of a [`Tree`], an
+/// [`RNTuple`] or a [`ChainOf`] them: `RecordBatches::from(reader)`.
 #[derive(Debug)]
-pub struct RecordBatches<H = Tree> {
-    reader: Reader<H>,
+pub struct RecordBatches<I = Reader<Tree>> {
+    reader: I,
 }
 
-impl<H> From<Reader<H>> for RecordBatches<H> {
+impl<H: SyncReadable> From<Reader<H>> for RecordBatches<Reader<H>> {
     fn from(reader: Reader<H>) -> Self {
         Self { reader }
     }
 }
 
-impl<H: SyncReadable> Iterator for RecordBatches<H> {
+impl<H: Part> From<ChainReader<H>> for RecordBatches<ChainReader<H>> {
+    fn from(reader: ChainReader<H>) -> Self {
+        Self { reader }
+    }
+}
+
+impl<I: Iterator<Item = Result<Batch>>> Iterator for RecordBatches<I> {
     type Item = Result<RecordBatch>;
 
     fn next(&mut self) -> Option<Result<RecordBatch>> {
@@ -776,13 +784,13 @@ impl<H: SyncReadable> Iterator for RecordBatches<H> {
     }
 }
 
-impl<H: SyncReadable> ExactSizeIterator for RecordBatches<H> {}
+impl<I: ExactSizeIterator<Item = Result<Batch>>> ExactSizeIterator for RecordBatches<I> {}
 
 mod sealed {
     pub trait Sealed {}
     impl Sealed for rhizoid_io::Tree {}
     impl Sealed for rhizoid_io::RNTuple {}
-    impl Sealed for rhizoid_io::tree::Chain {}
+    impl<H> Sealed for rhizoid_io::tree::ChainOf<H> {}
 }
 
 /// Arrow methods on [`Tree`]. Sealed: implemented for [`Tree`] only, so
@@ -832,7 +840,7 @@ pub trait RNTupleExt: sealed::Sealed {
         &self,
         projection: impl Into<Projection>,
         size: BatchSize,
-    ) -> Result<RecordBatches<RNTuple>>;
+    ) -> Result<RecordBatches<Reader<RNTuple>>>;
 }
 
 impl RNTupleExt for RNTuple {
@@ -840,7 +848,7 @@ impl RNTupleExt for RNTuple {
         &self,
         projection: impl Into<Projection>,
         size: BatchSize,
-    ) -> Result<RecordBatches<RNTuple>> {
+    ) -> Result<RecordBatches<Reader<RNTuple>>> {
         Ok(self
             .reader()
             .projection(projection)
@@ -850,11 +858,11 @@ impl RNTupleExt for RNTuple {
     }
 }
 
-/// Arrow methods on [`Chain`]. Sealed: implemented for [`Chain`] only, so
-/// methods can be added to it.
-pub trait ChainExt: sealed::Sealed {
-    /// Record batches of the projected branches over every entry of every
-    /// tree of the chain; see [`TreeExt::record_batches`].
+/// Arrow methods on [`ChainOf`]. Sealed: implemented for it only, so methods
+/// can be added.
+pub trait ChainExt<H>: sealed::Sealed {
+    /// Record batches of the projected columns over every entry of every
+    /// file of the chain; see [`TreeExt::record_batches`].
     ///
     /// # Errors
     ///
@@ -863,15 +871,15 @@ pub trait ChainExt: sealed::Sealed {
         &self,
         projection: impl Into<Projection>,
         size: BatchSize,
-    ) -> Result<RecordBatches<Chain>>;
+    ) -> Result<RecordBatches<ChainReader<H>>>;
 }
 
-impl ChainExt for Chain {
+impl<H: Part> ChainExt<H> for ChainOf<H> {
     fn record_batches(
         &self,
         projection: impl Into<Projection>,
         size: BatchSize,
-    ) -> Result<RecordBatches<Chain>> {
+    ) -> Result<RecordBatches<ChainReader<H>>> {
         Ok(self
             .reader()
             .projection(projection)

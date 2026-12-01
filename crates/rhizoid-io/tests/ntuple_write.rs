@@ -187,7 +187,7 @@ fn tuples_name_their_fields_and_dropped_writers_finish() {
         .rntuple("t")
         .expect("rntuple");
     let read: Vec<(i32, Vec<f64>, String)> = ntuple
-        .rows_of::<(i32, Vec<f64>, String), 3>(["run", "e", "label"])
+        .rows_of::<(i32, Vec<f64>, String)>(["run", "e", "label"])
         .expect("rows")
         .map(Result::unwrap)
         .collect();
@@ -224,7 +224,7 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
     let s: Vec<(String,)> = file
         .rntuple("strings")
         .expect("rntuple")
-        .rows_of::<(String,), 1>(["s"])
+        .rows_of::<(String,)>(["s"])
         .expect("rows")
         .map(Result::unwrap)
         .collect();

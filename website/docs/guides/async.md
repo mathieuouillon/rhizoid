@@ -49,6 +49,11 @@ A large tree takes time to compress: write it inside your runtime's
 `spawn_blocking`, and upload what it returns. A file on a local disk is
 written the same way, in `spawn_blocking`, with `FileWriter::create`.
 
+## Rows
+
+`rows` and `rows_of` give a `Stream` of rows, of the types the sync API reads; the
+entries of a cluster are fetched in one request.
+
 ## Streams of batches
 
 `build()` on an async reader gives a `Stream` of batches. To keep decompression

@@ -129,6 +129,8 @@ struct Field {
     /// The on-disk name (of a base, `:_N`).
     name: String,
     aliases: Vec<String>,
+    /// `Default` when what is read lacks it.
+    default: bool,
     role: Role,
 }
 
@@ -156,8 +158,9 @@ struct Container {
 /// or another struct that derives `Root`); `count = n` (a `Vec` counted by
 /// the `i32` field `n`, or in a tree by a branch of that name: fields that
 /// name the same one share it, and must have as many values); `std_string`
-/// (in a class, a `std::string` rather than a `TString`); `skip` (not
-/// stored; `Default` when read).
+/// (in a class, a `std::string` rather than a `TString`); `default`
+/// (`Default` when what is read does not have it: a branch, a field or a
+/// member of other versions); `skip` (not stored; `Default` when read).
 #[proc_macro_derive(Root, attributes(root))]
 pub fn derive_root(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -268,6 +271,7 @@ fn fields(named: &syn::FieldsNamed, container: &Container, errors: &mut Errors) 
             ident,
             ty: f.ty.clone(),
             aliases: Vec::new(),
+            default: false,
             role: Role::Member,
         };
         for attr in f.attrs.iter().filter(|a| a.path().is_ident("root")) {
@@ -288,10 +292,12 @@ fn fields(named: &syn::FieldsNamed, container: &Container, errors: &mut Errors) 
                     field.role = Role::StdString;
                 } else if m.path.is_ident("skip") {
                     field.role = Role::Skip;
+                } else if m.path.is_ident("default") {
+                    field.default = true;
                 } else {
                     errors.push(
                         m.path.span(),
-                        "unknown attribute: expected base, rename, alias, count, std_string or skip",
+                        "unknown attribute: expected base, rename, alias, default, count, std_string or skip",
                     );
                     skip_value(&m)?;
                 }
@@ -425,6 +431,10 @@ fn structure(
             }
             _ => record.push(quote!(.member(#name, #element::field_type()))),
         }
+        if f.default || !f.aliases.is_empty() {
+            let (aliases, default) = (&f.aliases, f.default);
+            record.push(quote!(.also(&[#(#aliases),*], #default)));
+        }
         // A counter that is no `i32` is reported by its check alone.
         let built = if matches!(f.role, Role::Counter(_)) {
             quote!(i32)
@@ -442,10 +452,25 @@ fn structure(
             from_dyn.push(quote!(#fi: _p::base::<#ty>(object)?,));
         } else {
             to_dyn.push(quote!(o.set(#name, #value);));
-            from_dyn.push(quote!(#fi: _p::member::<#ty>(object, &[#(#stored_as),*])?,));
+            from_dyn.push(if f.default {
+                quote_spanned!(ty.span()=> #fi: _p::member_or::<#ty>(
+                    object, &[#(#stored_as),*], ::core::default::Default::default,
+                )?,)
+            } else {
+                quote!(#fi: _p::member::<#ty>(object, &[#(#stored_as),*])?,)
+            });
         }
-        missing.push(quote!(#fi: #element::missing(),));
-        reads.push(quote!(let mut #slot = fields.take::<#ty>(&[#(#stored_as),*])?;));
+        if f.default {
+            missing.push(quote!(#fi: ::core::default::Default::default(),));
+            reads.push(
+                quote_spanned!(ty.span()=> let mut #slot = fields.take_or::<#ty>(
+                &[#(#stored_as),*], ::core::default::Default::default,
+            )?;),
+            );
+        } else {
+            missing.push(quote!(#fi: #element::missing(),));
+            reads.push(quote!(let mut #slot = fields.take::<#ty>(&[#(#stored_as),*])?;));
+        }
         items.push(quote!(#fi: match _p::Iterator::next(&mut #slot) {
             _p::Some(v) => v,
             _p::None => break,

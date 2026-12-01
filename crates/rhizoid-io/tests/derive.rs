@@ -360,7 +360,7 @@ fn rows_of_a_tree() {
     let pairs: Vec<(f64, Vec<i32>)> = tree
         .reader()
         .selection(10..20)
-        .rows_of::<(f64, Vec<i32>), 2>(["f64", "jet_q"])
+        .rows_of::<(f64, Vec<i32>)>(["f64", "jet_q"])
         .expect("rows")
         .collect::<Result<_, _>>()
         .expect("read");
@@ -373,10 +373,15 @@ fn rows_of_a_tree() {
     assert_eq!(pairs.iter().map(|p| p.0).collect::<Vec<_>>(), f64s);
     // A field that cannot read its column is refused once, at open.
     let e = tree
-        .rows_of::<(f32,), 1>(["jet_pt"])
+        .rows_of::<(f32,)>(["jet_pt"])
         .expect_err("jagged as scalar");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::TypeMismatch);
-    assert!(tree.rows_of::<(f32, f32), 1>(["f32"]).is_err());
+    assert!(
+        tree.reader()
+            .with_row_names::<(f32, f32)>(&["f32"])
+            .build()
+            .is_err()
+    );
 }
 
 #[derive(Root, Debug, PartialEq)]
