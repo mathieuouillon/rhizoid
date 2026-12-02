@@ -595,7 +595,7 @@ impl<T> JaggedVec<T> {
     pub(crate) fn from_parts(offsets: Vec<usize>, values: Vec<T>) -> Result<Self> {
         let ok = offsets.first() == Some(&0)
             && offsets.last() == Some(&values.len())
-            && offsets.windows(2).all(|w| matches!(w, [a, b] if a <= b));
+            && offsets.is_sorted();
         if ok {
             Ok(Self { offsets, values })
         } else {

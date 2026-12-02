@@ -379,7 +379,7 @@ impl Column {
         };
         Ok(match self {
             Self::Objects(values) => values,
-            Self::Values(a) => (0..n).map(|i| a.get(i).unwrap_or(Value::Null)).collect(),
+            Self::Values(a) => a.into_values(),
             Self::Fixed { len, values } => (0..n)
                 .map(|i| Value::Array(slice(&values, i * len..(i + 1) * len)))
                 .collect(),
