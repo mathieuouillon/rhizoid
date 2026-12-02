@@ -20,15 +20,22 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | | Status |
 |---|---|
 | Any class with a description | yes |
-| Classes with hand-written streamers | ROOT's common ones; others kept as opaque bytes |
+| ROOT's common classes in a file without their descriptions (`TLorentzVector`, `TVector3`, `TMatrixT`, `TParameter`, …) | yes, by descriptions rhizoid has |
+| Classes with hand-written streamers | ROOT's common ones (`TDatime`, `TBits`, `TMatrixTSym` among them); others kept as opaque bytes |
+| Fixed arrays of objects, strings and collections (`TNamed fX[2]`, `std::array<std::string, 2>`) | yes |
+| `std::forward_list`, collections of pointers, `std::unique_ptr` | yes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
 | Unsplit objects of ROOT's classes (`TBranchObject`), `TClonesArray` | yes |
 | Trees saved with baskets still in memory (`AutoSave`) | yes; `merge` and extending refuse them |
 | Arrays of objects counted by a member (`TH2Poly`, `TSpline3`) | yes. Objects that several refer to (a `TH2Poly`'s bins) are written back as copies; `compact` keeps them |
 | Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
 | Strings and collections in split collections | yes |
+| Objects and pointers in split collections (`std::vector<Track>` with a `TLorentzVector` or a `Hit*` member) | yes |
+| Collections of pointers split by class (`TBranchSTL`) | yes |
+| Split `TClonesArray`s of ROOT 3 and 4 (`TBranchClones`) | no |
+| Branches with their baskets in another file (`TBranch::SetFile`) | yes, from a file opened by a path or a URL; `merge` and `compact` refuse them |
 | STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
-| A leaf list counted by another branch | yes, when the counted array is the last leaf |
+| A leaf list counted by other branches | yes |
 | `TChain` | yes: `Chain`, and `RNTupleChain` |
 | Friends | named (`Tree::friends`); read both trees |
 | `TTree` aliases, index | read (`Tree::aliases`, `Tree::index`); formulas are not evaluated |
@@ -36,7 +43,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: every column type and encoding, schema extensions, projections | yes |
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
-| RNTuple: a field inside a variant | no: read the variant |
+| RNTuple: a field inside a variant | yes, as none or one value an entry |
 | `TProcessID` references (`TRef`) | read as data, not followed |
 | Files with several layouts of a class at one version | with the first, as they are described: objects of another may read wrongly |
 

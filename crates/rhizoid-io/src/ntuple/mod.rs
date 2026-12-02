@@ -471,6 +471,14 @@ enum Via {
     Collection(u32),
     /// An array of this many items.
     Array(u64),
+    /// Alternative `alternative` of a variant: the field has a value for
+    /// each element that holds it.
+    Variant {
+        /// The variant field.
+        variant: u32,
+        /// Which of its alternatives, from 0.
+        alternative: usize,
+    },
 }
 
 /// An `RNTuple`: its fields and clusters. Cheap to clone; `Send + Sync`.
@@ -585,6 +593,7 @@ impl Readable for RNTuple {
         let own = self.inner.model.field_type(target.id);
         Ok(target.via.iter().rev().fold(own, |item, via| match via {
             Via::Collection(_) => FieldType::Vec(Box::new(item)),
+            Via::Variant { .. } => FieldType::Optional(Box::new(item)),
             Via::Array(n) => FieldType::Array {
                 len: usize::try_from(*n).unwrap_or(usize::MAX),
                 item: Box::new(item),
@@ -896,6 +905,12 @@ impl RNTuple {
                     }
                     Need::Clusters
                 }
+                Via::Variant { variant, .. } => {
+                    if let Kind::Variant { switch, .. } = m.kind_of(*variant) {
+                        needs.push((switch.clone(), need));
+                    }
+                    Need::Clusters
+                }
             };
         }
         self.plan_field(target.id, need, &mut needs, 0);
@@ -1086,10 +1101,20 @@ impl RNTuple {
                 Kind::Record { .. } | Kind::Transparent { .. } => {}
                 Kind::Collection { .. } => via.push(Via::Collection(parent)),
                 Kind::Repeated { n, .. } => via.push(Via::Array(*n)),
+                Kind::Variant { alternatives, .. } => {
+                    let alternative = alternatives
+                        .iter()
+                        .position(|&a| a == id)
+                        .ok_or_else(|| Error::malformed(format!("`{path}`: no alternative")))?;
+                    via.push(Via::Variant {
+                        variant: parent,
+                        alternative,
+                    });
+                }
                 // Fields nest to a depth that is checked when it is opened.
                 _ => {
                     return Err(Error::unsupported(format!(
-                        "`{path}` is inside a variant; read the variant instead"
+                        "`{path}` is inside a field that holds no others"
                     )));
                 }
             }
@@ -1103,7 +1128,7 @@ impl RNTuple {
         let own = self.inner.model.interpretation(target.id)?;
         Ok(match (target.via.as_slice(), own) {
             ([], own) => own,
-            ([Via::Collection(_)], Interpretation::Primitive(scalar)) => {
+            ([Via::Collection(_) | Via::Variant { .. }], Interpretation::Primitive(scalar)) => {
                 Interpretation::Jagged { scalar, inner: 1 }
             }
             ([Via::Array(n)], Interpretation::Primitive(scalar)) => Interpretation::FixedArray {
@@ -1501,6 +1526,39 @@ impl Reading<'_> {
                     },
                 })
             }
+            Via::Variant {
+                variant,
+                alternative,
+            } => {
+                let Kind::Variant {
+                    switch,
+                    alternatives,
+                } = self.inner.model.kind_of(*variant)
+                else {
+                    return Err(Error::malformed("an alternative of no variant"));
+                };
+                // The elements that hold it, and its value in each.
+                let picks = self.picks(switch, alternatives, &range)?;
+                let mut offsets = Vec::with_capacity(picks.len() + 1);
+                offsets.push(0);
+                let mut wanted = Vec::new();
+                for pick in &picks {
+                    if let Some((alt, g)) = pick
+                        && alt == alternative
+                    {
+                        wanted.push(*g);
+                    }
+                    offsets.push(wanted.len());
+                }
+                let items = self.picked(&wanted, &|r| self.inside(id, inner, r))?;
+                Ok(match items {
+                    Column::Values(values) => Column::Jagged { offsets, values },
+                    items => Column::List {
+                        offsets,
+                        items: Box::new(items),
+                    },
+                })
+            }
             Via::Collection(collection) => {
                 let Kind::Collection { index, children } = self.inner.model.kind_of(*collection)
                 else {
@@ -1728,6 +1786,55 @@ impl Reading<'_> {
     /// Variants: which alternative each element holds, and each alternative's
     /// elements, in the order they are picked.
     fn variants(&self, switch: &[u32], alternatives: &[u32], range: &Range<u64>) -> Result<Column> {
+        let picks = self.picks(switch, alternatives, range)?;
+        let tags = picks
+            .iter()
+            .map(|pick| pick.map_or(0, |(alt, _)| u32::try_from(alt + 1).unwrap_or(0)))
+            .collect();
+        let mut columns = Vec::with_capacity(alternatives.len());
+        for (alt, &field) in alternatives.iter().enumerate() {
+            let wanted: Vec<u64> = picks
+                .iter()
+                .filter_map(|p| p.filter(|(a, _)| *a == alt).map(|(_, g)| g))
+                .collect();
+            columns.push(self.picked(&wanted, &|r| self.column(field, r))?);
+        }
+        Ok(Column::Union {
+            tags,
+            alternatives: columns,
+        })
+    }
+
+    /// The elements `wanted` of a column `read` gives over a range of
+    /// them: those of a range, or picked from one.
+    fn picked(
+        &self,
+        wanted: &[u64],
+        read: &dyn Fn(Range<u64>) -> Result<Column>,
+    ) -> Result<Column> {
+        let (Some(&lo), Some(&hi)) = (wanted.iter().min(), wanted.iter().max()) else {
+            return read(0..0);
+        };
+        let column = read(lo..hi + 1)?;
+        // What a writer gives: each element picked once, in order.
+        if wanted.iter().copied().eq(lo..=hi) {
+            return Ok(column);
+        }
+        let picked = wanted
+            .iter()
+            .map(|g| to_usize(g - lo))
+            .collect::<Result<Vec<_>>>()?;
+        column.gather(&picked, &|bytes| self.spend(bytes as u64, 1))
+    }
+
+    /// Which alternative each element of `range` holds, and where its value
+    /// is among that alternative's elements; none for an empty variant.
+    fn picks(
+        &self,
+        switch: &[u32],
+        alternatives: &[u32],
+        range: &Range<u64>,
+    ) -> Result<Vec<Option<(usize, u64)>>> {
         let m = &self.inner.model;
         let n = self.elements(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
         self.spend(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
@@ -1759,36 +1866,7 @@ impl Reading<'_> {
                 }
             }
         }
-        let tags = picks
-            .iter()
-            .map(|pick| pick.map_or(0, |(alt, _)| u32::try_from(alt + 1).unwrap_or(0)))
-            .collect();
-        let mut columns = Vec::with_capacity(alternatives.len());
-        for (alt, &field) in alternatives.iter().enumerate() {
-            let wanted: Vec<u64> = picks
-                .iter()
-                .filter_map(|p| p.filter(|(a, _)| *a == alt).map(|(_, g)| g))
-                .collect();
-            let (Some(&lo), Some(&hi)) = (wanted.iter().min(), wanted.iter().max()) else {
-                columns.push(self.column(field, 0..0)?);
-                continue;
-            };
-            let column = self.column(field, lo..hi + 1)?;
-            // What a writer gives: each element picked once, in order.
-            if wanted.iter().copied().eq(lo..=hi) {
-                columns.push(column);
-                continue;
-            }
-            let picked = wanted
-                .iter()
-                .map(|g| to_usize(g - lo))
-                .collect::<Result<Vec<_>>>()?;
-            columns.push(column.gather(&picked, &|bytes| self.spend(bytes as u64, 1))?);
-        }
-        Ok(Column::Union {
-            tags,
-            alternatives: columns,
-        })
+        Ok(picks)
     }
 }
 
