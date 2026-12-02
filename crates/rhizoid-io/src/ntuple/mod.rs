@@ -635,23 +635,6 @@ struct Segment {
     data: Arc<Decoded>,
 }
 
-/// `n` zeros of a type.
-pub(crate) fn zeros(s: Scalar, n: usize) -> Scalars {
-    match s {
-        Scalar::Bool => Scalars::Bool(vec![false; n]),
-        Scalar::I8 => Scalars::I8(vec![0; n]),
-        Scalar::U8 => Scalars::U8(vec![0; n]),
-        Scalar::I16 => Scalars::I16(vec![0; n]),
-        Scalar::U16 => Scalars::U16(vec![0; n]),
-        Scalar::I32 => Scalars::I32(vec![0; n]),
-        Scalar::U32 => Scalars::U32(vec![0; n]),
-        Scalar::I64 => Scalars::I64(vec![0; n]),
-        Scalar::U64 => Scalars::U64(vec![0; n]),
-        Scalar::F32 | Scalar::Float16(_) => Scalars::F32(vec![0.0; n]),
-        _ => Scalars::F64(vec![0.0; n]),
-    }
-}
-
 /// `a[r]` as a new array.
 pub(crate) fn slice(a: &Scalars, r: Range<usize>) -> Scalars {
     macro_rules! s {
@@ -1111,9 +1094,12 @@ impl RNTuple {
                         alternative,
                     });
                 }
-                // Fields nest to a depth that is checked when it is opened.
+                Kind::Unsupported(why) => {
+                    return Err(Error::unsupported(format!("`{path}`: {why}")));
+                }
+                // A field of no sub-fields, that a file says has one.
                 _ => {
-                    return Err(Error::unsupported(format!(
+                    return Err(Error::malformed(format!(
                         "`{path}` is inside a field that holds no others"
                     )));
                 }
@@ -1355,7 +1341,7 @@ impl Reading<'_> {
             .first()
             .and_then(|&c| m.scalar_of(c))
             .ok_or_else(|| Error::malformed("a column without values"))?;
-        let mut out = zeros(scalar, 0);
+        let mut out = Scalars::zeros(scalar, 0);
         // Elements no page holds read as zeros; those that some do, are
         // counted as their pages are decoded.
         let mut at = range.start;
@@ -1381,7 +1367,10 @@ impl Reading<'_> {
                 continue;
             }
             if lo > at {
-                extend_array(&mut out, zeros(scalar, self.missing(lo - at, scalar)?))?;
+                extend_array(
+                    &mut out,
+                    Scalars::zeros(scalar, self.missing(lo - at, scalar)?),
+                )?;
             }
             // A page wanted whole is the values, if it is the first of them.
             let whole = (lo, hi) == (seg.start, end);
@@ -1394,7 +1383,7 @@ impl Reading<'_> {
                 (out, a) if single && whole && out.is_empty() && out.scalar() == a.scalar() => {
                     *out = match Arc::unwrap_or_clone(seg.data) {
                         Decoded::Values(a) => a,
-                        Decoded::Switch(_) => zeros(scalar, 0),
+                        Decoded::Switch(_) => Scalars::zeros(scalar, 0),
                     };
                 }
                 (out, a) => {
@@ -1407,7 +1396,7 @@ impl Reading<'_> {
         if at < range.end {
             extend_array(
                 &mut out,
-                zeros(scalar, self.missing(range.end - at, scalar)?),
+                Scalars::zeros(scalar, self.missing(range.end - at, scalar)?),
             )?;
         }
         Ok(out)

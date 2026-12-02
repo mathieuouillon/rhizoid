@@ -1077,14 +1077,20 @@ impl<'s> Decoder<'s> {
         framed: bool,
     ) -> Result<Value> {
         let h = if framed { Some(read_header(r)?) } else { None };
-        let len = usize::try_from(len).map_err(|_| Error::malformed("array length"))?;
+        let len = usize::try_from(len).map_err(|_| Error::malformed("array too long"))?;
         let mut items = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
         for _ in 0..len {
             self.spend(r, size_of::<Value>())?;
             items.push(self.array_item(r, el, item)?);
         }
         if let Some(h) = h {
-            frame::finish(r, h.end, el.name(), self.on_mismatch, &mut self.diagnostics)?;
+            frame::finish(
+                r,
+                h.end,
+                el.type_name(),
+                self.on_mismatch,
+                &mut self.diagnostics,
+            )?;
         }
         Ok(Value::List(items))
     }
@@ -1097,10 +1103,6 @@ impl<'s> Decoder<'s> {
         el: &StreamerElement,
         item: &ElementKind,
     ) -> Result<Value> {
-        let collection = |type_name: &str| {
-            let t = type_name.trim().trim_start_matches("std::");
-            split_template(t).map(|(c, args)| (c.to_owned(), args.to_owned()))
-        };
         match item {
             ElementKind::TString | ElementKind::StdString => Ok(Value::String(r.read_string()?)),
             ElementKind::Stl {
@@ -1110,14 +1112,7 @@ impl<'s> Decoder<'s> {
                 self.spend(r, value_type.len())?;
                 self.stl(r, container, value_type, false)
             }
-            ElementKind::ObjectAny => match collection(el.type_name()) {
-                Some((container, args)) => {
-                    self.spend(r, args.len())?;
-                    self.stl(r, &container, &args, false)
-                }
-                None => self.object_value(r, el.class_name()),
-            },
-            ElementKind::Object => self.object_value(r, el.class_name()),
+            ElementKind::Object | ElementKind::ObjectAny => self.object_value(r, el.class_name()),
             other => Err(Error::unsupported(format!(
                 "arrays of members of kind {other:?}"
             ))),

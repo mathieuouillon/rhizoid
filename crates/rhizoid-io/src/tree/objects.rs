@@ -4,7 +4,7 @@
 //! through this.
 
 use core::ops::Range;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use super::{Branch, Tree};
 use crate::columnar::{Column, Interpretation, budget_of};
@@ -263,73 +263,53 @@ impl Tree {
 
     /// A `TBranchSTL`'s entries: lists of pointers of several classes. Each
     /// class has a split collection of its own, from the entry its first
-    /// object is in; the branch's own entries say which holds each pointer.
+    /// object is in (before which it reads as empty); the branch's own
+    /// entries say which holds each pointer, from 1, or 0 for a null one.
     pub(super) fn read_stl(&self, b: &Branch, runs: &[Range<u64>]) -> Result<Column> {
         let Column::Objects(indices) = self.read_as(b, runs, None)? else {
             return Err(Error::malformed(format!("`{}`: no indices", b.name)));
         };
         let set = self.file.streamer_set()?;
         let budget = budget_of(self.file.read_budget());
-        // Each class's objects, entry by entry: none before its first.
+        let malformed = |what: &str| Error::malformed(format!("`{}`: {what}", b.name));
+        // Each class's objects, entry by entry.
         let mut classes = Vec::with_capacity(b.branches.len());
         for c in &b.branches {
-            let first = c.baskets.first().map_or(u64::MAX, |k| k.entries.start);
-            let own: Vec<Range<u64>> = runs
-                .iter()
-                .filter(|r| r.end > first)
-                .map(|r| r.start.max(first)..r.end)
-                .collect();
-            let Column::List { offsets, items } = self.collection(c, &own, &set)? else {
-                return Err(Error::malformed(format!("`{}`: not a collection", c.name)));
+            let Column::List { offsets, items } = self.collection(c, runs, &set)? else {
+                return Err(malformed("a class of no collection"));
             };
             let objects = items.into_values(&budget)?;
-            let mut lists = std::collections::VecDeque::new();
-            let mut at = 0;
-            for r in runs {
-                for entry in r.clone() {
-                    if entry < first {
-                        lists.push_back(std::collections::VecDeque::new());
-                        continue;
-                    }
-                    let (start, end) = (offsets.get(at).copied(), offsets.get(at + 1).copied());
-                    let (Some(start), Some(end)) = (start, end) else {
-                        return Err(Error::malformed(format!("`{}`: too few entries", c.name)));
-                    };
-                    let items = objects.get(start..end).unwrap_or_default();
-                    lists.push_back(items.iter().cloned().collect());
-                    at += 1;
-                }
+            let mut lists = VecDeque::with_capacity(offsets.len());
+            for w in offsets.windows(2) {
+                let items = objects
+                    .get(w[0]..w[1])
+                    .ok_or_else(|| malformed("objects past the collection's"))?;
+                lists.push_back(items.iter().cloned().collect::<VecDeque<_>>());
             }
             classes.push(lists);
         }
         let mut out = Vec::with_capacity(indices.len());
         for ids in &indices {
-            let ids = ids.as_array().map(Scalars::to_f64_vec).unwrap_or_default();
-            let mut entry: Vec<std::collections::VecDeque<Value>> = classes
+            let Value::Array(Scalars::U8(ids)) = ids else {
+                return Err(malformed("indices that are not bytes"));
+            };
+            let mut entry: Vec<VecDeque<Value>> = classes
                 .iter_mut()
                 .map(|c| c.pop_front().unwrap_or_default())
                 .collect();
             let mut list = Vec::with_capacity(ids.len());
-            for id in ids {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a byte"
-                )]
-                let at = (id as usize).checked_sub(1);
-                let object = at
-                    .and_then(|at| entry.get_mut(at))
-                    .and_then(std::collections::VecDeque::pop_front)
-                    .ok_or_else(|| {
-                        Error::malformed(format!("`{}`: a pointer of no branch {id}", b.name))
-                    })?;
+            for &id in ids {
+                let object = match usize::from(id).checked_sub(1) {
+                    None => Value::Null,
+                    Some(at) => entry
+                        .get_mut(at)
+                        .and_then(VecDeque::pop_front)
+                        .ok_or_else(|| malformed(&format!("a pointer of no branch {id}")))?,
+                };
                 list.push(object);
             }
             if entry.iter().any(|left| !left.is_empty()) {
-                return Err(Error::malformed(format!(
-                    "`{}`: objects no index points to",
-                    b.name
-                )));
+                return Err(malformed("objects no index points to"));
             }
             out.push(Value::List(list));
         }

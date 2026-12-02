@@ -2,7 +2,7 @@
 
 use core::fmt;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rhizoid_source::{FileOffset, ReadAt};
@@ -139,8 +139,11 @@ impl ReadOptions {
         })?;
         let file =
             File::from_arc(Arc::new(f), self).map_err(|e| e.with_context(Context::file(path)))?;
-        let _ = file.inner.location.set(path.to_string_lossy().into_owned());
-        Ok(file)
+        // A path that is no string is nowhere others can be found next to.
+        Ok(match path.to_str() {
+            Some(path) => file.located(path),
+            None => file,
+        })
     }
 
     /// Opens any [`ReadAt`] source with these options, as
@@ -170,13 +173,13 @@ impl ReadOptions {
             "http" | "https" => crate::io::HttpSource::open(url)
                 .map_err(Error::from)
                 .and_then(|source| self.open_source(source))
-                .map(|file| file.at(url))
+                .map(|file| file.located(url))
                 .context(Context::File(url.to_owned())),
             #[cfg(feature = "xrootd")]
             "root" | "xroot" | "roots" | "xroots" => crate::io::XrootdSource::open(url)
                 .map_err(Error::from)
                 .and_then(|source| self.open_source(source))
-                .map(|file| file.at(url))
+                .map(|file| file.located(url))
                 .context(Context::File(url.to_owned())),
             #[cfg(not(feature = "http"))]
             "http" | "https" => Err(Error::unsupported(
@@ -496,17 +499,26 @@ impl File {
     }
 
     /// The same file, noted as opened from `location`.
-    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
-    fn at(self, location: &str) -> Self {
+    fn located(self, location: &str) -> Self {
         let _ = self.inner.location.set(location.to_owned());
         self
     }
 
-    /// The file `name` next to this one, opened with its options: as named
-    /// if it is a URL or an absolute path, else in this file's directory.
+    /// The file `name` next to this one, opened with its options: in this
+    /// file's directory, or below it. A file says what it names, so it
+    /// names no other place: an absolute path, a URL or `..` is refused.
     ///
-    /// `Unsupported` for a file opened from a source, which is nowhere.
+    /// `Unsupported` for those, and for a file opened from a source, which
+    /// is nowhere.
     pub(crate) fn beside(&self, name: &str) -> Result<File> {
+        let relative = Path::new(name)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if is_url(name) || !relative {
+            return Err(Error::unsupported(format!(
+                "`{name}` is not a name next to this file: rhizoid opens only those"
+            )));
+        }
         let here = self
             .inner
             .location
@@ -518,13 +530,17 @@ impl File {
                 ))
             })?;
         let options = self.inner.options.clone();
-        let remote = |s: &str| s.contains("://");
-        if remote(name) || Path::new(name).is_absolute() {
-            return open_any(options, name);
-        }
-        if remote(here) {
-            let base = here.rsplit_once('/').map_or(here, |(dir, _)| dir);
-            return open_any(options, &format!("{base}/{name}"));
+        if is_url(here) {
+            // In place of the last part of the URL's path; its query stays.
+            let (path, query) = here
+                .split_once('?')
+                .map_or((here, None), |(p, q)| (p, Some(q)));
+            let base = path.rsplit_once('/').map_or(path, |(dir, _)| dir);
+            let url = match query {
+                Some(query) => format!("{base}/{name}?{query}"),
+                None => format!("{base}/{name}"),
+            };
+            return open_any(options, &url);
         }
         let path = Path::new(here).parent().unwrap_or(Path::new("")).join(name);
         options.open(path)
@@ -1356,10 +1372,15 @@ impl fmt::Display for KeyInfo<'_> {
     }
 }
 
+/// Whether a location is a URL (`scheme://…`).
+fn is_url(location: &str) -> bool {
+    location.contains("://")
+}
+
 /// Opens a path or, with a remote feature, a URL.
 fn open_any(options: ReadOptions, location: &str) -> Result<File> {
     #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
-    if location.contains("://") {
+    if is_url(location) {
         return options.open_url(location);
     }
     options.open(location)

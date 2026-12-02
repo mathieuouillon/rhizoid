@@ -354,26 +354,10 @@ fn fields_inside_variants() {
     let dir = Dir::new("inside");
     let path = dir.0.join("variants.root");
     let written = events(0..900);
-    let codes: Vec<Codes> = (0..300)
-        .map(|i| Codes {
-            codes: (0..i % 4)
-                .map(|k| {
-                    if k % 2 == 0 {
-                        Code::Int(i * 10 + k)
-                    } else {
-                        Code::Real(f64::from(k))
-                    }
-                })
-                .collect(),
-        })
-        .collect();
     let options = RNTupleOptions::new().cluster_bytes(8000).page_bytes(256);
     rhizoid_io::create(&path, |f| {
-        let mut nt = f.rntuple_with::<Event>("events", options.clone())?;
+        let mut nt = f.rntuple_with::<Event>("events", options)?;
         nt.extend(&written)?;
-        nt.finish()?;
-        let mut nt = f.rntuple_with::<Codes>("codes", options)?;
-        nt.extend(&codes)?;
         nt.finish()
     })
     .expect("write");
@@ -435,8 +419,34 @@ fn fields_inside_variants() {
         nt.find_field("shape._2.fIds").map(|f| f.name().to_owned()),
         Some("fIds".to_owned())
     );
+}
 
-    // Inside a collection: each item's alternative, or none.
+/// A field inside a variant inside a collection: each item's alternative,
+/// or none.
+#[test]
+fn fields_of_variants_in_collections() {
+    let dir = Dir::new("inside-lists");
+    let path = dir.0.join("codes.root");
+    let codes: Vec<Codes> = (0..300)
+        .map(|i| Codes {
+            codes: (0..i % 4)
+                .map(|k| {
+                    if k % 2 == 0 {
+                        Code::Int(i * 10 + k)
+                    } else {
+                        Code::Real(f64::from(k))
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    rhizoid_io::create(&path, |f| {
+        let mut nt = f.rntuple_with::<Codes>("codes", RNTupleOptions::new().cluster_bytes(2000))?;
+        nt.extend(&codes)?;
+        nt.finish()
+    })
+    .expect("write");
+    let file = File::open(&path).expect("open");
     let nt = file.rntuple("codes").expect("codes");
     let ints = nt.read("codes._0._0", ..).expect("ints");
     let want: Vec<Vec<Option<i32>>> = codes

@@ -1,6 +1,6 @@
 //! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
-use super::StreamerSet;
+use super::{Scalar, StreamerSet};
 use core::fmt;
 use std::sync::Arc;
 
@@ -283,6 +283,23 @@ macro_rules! for_each_array {
 pub(crate) use for_each_array;
 
 impl Scalars {
+    /// `n` zeros of a type.
+    pub(crate) fn zeros(s: Scalar, n: usize) -> Self {
+        match s {
+            Scalar::Bool => Scalars::Bool(vec![false; n]),
+            Scalar::I8 => Scalars::I8(vec![0; n]),
+            Scalar::U8 => Scalars::U8(vec![0; n]),
+            Scalar::I16 => Scalars::I16(vec![0; n]),
+            Scalar::U16 => Scalars::U16(vec![0; n]),
+            Scalar::I32 => Scalars::I32(vec![0; n]),
+            Scalar::U32 => Scalars::U32(vec![0; n]),
+            Scalar::I64 => Scalars::I64(vec![0; n]),
+            Scalar::U64 => Scalars::U64(vec![0; n]),
+            Scalar::F32 | Scalar::Float16(_) => Scalars::F32(vec![0.0; n]),
+            _ => Scalars::F64(vec![0.0; n]),
+        }
+    }
+
     /// The number of values.
     pub fn len(&self) -> usize {
         for_each_array!(self, v => v.len())

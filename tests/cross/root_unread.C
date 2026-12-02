@@ -254,13 +254,14 @@ void maps()
 }
 
 // A leaf list of arrays counted by leaves of other branches, two of them,
-// followed by a number. ROOT fills the leaves of a list from one buffer;
-// after an array of variable length, each leaf starts where it does (as
-// `TTree::Scan` shows): x, y and id are all read from buf[0]. Stored are
-// `n` of x, `m` of y, then id.
+// followed by a number. ROOT fills the leaves of a list from one buffer,
+// placing each array after as many values as its counter held when the
+// branch was made (0 here): x, y and id are all read from buf[0], as
+// `TTree::Scan` shows. Stored are `n` of x, `m` of y, then id.
 void outside_counts()
 {
-   Int_t n, m, buf[8];
+   // Set before the branches are made: ROOT reads the counters then.
+   Int_t n = 0, m = 0, buf[16] = {};
    TTree t("outside", "leaf lists counted by other branches");
    t.Branch("n", &n, "n/I");
    t.Branch("m", &m, "m/I");
@@ -270,11 +271,45 @@ void outside_counts()
    for (int e = 0; e < 7; ++e) {
       n = e % 4;
       m = (e + 2) % 3;
-      for (int k = 0; k < 8; ++k)
+      for (int k = 0; k < 16; ++k)
          buf[k] = 100 * e + k;
       t.Fill();
    }
    t.Write();
+   // Counters named unlike their branches: a leaf is found by its name.
+   {
+      Int_t a = 0, b = 0, abuf[16] = {};
+      TTree u("outside_named", "counters named unlike their branches");
+      u.Branch("na", &a, "a/I");
+      u.Branch("nb", &b, "b/I");
+      static_cast<TLeafI *>(u.GetLeaf("a"))->SetMaximum(4);
+      static_cast<TLeafI *>(u.GetLeaf("b"))->SetMaximum(4);
+      u.Branch("d", abuf, "x[a]/I:y[b]/I");
+      for (int e = 0; e < 4; ++e) {
+         a = 1 + e % 2;
+         b = 3 - e % 2;
+         for (int k = 0; k < 16; ++k)
+            abuf[k] = 100 * e + k;
+         u.Fill();
+      }
+      u.Write();
+   }
+   // A leaf of the list has the name of the counter of another branch:
+   // ROOT counts with the other branch's.
+   {
+      Int_t k = 0, kbuf[16] = {};
+      TTree u("outside_same_name", "a counter's name in the list it counts");
+      u.Branch("qqqq", &k, "kkkk/I");
+      static_cast<TLeafI *>(u.GetLeaf("kkkk"))->SetMaximum(4);
+      u.Branch("A", kbuf, "xxxx[kkkk]/I:kkkk/I");
+      for (int e = 0; e < 4; ++e) {
+         k = e % 3;
+         for (int j = 0; j < 16; ++j)
+            kbuf[j] = 10 * e + j;
+         u.Fill();
+      }
+      u.Write();
+   }
 }
 
 // Branches of the classes of older ROOT: a TClonesArray in the old style
@@ -303,6 +338,9 @@ void old_styles()
          p->fE = 0.25f * k;
          pointers.push_back(p);
       }
+      // A null pointer, last in odd entries.
+      if (e % 2)
+         pointers.push_back(nullptr);
       t.Fill();
    }
    t.Write();

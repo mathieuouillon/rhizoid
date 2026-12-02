@@ -459,7 +459,8 @@ impl<'s> Encoder<'s> {
                         )));
                     }
                 };
-                let len = usize::try_from(*len).map_err(|_| Error::malformed("array length"))?;
+                let len =
+                    usize::try_from(*len).map_err(|_| Error::limit_exceeded("array too long"))?;
                 if !items.is_empty() && items.len() != len {
                     return Err(Error::invalid_input(format!(
                         "{} items, in an array of {len}",
@@ -528,10 +529,6 @@ impl<'s> Encoder<'s> {
         item: &ElementKind,
         v: Option<&Value>,
     ) -> Result<()> {
-        let collection = |type_name: &str| {
-            let t = type_name.trim().trim_start_matches("std::");
-            split_template(t).map(|(c, args)| (c.to_owned(), args.to_owned()))
-        };
         match (item, v) {
             (ElementKind::TString | ElementKind::StdString, None | Some(Value::Null)) => {
                 w.write_string("")
@@ -546,10 +543,6 @@ impl<'s> Encoder<'s> {
                 },
                 v,
             ) => self.stl(w, container, value_type, v, false),
-            (ElementKind::ObjectAny, v) if collection(el.type_name()).is_some() => {
-                let (container, args) = collection(el.type_name()).unwrap_or_default();
-                self.stl(w, &container, &args, v, false)
-            }
             (ElementKind::Object | ElementKind::ObjectAny, None | Some(Value::Null)) => {
                 self.object(w, &DynObject::new(el.class_name()), &[])
             }

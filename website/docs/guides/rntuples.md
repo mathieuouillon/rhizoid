@@ -139,7 +139,7 @@ of records reads as the numbers of each entry's items: `"muons._0.pt"` is a
 inside several collections read as lists: `"muons._0.name"` is a `Vec<String>` of a
 row, `"muons._0.hits._0.x"` a `Vec<Vec<f32>>`. An alternative of a variant (`"var._0"`,
 and what is inside it, `"var._2.x"`) has a value only in the entries that hold it: it reads
-as a collection of none or one, `Jagged<i32>` for numbers.
+as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` is.
 
 ### Types
 

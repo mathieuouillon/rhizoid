@@ -495,13 +495,22 @@ impl StreamerElement {
     /// The kind of an array of `kind` (`fArrayLength` items, or a code past
     /// `kOffsetL` of objects), if it is one of items that are not numbers.
     fn arrayed(&self, kind: ElementKind) -> ElementKind {
-        let offset = (81..=87).contains(&self.type_code);
+        let offset = (81..=88).contains(&self.type_code);
         let Ok(len) = u32::try_from(self.array_length) else {
             return kind;
         };
         if len < 2 && !offset {
             return kind;
         }
+        // A collection, of a class of no `TObject` (kAny), is its type's.
+        let t = self.type_name.trim().trim_start_matches("std::");
+        let kind = match (kind, t.find('<'), t.rfind('>')) {
+            (ElementKind::ObjectAny, Some(l), Some(r)) if l < r => ElementKind::Stl {
+                container: t.get(..l).unwrap_or_default().trim().to_owned(),
+                value_type: t.get(l + 1..r).unwrap_or_default().trim().to_owned(),
+            },
+            (kind, ..) => kind,
+        };
         match kind {
             ElementKind::Object
             | ElementKind::ObjectAny

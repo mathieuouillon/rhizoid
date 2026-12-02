@@ -346,12 +346,34 @@ fn leaf_lists_counted_by_other_branches() {
         .read(2..5)
         .expect("part");
     assert_eq!(part, hits[2..5]);
+
+    // Counters found by their leaves' names, unlike their branches': entry
+    // `e` has `1 + e % 2` of x and `3 - e % 2` of y, each from `100 e`.
+    let from = |start: i32, n: i32| {
+        let all: Vec<String> = (start..start + n).map(|v| v.to_string()).collect();
+        format!("[{}]", all.join(","))
+    };
+    let tree = file.tree("outside_named").expect("outside_named");
+    for (e, d) in (0_i32..).zip(&values(&tree, "d")) {
+        let got = ["x", "y"].map(|m| object(d).get(m).map(show).unwrap_or_default());
+        assert_eq!(
+            got,
+            [from(100 * e, 1 + e % 2), from(100 * e, 3 - e % 2)],
+            "{e}"
+        );
+    }
+    // A leaf of the list has its counter's name: the other branch's counts.
+    let tree = file.tree("outside_same_name").expect("outside_same_name");
+    for (e, a) in (0_i32..).zip(&values(&tree, "A")) {
+        let got = ["xxxx", "kkkk"].map(|m| object(a).get(m).map(show).unwrap_or_default());
+        assert_eq!(got, [from(10 * e, e % 3), (10 * e).to_string()], "{e}");
+    }
 }
 
 /// A collection of pointers to objects of two classes, split by class
 /// (`TBranchSTL`), and the same not split: entry `e` has `e % 3`, of the
-/// derived class in odd entries; the classes' branches start at the entry
-/// of their first object.
+/// derived class in odd entries, then a null one in odd entries; the
+/// classes' branches start at the entry of their first object.
 #[test]
 fn collections_of_pointers() {
     let file = file();
@@ -360,7 +382,7 @@ fn collections_of_pointers() {
     let whole = values(&tree, "pointers_whole");
     assert_eq!(split.len(), 5);
     for (e, (split, whole)) in (0_i32..).zip(split.iter().zip(&whole)) {
-        let want: Vec<String> = (0..e % 3)
+        let mut want: Vec<String> = (0..e % 3)
             .map(|k| {
                 let (id, energy) = (-(10 * e + k), 0.25 * f64::from(k));
                 if e % 2 == 1 {
@@ -370,6 +392,9 @@ fn collections_of_pointers() {
                 }
             })
             .collect();
+        if e % 2 == 1 {
+            want.push("null".to_owned());
+        }
         let want = format!("[{}]", want.join(","));
         assert_eq!(show(split), want, "split {e}");
         assert_eq!(show(whole), want, "whole {e}");
@@ -390,6 +415,10 @@ fn collections_of_pointers() {
         .read(0..1)
         .expect("first");
     assert_eq!(show(&late[0]), "[]");
+    // A class's branch alone: empty before its first object.
+    let hits = values(&tree, "pointers.UnreadHit");
+    assert_eq!(hits.len(), 5);
+    assert_eq!(show(&hits[0]), "[]");
 }
 
 /// A branch whose baskets ROOT wrote to another file, next to the tree's
@@ -456,4 +485,57 @@ fn baskets_in_another_file_that_is_not_found() {
         "{e}"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file names the other file its baskets are in, so it may not name a
+/// place other than next to it: an absolute path or `..` is refused.
+#[test]
+fn baskets_only_next_to_the_file() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread_elsewhere.root");
+    let bytes = std::fs::read(&source).expect("read");
+    let named = b"root_unread_elsewhere_baskets.root";
+    let at = bytes
+        .windows(named.len())
+        .position(|w| w == named)
+        .expect("the name, stored as is");
+    let dir = std::env::temp_dir().join(format!("rhizoid-beside-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    for other in [
+        &b"/tmp/unread_elsewhere_baskets.root"[..],
+        &b"../t_unread_elsewhere_baskets.root"[..],
+    ] {
+        assert_eq!(other.len(), named.len());
+        let mut edited = bytes.clone();
+        edited[at..at + named.len()].copy_from_slice(other);
+        let path = dir.join("root_unread_elsewhere.root");
+        std::fs::write(&path, &edited).expect("write");
+        let file = File::open(&path).expect("open");
+        let tree = file.tree("elsewhere").expect("tree");
+        let e = tree.read("x", ..).expect_err("elsewhere");
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+        assert!(
+            e.to_string().contains("not a name next to this file"),
+            "{e}"
+        );
+        assert!(tree.read("y", ..).is_ok());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A split object of the old style, which holds nothing of its own, says
+/// so: its sub-branches read, and a tree of it is read as theirs.
+#[test]
+fn old_style_split_objects_are_their_members() {
+    let file = file();
+    let tree = file.tree("old_styles").expect("old_styles");
+    let e = tree.read("hits", ..).expect_err("a group");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+    assert!(e.to_string().contains("read them by name"), "{e}");
+    let readable: Vec<&str> = tree.readable_branches().iter().map(|b| b.name()).collect();
+    assert!(
+        !readable.contains(&"hits") && readable.contains(&"fLast"),
+        "{readable:?}"
+    );
+    assert_eq!(tree.read("fLast", ..).expect("fLast").len(), 5);
 }
