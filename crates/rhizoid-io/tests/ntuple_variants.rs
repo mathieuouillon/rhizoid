@@ -340,3 +340,154 @@ void show(const char *path) {
         assert!(stdout.contains(&line), "{line} in {stdout}");
     }
 }
+
+#[derive(Root, Clone, Debug, PartialEq)]
+struct Codes {
+    codes: Vec<Code>,
+}
+
+/// A field inside a variant reads as one value or none per entry: the
+/// alternative's, where the entry holds it. Over small clusters, in part,
+/// with a collection inside, and inside a collection.
+#[test]
+fn fields_inside_variants() {
+    let dir = Dir::new("inside");
+    let path = dir.0.join("variants.root");
+    let written = events(0..900);
+    let options = RNTupleOptions::new().cluster_bytes(8000).page_bytes(256);
+    rhizoid_io::create(&path, |f| {
+        let mut nt = f.rntuple_with::<Event>("events", options)?;
+        nt.extend(&written)?;
+        nt.finish()
+    })
+    .expect("write");
+    let file = File::open(&path).expect("open");
+    let nt = file.rntuple("events").expect("rntuple");
+
+    let radius = |e: &Event| match &e.shape {
+        Shape::Radius(r) => Some(*r),
+        _ => None,
+    };
+    let hit = |e: &Event| match &e.shape {
+        Shape::Hit(h) => Some(h.clone()),
+        _ => None,
+    };
+    let options = |path: &str, range: std::ops::Range<u64>| -> Vec<Option<f64>> {
+        let column = nt.read(path, range).expect(path);
+        let rhizoid_io::columnar::Column::Jagged { offsets, values } = column else {
+            unreachable!("{column:?}")
+        };
+        offsets
+            .windows(2)
+            .map(|w| {
+                assert!(w[1] - w[0] <= 1, "{w:?}");
+                (w[1] > w[0]).then(|| values.get_f64(w[0]).expect("a value"))
+            })
+            .collect()
+    };
+    let want = |events: &[Event]| -> Vec<Option<f64>> {
+        events.iter().map(|e| radius(e).map(f64::from)).collect()
+    };
+    assert_eq!(options("shape._0", 0..900), want(&written));
+    assert_eq!(options("shape._0", 411..640), want(&written[411..640]));
+    let ids: Vec<Option<f64>> = written
+        .iter()
+        .map(|e| hit(e).map(|h| f64::from(h.id)))
+        .collect();
+    assert_eq!(options("shape._2.fId", 0..900), ids);
+    // A collection inside the alternative.
+    let lists = nt.read("shape._2.fIds", 100..200).expect("lists");
+    let rhizoid_io::columnar::Column::List { offsets, items } = lists else {
+        unreachable!("{lists:?}")
+    };
+    let rhizoid_io::columnar::Column::Jagged { values, .. } = *items else {
+        unreachable!("{items:?}")
+    };
+    let held: Vec<&Event> = written[100..200]
+        .iter()
+        .filter(|e| hit(e).is_some())
+        .collect();
+    assert_eq!(offsets.len(), 101);
+    assert_eq!(*offsets.last().expect("last"), held.len());
+    let all: Vec<f64> = held
+        .iter()
+        .flat_map(|e| hit(e).expect("hit").ids)
+        .map(f64::from)
+        .collect();
+    assert_eq!(values.to_f64_vec(), all);
+    assert_eq!(
+        nt.find_field("shape._2.fIds").map(|f| f.name().to_owned()),
+        Some("fIds".to_owned())
+    );
+}
+
+/// A field inside a variant inside a collection: each item's alternative,
+/// or none.
+#[test]
+fn fields_of_variants_in_collections() {
+    let dir = Dir::new("inside-lists");
+    let path = dir.0.join("codes.root");
+    let codes: Vec<Codes> = (0..300)
+        .map(|i| Codes {
+            codes: (0..i % 4)
+                .map(|k| {
+                    if k % 2 == 0 {
+                        Code::Int(i * 10 + k)
+                    } else {
+                        Code::Real(f64::from(k))
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    rhizoid_io::create(&path, |f| {
+        let mut nt = f.rntuple_with::<Codes>("codes", RNTupleOptions::new().cluster_bytes(2000))?;
+        nt.extend(&codes)?;
+        nt.finish()
+    })
+    .expect("write");
+    let file = File::open(&path).expect("open");
+    let nt = file.rntuple("codes").expect("codes");
+    let ints = nt.read("codes._0._0", ..).expect("ints");
+    let want: Vec<Vec<Option<i32>>> = codes
+        .iter()
+        .map(|c| {
+            c.codes
+                .iter()
+                .map(|code| match code {
+                    Code::Int(i) => Some(*i),
+                    Code::Real(_) => None,
+                })
+                .collect()
+        })
+        .collect();
+    let rhizoid_io::columnar::Column::List { offsets, items } = ints else {
+        unreachable!("{ints:?}")
+    };
+    let rhizoid_io::columnar::Column::Jagged {
+        offsets: inner,
+        values,
+    } = *items
+    else {
+        unreachable!("{items:?}")
+    };
+    let mut got = Vec::new();
+    for w in offsets.windows(2) {
+        got.push(
+            (w[0]..w[1])
+                .map(|item| {
+                    let (a, b) = (inner[item], inner[item + 1]);
+                    (b > a)
+                        .then(|| {
+                            values
+                                .get(a)
+                                .and_then(|v| v.as_i64())
+                                .map(|v| i32::try_from(v).expect("i32"))
+                        })
+                        .flatten()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(got, want);
+}

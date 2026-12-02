@@ -1,0 +1,139 @@
+//! ROOT's own classes, which rhizoid has no model of, read as objects
+//! (`tests/cross/root_classes.C`): from a file with their descriptions,
+//! and from one without them, by rhizoid's built-in descriptions. Every
+//! value the macro wrote is read back from both.
+
+use std::path::Path;
+
+use rhizoid_io::{Datime, DynObject, File, Value};
+
+fn open(name: &str) -> File {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/{name}.root"));
+    File::open(path).expect("open")
+}
+
+fn num(o: &DynObject, name: &str) -> f64 {
+    o.f64(name).unwrap_or_else(|e| unreachable!("{name}: {e}"))
+}
+
+fn object<'v>(o: &'v DynObject, name: &str) -> &'v DynObject {
+    o.get(name)
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| unreachable!("{name} of {}", o.class()))
+}
+
+fn array(o: &DynObject, name: &str) -> Vec<f64> {
+    o.get(name)
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| unreachable!("{name} of {}", o.class()))
+        .to_f64_vec()
+}
+
+fn xyz(v: &DynObject) -> [f64; 3] {
+    [num(v, "fX"), num(v, "fY"), num(v, "fZ")]
+}
+
+fn check(file: &File) {
+    let get = |name: &str| {
+        file.get_dyn(name)
+            .unwrap_or_else(|e| unreachable!("{name}: {e}"))
+    };
+
+    let p4 = get("p4");
+    assert_eq!(xyz(object(&p4, "fP")), [1.5, -2.5, 3.5]);
+    assert_eq!(num(&p4, "fE"), 10.0);
+    assert_eq!(xyz(&get("v3")), [0.25, 0.5, -0.75]);
+    let v2 = get("v2");
+    assert_eq!([num(&v2, "fX"), num(&v2, "fY")], [4.0, -8.0]);
+    // A rotation of 0.5 about z.
+    let rot = get("rot");
+    let (c, s) = (0.5_f64.cos(), 0.5_f64.sin());
+    let m = [
+        "fxx", "fxy", "fxz", "fyx", "fyy", "fyz", "fzx", "fzy", "fzz",
+    ]
+    .map(|n| num(&rot, n));
+    let want = [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0];
+    for (got, want) in m.iter().zip(want) {
+        assert!((got - want).abs() < 1e-12, "{m:?}");
+    }
+
+    let when = get("when");
+    let raw = u32::try_from(
+        when.get("fDatime")
+            .and_then(Value::as_i64)
+            .expect("fDatime"),
+    )
+    .expect("u32");
+    assert_eq!(Datime::from_raw(raw).to_parts(), (2026, 12, 2, 9, 30, 15));
+    let stamp = get("stamp");
+    assert_eq!(
+        [num(&stamp, "fSec"), num(&stamp, "fNanoSec")],
+        [1_796_203_815.0, 123_456_789.0]
+    );
+
+    // Bits 3 and 17 of 20.
+    let bits = get("bits");
+    assert_eq!([num(&bits, "fNbits"), num(&bits, "fNbytes")], [20.0, 3.0]);
+    assert_eq!(array(&bits, "fAllBits"), [8.0, 0.0, 2.0]);
+
+    assert_eq!(num(&get("pd"), "fVal"), 2.75);
+    assert_eq!(num(&get("pi"), "fVal"), -7.0);
+    assert_eq!(num(&get("pl"), "fVal"), 2_f64.powi(40));
+    assert_eq!(get("pd").str("fName").expect("fName"), "pd");
+
+    assert_eq!(array(&get("vd"), "fElements"), [1.0, 2.0, 3.0]);
+    assert_eq!(array(&get("vf"), "fElements"), [0.5, -0.5]);
+    let md = get("md");
+    assert_eq!([num(&md, "fNrows"), num(&md, "fNcols")], [2.0, 3.0]);
+    assert_eq!(array(&md, "fElements"), [0.0, 1.0, 2.0, 10.0, 11.0, 12.0]);
+    assert_eq!(array(&get("mf"), "fElements"), [1.0, 0.0, 0.0, -1.0]);
+    // Stored as its upper triangle, read whole.
+    assert_eq!(array(&get("ms"), "fElements"), [1.0, 0.5, 0.5, 2.0]);
+
+    assert_eq!(array(&get("al"), "fArray"), [-1.0, 0.0, 1.0]);
+    let map = get("map");
+    let entries = map
+        .get("fObjects")
+        .and_then(Value::as_list)
+        .expect("entries");
+    let [Value::List(pair)] = entries else {
+        unreachable!("{entries:?}")
+    };
+    let text = |v: &Value| {
+        v.as_object()
+            .and_then(|o| o.str("fString").ok())
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        pair.iter().map(text).collect::<Vec<_>>(),
+        [Some("a".into()), Some("alpha".into())]
+    );
+
+    // A tree of objects, not split.
+    let tree = file.tree("t").expect("tree");
+    let p4s = tree
+        .column::<Value>("p4")
+        .expect("p4")
+        .read(..)
+        .expect("p4");
+    assert_eq!(p4s.len(), 3);
+    for (e, p4) in (0_u8..).zip(&p4s) {
+        let p4 = p4.as_object().expect("an object");
+        let e = f64::from(e);
+        assert_eq!(xyz(object(p4, "fP")), [e, -e, 2.0 * e]);
+        assert_eq!(num(p4, "fE"), 10.0 + e);
+    }
+}
+
+#[test]
+fn root_classes_read_by_their_descriptions() {
+    check(&open("root_classes"));
+}
+
+#[test]
+fn root_classes_read_without_their_descriptions() {
+    let file = open("root_classes_bare");
+    let stored = file.streamer_infos().expect("descriptions");
+    assert!(!stored.iter().any(|i| i.class_name() == "TLorentzVector"));
+    check(&file);
+}

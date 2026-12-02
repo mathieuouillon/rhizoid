@@ -259,6 +259,19 @@ pub enum ElementKind {
         /// The value type as written in the file.
         value_type: String,
     },
+    /// A fixed-size array of objects, strings or collections
+    /// (`TNamed fX[2]`, `std::string fX[2]`, `std::array<std::vector<int>,
+    /// 2>`): its items one after another, behind one header if `framed`.
+    Array {
+        /// The number of items.
+        len: u32,
+        /// What each item is.
+        item: Box<ElementKind>,
+        /// Whether one header (byte count and version) is around them all:
+        /// for `TString`, `TObject` and `TNamed` items, and for strings and
+        /// collections streamed by the collection machinery.
+        framed: bool,
+    },
     /// A kind this version cannot stream (the type code is kept).
     Unsupported(i32),
 }
@@ -475,7 +488,45 @@ impl StreamerElement {
     }
 
     fn classify(&mut self) {
-        self.kind = match self.class {
+        let kind = self.kind_of();
+        self.kind = self.arrayed(kind);
+    }
+
+    /// The kind of an array of `kind` (`fArrayLength` items, or a code past
+    /// `kOffsetL` of objects), if it is one of items that are not numbers.
+    fn arrayed(&self, kind: ElementKind) -> ElementKind {
+        let offset = (81..=88).contains(&self.type_code);
+        let Ok(len) = u32::try_from(self.array_length) else {
+            return kind;
+        };
+        if len < 2 && !offset {
+            return kind;
+        }
+        // A collection, of a class of no `TObject` (kAny), is its type's.
+        let t = self.type_name.trim().trim_start_matches("std::");
+        let kind = match (kind, t.find('<'), t.rfind('>')) {
+            (ElementKind::ObjectAny, Some(l), Some(r)) if l < r => ElementKind::Stl {
+                container: t.get(..l).unwrap_or_default().trim().to_owned(),
+                value_type: t.get(l + 1..r).unwrap_or_default().trim().to_owned(),
+            },
+            (kind, ..) => kind,
+        };
+        match kind {
+            ElementKind::Object
+            | ElementKind::ObjectAny
+            | ElementKind::TString
+            | ElementKind::StdString
+            | ElementKind::Stl { .. } => ElementKind::Array {
+                len,
+                item: Box::new(kind),
+                framed: matches!(self.type_code, 85..=87 | 300 | 500),
+            },
+            other => other,
+        }
+    }
+
+    fn kind_of(&self) -> ElementKind {
+        match self.class {
             ElementClass::Base => ElementKind::Base {
                 version: self.base_version,
             },
@@ -523,10 +574,11 @@ impl StreamerElement {
                     },
                     // `//->` pointers (kObjectp, kAnyp) are never null and
                     // are streamed in place, without a class tag.
-                    61 | 63 | 66 | 67 => ElementKind::Object,
-                    62 | 68 => ElementKind::ObjectAny,
+                    // And arrays of them (kOffsetL + the code): see `arrayed`.
+                    61 | 63 | 66 | 67 | 81 | 83 | 86 | 87 => ElementKind::Object,
+                    62 | 68 | 82 | 88 => ElementKind::ObjectAny,
                     64 | 69 => ElementKind::ObjectPointer,
-                    65 => ElementKind::TString,
+                    65 | 85 => ElementKind::TString,
                     365 => ElementKind::StdString,
                     501 if self.array_length <= 1 && !self.count_name.is_empty() => {
                         ElementKind::Loop {
@@ -536,7 +588,7 @@ impl StreamerElement {
                     c => ElementKind::Unsupported(c),
                 }
             }
-        };
+        }
     }
 
     fn decode(r: &mut RBuffer<'_>, class_name: &str) -> Result<Self> {

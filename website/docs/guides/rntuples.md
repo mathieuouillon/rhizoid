@@ -137,8 +137,9 @@ of records reads as the numbers of each entry's items: `"muons._0.pt"` is a
 `Jagged<f32>`, one slice of `pt` per entry, without decoding the other members.
 (`_0` is the name RNTuple gives a collection's item.) Strings, records and what is
 inside several collections read as lists: `"muons._0.name"` is a `Vec<String>` of a
-row, `"muons._0.hits._0.x"` a `Vec<Vec<f32>>`. What is inside a variant is refused with
-`Unsupported`: read the variant.
+row, `"muons._0.hits._0.x"` a `Vec<Vec<f32>>`. An alternative of a variant (`"var._0"`,
+and what is inside it, `"var._2.x"`) has a value only in the entries that hold it: it reads
+as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` is.
 
 ### Types
 

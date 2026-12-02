@@ -83,7 +83,6 @@ pub(crate) fn weight(v: &Value) -> Weight {
 /// Their objects are kept as [`Value::Opaque`] when they have a byte count.
 const NOT_IMPLEMENTED: &[&str] = &[
     "TRefArray",
-    "TBits",
     "TExMap",
     "TProcessUUID",
     "TDirectory",
@@ -111,7 +110,18 @@ pub(crate) fn is_not_implemented(class: &str) -> bool {
 /// Classes whose objects are read, and not written: they have hand-written
 /// streamers, or name what is elsewhere in the file (`TProcessID`).
 pub(crate) fn is_not_writable(class: &str) -> bool {
-    is_not_implemented(class) || matches!(class, "TRef" | "TMap" | "TClonesArray" | "TProcessID")
+    is_not_implemented(class)
+        || matches!(
+            class,
+            "TRef"
+                | "TMap"
+                | "TClonesArray"
+                | "TProcessID"
+                | "TDatime"
+                | "TBits"
+                | "TMatrixTSym<double>"
+                | "TMatrixTSym<float>"
+        )
 }
 
 /// Decodes objects of one key.
@@ -441,6 +451,14 @@ impl<'s> Decoder<'s> {
         }
     }
 
+    /// One member alone, as an object holds it: how a branch of a split
+    /// object stores a member it does not split.
+    pub(crate) fn member(&mut self, r: &mut RBuffer<'_>, el: &StreamerElement) -> Result<Value> {
+        let mut obj = DynObject::new("");
+        self.element(r, el, &mut obj)?;
+        Ok(obj.get(el.name()).cloned().unwrap_or(Value::Null))
+    }
+
     fn element(
         &mut self,
         r: &mut RBuffer<'_>,
@@ -504,6 +522,7 @@ impl<'s> Decoder<'s> {
                 self.spend(r, value_type.len())?;
                 self.stl(r, container, value_type, true)?
             }
+            ElementKind::Array { len, item, framed } => self.array(r, el, *len, item, *framed)?,
             ElementKind::Loop { count } => {
                 let n = obj.get(count).and_then(Value::as_i64).ok_or_else(|| {
                     Error::malformed(format!("count member {count} of {name} not read"))
@@ -573,6 +592,7 @@ impl<'s> Decoder<'s> {
             CppType::Template(t) if t.container == "pair" => self.pair(r, t),
             CppType::Template(t) => self.template(r, t, header),
             CppType::Class(class) => self.object_value(r, class),
+            CppType::Pointer => self.object_any(r),
             CppType::TooDeep => Err(too_deep("collections")),
         }
     }
@@ -963,7 +983,7 @@ impl<'s> Decoder<'s> {
         let (container, args) = (template.container, template.args);
         match (container, template.parts.as_slice()) {
             (
-                "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
+                "vector" | "list" | "forward_list" | "deque" | "set" | "multiset" | "unordered_set"
                 | "unordered_multiset",
                 [item],
             ) => {
@@ -1037,8 +1057,146 @@ impl<'s> Decoder<'s> {
             "TList" | "THashList" | "TObjArray" => self.collection(r, class)?,
             "TMap" => self.map(r)?,
             "TClonesArray" => self.clones(r)?,
+            // The date and time packed in a `u32`, with no header.
+            "TDatime" => DynObject::with_version(class, 1).with("fDatime", r.read_u32()?),
+            "TBits" => self.bits(r)?,
+            "TMatrixTSym<double>" => self.symmetric(r, class, Scalar::F64)?,
+            "TMatrixTSym<float>" => self.symmetric(r, class, Scalar::F32)?,
             _ => return Ok(None),
         }))
+    }
+
+    /// An array member (`ElementKind::Array`): its items, behind one header
+    /// if `framed`.
+    fn array(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        len: u32,
+        item: &ElementKind,
+        framed: bool,
+    ) -> Result<Value> {
+        let h = if framed { Some(read_header(r)?) } else { None };
+        let len = usize::try_from(len).map_err(|_| Error::malformed("array too long"))?;
+        let mut items = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
+        for _ in 0..len {
+            self.spend(r, size_of::<Value>())?;
+            items.push(self.array_item(r, el, item)?);
+        }
+        if let Some(h) = h {
+            frame::finish(
+                r,
+                h.end,
+                el.type_name(),
+                self.on_mismatch,
+                &mut self.diagnostics,
+            )?;
+        }
+        Ok(Value::List(items))
+    }
+
+    /// An item of an array member (`ElementKind::Array`): an object with
+    /// its header, a string, or a collection without a header of its own.
+    fn array_item(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        item: &ElementKind,
+    ) -> Result<Value> {
+        match item {
+            ElementKind::TString | ElementKind::StdString => Ok(Value::String(r.read_string()?)),
+            ElementKind::Stl {
+                container,
+                value_type,
+            } => {
+                self.spend(r, value_type.len())?;
+                self.stl(r, container, value_type, false)
+            }
+            ElementKind::Object | ElementKind::ObjectAny => self.object_value(r, el.class_name()),
+            other => Err(Error::unsupported(format!(
+                "arrays of members of kind {other:?}"
+            ))),
+        }
+    }
+
+    /// `TBits` (`TBits::Streamer`): its `TObject`, the number of bits and of
+    /// bytes, then a byte that says whether the bytes follow.
+    fn bits(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
+        let class = "TBits";
+        let h = read_header(r)?;
+        let base = tobject_base(r)?;
+        let nbits = r.read_u32()?;
+        let nbytes = r.read_u32()?;
+        let n = usize::try_from(nbytes).map_err(|_| Error::malformed("TBits size"))?;
+        if u64::from(nbits) > u64::from(nbytes).saturating_mul(8) {
+            return Err(Error::malformed(format!(
+                "{nbits} bits in {nbytes} bytes of a TBits"
+            )));
+        }
+        let bytes = if r.read_u8()? == 0 {
+            Scalars::U8(Vec::new())
+        } else {
+            self.spend(r, n)?;
+            read_array(r, Scalar::U8, n)?
+        };
+        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        Ok(DynObject::with_version(class, h.version)
+            .with_base(base)
+            .with("fNbits", nbits)
+            .with("fNbytes", nbytes)
+            .with("fAllBits", Value::Array(bytes)))
+    }
+
+    /// `TMatrixTSym` (`TMatrixTSym::Streamer`): its `TMatrixTBase` with its
+    /// header, then the upper triangle, row by row, after the byte count.
+    /// The elements are the whole matrix, as `TMatrixT`'s are.
+    fn symmetric(&mut self, r: &mut RBuffer<'_>, class: &str, scalar: Scalar) -> Result<DynObject> {
+        let base_class = if scalar == Scalar::F32 {
+            "TMatrixTBase<float>"
+        } else {
+            "TMatrixTBase<double>"
+        };
+        let base = self.object(r, base_class)?;
+        let dim = |member: &str| {
+            base.get(member)
+                .and_then(Value::as_i64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| Error::malformed(format!("{member} of a symmetric matrix")))
+        };
+        let (rows, cols, elements) = (dim("fNrows")?, dim("fNcols")?, dim("fNelems")?);
+        if rows != cols || rows.checked_mul(cols) != Some(elements) {
+            return Err(Error::malformed(format!(
+                "a symmetric matrix of {rows} by {cols} with {elements} elements"
+            )));
+        }
+        // The triangle is in the buffer: what it unfolds to is bounded by it.
+        let triangle = rows * (rows + 1) / 2;
+        if triangle.saturating_mul(scalar.size()) > r.remaining() {
+            return Err(Error::unexpected_eof("the triangle of a symmetric matrix"));
+        }
+        self.spend(r, elements.saturating_mul(scalar.size()))?;
+        let mut full = vec![0.0; elements];
+        for i in 0..rows {
+            let row = read_array(r, scalar, rows - i)?;
+            for k in 0..rows - i {
+                let v = row.get_f64(k).unwrap_or_default();
+                let j = i + k;
+                for at in [i * rows + j, j * rows + i] {
+                    if let Some(cell) = full.get_mut(at) {
+                        *cell = v;
+                    }
+                }
+            }
+        }
+        let values = if scalar == Scalar::F32 {
+            #[expect(clippy::cast_possible_truncation, reason = "f32s read as f64s")]
+            Scalars::F32(full.into_iter().map(|v| v as f32).collect())
+        } else {
+            Scalars::F64(full)
+        };
+        Ok(DynObject::with_version(class, base.version())
+            .with_base(base)
+            .with("fElements", Value::Array(values)))
     }
 
     /// `TMap` (`TMap::Streamer`): like a collection, but a key and a value,
@@ -1281,6 +1439,9 @@ pub(crate) enum CppType<'t> {
     Text(bool),
     Template(Template<'t>),
     Class(&'t str),
+    /// A pointer to an object of a class: a class tag, then the object, or
+    /// null.
+    Pointer,
     /// Nested deeper than collections may be.
     TooDeep,
 }
@@ -1299,8 +1460,8 @@ impl<'t> CppType<'t> {
         match self {
             Self::Template(t) => match (t.container, t.parts.as_slice()) {
                 (
-                    "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
-                    | "unordered_multiset",
+                    "vector" | "list" | "forward_list" | "deque" | "set" | "multiset"
+                    | "unordered_set" | "unordered_multiset",
                     [item],
                 ) => Some(item),
                 _ => None,
@@ -1327,6 +1488,7 @@ impl<'t> CppType<'t> {
             Some((container, args)) if container != "tuple" => {
                 Self::Template(Template::parse(container, args, depth))
             }
+            _ if t.ends_with('*') => Self::Pointer,
             _ => Self::Class(t),
         }
     }

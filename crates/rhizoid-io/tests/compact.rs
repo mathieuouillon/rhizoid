@@ -300,6 +300,11 @@ fn files_of_other_writers_compact() {
         let (from, to) = (data(name), dir.0.join(name));
         let len = match rhizoid_io::compact(&from, &to) {
             Ok(len) => len,
+            // Refused, as it says.
+            Err(e) if name == "root_unread_elsewhere.root" => {
+                assert!(e.to_string().contains("baskets in another file"), "{e}");
+                continue;
+            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;

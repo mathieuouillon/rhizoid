@@ -471,6 +471,14 @@ enum Via {
     Collection(u32),
     /// An array of this many items.
     Array(u64),
+    /// Alternative `alternative` of a variant: the field has a value for
+    /// each element that holds it.
+    Variant {
+        /// The variant field.
+        variant: u32,
+        /// Which of its alternatives, from 0.
+        alternative: usize,
+    },
 }
 
 /// An `RNTuple`: its fields and clusters. Cheap to clone; `Send + Sync`.
@@ -585,6 +593,7 @@ impl Readable for RNTuple {
         let own = self.inner.model.field_type(target.id);
         Ok(target.via.iter().rev().fold(own, |item, via| match via {
             Via::Collection(_) => FieldType::Vec(Box::new(item)),
+            Via::Variant { .. } => FieldType::Optional(Box::new(item)),
             Via::Array(n) => FieldType::Array {
                 len: usize::try_from(*n).unwrap_or(usize::MAX),
                 item: Box::new(item),
@@ -624,22 +633,6 @@ struct Segment {
     cluster: usize,
     start: u64,
     data: Arc<Decoded>,
-}
-
-fn zeros(s: Scalar, n: usize) -> Scalars {
-    match s {
-        Scalar::Bool => Scalars::Bool(vec![false; n]),
-        Scalar::I8 => Scalars::I8(vec![0; n]),
-        Scalar::U8 => Scalars::U8(vec![0; n]),
-        Scalar::I16 => Scalars::I16(vec![0; n]),
-        Scalar::U16 => Scalars::U16(vec![0; n]),
-        Scalar::I32 => Scalars::I32(vec![0; n]),
-        Scalar::U32 => Scalars::U32(vec![0; n]),
-        Scalar::I64 => Scalars::I64(vec![0; n]),
-        Scalar::U64 => Scalars::U64(vec![0; n]),
-        Scalar::F32 | Scalar::Float16(_) => Scalars::F32(vec![0.0; n]),
-        _ => Scalars::F64(vec![0.0; n]),
-    }
 }
 
 /// `a[r]` as a new array.
@@ -895,6 +888,12 @@ impl RNTuple {
                     }
                     Need::Clusters
                 }
+                Via::Variant { variant, .. } => {
+                    if let Kind::Variant { switch, .. } = m.kind_of(*variant) {
+                        needs.push((switch.clone(), need));
+                    }
+                    Need::Clusters
+                }
             };
         }
         self.plan_field(target.id, need, &mut needs, 0);
@@ -1085,10 +1084,23 @@ impl RNTuple {
                 Kind::Record { .. } | Kind::Transparent { .. } => {}
                 Kind::Collection { .. } => via.push(Via::Collection(parent)),
                 Kind::Repeated { n, .. } => via.push(Via::Array(*n)),
-                // Fields nest to a depth that is checked when it is opened.
+                Kind::Variant { alternatives, .. } => {
+                    let alternative = alternatives
+                        .iter()
+                        .position(|&a| a == id)
+                        .ok_or_else(|| Error::malformed(format!("`{path}`: no alternative")))?;
+                    via.push(Via::Variant {
+                        variant: parent,
+                        alternative,
+                    });
+                }
+                Kind::Unsupported(why) => {
+                    return Err(Error::unsupported(format!("`{path}`: {why}")));
+                }
+                // A field of no sub-fields, that a file says has one.
                 _ => {
-                    return Err(Error::unsupported(format!(
-                        "`{path}` is inside a variant; read the variant instead"
+                    return Err(Error::malformed(format!(
+                        "`{path}` is inside a field that holds no others"
                     )));
                 }
             }
@@ -1102,7 +1114,7 @@ impl RNTuple {
         let own = self.inner.model.interpretation(target.id)?;
         Ok(match (target.via.as_slice(), own) {
             ([], own) => own,
-            ([Via::Collection(_)], Interpretation::Primitive(scalar)) => {
+            ([Via::Collection(_) | Via::Variant { .. }], Interpretation::Primitive(scalar)) => {
                 Interpretation::Jagged { scalar, inner: 1 }
             }
             ([Via::Array(n)], Interpretation::Primitive(scalar)) => Interpretation::FixedArray {
@@ -1329,7 +1341,7 @@ impl Reading<'_> {
             .first()
             .and_then(|&c| m.scalar_of(c))
             .ok_or_else(|| Error::malformed("a column without values"))?;
-        let mut out = zeros(scalar, 0);
+        let mut out = Scalars::zeros(scalar, 0);
         // Elements no page holds read as zeros; those that some do, are
         // counted as their pages are decoded.
         let mut at = range.start;
@@ -1355,7 +1367,10 @@ impl Reading<'_> {
                 continue;
             }
             if lo > at {
-                extend_array(&mut out, zeros(scalar, self.missing(lo - at, scalar)?))?;
+                extend_array(
+                    &mut out,
+                    Scalars::zeros(scalar, self.missing(lo - at, scalar)?),
+                )?;
             }
             // A page wanted whole is the values, if it is the first of them.
             let whole = (lo, hi) == (seg.start, end);
@@ -1368,7 +1383,7 @@ impl Reading<'_> {
                 (out, a) if single && whole && out.is_empty() && out.scalar() == a.scalar() => {
                     *out = match Arc::unwrap_or_clone(seg.data) {
                         Decoded::Values(a) => a,
-                        Decoded::Switch(_) => zeros(scalar, 0),
+                        Decoded::Switch(_) => Scalars::zeros(scalar, 0),
                     };
                 }
                 (out, a) => {
@@ -1381,7 +1396,7 @@ impl Reading<'_> {
         if at < range.end {
             extend_array(
                 &mut out,
-                zeros(scalar, self.missing(range.end - at, scalar)?),
+                Scalars::zeros(scalar, self.missing(range.end - at, scalar)?),
             )?;
         }
         Ok(out)
@@ -1496,6 +1511,39 @@ impl Reading<'_> {
                     Column::Values(values) => Column::Fixed { len, values },
                     items => Column::Array {
                         len,
+                        items: Box::new(items),
+                    },
+                })
+            }
+            Via::Variant {
+                variant,
+                alternative,
+            } => {
+                let Kind::Variant {
+                    switch,
+                    alternatives,
+                } = self.inner.model.kind_of(*variant)
+                else {
+                    return Err(Error::malformed("an alternative of no variant"));
+                };
+                // The elements that hold it, and its value in each.
+                let picks = self.picks(switch, alternatives, &range)?;
+                let mut offsets = Vec::with_capacity(picks.len() + 1);
+                offsets.push(0);
+                let mut wanted = Vec::new();
+                for pick in &picks {
+                    if let Some((alt, g)) = pick
+                        && alt == alternative
+                    {
+                        wanted.push(*g);
+                    }
+                    offsets.push(wanted.len());
+                }
+                let items = self.picked(&wanted, &|r| self.inside(id, inner, r))?;
+                Ok(match items {
+                    Column::Values(values) => Column::Jagged { offsets, values },
+                    items => Column::List {
+                        offsets,
                         items: Box::new(items),
                     },
                 })
@@ -1727,6 +1775,55 @@ impl Reading<'_> {
     /// Variants: which alternative each element holds, and each alternative's
     /// elements, in the order they are picked.
     fn variants(&self, switch: &[u32], alternatives: &[u32], range: &Range<u64>) -> Result<Column> {
+        let picks = self.picks(switch, alternatives, range)?;
+        let tags = picks
+            .iter()
+            .map(|pick| pick.map_or(0, |(alt, _)| u32::try_from(alt + 1).unwrap_or(0)))
+            .collect();
+        let mut columns = Vec::with_capacity(alternatives.len());
+        for (alt, &field) in alternatives.iter().enumerate() {
+            let wanted: Vec<u64> = picks
+                .iter()
+                .filter_map(|p| p.filter(|(a, _)| *a == alt).map(|(_, g)| g))
+                .collect();
+            columns.push(self.picked(&wanted, &|r| self.column(field, r))?);
+        }
+        Ok(Column::Union {
+            tags,
+            alternatives: columns,
+        })
+    }
+
+    /// The elements `wanted` of a column `read` gives over a range of
+    /// them: those of a range, or picked from one.
+    fn picked(
+        &self,
+        wanted: &[u64],
+        read: &dyn Fn(Range<u64>) -> Result<Column>,
+    ) -> Result<Column> {
+        let (Some(&lo), Some(&hi)) = (wanted.iter().min(), wanted.iter().max()) else {
+            return read(0..0);
+        };
+        let column = read(lo..hi + 1)?;
+        // What a writer gives: each element picked once, in order.
+        if wanted.iter().copied().eq(lo..=hi) {
+            return Ok(column);
+        }
+        let picked = wanted
+            .iter()
+            .map(|g| to_usize(g - lo))
+            .collect::<Result<Vec<_>>>()?;
+        column.gather(&picked, &|bytes| self.spend(bytes as u64, 1))
+    }
+
+    /// Which alternative each element of `range` holds, and where its value
+    /// is among that alternative's elements; none for an empty variant.
+    fn picks(
+        &self,
+        switch: &[u32],
+        alternatives: &[u32],
+        range: &Range<u64>,
+    ) -> Result<Vec<Option<(usize, u64)>>> {
         let m = &self.inner.model;
         let n = self.elements(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
         self.spend(range.end - range.start, size_of::<Option<(usize, u64)>>())?;
@@ -1758,36 +1855,7 @@ impl Reading<'_> {
                 }
             }
         }
-        let tags = picks
-            .iter()
-            .map(|pick| pick.map_or(0, |(alt, _)| u32::try_from(alt + 1).unwrap_or(0)))
-            .collect();
-        let mut columns = Vec::with_capacity(alternatives.len());
-        for (alt, &field) in alternatives.iter().enumerate() {
-            let wanted: Vec<u64> = picks
-                .iter()
-                .filter_map(|p| p.filter(|(a, _)| *a == alt).map(|(_, g)| g))
-                .collect();
-            let (Some(&lo), Some(&hi)) = (wanted.iter().min(), wanted.iter().max()) else {
-                columns.push(self.column(field, 0..0)?);
-                continue;
-            };
-            let column = self.column(field, lo..hi + 1)?;
-            // What a writer gives: each element picked once, in order.
-            if wanted.iter().copied().eq(lo..=hi) {
-                columns.push(column);
-                continue;
-            }
-            let picked = wanted
-                .iter()
-                .map(|g| to_usize(g - lo))
-                .collect::<Result<Vec<_>>>()?;
-            columns.push(column.gather(&picked, &|bytes| self.spend(bytes as u64, 1))?);
-        }
-        Ok(Column::Union {
-            tags,
-            alternatives: columns,
-        })
+        Ok(picks)
     }
 }
 

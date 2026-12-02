@@ -4,7 +4,7 @@
 //! through this.
 
 use core::ops::Range;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use super::{Branch, Tree};
 use crate::columnar::{Column, Interpretation, budget_of};
@@ -81,7 +81,7 @@ impl Tree {
     pub(crate) fn objects_interpretation(&self, name: &str) -> Result<Interpretation> {
         let b = self.objects_branch(name)?;
         match &b.element {
-            Some(e) if e.kind == 4 => Ok(Interpretation::Objects {
+            Some(e) if matches!(e.kind, 3 | 4) => Ok(Interpretation::Objects {
                 class: e.class_name.clone(),
             }),
             Some(e) if b.is_group() => Ok(Interpretation::Objects {
@@ -103,7 +103,7 @@ impl Tree {
         let b = self.objects_branch(name)?;
         let set = self.file.streamer_set()?;
         let column = match &b.element {
-            Some(e) if e.kind == 4 => self.collection(b, runs, &set)?,
+            Some(e) if matches!(e.kind, 3 | 4) => self.collection(b, runs, &set)?,
             Some(_) if b.is_group() => self.assemble(b, runs, &set)?,
             _ if values => return self.read_values(b, runs),
             _ => return self.read_runs(b, runs),
@@ -163,6 +163,11 @@ impl Tree {
         let mut bases = 0;
         for c in &b.branches {
             let (name, code) = Self::member(c, set)?;
+            // A split collection in the object: its elements, not their count.
+            if c.element.as_ref().is_some_and(|e| matches!(e.kind, 3 | 4)) {
+                fields.push((name, self.collection(c, runs, set)?));
+                continue;
+            }
             if !c.is_group() {
                 fields.push((name, restored(code, self.read_runs(c, runs)?)));
                 continue;
@@ -254,6 +259,61 @@ impl Tree {
             offsets,
             items: Box::new(items),
         })
+    }
+
+    /// A `TBranchSTL`'s entries: lists of pointers of several classes. Each
+    /// class has a split collection of its own, from the entry its first
+    /// object is in (before which it reads as empty); the branch's own
+    /// entries say which holds each pointer, from 1, or 0 for a null one.
+    pub(super) fn read_stl(&self, b: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        let Column::Objects(indices) = self.read_as(b, runs, None)? else {
+            return Err(Error::malformed(format!("`{}`: no indices", b.name)));
+        };
+        let set = self.file.streamer_set()?;
+        let budget = budget_of(self.file.read_budget());
+        let malformed = |what: &str| Error::malformed(format!("`{}`: {what}", b.name));
+        // Each class's objects, entry by entry.
+        let mut classes = Vec::with_capacity(b.branches.len());
+        for c in &b.branches {
+            let Column::List { offsets, items } = self.collection(c, runs, &set)? else {
+                return Err(malformed("a class of no collection"));
+            };
+            let objects = items.into_values(&budget)?;
+            let mut lists = VecDeque::with_capacity(offsets.len());
+            for w in offsets.windows(2) {
+                let items = objects
+                    .get(w[0]..w[1])
+                    .ok_or_else(|| malformed("objects past the collection's"))?;
+                lists.push_back(items.iter().cloned().collect::<VecDeque<_>>());
+            }
+            classes.push(lists);
+        }
+        let mut out = Vec::with_capacity(indices.len());
+        for ids in &indices {
+            let Value::Array(Scalars::U8(ids)) = ids else {
+                return Err(malformed("indices that are not bytes"));
+            };
+            let mut entry: Vec<VecDeque<Value>> = classes
+                .iter_mut()
+                .map(|c| c.pop_front().unwrap_or_default())
+                .collect();
+            let mut list = Vec::with_capacity(ids.len());
+            for &id in ids {
+                let object = match usize::from(id).checked_sub(1) {
+                    None => Value::Null,
+                    Some(at) => entry
+                        .get_mut(at)
+                        .and_then(VecDeque::pop_front)
+                        .ok_or_else(|| malformed(&format!("a pointer of no branch {id}")))?,
+                };
+                list.push(object);
+            }
+            if entry.iter().any(|left| !left.is_empty()) {
+                return Err(malformed("objects no index points to"));
+            }
+            out.push(Value::List(list));
+        }
+        Ok(Column::Objects(out))
     }
 }
 

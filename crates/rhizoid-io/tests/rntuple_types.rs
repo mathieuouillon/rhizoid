@@ -381,9 +381,8 @@ fn what_cannot_be_read_says_why() {
     let every: Vec<String> = nt.reader().columns().to_vec();
     assert!(every.contains(&"blob".to_owned()), "{every:?}");
     assert_eq!(every.len(), 20, "{every:?}");
-    let inside = nt.read("var._0", ..).expect_err("inside a variant");
-    assert_eq!(inside.kind(), ErrorKind::Unsupported);
-    assert!(inside.to_string().contains("read the variant"), "{inside}");
+    // Inside a variant: a value or none an entry.
+    assert_eq!(nt.read("var._0", ..).expect("inside a variant").len(), 6);
     let missing = nt.read("point.z", ..).expect_err("no such member");
     assert_eq!(missing.kind(), ErrorKind::NotFound);
     let wrong = nt.column::<i32>("point.x").expect_err("a float");
@@ -513,5 +512,58 @@ fn members_of_a_collection_read_as_jagged_columns() {
     assert_eq!(
         nt.column::<f32>("vp._0.x").expect_err("typed").kind(),
         ErrorKind::TypeMismatch
+    );
+}
+
+/// The alternatives of a variant ROOT wrote, each read on its own: entry
+/// `i` holds `i` when `i % 3` is 0, `"v{i}"` when 1, `TypesPoint{0.5, i}`
+/// when 2.
+#[test]
+fn fields_inside_a_variant_root_wrote() {
+    let nt = open();
+    let read = |path: &str| nt.read(path, ..).expect(path);
+    let held = |k: i32| -> Vec<usize> {
+        let mut offsets = vec![0];
+        for i in 0..6 {
+            offsets.push(offsets.last().copied().unwrap_or(0) + usize::from(i % 3 == k));
+        }
+        offsets
+    };
+    assert_eq!(
+        read("var._0"),
+        Column::Jagged {
+            offsets: held(0),
+            values: Scalars::I32(vec![0, 3])
+        }
+    );
+    let Column::List { offsets, items } = read("var._1") else {
+        unreachable!("a list")
+    };
+    assert_eq!(offsets, held(1));
+    let Column::Strings(strings) = *items else {
+        unreachable!("strings")
+    };
+    assert_eq!(strings.iter().collect::<Vec<_>>(), ["v1", "v4"]);
+    assert_eq!(
+        read("var._2.x"),
+        Column::Jagged {
+            offsets: held(2),
+            values: Scalars::F32(vec![0.5, 0.5])
+        }
+    );
+    assert_eq!(
+        read("var._2.n"),
+        Column::Jagged {
+            offsets: held(2),
+            values: Scalars::I32(vec![2, 5])
+        }
+    );
+    // From the middle.
+    assert_eq!(
+        nt.read("var._0", 2..5).expect("part"),
+        Column::Jagged {
+            offsets: vec![0, 0, 1, 1],
+            values: Scalars::I32(vec![3])
+        }
     );
 }
