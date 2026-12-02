@@ -97,19 +97,30 @@ fn members_read_as_root_wrote_them() {
         ]
     );
 
-    // Kept undecoded, whole, with their headers: a TBits member, a pointer
-    // to one, and a std::forward_list.
-    for (member, class, len) in [
-        ("fMask", "TBits", 29),
-        ("fAny", "TBits", 27),
-        ("fForward", "forward_list<int>", 22),
-    ] {
-        match m.get(member) {
-            Some(Value::Opaque { class: c, bytes }) => {
-                assert_eq!((c.as_str(), bytes.len()), (class, len), "{member}");
-            }
-            other => unreachable!("{member}: {other:?}"),
+    // A TBits member (bits 3 and 9), and a pointer to one (bit 1 of 16).
+    for (member, nbits, bytes) in [("fMask", 10, &[8, 2, 0, 0][..]), ("fAny", 16, &[2, 0][..])] {
+        let bits = object(&m, member);
+        assert_eq!(bits.class(), "TBits", "{member}");
+        assert_eq!(
+            bits.get("fNbits").and_then(Value::as_i64),
+            Some(nbits),
+            "{member}"
+        );
+        let all = bits
+            .get("fAllBits")
+            .and_then(Value::as_array)
+            .expect("fAllBits");
+        assert_eq!(
+            all.to_f64_vec(),
+            bytes.iter().map(|&b| f64::from(b)).collect::<Vec<_>>()
+        );
+    }
+    // Kept undecoded, whole, with its header: a std::forward_list.
+    match m.get("fForward") {
+        Some(Value::Opaque { class, bytes }) => {
+            assert_eq!((class.as_str(), bytes.len()), ("forward_list<int>", 22));
         }
+        other => unreachable!("fForward: {other:?}"),
     }
 
     // TLists with options, and without (no fOptions then).
@@ -134,20 +145,13 @@ fn members_read_as_root_wrote_them() {
     assert_eq!(m.get("fHalf"), Some(&Value::F32(2.5)));
     assert_eq!(m.get("fLabel").and_then(Value::as_str), Some("members"));
 
-    // Each member kept undecoded is noted where its object ends, in order.
+    // A member kept undecoded is noted where its object ends.
     let diagnostics = file.diagnostics();
-    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
-    let mut previous = 100;
-    for (d, what) in diagnostics
-        .iter()
-        .zip(["class TBits", "class TBits", "a forward_list<int>"])
-    {
-        assert_eq!(d.kind(), DiagnosticKind::Irregular);
-        assert!(d.message().contains(what), "{d:?}");
-        let at = d.offset().expect("an offset").get();
-        assert!(at > previous, "{d:?}");
-        previous = at;
-    }
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let d = &diagnostics[0];
+    assert_eq!(d.kind(), DiagnosticKind::Irregular);
+    assert!(d.message().contains("a forward_list<int>"), "{d:?}");
+    assert!(d.offset().expect("an offset").get() > 100, "{d:?}");
 }
 
 /// Classes read by hand that cannot be written yet are refused, though the

@@ -488,7 +488,7 @@ mod tests {
     use super::*;
 
     /// With `RHIZOID_BLESS=1`, rebuilds `builtin.bin` from the files ROOT
-    /// writes (`tests/cross/root_make.C`, `root_tree.C`): their descriptions,
+    /// writes (`tests/cross/root_make.C`, `root_tree.C`, `root_classes.C`): their descriptions,
     /// merged and encoded at [`BUILTIN_ORIGIN`].
     #[test]
     fn regenerate_builtin() {
@@ -506,6 +506,7 @@ mod tests {
             "root_tree.root",
             "root_ntuple.root",
             "root_user_tree.root",
+            "root_classes.root",
         ] {
             let file = crate::File::open(data.join(name)).expect("ROOT-written file");
             for info in file.streamer_infos().expect("descriptions") {
