@@ -650,13 +650,7 @@ fn members_of_enums_are_ints_where_split() {
         t.finish()
     })
     .expect_err("a class for an enum");
-    assert!(
-        matches!(
-            e.kind(),
-            rhizoid_io::ErrorKind::Unsupported | rhizoid_io::ErrorKind::InvalidInput
-        ),
-        "{e}"
-    );
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -736,4 +730,36 @@ fn collections_of_enums_are_of_ints_where_split() {
     .expect_err("ints for a class");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A collection of an enum in a split object reads as the numbers it
+/// holds: entry `e` has `e` of `kUnreadBlue` (2).
+#[test]
+fn collections_of_enums_read_as_numbers() {
+    let file = file();
+    let tree = file.tree("holders").expect("holders");
+    let colors: Vec<String> = values(&tree, "h.fColors").iter().map(show).collect();
+    assert_eq!(colors, ["[]", "[2]", "[2,2]"]);
+    let holders = values(&tree, "h.");
+    let colors = object(&holders[2]).get("fColors").map(show);
+    assert_eq!(colors.as_deref(), Some("[2,2]"));
+}
+
+/// The pair of a map that names a comparator is of its key and value.
+#[test]
+fn pairs_of_maps_with_comparators_are_named_by_key_and_value() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_hists.root");
+    let line = File::open(path)
+        .expect("open")
+        .get_dyn("line")
+        .expect("line");
+    let formula = object(line.get("fFormula").expect("fFormula"));
+    let params = formula
+        .get("fParams")
+        .and_then(Value::as_list)
+        .expect("fParams");
+    assert_eq!(params.len(), 2);
+    for pair in params {
+        assert_eq!(object(pair).class(), "pair<TString,int>");
+    }
 }

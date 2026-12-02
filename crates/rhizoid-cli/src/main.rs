@@ -6,7 +6,6 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
-use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::tree::Branch;
 use rhizoid_io::{DynObject, File, Value, WriteOptions};
@@ -411,8 +410,9 @@ fn show_rntuple(out: &mut impl Write, target: &str) -> Result<()> {
     write_rows(out, &rows)
 }
 
-/// Reads one column of a tree or an `RNTuple` over a range of entries.
-type Reader = Box<dyn Fn(&str, std::ops::Range<u64>) -> rhizoid_io::Result<Column>>;
+/// Reads one column of a tree or an `RNTuple` over a range of entries, a
+/// value an entry.
+type Reader = Box<dyn Fn(&str, std::ops::Range<u64>) -> rhizoid_io::Result<Vec<Value>>>;
 
 fn scan(
     out: &mut impl Write,
@@ -427,6 +427,8 @@ fn scan(
     let is_ntuple = file.keys().any(|k| {
         k.name() == name.split(';').next().unwrap_or_default() && k.class_name() == "ROOT::RNTuple"
     });
+    // By default the top-level ones: a split object whole, a collection's
+    // items, as values.
     let (total, names, read): (u64, Vec<String>, Reader) = if is_ntuple {
         let nt = file.rntuple(&name)?;
         let names = if branches.is_empty() {
@@ -438,28 +440,36 @@ fn scan(
         } else {
             branches
         };
-        (nt.len(), names, Box::new(move |n, r| nt.read(n, r)))
+        let len = nt.len();
+        let read = move |n: &str, r| nt.column::<Value>(n)?.read(r);
+        (len, names, Box::new(read))
     } else {
         let tree = file.tree(&name)?;
         let names = if branches.is_empty() {
-            tree.readable_branches()
+            tree.branches()
                 .iter()
+                .filter(|b| b.field_type().is_ok())
                 .map(|b| b.name().to_owned())
                 .collect()
         } else {
             branches
         };
-        (tree.len(), names, Box::new(move |n, r| tree.read(n, r)))
+        let len = tree.len();
+        let read = move |n: &str, r| tree.column::<Value>(n)?.read(r);
+        (len, names, Box::new(read))
     };
     let end = start.saturating_add(count).min(total);
     let start = start.min(end);
-    let columns: Vec<Column> = names
+    let columns: Vec<Vec<Value>> = names
         .iter()
         .map(|n| read(n, start..end))
         .collect::<rhizoid_io::Result<_>>()?;
     writeln!(out, "{:>8}  {}", "entry", names.join("  "))?;
     for (row, entry) in (start..end).enumerate() {
-        let cells: Vec<String> = columns.iter().map(|c| cell(c, row)).collect();
+        let cells: Vec<String> = columns
+            .iter()
+            .map(|c| c.get(row).map(show).unwrap_or_default())
+            .collect();
         writeln!(out, "{entry:>8}  {}", cells.join("  "))?;
     }
     Ok(())
@@ -541,21 +551,6 @@ fn members(o: &DynObject, parts: &mut Vec<String>) {
         members(base, parts);
     }
     parts.extend(o.members().map(|(n, m)| format!("{n}: {}", show(m))));
-}
-
-/// One entry of a column, as text.
-fn cell(c: &Column, i: usize) -> String {
-    match c {
-        Column::Values(a) => a.get(i).map(|v| v.to_string()).unwrap_or_default(),
-        Column::Fixed { len, values: a } => values(a, i * len..(i + 1) * len),
-        Column::Jagged { offsets, values: a } => match (offsets.get(i), offsets.get(i + 1)) {
-            (Some(&lo), Some(&hi)) => values(a, lo..hi),
-            _ => String::new(),
-        },
-        Column::Strings(s) => s.get(i).map(|s| format!("{s:?}")).unwrap_or_default(),
-        Column::Objects(v) => v.get(i).map(show).unwrap_or_default(),
-        nested => nested.get(i).as_ref().map(show).unwrap_or_default(),
-    }
 }
 
 /// Prints an object as an indented tree: bases first, then members.

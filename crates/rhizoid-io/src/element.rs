@@ -777,8 +777,7 @@ macro_rules! map_elements {
             fn to_value(&self) -> Value {
                 // An entry is a pair, as one is read.
                 let pair = |(key, value): (&K, &V)| {
-                    let entry = DynObject::new("").with("first", key.to_value());
-                    Value::Object(Box::new(entry.with("second", value.to_value())))
+                    crate::streamer::pair_value("", key.to_value(), value.to_value())
                 };
                 Value::List(self.iter().map(pair).collect())
             }

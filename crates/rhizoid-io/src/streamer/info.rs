@@ -525,6 +525,40 @@ impl StreamerElement {
         }
     }
 
+    /// The type of the items of a collection: as named, but a name of no
+    /// type rhizoid knows, that the description says is stored as a number
+    /// (an enum, `fCtype`), is that number's type.
+    fn item_type(&self, named: &str) -> String {
+        let known = Scalar::from_type_name(named).is_some()
+            || named.contains(['<', '*', ','])
+            || matches!(named, "string" | "std::string" | "TString");
+        let number = match self.ctype {
+            _ if known => None,
+            1 => Some("char"),
+            2 => Some("short"),
+            3 => Some("int"),
+            4 | 16 => Some("Long64_t"),
+            11 => Some("unsigned char"),
+            12 => Some("unsigned short"),
+            13 => Some("unsigned int"),
+            14 | 17 => Some("ULong64_t"),
+            _ => None,
+        };
+        number.unwrap_or(named).to_owned()
+    }
+
+    /// The type of a collection, as it is read: its items' as
+    /// [`item_type`](Self::item_type) says.
+    pub(crate) fn read_type(&self) -> String {
+        match &self.kind {
+            ElementKind::Stl {
+                container,
+                value_type,
+            } => format!("{container}<{value_type}>"),
+            _ => self.type_name.clone(),
+        }
+    }
+
     fn kind_of(&self) -> ElementKind {
         match self.class {
             ElementClass::Base => ElementKind::Base {
@@ -537,7 +571,7 @@ impl StreamerElement {
                     _ if t == "string" || self.type_code == 365 => ElementKind::StdString,
                     (Some(l), Some(r)) if l < r => ElementKind::Stl {
                         container: t.get(..l).unwrap_or_default().trim().to_owned(),
-                        value_type: t.get(l + 1..r).unwrap_or_default().trim().to_owned(),
+                        value_type: self.item_type(t.get(l + 1..r).unwrap_or_default().trim()),
                     },
                     _ => ElementKind::Unsupported(self.type_code),
                 }

@@ -79,7 +79,8 @@ println!("{total}");
 | a split object (`event.`) | `Value` | `Vec<Value>`: the object of each entry |
 | the count of a split collection (`tracks`) | `i32`, or `Value` | the counts, or the items of each entry |
 
-Any branch reads as `Value` too, one an entry. A branch says what to ask for:
+Any branch reads as `Value` too, one an entry; but a split object of ROOT 3's style
+(`TTree::BranchOld`), which holds nothing of its own, reads only by its sub-branches. A branch says what to ask for:
 `tree.find_branch("tracks")` shows `tracks: i32 (counts), or Value (its Track items)`.
 
 A mismatch is reported when the branch is opened, and says what the branch holds:

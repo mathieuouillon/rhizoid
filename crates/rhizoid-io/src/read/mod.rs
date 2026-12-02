@@ -48,7 +48,7 @@ use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
 use crate::ntuple::RNTuple;
-use crate::tree::{Branch, Tree};
+use crate::tree::Tree;
 
 /// Which entries to read: sorted, disjoint runs, built from ranges or entry
 /// lists and combined with [`union`](Self::union),
@@ -319,7 +319,8 @@ impl From<Vec<Range<u64>>> for EntrySelection {
 }
 
 /// Which branches to read, by name. A group (a split object) stands for
-/// its readable sub-branches. In a name, `*` stands for any letters and `?`
+/// its readable sub-branches, here; a column or a read of it reads it
+/// whole. In a name, `*` stands for any letters and `?`
 /// for one: `"Muon_*"` is every branch whose name starts with `Muon_`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Projection {
@@ -662,9 +663,7 @@ impl Readable for Tree {
             .collect()
     }
     fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation> {
-        // A split object reads whole, by its own name too.
-        let group = self.find_branch(name).is_some_and(Branch::is_group);
-        if wanted != Wanted::Own || group {
+        if wanted != Wanted::Own || self.reads_whole(name) {
             return self.objects_interpretation(name);
         }
         self.branch_or_err(name)?.interpretation().cloned()
@@ -687,8 +686,7 @@ impl Readable for Tree {
 
 impl SyncReadable for Tree {
     fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
-        let group = self.find_branch(name).is_some_and(Branch::is_group);
-        if wanted != Wanted::Own || group {
+        if wanted != Wanted::Own || self.reads_whole(name) {
             return self.read_objects(name, wanted == Wanted::Values, runs);
         }
         self.read_runs(self.branch_or_err(name)?, runs)

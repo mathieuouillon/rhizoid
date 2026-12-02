@@ -71,18 +71,19 @@ ones too: the message says which is not.
 use rhizoid_io::File;
 use rhizoid_io::ntuple::Field;
 
-fn show(field: &Field<'_>, depth: usize) {
-    let read_as = field.field_type().map_or_else(|e| e.to_string(), |ty| ty.to_string());
-    println!("{:depth$}{}: {} -> {read_as}", "", field.name(), field.type_name());
+// Each field: its path, which reads take, its C++ type, and the type to ask
+// `column` for.
+fn show(field: &Field<'_>) {
+    println!("{}: {} -> {}", field.path(), field.type_name(), field.reads_as());
     for child in field.fields() {
-        show(&child, depth + 2);
+        show(&child);
     }
 }
 
 let nt = File::open("nt.root")?.rntuple("events")?;
 println!("format {:?}, written by {}", nt.format_version(), nt.written_by());
 for field in nt.fields() {
-    show(&field, 0);
+    show(&field);
 }
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -136,8 +137,9 @@ A path reaches inside records: `"point.x"`, `"pair._1"`. A number inside a colle
 of records reads as the numbers of each entry's items: `"muons._0.pt"` is a
 `Jagged<f32>`, one slice of `pt` per entry, without decoding the other members.
 (`_0` is the name RNTuple gives a collection's item.) Strings, records and what is
-inside several collections read as lists: `"muons._0.name"` is a `Vec<String>` of a
-row, `"muons._0.hits._0.x"` a `Vec<Vec<f32>>`. An alternative of a variant (`"var._0"`,
+inside several collections read as lists, as a `Value` each entry: `"muons._0.name"`,
+a list of strings, `"muons._0.hits._0.x"` one of lists of numbers; in a row, `Vec<String>`
+and `Vec<Vec<f32>>`. An alternative of a variant (`"var._0"`,
 and what is inside it, `"var._2.x"`) has a value only in the entries that hold it: it reads
 as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` is.
 

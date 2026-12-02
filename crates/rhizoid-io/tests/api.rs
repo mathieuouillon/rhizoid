@@ -728,3 +728,43 @@ fn updates_write_only_the_directories_they_change() {
     assert_ne!(a_after, a);
     assert_eq!(c_after, c);
 }
+
+/// Numbers read as values are counted against the file's limits, as the
+/// same numbers in an `RNTuple` are.
+#[test]
+fn numbers_read_as_values_keep_to_the_limits() {
+    #[derive(Root)]
+    struct X {
+        x: f64,
+    }
+    let dir = TempDir::new("value-limits");
+    let path = dir.path("x.root");
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<X>("t")?;
+        let mut nt = f.rntuple::<X>("nt")?;
+        for _ in 0..300_000 {
+            t.fill(&X { x: 0.0 })?;
+            nt.fill(&X { x: 0.0 })?;
+        }
+        t.finish()?;
+        nt.finish()
+    })
+    .expect("write");
+    let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(1 << 18));
+    let file = tight.open(&path).expect("open");
+    let tree = file.tree("t").expect("tree");
+    let nt = file.rntuple("nt").expect("nt");
+    let tree_read = tree.column::<rhizoid_io::Value>("x").expect("x").read(..);
+    let nt_read = nt.column::<rhizoid_io::Value>("x").expect("x").read(..);
+    assert_eq!(kind(tree_read), ErrorKind::LimitExceeded);
+    assert_eq!(kind(nt_read), ErrorKind::LimitExceeded);
+    // A few read.
+    assert_eq!(
+        tree.column::<rhizoid_io::Value>("x")
+            .expect("x")
+            .read(0..10)
+            .expect("some")
+            .len(),
+        10
+    );
+}

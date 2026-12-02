@@ -673,9 +673,11 @@ impl Branch {
             return Err("missing element information".to_owned());
         };
         let plain = |header| Codec::Plain { header };
+        // A split object has no values of its own: it is read whole, as
+        // its records or a `Value`, or by its sub-branches.
         let group = || {
             Err(format!(
-                "`{}` groups {} sub-branches; read them by name",
+                "`{}` is a split object: read it whole, or its {} sub-branches",
                 self.name,
                 self.branches.len()
             ))
@@ -794,7 +796,7 @@ impl Branch {
                     0
                 }),
             ),
-            (ElementKind::Stl { .. }, false) => whole(el.type_name(), false, 0),
+            (ElementKind::Stl { .. }, false) => whole(&el.read_type(), false, 0),
             (ElementKind::Object | ElementKind::ObjectAny | ElementKind::Base { .. }, false) => {
                 let class = if matches!(el.kind(), ElementKind::Base { .. }) {
                     el.name()
@@ -820,7 +822,7 @@ impl Branch {
                 };
                 (
                     Interpretation::Objects {
-                        class: format!("{}[{count}] per element", el.type_name()),
+                        class: format!("{}[{count}] of each item", el.type_name()),
                     },
                     Codec::NestedVar {
                         scalar: fix(*scalar),
@@ -997,8 +999,7 @@ impl Branch {
     ///
     /// # Errors
     ///
-    /// `Unsupported` for branches this version cannot read, saying why, and
-    /// for those that only group others.
+    /// `Unsupported` for branches this version cannot read, saying why.
     pub fn field_type(&self) -> Result<FieldType> {
         // A split object: put together, a value.
         if self.is_group() {
@@ -1303,11 +1304,16 @@ impl Tree {
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let branch = self.branch_or_err(name)?;
         let runs = self.runs(branch, &selection.into())?;
-        // A split object reads whole: its records.
-        if branch.is_group() {
+        if self.reads_whole(name) {
             return self.read_objects(name, false, &runs);
         }
         self.read_runs(branch, &runs)
+    }
+
+    /// Whether a name is of a split object, which reads whole by it: its
+    /// records, or a `Value` each.
+    pub(crate) fn reads_whole(&self, name: &str) -> bool {
+        self.find_branch(name).is_some_and(Branch::is_group)
     }
 
     /// The tree's path in the file.

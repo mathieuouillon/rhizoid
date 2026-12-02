@@ -93,6 +93,26 @@ const NOT_IMPLEMENTED: &[&str] = &[
 /// The class of an entry of a `TMap`: a pair of two objects.
 const TMAP_PAIR: &str = "pair<TObject*,TObject*>";
 
+/// An entry of a map: a pair, of `first` and `second`, as a `std::pair`
+/// is read.
+pub(crate) fn pair_value(class: &str, first: Value, second: Value) -> Value {
+    let pair = DynObject::new(class)
+        .with("first", first)
+        .with("second", second);
+    Value::Object(Box::new(pair))
+}
+
+/// What an entry of a map is counted as: its slot, its object, its class's
+/// name and its two members, as each member of an object is.
+fn pair_cost(class: &str) -> usize {
+    size_of::<Value>()
+        + size_of::<DynObject>()
+        + class.len()
+        + 2 * size_of::<(String, Value)>()
+        + "first".len()
+        + "second".len()
+}
+
 /// The class of a `std::pair` of `args`, named as ROOT names it: `> >`
 /// at the end, not `>>`.
 fn pair_class(args: &str) -> String {
@@ -1007,16 +1027,13 @@ impl<'s> Decoder<'s> {
                 if !member_wise {
                     let n = r.read_count("map size")?;
                     let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
-                    let class = pair_class(template.args);
+                    // Of the key and the value: a comparator names no pair.
+                    let class = pair_class(template.map_args());
                     for _ in 0..n {
-                        self.spend(r, size_of::<DynObject>() + class.len())?;
+                        self.spend(r, pair_cost(&class))?;
                         let k = self.value_of(r, key, false)?;
                         let v = self.value_of(r, value, false)?;
-                        // An entry is a pair, as a std::pair is read.
-                        let pair = DynObject::new(class.as_str())
-                            .with("first", k)
-                            .with("second", v);
-                        items.push(Value::Object(Box::new(pair)));
+                        items.push(pair_value(&class, k, v));
                     }
                     return Ok(Value::List(items));
                 }
@@ -1211,14 +1228,10 @@ impl<'s> Decoder<'s> {
         // Each entry takes at least eight bytes: bound the allocation.
         let mut items = Vec::with_capacity((n.min(r.remaining() / 8)).min(ROOM));
         for _ in 0..n {
-            self.spend(r, size_of::<DynObject>() + TMAP_PAIR.len())?;
+            self.spend(r, pair_cost(TMAP_PAIR))?;
             let key = self.object_any(r)?;
             let value = self.object_any(r)?;
-            // An entry is a pair, as one of a std::map is.
-            let pair = DynObject::new(TMAP_PAIR)
-                .with("first", key)
-                .with("second", value);
-            items.push(Value::Object(Box::new(pair)));
+            items.push(pair_value(TMAP_PAIR, key, value));
         }
         frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
         obj.push_member("fName", Value::String(name));
@@ -1858,8 +1871,11 @@ mod tests {
         );
         // A map: each entry is a pair of a key and a value.
         let two = [0, 0, 0, 2, 1, 2, 3, 4];
+        assert_eq!(
+            typed("map<char,char>", false, &two),
+            2 * pair_cost("pair<char,char>")
+        );
         let pairs = 2 * (object + "pair<char,char>".len());
-        assert_eq!(typed("map<char,char>", false, &two), pairs);
         // Member by member: the keys, the values, and a pair of each.
         let mut by_member = vec![0x40, 0, 0, 16, 0x40, 9, 0, 0, 0, 0, 0, 0];
         by_member.extend_from_slice(&two);
@@ -1892,10 +1908,7 @@ mod tests {
         map[3] = u8::try_from(map.len() - 4).expect("short");
         let mut d = decoder();
         d.object(&mut RBuffer::new(&map, 0), "TMap").expect("map");
-        assert_eq!(
-            d.spent,
-            object + 4 + object + "pair<TObject*,TObject*>".len()
-        );
+        assert_eq!(d.spent, object + 4 + pair_cost(TMAP_PAIR));
     }
 
     /// An object referred to nests where it is: no deeper than any other.

@@ -18,7 +18,8 @@ use std::sync::{Arc, OnceLock};
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{
-    CppType, Decoder, MAX_DIAGNOSTICS, read_array, read_array_into, split_template, weight,
+    CppType, Decoder, MAX_DIAGNOSTICS, pair_value, read_array, read_array_into, split_template,
+    weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};
@@ -574,7 +575,7 @@ mod tests {
             // A string member holding a number.
             let n = Named::new("n", "t").to_dyn().with("fName", 3_i32);
             refused(&n, "fName");
-            // A map entry that is not a [key, value] pair.
+            // A map entry that is not a pair of a key and a value.
             let f = DynObject::new("TFormula").with("fParams", Value::List(vec![Value::I32(1)]));
             refused(&f, "fParams");
             // An array where a number is expected, and the other way round.

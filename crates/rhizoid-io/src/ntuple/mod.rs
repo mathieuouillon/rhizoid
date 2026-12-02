@@ -1121,6 +1121,10 @@ impl RNTuple {
                 scalar,
                 len: to_usize(*n)?,
             },
+            // What an item holds, a class or a type: of each item.
+            (_, Interpretation::Objects { class }) => Interpretation::Objects {
+                class: format!("{class} of each item"),
+            },
             (_, own) => Interpretation::Objects {
                 class: format!("{own} of each item"),
             },
@@ -1889,7 +1893,7 @@ pub struct Field<'a> {
 /// Its name, and the type to ask for to read it.
 impl fmt::Display for Field<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.name(), self.reads_as())
+        write!(f, "{}: {}", self.path(), self.reads_as())
     }
 }
 
