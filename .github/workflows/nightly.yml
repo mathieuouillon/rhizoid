@@ -65,6 +65,8 @@ jobs:
           # hold strings or lists, in files of their own too.
           tests="$tests --test tree_strings --test writing --test any_hist --test loops"
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
           for f in crates/rhizoid-io/tests/data/*.root; do
             # These need their dictionaries: ROOT cannot emulate the
@@ -108,6 +110,8 @@ jobs:
       - name: Coverage against ROOT, and the cases against every source
         run: |
           source root/bin/thisroot.sh
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
           export RHIZOID_ROOT=root RHIZOID_CORPUS="$PWD/corpus"
           export RHIZOID_COVERAGE_REPORT="$PWD/coverage-report.md"
           export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
@@ -230,6 +234,8 @@ jobs:
           cargo run --release --manifest-path fuzz/Cargo.toml --example differential -- \
             fuzz/corpus/write_rows differential-out 500
           source root/bin/thisroot.sh
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
           python fuzz/differential/check.py differential-out --root root
 
   # The benchmarks (crates/rhizoid-io/benches), of the last tag and of this
