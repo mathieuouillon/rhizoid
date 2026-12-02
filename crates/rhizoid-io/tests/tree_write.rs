@@ -928,7 +928,86 @@ fn names_being_written_say_whose_writer_was_dropped() {
         let d = f.mkdir("d")?;
         let e = d.tree::<One>("u").map(drop);
         assert!(e.is_ok(), "{e:?}");
+        // And of RNTuples.
+        let n = f.rntuple::<One>("n")?;
+        drop(f.rntuple::<One>("m")?);
+        let e = f.rntuple::<One>("n").map(drop).expect_err("being written");
+        assert!(!e.to_string().contains("dropped"), "{e}");
+        drop(n);
+        let e = f.rntuple::<One>("n").map(drop).expect_err("being written");
+        assert!(e.to_string().contains("dropped"), "{e}");
+        assert!(d.rntuple::<One>("m").map(drop).is_ok());
         Ok::<(), rhizoid_io::Error>(())
     })
     .expect("write");
+}
+
+/// A name taken in this session is said to be taken, with no advice to
+/// extend it, which only what the file had before can be.
+#[test]
+fn names_taken_in_this_session_are_not_to_be_extended() {
+    let path = out("taken.root");
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<One>("t")?;
+        t.fill(One { x: 1 })?;
+        t.finish()?;
+        let e = f.tree::<One>("t").map(drop).expect_err("taken");
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{e}");
+        assert!(!e.to_string().contains("if_exists"), "{e}");
+        Ok::<(), rhizoid_io::Error>(())
+    })
+    .expect("write");
+}
+
+/// An object is removed while a tree of another name is being written.
+#[test]
+fn objects_are_removed_beside_trees_being_written() {
+    let path = out("remove-beside.root");
+    rhizoid_io::create(&path, |f| {
+        f.put("n", &rhizoid_io::objects::Named::new("n", "t"))?;
+        let t = f.tree::<One>("t")?;
+        f.remove("n")?;
+        t.finish()
+    })
+    .expect("write");
+    let names: Vec<String> = File::open(&path)
+        .expect("open")
+        .keys()
+        .map(|k| k.name().to_owned())
+        .collect();
+    assert_eq!(names, ["t"]);
+}
+
+#[derive(Root, Clone)]
+#[root(class = "Versioned", version = 1)]
+struct VersionOne {
+    x: i32,
+}
+
+#[derive(Root, Clone)]
+#[root(class = "Versioned", version = 2)]
+struct VersionTwo {
+    x: i32,
+}
+
+/// Two versions of a class of one layout are both described.
+#[test]
+fn versions_of_one_layout_are_each_described() {
+    let path = out("versions.root");
+    rhizoid_io::create(&path, |f| {
+        f.put("one", &VersionOne { x: 1 })?;
+        f.put("two", &VersionTwo { x: 2 })
+    })
+    .expect("write");
+    let infos = File::open(&path)
+        .expect("open")
+        .streamer_infos()
+        .expect("infos");
+    let mut versions: Vec<i32> = infos
+        .iter()
+        .filter(|i| i.class_name() == "Versioned")
+        .map(rhizoid_io::streamer::StreamerInfo::class_version)
+        .collect();
+    versions.sort_unstable();
+    assert_eq!(versions, [1, 2]);
 }

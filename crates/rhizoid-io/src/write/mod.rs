@@ -1011,8 +1011,9 @@ impl WritableFile {
         let is_class = |name: &str| {
             let mut sets = self.sources.iter().chain(&old).map(AsRef::as_ref);
             let mut infos = self.infos.iter().chain(infos);
+            // Only a member stored as an `int` asks: one of a class is not,
+            // so what is not described here is not a class.
             !split
-                || streamer::builtin().latest(name).is_some()
                 || sets.any(|set| set.latest(name).is_some())
                 || infos.any(|i| i.class_name() == name)
         };

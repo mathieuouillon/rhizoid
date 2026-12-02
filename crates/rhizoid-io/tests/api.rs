@@ -621,3 +621,110 @@ fn tuple_rows_need_names() {
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert!(e.to_string().contains("column_names"), "{e}");
 }
+
+/// A path that ends in `/` names nothing: refused as it is, and no
+/// directory is made for it.
+#[test]
+fn paths_of_no_name_are_refused_whole() {
+    let dir = TempDir::new("no-name");
+    let path = dir.path("no-name.root");
+    rhizoid_io::create(&path, |f| {
+        let e = f.put("d/", &Named::new("n", "t")).expect_err("no name");
+        assert!(e.to_string().contains("`d/`"), "{e}");
+        f.mkdir("e")?;
+        let e = f.remove("e/").expect_err("no name");
+        assert!(e.to_string().contains("`e/`"), "{e}");
+        Ok::<(), rhizoid_io::Error>(())
+    })
+    .expect("write");
+    let names: Vec<String> = File::open(&path)
+        .expect("open")
+        .keys()
+        .map(|k| k.name().to_owned())
+        .collect();
+    assert_eq!(names, ["e"]);
+}
+
+/// Where the root directory's record is in a file rhizoid writes: after
+/// the key at fBEGIN (100), its name and its title.
+fn root_record(bytes: &[u8]) -> usize {
+    let key_len = usize::from(u16::from_be_bytes([bytes[114], bytes[115]]));
+    let name = 100 + key_len;
+    let title = name + 1 + usize::from(bytes[name]);
+    title + 1 + usize::from(bytes[title])
+}
+
+/// The key at fBEGIN says how long its object is: the name, the title and
+/// the directory's record, which is as long whatever the title.
+#[test]
+fn the_first_key_holds_what_it_says() {
+    let dir = TempDir::new("first-key");
+    let record = |title: &str| {
+        let path = dir.path(&format!("first-{}.root", title.len()));
+        WriteOptions::new()
+            .title(title)
+            .create(&path)
+            .expect("create")
+            .scope(|f| f.put("n", &Named::new("n", "t")))
+            .expect("write");
+        let bytes = std::fs::read(&path).expect("read");
+        let obj_len = u32::from_be_bytes([bytes[106], bytes[107], bytes[108], bytes[109]]);
+        let named =
+            root_record(&bytes) - 100 - usize::from(u16::from_be_bytes([bytes[114], bytes[115]]));
+        usize::try_from(obj_len).expect("small") - named
+    };
+    let short = record("t");
+    assert!(short > 0);
+    assert_eq!(record("a title of some length, longer"), short);
+}
+
+/// An update reads the root directory's record where the header says it
+/// is, and refuses a file whose record says it is elsewhere.
+#[test]
+fn records_that_say_they_are_elsewhere_are_not_updated() {
+    let dir = TempDir::new("elsewhere-record");
+    let path = dir.path("moved.root");
+    rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "t"))).expect("write");
+    let mut bytes = std::fs::read(&path).expect("read");
+    let record = root_record(&bytes);
+    let large = i16::from_be_bytes([bytes[record], bytes[record + 1]]) > 1000;
+    let seek_dir = record + 2 + 4 + 4 + 4 + 4;
+    if large {
+        bytes[seek_dir..seek_dir + 8].copy_from_slice(&101_u64.to_be_bytes());
+    } else {
+        bytes[seek_dir..seek_dir + 4].copy_from_slice(&101_u32.to_be_bytes());
+    }
+    std::fs::write(&path, &bytes).expect("write");
+    let e = rhizoid_io::update(&path, |f| f.put("m", &Named::new("m", "t"))).expect_err("moved");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    assert!(e.to_string().contains("does not say where it is"), "{e}");
+}
+
+/// An update writes again the directories it changes, and those above
+/// them, and not the others: a directory that holds only another one it
+/// does not change keeps its record as it was.
+#[test]
+fn updates_write_only_the_directories_they_change() {
+    let dir = TempDir::new("untouched");
+    let path = dir.path("dirs.root");
+    rhizoid_io::create(&path, |f| {
+        f.put("a/n", &Named::new("n", "t"))?;
+        f.put("c/d/n", &Named::new("n", "t"))
+    })
+    .expect("write");
+    let records = || {
+        let file = File::open(&path).expect("open");
+        let top = file.root();
+        (top.read_raw("a").expect("a"), top.read_raw("c").expect("c"))
+    };
+    let (a, c) = records();
+    rhizoid_io::update(&path, |f| {
+        // `c/d` is opened, and not changed.
+        f.mkdir("c/d")?;
+        f.put("a/m", &Named::new("m", "t"))
+    })
+    .expect("update");
+    let (a_after, c_after) = records();
+    assert_ne!(a_after, a);
+    assert_eq!(c_after, c);
+}

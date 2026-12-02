@@ -572,3 +572,168 @@ fn branches_read_as_they_are_listed() {
     let fpt: Vec<String> = values(&objects, "tracks.fPt").iter().map(show).collect();
     assert_eq!(fpt[2], "[2,2.5]");
 }
+
+/// `UnreadColored` of the macro, its enum member as the `int` it is.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadColored", version = 1)]
+struct Colored {
+    #[root(rename = "fId")]
+    id: i32,
+    #[root(rename = "fColor")]
+    color: i32,
+}
+
+/// The same class, with a class where the file has an enum.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadColored", version = 1)]
+struct ColoredOtherwise {
+    #[root(rename = "fId")]
+    id: i32,
+    #[root(rename = "fColor")]
+    color: Shade,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadShade", version = 1)]
+struct Shade {
+    level: i32,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct ColoredRow {
+    c: Colored,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct OtherwiseRow {
+    c: ColoredOtherwise,
+}
+
+/// A member of an enum is an `int` in a split tree, which is extended by
+/// rows of an `i32`, and not of a class.
+#[test]
+fn members_of_enums_are_ints_where_split() {
+    let dir = std::env::temp_dir().join(format!("rhizoid-enums-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("enums.root");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
+    std::fs::copy(&source, &path).expect("copy");
+    let extend = || rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+    rhizoid_io::update(&path, |f| {
+        let mut t = f.tree_with::<ColoredRow>("enums", extend())?;
+        t.fill(ColoredRow {
+            c: Colored { id: 3, color: 2 },
+        })?;
+        t.finish()
+    })
+    .expect("extended");
+    let tree = File::open(&path)
+        .expect("open")
+        .tree("enums")
+        .expect("tree");
+    assert_eq!(
+        tree.column::<i32>("c.fColor")
+            .expect("fColor")
+            .read(..)
+            .expect("read"),
+        [1, 2, 1, 2]
+    );
+
+    let e = rhizoid_io::update(&path, |f| {
+        let mut t = f.tree_with::<OtherwiseRow>("enums", extend())?;
+        t.fill(OtherwiseRow {
+            c: ColoredOtherwise {
+                id: 4,
+                color: Shade { level: 1 },
+            },
+        })?;
+        t.finish()
+    })
+    .expect_err("a class for an enum");
+    assert!(
+        matches!(
+            e.kind(),
+            rhizoid_io::ErrorKind::Unsupported | rhizoid_io::ErrorKind::InvalidInput
+        ),
+        "{e}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadHue", version = 1)]
+struct Hue {
+    #[root(rename = "fLevel")]
+    level: i32,
+}
+
+/// `UnreadHolder` of the macro: collections of an enum, as ints, and of a
+/// class.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadHolder", version = 1)]
+struct Holder {
+    #[root(rename = "fColors")]
+    colors: Vec<i32>,
+    #[root(rename = "fHues")]
+    hues: Vec<Hue>,
+}
+
+/// The same class, with ints where the file has a class.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadHolder", version = 1)]
+struct HolderOtherwise {
+    #[root(rename = "fColors")]
+    colors: Vec<i32>,
+    #[root(rename = "fHues")]
+    hues: Vec<i32>,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct HolderRow {
+    h: Holder,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct HolderOtherwiseRow {
+    h: HolderOtherwise,
+}
+
+/// In a split tree, a collection of an enum is one of ints; a collection
+/// of a class the file describes is not one of ints. New trees of the
+/// file's class, in the file, are compared with its layout.
+#[test]
+fn collections_of_enums_are_of_ints_where_split() {
+    let dir = std::env::temp_dir().join(format!("rhizoid-holders-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("holders.root");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
+    std::fs::copy(&source, &path).expect("copy");
+    rhizoid_io::update(&path, |f| {
+        let mut t = f.tree::<HolderRow>("same")?;
+        t.fill(HolderRow {
+            h: Holder {
+                colors: vec![1, 2],
+                hues: vec![Hue { level: 3 }],
+            },
+        })?;
+        t.finish()
+    })
+    .expect("the file's layout");
+    let tree = File::open(&path).expect("open").tree("same").expect("tree");
+    assert_eq!(tree.len(), 1);
+
+    let e = rhizoid_io::update(&path, |f| {
+        let mut t = f.tree::<HolderOtherwiseRow>("otherwise")?;
+        t.fill(HolderOtherwiseRow {
+            h: HolderOtherwise {
+                colors: vec![1],
+                hues: vec![2],
+            },
+        })?;
+        t.finish()
+    })
+    .expect_err("ints for a class");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}

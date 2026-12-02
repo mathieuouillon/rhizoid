@@ -114,7 +114,37 @@ public:
    ClassDef(UnreadBox, 1)
 };
 
+// A class with a member of an enum, which ROOT stores as an int.
+enum UnreadColor { kUnreadRed = 1, kUnreadBlue = 2 };
+
+class UnreadColored {
+public:
+   Int_t fId = 0;
+   UnreadColor fColor = kUnreadRed;
+   ClassDef(UnreadColored, 1)
+};
+
+// Collections of an enum and of a class, whose names a layout compares.
+class UnreadHue {
+public:
+   Int_t fLevel = 0;
+   ClassDef(UnreadHue, 1)
+};
+
+class UnreadHolder {
+public:
+   std::vector<UnreadColor> fColors;
+   std::vector<UnreadHue> fHues;
+   ClassDef(UnreadHolder, 1)
+};
+
 #ifdef __ROOTCLING__
+#pragma link C++ class UnreadHue + ;
+#pragma link C++ class UnreadHolder + ;
+#pragma link C++ class std::vector<UnreadColor> + ;
+#pragma link C++ class std::vector<UnreadHue> + ;
+#pragma link C++ enum UnreadColor + ;
+#pragma link C++ class UnreadColored + ;
 #pragma link C++ class UnreadBox + ;
 #pragma link C++ class std::pair<std::string, std::vector<double>> + ;
 #pragma link C++ class UnreadHit + ;
@@ -374,6 +404,29 @@ void elsewhere(const char *path)
    t.Write();
 }
 
+// A split tree of a class with a member of an enum.
+void enums()
+{
+   UnreadColored c, *pc = &c;
+   TTree t("enums", "a member of an enum");
+   t.Branch("c.", &pc, 32000, 99);
+   for (int e = 0; e < 3; ++e) {
+      c.fId = e;
+      c.fColor = e % 2 ? kUnreadBlue : kUnreadRed;
+      t.Fill();
+   }
+   t.Write();
+   UnreadHolder h, *ph = &h;
+   TTree u("holders", "collections of an enum and of a class");
+   u.Branch("h.", &ph, 32000, 99);
+   for (int e = 0; e < 3; ++e) {
+      h.fColors.assign(e, kUnreadBlue);
+      h.fHues.assign(e, UnreadHue());
+      u.Fill();
+   }
+   u.Write();
+}
+
 void root_unread(const char *path)
 {
    TFile f(path, "RECREATE", "", 0);
@@ -382,6 +435,7 @@ void root_unread(const char *path)
    maps();
    outside_counts();
    old_styles();
+   enums();
    // From the file's own directory, which the other file is named in.
    TString cwd = gSystem->WorkingDirectory();
    gSystem->ChangeDirectory(gSystem->GetDirName(path));
