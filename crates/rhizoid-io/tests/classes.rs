@@ -138,3 +138,83 @@ fn root_classes_read_without_their_descriptions() {
     assert!(!stored.iter().any(|i| i.class_name() == "TLorentzVector"));
     check(&file);
 }
+
+/// A fixed array of pointers (`TNamed* fNamed[3]`, as ALICE's
+/// `AliESDRun::fPHOSMatrix[5]`), the second null
+/// (`tests/cross/root_pointer_arrays.C`): every pointer, then what follows.
+#[test]
+fn arrays_of_pointers_are_each_pointer() {
+    let file = open("root_pointer_arrays");
+    let names = |o: &DynObject| -> Vec<Option<String>> {
+        o.get("fNamed")
+            .and_then(Value::as_list)
+            .expect("fNamed")
+            .iter()
+            .map(|v| {
+                v.as_object()
+                    .and_then(|n| n.str("fName").ok())
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    let want = [Some("a".to_owned()), None, Some("c".to_owned())];
+    let arrays = file.get_dyn("arrays").expect("arrays");
+    assert_eq!(names(&arrays), want);
+    assert_eq!(arrays.get("fAfter").and_then(Value::as_i64), Some(42));
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    let tree = file.tree("t").expect("tree");
+    let rows = tree
+        .column::<Value>("arrays")
+        .expect("arrays")
+        .read(..)
+        .expect("read");
+    for (row, after) in rows.iter().zip([100, 101]) {
+        let row = row.as_object().expect("an object");
+        assert_eq!(names(row), want);
+        assert_eq!(row.get("fAfter").and_then(Value::as_i64), Some(after));
+    }
+}
+
+/// An object with an array of pointers, read and written again, in a copy
+/// of the file that describes its class: the same object.
+#[test]
+fn arrays_of_pointers_are_written_back() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_pointer_arrays.root");
+    let copy = std::env::temp_dir().join(format!(
+        "rhizoid-pointer-arrays-{}.root",
+        std::process::id()
+    ));
+    std::fs::copy(&fixture, &copy).expect("copy");
+    let arrays = open("root_pointer_arrays")
+        .get_dyn("arrays")
+        .expect("arrays");
+    rhizoid_io::update(&copy, |f| f.put("again", &arrays)).expect("put");
+    let again = File::open(&copy)
+        .expect("reopen")
+        .get_dyn("again")
+        .expect("again");
+    std::fs::remove_file(&copy).expect("remove");
+    assert_eq!(again, arrays);
+}
+
+/// Symmetric matrices of 3 by 3, of doubles and of floats
+/// (`tests/cross/root_symmetric.C`): their triangles, unfolded.
+#[test]
+fn symmetric_matrices_are_whole() {
+    let file = open("root_symmetric");
+    let elements = |name: &str| array(&file.get_dyn(name).expect(name), "fElements");
+    let full = [11.0, 12.0, 13.0, 12.0, 22.0, 23.0, 13.0, 23.0, 33.0];
+    assert_eq!(elements("d"), full);
+    assert_eq!(elements("f"), full.map(|v| -v - 0.5));
+    assert_eq!(file.get_dyn("f").expect("f").class(), "TMatrixTSym<float>");
+    // Each of its own type.
+    let scalars = |name: &str| {
+        let m = file.get_dyn(name).expect(name);
+        let a = m
+            .get("fElements")
+            .and_then(Value::as_array)
+            .expect("fElements");
+        a.type_name()
+    };
+    assert_eq!((scalars("d"), scalars("f")), ("f64", "f32"));
+}

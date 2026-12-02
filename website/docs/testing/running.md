@@ -19,6 +19,9 @@ mode, HTTP and XRootD against servers the tests start.
 | `RHIZOID_ORACLE_PYTHON` | a Python with `uproot numpy awkward lz4 zstandard xxhash` | uproot cross-checks |
 | `RHIZOID_ROOT` | a `root` executable, 6.26 or later | ROOT cross-checks |
 | `RHIZOID_CORPUS` | a directory of `.root` files | corpus tests |
+| `RHIZOID_CORPUS_LIST` | a list of remote files, as `tools/real-files.txt` | corpus tests on real files, where they are (features `http`, `xrootd`; uproot with `fsspec-xrootd xrootd`) |
+| `RHIZOID_ORACLE_MEMORY_MB` | megabytes | the most memory uproot may take for a branch (with `psutil`); past it, the branch is one uproot cannot read |
+| `RHIZOID_CORPUS_ENTRIES` | a number (200) | how many entries of each branch the corpus tests compare |
 | `RHIZOID_UI` | `1` | compile-fail tests (stable toolchain) |
 | `RHIZOID_XROOTD_NETWORK` | `1` | reading a CMS Open Data file from `eospublic.cern.ch` |
 | `RHIZOID_XROOTD_SERVER` | a URL of a directory with the fixtures | a real XRootD server |
@@ -32,6 +35,18 @@ export RHIZOID_ROOT=root
 python3 tests/cross/fetch_corpus.py corpus     # about 44 MB
 export RHIZOID_CORPUS="$PWD/corpus"
 cargo test --workspace --all-features
+```
+
+## Real files
+
+The files of `tools/real-files.txt`, value by value against uproot, where
+they are, over XRootD; uproot abandons a branch past 3 GB, as some LHCb
+branches take it:
+
+```bash
+export RHIZOID_CORPUS_LIST="$PWD/tools/real-files.txt" RHIZOID_ORACLE_MEMORY_MB=3000
+export RHIZOID_CORPUS_ENTRIES=20     # what uproot reads of every branch is held at once
+cargo test --release -p rhizoid-io --features http,xrootd --test corpus
 ```
 
 ## One thing

@@ -769,3 +769,46 @@ fn pairs_of_maps_with_comparators_are_named_by_key_and_value() {
         assert_eq!(object(pair).class(), "pair<TString,int>");
     }
 }
+
+/// What each branch says it reads as: a split object whole or by its
+/// sub-branches, the count of a split collection or its items, a
+/// collection of pointers whole.
+#[test]
+fn branches_say_how_they_read() {
+    let file = file();
+    let reads = |tree: &str, branch: &str| {
+        file.tree(tree)
+            .expect(tree)
+            .find_branch(branch)
+            .expect(branch)
+            .reads_as()
+    };
+    assert_eq!(
+        reads("boxes_split", "box"),
+        "Value (UnreadBox), or its 18 sub-branches"
+    );
+    assert_eq!(
+        reads("boxes_split", "fPair"),
+        "Value, or its 2 sub-branches"
+    );
+    assert_eq!(
+        reads("objects", "tracks"),
+        "i32 (counts), or Value (its UnreadTrack items)"
+    );
+    assert_eq!(
+        reads("old_styles", "pointers"),
+        "Value (vector<UnreadHit*>)"
+    );
+    assert_eq!(reads("old_styles", "fSize"), "i32");
+    let user =
+        File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_user_tree.root"))
+            .expect("open");
+    let tree = user.tree("t").expect("t");
+    let reads = |b: &str| tree.find_branch(b).expect(b).reads_as();
+    assert_eq!(reads("event."), "Value (UserEvent), or its 16 sub-branches");
+    assert_eq!(reads("event.fHit"), "Value, or its 3 sub-branches");
+    assert_eq!(reads("event.TNamed"), "Value, or its 3 sub-branches");
+    // A member of a split object reads as itself.
+    assert_eq!(reads("event.fRun"), "i32");
+    assert_eq!(reads("event.fP[4]"), "[f64; 4]");
+}

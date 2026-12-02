@@ -16,7 +16,8 @@
 #   parts (hours for a large change: too slow for a pull request);
 # - timings: `cargo build --timings` for rhizoid-io (an alert, not a gate);
 # - survey: every branch of real experiment files on CERN Open Data, no
-#   more refused or kept undecoded than tools/real-files.txt allows.
+#   more refused or kept undecoded than tools/real-files.txt allows, and
+#   their values the same as uproot reads (tests/corpus.rs).
 name: nightly
 
 on:
@@ -267,7 +268,7 @@ jobs:
   # read of them must not grow (examples/survey.rs).
   survey:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -278,13 +279,32 @@ jobs:
         run: |
           cargo run --release -p rhizoid-io --features http,xrootd --example survey -- \
             --list tools/real-files.txt | tee survey.txt
+      - uses: actions/setup-python@v7
+        if: always()
+        with:
+          python-version: "3.12"
+      # uproot reads the same files over XRootD; psutil lets the script
+      # abandon a branch that takes uproot past its memory.
+      - run: python -m pip install uproot==5.7.8 awkward==2.15.1 numpy lz4 zstandard xxhash fsspec-xrootd xrootd psutil
+        if: always()
+      - name: Compare their values with uproot's
+        if: always()
+        shell: bash
+        run: |
+          export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          export RHIZOID_CORPUS_LIST="$PWD/tools/real-files.txt" RHIZOID_ORACLE_MEMORY_MB=3000
+          export RHIZOID_CORPUS_ENTRIES=20
+          export RHIZOID_CORPUS_REPORT="$PWD/real-files-report.md"
+          cargo test --release -p rhizoid-io --features http,xrootd --test corpus
       - name: Summary
         if: always()
         shell: bash
         run: |
-          [ -f survey.txt ] || exit 0
-          { echo '```'; grep -E '^###|branches:|WORSE|better|cannot|::warning' survey.txt || true; echo '```'; } \
-            >> "$GITHUB_STEP_SUMMARY"
+          if [ -f survey.txt ]; then
+            { echo '```'; grep -E '^###|branches:|WORSE|better|cannot|::warning' survey.txt || true; echo '```'; } \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f real-files-report.md ]; then cat real-files-report.md >> "$GITHUB_STEP_SUMMARY"; fi
 
   timings:
     runs-on: ubuntu-latest

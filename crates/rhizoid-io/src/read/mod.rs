@@ -1359,6 +1359,24 @@ impl<H: SyncReadable> FusedIterator for Reader<H> {}
 mod tests {
     use super::*;
 
+    /// A selection made of one with a range going backwards is refused,
+    /// whatever it is combined with, on either side.
+    #[test]
+    #[expect(
+        clippy::reversed_empty_ranges,
+        reason = "a range going backwards is the point"
+    )]
+    fn backward_ranges_spoil_what_they_combine_with() {
+        let bad = EntrySelection::from_ranges([5..3]);
+        let good = EntrySelection::from_ranges([0..2]);
+        for (a, b) in [(&bad, &good), (&good, &bad)] {
+            for combined in [a.union(b), a.intersect(b), a.and_then(b)] {
+                assert!(combined.resolve(10).is_err(), "{combined:?}");
+            }
+        }
+        assert!(good.union(&good).resolve(10).is_ok());
+    }
+
     fn runs(s: &EntrySelection, total: u64) -> Vec<Range<u64>> {
         s.resolve(total).expect("resolve")
     }

@@ -1072,13 +1072,15 @@ impl RNTuple {
         let m = &self.inner.model;
         let mut id = f.id;
         let mut via = Vec::new();
-        loop {
+        // Up to the field at the top, no further than fields nest.
+        for _ in 0..=MAX_DEPTH {
             let parent = m
                 .fields
                 .get(usize::try_from(id).unwrap_or(usize::MAX))
                 .map_or(id, |r| r.parent);
             if parent == id {
-                break;
+                via.reverse();
+                return Ok(Target { id: f.id, via });
             }
             match m.kind_of(parent) {
                 Kind::Record { .. } | Kind::Transparent { .. } => {}
@@ -1106,8 +1108,7 @@ impl RNTuple {
             }
             id = parent;
         }
-        via.reverse();
-        Ok(Target { id: f.id, via })
+        Err(Error::malformed(format!("`{path}` is nested too deep")))
     }
 
     fn interpretation_at(&self, target: &Target) -> Result<Interpretation> {

@@ -499,7 +499,7 @@ impl StreamerElement {
         let Ok(len) = u32::try_from(self.array_length) else {
             return kind;
         };
-        if len < 2 && !offset {
+        if len <= 1 && !offset {
             return kind;
         }
         // A collection, of a class of no `TObject` (kAny), is its type's.
@@ -514,6 +514,7 @@ impl StreamerElement {
         match kind {
             ElementKind::Object
             | ElementKind::ObjectAny
+            | ElementKind::ObjectPointer
             | ElementKind::TString
             | ElementKind::StdString
             | ElementKind::Stl { .. } => ElementKind::Array {
@@ -961,6 +962,24 @@ impl StreamerElement {
         Self::blank(kind, 2, name, code, size, class).done()
     }
 
+    /// A member streamed by its class's own streamer (`kStreamer`, 500), as
+    /// ATLAS's containers that describe themselves as collections.
+    #[cfg(test)]
+    pub(crate) fn new_streamed(name: &str, class: &str) -> Self {
+        Self::blank(ElementClass::ObjectAny, 2, name, 500, 8, class).done()
+    }
+
+    /// A fixed array of `TString`s (`TString fX[len]`), as ROOT describes
+    /// one: `kOffsetL + kTString`.
+    #[cfg(test)]
+    pub(crate) fn new_tstring_array(name: &str, len: i32) -> Self {
+        let mut e = Self::blank(ElementClass::String, 2, name, 85, 24 * len, "TString");
+        e.array_length = len;
+        e.array_dim = 1;
+        e.max_index[0] = len;
+        e.done()
+    }
+
     /// The member's size in memory, as described.
     pub(crate) fn size(&self) -> i32 {
         self.size
@@ -1221,13 +1240,20 @@ impl StreamerInfo {
     /// The classes this one needs: its bases and the classes of its object
     /// and pointer members.
     pub(crate) fn dependencies(&self) -> impl Iterator<Item = &str> {
-        self.elements.iter().filter_map(|e| match e.kind {
-            ElementKind::Base { .. } => Some(e.name()),
-            ElementKind::Object
-            | ElementKind::ObjectAny
-            | ElementKind::ObjectPointer
-            | ElementKind::Loop { .. } => Some(e.class_name()),
-            _ => None,
+        self.elements.iter().filter_map(|e| {
+            // An array of objects or pointers depends on their class.
+            let kind = match &e.kind {
+                ElementKind::Array { item, .. } => item.as_ref(),
+                kind => kind,
+            };
+            match kind {
+                ElementKind::Base { .. } => Some(e.name()),
+                ElementKind::Object
+                | ElementKind::ObjectAny
+                | ElementKind::ObjectPointer
+                | ElementKind::Loop { .. } => Some(e.class_name()),
+                _ => None,
+            }
         })
     }
 
@@ -1638,6 +1664,41 @@ mod tests {
         ] {
             assert_eq!(read(known, 3), known);
         }
+    }
+
+    /// An object member with an array length of 2 or more is an array of
+    /// them; of 1, the object alone.
+    #[test]
+    fn arrays_of_objects_start_at_two() {
+        let objects = |len: i32| {
+            let mut e =
+                StreamerElement::blank(ElementClass::Object, 2, "fV", 61, 40 * len, "TVector3");
+            e.array_length = len;
+            e.array_dim = 1;
+            e.max_index[0] = len;
+            e.done().kind().clone()
+        };
+        assert!(
+            matches!(objects(2), ElementKind::Array { len: 2, .. }),
+            "{:?}",
+            objects(2)
+        );
+        assert_eq!(objects(1), ElementKind::Object);
+    }
+
+    /// A member's type says the length of its array, or what counts it.
+    #[test]
+    fn full_types_say_their_length() {
+        assert_eq!(
+            StreamerElement::new_scalar("fX", Scalar::I32).full_type(),
+            "int"
+        );
+        let fixed = |n| StreamerElement::new_fixed_array("fX", Scalar::I32, n).full_type();
+        assert_eq!(fixed(3), "int[3]");
+        assert_eq!(fixed(2), "int[2]");
+        assert_eq!(fixed(1), "int");
+        let counted = StreamerElement::new_var_array("fX", Scalar::I32, "fN", "Holder", 1);
+        assert_eq!(counted.full_type(), "int*[fN]");
     }
 
     /// Those ROOT 6.40 writes before the pairs of a collection.

@@ -1262,6 +1262,9 @@ impl<'s> Decoder<'s> {
                 self.stl(r, container, value_type, false)
             }
             ElementKind::Object | ElementKind::ObjectAny => self.object_value(r, el.class_name()),
+            // `T* fX[n]`: a pointer each, behind its class tag, null ones too
+            // (ALICE's `AliESDRun::fPHOSMatrix`).
+            ElementKind::ObjectPointer => self.object_any(r),
             other => Err(Error::unsupported(format!(
                 "arrays of members of kind {other:?}"
             ))),
@@ -1319,8 +1322,7 @@ impl<'s> Decoder<'s> {
             )));
         }
         // The triangle is in the buffer: what it unfolds to is bounded by it.
-        let triangle = rows * (rows + 1) / 2;
-        if triangle.saturating_mul(scalar.size()) > r.remaining() {
+        if triangle(rows).saturating_mul(scalar.size()) > r.remaining() {
             return Err(Error::unexpected_eof("the triangle of a symmetric matrix"));
         }
         self.spend(r, elements.saturating_mul(scalar.size()))?;
@@ -1873,6 +1875,11 @@ fn name_references(obj: &mut DynObject, placeholder: &[u8], name: &[u8]) {
     }
 }
 
+/// How many elements the upper triangle of an `n` by `n` matrix has.
+fn triangle(n: usize) -> usize {
+    n * (n + 1) / 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1901,6 +1908,27 @@ mod tests {
         assert!(d.info("TNamed", 9).is_none());
         assert!(d.info("TNamed", 0).is_some());
         assert!(d.info("TNamed", -1).is_some());
+    }
+
+    /// A `TBits` is read by its own streamer, which refuses more bits than
+    /// its bytes hold; its description alone would not.
+    #[test]
+    fn bits_past_their_bytes_are_refused() {
+        let mut body = vec![0, 1]; // the version
+        body.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0]); // TObject
+        body.extend_from_slice(&100_u32.to_be_bytes()); // fNbits
+        body.extend_from_slice(&1_u32.to_be_bytes()); // fNbytes
+        body.extend_from_slice(&[1, 0xff]); // fAllBits
+        let mut bytes = (0x4000_0000_u32 | u32::try_from(body.len()).expect("small"))
+            .to_be_bytes()
+            .to_vec();
+        bytes.extend_from_slice(&body);
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        let e = d
+            .object(&mut RBuffer::new(&bytes, 0), "TBits")
+            .expect_err("100 bits in a byte");
+        assert!(e.to_string().contains("100 bits in 1 bytes"), "{e}");
     }
 
     /// Only the references holding this object's placeholder are named:
@@ -2072,6 +2100,44 @@ mod tests {
         let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
         let v = d.value_of_type(&mut RBuffer::new(&unknown, 0), "Container_v1", true);
         assert!(matches!(v, Ok(Value::Opaque { .. })), "{v:?}");
+        // The items say their class from version 8 of a collection streamed
+        // member by member, behind a byte count: not before, not otherwise.
+        let items = |version: [u8; 2], counted: bool| {
+            let mut b = bytes.clone();
+            b[4..6].copy_from_slice(&version);
+            if !counted {
+                b.drain(..4);
+            }
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Reposition);
+            let v = d.value_of_type(&mut RBuffer::new(&b, 0), "Container_v1", true);
+            matches!(v, Ok(Value::List(_)))
+        };
+        // A member of a class streamed by its own streamer (kStreamer) is
+        // read so too: its items, not bytes kept.
+        let mut holder_set = vec![StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![StreamerElement::new_streamed("fItems", "Container_v1")],
+            |_, _| None,
+        )];
+        holder_set.extend(set.iter().map(|i| (**i).clone()));
+        let holder_set = StreamerSet::new(holder_set);
+        let mut holder = vec![0x40, 0, 0, 0, 0, 1];
+        holder.extend_from_slice(&bytes);
+        holder[3] = u8::try_from(holder.len() - 4).expect("short");
+        let mut d = Decoder::new(&holder_set, super::super::builtin(), OnMismatch::Fail);
+        let o = d
+            .object(&mut RBuffer::new(&holder, 0), "Holder")
+            .expect("holder");
+        assert!(
+            matches!(o.get("fItems"), Some(Value::List(l)) if l.len() == 2),
+            "{o:?}"
+        );
+        assert!(items([0x40, 8], true));
+        assert!(!items([0x40, 7], true));
+        assert!(!items([0, 9], true));
+        assert!(!items([0x40, 9], false));
     }
 
     /// A class of a template the file describes (`ElementLink<…>`) is an
@@ -2240,6 +2306,67 @@ mod tests {
         assert!(d.object_members(&mut r, "Thing", 11).is_err());
     }
 
+    /// A symmetric matrix as ROOT writes it (`tests/cross/root_symmetric.C`):
+    /// its triangle, unfolded, whatever follows it. One cut short, or not
+    /// square, is refused.
+    #[test]
+    fn symmetric_matrices_unfold_their_triangle() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_symmetric.root"
+        );
+        let file = crate::File::open(path).expect("open");
+        let key = file
+            .root()
+            .raw_keys()
+            .iter()
+            .find(|k| k.name == "d")
+            .cloned();
+        let key = key.expect("d");
+        let data = file.read_object(&key, "d").expect("bytes");
+        let set = file.streamer_set().expect("descriptions");
+        let decode = |bytes: &[u8]| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            d.object(&mut RBuffer::new(bytes, 0), "TMatrixTSym<double>")
+        };
+        let mut longer = data.clone();
+        longer.extend_from_slice(&[0; 64]);
+        let m = decode(&longer).expect("a matrix");
+        let elements = m
+            .get("fElements")
+            .and_then(Value::as_array)
+            .map(Scalars::to_f64_vec);
+        let full = [11.0, 12.0, 13.0, 12.0, 22.0, 23.0, 13.0, 23.0, 33.0];
+        assert_eq!(elements.as_deref(), Some(&full[..]));
+        assert!(decode(&data[..data.len() - 8]).is_err());
+        // 1 by 9: as many elements, but not square.
+        let dims = [0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9];
+        let at = data
+            .windows(dims.len())
+            .position(|w| w == dims)
+            .expect("dimensions");
+        let mut flat = data.clone();
+        flat[at + 3] = 1;
+        flat[at + 7] = 9;
+        let e = decode(&flat).expect_err("not square").to_string();
+        assert!(e.contains("of 1 by 9 with 9 elements"), "{e}");
+        // 20000 by 20000: a triangle the buffer does not hold, refused
+        // before anything is taken for its elements.
+        let mut large = data.clone();
+        large[at..at + 4].copy_from_slice(&20_000_u32.to_be_bytes());
+        large[at + 4..at + 8].copy_from_slice(&20_000_u32.to_be_bytes());
+        large[at + 16..at + 20].copy_from_slice(&400_000_000_u32.to_be_bytes());
+        let e = decode(&large).expect_err("too large");
+        assert_eq!(e.kind(), ErrorKind::UnexpectedEof, "{e}");
+        // 0 by 0: read or refused, without overflowing.
+        let mut none = data.clone();
+        none[at..at + 20].fill(0);
+        let _ = decode(&none);
+        assert_eq!(triangle(0), 0);
+        assert_eq!(triangle(1), 1);
+        assert_eq!(triangle(3), 6);
+    }
+
     /// What each kind of value is counted as, to the byte.
     #[test]
     fn what_is_decoded_is_counted() {
@@ -2358,21 +2485,31 @@ mod tests {
     /// elements take time for the one or the other, not both.
     #[test]
     fn long_types_are_parsed_once() {
-        let none = StreamerSet::default();
-        let long = "int,".repeat(50_000);
-        let t = format!("vector<vector<map<{long}int>>>");
-        let n = 200_000_u32;
-        let mut bytes = n.to_be_bytes().to_vec();
-        bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
-        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
-        let start = std::time::Instant::now();
-        let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
-        assert_eq!(
-            v.expect("read").as_list().map(<[Value]>::len),
-            Some(200_000)
-        );
-        // 40 GB of names otherwise.
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        // In a thread, waited for 20 s at most: 40 GB of names otherwise,
+        // which would take minutes to fail.
+        let (sent, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let none = StreamerSet::default();
+            let long = "int,".repeat(50_000);
+            let t = format!("vector<vector<map<{long}int>>>");
+            let n = 200_000_u32;
+            let mut bytes = n.to_be_bytes().to_vec();
+            bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
+            let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
+        });
+        // A thread left parsing would take the memory of the tests after it.
+        let v = read.recv_timeout(std::time::Duration::from_secs(20));
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = v {
+            #[expect(clippy::print_stderr, reason = "why the tests stop")]
+            {
+                eprintln!("long_types_are_parsed_once: not read within 20 s");
+            }
+            std::process::abort();
+        }
+        let v = v.expect("the reading thread panicked");
+        assert_eq!(v.expect("read"), Some(200_000));
     }
 
     /// Objects take their class's name each: a file that makes it long,
