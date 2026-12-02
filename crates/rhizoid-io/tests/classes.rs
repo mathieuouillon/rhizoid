@@ -196,3 +196,25 @@ fn arrays_of_pointers_are_written_back() {
     std::fs::remove_file(&copy).expect("remove");
     assert_eq!(again, arrays);
 }
+
+/// Symmetric matrices of 3 by 3, of doubles and of floats
+/// (`tests/cross/root_symmetric.C`): their triangles, unfolded.
+#[test]
+fn symmetric_matrices_are_whole() {
+    let file = open("root_symmetric");
+    let elements = |name: &str| array(&file.get_dyn(name).expect(name), "fElements");
+    let full = [11.0, 12.0, 13.0, 12.0, 22.0, 23.0, 13.0, 23.0, 33.0];
+    assert_eq!(elements("d"), full);
+    assert_eq!(elements("f"), full.map(|v| -v - 0.5));
+    assert_eq!(file.get_dyn("f").expect("f").class(), "TMatrixTSym<float>");
+    // Each of its own type.
+    let scalars = |name: &str| {
+        let m = file.get_dyn(name).expect(name);
+        let a = m
+            .get("fElements")
+            .and_then(Value::as_array)
+            .expect("fElements");
+        a.type_name()
+    };
+    assert_eq!((scalars("d"), scalars("f")), ("f64", "f32"));
+}
