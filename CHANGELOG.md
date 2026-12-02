@@ -93,6 +93,18 @@ Reading:
 - A column of pointers to an abstract class did not read if one was null.
 - Opening a tree whose object holds baskets or an index no longer reports a
   diagnostic.
+- A collection of a class the file does not describe was refused, or kept
+  undecoded, even with no items (CMS MiniAOD: `vector<reco::PFCandidate>` in a
+  `pat::Jet`).
+- A pointer to a class of a template (`BaseHolder<reco::Track>*`) was read as
+  a collection.
+- Enums in collections, or as the keys of maps
+  (`vector<trigger::TriggerObjectType>`), were refused. They read as numbers.
+- A split object was refused where its class has members that I/O rules add
+  (CMSSW's L1T `BXVector`s); its member branches read.
+- A whole object of a class of a template (a `pair`, LHCb's `KeyedContainer`)
+  did not read: it was read as if it had a header.
+- A whole `pair` did not read at a version its description does not have.
 
 Messages:
 

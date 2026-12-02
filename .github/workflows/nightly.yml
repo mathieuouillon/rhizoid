@@ -14,7 +14,9 @@
 # - crash: the update crash harness in release mode;
 # - mutants: the lines changed since the last release, mutated, in eight
 #   parts (hours for a large change: too slow for a pull request);
-# - timings: `cargo build --timings` for rhizoid-io (an alert, not a gate).
+# - timings: `cargo build --timings` for rhizoid-io (an alert, not a gate);
+# - survey: every branch of real experiment files on CERN Open Data, no
+#   more refused or kept undecoded than tools/real-files.txt allows.
 name: nightly
 
 on:
@@ -259,6 +261,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release -p rhizoid-io --test crash --test update
+
+  # Real files, over XRootD from eospublic.cern.ch: what rhizoid cannot
+  # read of them must not grow (examples/survey.rs).
+  survey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p rhizoid-io --features http,xrootd --example survey
+      - name: Read every branch of the files the list names
+        shell: bash
+        run: |
+          cargo run --release -p rhizoid-io --features http,xrootd --example survey -- \
+            --list tools/real-files.txt | tee survey.txt
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          [ -f survey.txt ] || exit 0
+          { echo '```'; grep -E '^###|branches:|WORSE|better|cannot|::warning' survey.txt || true; echo '```'; } \
+            >> "$GITHUB_STEP_SUMMARY"
 
   timings:
     runs-on: ubuntu-latest

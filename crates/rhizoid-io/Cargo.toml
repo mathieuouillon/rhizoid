@@ -110,5 +110,9 @@ required-features = ["async"]
 name = "remote"
 required-features = ["http", "xrootd"]
 
+[[example]]
+name = "survey"
+required-features = ["http", "xrootd"]
+
 [lints]
 workspace = true

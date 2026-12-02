@@ -18,8 +18,8 @@ use std::sync::{Arc, OnceLock};
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{
-    CppType, Decoder, MAX_DIAGNOSTICS, pair_value, read_array, read_array_into, split_template,
-    weight,
+    CppType, Decoder, MAX_DIAGNOSTICS, names_collection, pair_value, read_array, read_array_into,
+    split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};

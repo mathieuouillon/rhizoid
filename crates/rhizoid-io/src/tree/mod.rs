@@ -699,21 +699,19 @@ impl Branch {
                 e.class_name, e.class_version
             )
         })?;
-        // `fID` counts the members of the description the writer had in
-        // memory, where I/O rules may add members the file's description
-        // lacks (CMSSW's `reco::ParticleState`): the member of the
-        // branch's name, at `fID` if it is there.
-        let member = self.name.rsplit('.').next().unwrap_or(&self.name);
-        let member = member.split('[').next().unwrap_or(member);
-        let at_id = usize::try_from(e.id)
-            .ok()
-            .and_then(|i| info.elements().get(i));
-        let el = at_id
-            .filter(|el| el.name() == member)
-            .or_else(|| info.elements().iter().find(|el| el.name() == member))
-            .or(at_id)
+        let el = self
+            .member_in(e, &info)
             .ok_or_else(|| format!("class {} has no member {}", e.class_name, e.id))?;
         self.interpret_member(e, el)
+    }
+
+    /// The member of its owner's description this branch holds.
+    fn member_in<'i>(
+        &self,
+        e: &ElementInfo,
+        info: &'i StreamerInfo,
+    ) -> Option<&'i streamer::StreamerElement> {
+        member_named(&self.name, e.id, info)
     }
 
     /// An object of a class derived from `TObject`, whole (`TBranchObject`).
@@ -830,12 +828,13 @@ impl Branch {
                     },
                 )
             }
+            // A collection of enums reads as one of their numbers.
             (ElementKind::Stl { .. } | ElementKind::StdString | ElementKind::TString, true) => (
                 Interpretation::Objects {
-                    class: format!("{} of each item", el.type_name()),
+                    class: format!("{} of each item", el.read_type()),
                 },
                 Codec::Elements {
-                    item: el.type_name().to_owned(),
+                    item: el.read_type(),
                 },
             ),
             (kind, _) => {
@@ -1819,7 +1818,9 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
         );
     }
     let class = t.to_owned();
-    if streamer::split_template(t).is_some() {
+    // A class of a template (a pair, `KeyedContainer<…>`) is stored
+    // without its header, as other classes are.
+    if streamer::names_collection(t) {
         (
             Interpretation::Objects {
                 class: class.clone(),
@@ -1842,6 +1843,28 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
             Codec::Members { class, version },
         )
     }
+}
+
+/// The member of `info` the branch `name` holds, at `id`.
+///
+/// `fID` counts the members of the description the writer had in memory,
+/// where I/O rules may add members the file's description lacks (CMSSW's
+/// `reco::ParticleState`): the member of the branch's name, at `fID` if it
+/// is there.
+fn member_named<'i>(
+    name: &str,
+    id: i32,
+    info: &'i StreamerInfo,
+) -> Option<&'i streamer::StreamerElement> {
+    let member = name.rsplit('.').next().unwrap_or(name);
+    let member = member.split('[').next().unwrap_or(member);
+    let at_id = usize::try_from(id)
+        .ok()
+        .and_then(|i| info.elements().get(i));
+    at_id
+        .filter(|el| el.name() == member)
+        .or_else(|| info.elements().iter().find(|el| el.name() == member))
+        .or(at_id)
 }
 
 /// Accumulates the entries of several baskets into one column.
@@ -2452,6 +2475,11 @@ fn decode_entry(
         Codec::Members { class, version } => {
             match decoder.undescribed_collection(&mut reader, class)? {
                 Some(items) => items,
+                // A class of a template that is not described: kept
+                // undecoded, behind its first header, as a collection is.
+                None if !decoder.describes(class) && streamer::split_template(class).is_some() => {
+                    decoder.value_of(&mut reader, &streamer::CppType::parse(class), true)?
+                }
                 None => Value::Object(Box::new(decoder.object_members(
                     &mut reader,
                     class,
@@ -2708,6 +2736,42 @@ pub(crate) fn fuzz_basket(data: &[u8]) {
 mod tests {
     use super::*;
 
+    /// A member found by its branch's name where `fID` counts members the
+    /// file's description lacks, and by `fID` where the name is not one.
+    #[test]
+    fn members_are_found_by_name_then_by_id() {
+        let elements = vec![
+            streamer::StreamerElement::new_scalar("fA", Scalar::I32),
+            streamer::StreamerElement::new_scalar("fB", Scalar::F64),
+        ];
+        let info = StreamerInfo::new_class(9, "State", 1, elements, |_, _| None);
+        let name =
+            |branch: &str, id| member_named(branch, id, &info).map(|el| el.name().to_owned());
+        // `fID` 3: the writer had two members more.
+        assert_eq!(name("obj.data_.m_state.fB", 3).as_deref(), Some("fB"));
+        assert_eq!(name("obj.data_.m_state.fA[2]", 1).as_deref(), Some("fA"));
+        assert_eq!(name("obj.renamed", 1).as_deref(), Some("fB"));
+        assert_eq!(name("obj.renamed", 3), None);
+    }
+
+    /// A whole object of a class of a template is its members, as one of
+    /// any class is; a collection has its own header.
+    #[test]
+    fn whole_objects_of_templates_are_their_members() {
+        for class in [
+            "pair<edm::Hash<1>,edm::ParameterSetBlob>",
+            "KeyedContainer<A,B<C> >",
+        ] {
+            let (_, codec) = whole(class, false, 11);
+            assert!(
+                matches!(codec, Codec::Members { version: 11, .. }),
+                "{class}"
+            );
+        }
+        let (_, codec) = whole("map<int,Thing>", false, 6);
+        assert!(matches!(codec, Codec::Typed(_)));
+    }
+
     /// Counts from another branch that the entry's bytes do not bear out.
     #[test]
     fn outside_counts_are_borne_out_by_the_entry() {
@@ -2851,5 +2915,56 @@ mod tests {
                 "{scalar:?}"
             );
         }
+    }
+
+    /// A whole object of a class of a template the file does not describe
+    /// is kept undecoded; one it describes is its members, and one of a
+    /// class of no template, undescribed, is refused.
+    #[test]
+    fn undescribed_classes_of_templates_are_kept_undecoded() {
+        let pair = StreamerInfo::new_class(
+            9,
+            "pair<int,int>",
+            1,
+            vec![
+                streamer::StreamerElement::new_scalar("first", Scalar::I32),
+                streamer::StreamerElement::new_scalar("second", Scalar::I32),
+            ],
+            |_, _| None,
+        );
+        let mut cx = DecodeCx {
+            set: Arc::new(StreamerSet::new(vec![pair])),
+            on_mismatch: OnMismatch::Fail,
+            diagnostics: Vec::new(),
+            counts: VecDeque::new(),
+            outside: HashMap::new(),
+            left: 1000,
+        };
+        let mut entry = |class: &str, data: &[u8]| {
+            let basket = basket::Basket {
+                entries: 1,
+                offsets: Some(vec![0, data.len()]),
+                data: data.to_vec().into(),
+                entry_size: 0,
+                uncompressed: data.len(),
+                key_len: 0,
+            };
+            let codec = Codec::Members {
+                class: class.to_owned(),
+                version: 1,
+            };
+            decode_entry(&basket, 0, &codec, None, &mut cx)
+        };
+        // A byte count and a version, then what is kept.
+        let v = entry("KeyedContainer<A,B>", &[0x40, 0, 0, 6, 0, 1, 0, 0, 0, 7]);
+        assert!(matches!(v, Ok(Value::Opaque { .. })), "{v:?}");
+        // Two ints, with no header.
+        let v = entry("pair<int,int>", &[0, 0, 0, 1, 0, 0, 0, 2]).expect("pair");
+        let second = v
+            .as_object()
+            .and_then(|p| p.get("second"))
+            .and_then(Value::as_i64);
+        assert_eq!(second, Some(2));
+        assert!(entry("Thing", &[0x40, 0, 0, 6, 0, 1, 0, 0, 0, 7]).is_err());
     }
 }
