@@ -137,7 +137,10 @@ impl ReadOptions {
             }
             at_path("open", path, e)
         })?;
-        File::from_arc(Arc::new(f), self).map_err(|e| e.with_context(Context::file(path)))
+        let file =
+            File::from_arc(Arc::new(f), self).map_err(|e| e.with_context(Context::file(path)))?;
+        let _ = file.inner.location.set(path.to_string_lossy().into_owned());
+        Ok(file)
     }
 
     /// Opens any [`ReadAt`] source with these options, as
@@ -167,11 +170,13 @@ impl ReadOptions {
             "http" | "https" => crate::io::HttpSource::open(url)
                 .map_err(Error::from)
                 .and_then(|source| self.open_source(source))
+                .map(|file| file.at(url))
                 .context(Context::File(url.to_owned())),
             #[cfg(feature = "xrootd")]
             "root" | "xroot" | "roots" | "xroots" => crate::io::XrootdSource::open(url)
                 .map_err(Error::from)
                 .and_then(|source| self.open_source(source))
+                .map(|file| file.at(url))
                 .context(Context::File(url.to_owned())),
             #[cfg(not(feature = "http"))]
             "http" | "https" => Err(Error::unsupported(
@@ -306,6 +311,8 @@ struct Inner {
     options: ReadOptions,
     diagnostics: Mutex<Vec<Diagnostic>>,
     streamers: OnceLock<Arc<StreamerSet>>,
+    /// The path or URL it was opened from, if it was.
+    location: OnceLock<String>,
 }
 
 impl fmt::Debug for File {
@@ -422,6 +429,7 @@ impl File {
                 options,
                 diagnostics: Mutex::new(diagnostics),
                 streamers: OnceLock::new(),
+                location: OnceLock::new(),
             }),
         })
     }
@@ -485,6 +493,41 @@ impl File {
             inner: Arc::clone(&self.inner),
             source,
         }
+    }
+
+    /// The same file, noted as opened from `location`.
+    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    fn at(self, location: &str) -> Self {
+        let _ = self.inner.location.set(location.to_owned());
+        self
+    }
+
+    /// The file `name` next to this one, opened with its options: as named
+    /// if it is a URL or an absolute path, else in this file's directory.
+    ///
+    /// `Unsupported` for a file opened from a source, which is nowhere.
+    pub(crate) fn beside(&self, name: &str) -> Result<File> {
+        let here = self
+            .inner
+            .location
+            .get()
+            .map(String::as_str)
+            .ok_or_else(|| {
+                Error::unsupported(format!(
+                    "`{name}` is next to this file, which was not opened by a path or a URL"
+                ))
+            })?;
+        let options = self.inner.options.clone();
+        let remote = |s: &str| s.contains("://");
+        if remote(name) || Path::new(name).is_absolute() {
+            return open_any(options, name);
+        }
+        if remote(here) {
+            let base = here.rsplit_once('/').map_or(here, |(dir, _)| dir);
+            return open_any(options, &format!("{base}/{name}"));
+        }
+        let path = Path::new(here).parent().unwrap_or(Path::new("")).join(name);
+        options.open(path)
     }
 
     pub(crate) fn max_object_bytes(&self) -> u64 {
@@ -1311,6 +1354,15 @@ impl fmt::Display for KeyInfo<'_> {
             self.title()
         )
     }
+}
+
+/// Opens a path or, with a remote feature, a URL.
+fn open_any(options: ReadOptions, location: &str) -> Result<File> {
+    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    if location.contains("://") {
+        return options.open_url(location);
+    }
+    options.open(location)
 }
 
 #[cfg(test)]

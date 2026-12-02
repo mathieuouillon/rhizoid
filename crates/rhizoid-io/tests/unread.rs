@@ -391,3 +391,69 @@ fn collections_of_pointers() {
         .expect("first");
     assert_eq!(show(&late[0]), "[]");
 }
+
+/// A branch whose baskets ROOT wrote to another file, next to the tree's
+/// (`TBranch::SetFile`): read from it, wholly, in part and in batches.
+#[test]
+fn baskets_in_another_file() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread_elsewhere.root");
+    let file = File::open(path).expect("open");
+    let tree = file.tree("elsewhere").expect("elsewhere");
+    let x = tree.column::<i32>("x").expect("x");
+    let want: Vec<i32> = (0..1000).map(|e| 3 * e - 7).collect();
+    assert_eq!(x.read(..).expect("x"), want);
+    assert_eq!(x.read(500..600).expect("part"), want[500..600]);
+    let y = tree.column::<f64>("y").expect("y").read(..).expect("y");
+    assert_eq!(y, (0..1000).map(|e| 0.5 * f64::from(e)).collect::<Vec<_>>());
+    let mut n = 0;
+    for batch in tree
+        .reader()
+        .batch_size(rhizoid_io::read::BatchSize::Entries(
+            std::num::NonZeroU64::new(77).expect("some"),
+        ))
+        .build()
+        .expect("reader")
+    {
+        let batch = batch.expect("batch");
+        let start = n;
+        n += batch.len();
+        let x = batch.column("x").expect("x");
+        assert_eq!(x, &Column::Values(Scalars::I32(want[start..n].to_vec())));
+    }
+    assert_eq!(n, 1000);
+}
+
+/// A file opened from its bytes is nowhere: what is next to it is not
+/// found. Nor is a file that is not there.
+#[test]
+fn baskets_in_another_file_that_is_not_found() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread_elsewhere.root");
+    let bytes = std::fs::read(&source).expect("read");
+    let file = File::from_source(bytes).expect("open");
+    let tree = file.tree("elsewhere").expect("elsewhere");
+    let e = tree.read("x", ..).expect_err("nowhere");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+    assert!(
+        e.to_string().contains("root_unread_elsewhere_baskets.root"),
+        "{e}"
+    );
+    assert!(tree.read("y", ..).is_ok());
+
+    let dir = std::env::temp_dir().join(format!("rhizoid-alone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let alone = dir.join("root_unread_elsewhere.root");
+    std::fs::copy(&source, &alone).expect("copy");
+    let file = File::open(&alone).expect("open");
+    let e = file
+        .tree("elsewhere")
+        .expect("tree")
+        .read("x", ..)
+        .expect_err("not there");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Io, "{e}");
+    assert!(
+        e.to_string().contains("root_unread_elsewhere_baskets.root"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

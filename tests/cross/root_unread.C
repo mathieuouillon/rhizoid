@@ -11,6 +11,7 @@
 #include <TNamed.h>
 #include <TObject.h>
 #include <TString.h>
+#include <TSystem.h>
 #include <TTree.h>
 
 #include <array>
@@ -309,6 +310,32 @@ void old_styles()
       delete p;
 }
 
+// A branch whose baskets ROOT writes to another file (TBranch::SetFile),
+// named relative to the tree's: `<path>_elsewhere.root`, whose branch `x`
+// is in `<path>_elsewhere_baskets.root` next to it. A file of its own, as
+// `compact` refuses it.
+void elsewhere(const char *path)
+{
+   TString name = gSystem->BaseName(path);
+   name.ReplaceAll(".root", "_elsewhere.root");
+   TString other = name;
+   other.ReplaceAll(".root", "_baskets.root");
+   TFile f(name, "RECREATE", "", 0);
+   Int_t x;
+   Double_t y;
+   TTree t("elsewhere", "a branch with its baskets in another file");
+   // Small baskets, so that some are written, and not kept in the tree.
+   t.Branch("x", &x, "x/I", 1000)->SetFile(other);
+   t.Branch("y", &y, "y/D");
+   for (int e = 0; e < 1000; ++e) {
+      x = 3 * e - 7;
+      y = 0.5 * e;
+      t.Fill();
+   }
+   f.cd();
+   t.Write();
+}
+
 void root_unread(const char *path)
 {
    TFile f(path, "RECREATE", "", 0);
@@ -317,4 +344,9 @@ void root_unread(const char *path)
    maps();
    outside_counts();
    old_styles();
+   // From the file's own directory, which the other file is named in.
+   TString cwd = gSystem->WorkingDirectory();
+   gSystem->ChangeDirectory(gSystem->GetDirName(path));
+   elsewhere(path);
+   gSystem->ChangeDirectory(cwd);
 }

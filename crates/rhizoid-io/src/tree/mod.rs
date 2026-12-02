@@ -37,7 +37,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
@@ -75,6 +75,8 @@ struct Inner {
     stats: Stats,
     /// Where each branch is, by name: a path of indices.
     names: OnceLock<HashMap<String, Vec<usize>>>,
+    /// The other files branches keep their baskets in, opened.
+    beside: std::sync::Mutex<HashMap<String, File>>,
 }
 
 /// A tree read beside another, entry for entry (`TTree::AddFriend`): where
@@ -272,6 +274,8 @@ pub struct Branch {
     element: Option<ElementInfo>,
     /// The class of the objects of a `TBranchObject`.
     object_class: Option<String>,
+    /// The file its baskets are in, if not the tree's (`TBranch::SetFile`).
+    file_name: Option<String>,
     interpretation: core::result::Result<Interpretation, String>,
     codec: Codec,
     /// Whether its entries before its first basket hold nothing: of the
@@ -591,6 +595,9 @@ impl Branch {
                     "TBranchSTL" => Some(obj.str("fContName")?.to_owned()),
                     _ => None,
                 },
+                file_name: Some(obj.str("fFileName").unwrap_or_default())
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned),
                 interpretation: Err("not resolved".to_owned()),
                 codec: Codec::Plain { header: 0 },
                 empty_before: false,
@@ -1078,6 +1085,7 @@ impl Tree {
                 index,
                 stats: Stats::default(),
                 names: OnceLock::new(),
+                beside: std::sync::Mutex::default(),
             }),
         })
     }
@@ -1142,6 +1150,10 @@ impl Tree {
     pub(crate) fn plan(&self, branch: &Branch, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         let mut out = Vec::new();
         let mut add = |b: &Branch| {
+            // Those in another file are read from it, when they are.
+            if b.file_name.is_some() {
+                return;
+            }
             for bk in &b.baskets {
                 if let Loc::Disk { seek, bytes } = bk.loc
                     && runs
@@ -1370,7 +1382,7 @@ impl Tree {
                     .any(|r| r.start < b.entries.end && r.end > b.entries.start)
             };
             let baskets: Vec<&BasketRef> = branch.baskets.iter().filter(|b| touches(b)).collect();
-            let mut records = self.fetch(&baskets)?;
+            let mut records = self.fetch(&self.file_of(branch)?, &baskets)?;
             let mut cx = DecodeCx {
                 set: if matches!(
                     branch.codec,
@@ -1526,7 +1538,36 @@ impl Tree {
     /// Fetches the records of the baskets on disk, in one vector read. They
     /// are decoded one at a time ([`decode_one`](Self::decode_one)), so
     /// only one basket's decompressed bytes are alive at once.
-    fn fetch(&self, baskets: &[&BasketRef]) -> Result<std::vec::IntoIter<bytes::Bytes>> {
+    /// The file a branch's baskets are in: the tree's, or another.
+    fn file_of(&self, branch: &Branch) -> Result<File> {
+        match &branch.file_name {
+            Some(name) => self
+                .beside(name)
+                .context(Context::Column(branch.name.clone())),
+            None => Ok(self.file.clone()),
+        }
+    }
+
+    /// The file `name` that a branch keeps its baskets in, opened once.
+    fn beside(&self, name: &str) -> Result<File> {
+        let mut opened = self
+            .inner
+            .beside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(file) = opened.get(name) {
+            return Ok(file.clone());
+        }
+        let file = self.file.beside(name)?;
+        opened.insert(name.to_owned(), file.clone());
+        Ok(file)
+    }
+
+    fn fetch(
+        &self,
+        file: &File,
+        baskets: &[&BasketRef],
+    ) -> Result<std::vec::IntoIter<bytes::Bytes>> {
         let ranges: Vec<Range<FileOffset>> = baskets
             .iter()
             .filter_map(|b| match b.loc {
@@ -1541,7 +1582,7 @@ impl Tree {
         let records = if ranges.is_empty() {
             Vec::new()
         } else {
-            self.file.source().read_ranges(&ranges)?
+            file.source().read_ranges(&ranges)?
         };
         self.inner.stats.requests.fetch_add(1, Ordering::Relaxed);
         Ok(records.into_iter())
