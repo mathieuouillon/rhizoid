@@ -150,6 +150,23 @@ mod tests {
         super::nested_ntuple(&[]);
     }
 
+    /// What the fuzzer found slow (seconds where milliseconds will do): a
+    /// vector of empty maps whose type has a name of 60 000 characters,
+    /// named again for each of them. The bound leaves room for slow
+    /// runners: it took more than 10 s.
+    #[test]
+    fn a_slow_nested_input_is_quick() {
+        let empty_maps: &[u8] = &[
+            0xd5, 0x00, 0xc7, 0x7d, 0x94, 0xca, 0xca, 0xca, 0x27, 0xca, 0x27, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0xbd, 0x55, 0x6b, 0x97, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x37, 0xbd, 0x55, 0x6b, 0x97, 0xd5, 0x41, 0xf5, 0x71, 0xc7,
+        ];
+        let start = std::time::Instant::now();
+        super::nested_objects(empty_maps);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
     /// The match finder's target, on every run: bytes of little and of
     /// much repetition, at the level their first byte picks.
     #[test]

@@ -107,9 +107,9 @@ impl Tree {
         let column = match &b.element {
             Some(e) if matches!(e.kind, 3 | 4) => self.collection(b, runs, &set)?,
             Some(_) if b.is_group() => self.assemble(b, runs, &set)?,
-            // As values, within the file's limits as the others.
-            _ if values => self.read_values(b, runs)?,
-            _ => return self.read_runs(b, runs),
+            // Any other branch as it reads (as values, within the file's
+            // limits as the others).
+            _ => self.read_runs(b, runs)?,
         };
         if values {
             let budget = budget_of(self.file.read_budget());
@@ -520,6 +520,16 @@ mod tests {
             .read_objects("event.fRun", false, runs)
             .expect("a member");
         assert_eq!(read, tree.read("event.fRun", 1..3).expect("read"));
+        // It reads as it does alone, as records too.
+        let branch = tree.find_branch("event.fRun").expect("branch");
+        let own = branch.interpretation().expect("own").clone();
+        assert_eq!(
+            tree.objects_interpretation("event.fRun").expect("records"),
+            own
+        );
+        let values = tree.read_objects("event.fRun", true, runs).expect("values");
+        assert_eq!(values.len(), 2);
+        assert!(matches!(values, Column::Objects(_)));
     }
 
     /// Members of a collection have values for each item, as many as their

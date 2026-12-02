@@ -644,4 +644,62 @@ mod tests {
             (PathBuf::from(r"C:\x\f.root"), "dir".into())
         );
     }
+
+    fn fixture(name: &str) -> File {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../rhizoid-io/tests/data")
+            .join(name);
+        File::open(path).expect("fixture")
+    }
+
+    /// Columns are as wide as their widest cell: the first two to the left,
+    /// the others to the right, and the last as it is.
+    #[test]
+    fn rows_are_aligned_by_column() {
+        let rows = [
+            ["a", "bb", "ccc", "last"].map(str::to_owned),
+            ["aaaa", "b", "c", "x"].map(str::to_owned),
+        ];
+        let mut out = Vec::new();
+        write_rows(&mut out, &rows).expect("write");
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            "a     bb  ccc  last\naaaa  b     c  x\n"
+        );
+    }
+
+    /// A sub-branch is indented under its branch.
+    #[test]
+    fn sub_branches_are_indented() {
+        let tree = fixture("root_user_tree.root").tree("t").expect("tree");
+        let b = tree
+            .branches()
+            .iter()
+            .find(|b| !b.branches().is_empty())
+            .expect("a split branch");
+        let mut rows = Vec::new();
+        describe(&mut rows, b, 0);
+        assert!(!rows[0][0].starts_with(' '));
+        assert!(
+            rows[1][0].starts_with("  ") && !rows[1][0].starts_with("   "),
+            "{}",
+            rows[1][0]
+        );
+    }
+
+    /// Fields deeper than `MAX_DEPTH` are not listed.
+    #[test]
+    fn fields_are_listed_to_a_depth() {
+        let nt = fixture("root_ntuple_types.root")
+            .rntuple("nt")
+            .expect("rntuple");
+        let f = nt
+            .fields()
+            .into_iter()
+            .find(|f| f.fields().into_iter().any(|sub| !sub.fields().is_empty()))
+            .expect("a field of fields of fields");
+        let mut rows = Vec::new();
+        describe_field(&mut rows, &f, MAX_DEPTH - 1);
+        assert_eq!(rows.len(), 1 + f.fields().len());
+    }
 }

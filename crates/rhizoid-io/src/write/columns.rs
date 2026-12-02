@@ -261,12 +261,13 @@ impl<'a> ColumnWriter<'a> {
     /// written); I/O errors writing a cluster.
     pub fn write_columns(&mut self, columns: &[&Column]) -> Result<()> {
         let written = self.append(columns);
+        // An error says the key it is of.
         match &self.state {
-            Some(state) if written.is_err() => {
+            Some(state) => {
                 let (dir, name) = state.place();
                 self.target.with(|f| f.of_key(dir, name, written))
             }
-            _ => written,
+            None => written,
         }
     }
 

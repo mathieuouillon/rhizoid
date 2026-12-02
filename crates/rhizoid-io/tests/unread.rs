@@ -418,6 +418,12 @@ fn collections_of_pointers() {
     let hits = values(&tree, "pointers.UnreadHit");
     assert_eq!(hits.len(), 5);
     assert_eq!(show(&hits[0]), "[]");
+    // And a member of it: entry `e` has the energies of its hits.
+    let energies: Vec<String> = values(&tree, "pointers.UnreadHit.fE")
+        .iter()
+        .map(show)
+        .collect();
+    assert_eq!(energies, ["[]", "[]", "[0,0.25]", "[]", "[0]"]);
 }
 
 /// A branch whose baskets ROOT wrote to another file, next to the tree's

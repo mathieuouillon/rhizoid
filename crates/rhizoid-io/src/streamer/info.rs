@@ -1581,8 +1581,62 @@ mod tests {
             ("vector<A<int>*>", "vector<A<int>>"),
             ("vector<size_t>", "vector<int>"),
             ("Hit", "Other"),
+            // A collection and a class of a template are not the same.
+            ("vector<int>", "Box<int>"),
+            ("map<int,int>", "Box<int,int>"),
         ] {
             assert!(!same(a, b), "{a} {b}");
+        }
+    }
+
+    /// Two members are laid out alike only with the same kind and type: a
+    /// `kObject` member is neither a `kAny` one of the same class nor one
+    /// of another class.
+    #[test]
+    fn members_are_alike_by_kind_and_type() {
+        let info =
+            |el: StreamerElement| StreamerInfo::new_class(9, "Holder", 1, vec![el], |_, _| None);
+        let is_class = |_: &str| true;
+        let object = info(StreamerElement::new_object("fX", "Hit", 8, true));
+        let any = info(StreamerElement::new_object("fX", "Hit", 8, false));
+        let other = info(StreamerElement::new_object("fX", "Other", 8, true));
+        assert!(object.is_laid_out_as(&object, &is_class));
+        assert!(!object.is_laid_out_as(&any, &is_class));
+        assert!(!object.is_laid_out_as(&other, &is_class));
+    }
+
+    /// The items of a collection of a name rhizoid does not know, that the
+    /// description stores as a number (`fCtype`), are that number; a known
+    /// name is read as named, whatever `fCtype` says.
+    #[test]
+    fn items_stored_as_numbers_are_those_numbers() {
+        let read = |t: &str, ctype| StreamerElement::new_stl("f", t, 24, (1, ctype)).read_type();
+        for (ctype, number) in [
+            (1, "char"),
+            (2, "short"),
+            (3, "int"),
+            (4, "Long64_t"),
+            (16, "Long64_t"),
+            (11, "unsigned char"),
+            (12, "unsigned short"),
+            (13, "unsigned int"),
+            (14, "ULong64_t"),
+            (17, "ULong64_t"),
+        ] {
+            assert_eq!(
+                read("vector<ns::E>", ctype),
+                format!("vector<{number}>"),
+                "{ctype}"
+            );
+        }
+        assert_eq!(read("vector<ns::E>", 61), "vector<ns::E>");
+        for known in [
+            "vector<float>",
+            "vector<Hit*>",
+            "vector<string>",
+            "vector<vector<E> >",
+        ] {
+            assert_eq!(read(known, 3), known);
         }
     }
 

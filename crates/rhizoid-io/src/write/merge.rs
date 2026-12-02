@@ -782,3 +782,59 @@ pub(crate) fn twice(
     merge.add(file)?;
     merge.finish()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::stored::items;
+
+    /// A branch joined with another holds the baskets of both, the second
+    /// ones' entries after the first's, and their table ends at all the
+    /// entries.
+    #[test]
+    fn basket_tables_end_at_all_the_entries() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let tree = File::open(path).expect("open").get_dyn("t").expect("tree");
+        let branch = items(&tree, "fBranches")
+            .iter()
+            .find_map(Value::as_object)
+            .expect("a branch");
+        let entries = int(branch, "fEntries");
+        let n = stored_baskets(branch).expect("baskets").len();
+        let mut joined = branch.clone();
+        join_baskets(&mut joined, branch, entries).expect("join");
+        assert_eq!(
+            int(&joined, "fWriteBasket"),
+            i64::try_from(2 * n).expect("small")
+        );
+        let starts = ints(&joined, "fBasketEntry");
+        assert_eq!(starts.get(2 * n), Some(&(2 * entries)));
+        assert_eq!(starts.get(n), Some(&entries));
+        // A slot for each basket, and one more, none of them in memory.
+        assert_eq!(items(&joined, "fBaskets").len(), 2 * n + 1);
+    }
+
+    /// Branches of no baskets joined have none, and no end to their table,
+    /// whatever entries they say they have.
+    #[test]
+    fn branches_of_no_baskets_join_to_none() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let tree = File::open(path).expect("open").get_dyn("t").expect("tree");
+        let mut empty = items(&tree, "fBranches")
+            .iter()
+            .find_map(Value::as_object)
+            .expect("a branch")
+            .clone();
+        empty
+            .set("fWriteBasket", 0_i32)
+            .set("fEntries", 3_i64)
+            .set("fBasketBytes", Scalars::I32(Vec::new()))
+            .set("fBasketEntry", Scalars::I64(Vec::new()))
+            .set("fBasketSeek", Scalars::I64(Vec::new()));
+        let mut joined = empty.clone();
+        join_baskets(&mut joined, &empty, 3).expect("join");
+        assert_eq!(int(&joined, "fWriteBasket"), 0);
+        assert!(ints(&joined, "fBasketEntry").iter().all(|&e| e == 0));
+        assert_eq!(items(&joined, "fBaskets").len(), 0);
+    }
+}

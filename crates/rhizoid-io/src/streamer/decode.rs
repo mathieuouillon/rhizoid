@@ -990,6 +990,9 @@ impl<'s> Decoder<'s> {
         t: &Template<'t>,
         stl: i16,
     ) -> Result<(CppType<'t>, ItemClass)> {
+        // Its items' type is worked out from its name, however many items
+        // it has: that costs as long as the name is long, empty or not.
+        self.spend(r, t.args.len())?;
         let item = if t.is_map() {
             CppType::Template(Template::parse("pair", t.map_args(), 0))
         } else {
@@ -1147,6 +1150,12 @@ impl<'s> Decoder<'s> {
                 // `TFormula::fParams`): the size, then key, value, key, …
                 if !member_wise {
                     let n = r.read_count("map size")?;
+                    // Its type is named only for its entries, whose cost is
+                    // counted: an empty map of a long name, many times, is
+                    // not to take as long as that many names.
+                    if n == 0 {
+                        return Ok(Value::List(Vec::new()));
+                    }
                     let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
                     // Of the key and the value: a comparator names no pair.
                     let class = pair_class(template.map_args());
@@ -2049,6 +2058,13 @@ mod tests {
                 .collect();
             assert_eq!(xs, [7, 8], "{class}");
         }
+        // A `DataVector` not streamed member by member is not read as one
+        // that is: it is kept undecoded.
+        let mut object_wise = bytes.clone();
+        object_wise[4] = 0;
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let v = d.value_of_type(&mut RBuffer::new(&object_wise, 0), "DataVector<Item>", true);
+        assert!(matches!(v, Ok(Value::Opaque { .. })), "{v:?}");
         // A checksum that names nothing: an object of that class, which is
         // not described, as before.
         let mut unknown = bytes.clone();
@@ -2122,6 +2138,20 @@ mod tests {
         let mut r = RBuffer::new(&bytes, 0);
         let v = d.value_of_type(&mut r, "vector<vector<int> >", true);
         assert!(!matches!(v, Ok(Value::List(_))), "{v:?}");
+    }
+
+    /// Naming the items of a collection streamed member by member is
+    /// counted, as long as their type's name is: many empty collections of
+    /// a long name are not read for free.
+    #[test]
+    fn naming_items_is_counted() {
+        let set = StreamerSet::new(Vec::new());
+        let name = format!("vector<C{}>", "x".repeat(1000));
+        let bytes = [0x40, 0, 0, 8, 0x40, 9, 0, 3, 0, 0, 0, 0];
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &name, true);
+        assert_eq!(v.expect("empty").as_list().map(<[Value]>::len), Some(0));
+        assert!(d.spent >= 1000, "{}", d.spent);
     }
 
     /// A pointer to a template is a pointer, and a class in a template a
@@ -2235,21 +2265,34 @@ mod tests {
             typed("vector<string>", false, &[0, 0, 0, 2, 0, 0]),
             2 * value
         );
-        // A map: each entry is a pair of a key and a value.
+        // A map: each entry is a pair of a key and a value, counted as its
+        // slot, its object, its class's name and its two named members.
+        assert_eq!(
+            pair_cost("pair<char,char>"),
+            value + object + "pair<char,char>".len() + 2 * member + "first".len() + "second".len()
+        );
         let two = [0, 0, 0, 2, 1, 2, 3, 4];
         assert_eq!(
             typed("map<char,char>", false, &two),
             2 * pair_cost("pair<char,char>")
         );
         let pairs = 2 * (object + "pair<char,char>".len());
-        // Member by member: the keys, the values, and a pair of each.
+        // Member by member: the name of the items, the keys, the values, and
+        // a pair of each.
+        let named = "char,char".len();
         let mut by_member = vec![0x40, 0, 0, 16, 0x40, 9, 0, 0, 0, 0, 0, 0];
         by_member.extend_from_slice(&two);
-        assert_eq!(typed("map<char,char>", true, &by_member), 4 * value + pairs);
+        assert_eq!(
+            typed("map<char,char>", true, &by_member),
+            named + 4 * value + pairs
+        );
         // Earlier versions do not say what version their items are of.
         let mut earlier = vec![0x40, 0, 0, 10, 0x40, 7];
         earlier.extend_from_slice(&two);
-        assert_eq!(typed("map<char,char>", true, &earlier), 4 * value + pairs);
+        assert_eq!(
+            typed("map<char,char>", true, &earlier),
+            named + 4 * value + pairs
+        );
         // What is not read is kept, under its name.
         let kept = [0x40, 0, 0, 3, 0, 9, 7];
         assert_eq!(typed("queue<int>", true, &kept), 5 + 3);
