@@ -422,6 +422,9 @@ enum Codec {
     /// collection: a header, but for `TString`s, then those of the elements
     /// back to back.
     Elements { item: String },
+    /// A pointer, a member of each element of a split collection: those of
+    /// the elements back to back, each a class tag and the object, or null.
+    ElementPointers,
 }
 
 /// A leaf of a branch: the type of its values.
@@ -693,6 +696,9 @@ impl Branch {
     ) -> core::result::Result<(Interpretation, Codec), String> {
         let plain = |header| Codec::Plain { header };
         let in_collection = matches!(e.kind, 31 | 41);
+        if in_collection && let Some(objects) = element_objects(el) {
+            return Ok(objects);
+        }
         let fix = |s: Scalar| self.signedness(s);
         Ok(match (el.kind(), in_collection) {
             (ElementKind::Scalar(s), false) => (Interpretation::Primitive(fix(*s)), plain(0)),
@@ -1705,7 +1711,8 @@ impl Builder {
                 | Codec::Members { .. }
                 | Codec::LeafList(_)
                 | Codec::NestedVar { .. }
-                | Codec::Elements { .. },
+                | Codec::Elements { .. }
+                | Codec::ElementPointers,
             )
             | (Interpretation::Objects { .. }, _) => Kind::Objects {
                 codec: codec.clone(),
@@ -2035,6 +2042,29 @@ fn push_bits(
 }
 
 /// The parsed type of a codec that has one.
+/// How a member of each element of a split collection reads when it is an
+/// object, each with its header, or a pointer, each behind a class tag
+/// (null ones too).
+fn element_objects(el: &streamer::StreamerElement) -> Option<(Interpretation, Codec)> {
+    match el.kind() {
+        ElementKind::Object | ElementKind::ObjectAny => Some((
+            Interpretation::Objects {
+                class: el.class_name().to_owned(),
+            },
+            Codec::Elements {
+                item: el.class_name().to_owned(),
+            },
+        )),
+        ElementKind::ObjectPointer => Some((
+            Interpretation::Objects {
+                class: el.type_name().to_owned(),
+            },
+            Codec::ElementPointers,
+        )),
+        _ => None,
+    }
+}
+
 fn item_type<'a, 't>(
     parsed: Option<&'a streamer::CppType<'t>>,
 ) -> Result<&'a streamer::CppType<'t>> {
@@ -2206,6 +2236,13 @@ fn decode_entry(
             Value::List(arrays)
         }
         Codec::Elements { .. } => Value::List(decoder.rest(&mut reader, item_type(parsed)?)?),
+        Codec::ElementPointers => {
+            let mut items = Vec::new();
+            while reader.remaining() > 0 {
+                items.push(decoder.object_any(&mut reader)?);
+            }
+            Value::List(items)
+        }
         Codec::Plain { .. } | Codec::CharStar | Codec::Bits => {
             return Err(Error::malformed("plain entries as objects"));
         }

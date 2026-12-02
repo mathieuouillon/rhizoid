@@ -81,7 +81,7 @@ impl Tree {
     pub(crate) fn objects_interpretation(&self, name: &str) -> Result<Interpretation> {
         let b = self.objects_branch(name)?;
         match &b.element {
-            Some(e) if e.kind == 4 => Ok(Interpretation::Objects {
+            Some(e) if matches!(e.kind, 3 | 4) => Ok(Interpretation::Objects {
                 class: e.class_name.clone(),
             }),
             Some(e) if b.is_group() => Ok(Interpretation::Objects {
@@ -103,7 +103,7 @@ impl Tree {
         let b = self.objects_branch(name)?;
         let set = self.file.streamer_set()?;
         let column = match &b.element {
-            Some(e) if e.kind == 4 => self.collection(b, runs, &set)?,
+            Some(e) if matches!(e.kind, 3 | 4) => self.collection(b, runs, &set)?,
             Some(_) if b.is_group() => self.assemble(b, runs, &set)?,
             _ if values => return self.read_values(b, runs),
             _ => return self.read_runs(b, runs),
