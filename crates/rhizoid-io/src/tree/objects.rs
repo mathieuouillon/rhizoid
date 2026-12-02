@@ -269,7 +269,10 @@ impl Tree {
             if left_out(kind, &column, total) {
                 self.file.add_diagnostics(vec![Diagnostic::new(
                     DiagnosticKind::Irregular,
-                    format!("`{}`: no value in {total} objects; left out of them", c.name),
+                    format!(
+                        "`{}`: no value in {total} objects; left out of them",
+                        c.name
+                    ),
                     None,
                 )]);
                 continue;
@@ -486,7 +489,10 @@ mod tests {
         assert!(holds_nothing(&list(vec![0, 0])));
         assert!(!holds_nothing(&list(vec![0, 2])));
         let empty = Value::List(vec![]);
-        assert!(holds_nothing(&Column::Objects(vec![empty.clone(), Value::Null])));
+        assert!(holds_nothing(&Column::Objects(vec![
+            empty.clone(),
+            Value::Null
+        ])));
         assert!(!holds_nothing(&Column::Objects(vec![
             empty,
             Value::List(vec![Value::Bool(true)]),
