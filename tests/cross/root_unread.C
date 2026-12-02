@@ -7,10 +7,22 @@
 #include <TClonesArray.h>
 #include <TFile.h>
 #include <TLorentzVector.h>
+#include <TNamed.h>
 #include <TObject.h>
 #include <TString.h>
 #include <TTree.h>
 
+#include <array>
+#include <deque>
+#include <forward_list>
+#include <list>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 // Objects and pointers inside a split collection: ROOT splits the numbers
@@ -76,12 +88,42 @@ public:
    ClassDefOverride(UnreadTrack, 1)
 };
 
+// C++ containers, in an object.
+class UnreadBox {
+public:
+   std::forward_list<int> fForward;
+   std::array<float, 3> fArray{};
+   std::array<std::string, 2> fNames;
+   std::unique_ptr<UnreadHit> fOwned;
+   std::multiset<int> fMulti;
+   std::multimap<int, float> fMultiMap;
+   std::unordered_multiset<int> fUnorderedMulti;
+   std::list<std::vector<int>> fListOfVectors;
+   std::vector<std::list<std::string>> fVectorOfLists;
+   std::map<int, std::vector<std::pair<int, float>>> fNested;
+   std::deque<std::string> fDeque;
+   std::pair<std::string, std::vector<double>> fPair;
+   std::vector<std::set<int>> fVectorOfSets;
+   TString fTexts[2];
+   TNamed fNamedPair[2];
+   std::vector<int> fVectors[2];
+   std::array<std::vector<int>, 2> fArrayOfVectors;
+   std::array<UnreadHit, 2> fHits;
+   ClassDef(UnreadBox, 1)
+};
+
 #ifdef __ROOTCLING__
+#pragma link C++ class UnreadBox + ;
+#pragma link C++ class std::pair<std::string, std::vector<double>> + ;
 #pragma link C++ class UnreadHit + ;
 #pragma link C++ class UnreadSubHit + ;
 #pragma link C++ class UnreadBase + ;
 #pragma link C++ class UnreadTrack + ;
 #pragma link C++ class std::vector<UnreadTrack> + ;
+#pragma link C++ class std::map<int, UnreadHit> + ;
+#pragma link C++ class std::vector<std::map<int, float>> + ;
+#pragma link C++ class std::map<std::string, std::vector<UnreadHit>> + ;
+#pragma link C++ class std::vector<std::map<int, UnreadHit>> + ;
 #endif
 
 // Track k of entry e: entry e has e % 3 tracks; the hit of track k is null
@@ -124,8 +166,94 @@ void objects_in_collections()
    t.Write();
 }
 
+// Box `e`: what each container holds depends on e.
+void fill(UnreadBox &b, int e)
+{
+   b.fForward.clear();
+   for (int k = 0; k < e % 3; ++k)
+      b.fForward.push_front(10 * e + k);
+   b.fArray = {float(e), float(e) + 0.5f, -float(e)};
+   b.fNames = {Form("first%d", e), Form("second%d", e)};
+   if (e % 2) {
+      b.fOwned = std::make_unique<UnreadHit>();
+      b.fOwned->fId = e;
+      b.fOwned->fE = 0.5f * e;
+   } else {
+      b.fOwned.reset();
+   }
+   b.fMulti = {e, e, e + 1};
+   b.fMultiMap = {{e, 1.5f}, {e, 2.5f}};
+   b.fUnorderedMulti = {7, 7};
+   b.fListOfVectors = {{e}, {}, {1, 2}};
+   b.fVectorOfLists = {{"a", Form("b%d", e)}, {}};
+   b.fNested = {{e, {{1, 0.25f}, {2, 0.5f}}}, {e + 1, {}}};
+   b.fDeque = {Form("d%d", e), "e"};
+   b.fPair = {Form("p%d", e), {double(e), 0.5}};
+   b.fVectorOfSets = {{3, 1, 2}, {}};
+   b.fTexts[0] = Form("t%d", e);
+   b.fTexts[1] = "u";
+   b.fNamedPair[0].SetNameTitle(Form("n%d", e), "first");
+   b.fNamedPair[1].SetNameTitle("m", "second");
+   b.fVectors[0] = {e};
+   b.fVectors[1] = {1, 2, 3};
+   b.fArrayOfVectors = {std::vector<int>{e, e}, std::vector<int>{}};
+   b.fHits[0].fId = e;
+   b.fHits[1].fE = 0.5f * e;
+}
+
+void containers()
+{
+   UnreadBox box, *pb = &box;
+   fill(box, 1);
+   gFile->WriteObject(&box, "box");
+   TTree whole("boxes", "containers in objects, not split");
+   whole.Branch("box", &pb, 32000, 0);
+   TTree split("boxes_split", "containers in objects, split");
+   split.Branch("box", &pb, 32000, 99);
+   for (int e = 0; e < 4; ++e) {
+      fill(box, e);
+      whole.Fill();
+      split.Fill();
+   }
+   whole.Write();
+   split.Write();
+}
+
+// Collections of maps, and maps of objects, as branches of their own.
+void maps()
+{
+   std::map<int, UnreadHit> hits, *ph = &hits;
+   std::vector<std::map<int, float>> vmaps, *pv = &vmaps;
+   std::map<std::string, std::vector<UnreadHit>> named, *pn = &named;
+   std::vector<std::map<int, UnreadHit>> vhits, *pvh = &vhits;
+   TTree t("maps", "maps in branches");
+   t.Branch("hits", &ph, 32000, 99);
+   t.Branch("vmaps", &pv, 32000, 99);
+   t.Branch("named", &pn, 32000, 99);
+   t.Branch("vhits", &pvh, 32000, 99);
+   for (int e = 0; e < 3; ++e) {
+      hits.clear();
+      vmaps.clear();
+      named.clear();
+      vhits.clear();
+      for (int k = 0; k < e; ++k) {
+         UnreadHit h;
+         h.fId = 10 * e + k;
+         h.fE = 0.5f * k;
+         hits[k] = h;
+         vmaps.push_back({{k, 0.25f * k}, {k + 10, 1.0f}});
+         named[Form("n%d", k)] = {h, h};
+         vhits.push_back({{k, h}});
+      }
+      t.Fill();
+   }
+   t.Write();
+}
+
 void root_unread(const char *path)
 {
    TFile f(path, "RECREATE", "", 0);
    objects_in_collections();
+   containers();
+   maps();
 }

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use rhizoid_io::columnar::{Column, Scalars};
 use rhizoid_io::tree::Tree;
 use rhizoid_io::{DynObject, File, Value};
 
@@ -113,5 +114,200 @@ fn objects_and_pointers_in_split_collections() {
         // Each entry alone reads as it does among the others.
         let one = tree.column::<Value>(&format!("{name}.fHit")).expect("hits");
         assert_eq!(one.read(4..5).expect("entry 4"), hits[4..5]);
+    }
+}
+
+/// A value as text, compact: numbers as `f64`s, objects as their class and
+/// members (those of their bases first, but `TObject`'s).
+fn show(v: &Value) -> String {
+    let all = |items: &mut dyn Iterator<Item = String>| items.collect::<Vec<_>>().join(",");
+    match v {
+        Value::Null => "null".to_owned(),
+        Value::String(s) => format!("{s:?}"),
+        Value::Array(a) => format!("[{}]", all(&mut a.to_f64_vec().iter().map(f64::to_string))),
+        Value::List(l) => format!("[{}]", all(&mut l.iter().map(show))),
+        Value::Object(o) => {
+            let bases = o.bases().iter().filter(|b| b.class() != "TObject");
+            let members = bases.flat_map(DynObject::members).chain(o.members());
+            let members = all(&mut members.map(|(n, v)| format!("{n}:{}", show(v))));
+            format!("{}{{{members}}}", o.class())
+        }
+        other => other
+            .as_f64()
+            .map_or_else(|| format!("{other:?}"), |x| x.to_string()),
+    }
+}
+
+/// What `fill(box, e)` of the macro puts in each member, as [`show`]
+/// writes it; maps of a split tree are records of `first` and `second`.
+fn expected_box(e: i32, split: bool) -> Vec<(&'static str, String)> {
+    let pair = |class: &str, first: String, second: String| {
+        if split {
+            format!("{class}{{first:{first},second:{second}}}")
+        } else {
+            format!("[{first},{second}]")
+        }
+    };
+    let forward: Vec<String> = (0..e % 3).rev().map(|k| (10 * e + k).to_string()).collect();
+    let hit = |id: f64, energy: f64| format!("UnreadHit{{fId:{id},fE:{energy}}}");
+    let owned = if e % 2 == 1 {
+        hit(f64::from(e), 0.5 * f64::from(e))
+    } else {
+        "null".to_owned()
+    };
+    let inner = "[pair<int,float>{first:1,second:0.25},pair<int,float>{first:2,second:0.5}]";
+    let nested_class = "pair<int,vector<pair<int,float> > >";
+    vec![
+        ("fForward", format!("[{}]", forward.join(","))),
+        (
+            "fArray",
+            format!("[{e},{},{}]", f64::from(e) + 0.5, -f64::from(e)),
+        ),
+        ("fNames", format!("[\"first{e}\",\"second{e}\"]")),
+        ("fOwned", owned),
+        ("fMulti", format!("[{e},{e},{}]", e + 1)),
+        (
+            "fMultiMap",
+            format!(
+                "[{},{}]",
+                pair("pair<int,float>", e.to_string(), "1.5".into()),
+                pair("pair<int,float>", e.to_string(), "2.5".into())
+            ),
+        ),
+        ("fUnorderedMulti", "[7,7]".to_owned()),
+        ("fListOfVectors", format!("[[{e}],[],[1,2]]")),
+        ("fVectorOfLists", format!("[[\"a\",\"b{e}\"],[]]")),
+        (
+            "fNested",
+            format!(
+                "[{},{}]",
+                pair(nested_class, e.to_string(), inner.into()),
+                pair(nested_class, (e + 1).to_string(), "[]".into())
+            ),
+        ),
+        ("fDeque", format!("[\"d{e}\",\"e\"]")),
+        (
+            "fPair",
+            format!("pair<string,vector<double> >{{first:\"p{e}\",second:[{e},0.5]}}"),
+        ),
+        ("fVectorOfSets", "[[1,2,3],[]]".to_owned()),
+        ("fTexts", format!("[\"t{e}\",\"u\"]")),
+        (
+            "fNamedPair",
+            format!(
+                "[TNamed{{fName:\"n{e}\",fTitle:\"first\"}},TNamed{{fName:\"m\",fTitle:\"second\"}}]"
+            ),
+        ),
+        ("fVectors", format!("[[{e}],[1,2,3]]")),
+        ("fArrayOfVectors", format!("[[{e},{e}],[]]")),
+        (
+            "fHits",
+            format!(
+                "[{},{}]",
+                hit(f64::from(e), 0.0),
+                hit(0.0, 0.5 * f64::from(e))
+            ),
+        ),
+    ]
+}
+
+fn check_box(found: &Value, e: i32, split: bool) {
+    let found = object(found);
+    assert_eq!(found.class(), "UnreadBox");
+    let expected = expected_box(e, split);
+    assert_eq!(found.members().count(), expected.len());
+    for (member, want) in expected {
+        let got = found.get(member).map(show);
+        assert_eq!(got.as_deref(), Some(want.as_str()), "{member} of box {e}");
+    }
+}
+
+/// C++ containers in an object: alone, in a tree whole, and in a split
+/// tree, member by member and put together.
+#[test]
+fn containers_in_objects() {
+    let file = file();
+    check_box(
+        &Value::Object(Box::new(file.get_dyn("box").expect("box"))),
+        1,
+        false,
+    );
+    let whole = file.tree("boxes").expect("boxes");
+    let split = file.tree("boxes_split").expect("boxes_split");
+    let together = values(&split, "box");
+    for (e, (box_, together)) in values(&whole, "box").iter().zip(&together).enumerate() {
+        let e = i32::try_from(e).expect("few");
+        check_box(box_, e, false);
+        check_box(together, e, true);
+    }
+    // The members ROOT does not split, each a branch of its own.
+    for (branch, member) in [
+        ("fNames[2]", "fNames"),
+        ("fTexts[2]", "fTexts"),
+        ("fNamedPair[2]", "fNamedPair"),
+        ("fVectors[2]", "fVectors"),
+        ("fArrayOfVectors[2]", "fArrayOfVectors"),
+        ("fHits[2]", "fHits"),
+        ("fOwned", "fOwned"),
+    ] {
+        for (e, v) in values(&split, branch).iter().enumerate() {
+            let e = i32::try_from(e).expect("few");
+            let want = expected_box(e, true);
+            let want = want.iter().find(|(m, _)| *m == member).expect("expected");
+            assert_eq!(show(v), want.1, "{branch} {e}");
+        }
+    }
+    let forward = split.read("fForward", ..).expect("fForward");
+    let want = Column::Jagged {
+        offsets: vec![0, 0, 1, 3, 3],
+        values: Scalars::I32(vec![10, 21, 20]),
+    };
+    assert_eq!(forward, want);
+}
+
+/// What is read is written back as it was: the objects of a box, in the
+/// file it came from.
+#[test]
+fn containers_are_written_as_read() {
+    let path = std::env::temp_dir().join(format!("rhizoid-unread-{}.root", std::process::id()));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
+    std::fs::copy(&source, &path).expect("copy");
+    let read = file().get_dyn("box").expect("box");
+    rhizoid_io::update(&path, |f| f.put("again", &read)).expect("update");
+    let again = File::open(&path)
+        .expect("open")
+        .get_dyn("again")
+        .expect("again");
+    assert_eq!(again, read);
+    std::fs::remove_file(&path).ok();
+}
+
+/// Maps of objects, collections of maps, and maps of collections of
+/// objects, each a branch, read whole: entry `e` has `e` of each.
+#[test]
+fn maps_in_branches() {
+    let file = file();
+    let tree = file.tree("maps").expect("maps");
+    let hit = |e: i32, k: i32| format!("UnreadHit{{fId:{},fE:{}}}", 10 * e + k, 0.5 * f64::from(k));
+    for (name, item) in [
+        (
+            "hits",
+            &(|e, k| format!("pair<int,UnreadHit>{{first:{k},second:{}}}", hit(e, k)))
+                as &dyn Fn(i32, i32) -> String,
+        ),
+        ("vmaps", &|_, k| {
+            format!("[[{k},{}],[{},1]]", 0.25 * f64::from(k), k + 10)
+        }),
+        ("named", &|e, k| {
+            let h = hit(e, k);
+            format!("pair<string,vector<UnreadHit> >{{first:\"n{k}\",second:[{h},{h}]}}")
+        }),
+        ("vhits", &|e, k| format!("[[{k},{}]]", hit(e, k))),
+    ] {
+        for (e, v) in values(&tree, name).iter().enumerate() {
+            let e = i32::try_from(e).expect("few");
+            let want: Vec<String> = (0..e).map(|k| item(e, k)).collect();
+            assert_eq!(show(v), format!("[{}]", want.join(",")), "{name} {e}");
+        }
     }
 }

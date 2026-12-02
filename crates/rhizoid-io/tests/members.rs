@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use rhizoid_io::columnar::Column;
-use rhizoid_io::{DiagnosticKind, DynObject, ErrorKind, File, FileWriter, Value};
+use rhizoid_io::columnar::{Column, Scalars};
+use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, Value};
 
 fn fixture() -> File {
     File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_members.root"))
@@ -115,13 +115,11 @@ fn members_read_as_root_wrote_them() {
             bytes.iter().map(|&b| f64::from(b)).collect::<Vec<_>>()
         );
     }
-    // Kept undecoded, whole, with its header: a std::forward_list.
-    match m.get("fForward") {
-        Some(Value::Opaque { class, bytes }) => {
-            assert_eq!((class.as_str(), bytes.len()), ("forward_list<int>", 22));
-        }
-        other => unreachable!("fForward: {other:?}"),
-    }
+    // A std::forward_list, streamed as a std::list is.
+    assert_eq!(
+        m.get("fForward"),
+        Some(&Value::Array(Scalars::I32(vec![3, 2, 1])))
+    );
 
     // TLists with options, and without (no fOptions then).
     let tagged = object(&m, "fTagged");
@@ -145,13 +143,9 @@ fn members_read_as_root_wrote_them() {
     assert_eq!(m.get("fHalf"), Some(&Value::F32(2.5)));
     assert_eq!(m.get("fLabel").and_then(Value::as_str), Some("members"));
 
-    // A member kept undecoded is noted where its object ends.
+    // Nothing is kept undecoded.
     let diagnostics = file.diagnostics();
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    let d = &diagnostics[0];
-    assert_eq!(d.kind(), DiagnosticKind::Irregular);
-    assert!(d.message().contains("a forward_list<int>"), "{d:?}");
-    assert!(d.offset().expect("an offset").get() > 100, "{d:?}");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
 /// Classes read by hand that cannot be written yet are refused, though the

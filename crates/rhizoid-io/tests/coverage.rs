@@ -239,6 +239,9 @@ fn compare(
     let why = match (name, tree, branch) {
         ("root_gaps.root", "gap", "late") => Some("entries in no basket"),
         ("root_odd_objects.root", "pointers", _) => Some("arrays behind pointers"),
+        ("root_unread.root", "boxes_split", "fVectors[2]" | "fArrayOfVectors[2]") => {
+            Some("arrays of collections")
+        }
         _ => None,
     };
     if let Some(why) = why {

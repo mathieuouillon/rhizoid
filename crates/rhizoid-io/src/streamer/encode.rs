@@ -448,6 +448,33 @@ impl<'s> Encoder<'s> {
                 let v = self.lookup(name, chain);
                 self.stl(w, container, value_type, v, true)
             }
+            ElementKind::Array { len, item, framed } => {
+                let items = match self.lookup(name, chain) {
+                    None | Some(Value::Null) => &[],
+                    Some(Value::List(items)) => items.as_slice(),
+                    Some(v) => {
+                        return Err(Error::invalid_input(format!(
+                            "expected a list, found {}",
+                            v.type_name()
+                        )));
+                    }
+                };
+                let len = usize::try_from(*len).map_err(|_| Error::malformed("array length"))?;
+                if !items.is_empty() && items.len() != len {
+                    return Err(Error::invalid_input(format!(
+                        "{} items, in an array of {len}",
+                        items.len()
+                    )));
+                }
+                let start = framed.then(|| begin_object(w, STL_VERSION));
+                for i in 0..len {
+                    self.array_item(w, el, item, items.get(i))?;
+                }
+                match start {
+                    Some(start) => w.patch_byte_count(start),
+                    None => Ok(()),
+                }
+            }
             ElementKind::Loop { count } => {
                 let v = self.lookup(name, chain);
                 let objects = match v {
@@ -487,6 +514,59 @@ impl<'s> Encoder<'s> {
             }
             ElementKind::Unsupported(code) => Err(Error::unsupported(format!(
                 "a type (code {code}) that this version cannot write"
+            ))),
+        }
+    }
+
+    /// An item of an array member, as the decoder reads it: an object with
+    /// its header, a string, or a collection without a header of its own;
+    /// none is an empty one.
+    fn array_item(
+        &mut self,
+        w: &mut WBuffer,
+        el: &StreamerElement,
+        item: &ElementKind,
+        v: Option<&Value>,
+    ) -> Result<()> {
+        let collection = |type_name: &str| {
+            let t = type_name.trim().trim_start_matches("std::");
+            split_template(t).map(|(c, args)| (c.to_owned(), args.to_owned()))
+        };
+        match (item, v) {
+            (ElementKind::TString | ElementKind::StdString, None | Some(Value::Null)) => {
+                w.write_string("")
+            }
+            (ElementKind::TString | ElementKind::StdString, Some(Value::String(s))) => {
+                w.write_string(s)
+            }
+            (
+                ElementKind::Stl {
+                    container,
+                    value_type,
+                },
+                v,
+            ) => self.stl(w, container, value_type, v, false),
+            (ElementKind::ObjectAny, v) if collection(el.type_name()).is_some() => {
+                let (container, args) = collection(el.type_name()).unwrap_or_default();
+                self.stl(w, &container, &args, v, false)
+            }
+            (ElementKind::Object | ElementKind::ObjectAny, None | Some(Value::Null)) => {
+                self.object(w, &DynObject::new(el.class_name()), &[])
+            }
+            (ElementKind::Object | ElementKind::ObjectAny, Some(Value::Object(o))) => {
+                self.object(w, o, &[])
+            }
+            (_, Some(Value::Opaque { bytes, .. })) => {
+                w.write_bytes(bytes);
+                Ok(())
+            }
+            (_, Some(v)) => Err(Error::invalid_input(format!(
+                "an item of {} cannot be {}",
+                el.type_name(),
+                v.type_name()
+            ))),
+            (other, None) => Err(Error::unsupported(format!(
+                "arrays of members of kind {other:?}"
             ))),
         }
     }
@@ -543,7 +623,7 @@ impl<'s> Encoder<'s> {
         )?;
         match (container, parts.as_slice()) {
             (
-                "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
+                "vector" | "list" | "forward_list" | "deque" | "set" | "multiset" | "unordered_set"
                 | "unordered_multiset" | "bitset",
                 [item],
             ) => {

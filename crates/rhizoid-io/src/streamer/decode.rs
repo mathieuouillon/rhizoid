@@ -451,6 +451,14 @@ impl<'s> Decoder<'s> {
         }
     }
 
+    /// One member alone, as an object holds it: how a branch of a split
+    /// object stores a member it does not split.
+    pub(crate) fn member(&mut self, r: &mut RBuffer<'_>, el: &StreamerElement) -> Result<Value> {
+        let mut obj = DynObject::new("");
+        self.element(r, el, &mut obj)?;
+        Ok(obj.get(el.name()).cloned().unwrap_or(Value::Null))
+    }
+
     fn element(
         &mut self,
         r: &mut RBuffer<'_>,
@@ -514,6 +522,7 @@ impl<'s> Decoder<'s> {
                 self.spend(r, value_type.len())?;
                 self.stl(r, container, value_type, true)?
             }
+            ElementKind::Array { len, item, framed } => self.array(r, el, *len, item, *framed)?,
             ElementKind::Loop { count } => {
                 let n = obj.get(count).and_then(Value::as_i64).ok_or_else(|| {
                     Error::malformed(format!("count member {count} of {name} not read"))
@@ -973,7 +982,7 @@ impl<'s> Decoder<'s> {
         let (container, args) = (template.container, template.args);
         match (container, template.parts.as_slice()) {
             (
-                "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
+                "vector" | "list" | "forward_list" | "deque" | "set" | "multiset" | "unordered_set"
                 | "unordered_multiset",
                 [item],
             ) => {
@@ -1054,6 +1063,64 @@ impl<'s> Decoder<'s> {
             "TMatrixTSym<float>" => self.symmetric(r, class, Scalar::F32)?,
             _ => return Ok(None),
         }))
+    }
+
+    /// An array member (`ElementKind::Array`): its items, behind one header
+    /// if `framed`.
+    fn array(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        len: u32,
+        item: &ElementKind,
+        framed: bool,
+    ) -> Result<Value> {
+        let h = if framed { Some(read_header(r)?) } else { None };
+        let len = usize::try_from(len).map_err(|_| Error::malformed("array length"))?;
+        let mut items = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
+        for _ in 0..len {
+            self.spend(r, size_of::<Value>())?;
+            items.push(self.array_item(r, el, item)?);
+        }
+        if let Some(h) = h {
+            frame::finish(r, h.end, el.name(), self.on_mismatch, &mut self.diagnostics)?;
+        }
+        Ok(Value::List(items))
+    }
+
+    /// An item of an array member (`ElementKind::Array`): an object with
+    /// its header, a string, or a collection without a header of its own.
+    fn array_item(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        item: &ElementKind,
+    ) -> Result<Value> {
+        let collection = |type_name: &str| {
+            let t = type_name.trim().trim_start_matches("std::");
+            split_template(t).map(|(c, args)| (c.to_owned(), args.to_owned()))
+        };
+        match item {
+            ElementKind::TString | ElementKind::StdString => Ok(Value::String(r.read_string()?)),
+            ElementKind::Stl {
+                container,
+                value_type,
+            } => {
+                self.spend(r, value_type.len())?;
+                self.stl(r, container, value_type, false)
+            }
+            ElementKind::ObjectAny => match collection(el.type_name()) {
+                Some((container, args)) => {
+                    self.spend(r, args.len())?;
+                    self.stl(r, &container, &args, false)
+                }
+                None => self.object_value(r, el.class_name()),
+            },
+            ElementKind::Object => self.object_value(r, el.class_name()),
+            other => Err(Error::unsupported(format!(
+                "arrays of members of kind {other:?}"
+            ))),
+        }
     }
 
     /// `TBits` (`TBits::Streamer`): its `TObject`, the number of bits and of
@@ -1394,8 +1461,8 @@ impl<'t> CppType<'t> {
         match self {
             Self::Template(t) => match (t.container, t.parts.as_slice()) {
                 (
-                    "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set"
-                    | "unordered_multiset",
+                    "vector" | "list" | "forward_list" | "deque" | "set" | "multiset"
+                    | "unordered_set" | "unordered_multiset",
                     [item],
                 ) => Some(item),
                 _ => None,

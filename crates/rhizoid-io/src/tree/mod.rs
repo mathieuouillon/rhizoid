@@ -422,6 +422,9 @@ enum Codec {
     /// collection: a header, but for `TString`s, then those of the elements
     /// back to back.
     Elements { item: String },
+    /// A member a split object does not split, as the object holds it (an
+    /// array of objects, strings or collections).
+    Member(Box<streamer::StreamerElement>),
     /// A pointer, a member of each element of a split collection: those of
     /// the elements back to back, each a class tag and the object, or null.
     ElementPointers,
@@ -696,8 +699,8 @@ impl Branch {
     ) -> core::result::Result<(Interpretation, Codec), String> {
         let plain = |header| Codec::Plain { header };
         let in_collection = matches!(e.kind, 31 | 41);
-        if in_collection && let Some(objects) = element_objects(el) {
-            return Ok(objects);
+        if let Some(found) = unsplit_member(el, in_collection) {
+            return Ok(found);
         }
         let fix = |s: Scalar| self.signedness(s);
         Ok(match (el.kind(), in_collection) {
@@ -1610,7 +1613,8 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
         return (Interpretation::Strings, Codec::Plain { header });
     }
     if let Some((
-        "vector" | "list" | "deque" | "set" | "multiset" | "unordered_set" | "unordered_multiset",
+        "vector" | "list" | "forward_list" | "deque" | "set" | "multiset" | "unordered_set"
+        | "unordered_multiset",
         item,
     )) = streamer::split_template(t)
         && let Some(scalar) = Scalar::from_type_name(item)
@@ -1712,7 +1716,8 @@ impl Builder {
                 | Codec::LeafList(_)
                 | Codec::NestedVar { .. }
                 | Codec::Elements { .. }
-                | Codec::ElementPointers,
+                | Codec::ElementPointers
+                | Codec::Member(_),
             )
             | (Interpretation::Objects { .. }, _) => Kind::Objects {
                 codec: codec.clone(),
@@ -2042,12 +2047,22 @@ fn push_bits(
 }
 
 /// The parsed type of a codec that has one.
-/// How a member of each element of a split collection reads when it is an
-/// object, each with its header, or a pointer, each behind a class tag
-/// (null ones too).
-fn element_objects(el: &streamer::StreamerElement) -> Option<(Interpretation, Codec)> {
-    match el.kind() {
-        ElementKind::Object | ElementKind::ObjectAny => Some((
+/// How a member that ROOT does not split reads: in each element of a split
+/// collection, an object, each with its header, or a pointer, each behind a
+/// class tag (null ones too); in a split object, an array of objects,
+/// strings or collections, as the object holds it.
+fn unsplit_member(
+    el: &streamer::StreamerElement,
+    in_collection: bool,
+) -> Option<(Interpretation, Codec)> {
+    match (el.kind(), in_collection) {
+        (ElementKind::Array { .. }, false) => Some((
+            Interpretation::Objects {
+                class: el.type_name().to_owned(),
+            },
+            Codec::Member(Box::new(el.clone())),
+        )),
+        (ElementKind::Object | ElementKind::ObjectAny, true) => Some((
             Interpretation::Objects {
                 class: el.class_name().to_owned(),
             },
@@ -2055,7 +2070,7 @@ fn element_objects(el: &streamer::StreamerElement) -> Option<(Interpretation, Co
                 item: el.class_name().to_owned(),
             },
         )),
-        ElementKind::ObjectPointer => Some((
+        (ElementKind::ObjectPointer, true) => Some((
             Interpretation::Objects {
                 class: el.type_name().to_owned(),
             },
@@ -2236,6 +2251,7 @@ fn decode_entry(
             Value::List(arrays)
         }
         Codec::Elements { .. } => Value::List(decoder.rest(&mut reader, item_type(parsed)?)?),
+        Codec::Member(el) => decoder.member(&mut reader, el)?,
         Codec::ElementPointers => {
             let mut items = Vec::new();
             while reader.remaining() > 0 {

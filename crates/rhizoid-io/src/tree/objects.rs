@@ -163,6 +163,11 @@ impl Tree {
         let mut bases = 0;
         for c in &b.branches {
             let (name, code) = Self::member(c, set)?;
+            // A split collection in the object: its elements, not their count.
+            if c.element.as_ref().is_some_and(|e| matches!(e.kind, 3 | 4)) {
+                fields.push((name, self.collection(c, runs, set)?));
+                continue;
+            }
             if !c.is_group() {
                 fields.push((name, restored(code, self.read_runs(c, runs)?)));
                 continue;
