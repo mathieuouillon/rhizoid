@@ -2447,11 +2447,18 @@ fn decode_entry(
         }
         Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
         Codec::Pointer => decoder.object_any(&mut reader)?,
-        Codec::Members { class, version } => Value::Object(Box::new(decoder.object_members(
-            &mut reader,
-            class,
-            *version,
-        )?)),
+        // A collection of a class the file does not describe says so in its
+        // header; other objects are their members.
+        Codec::Members { class, version } => {
+            match decoder.undescribed_collection(&mut reader, class)? {
+                Some(items) => items,
+                None => Value::Object(Box::new(decoder.object_members(
+                    &mut reader,
+                    class,
+                    *version,
+                )?)),
+            }
+        }
         Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields, &mut cx.outside)?,
         Codec::NestedVar { scalar, .. } => {
             let counts = cx
