@@ -376,8 +376,7 @@ fn packed_reals_read_as_root_wrote_them() {
 /// its start, widened back.
 #[test]
 fn doubles_stored_as_floats_read_from_inside_pages() {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_pages.root");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_pages.root");
     let file = File::open(path).expect("open");
     let nt = file.rntuple("nt").expect("nt");
     let x = nt.column::<f64>("x").expect("x");
