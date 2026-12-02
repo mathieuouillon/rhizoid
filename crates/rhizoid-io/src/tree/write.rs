@@ -1412,7 +1412,7 @@ impl BranchState {
                 }
                 Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
             }
-            (Layout::Whole(..), column) if is_whole(column) => {
+            (Layout::Whole(..), column) => {
                 let (data, starts) = whole_entries(column)?;
                 Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
             }
@@ -1735,6 +1735,24 @@ impl<R: Row> Drop for TreeWriter<'_, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Types a tree has no branch for say which they are.
+    #[test]
+    fn trees_say_what_they_do_not_hold() {
+        let why = |ty: &FieldType| {
+            layout("x", ty)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        };
+        let variant = FieldType::Variant(vec![FieldType::Scalar(Scalar::I32)]);
+        assert!(why(&variant).contains("std::variant"), "{}", why(&variant));
+        assert!(
+            why(&FieldType::Any).contains("is read, and not written"),
+            "{}",
+            why(&FieldType::Any)
+        );
+    }
 
     #[test]
     fn leaves_use_roots_classes_and_type_letters() {

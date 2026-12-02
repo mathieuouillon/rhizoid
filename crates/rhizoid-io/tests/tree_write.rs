@@ -889,3 +889,46 @@ fn finish_writes_the_tree_at_once() {
         .collect();
     assert_eq!(read, rows());
 }
+
+#[derive(Root, Clone)]
+struct Clash {
+    #[root(rename = "n")]
+    size: i32,
+    #[root(count = "n")]
+    values: Vec<f32>,
+}
+
+#[derive(Root, Clone)]
+struct One {
+    x: i32,
+}
+
+/// A counter cannot have the name of a field that is not it.
+#[test]
+fn counters_are_not_other_fields() {
+    let path = out("clash.root");
+    let e = rhizoid_io::create(&path, |f| f.tree::<Clash>("t").map(drop)).expect_err("clash");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert!(e.to_string().contains("is also a field"), "{e}");
+}
+
+/// A name being written is refused, and said to be dropped only when its
+/// own writer was.
+#[test]
+fn names_being_written_say_whose_writer_was_dropped() {
+    let path = out("dropped.root");
+    rhizoid_io::create(&path, |f| {
+        let t = f.tree::<One>("t")?;
+        drop(f.tree::<One>("u")?);
+        let e = f.tree::<One>("t").map(drop).expect_err("being written");
+        assert!(!e.to_string().contains("dropped"), "{e}");
+        drop(t);
+        let e = f.tree::<One>("t").map(drop).expect_err("being written");
+        assert!(e.to_string().contains("dropped"), "{e}");
+        let d = f.mkdir("d")?;
+        let e = d.tree::<One>("u").map(drop);
+        assert!(e.is_ok(), "{e:?}");
+        Ok::<(), rhizoid_io::Error>(())
+    })
+    .expect("write");
+}

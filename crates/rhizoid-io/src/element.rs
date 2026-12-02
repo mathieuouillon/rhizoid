@@ -1544,3 +1544,53 @@ pub mod __private {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Column, DynObject, Element, Scalars, Value, records};
+
+    #[test]
+    fn only_lists_of_objects_are_read_as_their_items() {
+        let clones =
+            DynObject::new("TClonesArray").with("fObjects", Value::List(vec![Value::I32(4)]));
+        assert_eq!(
+            Vec::<i32>::from_value(&Value::Object(Box::new(clones))).ok(),
+            Some(vec![4])
+        );
+        let other = DynObject::new("TNamed").with("fObjects", Value::List(vec![Value::I32(4)]));
+        assert!(Vec::<i32>::from_value(&Value::Object(Box::new(other))).is_err());
+    }
+
+    #[test]
+    fn optional_values_are_lists_of_at_most_one() {
+        let lists = |offsets: Vec<usize>, values: Vec<i32>| Column::Jagged {
+            offsets,
+            values: Scalars::I32(values),
+        };
+        let read = Option::<i32>::from_column(lists(vec![0, 0, 1], vec![7])).ok();
+        assert_eq!(read, Some(vec![None, Some(7)]));
+        assert!(Option::<i32>::from_column(lists(vec![0, 2], vec![7, 8])).is_err());
+
+        assert_eq!(
+            Option::<i32>::from_value(&Value::I32(3)).ok(),
+            Some(Some(3))
+        );
+        assert_eq!(Option::<i32>::from_value(&Value::Null).ok(), Some(None));
+        assert_eq!(
+            Option::<i32>::from_value(&Value::List(vec![Value::I32(3)])).ok(),
+            Some(Some(3))
+        );
+    }
+
+    #[test]
+    fn records_of_another_class_are_refused() {
+        let of = |name: &str| Column::Struct {
+            name: name.to_owned(),
+            len: 0,
+            fields: Vec::new(),
+        };
+        assert!(records(of("B"), "A").is_err());
+        assert!(records(of("A"), "A").is_ok());
+        assert!(records(of(""), "A").is_ok());
+    }
+}

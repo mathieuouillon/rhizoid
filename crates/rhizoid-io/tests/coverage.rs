@@ -46,24 +46,54 @@ fn entry_cap() -> Option<u64> {
     std::env::var("RHIZOID_COVERAGE_ENTRIES").ok()?.parse().ok()
 }
 
+/// How long ROOT may take over one file before it is taken to have crashed.
+const ROOT_TIME: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What a program prints within `limit`; it is killed then, and what it
+/// printed until then is what it printed.
+fn output_within(command: &mut std::process::Command, limit: std::time::Duration) -> Vec<u8> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run root");
+    let mut stdout = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        out
+    });
+    let start = std::time::Instant::now();
+    while child.try_wait().expect("wait for root").is_none() {
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    reader.join().expect("read root's output")
+}
+
 fn root_sums(root: &str, file: &Path) -> Readings {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_sums.C");
     let mut out = BTreeMap::new();
     let mut from = 0usize;
     for _ in 0..200 {
-        let run = std::process::Command::new(root)
-            .args(["-b", "-q", "-l"])
-            .arg(match entry_cap() {
-                None => format!("{}(\"{}\", {from})", script.display(), file.display()),
-                Some(cap) => format!(
-                    "{}(\"{}\", {from}, 0, {cap})",
-                    script.display(),
-                    file.display()
-                ),
-            })
-            .output()
-            .expect("run root");
-        let stdout = String::from_utf8_lossy(&run.stdout);
+        let mut command = std::process::Command::new(root);
+        command.args(["-b", "-q", "-l"]).arg(match entry_cap() {
+            None => format!("{}(\"{}\", {from})", script.display(), file.display()),
+            Some(cap) => format!(
+                "{}(\"{}\", {from}, 0, {cap})",
+                script.display(),
+                file.display()
+            ),
+        });
+        let stdout = output_within(&mut command, ROOT_TIME);
+        let stdout = String::from_utf8_lossy(&stdout);
         let word = |name: &str| name.replace("%20", " ");
         let mut pending: Option<(usize, String, String)> = None;
         for line in stdout.lines() {

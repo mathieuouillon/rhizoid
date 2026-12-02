@@ -24,6 +24,7 @@
 #include <TBranch.h>
 #include <TBranchElement.h>
 #include <TDirectory.h>
+#include <TEnv.h>
 #include <TFile.h>
 #include <TKey.h>
 #include <TLeaf.h>
@@ -188,6 +189,9 @@ static void walk(TDirectory *d, const std::string &prefix)
 
 void root_sums(const char *path, int from = 0, Long64_t first = 0, Long64_t stop = -1)
 {
+   // A crash ends ROOT at once: printing its stack trace starts gdb, which on
+   // some machines never returns.
+   gEnv->SetValue("Root.Stacktrace", "no");
    setvbuf(stdout, nullptr, _IOLBF, 0);
    gFrom = from;
    gFirst = first;

@@ -343,6 +343,19 @@ fn packed_reals_read_as_root_wrote_them() {
         .expect("dquant");
     let want: Vec<f64> = (0..8).map(|i| -1.0 + 0.25 * f64::from(i)).collect();
     close(&dquant, &want, 2.0 / f64::from(u32::MAX));
+    // Doubles stored as floats, from inside their page.
+    for (start, end) in [(2, 6), (0, 1), (7, 8)] {
+        let part = nt
+            .column::<f64>("dquant")
+            .expect("dquant")
+            .read(start..end)
+            .expect("dquant");
+        assert_eq!(
+            part,
+            dquant[usize::try_from(start).expect("few")..usize::try_from(end).expect("few")],
+            "{start}..{end}"
+        );
+    }
     // Values with short mantissas survive truncation and half precision.
     let want: Vec<f32> = (0..8u8).map(|i| 1.5 * f32::from(i)).collect();
     assert_eq!(floats("trunc"), want);

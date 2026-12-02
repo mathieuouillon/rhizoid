@@ -209,3 +209,68 @@ pub(crate) fn cluster_ranges(tree: &DynObject) -> Result<Vec<(i64, i64)>> {
     }
     Ok(ranges)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{check_whole, cluster_ranges, obj_array, stored_ranges};
+    use crate::streamer::{DynObject, Scalars, Value};
+
+    /// A branch of `entries`, with one basket or none, and a branch in it
+    /// or none.
+    fn branch(entries: i64, basket: bool, holds: bool) -> DynObject {
+        let inner = if holds {
+            vec![Value::Object(Box::new(DynObject::new("TBranch")))]
+        } else {
+            Vec::new()
+        };
+        DynObject::new("TBranch")
+            .with("fName", "b")
+            .with("fEntries", entries)
+            .with("fWriteBasket", i32::from(basket))
+            .with("fBasketBytes", Value::Array(Scalars::I32(vec![100])))
+            .with("fBasketEntry", Value::Array(Scalars::I64(vec![0])))
+            .with("fBasketSeek", Value::Array(Scalars::I64(vec![1000])))
+            .with("fBranches", obj_array(0, inner))
+    }
+
+    #[test]
+    fn branches_with_entries_have_the_trees() {
+        assert!(check_whole(&branch(10, true, false), 10).is_ok());
+        assert!(check_whole(&branch(9, true, false), 10).is_err());
+        assert!(check_whole(&branch(9, false, false), 10).is_err());
+        // Baskets of its own, and branches in it.
+        assert!(check_whole(&branch(9, true, true), 10).is_err());
+        // Only branches in it: what it says of entries is not looked at.
+        assert!(check_whole(&branch(0, false, true), 10).is_ok());
+    }
+
+    /// A tree of 10 entries, with clusters ending at `ends`, of `sizes`.
+    fn tree(ends: &[i64], sizes: &[i64], auto_flush: i64) -> DynObject {
+        DynObject::new("TTree")
+            .with("fName", "t")
+            .with("fEntries", 10_i64)
+            .with("fAutoFlush", auto_flush)
+            .with("fNClusterRange", i32::try_from(ends.len()).expect("few"))
+            .with(
+                "fClusterRangeEnd",
+                Value::Array(Scalars::I64(ends.to_vec())),
+            )
+            .with("fClusterSize", Value::Array(Scalars::I64(sizes.to_vec())))
+    }
+
+    #[test]
+    fn clusters_are_inside_the_tree() {
+        assert_eq!(stored_ranges(&tree(&[9], &[5], 5)).ok(), Some(vec![(9, 5)]));
+        assert!(stored_ranges(&tree(&[10], &[5], 5)).is_err());
+        // The last range listed ends the tree: nothing is added.
+        assert_eq!(
+            cluster_ranges(&tree(&[9], &[5], 5)).ok(),
+            Some(vec![(9, 5)])
+        );
+        // The rest is in clusters of fAutoFlush, or in one.
+        let rest = cluster_ranges(&tree(&[3], &[2], 4)).ok();
+        assert_eq!(rest, Some(vec![(3, 2), (9, 4)]));
+        let rest = cluster_ranges(&tree(&[3], &[2], 0)).ok();
+        assert_eq!(rest, Some(vec![(3, 2), (9, 6)]));
+    }
+}

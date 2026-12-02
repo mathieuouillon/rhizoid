@@ -12,8 +12,8 @@
 #   (tests/coverage.rs), and the data-driven cases against every source,
 #   corpus included; the reports are kept as artifacts;
 # - crash: the update crash harness in release mode;
-# - mutants: the lines changed since the last release, mutated (half an
-#   hour for a large change: too slow for a pull request);
+# - mutants: the lines changed since the last release, mutated, in eight
+#   parts (hours for a large change: too slow for a pull request);
 # - timings: `cargo build --timings` for rhizoid-io (an alert, not a gate).
 name: nightly
 
@@ -65,6 +65,8 @@ jobs:
           # hold strings or lists, in files of their own too.
           tests="$tests --test tree_strings --test writing --test any_hist --test loops"
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
           for f in crates/rhizoid-io/tests/data/*.root; do
             # These need their dictionaries: ROOT cannot emulate the
@@ -108,6 +110,8 @@ jobs:
       - name: Coverage against ROOT, and the cases against every source
         run: |
           source root/bin/thisroot.sh
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
           export RHIZOID_ROOT=root RHIZOID_CORPUS="$PWD/corpus"
           export RHIZOID_COVERAGE_REPORT="$PWD/coverage-report.md"
           export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
@@ -230,6 +234,8 @@ jobs:
           cargo run --release --manifest-path fuzz/Cargo.toml --example differential -- \
             fuzz/corpus/write_rows differential-out 500
           source root/bin/thisroot.sh
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
           python fuzz/differential/check.py differential-out --root root
 
   # The benchmarks (crates/rhizoid-io/benches), of the last tag and of this
@@ -269,7 +275,15 @@ jobs:
   # test catches fails the job. Run by hand on a branch (workflow_dispatch)
   # before a release, or wait for the night after the merge.
   mutants:
+    # Some thousand mutants since a release at a minute and a half each: in
+    # eight parts, each of them some hours.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    name: mutants ${{ matrix.shard }}/8
     runs-on: ubuntu-latest
+    timeout-minutes: 330
     env:
       RUSTFLAGS: -D warnings
     steps:
@@ -287,9 +301,10 @@ jobs:
           if [ -z "$latest" ]; then echo "no release tag yet"; exit 0; fi
           git diff "$latest"... -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
           if [ ! -s changed.diff ]; then echo "no library code changed since $latest"; exit 0; fi
-          cargo mutants --workspace --all-features --in-diff changed.diff --jobs 2 --no-shuffle
+          cargo mutants --workspace --all-features --in-diff changed.diff --jobs 2 --no-shuffle \
+            --shard ${{ matrix.shard }}/8
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: mutants
+          name: mutants-${{ matrix.shard }}
           path: mutants.out

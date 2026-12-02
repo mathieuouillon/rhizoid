@@ -198,6 +198,8 @@ jobs:
       - name: Cross-check with ROOT
         run: |
           source root/bin/thisroot.sh
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
           # Every test that asks ROOT, but those of the corpus and the servers.
           tests=$(grep -l RHIZOID_ROOT crates/rhizoid-io/tests/*.rs | grep -v -e coverage.rs -e xrootd.rs)
           RHIZOID_ROOT=root cargo test -p rhizoid-io $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)

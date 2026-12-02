@@ -7,8 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::io::{FileOffset, ReadAt};
 use rhizoid_io::objects::{Axis, Graph, Hist1, Named};
-use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Root, Strictness, WriteOptions};
 
 struct TempDir(PathBuf);
 
@@ -493,4 +494,130 @@ fn writers_share_their_file() {
         .map(|d| d.expect("dir").path().to_owned())
         .collect();
     assert_eq!(paths, ["", "sub"]);
+}
+
+fn data(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name)
+}
+
+/// An object or `RNTuple` envelope as large as the limit is read; one byte
+/// larger is refused.
+#[test]
+fn read_limits_take_what_is_as_large() {
+    let dir = TempDir::new("as-large");
+    let path = dir.path("big.root");
+    let big = Hist1::<f64>::new("big", "", Axis::uniform(10_000, 0.0, 1.0).expect("axis"));
+    rhizoid_io::create(&path, |f| f.put("big", &big)).expect("write");
+    let len = File::open(&path)
+        .expect("open")
+        .keys()
+        .next()
+        .expect("key")
+        .object_len();
+    let limited = |n: u32| {
+        ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(u64::from(n)))
+    };
+    let file = limited(len).open(&path).expect("open");
+    assert!(file.get_dyn("big").is_ok());
+    let file = limited(len - 1).open(&path).expect("open");
+    assert_eq!(kind(file.get_dyn("big")), ErrorKind::LimitExceeded);
+
+    // The largest of this RNTuple's envelopes is its header.
+    let path = data("root_ntuple.root");
+    let anchor = File::open(&path)
+        .expect("open")
+        .get_dyn("t")
+        .expect("anchor");
+    let header = anchor
+        .get("fLenHeader")
+        .and_then(|v| match v {
+            rhizoid_io::Value::U64(n) => u32::try_from(*n).ok(),
+            _ => None,
+        })
+        .expect("fLenHeader");
+    assert!(
+        limited(header)
+            .open(&path)
+            .expect("open")
+            .rntuple("t")
+            .is_ok()
+    );
+    let file = limited(header - 1).open(&path).expect("open");
+    assert_eq!(kind(file.rntuple("t")), ErrorKind::LimitExceeded);
+}
+
+/// A source that fails one read, and lists those asked of it.
+struct Failing {
+    bytes: Vec<u8>,
+    fail: Option<core::ops::Range<FileOffset>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<core::ops::Range<FileOffset>>>>,
+}
+
+impl ReadAt for Failing {
+    fn len(&self) -> std::io::Result<u64> {
+        ReadAt::len(&self.bytes)
+    }
+    fn read_at(
+        &self,
+        range: core::ops::Range<FileOffset>,
+    ) -> std::io::Result<rhizoid_source::Bytes> {
+        if self.fail.as_ref() == Some(&range) {
+            return Err(std::io::Error::other("this read fails"));
+        }
+        self.asked.lock().expect("lock").push(range.clone());
+        self.bytes.read_at(range)
+    }
+}
+
+/// A read that fails is reported as it failed, recovery or not: never as
+/// damage the strict reader refuses to recover from.
+#[test]
+fn failed_reads_are_not_damage() {
+    let dir = TempDir::new("failed-reads");
+    let path = dir.path("keys.root");
+    rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "a title"))).expect("write");
+    let bytes = std::fs::read(&path).expect("read");
+    let source = |fail| Failing {
+        bytes: bytes.clone(),
+        fail,
+        asked: std::sync::Arc::default(),
+    };
+    let strict = || ReadOptions::default().strictness(Strictness::Strict);
+    let all = source(None);
+    let asked = std::sync::Arc::clone(&all.asked);
+    strict().open_source(all).expect("open");
+    let asked = asked.lock().expect("lock").clone();
+    assert!(asked.len() > 1);
+    for range in asked {
+        let e = strict()
+            .open_source(source(Some(range.clone())))
+            .expect_err("fails");
+        assert_ne!(e.kind(), ErrorKind::Strict, "{range:?}: {e}");
+    }
+}
+
+/// A missing file is missing, whatever its name holds.
+#[test]
+fn missing_files_named_with_an_object_are_missing() {
+    let dir = TempDir::new("missing");
+    let target = format!("{}:t", dir.path("none.root").display());
+    let e = File::open(&target).expect_err("missing");
+    assert!(!e.to_string().contains("opened by the file"), "{e}");
+}
+
+/// Rows of no names need some.
+#[test]
+fn tuple_rows_need_names() {
+    let dir = TempDir::new("tuple-names");
+    let path = dir.path("t.root");
+    let e =
+        rhizoid_io::create(&path, |f| f.tree::<(i32, f64)>("t").map(drop)).expect_err("no names");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert!(e.to_string().contains("column_names"), "{e}");
+    let e = rhizoid_io::create(&path, |f| f.rntuple::<(i32, f64)>("n").map(drop))
+        .expect_err("no names");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert!(e.to_string().contains("column_names"), "{e}");
 }

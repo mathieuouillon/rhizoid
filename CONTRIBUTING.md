@@ -68,7 +68,8 @@ named after what it hit, with the fix; it is then replayed on every CI run.
 ### Mutation testing
 
 `cargo install cargo-mutants`. Every night, CI mutates the lines changed
-since the last release, and fails on a mutant no test catches (it takes
+since the last release, in eight parallel jobs, and fails on a mutant no
+test catches (it takes
 too long for a pull request; the nightly workflow can be run by hand on a
 branch). Locally, for one file:
 

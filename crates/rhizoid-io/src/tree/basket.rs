@@ -489,4 +489,47 @@ pub(super) mod tests {
             assert_eq!(e.kind(), ErrorKind::Malformed, "{count} {at:?}: {e}");
         }
     }
+
+    /// An embedded basket of three entries with `flag`, then `tail` before
+    /// the copy of the key.
+    fn embedded_flagged(entry_size: i32, payload: &[u8], flag: u8, tail: &[u8]) -> Vec<u8> {
+        let head = key(entry_size, 3, payload.len(), 0, 0);
+        let mut bytes = head.clone();
+        let at = head.len() - 1;
+        bytes[at] = flag;
+        bytes.extend_from_slice(tail);
+        bytes.extend_from_slice(&head);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// Flags of 80 and more say the offsets are made, not stored; past 40,
+    /// displacements follow stored offsets.
+    #[test]
+    fn embedded_flags_say_what_follows() {
+        let payload: Vec<u8> = (0..12).collect();
+        let b = decode_embedded(&embedded_flagged(4, &payload, 80, &[])).expect("made");
+        assert_eq!((&b.offsets, &b.data[..]), (&None, &payload[..]));
+
+        let mut tail = offsets(key_len(0), 3, &[0, 3, 3]);
+        // Two displacements.
+        tail.extend_from_slice(&2_u32.to_be_bytes());
+        tail.extend_from_slice(&[0xEE; 8]);
+        let b = decode_embedded(&embedded_flagged(0, PAYLOAD, 41, &tail)).expect("displaced");
+        check_varying(&b);
+    }
+
+    /// Offsets kept as steps from the entry before.
+    #[test]
+    fn offsets_may_be_steps() {
+        let mut w = WBuffer::new();
+        w.write_u32(3);
+        for step in [100, 120, 150] {
+            w.write_i32(step);
+        }
+        let bytes = w.into_inner();
+        let mut r = RBuffer::new(&bytes, 0);
+        let at = entry_offsets(&mut r, 3, 300, 10, true).expect("steps");
+        assert_eq!(at, [0, 120, 270, 300]);
+    }
 }
