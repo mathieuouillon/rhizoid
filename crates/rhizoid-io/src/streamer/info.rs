@@ -2,7 +2,7 @@
 //! hand-written bootstrap codec for the `StreamerInfo` list.
 
 use core::fmt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::core::buffer::{RBuffer, WBuffer};
@@ -547,6 +547,37 @@ impl StreamerElement {
         number.unwrap_or(named).to_owned()
     }
 
+    /// The enum this member names, if it is one: an `int` whose type is
+    /// named as a class (`reco::Muon::MuonTrackType bestTrackType_`), or
+    /// the items of a collection that are (`fCtype`).
+    fn enum_name(&self) -> Option<&str> {
+        // ROOT streams enums as `kInt` (and arrays of them as
+        // `kOffsetL + kInt`).
+        const INT: i32 = 3;
+        const INTS: i32 = 23;
+        let class_like = |t: &str| {
+            !t.is_empty()
+                && Scalar::from_type_name(t).is_none()
+                && !t.contains(['<', '>', '*', ',', '['])
+                && !matches!(t, "string" | "std::string" | "TString")
+        };
+        // As `CppType` names it: without `std::`.
+        let t = self.type_name.trim().trim_start_matches("std::");
+        match &self.kind {
+            ElementKind::Scalar(_) | ElementKind::FixedArray { .. }
+                if matches!(self.type_code, INT | INTS) && class_like(t) =>
+            {
+                Some(t)
+            }
+            ElementKind::Stl { .. } if self.ctype == INT => {
+                let (_, item) = split_template(t)?;
+                let item = item.trim_start_matches("std::");
+                class_like(item).then_some(item)
+            }
+            _ => None,
+        }
+    }
+
     /// The type of a collection, as it is read: its items' as
     /// [`item_type`](Self::item_type) says.
     pub(crate) fn read_type(&self) -> String {
@@ -554,7 +585,11 @@ impl StreamerElement {
             ElementKind::Stl {
                 container,
                 value_type,
-            } => format!("{container}<{value_type}>"),
+            } => match split_template(self.type_name.trim().trim_start_matches("std::")) {
+                // As the file names it, where its items are as named.
+                Some((_, named)) if named == value_type => self.type_name.clone(),
+                _ => format!("{container}<{value_type}>"),
+            },
             _ => self.type_name.clone(),
         }
     }
@@ -1430,6 +1465,8 @@ pub(crate) fn append_to_list(old: &[u8], infos: &[&StreamerInfo], origin: u32) -
 pub(crate) struct StreamerSet {
     infos: Vec<Arc<StreamerInfo>>,
     by_class: HashMap<String, Vec<usize>>,
+    /// The enums the descriptions' members are of: they have none.
+    enums: HashSet<String>,
 }
 
 impl StreamerSet {
@@ -1441,21 +1478,25 @@ impl StreamerSet {
                 .entry(info.class_name().to_owned())
                 .or_default()
                 .push(set.infos.len());
+            set.enums.extend(
+                info.elements()
+                    .iter()
+                    .filter_map(StreamerElement::enum_name)
+                    .map(str::to_owned),
+            );
             set.infos.push(info);
         }
         set
     }
 
     pub(crate) fn new(infos: Vec<StreamerInfo>) -> Self {
-        let mut set = Self::default();
-        for info in infos {
-            set.by_class
-                .entry(info.class_name().to_owned())
-                .or_default()
-                .push(set.infos.len());
-            set.infos.push(Arc::new(info));
-        }
-        set
+        Self::from_arcs(infos.into_iter().map(Arc::new).collect())
+    }
+
+    /// Whether `name` is an enum, as the descriptions use it, and not a
+    /// class they describe.
+    pub(crate) fn is_enum(&self, name: &str) -> bool {
+        self.enums.contains(name) && !self.by_class.contains_key(name)
     }
 
     /// The description of `class` at `version`.
@@ -1771,5 +1812,46 @@ mod tests {
             }
         }
         assert_eq!(Scalar::from_type_name("TString"), None);
+    }
+
+    /// An `int` named as a class is an enum, alone or in a fixed array, as
+    /// are the items of a collection stored as `int`s; an `int`, another
+    /// number named as a class, or a collection of objects is not.
+    #[test]
+    fn enums_are_ints_named_as_classes() {
+        let named = |mut e: StreamerElement, t: &str| {
+            t.clone_into(&mut e.type_name);
+            e
+        };
+        let elements = vec![
+            named(
+                StreamerElement::new_scalar("fType", Scalar::I32),
+                "reco::Muon::TrackType",
+            ),
+            named(
+                StreamerElement::new_fixed_array("fKinds", Scalar::I32, 3),
+                "ns::Kind",
+            ),
+            StreamerElement::new_scalar("fN", Scalar::I32),
+            named(StreamerElement::new_scalar("fX", Scalar::F32), "ns::Real"),
+            StreamerElement::new_stl("fInts", "vector<int>", 24, (1, 3)),
+            StreamerElement::new_stl("fThings", "vector<Thing>", 24, (1, 61)),
+        ];
+        let info = StreamerInfo::new_class(9, "Muon", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        assert!(set.is_enum("reco::Muon::TrackType"));
+        assert!(set.is_enum("ns::Kind"));
+        for not in ["int", "ns::Real", "Thing"] {
+            assert!(!set.is_enum(not), "{not}");
+        }
+    }
+
+    /// A collection reads as the file names it, but items stored as numbers
+    /// (an enum, `fCtype`) read as those numbers.
+    #[test]
+    fn collections_are_read_as_their_items_are() {
+        let read = |t: &str, ctype| StreamerElement::new_stl("f", t, 24, (1, ctype)).read_type();
+        assert_eq!(read("std::vector<Thing>", 61), "std::vector<Thing>");
+        assert_eq!(read("vector<ns::Kind>", 3), "vector<int>");
     }
 }

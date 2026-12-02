@@ -128,12 +128,9 @@ impl Tree {
             // A base part or an embedded object: named by the owner's element.
             1 | 2 => {
                 let owner = info(set, &e.class_name, e.class_version)?;
-                let el = usize::try_from(e.id)
-                    .ok()
-                    .and_then(|i| owner.elements().get(i))
-                    .ok_or_else(|| {
-                        Error::unsupported(format!("no member {} in {}", e.id, e.class_name))
-                    })?;
+                let el = b.member_in(e, &owner).ok_or_else(|| {
+                    Error::unsupported(format!("no member {} in {}", e.id, e.class_name))
+                })?;
                 if e.kind == 1 {
                     el.name().to_owned()
                 } else {
@@ -151,9 +148,7 @@ impl Tree {
             .as_ref()
             .ok_or_else(|| Error::unsupported("not a split branch"))?;
         let owner = info(set, &e.class_name, e.class_version)?;
-        usize::try_from(e.id)
-            .ok()
-            .and_then(|i| owner.elements().get(i))
+        b.member_in(e, &owner)
             .map(|el| (el.name().to_owned(), el.type_code()))
             .ok_or_else(|| Error::unsupported(format!("no member {} in {}", e.id, e.class_name)))
     }

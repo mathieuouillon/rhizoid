@@ -1,0 +1,330 @@
+//! Reads every branch of real experiment files and says what it could not:
+//! the branches it refused, and those it read with objects kept undecoded,
+//! by reason. With a list of files and how many of each they may have, it
+//! fails when a file has more (the nightly `survey` job).
+//!
+//! ```text
+//! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- URL…
+//! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt
+//! ```
+//!
+//! A list has a file a line: the most branches it may refuse, the most it
+//! may keep undecoded, and its URL; `#` starts a comment. `ENTRIES` (5 by
+//! default) is how many entries of each branch are read.
+//!
+//! A read that fails on the network is tried again; one that still does is
+//! counted apart, and a file that cannot be reached is a warning: a server
+//! that is down is no regression.
+
+#![expect(clippy::print_stdout, reason = "an example")]
+
+use std::collections::{BTreeMap, HashSet};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use rhizoid_io::io::{Coalesce, ReadCache, XrootdOptions, XrootdSource};
+use rhizoid_io::tree::{Branch, Tree};
+use rhizoid_io::{DynObject, ErrorKind, File, ReadOptions, Value};
+
+/// How many times a read that failed on the network is tried again.
+const RETRIES: u32 = 2;
+
+/// What one file came to.
+#[derive(Default)]
+struct Survey {
+    branches: usize,
+    refused: usize,
+    undecoded: usize,
+    /// Branches that failed on the network, however many times tried.
+    network: usize,
+    /// Trees with no entries: nothing of them is read.
+    empty_trees: usize,
+    /// Reason, with its count and a few branches that have it.
+    reasons: BTreeMap<String, (usize, Vec<String>)>,
+}
+
+impl Survey {
+    fn note(&mut self, reason: String, branch: &str) {
+        let (count, examples) = self.reasons.entry(reason).or_default();
+        *count += 1;
+        if examples.len() < 3 {
+            examples.push(branch.to_owned());
+        }
+    }
+}
+
+/// A reason, without what varies from branch to branch: names in
+/// backquotes, and numbers.
+fn reason(e: &rhizoid_io::Error) -> String {
+    let text = e.to_string();
+    let first = text.lines().next().unwrap_or_default();
+    let mut out = String::new();
+    for (i, part) in first.split('`').enumerate() {
+        out.push_str(if i % 2 == 0 { part } else { "…" });
+    }
+    out.split(' ')
+        .map(|w| {
+            if w.len() < 12 && w.chars().any(|c| c.is_ascii_digit()) {
+                "N"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether an error is the network's, not the file's.
+fn network(e: &rhizoid_io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::Io)
+}
+
+/// `read`, tried again while it fails on the network.
+fn retried<T>(mut read: impl FnMut() -> rhizoid_io::Result<T>) -> rhizoid_io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match read() {
+            Err(e) if network(&e) && tries < RETRIES => {
+                tries += 1;
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// The classes of the objects kept undecoded in a value.
+fn undecoded(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Opaque { class, .. } => out.push(class.clone()),
+        Value::List(items) => items.iter().for_each(|x| undecoded(x, out)),
+        Value::Object(o) => undecoded_in(o, out),
+        _ => {}
+    }
+}
+
+fn undecoded_in(o: &DynObject, out: &mut Vec<String>) {
+    for base in o.bases() {
+        undecoded_in(base, out);
+    }
+    o.members().for_each(|(_, m)| undecoded(m, out));
+}
+
+fn all_branches<'t>(b: &'t Branch, out: &mut Vec<&'t Branch>) {
+    out.push(b);
+    for c in b.branches() {
+        all_branches(c, out);
+    }
+}
+
+/// Every branch of a tree, as it reads and as values: refused if neither
+/// reads.
+fn survey_tree(tree: &Tree, entries: u64, survey: &mut Survey) {
+    if tree.is_empty() {
+        survey.empty_trees += 1;
+        return;
+    }
+    let mut branches = Vec::new();
+    for b in tree.branches() {
+        all_branches(b, &mut branches);
+    }
+    let end = entries.min(tree.len());
+    // A branch is read by its name: one of a name already read is the same
+    // branch to the tree.
+    let mut names = HashSet::new();
+    for b in branches {
+        survey.branches += 1;
+        if !names.insert(b.name()) {
+            survey.note("a name another branch has: not read".to_owned(), b.name());
+            continue;
+        }
+        let read = retried(|| tree.read(b.name(), 0..end).map(drop));
+        let values = retried(|| tree.column::<Value>(b.name()).and_then(|c| c.read(0..end)));
+        if let Ok(values) = &values {
+            let mut kept = Vec::new();
+            for v in values {
+                undecoded(v, &mut kept);
+            }
+            kept.sort();
+            kept.dedup();
+            if !kept.is_empty() {
+                survey.undecoded += 1;
+            }
+            for class in kept {
+                survey.note(format!("kept undecoded: {class}"), b.name());
+            }
+        }
+        match (read, values) {
+            (Ok(()), _) | (_, Ok(_)) => {}
+            (Err(e), Err(_)) if network(&e) => {
+                survey.network += 1;
+                survey.note(format!("network: {}", reason(&e)), b.name());
+            }
+            (Err(e), Err(_)) => {
+                survey.refused += 1;
+                survey.note(reason(&e), b.name());
+            }
+        }
+    }
+}
+
+/// Opens a file, with patience for XRootD servers.
+fn open(url: &str) -> rhizoid_io::Result<File> {
+    if url.starts_with("root://") {
+        let options = XrootdOptions::default()
+            .retries(6)
+            .backoff(Duration::from_millis(500))
+            .timeout(Duration::from_secs(30));
+        let source = XrootdSource::with(url, options)?;
+        ReadOptions::new().open_source(ReadCache::new(Coalesce::new(source)))
+    } else {
+        ReadOptions::new().open_url(url)
+    }
+}
+
+fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
+    let file = retried(|| open(url))?;
+    let mut survey = Survey::default();
+    for dir in file.root().walk() {
+        let dir = match dir {
+            Ok(dir) => dir,
+            Err(e) => {
+                survey.refused += 1;
+                survey.note(format!("directory: {}", reason(&e)), url);
+                continue;
+            }
+        };
+        // Every cycle is a key: the highest is the tree.
+        let mut trees = HashSet::new();
+        for key in dir.keys() {
+            if key.class_name() == "TTree" && trees.insert(key.name().to_owned()) {
+                let path = format!("{}/{}", dir.path().trim_end_matches('/'), key.name());
+                match retried(|| dir.tree(key.name())) {
+                    Ok(tree) => survey_tree(&tree, entries, &mut survey),
+                    // A tree that does not open hides its branches: it counts.
+                    Err(e) => {
+                        survey.refused += 1;
+                        survey.note(format!("tree: {}", reason(&e)), &path);
+                    }
+                }
+            }
+        }
+    }
+    Ok(survey)
+}
+
+/// The files of a list, with what each may have.
+fn list(path: &str) -> Result<Vec<(usize, usize, String)>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let (Some(refused), Some(undecoded), Some(url)) =
+            (words.next(), words.next(), words.next())
+        else {
+            return Err(format!("{path}: not `REFUSED UNDECODED URL`: {line}"));
+        };
+        let number = |w: &str| w.parse::<usize>().map_err(|e| format!("{path}: {w}: {e}"));
+        out.push((number(refused)?, number(undecoded)?, url.to_owned()));
+    }
+    Ok(out)
+}
+
+/// A limit, or `-` for none.
+fn limit(n: usize) -> String {
+    if n == usize::MAX {
+        "-".to_owned()
+    } else {
+        n.to_string()
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let entries = match std::env::var("ENTRIES") {
+        Err(_) => 5,
+        Ok(s) => match s.parse() {
+            Ok(n) => n,
+            Err(e) => {
+                println!("ENTRIES={s}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    let files = match args.as_slice() {
+        [flag, path] if flag == "--list" => match list(path) {
+            Ok(files) => files,
+            Err(e) => {
+                println!("{e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        [] => {
+            println!("usage: survey URL… | survey --list FILE");
+            return ExitCode::FAILURE;
+        }
+        urls => urls
+            .iter()
+            .map(|u| (usize::MAX, usize::MAX, u.clone()))
+            .collect(),
+    };
+    println!("{entries} entries of each branch");
+    let (mut worse, mut reached) = (false, 0);
+    for (may_refuse, may_keep, url) in &files {
+        println!("\n### {url}");
+        let s = match survey(url, entries) {
+            Ok(s) => s,
+            // The server, not the file: a warning.
+            Err(e) if network(&e) => {
+                println!("::warning::cannot reach {url}: {e}");
+                continue;
+            }
+            Err(e) => {
+                println!("cannot open it: {e}");
+                worse = true;
+                continue;
+            }
+        };
+        reached += 1;
+        println!(
+            "{} branches: {} refused (at most {}), {} with objects kept undecoded (at most {}), \
+             {} failed on the network, {} empty trees",
+            s.branches,
+            s.refused,
+            limit(*may_refuse),
+            s.undecoded,
+            limit(*may_keep),
+            s.network,
+            s.empty_trees,
+        );
+        let mut reasons: Vec<_> = s.reasons.into_iter().collect();
+        reasons.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+        for (reason, (count, examples)) in reasons {
+            println!(
+                "{count:>6}  {reason}\n          e.g. {}",
+                examples.join("; ")
+            );
+        }
+        if s.refused > *may_refuse || s.undecoded > *may_keep {
+            println!("WORSE than the list allows");
+            worse = true;
+        } else if s.refused < *may_refuse && *may_refuse != usize::MAX
+            || s.undecoded < *may_keep && *may_keep != usize::MAX
+        {
+            println!("better than the list allows: lower its numbers");
+        }
+    }
+    if reached == 0 && !files.is_empty() {
+        println!("no file could be reached");
+        worse = true;
+    }
+    if worse {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

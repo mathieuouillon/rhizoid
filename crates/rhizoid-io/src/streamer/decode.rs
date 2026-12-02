@@ -238,6 +238,17 @@ impl<'s> Decoder<'s> {
         self.diagnostics
     }
 
+    /// Whether `name` is an enum, as the descriptions use it: a number,
+    /// and a class neither set describes.
+    fn is_enum(&self, name: &str) -> bool {
+        (self.file.is_enum(name) || self.builtin.is_enum(name)) && self.info(name, 0).is_none()
+    }
+
+    /// Whether `class` is described, by the file or built in.
+    pub(crate) fn describes(&self, class: &str) -> bool {
+        self.info(class, 0).is_some()
+    }
+
     /// The description of `class` at `version`: the file's own, else the
     /// built-in one. Foreign classes (version ≤ 0) take the newest.
     fn info(&self, class: &str, version: i16) -> Option<Arc<StreamerInfo>> {
@@ -338,9 +349,13 @@ impl<'s> Decoder<'s> {
         class: &str,
         version: i16,
     ) -> Result<DynObject> {
-        let info = self.info(class, version).ok_or_else(|| {
-            Error::unsupported(format!("no description of class {class} version {version}"))
-        })?;
+        // A pair has the version of no class of its own: its latest.
+        let info = self
+            .info(class, version)
+            .or_else(|| class.starts_with("pair<").then(|| self.info(class, 0))?)
+            .ok_or_else(|| {
+                Error::unsupported(format!("no description of class {class} version {version}"))
+            })?;
         self.spend_object(r, class)?;
         let mut obj = DynObject::with_version(class, version);
         for el in info.elements() {
@@ -713,6 +728,8 @@ impl<'s> Decoder<'s> {
                 self.object_value(r, &t.class_name())
             }
             CppType::Template(t) => self.template(r, t, header),
+            // An enum: its value, an `int`.
+            CppType::Class(class) if self.is_enum(class) => read_scalar(r, Scalar::I32),
             CppType::Class(class) => self.object_value(r, class),
             CppType::Pointer => self.object_any(r),
             CppType::TooDeep => Err(too_deep("collections")),
@@ -788,16 +805,20 @@ impl<'s> Decoder<'s> {
             by_checksum
                 .cloned()
                 .or_else(|| self.info(class, version))
-                .map(|info| ItemClass::Described(info, version.max(0)))
-                .ok_or_else(|| {
-                    Error::unsupported(format!("no description of class {class} version {version}"))
-                })
+                .map_or_else(
+                    || {
+                        ItemClass::Missing(format!(
+                            "no description of class {class} version {version}"
+                        ))
+                    },
+                    |info| ItemClass::Described(info, version.max(0)),
+                )
         };
         match item {
-            CppType::Class(class) => described(class),
+            CppType::Class(class) => Ok(described(class)),
             CppType::Template(t) if t.container == "pair" => Ok(ItemClass::Pair),
             // A class of a template (`ElementLink<…>`), not a collection.
-            CppType::Template(t) if !t.is_collection_kind() => described(&t.class_name()),
+            CppType::Template(t) if !t.is_collection_kind() => Ok(described(&t.class_name())),
             _ => Err(Error::unsupported(
                 "a collection of no class, member by member",
             )),
@@ -837,6 +858,7 @@ impl<'s> Decoder<'s> {
                 Ok(out)
             }
             (ItemClass::Pair, _) => Err(Error::malformed("a pair of no template")),
+            (ItemClass::Missing(why), _) => Err(Error::unsupported(why.clone())),
         }
     }
 
@@ -1600,13 +1622,25 @@ impl<'t> CppType<'t> {
         if matches!(t, "string" | "TString") {
             return Self::Text(t == "string");
         }
+        // A pointer to a class of a template (`BaseHolder<reco::Track>*`)
+        // is a pointer; one to a collection (`vector<Foo>*`, kSTLp) is
+        // streamed as the collection. A class in a template (`A<B>::C`) is
+        // a class.
+        if let Some(pointee) = t.strip_suffix('*') {
+            return match Self::nested(pointee, depth) {
+                Self::Template(tpl) if tpl.is_collection_kind() && tpl.container != "pair" => {
+                    Self::Template(tpl)
+                }
+                _ => Self::Pointer,
+            };
+        }
         match split_template(t) {
+            Some(_) if !t.ends_with('>') => Self::Class(t),
             Some(_) if depth >= MAX_DEPTH => Self::TooDeep,
             // A tuple is described in the file, as classes are.
             Some((container, args)) if container != "tuple" => {
                 Self::Template(Template::parse(container, args, depth))
             }
-            _ if t.ends_with('*') => Self::Pointer,
             _ => Self::Class(t),
         }
     }
@@ -1626,6 +1660,15 @@ impl<'t> CppType<'t> {
     }
 }
 
+/// Whether a type is a collection this decoder reads as one, and not a
+/// class (a pair, `KeyedContainer<…>`, `ElementLink<…>`).
+pub(crate) fn names_collection(type_name: &str) -> bool {
+    matches!(
+        CppType::parse(type_name),
+        CppType::Template(t) if t.is_collection_kind() && t.container != "pair"
+    )
+}
+
 /// The version of a collection from which one streamed member by member
 /// says what version of their class its items are of.
 const ITEM_CLASS_VERSION: i16 = 8;
@@ -1635,6 +1678,7 @@ enum ItemClass {
     /// A class, at the version its objects have: none, for one without.
     Described(Arc<StreamerInfo>, i16),
     Pair,
+    Missing(String),
 }
 
 /// ROOT's classes with a streamer of their own (`TClass`'s
@@ -2045,6 +2089,125 @@ mod tests {
         let items = decode("vector<Link<Item> >", &bytes);
         let xs: Vec<Option<i64>> = items.as_list().expect("items").iter().map(x).collect();
         assert_eq!(xs, [Some(7), Some(8)]);
+    }
+
+    /// A collection of a class the file does not describe is empty when it
+    /// has no items: ROOT describes only the classes it wrote objects of.
+    /// With items, it is kept undecoded.
+    #[test]
+    fn empty_collections_need_no_description() {
+        let set = StreamerSet::new(Vec::new());
+        // The header, a version with kStreamedMemberWise, the items'
+        // version (3, so no checksum), and the count.
+        let bytes = |n: u8| {
+            let mut b = vec![0x40, 0, 0, 0, 0x40, 9, 0, 3, 0, 0, 0, n];
+            b[3] = u8::try_from(b.len() - 4).expect("short");
+            b
+        };
+        let read = |n: u8| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let bytes = bytes(n);
+            let mut r = RBuffer::new(&bytes, 0);
+            let v = d
+                .value_of_type(&mut r, "vector<Nowhere>", true)
+                .expect("read");
+            assert_eq!(r.remaining(), 0);
+            v
+        };
+        assert_eq!(read(0).as_list().map(<[Value]>::len), Some(0));
+        assert!(matches!(read(1), Value::Opaque { .. }));
+        // Collections of collections are not streamed member by member.
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let bytes = bytes(0);
+        let mut r = RBuffer::new(&bytes, 0);
+        let v = d.value_of_type(&mut r, "vector<vector<int> >", true);
+        assert!(!matches!(v, Ok(Value::List(_))), "{v:?}");
+    }
+
+    /// A pointer to a template is a pointer, and a class in a template a
+    /// class; a pair or a class of a template is not a collection.
+    #[test]
+    fn pointers_to_templates_are_pointers() {
+        assert!(matches!(
+            CppType::parse("edm::reftobase::BaseHolder<reco::Track>*"),
+            CppType::Pointer
+        ));
+        assert!(matches!(
+            CppType::parse("A<B>::C"),
+            CppType::Class("A<B>::C")
+        ));
+        // A pointer to a collection (kSTLp) is the collection.
+        assert!(matches!(
+            CppType::parse("vector<Foo>*"),
+            CppType::Template(t) if t.container == "vector"
+        ));
+        assert!(matches!(CppType::parse("pair<int,int>*"), CppType::Pointer));
+        assert!(names_collection("vector<Foo>*"));
+        assert!(names_collection("vector<A<B>::C>"));
+        assert!(names_collection("map<int,int>"));
+        for class in ["pair<int,int>", "KeyedContainer<X,Y>", "A<B>::C", "TObject"] {
+            assert!(!names_collection(class), "{class}");
+        }
+        // A null pointer: its tag, 0.
+        let set = StreamerSet::new(Vec::new());
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let mut r = RBuffer::new(&[0, 0, 0, 0], 0);
+        let v = d
+            .value_of_type(&mut r, "Holder<Track>*", false)
+            .expect("null");
+        assert_eq!((v, r.remaining()), (Value::Null, 0));
+    }
+
+    /// A type the descriptions use as an `int` (a collection of them, with
+    /// `fCtype` kInt) is an enum: read as its number, alone or as the key
+    /// of a map.
+    #[test]
+    fn enums_are_their_numbers() {
+        let elements = vec![StreamerElement::new_stl(
+            "fKinds",
+            "vector<ns::Kind>",
+            24,
+            (1, 3),
+        )];
+        let info = StreamerInfo::new_class(9, "Holder", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        assert!(set.is_enum("ns::Kind"));
+        assert!(!set.is_enum("Holder"));
+        let read = |t: &str, bytes: &[u8]| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(bytes, 0);
+            let v = d.value_of_type(&mut r, t, false).expect(t);
+            assert_eq!(r.remaining(), 0, "{t}");
+            v
+        };
+        assert_eq!(read("ns::Kind", &[0, 0, 0, 7]).as_i64(), Some(7));
+        let map = read("map<ns::Kind,int>", &[0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 5]);
+        let first = map
+            .as_list()
+            .and_then(|l| l.first())
+            .and_then(Value::as_object);
+        assert_eq!(
+            first.and_then(|p| p.get("first")).and_then(Value::as_i64),
+            Some(2)
+        );
+    }
+
+    /// A pair has the version of no class of its own: a whole one is read
+    /// by its latest description, whatever version the branch says.
+    #[test]
+    fn pairs_are_read_at_any_version() {
+        let elements = vec![
+            StreamerElement::new_scalar("first", Scalar::I32),
+            StreamerElement::new_scalar("second", Scalar::I32),
+        ];
+        let info = StreamerInfo::new_class(9, "pair<int,int>", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let mut r = RBuffer::new(&[0, 0, 0, 1, 0, 0, 0, 2], 0);
+        let pair = d.object_members(&mut r, "pair<int,int>", 11).expect("pair");
+        assert_eq!(pair.get("second").and_then(Value::as_i64), Some(2));
+        let mut r = RBuffer::new(&[0, 0, 0, 1], 0);
+        assert!(d.object_members(&mut r, "Thing", 11).is_err());
     }
 
     /// What each kind of value is counted as, to the byte.
