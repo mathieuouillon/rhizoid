@@ -595,7 +595,7 @@ impl<T> JaggedVec<T> {
     pub(crate) fn from_parts(offsets: Vec<usize>, values: Vec<T>) -> Result<Self> {
         let ok = offsets.first() == Some(&0)
             && offsets.last() == Some(&values.len())
-            && offsets.windows(2).all(|w| matches!(w, [a, b] if a <= b));
+            && offsets.is_sorted();
         if ok {
             Ok(Self { offsets, values })
         } else {
@@ -1035,6 +1035,8 @@ mod tests {
         assert_eq!(j.get(1), Some(&[][..]));
         assert_eq!(j.iter().map(<[i32]>::len).collect::<Vec<_>>(), [2, 0, 1]);
         assert!(JaggedVec::from_parts(vec![0, 3, 2], vec![1, 2, 3]).is_err());
+        // Ends right, out of order between.
+        assert!(JaggedVec::from_parts(vec![0, 3, 2, 3], vec![1, 2, 3]).is_err());
         assert!(JaggedVec::<i32>::from_parts(vec![1], vec![]).is_err());
     }
 

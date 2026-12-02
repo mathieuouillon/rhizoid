@@ -58,6 +58,10 @@ All notable changes, per release.
   tree, and integers in an `RNTuple`, take less too.
 - Nested lists in a tree take 40 % less time to write, histograms 15 % to `put`,
   and `get_dyn` a third less.
+- Most lists of numbers in a tree take about 10 % less time to read: their
+  offsets, in order, are not checked one by one again.
+- A column of numbers read as values (`Value`, as the CLI and objects read)
+  takes less than half the time.
 
 ### Fixes
 

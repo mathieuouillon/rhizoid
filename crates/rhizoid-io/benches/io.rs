@@ -1,6 +1,6 @@
 //! Benchmarks of the operations users wait on: opening a file, reading a
-//! column (flat and jagged, from a tree and an `RNTuple`, zlib and LZ4),
-//! and writing trees and `RNTuple`s.
+//! column (flat and jagged, from a tree and an `RNTuple`, zlib and LZ4, and
+//! as values, as objects read), and writing trees and `RNTuple`s.
 //!
 //! ```text
 //! cargo bench -p rhizoid-io --bench io
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{Compression, File, Root, WriteOptions};
+use rhizoid_io::{Compression, File, Root, Value, WriteOptions};
 
 /// Entries in the generated files.
 const ENTRIES: u64 = 1_000_000;
@@ -142,6 +142,19 @@ fn read(c: &mut Criterion) {
                     )
                 });
             });
+            // As values, as what holds objects reads: a value an entry.
+            if *name == "tree_lz4" {
+                g.bench_function(BenchmarkId::new("value_f32", name), |b| {
+                    b.iter(|| {
+                        black_box(t.column::<Value>("x").expect("x").read(..).expect("read"))
+                    });
+                });
+                g.bench_function(BenchmarkId::new("value_jagged_f32", name), |b| {
+                    b.iter(|| {
+                        black_box(t.column::<Value>("pt").expect("pt").read(..).expect("read"))
+                    });
+                });
+            }
         }
     }
     g.finish();

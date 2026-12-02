@@ -349,6 +349,19 @@ impl Scalars {
         })
     }
 
+    /// Every value, a [`Value`] each: the element type matched once, not
+    /// once a value.
+    pub(crate) fn into_values(self) -> Vec<Value> {
+        macro_rules! each {
+            ($($v:ident),*) => {
+                match self {
+                    $(Self::$v(v) => v.into_iter().map(Value::$v).collect(),)*
+                }
+            };
+        }
+        each!(Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64)
+    }
+
     /// All values as `f64`.
     pub fn to_f64_vec(&self) -> Vec<f64> {
         (0..self.len()).filter_map(|i| self.get_f64(i)).collect()

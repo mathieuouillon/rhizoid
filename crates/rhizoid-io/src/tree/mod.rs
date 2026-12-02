@@ -2185,7 +2185,10 @@ fn push_jagged(
                 every |= bytes;
                 total + (bytes >> shift)
             }));
-            whole = every & mask == 0 && ends.iter().all(|&s| s >= first);
+            // In order, as a basket's offsets are (checked when they are
+            // read, or made from counts that only grow): none is before
+            // the first.
+            whole = every & mask == 0;
         } else {
             offsets.extend(ends.iter().map(|&s| {
                 let bytes = s.wrapping_sub(first);
