@@ -46,12 +46,17 @@ def supervise():
             for line in child.stderr:
                 if line.startswith("START\t"):
                     current[0] = line.rstrip("\n").split("\t")[1:]
+                elif line.startswith("OPEN\t"):
+                    # Between branches: a kill now is no branch's.
+                    current[0] = None
                 else:
                     sys.stderr.write(line)
 
         def copy():
+            # Whole lines only: one a kill cut short is not passed on.
             for line in child.stdout:
-                sys.stdout.write(line)
+                if line.endswith("\n"):
+                    sys.stdout.write(line)
 
         threads = [threading.Thread(target=f, daemon=True) for f in (follow, copy)]
         for t in threads:
@@ -69,8 +74,13 @@ def supervise():
         for t in threads:
             t.join()
         sys.stdout.flush()
+        # Ended by a signal (the system's own out-of-memory kill): as ours.
+        killed = killed or child.returncode < 0
         if not killed:
             sys.exit(child.returncode)
+        if current[0] is None:
+            print("uproot ran out of memory opening a tree, at no branch", file=sys.stderr)
+            sys.exit(1)
         index, tname, bname = current[0]
         print(tname, bname, "error", f"MemoryLimit: more than {LIMIT_MB} MB", sep="\t", flush=True)
         start = int(index) + 1
@@ -102,6 +112,8 @@ first = int(START or 0)
 index = -1
 with uproot.open(path) as f:
     for tname in sys.argv[3:]:
+        if START is not None:
+            print("OPEN", tname, sep="\t", file=sys.stderr, flush=True)
         tree = f[tname]
         for b in tree.itervalues(recursive=True):
             index += 1
@@ -112,7 +124,7 @@ with uproot.open(path) as f:
             try:
                 entries = b.array(library="ak", entry_stop=stop).to_list()
             except Exception as e:  # noqa: BLE001
-                print(tname, b.name, "error", f"{type(e).__name__}: {e}".replace("\t", " ").replace("\n", " "), sep="\t")
+                print(tname, b.name, "error", f"{type(e).__name__}: {e}".replace("\t", " ").replace("\n", " "), sep="\t", flush=True)
                 continue
             per = [list(leaves(e)) for e in entries]
             print(tname, b.name, "counts", " ".join(str(len(p)) for p in per), sep="\t")

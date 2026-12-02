@@ -87,8 +87,8 @@ fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
     }
     if b.name().ends_with(".hash_") {
         return Some(
-            "rhizoid's limitation, not uproot's: an `edm::Hash` is binary, and a \
-             `Value::String` replaces the bytes that are not UTF-8",
+            "ours: an `edm::Hash` is binary, and a `Value::String` replaces the \
+             bytes that are not UTF-8",
         );
     }
     if file == "AliESDs.root" && reads_as.contains("TString of each item") {
@@ -104,6 +104,8 @@ fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
 struct Tally {
     matched: usize,
     unverified: usize,
+    /// Matched as sets of leaves, uproot's order not ours.
+    loose: usize,
     groups: usize,
     unsupported: usize,
     differs: Vec<String>,
@@ -196,6 +198,8 @@ fn uproot(python: &str, file: &str, trees: &[String]) -> Result<Readings, String
 /// What comparing one branch with uproot found.
 enum Outcome {
     Match,
+    /// Matched as a set of leaves, not in uproot's order: nested items.
+    Loose,
     Unverified,
     Group,
     Unsupported(String),
@@ -239,33 +243,49 @@ fn compare_branch(
     let their_counts: Vec<usize> = counts.split(' ').filter_map(|c| c.parse().ok()).collect();
     // A collection in an object whose items have no branches of their own
     // reads its counts alone, and its items as values. uproot reads one or
-    // the other (the items of a collection in an object, the counts of a
-    // `TClonesArray`): either matches. It lists items member by member
-    // (every `first`, then every `second`), we item by item (as ROOT's
-    // `Scan` shows them): the same leaves, in another order.
+    // the other: the items of a collection in an object, member by member
+    // (every `first`, then every `second`, where we list item by item, as
+    // ROOT's `Scan` shows them), or the counts of a `TClonesArray`, which
+    // leave the items unchecked.
     if b.reads_as().contains("(counts), or Value") {
         let items = tree
             .column::<rhizoid_io::Value>(b.name())
-            .and_then(|c| c.read(entries.clone()))
-            .map(rhizoid_io::columnar::Column::Objects);
-        let as_items = match items {
-            Ok(col) => match column_leaves(&col) {
-                Some(ours) => compare_leaves(&ours, &their_counts, values, tol, over_read, true),
-                None => return Outcome::Unsupported("kept undecoded".to_owned()),
-            },
+            .and_then(|c| c.read(entries.clone()));
+        let items = match items {
+            Ok(items) => items,
             Err(e) => return Outcome::Differs(format!("read failed: {e}")),
         };
-        let Some(why) = as_items else {
-            return Outcome::Match;
+        let per_entry: Vec<usize> = items
+            .iter()
+            .map(|v| v.as_list().map_or(0, <[rhizoid_io::Value]>::len))
+            .collect();
+        let col = rhizoid_io::columnar::Column::Objects(items);
+        let Some(ours) = column_leaves(&col) else {
+            return Outcome::Unsupported("kept undecoded".to_owned());
         };
-        let as_counts = tree
+        let why = match compare_leaves(
+            &ours,
+            &their_counts,
+            values,
+            tol,
+            over_read,
+            Some(&per_entry),
+        ) {
+            Ok(true) => return Outcome::Match,
+            Ok(false) => return Outcome::Loose,
+            Err(why) => why,
+        };
+        let counts_match = tree
             .read(b.name(), entries)
             .ok()
             .and_then(|col| column_leaves(&col))
-            .map(|ours| compare_leaves(&ours, &their_counts, values, tol, over_read, false));
-        return match as_counts {
-            Some(None) => Outcome::Match,
-            _ => Outcome::Differs(why),
+            .is_some_and(|ours| {
+                compare_leaves(&ours, &their_counts, values, tol, over_read, None).is_ok()
+            });
+        return if counts_match {
+            Outcome::Unverified
+        } else {
+            Outcome::Differs(why)
         };
     }
     let col = match tree.read(b.name(), entries) {
@@ -275,30 +295,33 @@ fn compare_branch(
     let Some(ours) = column_leaves(&col) else {
         return Outcome::Unsupported("kept undecoded".to_owned());
     };
-    match compare_leaves(&ours, &their_counts, values, tol, over_read, false) {
-        None => Outcome::Match,
-        Some(why) => Outcome::Differs(why),
+    match compare_leaves(&ours, &their_counts, values, tol, over_read, None) {
+        Ok(_) => Outcome::Match,
+        Err(why) => Outcome::Differs(why),
     }
 }
 
-/// Our leaves of each entry against uproot's: `None` if they match, else
-/// where they first do not. `unordered`: each of ours matches one of
-/// theirs, none twice, in any order.
+/// Our leaves of each entry against uproot's: `Ok(true)` if they match in
+/// order, `Ok(false)` if only as sets, else where they first do not.
+/// `items`: the number of items of each entry of a collection read whole,
+/// which uproot lists member by member: ours, item by item, are compared
+/// with theirs transposed, and as sets where items are not alike (nested).
 fn compare_leaves(
     ours: &[Vec<Leaf>],
     their_counts: &[usize],
     values: &[String],
     tol: f64,
     over_read: bool,
-    unordered: bool,
-) -> Option<String> {
+    items: Option<&[usize]>,
+) -> Result<bool, String> {
     if their_counts.len() != ours.len() {
-        return Some(format!(
+        return Err(format!(
             "{} entries vs uproot's {}",
             ours.len(),
             their_counts.len()
         ));
     }
+    let mut ordered = true;
     let mut at = 0;
     for (i, (entry, &n)) in ours.iter().zip(their_counts).enumerate() {
         if over_read && i > 0 {
@@ -307,43 +330,59 @@ fn compare_leaves(
         let theirs = values.get(at..at + n).unwrap_or_default();
         at += n;
         if !(entry.len() == n || (over_read && entry.len() <= n)) {
-            return Some(format!("entry {i}: {} leaves vs uproot's {n}", entry.len()));
+            return Err(format!("entry {i}: {} leaves vs uproot's {n}", entry.len()));
         }
-        if unordered {
-            // Floats last: an integer of theirs (`0`) also reads as a float,
-            // and is an integer's of ours first.
-            let mut order: Vec<usize> = (0..entry.len()).collect();
-            order.sort_by_key(|&j| matches!(entry[j], Leaf::Float(_)));
-            let mut used = vec![false; theirs.len()];
-            for j in order {
-                let o = &entry[j];
-                let found = theirs
-                    .iter()
-                    .enumerate()
-                    .position(|(k, th)| !used[k] && o.matches(th, tol));
-                match found {
-                    Some(k) => used[k] = true,
-                    None => {
-                        return Some(format!(
-                            "entry {i}, leaf {j}: ours {o:?}, which uproot does not have"
-                        ));
-                    }
-                }
+        let Some(items) = items else {
+            if let Some(j) = entry
+                .iter()
+                .zip(theirs)
+                .position(|(o, th)| !o.matches(th, tol))
+            {
+                return Err(format!(
+                    "entry {i}, leaf {j}: ours {:?}, uproot {}",
+                    entry[j], theirs[j]
+                ));
             }
             continue;
+        };
+        // Item `m` member `j` of ours is member `j` item `m` of theirs.
+        let m = items.get(i).copied().unwrap_or(0);
+        if m > 0 && entry.len() % m == 0 {
+            let k = entry.len() / m;
+            let transposed = (0..m).all(|item| {
+                (0..k).all(|member| {
+                    theirs
+                        .get(member * m + item)
+                        .is_some_and(|th| entry[item * k + member].matches(th, tol))
+                })
+            });
+            if transposed {
+                continue;
+            }
         }
-        if let Some(j) = entry
-            .iter()
-            .zip(theirs)
-            .position(|(o, th)| !o.matches(th, tol))
-        {
-            return Some(format!(
-                "entry {i}, leaf {j}: ours {:?}, uproot {}",
-                entry[j], theirs[j]
-            ));
+        // Items not alike: as sets, floats last (an integer of theirs, `0`,
+        // reads as a float too, and is an integer's of ours first).
+        ordered = false;
+        let mut order: Vec<usize> = (0..entry.len()).collect();
+        order.sort_by_key(|&j| matches!(entry[j], Leaf::Float(_)));
+        let mut used = vec![false; theirs.len()];
+        for j in order {
+            let o = &entry[j];
+            let found = theirs
+                .iter()
+                .enumerate()
+                .position(|(k, th)| !used[k] && o.matches(th, tol));
+            match found {
+                Some(k) => used[k] = true,
+                None => {
+                    return Err(format!(
+                        "entry {i}, leaf {j}: ours {o:?}, which uproot does not have"
+                    ));
+                }
+            }
         }
     }
-    None
+    Ok(ordered)
 }
 
 /// Compares every branch of every tree of one file; returns the report row.
@@ -401,9 +440,15 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
             let over_read = UPROOT_OVER_READS
                 .iter()
                 .any(|(f, br, _)| *f == fname && *br == b.name())
-                || (fname == "AliESDs.root" && b.name().ends_with(']'));
+                || (fname == "AliESDs.root"
+                    && b.name().ends_with(']')
+                    && b.reads_as().starts_with("Jagged"));
             match compare_branch(&tree, b, counts, values, over_read) {
                 Outcome::Match => t.matched += 1,
+                Outcome::Loose => {
+                    t.matched += 1;
+                    t.loose += 1;
+                }
                 Outcome::Unverified => t.unverified += 1,
                 Outcome::Group => t.groups += 1,
                 Outcome::Unsupported(why) => {
@@ -424,6 +469,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
     );
     total.matched += t.matched;
     total.unverified += t.unverified;
+    total.loose += t.loose;
     total.groups += t.groups;
     total.unsupported += t.unsupported;
     total
@@ -447,12 +493,13 @@ fn render(rows: &[String], total: &Tally) -> String {
     }
     let _ = writeln!(
         report,
-        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them).\n",
+        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them, or gives only their counts; {} of the matches are collections of nested items, matched as sets of leaves, as uproot orders them otherwise).\n",
         total.matched,
         total.unsupported,
         total.differs.len(),
         total.groups,
-        total.unverified
+        total.unverified,
+        total.loose
     );
     if !total.uproot_failed.is_empty() {
         let _ = writeln!(report, "## Files uproot cannot read, not compared\n");
@@ -461,10 +508,21 @@ fn render(rows: &[String], total: &Tally) -> String {
         }
         let _ = writeln!(report);
     }
-    if !total.uproot_misreads.is_empty() {
-        let _ = writeln!(report, "## Branches uproot misreads, not compared\n");
-        for (why, n) in &total.uproot_misreads {
-            let _ = writeln!(report, "- {n} × {why}");
+    for (heading, ours) in [
+        ("Branches uproot misreads, not compared", false),
+        ("What rhizoid cannot hold, not compared", true),
+    ] {
+        let rows: Vec<_> = total
+            .uproot_misreads
+            .iter()
+            .filter(|(why, _)| why.starts_with("ours: ") == ours)
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let _ = writeln!(report, "## {heading}\n");
+        for (why, n) in rows {
+            let _ = writeln!(report, "- {n} × {}", why.trim_start_matches("ours: "));
         }
         let _ = writeln!(report);
     }
@@ -547,6 +605,13 @@ fn corpus_matches_uproot() {
         total.differs.is_empty(),
         "{} branches differ from uproot; see {}",
         total.differs.len(),
+        out.display()
+    );
+    // A file uproot cannot read is not compared at all: not a pass.
+    assert!(
+        total.uproot_failed.is_empty(),
+        "uproot could not read {} files; see {}",
+        total.uproot_failed.len(),
         out.display()
     );
 }

@@ -241,6 +241,15 @@ fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
             }
         }
     }
+    // Past its last diagnostic kept, a file's misreads are not seen: as
+    // one, so that the list cannot pass for a file it could not check.
+    if file.diagnostics_full() {
+        survey.undecoded += 1;
+        survey.note(
+            "diagnostics full: misreads from then on not seen".to_owned(),
+            url,
+        );
+    }
     Ok(survey)
 }
 

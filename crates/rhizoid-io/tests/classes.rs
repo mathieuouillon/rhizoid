@@ -174,3 +174,25 @@ fn arrays_of_pointers_are_each_pointer() {
         assert_eq!(row.get("fAfter").and_then(Value::as_i64), Some(after));
     }
 }
+
+/// An object with an array of pointers, read and written again, in a copy
+/// of the file that describes its class: the same object.
+#[test]
+fn arrays_of_pointers_are_written_back() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_pointer_arrays.root");
+    let copy = std::env::temp_dir().join(format!(
+        "rhizoid-pointer-arrays-{}.root",
+        std::process::id()
+    ));
+    std::fs::copy(&fixture, &copy).expect("copy");
+    let arrays = open("root_pointer_arrays")
+        .get_dyn("arrays")
+        .expect("arrays");
+    rhizoid_io::update(&copy, |f| f.put("again", &arrays)).expect("put");
+    let again = File::open(&copy)
+        .expect("reopen")
+        .get_dyn("again")
+        .expect("again");
+    std::fs::remove_file(&copy).expect("remove");
+    assert_eq!(again, arrays);
+}

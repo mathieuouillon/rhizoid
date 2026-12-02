@@ -6,6 +6,8 @@ All notable changes, per release.
 
 ### Added
 
+- `File::diagnostics_full`: whether a file holds as many diagnostics as it
+  keeps, past which what is tolerated is not recorded.
 - `remove` takes a path, as `put` does.
 - A `Vec<T>` in a row reads a `TClonesArray` that is not split, of objects of
   `T`'s class.
