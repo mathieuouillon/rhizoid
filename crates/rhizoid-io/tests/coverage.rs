@@ -242,6 +242,9 @@ fn compare(
         ("root_unread.root", "boxes_split", "fVectors[2]" | "fArrayOfVectors[2]") => {
             Some("arrays of collections")
         }
+        ("root_unread.root", "old_styles", b) if b.starts_with("pointers.") => {
+            Some("the classes of a collection of pointers split by class")
+        }
         _ => None,
     };
     if let Some(why) = why {

@@ -592,6 +592,7 @@ impl<'s> Decoder<'s> {
             CppType::Template(t) if t.container == "pair" => self.pair(r, t),
             CppType::Template(t) => self.template(r, t, header),
             CppType::Class(class) => self.object_value(r, class),
+            CppType::Pointer => self.object_any(r),
             CppType::TooDeep => Err(too_deep("collections")),
         }
     }
@@ -1443,6 +1444,9 @@ pub(crate) enum CppType<'t> {
     Text(bool),
     Template(Template<'t>),
     Class(&'t str),
+    /// A pointer to an object of a class: a class tag, then the object, or
+    /// null.
+    Pointer,
     /// Nested deeper than collections may be.
     TooDeep,
 }
@@ -1489,6 +1493,7 @@ impl<'t> CppType<'t> {
             Some((container, args)) if container != "tuple" => {
                 Self::Template(Template::parse(container, args, depth))
             }
+            _ if t.ends_with('*') => Self::Pointer,
             _ => Self::Class(t),
         }
     }

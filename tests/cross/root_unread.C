@@ -121,6 +121,7 @@ public:
 #pragma link C++ class UnreadBase + ;
 #pragma link C++ class UnreadTrack + ;
 #pragma link C++ class std::vector<UnreadTrack> + ;
+#pragma link C++ class std::vector<UnreadHit *> + ;
 #pragma link C++ class std::map<int, UnreadHit> + ;
 #pragma link C++ class std::vector<std::map<int, float>> + ;
 #pragma link C++ class std::map<std::string, std::vector<UnreadHit>> + ;
@@ -275,6 +276,39 @@ void outside_counts()
    t.Write();
 }
 
+// Branches of the classes of older ROOT: a TClonesArray in the old style
+// (TBranchClones, of ROOT 3 and 4), and a split collection of pointers
+// (TBranchSTL).
+void old_styles()
+{
+   TClonesArray hits("UnreadHit"), *ph = &hits;
+   std::vector<UnreadHit *> pointers, *pp = &pointers;
+   TTree t("old_styles", "branches of older classes");
+   t.BranchOld("hits", "TClonesArray", &ph, 32000, 1);
+   // Past 100, collections of pointers are split (kSplitCollectionOfPointers).
+   t.Branch("pointers", &pp, 32000, 199);
+   t.Branch("pointers_whole", &pp, 32000, 0);
+   for (int e = 0; e < 5; ++e) {
+      hits.Clear("C");
+      for (auto p : pointers)
+         delete p;
+      pointers.clear();
+      for (int k = 0; k < e % 3; ++k) {
+         auto h = new (hits[k]) UnreadHit;
+         h->fId = 10 * e + k;
+         h->fE = 0.5f * k;
+         auto p = e % 2 ? new UnreadSubHit : new UnreadHit;
+         p->fId = -(10 * e + k);
+         p->fE = 0.25f * k;
+         pointers.push_back(p);
+      }
+      t.Fill();
+   }
+   t.Write();
+   for (auto p : pointers)
+      delete p;
+}
+
 void root_unread(const char *path)
 {
    TFile f(path, "RECREATE", "", 0);
@@ -282,4 +316,5 @@ void root_unread(const char *path)
    containers();
    maps();
    outside_counts();
+   old_styles();
 }

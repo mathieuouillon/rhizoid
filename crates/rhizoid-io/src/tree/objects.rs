@@ -260,6 +260,81 @@ impl Tree {
             items: Box::new(items),
         })
     }
+
+    /// A `TBranchSTL`'s entries: lists of pointers of several classes. Each
+    /// class has a split collection of its own, from the entry its first
+    /// object is in; the branch's own entries say which holds each pointer.
+    pub(super) fn read_stl(&self, b: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        let Column::Objects(indices) = self.read_as(b, runs, None)? else {
+            return Err(Error::malformed(format!("`{}`: no indices", b.name)));
+        };
+        let set = self.file.streamer_set()?;
+        let budget = budget_of(self.file.read_budget());
+        // Each class's objects, entry by entry: none before its first.
+        let mut classes = Vec::with_capacity(b.branches.len());
+        for c in &b.branches {
+            let first = c.baskets.first().map_or(u64::MAX, |k| k.entries.start);
+            let own: Vec<Range<u64>> = runs
+                .iter()
+                .filter(|r| r.end > first)
+                .map(|r| r.start.max(first)..r.end)
+                .collect();
+            let Column::List { offsets, items } = self.collection(c, &own, &set)? else {
+                return Err(Error::malformed(format!("`{}`: not a collection", c.name)));
+            };
+            let objects = items.into_values(&budget)?;
+            let mut lists = std::collections::VecDeque::new();
+            let mut at = 0;
+            for r in runs {
+                for entry in r.clone() {
+                    if entry < first {
+                        lists.push_back(std::collections::VecDeque::new());
+                        continue;
+                    }
+                    let (start, end) = (offsets.get(at).copied(), offsets.get(at + 1).copied());
+                    let (Some(start), Some(end)) = (start, end) else {
+                        return Err(Error::malformed(format!("`{}`: too few entries", c.name)));
+                    };
+                    let items = objects.get(start..end).unwrap_or_default();
+                    lists.push_back(items.iter().cloned().collect());
+                    at += 1;
+                }
+            }
+            classes.push(lists);
+        }
+        let mut out = Vec::with_capacity(indices.len());
+        for ids in &indices {
+            let ids = ids.as_array().map(Scalars::to_f64_vec).unwrap_or_default();
+            let mut entry: Vec<std::collections::VecDeque<Value>> = classes
+                .iter_mut()
+                .map(|c| c.pop_front().unwrap_or_default())
+                .collect();
+            let mut list = Vec::with_capacity(ids.len());
+            for id in ids {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a byte"
+                )]
+                let at = (id as usize).checked_sub(1);
+                let object = at
+                    .and_then(|at| entry.get_mut(at))
+                    .and_then(std::collections::VecDeque::pop_front)
+                    .ok_or_else(|| {
+                        Error::malformed(format!("`{}`: a pointer of no branch {id}", b.name))
+                    })?;
+                list.push(object);
+            }
+            if entry.iter().any(|left| !left.is_empty()) {
+                return Err(Error::malformed(format!(
+                    "`{}`: objects no index points to",
+                    b.name
+                )));
+            }
+            out.push(Value::List(list));
+        }
+        Ok(Column::Objects(out))
+    }
 }
 
 /// How deep bases nest, and how many an object has, at most.

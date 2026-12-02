@@ -274,6 +274,9 @@ pub struct Branch {
     object_class: Option<String>,
     interpretation: core::result::Result<Interpretation, String>,
     codec: Codec,
+    /// Whether its entries before its first basket hold nothing: of the
+    /// branch of a class of a `TBranchSTL`, made at its first object.
+    empty_before: bool,
 }
 
 impl fmt::Debug for Branch {
@@ -422,6 +425,9 @@ enum Codec {
     /// collection: a header, but for `TString`s, then those of the elements
     /// back to back.
     Elements { item: String },
+    /// Which branch, of a `TBranchSTL`'s, holds each pointer of an entry:
+    /// a header, the number of pointers, a byte, then one byte each, from 1.
+    StlIndices,
     /// A member a split object does not split, as the object holds it (an
     /// array of objects, strings or collections).
     Member(Box<streamer::StreamerElement>),
@@ -549,7 +555,12 @@ impl Branch {
             let branches = stored::objects(obj, "fBranches")
                 .map(Branch::from_dyn)
                 .collect::<Result<Vec<_>>>()?;
-            let entries = count(obj, "fEntries")?;
+            // A branch made after its tree was filled starts at its first
+            // entry, and ends where the tree does.
+            let first = count(obj, "fFirstEntry").unwrap_or(0);
+            let entries = count(obj, "fEntries")?
+                .checked_add(first)
+                .ok_or_else(|| Error::malformed("fFirstEntry"))?;
             let baskets = basket_refs(obj, entries)?;
             let element = if obj.class() == "TBranchElement" {
                 let int = |n: &str| -> Result<i32> { i32::try_from(obj.member(n)?) };
@@ -575,13 +586,14 @@ impl Branch {
                 tot_bytes: count(obj, "fTotBytes").unwrap_or(0),
                 zip_bytes: count(obj, "fZipBytes").unwrap_or(0),
                 element,
-                object_class: if obj.class() == "TBranchObject" {
-                    Some(obj.str("fClassName")?.to_owned())
-                } else {
-                    None
+                object_class: match obj.class() {
+                    "TBranchObject" => Some(obj.str("fClassName")?.to_owned()),
+                    "TBranchSTL" => Some(obj.str("fContName")?.to_owned()),
+                    _ => None,
                 },
                 interpretation: Err("not resolved".to_owned()),
                 codec: Codec::Plain { header: 0 },
+                empty_before: false,
             })
         };
         build().map_err(|e| e.with_context(Context::Column(name.clone())))
@@ -589,6 +601,11 @@ impl Branch {
 
     /// Works out how to read this branch and its sub-branches.
     fn resolve(&mut self, infos: &dyn Fn(&str, i32) -> Option<Arc<StreamerInfo>>) {
+        if self.class == "TBranchSTL" || self.empty_before {
+            for b in &mut self.branches {
+                b.empty_before = true;
+            }
+        }
         for b in &mut self.branches {
             b.resolve(infos);
         }
@@ -598,6 +615,14 @@ impl Branch {
                 .interpret_leaves()
                 .map(|i| (i, Codec::Plain { header: 0 })),
             "TBranchElement" => self.interpret_element(infos),
+            // Pointers of several classes, each class in a branch of its own;
+            // the entry says which, pointer by pointer (`read_stl`).
+            "TBranchSTL" => Ok((
+                Interpretation::Objects {
+                    class: self.object_class.clone().unwrap_or_default(),
+                },
+                Codec::StlIndices,
+            )),
             "TBranchObject" => self.interpret_object(),
             c => Err(format!("branches of class {c} are not supported yet")),
         };
@@ -1268,6 +1293,25 @@ impl Tree {
     /// Reads the entries of `runs` (sorted, disjoint, within the branch):
     /// only the baskets some run touches are fetched.
     pub(crate) fn read_runs(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        if branch.class == "TBranchSTL" {
+            return self.read_stl(branch, runs);
+        }
+        if let Some(first) = branch.baskets.first().map(|b| b.entries.start)
+            && branch.empty_before
+            && runs.first().is_some_and(|r| r.start < first)
+        {
+            let before: u64 = runs
+                .iter()
+                .map(|r| r.end.min(first).saturating_sub(r.start))
+                .sum();
+            let after: Vec<Range<u64>> = runs
+                .iter()
+                .filter(|r| r.end > first)
+                .map(|r| r.start.max(first)..r.end)
+                .collect();
+            let read = self.read_runs(branch, &after)?;
+            return empty_first(read, usize::try_from(before).unwrap_or(usize::MAX));
+        }
         if let Some(lists) = Lists::of(&branch.codec) {
             match self.read_as(branch, runs, Some(lists)) {
                 // What is not as ROOT writes it is decoded value by value,
@@ -1281,6 +1325,9 @@ impl Tree {
 
     /// The same, one value an entry.
     pub(crate) fn read_values(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        if branch.class == "TBranchSTL" {
+            return self.read_stl(branch, runs);
+        }
         self.read_as(branch, runs, None)
     }
 
@@ -1756,7 +1803,8 @@ impl Builder {
                 | Codec::NestedVar { .. }
                 | Codec::Elements { .. }
                 | Codec::ElementPointers
-                | Codec::Member(_),
+                | Codec::Member(_)
+                | Codec::StlIndices,
             )
             | (Interpretation::Objects { .. }, _) => Kind::Objects {
                 codec: codec.clone(),
@@ -2316,6 +2364,25 @@ fn decode_entry(
         }
         Codec::Elements { .. } => Value::List(decoder.rest(&mut reader, item_type(parsed)?)?),
         Codec::Member(el) => decoder.member(&mut reader, el)?,
+        Codec::StlIndices => {
+            let h = streamer::read_header(&mut reader)?;
+            let n = reader.read_count("pointers")?;
+            let ids = if reader.read_u8()? == 0 {
+                Vec::new()
+            } else {
+                reader.take(n)?.to_vec()
+            };
+            if ids.len() != n {
+                return Err(Error::malformed(format!(
+                    "{n} pointers, and {} indices",
+                    ids.len()
+                )));
+            }
+            if let Some(end) = h.end {
+                reader.seek(end)?;
+            }
+            Value::Array(Scalars::U8(ids))
+        }
         Codec::ElementPointers => {
             let mut items = Vec::new();
             while reader.remaining() > 0 {
@@ -2331,6 +2398,42 @@ fn decode_entry(
     cx.diagnostics
         .extend(decoder.into_diagnostics().into_iter().take(room));
     Ok(value)
+}
+
+/// A column with `n` entries of nothing before its own: no values, an
+/// empty list, or a count of zero.
+fn empty_first(column: Column, n: usize) -> Result<Column> {
+    let offsets = |offsets: Vec<usize>| {
+        let mut all = vec![0; n];
+        all.extend(offsets);
+        all
+    };
+    Ok(match column {
+        Column::Values(values) => {
+            let mut all = crate::ntuple::zeros(values.scalar(), n);
+            extend_array(&mut all, values)?;
+            Column::Values(all)
+        }
+        Column::Jagged { offsets: o, values } => Column::Jagged {
+            offsets: offsets(o),
+            values,
+        },
+        Column::List { offsets: o, items } => Column::List {
+            offsets: offsets(o),
+            items,
+        },
+        Column::Objects(values) => {
+            let mut all = vec![Value::List(Vec::new()); n];
+            all.extend(values);
+            Column::Objects(all)
+        }
+        other => {
+            return Err(Error::malformed(format!(
+                "entries in no basket, of a column of {}",
+                other.kind_name()
+            )));
+        }
+    })
 }
 
 /// The baskets of a branch of so many entries: those on disk, then those

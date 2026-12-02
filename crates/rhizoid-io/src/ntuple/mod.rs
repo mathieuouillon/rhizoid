@@ -626,7 +626,8 @@ struct Segment {
     data: Arc<Decoded>,
 }
 
-fn zeros(s: Scalar, n: usize) -> Scalars {
+/// `n` zeros of a type.
+pub(crate) fn zeros(s: Scalar, n: usize) -> Scalars {
     match s {
         Scalar::Bool => Scalars::Bool(vec![false; n]),
         Scalar::I8 => Scalars::I8(vec![0; n]),

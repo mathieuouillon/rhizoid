@@ -347,3 +347,47 @@ fn leaf_lists_counted_by_other_branches() {
         .expect("part");
     assert_eq!(part, hits[2..5]);
 }
+
+/// A collection of pointers to objects of two classes, split by class
+/// (`TBranchSTL`), and the same not split: entry `e` has `e % 3`, of the
+/// derived class in odd entries; the classes' branches start at the entry
+/// of their first object.
+#[test]
+fn collections_of_pointers() {
+    let file = file();
+    let tree = file.tree("old_styles").expect("old_styles");
+    let split = values(&tree, "pointers");
+    let whole = values(&tree, "pointers_whole");
+    assert_eq!(split.len(), 5);
+    for (e, (split, whole)) in (0_i32..).zip(split.iter().zip(&whole)) {
+        let want: Vec<String> = (0..e % 3)
+            .map(|k| {
+                let (id, energy) = (-(10 * e + k), 0.25 * f64::from(k));
+                if e % 2 == 1 {
+                    format!("UnreadSubHit{{fId:{id},fE:{energy},fW:0}}")
+                } else {
+                    format!("UnreadHit{{fId:{id},fE:{energy}}}")
+                }
+            })
+            .collect();
+        let want = format!("[{}]", want.join(","));
+        assert_eq!(show(split), want, "split {e}");
+        assert_eq!(show(whole), want, "whole {e}");
+    }
+    // Entries before a class's first object, and after.
+    let part = tree
+        .column::<Value>("pointers")
+        .expect("pointers")
+        .read(1..3)
+        .expect("part");
+    assert_eq!(
+        part.iter().map(show).collect::<Vec<_>>(),
+        split[1..3].iter().map(show).collect::<Vec<_>>()
+    );
+    let late = tree
+        .column::<Value>("pointers")
+        .expect("pointers")
+        .read(0..1)
+        .expect("first");
+    assert_eq!(show(&late[0]), "[]");
+}
