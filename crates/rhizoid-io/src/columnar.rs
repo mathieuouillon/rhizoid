@@ -901,8 +901,9 @@ impl sealed::Sealed for crate::Value {}
 impl ColumnType for crate::Value {
     type Output = Vec<crate::Value>;
     const VALUES: bool = true;
-    fn accepts(i: &Interpretation) -> bool {
-        matches!(i, Interpretation::Objects { .. })
+    /// Any column: what each entry holds, as a value.
+    fn accepts(_: &Interpretation) -> bool {
+        true
     }
     fn describe() -> String {
         "Value".to_owned()

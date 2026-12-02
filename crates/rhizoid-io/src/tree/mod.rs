@@ -304,17 +304,28 @@ impl fmt::Display for Branch {
 }
 
 impl Branch {
-    /// The type to ask for to read it, or why it cannot be read.
-    fn reads_as(&self) -> String {
+    /// The type to ask [`Tree::column`] for to read it, or why it cannot
+    /// be read: `Value` for a split object, which reads whole, and for the
+    /// count of a split collection, which reads its items.
+    pub fn reads_as(&self) -> String {
         if self.is_group() {
+            let n = self.branches.len();
+            // The class is the element's for the object itself; a base or a
+            // member object is named by its owner's description.
             return match &self.element {
-                Some(e) => format!("group of {} ({})", self.branches.len(), e.class_name),
-                None => format!("group of {}", self.branches.len()),
+                Some(e) if e.kind == 0 && e.id < 0 => {
+                    format!("Value ({}), or its {n} sub-branches", e.class_name)
+                }
+                _ => format!("Value, or its {n} sub-branches"),
             };
         }
-        match &self.interpretation {
-            Ok(i) => i.to_string(),
-            Err(why) => format!("({why})"),
+        match (&self.interpretation, &self.element) {
+            // The count of a split collection, whose items read whole too.
+            (Ok(i), Some(e)) if matches!(e.kind, 3 | 4) && !self.branches.is_empty() => {
+                format!("{i} (counts), or Value (its {} items)", e.clones_name)
+            }
+            (Ok(i), _) => i.to_string(),
+            (Err(why), _) => format!("({why})"),
         }
     }
 }
@@ -819,7 +830,7 @@ impl Branch {
             }
             (ElementKind::Stl { .. } | ElementKind::StdString | ElementKind::TString, true) => (
                 Interpretation::Objects {
-                    class: el.type_name().to_owned(),
+                    class: format!("{} of each item", el.type_name()),
                 },
                 Codec::Elements {
                     item: el.type_name().to_owned(),
@@ -989,6 +1000,10 @@ impl Branch {
     /// `Unsupported` for branches this version cannot read, saying why, and
     /// for those that only group others.
     pub fn field_type(&self) -> Result<FieldType> {
+        // A split object: put together, a value.
+        if self.is_group() {
+            return Ok(FieldType::Any);
+        }
         let own = self.interpretation()?;
         Ok(match Lists::of(&self.codec) {
             Some(lists) => lists.field_type(),
@@ -1287,7 +1302,12 @@ impl Tree {
     /// branch, and read, decompression and format errors.
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let branch = self.branch_or_err(name)?;
-        self.read_runs(branch, &self.runs(branch, &selection.into())?)
+        let runs = self.runs(branch, &selection.into())?;
+        // A split object reads whole: its records.
+        if branch.is_group() {
+            return self.read_objects(name, false, &runs);
+        }
+        self.read_runs(branch, &runs)
     }
 
     /// The tree's path in the file.
@@ -2231,7 +2251,7 @@ fn unsplit_member(
         )),
         (ElementKind::Object | ElementKind::ObjectAny, true) => Some((
             Interpretation::Objects {
-                class: el.class_name().to_owned(),
+                class: format!("{} of each item", el.class_name()),
             },
             Codec::Elements {
                 item: el.class_name().to_owned(),
@@ -2239,7 +2259,7 @@ fn unsplit_member(
         )),
         (ElementKind::ObjectPointer, true) => Some((
             Interpretation::Objects {
-                class: el.type_name().to_owned(),
+                class: format!("{} of each item", el.type_name()),
             },
             Codec::Elements {
                 item: el.type_name().to_owned(),

@@ -300,7 +300,15 @@ fn trees_and_rntuples_print_what_they_hold() {
     assert_eq!(run.to_string(), "run: i32");
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_user_tree.root");
     let split = File::open(data).expect("open").tree("t").expect("tree");
-    assert!(split.to_string().contains("group of"), "{split}");
+    let shown = split.to_string();
+    assert!(
+        shown.contains("event.                        Value (UserEvent), or its 16 sub-branches"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("event.TNamed                Value, or its 3 sub-branches"),
+        "{shown}"
+    );
 }
 
 /// Any field inside collections reads as lists of its values.

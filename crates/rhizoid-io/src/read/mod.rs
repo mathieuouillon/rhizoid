@@ -48,7 +48,7 @@ use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
 use crate::ntuple::RNTuple;
-use crate::tree::Tree;
+use crate::tree::{Branch, Tree};
 
 /// Which entries to read: sorted, disjoint runs, built from ranges or entry
 /// lists and combined with [`union`](Self::union),
@@ -662,7 +662,9 @@ impl Readable for Tree {
             .collect()
     }
     fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation> {
-        if wanted != Wanted::Own {
+        // A split object reads whole, by its own name too.
+        let group = self.find_branch(name).is_some_and(Branch::is_group);
+        if wanted != Wanted::Own || group {
             return self.objects_interpretation(name);
         }
         self.branch_or_err(name)?.interpretation().cloned()
@@ -685,11 +687,11 @@ impl Readable for Tree {
 
 impl SyncReadable for Tree {
     fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
-        if wanted != Wanted::Own {
+        let group = self.find_branch(name).is_some_and(Branch::is_group);
+        if wanted != Wanted::Own || group {
             return self.read_objects(name, wanted == Wanted::Values, runs);
         }
-        let b = self.branch_or_err(name)?;
-        self.read_runs(b, runs)
+        self.read_runs(self.branch_or_err(name)?, runs)
     }
     fn runs_of(&self, name: &str, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
         self.runs(self.branch_or_err(name)?, selection)

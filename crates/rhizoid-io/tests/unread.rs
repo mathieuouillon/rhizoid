@@ -538,3 +538,37 @@ fn old_style_split_objects_are_their_members() {
     );
     assert_eq!(tree.read("fLast", ..).expect("fLast").len(), 5);
 }
+
+/// What a tree lists of a branch is how it reads: a split object reads
+/// whole by its name, as a value; any branch reads as values.
+#[test]
+fn branches_read_as_they_are_listed() {
+    let file = file();
+    let split = file.tree("boxes_split").expect("boxes_split");
+    let box_ = split.find_branch("box").expect("box");
+    assert_eq!(
+        box_.to_string(),
+        "box: Value (UnreadBox), or its 18 sub-branches"
+    );
+    assert_eq!(
+        box_.field_type().expect("a type"),
+        rhizoid_io::columnar::FieldType::Any
+    );
+    // By its name: its records, one for each entry, of its members.
+    let Column::Struct { name, len, fields } = split.read("box", ..).expect("whole") else {
+        unreachable!("records")
+    };
+    assert_eq!((name.as_str(), len, fields.len()), ("UnreadBox", 4, 18));
+    // Numbers, as values.
+    let forward: Vec<String> = values(&split, "fForward").iter().map(show).collect();
+    assert_eq!(forward, ["[]", "[10]", "[21,20]", "[]"]);
+
+    let objects = file.tree("objects").expect("objects");
+    let tracks = objects.find_branch("tracks").expect("tracks");
+    assert_eq!(
+        tracks.to_string(),
+        "tracks: i32 (counts), or Value (its UnreadTrack items)"
+    );
+    let fpt: Vec<String> = values(&objects, "tracks.fPt").iter().map(show).collect();
+    assert_eq!(fpt[2], "[2,2.5]");
+}

@@ -77,6 +77,10 @@ a field says it holds (`field_type()`). It prints as the Rust type: `Vec<f32>`. 
 | `Variant(items)` | `std::variant` | no | yes |
 | `Any` | any object | read only | read only |
 
+As a `Value`, an entry of a map or a `std::pair` is an object of two members: in a tree,
+of class `pair<K,V>` with `first` and `second`, as ROOT names them; in an RNTuple, of
+`_0` and `_1`, as the RNTuple names them.
+
 ## C++ to Rust
 
 | C++ | Rust | Notes |

@@ -76,6 +76,11 @@ println!("{total}");
 | `x[n]/F`, `vector<float>` | `Jagged<f32>` | `JaggedVec<f32>` |
 | `s/C`, `string`, `TString` | `String` | `Vec<String>` |
 | objects, nested collections | `Value` | `Vec<Value>` |
+| a split object (`event.`) | `Value` | `Vec<Value>`: the object of each entry |
+| the count of a split collection (`tracks`) | `i32`, or `Value` | the counts, or the items of each entry |
+
+Any branch reads as `Value` too, one an entry. A branch says what to ask for:
+`tree.find_branch("tracks")` shows `tracks: i32 (counts), or Value (its Track items)`.
 
 A mismatch is reported when the branch is opened, and says what the branch holds:
 
@@ -177,7 +182,9 @@ To read such a branch back as whole Rust objects, use a
 
 Nested collections (`vector<vector<float>>`) and strings in vectors read untyped as
 nested columns, lists of lists. Maps and classes written unsplit read as one `Value` per
-entry, and any branch does when asked for as one:
+entry, and any branch does when asked for as one. An entry of a map is a pair, an object
+of class `pair<K,V>` with members `first` and `second`, wherever the map is: split, unsplit,
+in an object, or a `TMap`.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -192,10 +199,8 @@ let tree = {
     file.tree(&key.expect("a tree"))?
 };
 for b in tree.readable_branches() {
-    if let Ok(reader) = tree.column::<Value>(b.name()) {
-        let values = reader.read(0..1)?;
-        println!("{}: {}", b.name(), values[0].type_name());
-    }
+    let values = tree.column::<Value>(b.name())?.read(0..1)?;
+    println!("{}: {}", b.name(), values[0].type_name());
 }
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
