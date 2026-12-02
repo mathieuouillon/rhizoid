@@ -84,8 +84,10 @@ impl Tree {
             Some(e) if matches!(e.kind, 3 | 4) => Ok(Interpretation::Objects {
                 class: e.class_name.clone(),
             }),
-            Some(e) if b.is_group() => Ok(Interpretation::Objects {
-                class: e.class_name.clone(),
+            // Named as its records are: a base or a member by its owner's
+            // description.
+            Some(_) if b.is_group() => Ok(Interpretation::Objects {
+                class: Self::node_class(b, &*self.file.streamer_set()?)?,
             }),
             _ => b.interpretation().cloned(),
         }
@@ -105,7 +107,8 @@ impl Tree {
         let column = match &b.element {
             Some(e) if matches!(e.kind, 3 | 4) => self.collection(b, runs, &set)?,
             Some(_) if b.is_group() => self.assemble(b, runs, &set)?,
-            _ if values => return self.read_values(b, runs),
+            // As values, within the file's limits as the others.
+            _ if values => self.read_values(b, runs)?,
             _ => return self.read_runs(b, runs),
         };
         if values {

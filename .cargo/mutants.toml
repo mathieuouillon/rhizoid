@@ -1,3 +1,7 @@
+# The tests of every crate, for every mutant: the derive macros are tested
+# by rhizoid-io's, and the library by the CLI's too.
+test_workspace = true
+
 # cargo-mutants: mutants that cannot change what the library does, so no
 # test can catch them (see CONTRIBUTING.md, "Mutation testing").
 exclude_re = [
@@ -28,10 +32,14 @@ exclude_re = [
     "replace / with (%|\\*) in lzma_encode",
     # The size an end-of-buffer error reports.
     "replace - with (\\+|/) in RBuffer<'a>::seek",
-    # Limits at sizes no test can allocate (1 GiB objects, 16 MiB control
-    # answers).
+    # Limits at sizes no test can allocate: 1 GiB objects, a cluster past
+    # 1 GiB, 16 MiB control answers, a short key moved past 2 GiB.
     "replace < with <= in WBuffer::patch_byte_count",
     "replace > with (==|>=) in read_frame",
+    "replace > with (==|>=) in NTupleState::write_cluster",
+    "in WritableFile::moved_key",
+    # A batch of more than 4096 dependent requests: no file asks for one.
+    "replace (match guard round \\+ 1 >= MAX_ROUNDS with false|\\+ with \\*) in <impl Stream for BatchStream<H>>::poll_next",
     # Guards that cannot fail: a `<` is never at the index of a `>`, nor
     # key fields longer than the key ends on a byte of them.
     "replace < with <= in split_template",

@@ -96,9 +96,10 @@ fn check(file: &File) {
         .get("fObjects")
         .and_then(Value::as_list)
         .expect("entries");
-    let [Value::List(pair)] = entries else {
+    let [Value::Object(pair)] = entries else {
         unreachable!("{entries:?}")
     };
+    let pair = [pair.get("first"), pair.get("second")].map(|v| v.cloned().unwrap_or(Value::Null));
     let text = |v: &Value| {
         v.as_object()
             .and_then(|o| o.str("fString").ok())

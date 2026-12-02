@@ -285,3 +285,46 @@ fn merge_makes_one_tree_of_several() {
     assert!(file.contains("n;1") && file.contains("n;2"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// What a listing says to ask for is what reads; objects show their class,
+/// with the members of their bases.
+#[test]
+fn listings_say_how_columns_read() {
+    let unread = data("root_unread.root");
+    let tree = ok(&["tree", &format!("{unread}:objects")]);
+    assert!(
+        tree.contains("i32 (counts), or Value (its UnreadTrack items)"),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("Value (TLorentzVector of each item)"),
+        "{tree}"
+    );
+    let split = ok(&["tree", &format!("{unread}:boxes_split")]);
+    assert!(
+        split.contains("Value (UnreadBox), or its 18 sub-branches"),
+        "{split}"
+    );
+    let scan = ok(&["scan", &format!("{unread}:objects"), "-b", "tracks.fHit"]);
+    assert!(
+        scan.contains("[UnreadSubHit{fId: 100, fE: 0, fW: -1}]"),
+        "{scan}"
+    );
+    assert!(
+        scan.contains("[UnreadHit{fId: 200, fE: 0}, null]"),
+        "{scan}"
+    );
+
+    let types = data("root_ntuple_types.root");
+    let fields = ok(&["rntuple", &format!("{types}:nt")]);
+    let line = |path: &str| {
+        fields
+            .lines()
+            .find(|l| l.starts_with(&format!("{path} ")))
+            .map(str::to_owned)
+    };
+    let var = line("var._0").expect("var._0");
+    assert!(var.ends_with("Jagged<i32>"), "{var}");
+    let x = line("var._2.x").expect("var._2.x");
+    assert!(x.ends_with("Jagged<f32>"), "{x}");
+}

@@ -319,7 +319,8 @@ impl From<Vec<Range<u64>>> for EntrySelection {
 }
 
 /// Which branches to read, by name. A group (a split object) stands for
-/// its readable sub-branches. In a name, `*` stands for any letters and `?`
+/// its readable sub-branches, here; a column or a read of it reads it
+/// whole. In a name, `*` stands for any letters and `?`
 /// for one: `"Muon_*"` is every branch whose name starts with `Muon_`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Projection {
@@ -662,7 +663,7 @@ impl Readable for Tree {
             .collect()
     }
     fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation> {
-        if wanted != Wanted::Own {
+        if wanted != Wanted::Own || self.reads_whole(name) {
             return self.objects_interpretation(name);
         }
         self.branch_or_err(name)?.interpretation().cloned()
@@ -685,11 +686,10 @@ impl Readable for Tree {
 
 impl SyncReadable for Tree {
     fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column> {
-        if wanted != Wanted::Own {
+        if wanted != Wanted::Own || self.reads_whole(name) {
             return self.read_objects(name, wanted == Wanted::Values, runs);
         }
-        let b = self.branch_or_err(name)?;
-        self.read_runs(b, runs)
+        self.read_runs(self.branch_or_err(name)?, runs)
     }
     fn runs_of(&self, name: &str, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
         self.runs(self.branch_or_err(name)?, selection)

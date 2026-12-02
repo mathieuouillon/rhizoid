@@ -875,3 +875,23 @@ mod http {
         });
     }
 }
+
+/// A column read as what it does not hold names its tree or `RNTuple`,
+/// read asynchronously as it is synchronously.
+#[test]
+fn async_errors_name_what_holds_the_column() {
+    let bytes = std::fs::read(data("root_unread_elsewhere.root")).expect("read");
+    let file = block_on(File::open_async(bytes)).expect("open");
+    let tree = block_on(file.tree("elsewhere")).expect("tree");
+    let e = tree.column::<String>("y").map(drop).expect_err("numbers");
+    assert!(e.to_string().contains("in key `elsewhere`"), "{e}");
+
+    let bytes = std::fs::read(data("root_ntuple_types.root")).expect("read");
+    let file = block_on(File::open_async(bytes)).expect("open");
+    let nt = block_on(file.rntuple("nt")).expect("rntuple");
+    let e = nt
+        .column::<String>("var._0")
+        .map(drop)
+        .expect_err("numbers");
+    assert!(e.to_string().contains("in key `nt`"), "{e}");
+}

@@ -139,14 +139,11 @@ fn show(v: &Value) -> String {
 }
 
 /// What `fill(box, e)` of the macro puts in each member, as [`show`]
-/// writes it; maps of a split tree are records of `first` and `second`.
-fn expected_box(e: i32, split: bool) -> Vec<(&'static str, String)> {
+/// writes it: an entry of a map is a pair, of `first` and `second`, split
+/// or not.
+fn expected_box(e: i32) -> Vec<(&'static str, String)> {
     let pair = |class: &str, first: String, second: String| {
-        if split {
-            format!("{class}{{first:{first},second:{second}}}")
-        } else {
-            format!("[{first},{second}]")
-        }
+        format!("{class}{{first:{first},second:{second}}}")
     };
     let forward: Vec<String> = (0..e % 3).rev().map(|k| (10 * e + k).to_string()).collect();
     let hit = |id: f64, energy: f64| format!("UnreadHit{{fId:{id},fE:{energy}}}");
@@ -211,10 +208,10 @@ fn expected_box(e: i32, split: bool) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn check_box(found: &Value, e: i32, split: bool) {
+fn check_box(found: &Value, e: i32) {
     let found = object(found);
     assert_eq!(found.class(), "UnreadBox");
-    let expected = expected_box(e, split);
+    let expected = expected_box(e);
     assert_eq!(found.members().count(), expected.len());
     for (member, want) in expected {
         let got = found.get(member).map(show);
@@ -230,15 +227,14 @@ fn containers_in_objects() {
     check_box(
         &Value::Object(Box::new(file.get_dyn("box").expect("box"))),
         1,
-        false,
     );
     let whole = file.tree("boxes").expect("boxes");
     let split = file.tree("boxes_split").expect("boxes_split");
     let together = values(&split, "box");
     for (e, (box_, together)) in values(&whole, "box").iter().zip(&together).enumerate() {
         let e = i32::try_from(e).expect("few");
-        check_box(box_, e, false);
-        check_box(together, e, true);
+        check_box(box_, e);
+        check_box(together, e);
     }
     // The members ROOT does not split, each a branch of its own.
     for (branch, member) in [
@@ -252,7 +248,7 @@ fn containers_in_objects() {
     ] {
         for (e, v) in values(&split, branch).iter().enumerate() {
             let e = i32::try_from(e).expect("few");
-            let want = expected_box(e, true);
+            let want = expected_box(e);
             let want = want.iter().find(|(m, _)| *m == member).expect("expected");
             assert_eq!(show(v), want.1, "{branch} {e}");
         }
@@ -296,13 +292,16 @@ fn maps_in_branches() {
                 as &dyn Fn(i32, i32) -> String,
         ),
         ("vmaps", &|_, k| {
-            format!("[[{k},{}],[{},1]]", 0.25 * f64::from(k), k + 10)
+            let pair = |a: i32, b: f64| format!("pair<int,float>{{first:{a},second:{b}}}");
+            format!("[{},{}]", pair(k, 0.25 * f64::from(k)), pair(k + 10, 1.0))
         }),
         ("named", &|e, k| {
             let h = hit(e, k);
             format!("pair<string,vector<UnreadHit> >{{first:\"n{k}\",second:[{h},{h}]}}")
         }),
-        ("vhits", &|e, k| format!("[[{k},{}]]", hit(e, k))),
+        ("vhits", &|e, k| {
+            format!("[pair<int,UnreadHit>{{first:{k},second:{}}}]", hit(e, k))
+        }),
     ] {
         for (e, v) in values(&tree, name).iter().enumerate() {
             let e = i32::try_from(e).expect("few");
@@ -538,4 +537,229 @@ fn old_style_split_objects_are_their_members() {
         "{readable:?}"
     );
     assert_eq!(tree.read("fLast", ..).expect("fLast").len(), 5);
+}
+
+/// What a tree lists of a branch is how it reads: a split object reads
+/// whole by its name, as a value; any branch reads as values.
+#[test]
+fn branches_read_as_they_are_listed() {
+    let file = file();
+    let split = file.tree("boxes_split").expect("boxes_split");
+    let box_ = split.find_branch("box").expect("box");
+    assert_eq!(
+        box_.to_string(),
+        "box: Value (UnreadBox), or its 18 sub-branches"
+    );
+    assert_eq!(
+        box_.field_type().expect("a type"),
+        rhizoid_io::columnar::FieldType::Any
+    );
+    // By its name: its records, one for each entry, of its members.
+    let Column::Struct { name, len, fields } = split.read("box", ..).expect("whole") else {
+        unreachable!("records")
+    };
+    assert_eq!((name.as_str(), len, fields.len()), ("UnreadBox", 4, 18));
+    // Numbers, as values.
+    let forward: Vec<String> = values(&split, "fForward").iter().map(show).collect();
+    assert_eq!(forward, ["[]", "[10]", "[21,20]", "[]"]);
+
+    let objects = file.tree("objects").expect("objects");
+    let tracks = objects.find_branch("tracks").expect("tracks");
+    assert_eq!(
+        tracks.to_string(),
+        "tracks: i32 (counts), or Value (its UnreadTrack items)"
+    );
+    let fpt: Vec<String> = values(&objects, "tracks.fPt").iter().map(show).collect();
+    assert_eq!(fpt[2], "[2,2.5]");
+}
+
+/// `UnreadColored` of the macro, its enum member as the `int` it is.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadColored", version = 1)]
+struct Colored {
+    #[root(rename = "fId")]
+    id: i32,
+    #[root(rename = "fColor")]
+    color: i32,
+}
+
+/// The same class, with a class where the file has an enum.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadColored", version = 1)]
+struct ColoredOtherwise {
+    #[root(rename = "fId")]
+    id: i32,
+    #[root(rename = "fColor")]
+    color: Shade,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadShade", version = 1)]
+struct Shade {
+    level: i32,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct ColoredRow {
+    c: Colored,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct OtherwiseRow {
+    c: ColoredOtherwise,
+}
+
+/// A member of an enum is an `int` in a split tree, which is extended by
+/// rows of an `i32`, and not of a class.
+#[test]
+fn members_of_enums_are_ints_where_split() {
+    let dir = std::env::temp_dir().join(format!("rhizoid-enums-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("enums.root");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
+    std::fs::copy(&source, &path).expect("copy");
+    let extend = || rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+    rhizoid_io::update(&path, |f| {
+        let mut t = f.tree_with::<ColoredRow>("enums", extend())?;
+        t.fill(ColoredRow {
+            c: Colored { id: 3, color: 2 },
+        })?;
+        t.finish()
+    })
+    .expect("extended");
+    let tree = File::open(&path)
+        .expect("open")
+        .tree("enums")
+        .expect("tree");
+    assert_eq!(
+        tree.column::<i32>("c.fColor")
+            .expect("fColor")
+            .read(..)
+            .expect("read"),
+        [1, 2, 1, 2]
+    );
+
+    let e = rhizoid_io::update(&path, |f| {
+        let mut t = f.tree_with::<OtherwiseRow>("enums", extend())?;
+        t.fill(OtherwiseRow {
+            c: ColoredOtherwise {
+                id: 4,
+                color: Shade { level: 1 },
+            },
+        })?;
+        t.finish()
+    })
+    .expect_err("a class for an enum");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadHue", version = 1)]
+struct Hue {
+    #[root(rename = "fLevel")]
+    level: i32,
+}
+
+/// `UnreadHolder` of the macro: collections of an enum, as ints, and of a
+/// class.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadHolder", version = 1)]
+struct Holder {
+    #[root(rename = "fColors")]
+    colors: Vec<i32>,
+    #[root(rename = "fHues")]
+    hues: Vec<Hue>,
+}
+
+/// The same class, with ints where the file has a class.
+#[derive(rhizoid_io::Root, Clone)]
+#[root(class = "UnreadHolder", version = 1)]
+struct HolderOtherwise {
+    #[root(rename = "fColors")]
+    colors: Vec<i32>,
+    #[root(rename = "fHues")]
+    hues: Vec<i32>,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct HolderRow {
+    h: Holder,
+}
+
+#[derive(rhizoid_io::Root, Clone)]
+struct HolderOtherwiseRow {
+    h: HolderOtherwise,
+}
+
+/// In a split tree, a collection of an enum is one of ints; a collection
+/// of a class the file describes is not one of ints. New trees of the
+/// file's class, in the file, are compared with its layout.
+#[test]
+fn collections_of_enums_are_of_ints_where_split() {
+    let dir = std::env::temp_dir().join(format!("rhizoid-holders-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("holders.root");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
+    std::fs::copy(&source, &path).expect("copy");
+    rhizoid_io::update(&path, |f| {
+        let mut t = f.tree::<HolderRow>("same")?;
+        t.fill(HolderRow {
+            h: Holder {
+                colors: vec![1, 2],
+                hues: vec![Hue { level: 3 }],
+            },
+        })?;
+        t.finish()
+    })
+    .expect("the file's layout");
+    let tree = File::open(&path).expect("open").tree("same").expect("tree");
+    assert_eq!(tree.len(), 1);
+
+    let e = rhizoid_io::update(&path, |f| {
+        let mut t = f.tree::<HolderOtherwiseRow>("otherwise")?;
+        t.fill(HolderOtherwiseRow {
+            h: HolderOtherwise {
+                colors: vec![1],
+                hues: vec![2],
+            },
+        })?;
+        t.finish()
+    })
+    .expect_err("ints for a class");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A collection of an enum in a split object reads as the numbers it
+/// holds: entry `e` has `e` of `kUnreadBlue` (2).
+#[test]
+fn collections_of_enums_read_as_numbers() {
+    let file = file();
+    let tree = file.tree("holders").expect("holders");
+    let colors: Vec<String> = values(&tree, "h.fColors").iter().map(show).collect();
+    assert_eq!(colors, ["[]", "[2]", "[2,2]"]);
+    let holders = values(&tree, "h.");
+    let colors = object(&holders[2]).get("fColors").map(show);
+    assert_eq!(colors.as_deref(), Some("[2,2]"));
+}
+
+/// The pair of a map that names a comparator is of its key and value.
+#[test]
+fn pairs_of_maps_with_comparators_are_named_by_key_and_value() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_hists.root");
+    let line = File::open(path)
+        .expect("open")
+        .get_dyn("line")
+        .expect("line");
+    let formula = object(line.get("fFormula").expect("fFormula"));
+    let params = formula
+        .get("fParams")
+        .and_then(Value::as_list)
+        .expect("fParams");
+    assert_eq!(params.len(), 2);
+    for pair in params {
+        assert_eq!(object(pair).class(), "pair<TString,int>");
+    }
 }

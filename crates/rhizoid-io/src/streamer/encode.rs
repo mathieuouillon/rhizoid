@@ -927,19 +927,15 @@ fn begin_pairs(w: &mut WBuffer, checksum: u32) -> usize {
     start
 }
 
-/// The two values of a pair: an object of two members, or a list.
+/// The two values of a pair: an object of two members, as a pair and an
+/// entry of a map are read.
 fn two(pair: &Value) -> Result<[&Value; 2]> {
-    let of_object = match pair.as_object().map(DynObject::own_members) {
-        Some([(_, first), (_, second)]) => Some([first, second]),
-        _ => None,
-    };
-    let of_list = match pair.as_list() {
-        Some([first, second]) => Some([first, second]),
-        _ => None,
-    };
-    of_object
-        .or(of_list)
-        .ok_or_else(|| Error::invalid_input("a map entry is not a [key, value] pair"))
+    match pair.as_object().map(DynObject::own_members) {
+        Some([(_, first), (_, second)]) => Ok([first, second]),
+        _ => Err(Error::invalid_input(
+            "a map entry is not a pair of a key and a value",
+        )),
+    }
 }
 
 fn array_len(v: Option<&Value>) -> Result<usize> {

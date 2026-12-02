@@ -30,7 +30,8 @@ pub enum Interpretation {
     /// whole objects, and collections that are not flat (`vector<string>`,
     /// nested vectors, sets, maps).
     Objects {
-        /// The C++ type of each entry.
+        /// What each entry holds: a C++ type (`TLorentzVector`), or one of
+        /// each item of a collection (`TLorentzVector of each item`).
         class: String,
     },
 }

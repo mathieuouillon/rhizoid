@@ -1121,6 +1121,10 @@ impl RNTuple {
                 scalar,
                 len: to_usize(*n)?,
             },
+            // What an item holds, a class or a type: of each item.
+            (_, Interpretation::Objects { class }) => Interpretation::Objects {
+                class: format!("{class} of each item"),
+            },
             (_, own) => Interpretation::Objects {
                 class: format!("{own} of each item"),
             },
@@ -1889,17 +1893,42 @@ pub struct Field<'a> {
 /// Its name, and the type to ask for to read it.
 impl fmt::Display for Field<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.name(), self.reads_as())
+        write!(f, "{}: {}", self.path(), self.reads_as())
     }
 }
 
 impl Field<'_> {
-    /// The type to ask for to read it, or why it cannot be read.
-    fn reads_as(&self) -> String {
-        match self.ntuple.inner.model.interpretation(self.id) {
+    /// The type to ask [`RNTuple::column`] for to read it by its
+    /// [path](Self::path) (`Jagged<f32>` for a number inside a collection
+    /// or a variant), or why it cannot be read.
+    pub fn reads_as(&self) -> String {
+        let path = self.path();
+        match self
+            .ntuple
+            .target(&path)
+            .and_then(|t| self.ntuple.interpretation_at(&t))
+        {
             Ok(i) => i.to_string(),
             Err(why) => format!("({why})"),
         }
+    }
+
+    /// Its path from the top of the `RNTuple`, as reads take it
+    /// (`"muons._0.pt"`).
+    pub fn path(&self) -> String {
+        let fields = &self.ntuple.inner.model.fields;
+        let mut names = Vec::new();
+        let mut id = self.id;
+        while let Some(record) = fields.get(usize::try_from(id).unwrap_or(usize::MAX)) {
+            names.push(record.name.as_str());
+            // Fields nest to a depth that is checked when it is opened.
+            if record.parent == id || names.len() > MAX_DEPTH {
+                break;
+            }
+            id = record.parent;
+        }
+        names.reverse();
+        names.join(".")
     }
 }
 

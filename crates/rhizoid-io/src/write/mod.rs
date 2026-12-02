@@ -1011,8 +1011,10 @@ impl WritableFile {
         let is_class = |name: &str| {
             let mut sets = self.sources.iter().chain(&old).map(AsRef::as_ref);
             let mut infos = self.infos.iter().chain(infos);
+            // Asked only of a name a member stored as an `int` has (an enum,
+            // or a typedef of one): a built-in class is never stored so, so
+            // only what is described here or in the file is a class.
             !split
-                || streamer::builtin().latest(name).is_some()
                 || sets.any(|set| set.latest(name).is_some())
                 || infos.any(|i| i.class_name() == name)
         };

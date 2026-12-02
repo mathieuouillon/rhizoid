@@ -382,6 +382,23 @@ impl fmt::Display for Diagnostic {
 mod tests {
     use super::*;
 
+    /// A key is named once: a path says the directories it is in, and
+    /// only those.
+    #[test]
+    fn keys_are_named_once() {
+        let named = |inner: &str, outer: &str| {
+            Error::malformed("x")
+                .with_context(Context::Key(inner.to_owned()))
+                .with_context(Context::Key(outer.to_owned()))
+                .context()
+                .count()
+        };
+        assert_eq!(named("d/k", "d"), 1);
+        assert_eq!(named("d", "d"), 1);
+        assert_eq!(named("dd/k", "d"), 2);
+        assert_eq!(named("d", "e"), 2);
+    }
+
     #[test]
     fn error_is_one_pointer_wide() {
         assert_eq!(size_of::<Error>(), size_of::<usize>());

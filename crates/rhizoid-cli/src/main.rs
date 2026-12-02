@@ -6,7 +6,6 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
-use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::tree::Branch;
 use rhizoid_io::{DynObject, File, Value, WriteOptions};
@@ -371,37 +370,23 @@ fn show_tree(out: &mut impl Write, target: &str) -> Result<()> {
         tree.clusters().len()
     )?;
     let header = [
-        "branch", "type", "entries", "baskets", "bytes", "on disk", "title",
+        "branch", "read as", "entries", "baskets", "bytes", "on disk", "title",
     ];
-    writeln!(out, "{}", branch_row(header.map(str::to_owned)))?;
+    let mut rows = vec![header.map(str::to_owned)];
     for b in tree.branches() {
-        describe(out, b, 0)?;
+        describe(&mut rows, b, 0);
     }
-    Ok(())
+    write_rows(out, &rows)
 }
 
-fn describe_field(
-    out: &mut impl Write,
-    f: &rhizoid_io::ntuple::Field<'_>,
-    depth: usize,
-) -> Result<()> {
-    let read_as = f
-        .field_type()
-        .map_or_else(|e| format!("({e})"), |i| i.to_string());
-    writeln!(
-        out,
-        "{:<32} {:<40} {}",
-        format!("{}{}", "  ".repeat(depth), f.name()),
-        f.type_name(),
-        read_as
-    )?;
+fn describe_field(rows: &mut Vec<[String; 3]>, f: &rhizoid_io::ntuple::Field<'_>, depth: usize) {
+    rows.push([f.path(), f.type_name().to_owned(), f.reads_as()]);
     if depth >= MAX_DEPTH {
-        return Ok(()); // the rest cannot be read
+        return; // the rest cannot be read
     }
     for sub in f.fields() {
-        describe_field(out, &sub, depth + 1)?;
+        describe_field(rows, &sub, depth + 1);
     }
-    Ok(())
 }
 
 fn show_rntuple(out: &mut impl Write, target: &str) -> Result<()> {
@@ -418,15 +403,16 @@ fn show_rntuple(out: &mut impl Write, target: &str) -> Result<()> {
         nt.clusters().len(),
         nt.written_by()
     )?;
-    writeln!(out, "{:<32} {:<40} read as", "field", "type")?;
+    let mut rows = vec![["field", "type", "read as"].map(str::to_owned)];
     for f in nt.fields() {
-        describe_field(out, &f, 0)?;
+        describe_field(&mut rows, &f, 0);
     }
-    Ok(())
+    write_rows(out, &rows)
 }
 
-/// Reads one column of a tree or an `RNTuple` over a range of entries.
-type Reader = Box<dyn Fn(&str, std::ops::Range<u64>) -> rhizoid_io::Result<Column>>;
+/// Reads one column of a tree or an `RNTuple` over a range of entries, a
+/// value an entry.
+type Reader = Box<dyn Fn(&str, std::ops::Range<u64>) -> rhizoid_io::Result<Vec<Value>>>;
 
 fn scan(
     out: &mut impl Write,
@@ -441,6 +427,8 @@ fn scan(
     let is_ntuple = file.keys().any(|k| {
         k.name() == name.split(';').next().unwrap_or_default() && k.class_name() == "ROOT::RNTuple"
     });
+    // By default the top-level ones: a split object whole, a collection's
+    // items, as values.
     let (total, names, read): (u64, Vec<String>, Reader) = if is_ntuple {
         let nt = file.rntuple(&name)?;
         let names = if branches.is_empty() {
@@ -452,56 +440,79 @@ fn scan(
         } else {
             branches
         };
-        (nt.len(), names, Box::new(move |n, r| nt.read(n, r)))
+        let len = nt.len();
+        let read = move |n: &str, r| nt.column::<Value>(n)?.read(r);
+        (len, names, Box::new(read))
     } else {
         let tree = file.tree(&name)?;
         let names = if branches.is_empty() {
-            tree.readable_branches()
+            tree.branches()
                 .iter()
+                .filter(|b| b.field_type().is_ok())
                 .map(|b| b.name().to_owned())
                 .collect()
         } else {
             branches
         };
-        (tree.len(), names, Box::new(move |n, r| tree.read(n, r)))
+        let len = tree.len();
+        let read = move |n: &str, r| tree.column::<Value>(n)?.read(r);
+        (len, names, Box::new(read))
     };
     let end = start.saturating_add(count).min(total);
     let start = start.min(end);
-    let columns: Vec<Column> = names
+    let columns: Vec<Vec<Value>> = names
         .iter()
         .map(|n| read(n, start..end))
         .collect::<rhizoid_io::Result<_>>()?;
     writeln!(out, "{:>8}  {}", "entry", names.join("  "))?;
     for (row, entry) in (start..end).enumerate() {
-        let cells: Vec<String> = columns.iter().map(|c| cell(c, row)).collect();
+        let cells: Vec<String> = columns
+            .iter()
+            .map(|c| c.get(row).map(show).unwrap_or_default())
+            .collect();
         writeln!(out, "{entry:>8}  {}", cells.join("  "))?;
     }
     Ok(())
 }
 
-fn branch_row([name, ty, entries, baskets, bytes, disk, title]: [String; 7]) -> String {
-    format!("{name:<24} {ty:<16} {entries:>9} {baskets:>8} {bytes:>10} {disk:>10}  {title}")
+/// Rows of a listing, each column as wide as its widest cell; numbers to
+/// the right, the last column as it is.
+fn write_rows<const N: usize>(out: &mut impl Write, rows: &[[String; N]]) -> Result<()> {
+    let mut widths = [0; N];
+    for row in rows {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    for row in rows {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(widths)
+            .enumerate()
+            .map(|(i, (cell, w))| match (i + 1 == N, i > 1) {
+                (true, _) => cell.clone(),
+                (false, true) => format!("{cell:>w$}"),
+                (false, false) => format!("{cell:<w$}"),
+            })
+            .collect();
+        writeln!(out, "{}", cells.join("  ").trim_end())?;
+    }
+    Ok(())
 }
 
-fn describe(out: &mut impl Write, b: &Branch, depth: usize) -> Result<()> {
-    let ty = match b.field_type() {
-        Ok(i) => i.to_string(),
-        Err(_) => format!("({})", b.class_name()),
-    };
-    let row = branch_row([
+fn describe(rows: &mut Vec<[String; 7]>, b: &Branch, depth: usize) {
+    rows.push([
         format!("{}{}", "  ".repeat(depth), b.name()),
-        ty,
+        b.reads_as(),
         b.len().to_string(),
         b.num_baskets().to_string(),
         b.uncompressed_bytes().to_string(),
         b.compressed_bytes().to_string(),
         b.title().to_owned(),
     ]);
-    writeln!(out, "{row}")?;
     for sub in b.branches() {
-        describe(out, sub, depth + 1)?;
+        describe(rows, sub, depth + 1);
     }
-    Ok(())
 }
 
 fn values(a: &Scalars, range: std::ops::Range<usize>) -> String {
@@ -517,14 +528,9 @@ fn values(a: &Scalars, range: std::ops::Range<usize>) -> String {
 fn show(v: &Value) -> String {
     match v {
         Value::Object(o) => {
-            let mut parts: Vec<String> = o
-                .bases()
-                .iter()
-                .filter(|b| b.class() != "TObject")
-                .map(|b| show(&Value::Object(Box::new(b.clone()))))
-                .collect();
-            parts.extend(o.members().map(|(n, m)| format!("{n}: {}", show(m))));
-            format!("{{{}}}", parts.join(", "))
+            let mut parts = Vec::new();
+            members(o, &mut parts);
+            format!("{}{{{}}}", o.class(), parts.join(", "))
         }
         Value::List(items) => {
             let mut shown: Vec<String> = items.iter().take(8).map(show).collect();
@@ -538,19 +544,13 @@ fn show(v: &Value) -> String {
     }
 }
 
-/// One entry of a column, as text.
-fn cell(c: &Column, i: usize) -> String {
-    match c {
-        Column::Values(a) => a.get(i).map(|v| v.to_string()).unwrap_or_default(),
-        Column::Fixed { len, values: a } => values(a, i * len..(i + 1) * len),
-        Column::Jagged { offsets, values: a } => match (offsets.get(i), offsets.get(i + 1)) {
-            (Some(&lo), Some(&hi)) => values(a, lo..hi),
-            _ => String::new(),
-        },
-        Column::Strings(s) => s.get(i).map(|s| format!("{s:?}")).unwrap_or_default(),
-        Column::Objects(v) => v.get(i).map(show).unwrap_or_default(),
-        nested => nested.get(i).as_ref().map(show).unwrap_or_default(),
+/// The members of an object, those of its bases first (but `TObject`'s,
+/// which say nothing of the data), as `name: value`.
+fn members(o: &DynObject, parts: &mut Vec<String>) {
+    for base in o.bases().iter().filter(|b| b.class() != "TObject") {
+        members(base, parts);
     }
+    parts.extend(o.members().map(|(n, m)| format!("{n}: {}", show(m))));
 }
 
 /// Prints an object as an indented tree: bases first, then members.
