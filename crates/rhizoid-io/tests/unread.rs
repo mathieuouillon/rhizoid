@@ -139,14 +139,11 @@ fn show(v: &Value) -> String {
 }
 
 /// What `fill(box, e)` of the macro puts in each member, as [`show`]
-/// writes it; maps of a split tree are records of `first` and `second`.
-fn expected_box(e: i32, split: bool) -> Vec<(&'static str, String)> {
+/// writes it: an entry of a map is a pair, of `first` and `second`, split
+/// or not.
+fn expected_box(e: i32) -> Vec<(&'static str, String)> {
     let pair = |class: &str, first: String, second: String| {
-        if split {
-            format!("{class}{{first:{first},second:{second}}}")
-        } else {
-            format!("[{first},{second}]")
-        }
+        format!("{class}{{first:{first},second:{second}}}")
     };
     let forward: Vec<String> = (0..e % 3).rev().map(|k| (10 * e + k).to_string()).collect();
     let hit = |id: f64, energy: f64| format!("UnreadHit{{fId:{id},fE:{energy}}}");
@@ -211,10 +208,10 @@ fn expected_box(e: i32, split: bool) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn check_box(found: &Value, e: i32, split: bool) {
+fn check_box(found: &Value, e: i32) {
     let found = object(found);
     assert_eq!(found.class(), "UnreadBox");
-    let expected = expected_box(e, split);
+    let expected = expected_box(e);
     assert_eq!(found.members().count(), expected.len());
     for (member, want) in expected {
         let got = found.get(member).map(show);
@@ -230,15 +227,14 @@ fn containers_in_objects() {
     check_box(
         &Value::Object(Box::new(file.get_dyn("box").expect("box"))),
         1,
-        false,
     );
     let whole = file.tree("boxes").expect("boxes");
     let split = file.tree("boxes_split").expect("boxes_split");
     let together = values(&split, "box");
     for (e, (box_, together)) in values(&whole, "box").iter().zip(&together).enumerate() {
         let e = i32::try_from(e).expect("few");
-        check_box(box_, e, false);
-        check_box(together, e, true);
+        check_box(box_, e);
+        check_box(together, e);
     }
     // The members ROOT does not split, each a branch of its own.
     for (branch, member) in [
@@ -252,7 +248,7 @@ fn containers_in_objects() {
     ] {
         for (e, v) in values(&split, branch).iter().enumerate() {
             let e = i32::try_from(e).expect("few");
-            let want = expected_box(e, true);
+            let want = expected_box(e);
             let want = want.iter().find(|(m, _)| *m == member).expect("expected");
             assert_eq!(show(v), want.1, "{branch} {e}");
         }
@@ -296,13 +292,16 @@ fn maps_in_branches() {
                 as &dyn Fn(i32, i32) -> String,
         ),
         ("vmaps", &|_, k| {
-            format!("[[{k},{}],[{},1]]", 0.25 * f64::from(k), k + 10)
+            let pair = |a: i32, b: f64| format!("pair<int,float>{{first:{a},second:{b}}}");
+            format!("[{},{}]", pair(k, 0.25 * f64::from(k)), pair(k + 10, 1.0))
         }),
         ("named", &|e, k| {
             let h = hit(e, k);
             format!("pair<string,vector<UnreadHit> >{{first:\"n{k}\",second:[{h},{h}]}}")
         }),
-        ("vhits", &|e, k| format!("[[{k},{}]]", hit(e, k))),
+        ("vhits", &|e, k| {
+            format!("[pair<int,UnreadHit>{{first:{k},second:{}}}]", hit(e, k))
+        }),
     ] {
         for (e, v) in values(&tree, name).iter().enumerate() {
             let e = i32::try_from(e).expect("few");

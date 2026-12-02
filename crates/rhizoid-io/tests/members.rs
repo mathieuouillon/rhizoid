@@ -36,11 +36,12 @@ fn text(v: &Value) -> String {
     }
 }
 
-/// A `[key, value]` entry of a map.
+/// An entry of a map: a pair, of `first` and `second`.
 fn entry(v: &Value) -> (&Value, &Value) {
-    match v.as_list() {
-        Some([k, v]) => (k, v),
-        other => unreachable!("not a map entry: {other:?}"),
+    let pair = v.as_object().filter(|o| o.class().starts_with("pair<"));
+    match pair.map(|o| (o.get("first"), o.get("second"))) {
+        Some((Some(k), Some(v))) => (k, v),
+        _ => unreachable!("not a map entry: {v:?}"),
     }
 }
 

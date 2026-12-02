@@ -775,8 +775,10 @@ macro_rules! map_elements {
                 collected::<(K, V), Self>(column)
             }
             fn to_value(&self) -> Value {
+                // An entry is a pair, as one is read.
                 let pair = |(key, value): (&K, &V)| {
-                    Value::List(vec![key.to_value(), value.to_value()])
+                    let entry = DynObject::new("").with("first", key.to_value());
+                    Value::Object(Box::new(entry.with("second", value.to_value())))
                 };
                 Value::List(self.iter().map(pair).collect())
             }

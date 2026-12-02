@@ -97,9 +97,10 @@ impl FromDyn for Function1 {
                 .and_then(Value::as_list)
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|pair| match pair.as_list()? {
-                    [k, v] => Some((v.as_i64()?, k.as_str()?.to_owned())),
-                    _ => None,
+                .filter_map(|pair| {
+                    let pair = pair.as_object()?;
+                    let (name, index) = (pair.get("first")?, pair.get("second")?);
+                    Some((index.as_i64()?, name.as_str()?.to_owned()))
                 })
                 .collect();
             names.sort_by_key(|(i, _)| *i);

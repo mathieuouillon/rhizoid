@@ -90,6 +90,16 @@ const NOT_IMPLEMENTED: &[&str] = &[
     "TBasket",
 ];
 
+/// The class of an entry of a `TMap`: a pair of two objects.
+const TMAP_PAIR: &str = "pair<TObject*,TObject*>";
+
+/// The class of a `std::pair` of `args`, named as ROOT names it: `> >`
+/// at the end, not `>>`.
+fn pair_class(args: &str) -> String {
+    let space = if args.ends_with('>') { " " } else { "" };
+    format!("pair<{args}{space}>")
+}
+
 /// The class of a `TArray*`, by element type.
 pub(crate) fn tarray_scalar(class: &str) -> Option<Scalar> {
     Some(match class {
@@ -611,7 +621,7 @@ impl<'s> Decoder<'s> {
     /// A `std::pair`, an object of two members: as its description says,
     /// or of the types its name has.
     fn pair(&mut self, r: &mut RBuffer<'_>, t: &Template<'_>) -> Result<Value> {
-        let class = format!("pair<{}>", t.args);
+        let class = pair_class(t.args);
         let described = self.info(&class, 0).is_some();
         let [first, second] = t.parts.as_slice() else {
             return Err(Error::malformed(format!("a {class}")));
@@ -700,7 +710,7 @@ impl<'s> Decoder<'s> {
                 let [first, second] = t.parts.as_slice() else {
                     return Err(Error::malformed("a pair of no two members"));
                 };
-                let class = format!("pair<{}>", t.args);
+                let class = pair_class(t.args);
                 let keys = self.column(r, first, n)?;
                 let values = self.column(r, second, n)?;
                 let mut out = Vec::with_capacity(keys.len());
@@ -810,7 +820,7 @@ impl<'s> Decoder<'s> {
             let mut out = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
             for _ in 0..n {
                 self.spend(r, size_of::<Value>())?;
-                out.push(self.items(r, template, &items)?);
+                out.push(self.items(r, &items)?);
             }
             out
         } else {
@@ -866,7 +876,6 @@ impl<'s> Decoder<'s> {
     fn items(
         &mut self,
         r: &mut RBuffer<'_>,
-        t: &Template<'_>,
         (item, class): &(CppType<'_>, ItemClass),
     ) -> Result<Value> {
         let n = r.read_count("collection size")?;
@@ -875,21 +884,9 @@ impl<'s> Decoder<'s> {
             0 => Vec::new(),
             n => self.member_wise(r, item, class, n)?,
         };
-        if !t.is_map() {
-            return Ok(Value::List(items));
-        }
-        // An entry of a map is a list of its key and its value.
-        Ok(Value::List(
-            items
-                .into_iter()
-                .map(|pair| match pair {
-                    Value::Object(o) => {
-                        Value::List(o.own_members().iter().map(|(_, v)| v.clone()).collect())
-                    }
-                    other => other,
-                })
-                .collect(),
-        ))
+        // An entry of a map is its pair, as an item of a collection of
+        // pairs is.
+        Ok(Value::List(items))
     }
 
     /// The values of a member of the items of a split collection, up to
@@ -910,7 +907,7 @@ impl<'s> Decoder<'s> {
             let items = self.items_class(r, template, version)?;
             while r.remaining() > 0 {
                 self.spend(r, size_of::<Value>())?;
-                out.push(self.items(r, template, &items)?);
+                out.push(self.items(r, &items)?);
             }
             return Ok(out);
         }
@@ -989,7 +986,7 @@ impl<'s> Decoder<'s> {
             ) => {
                 if member_wise {
                     let items = self.items_class(r, template, version)?;
-                    return self.items(r, template, &items);
+                    return self.items(r, &items);
                 }
                 let n = r.read_count("collection size")?;
                 if let CppType::Scalar(s) = item {
@@ -1010,17 +1007,22 @@ impl<'s> Decoder<'s> {
                 if !member_wise {
                     let n = r.read_count("map size")?;
                     let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
+                    let class = pair_class(template.args);
                     for _ in 0..n {
-                        self.spend(r, 3 * size_of::<Value>())?;
+                        self.spend(r, size_of::<DynObject>() + class.len())?;
                         let k = self.value_of(r, key, false)?;
                         let v = self.value_of(r, value, false)?;
-                        items.push(Value::List(vec![k, v]));
+                        // An entry is a pair, as a std::pair is read.
+                        let pair = DynObject::new(class.as_str())
+                            .with("first", k)
+                            .with("second", v);
+                        items.push(Value::Object(Box::new(pair)));
                     }
                     return Ok(Value::List(items));
                 }
                 // Member-wise (a branch of a tree): all keys, then all values.
                 let items = self.items_class(r, template, version)?;
-                self.items(r, template, &items)
+                self.items(r, &items)
             }
             // std::bitset<N>: the number of bits, then one byte per bit.
             ("bitset", [_]) => {
@@ -1200,8 +1202,8 @@ impl<'s> Decoder<'s> {
     }
 
     /// `TMap` (`TMap::Streamer`): like a collection, but a key and a value,
-    /// both pointers, per entry. Each entry is read as a `[key, value]`
-    /// list, as `std::map` entries are.
+    /// both pointers, per entry. Each entry is read as a pair, of `first`
+    /// and `second`, as `std::map` entries are.
     fn map(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
         let class = "TMap";
         let (h, mut obj, name) = list_header(r, class)?;
@@ -1209,10 +1211,14 @@ impl<'s> Decoder<'s> {
         // Each entry takes at least eight bytes: bound the allocation.
         let mut items = Vec::with_capacity((n.min(r.remaining() / 8)).min(ROOM));
         for _ in 0..n {
-            self.spend(r, 3 * size_of::<Value>())?;
+            self.spend(r, size_of::<DynObject>() + TMAP_PAIR.len())?;
             let key = self.object_any(r)?;
             let value = self.object_any(r)?;
-            items.push(Value::List(vec![key, value]));
+            // An entry is a pair, as one of a std::map is.
+            let pair = DynObject::new(TMAP_PAIR)
+                .with("first", key)
+                .with("second", value);
+            items.push(Value::Object(Box::new(pair)));
         }
         frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
         obj.push_member("fName", Value::String(name));
@@ -1850,13 +1856,13 @@ mod tests {
             typed("vector<string>", false, &[0, 0, 0, 2, 0, 0]),
             2 * value
         );
-        // A map: each entry is a list of a key and a value.
+        // A map: each entry is a pair of a key and a value.
         let two = [0, 0, 0, 2, 1, 2, 3, 4];
-        assert_eq!(typed("map<char,char>", false, &two), 6 * value);
+        let pairs = 2 * (object + "pair<char,char>".len());
+        assert_eq!(typed("map<char,char>", false, &two), pairs);
         // Member by member: the keys, the values, and a pair of each.
         let mut by_member = vec![0x40, 0, 0, 16, 0x40, 9, 0, 0, 0, 0, 0, 0];
         by_member.extend_from_slice(&two);
-        let pairs = 2 * (object + "pair<char,char>".len());
         assert_eq!(typed("map<char,char>", true, &by_member), 4 * value + pairs);
         // Earlier versions do not say what version their items are of.
         let mut earlier = vec![0x40, 0, 0, 10, 0x40, 7];
@@ -1886,7 +1892,10 @@ mod tests {
         map[3] = u8::try_from(map.len() - 4).expect("short");
         let mut d = decoder();
         d.object(&mut RBuffer::new(&map, 0), "TMap").expect("map");
-        assert_eq!(d.spent, object + 4 + 3 * value);
+        assert_eq!(
+            d.spent,
+            object + 4 + object + "pair<TObject*,TObject*>".len()
+        );
     }
 
     /// An object referred to nests where it is: no deeper than any other.

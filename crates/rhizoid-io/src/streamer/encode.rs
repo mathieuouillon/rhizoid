@@ -939,7 +939,7 @@ fn two(pair: &Value) -> Result<[&Value; 2]> {
     };
     of_object
         .or(of_list)
-        .ok_or_else(|| Error::invalid_input("a map entry is not a [key, value] pair"))
+        .ok_or_else(|| Error::invalid_input("a map entry is not a pair of a key and a value"))
 }
 
 fn array_len(v: Option<&Value>) -> Result<usize> {
