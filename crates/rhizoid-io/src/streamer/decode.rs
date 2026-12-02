@@ -354,6 +354,9 @@ impl<'s> Decoder<'s> {
     /// [`Value::Opaque`] for undecodable objects that carry a byte count.
     fn object_value(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
         let start = r.position();
+        if let Some(items) = self.undescribed_collection(r, class)? {
+            return Ok(items);
+        }
         match self.object(r, class) {
             Ok(o) => Ok(Value::Object(Box::new(o))),
             Err(e) if e.kind() == ErrorKind::Unsupported => {
@@ -371,6 +374,96 @@ impl<'s> Decoder<'s> {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// A custom-streamed member (kStreamer) or a pointer to an STL
+    /// collection (kSTLp), with a byte count and version around it: its
+    /// bytes, kept.
+    fn kept_member(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        code: i32,
+    ) -> Result<Value> {
+        let name = el.name();
+        let start = r.position();
+        let h = read_header(r)?;
+        let Some(end) = h.end else {
+            return Err(Error::unsupported(format!(
+                "member {name} (type code {code}) without a byte count"
+            )));
+        };
+        r.seek(end)?;
+        self.spend(r, el.type_name().len())?;
+        self.note(
+            r,
+            format!("kept member {name} ({}) undecoded", el.type_name()),
+        );
+        Ok(Value::Opaque {
+            class: el.type_name().to_owned(),
+            bytes: r.since(start).to_vec(),
+        })
+    }
+
+    /// An object of a class the file does not describe, whose header says it
+    /// is a collection streamed member by member (as ATLAS's containers,
+    /// `xAOD::MissingETContainer_v1`, are): the items, of the class their
+    /// checksum names. `None` for anything else, read as it was.
+    pub(crate) fn undescribed_collection(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+    ) -> Result<Option<Value>> {
+        if self.file.latest(class).is_some() || self.builtin.latest(class).is_some() {
+            return Ok(None);
+        }
+        self.collection_by_checksum(r, class)
+    }
+
+    /// A collection streamed member by member, behind a header that says
+    /// so, of the class its items' checksum names; `None`, read as it was,
+    /// for anything else.
+    fn collection_by_checksum(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+    ) -> Result<Option<Value>> {
+        let start = r.position();
+        let h = read_header(r)?;
+        let member_wise = h.version & MEMBER_WISE != 0;
+        if !member_wise || h.version & !MEMBER_WISE < ITEM_CLASS_VERSION || h.end.is_none() {
+            r.seek(start)?;
+            return Ok(None);
+        }
+        let version = r.read_i16()?;
+        let checksum = if version <= 0 {
+            Some(r.read_u32()?)
+        } else {
+            None
+        };
+        let info = checksum.and_then(|sum| {
+            self.file
+                .by_checksum(sum)
+                .or_else(|| self.builtin.by_checksum(sum))
+                .cloned()
+        });
+        let Some(info) = info else {
+            r.seek(start)?;
+            return Ok(None);
+        };
+        let n = r.read_count("collection size")?;
+        // Every item takes at least the object it is: bound the allocation.
+        let items = match n {
+            0 => Vec::new(),
+            n => self.members_of(r, &info, version.max(0), n)?,
+        };
+        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        Ok(Some(Value::List(
+            items
+                .into_iter()
+                .map(|o| Value::Object(Box::new(o)))
+                .collect(),
+        )))
     }
 
     /// `n` objects of a member, one after another behind one header; its
@@ -562,25 +655,17 @@ impl<'s> Decoder<'s> {
                 self.objects_in_place(r, el, n)?
             }
             // A custom-streamed member (kStreamer) or a pointer to an STL
-            // collection (kSTLp) has a byte count and version around it:
-            // keep its bytes.
+            // collection (kSTLp): a class streamed as a collection (`This`,
+            // of the class itself, as ATLAS's containers are described) is
+            // its items; other bytes are kept.
             ElementKind::Unsupported(code @ (71 | 500)) => {
-                let start = r.position();
-                let h = read_header(r)?;
-                let Some(end) = h.end else {
-                    return Err(Error::unsupported(format!(
-                        "member {name} (type code {code}) without a byte count"
-                    )));
+                let items = match code {
+                    500 => self.collection_by_checksum(r, el.type_name())?,
+                    _ => None,
                 };
-                r.seek(end)?;
-                self.spend(r, el.type_name().len())?;
-                self.note(
-                    r,
-                    format!("kept member {name} ({}) undecoded", el.type_name()),
-                );
-                Value::Opaque {
-                    class: el.type_name().to_owned(),
-                    bytes: r.since(start).to_vec(),
+                match items {
+                    Some(items) => items,
+                    None => self.kept_member(r, el, *code)?,
                 }
             }
             ElementKind::Unsupported(code) => {
@@ -620,6 +705,13 @@ impl<'s> Decoder<'s> {
             CppType::Scalar(s) => read_scalar(r, *s),
             CppType::Text(_) => Ok(Value::String(r.read_string()?)),
             CppType::Template(t) if t.container == "pair" => self.pair(r, t),
+            // A class of a template (`ElementLink<…>`) that the file
+            // describes is an object of it.
+            CppType::Template(t)
+                if !t.is_collection_kind() && self.info(&t.class_name(), 0).is_some() =>
+            {
+                self.object_value(r, &t.class_name())
+            }
             CppType::Template(t) => self.template(r, t, header),
             CppType::Class(class) => self.object_value(r, class),
             CppType::Pointer => self.object_any(r),
@@ -687,24 +779,25 @@ impl<'s> Decoder<'s> {
         } else {
             None
         };
+        let described = |class: &str| {
+            let by_checksum = checksum.and_then(|sum| {
+                self.file
+                    .with_checksum(class, sum)
+                    .or_else(|| self.builtin.with_checksum(class, sum))
+            });
+            by_checksum
+                .cloned()
+                .or_else(|| self.info(class, version))
+                .map(|info| ItemClass::Described(info, version.max(0)))
+                .ok_or_else(|| {
+                    Error::unsupported(format!("no description of class {class} version {version}"))
+                })
+        };
         match item {
-            CppType::Class(class) => {
-                let by_checksum = checksum.and_then(|sum| {
-                    self.file
-                        .with_checksum(class, sum)
-                        .or_else(|| self.builtin.with_checksum(class, sum))
-                });
-                by_checksum
-                    .cloned()
-                    .or_else(|| self.info(class, version))
-                    .map(|info| ItemClass::Described(info, version.max(0)))
-                    .ok_or_else(|| {
-                        Error::unsupported(format!(
-                            "no description of class {class} version {version}"
-                        ))
-                    })
-            }
+            CppType::Class(class) => described(class),
             CppType::Template(t) if t.container == "pair" => Ok(ItemClass::Pair),
+            // A class of a template (`ElementLink<…>`), not a collection.
+            CppType::Template(t) if !t.is_collection_kind() => described(&t.class_name()),
             _ => Err(Error::unsupported(
                 "a collection of no class, member by member",
             )),
@@ -1019,6 +1112,12 @@ impl<'s> Decoder<'s> {
                     items.push(self.value_of(r, item, false)?);
                 }
                 Ok(Value::List(items))
+            }
+            // ATLAS's container of pointers, streamed as a vector of its
+            // items member by member.
+            ("DataVector", [_]) if member_wise => {
+                let items = self.items_class(r, template, version)?;
+                self.items(r, &items)
             }
             // A third argument is a comparator: it changes nothing on disk.
             ("map" | "multimap" | "unordered_map" | "unordered_multimap", [key, value, ..]) => {
@@ -1597,6 +1696,35 @@ fn has_own_streamer(class: &str) -> bool {
 }
 
 impl<'t> Template<'t> {
+    /// Whether it is a container this decoder reads as one, rather than a
+    /// class of a template.
+    fn is_collection_kind(&self) -> bool {
+        matches!(
+            self.container,
+            "vector"
+                | "list"
+                | "forward_list"
+                | "deque"
+                | "set"
+                | "multiset"
+                | "unordered_set"
+                | "unordered_multiset"
+                | "map"
+                | "multimap"
+                | "unordered_map"
+                | "unordered_multimap"
+                | "bitset"
+                | "pair"
+                | "DataVector"
+        )
+    }
+
+    /// Its name as a class, as ROOT names one: `> >` at the end.
+    fn class_name(&self) -> String {
+        let space = if self.args.ends_with('>') { " " } else { "" };
+        format!("{}<{}{space}>", self.container, self.args)
+    }
+
     fn is_map(&self) -> bool {
         matches!(
             self.container,
@@ -1842,6 +1970,81 @@ mod tests {
         assert_eq!(height(&boxed(holder)), 3);
         assert_eq!(height(&list), 0);
         assert_eq!(height(&Value::List(vec![list])), 1);
+    }
+
+    /// A collection streamed member by member, of a class the file does not
+    /// describe (as ATLAS writes `xAOD::MissingETContainer_v1`), or of
+    /// `DataVector`: its items, of the class their checksum names.
+    #[test]
+    fn collections_of_undescribed_classes_are_their_items() {
+        let elements = vec![StreamerElement::new_scalar("fX", Scalar::I32)];
+        let info = StreamerInfo::new_class(9, "Item", 1, elements, |_, _| None);
+        let checksum = info.checksum();
+        let set = StreamerSet::new(vec![info]);
+        // The header, a version with kStreamedMemberWise, the items' version
+        // (0) and checksum, the count, and the member of each.
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 0];
+        bytes.extend_from_slice(&checksum.to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 8]);
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        for class in ["Container_v1", "DataVector<Item>"] {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(&bytes, 0);
+            let v = d.value_of_type(&mut r, class, true).expect(class);
+            assert_eq!(r.remaining(), 0, "{class}");
+            let xs: Vec<i64> = v
+                .as_list()
+                .expect("items")
+                .iter()
+                .map(|o| {
+                    o.as_object()
+                        .and_then(|o| o.get("fX"))
+                        .and_then(Value::as_i64)
+                        .expect("fX")
+                })
+                .collect();
+            assert_eq!(xs, [7, 8], "{class}");
+        }
+        // A checksum that names nothing: an object of that class, which is
+        // not described, as before.
+        let mut unknown = bytes.clone();
+        unknown[8..12].copy_from_slice(&(checksum ^ 1).to_be_bytes());
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let v = d.value_of_type(&mut RBuffer::new(&unknown, 0), "Container_v1", true);
+        assert!(matches!(v, Ok(Value::Opaque { .. })), "{v:?}");
+    }
+
+    /// A class of a template the file describes (`ElementLink<…>`) is an
+    /// object of it, alone and as the items of a collection.
+    #[test]
+    fn classes_of_templates_are_objects() {
+        let elements = vec![StreamerElement::new_scalar("fX", Scalar::I32)];
+        let info = StreamerInfo::new_class(9, "Link<Item>", 1, elements, |_, _| None);
+        let checksum = info.checksum();
+        let set = StreamerSet::new(vec![info]);
+        let decode = |t: &str, bytes: &[u8]| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(bytes, 0);
+            let v = d.value_of_type(&mut r, t, true).expect(t);
+            assert_eq!(r.remaining(), 0, "{t}");
+            v
+        };
+        let x = |v: &Value| {
+            v.as_object()
+                .and_then(|o| o.get("fX"))
+                .and_then(Value::as_i64)
+        };
+        // Alone: its header, then its member.
+        let one = decode("Link<Item>", &[0x40, 0, 0, 6, 0, 1, 0, 0, 0, 5]);
+        assert_eq!(x(&one), Some(5));
+        // Items of a vector, member by member.
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 0];
+        bytes.extend_from_slice(&checksum.to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 8]);
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        let items = decode("vector<Link<Item> >", &bytes);
+        let xs: Vec<Option<i64>> = items.as_list().expect("items").iter().map(x).collect();
+        assert_eq!(xs, [Some(7), Some(8)]);
     }
 
     /// What each kind of value is counted as, to the byte.

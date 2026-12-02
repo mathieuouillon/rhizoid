@@ -1476,6 +1476,12 @@ impl StreamerSet {
             .max_by_key(|info| info.class_version)
     }
 
+    /// The description, of any class, with this checksum: how a collection
+    /// of a class that is not described says what its items are.
+    pub(crate) fn by_checksum(&self, checksum: u32) -> Option<&Arc<StreamerInfo>> {
+        self.infos.iter().find(|info| info.checksum() == checksum)
+    }
+
     /// The description of `class` with this checksum, if it has one.
     pub(crate) fn with_checksum(&self, class: &str, checksum: u32) -> Option<&Arc<StreamerInfo>> {
         self.by_class
