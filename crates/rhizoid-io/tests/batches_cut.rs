@@ -5,6 +5,7 @@
 
 use std::num::NonZeroU64;
 
+use rhizoid_io::io::Counted;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::{File, Root, WriteOptions};
@@ -92,4 +93,88 @@ fn pages_stored_once_are_not_one_another() {
         }
         assert_eq!(start, 375);
     }
+}
+
+#[derive(Root, Clone)]
+struct Point {
+    x: f32,
+    hits: Vec<f32>,
+}
+
+/// Writes `n` points in small pages to a file of its own.
+fn points(name: &str, n: u16) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("rhizoid-{name}-{}.root", std::process::id()));
+    WriteOptions::new()
+        .create(&path)
+        .expect("create")
+        .scope(|f| {
+            let options = RNTupleOptions::new().cluster_bytes(9000).page_bytes(700);
+            let mut w = f.rntuple_with::<Point>("points", options)?;
+            w.extend((0..n).map(|i| Point {
+                x: f32::from(i),
+                hits: (0..i % 4).map(|k| f32::from(i) + f32::from(k)).collect(),
+            }))?;
+            w.finish()
+        })
+        .expect("write");
+    path
+}
+
+/// `f32`s read as `f64`s from inside pages are those of the entries asked.
+#[test]
+fn floats_read_wider_from_inside_pages() {
+    let path = points("wider", 1000);
+    let file = File::open(&path).expect("open");
+    let ntuple = file.rntuple("points").expect("ntuple");
+    for range in [0..1000_u16, 333..777, 1..2, 998..1000] {
+        let entries = u64::from(range.start)..u64::from(range.end);
+        let x = ntuple
+            .column::<f64>("x")
+            .expect("x")
+            .read(entries)
+            .expect("read");
+        let wanted: Vec<f64> = range.clone().map(f64::from).collect();
+        assert_eq!(x, wanted, "{range:?}");
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+/// A column read as what it does not hold names the `RNTuple`.
+#[test]
+fn errors_name_the_ntuple() {
+    let path = points("names", 10);
+    let file = File::open(&path).expect("open");
+    let ntuple = file.rntuple("points").expect("ntuple");
+    let e = ntuple
+        .column::<String>("x")
+        .map(drop)
+        .expect_err("a mismatch");
+    assert!(e.to_string().contains("points"), "{e}");
+    std::fs::remove_file(&path).ok();
+}
+
+/// Batches that end inside pages read each page once.
+#[test]
+fn pages_cut_by_batches_are_read_once() {
+    let path = points("once", 1000);
+    let bytes = std::fs::read(&path).expect("read");
+    let read_with = |size: BatchSize| {
+        let source = Counted::new(bytes.clone());
+        let stats = source.stats_handle();
+        let file = File::from_source(source).expect("open");
+        let ntuple = file.rntuple("points").expect("ntuple");
+        let before = stats().bytes;
+        let mut n = 0;
+        for batch in ntuple.reader().batch_size(size).build().expect("reader") {
+            n += batch.expect("batch").len();
+        }
+        assert_eq!(n, 1000);
+        stats().bytes - before
+    };
+    let whole = read_with(BatchSize::Cluster);
+    for size in [7, 64, 333] {
+        let cut = read_with(BatchSize::Entries(NonZeroU64::new(size).expect("some")));
+        assert_eq!(cut, whole, "batches of {size}");
+    }
+    std::fs::remove_file(&path).ok();
 }

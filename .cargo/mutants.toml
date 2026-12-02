@@ -83,4 +83,16 @@ exclude_re = [
     "replace HttpPool::with_client",
     # Nothing to add before the first element: zero elements of zeros.
     "replace > with >= in Reading<'_>::values_of",
+    # Reserving for several pages at once, and taking a page's values whole
+    # when they are all that is read and of the type read: the general path
+    # gives the same values.
+    "ntuple/mod\\.rs:\\d+:(37|79): replace == with != in Reading<'_>::values_of",
+    "delete ! in Reading<'_>::values_of",
+    "replace match guard single && whole .* with false in Reading<'_>::values_of",
+    # Keeping a page that ends where the batch does: the next batch does not
+    # read it, and nothing else is kept for its column.
+    "ntuple/mod\\.rs:\\d+:46: replace > with >= in Reading<'_>::segments",
+    # The arms of builds without `http` or `xrootd`, compiled out of the
+    # mutants' build. Their text is that of the arms they stand for.
+    "delete match arm (\"http\" \\| \"https\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\") in ReadOptions::open_url",
 ]

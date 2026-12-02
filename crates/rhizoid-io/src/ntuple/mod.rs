@@ -1341,7 +1341,8 @@ impl Reading<'_> {
                 Decoded::Values(a) => a.len(),
                 Decoded::Switch(_) => 0,
             });
-            let wanted = usize::try_from(range.end - range.start).unwrap_or(usize::MAX);
+            let wanted =
+                usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(usize::MAX);
             reserve(&mut out, held.fold(0, usize::saturating_add).min(wanted));
         }
         for seg in segments {
