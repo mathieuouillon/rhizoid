@@ -38,13 +38,57 @@ exclude_re = [
     "replace > with (==|>=) in read_frame",
     "replace > with (==|>=) in NTupleState::write_cluster",
     "in WritableFile::moved_key",
+    # More than 2^24 batches of a reader: a selection is checked against
+    # its tree first, so it would take a tree of as many entries.
+    "replace > with >= in ReaderBuilder<H>::checked",
+    # Offsets that do not start at 0 are refused whatever they end at, so
+    # `last - first` and `last + first` differ only where both refuse.
+    "replace - with \\+ in ends$",
+    # A field's path stops at `MAX_DEPTH` names, which no field reaches:
+    # deeper ones are refused when the RNTuple is opened.
+    "replace > with (==|>=) in Field<'_>::path",
+    # A field inside a path of a kind rhizoid does not read: no writer we
+    # can test with makes one (ROOT's newer kinds would).
+    "delete match arm Kind::Unsupported\\(why\\) in RNTuple::target",
+    # The size of a symmetric matrix's triangle only checks early that
+    # the buffer holds it: reading it fails at the same place otherwise.
+    "replace (/ with %|\\* with (\\+|/)|\\+ with (-|\\*)) in Decoder<'s>::symmetric",
+    # TBits by its hand-written streamer or by its description: the same
+    # bytes (its fAllBits behind a byte, as a counted array is).
+    "delete match arm \"TBits\" in Decoder<'s>::hand_written",
+    # A run that ends at a class's first basket adds an empty one: nothing.
+    "replace > with >= in Tree::read_runs",
+    # Empty entries before a first basket past the read budget: hundreds of
+    # millions of them, which no fixture has.
+    "replace > with (==|>=) in Tree::read_runs",
+    # Lists the fast path finds malformed that the value-by-value path
+    # reads: none in any file we have.
+    "replace match guard matches!\\(e.kind\\(\\), ErrorKind::Malformed \\| ErrorKind::UnexpectedEof\\) with (true|false) in Tree::read_runs",
+    # A TBranchObject split with baskets of its own, or with neither
+    # sub-branches nor baskets: ROOT writes neither.
+    "replace && with \\|\\| in Branch::interpret_object",
+    # A tree index of another class than TTreeIndex (TChainIndex): none is
+    # stored in a file we have.
+    "replace match guard class == \"TTreeIndex\" with true in Tree::from_dyn",
+    # A group of `fType` 0 is a split object itself, at `fID` -1; and the
+    # count of a split collection without sub-branches, or a branch with
+    # sub-branches that is neither a group nor a count: ROOT writes none.
+    "replace (&& with \\|\\||< with <=) in Branch::reads_as",
+    # What is missing after the last page, of none: it adds nothing.
+    "replace < with <= in Reading<'_>::values_of",
+    # The elements of a variant's alternative are dense: they are picked
+    # in order, from the first wanted, in every file.
+    "replace - with (\\+|/) in Reading<'_>::picked",
+    # The size of a selection only checks it against 2^24 batches: see
+    # `checked` above.
+    "replace - with (\\+|/) in ReaderBuilder<H>::checked",
     # A batch of more than 4096 dependent requests: no file asks for one.
     "replace (match guard round \\+ 1 >= MAX_ROUNDS with false|\\+ with \\*) in <impl Stream for BatchStream<H>>::poll_next",
     # Guards that cannot fail: a `<` is never at the index of a `>`, nor
     # key fields longer than the key ends on a byte of them.
     "replace < with <= in split_template",
-    "replace match guard l < r with true in StreamerElement::classify",
-    "replace < with <= in StreamerElement::classify",
+    "replace match guard l < r with true in StreamerElement::(classify|arrayed)",
+    "replace < with <= in StreamerElement::(classify|arrayed)",
     "basket\\.rs:\\d+:\\d+: replace > with < in decode$",
     "replace > with >= in decode_embedded",
     # Class versions older than any ROOT 5 file (TStreamerElement 2,

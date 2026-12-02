@@ -1078,6 +1078,49 @@ fn write_array(
 mod tests {
     use super::*;
 
+    /// A `std::string` streamed as an STL member (code 500) has a byte
+    /// count and a version around it; one of a pair (365), not.
+    #[test]
+    fn strings_have_a_header_as_stl_members() {
+        use crate::streamer::{StreamerInfo, StreamerSet};
+        let size = |el: StreamerElement| {
+            let info = StreamerInfo::new_class(9, "S", 1, vec![el], |_, _| None);
+            let set = StreamerSet::new(vec![info]);
+            let obj = DynObject::new("S").with("s", Value::String("ab".to_owned()));
+            let mut w = WBuffer::with_origin(100);
+            Encoder::new(&set).top(&mut w, &obj).expect("write");
+            w.into_inner().len()
+        };
+        let stl = size(StreamerElement::new_std_string("s"));
+        let plain = size(StreamerElement::new_pair_string("s"));
+        assert_eq!(stl, plain + 6);
+    }
+
+    /// An array member takes as many items as it has, or none (written
+    /// empty): another number is refused.
+    #[test]
+    fn arrays_take_their_length_of_items() {
+        use crate::core::error::ErrorKind;
+        use crate::streamer::{StreamerInfo, StreamerSet};
+        let names = StreamerElement::new_tstring_array("fNames", 3);
+        assert!(
+            matches!(names.kind(), ElementKind::Array { len: 3, .. }),
+            "{:?}",
+            names.kind()
+        );
+        let info = StreamerInfo::new_class(9, "Named3", 1, vec![names], |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        let write = |n: usize| {
+            let items = (0..n).map(|i| Value::String(format!("n{i}"))).collect();
+            let obj = DynObject::new("Named3").with("fNames", Value::List(items));
+            Encoder::new(&set).top(&mut WBuffer::with_origin(100), &obj)
+        };
+        assert!(write(3).is_ok());
+        assert!(write(0).is_ok());
+        assert_eq!(write(2).expect_err("short").kind(), ErrorKind::InvalidInput);
+        assert_eq!(write(4).expect_err("long").kind(), ErrorKind::InvalidInput);
+    }
+
     fn packed(nbits: u32, value: f32) -> Vec<u8> {
         let mut w = WBuffer::new();
         write_packed(&mut w, Packing::Bits(nbits), f64::from(value));

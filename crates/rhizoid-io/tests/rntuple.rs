@@ -370,3 +370,29 @@ fn packed_reals_read_as_root_wrote_them() {
         .expect("late");
     assert_eq!(late, [0, 0, 0, 0, 40, 50, 60, 70]);
 }
+
+/// A `double` stored as 32-bit floats, in pages of a few values
+/// (`tests/cross/root_ntuple_pages.C`): read from inside a page, as from
+/// its start, widened back.
+#[test]
+fn doubles_stored_as_floats_read_from_inside_pages() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_pages.root");
+    let file = rhizoid_io::File::open(path).expect("open");
+    let nt = file.rntuple("nt").expect("nt");
+    let x = nt.column::<f64>("x").expect("x");
+    let all = x.read(..).expect("all");
+    assert_eq!(
+        all,
+        (0..200).map(|i| 0.5 * f64::from(i)).collect::<Vec<_>>()
+    );
+    for range in [37..53, 5..6, 100..200] {
+        let part = x.read(range.clone()).expect("part");
+        let start = usize::try_from(range.start).expect("small");
+        assert_eq!(part[..], all[start..start + part.len()], "{range:?}");
+        assert_eq!(
+            part.len(),
+            usize::try_from(range.end - range.start).expect("small")
+        );
+    }
+}

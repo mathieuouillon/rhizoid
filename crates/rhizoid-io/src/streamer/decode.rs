@@ -2072,6 +2072,44 @@ mod tests {
         let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
         let v = d.value_of_type(&mut RBuffer::new(&unknown, 0), "Container_v1", true);
         assert!(matches!(v, Ok(Value::Opaque { .. })), "{v:?}");
+        // The items say their class from version 8 of a collection streamed
+        // member by member, behind a byte count: not before, not otherwise.
+        let items = |version: [u8; 2], counted: bool| {
+            let mut b = bytes.clone();
+            b[4..6].copy_from_slice(&version);
+            if !counted {
+                b.drain(..4);
+            }
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Reposition);
+            let v = d.value_of_type(&mut RBuffer::new(&b, 0), "Container_v1", true);
+            matches!(v, Ok(Value::List(_)))
+        };
+        // A member of a class streamed by its own streamer (kStreamer) is
+        // read so too: its items, not bytes kept.
+        let mut holder_set = vec![StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![StreamerElement::new_streamed("fItems", "Container_v1")],
+            |_, _| None,
+        )];
+        holder_set.extend(set.iter().map(|i| (**i).clone()));
+        let holder_set = StreamerSet::new(holder_set);
+        let mut holder = vec![0x40, 0, 0, 0, 0, 1];
+        holder.extend_from_slice(&bytes);
+        holder[3] = u8::try_from(holder.len() - 4).expect("short");
+        let mut d = Decoder::new(&holder_set, super::super::builtin(), OnMismatch::Fail);
+        let o = d
+            .object(&mut RBuffer::new(&holder, 0), "Holder")
+            .expect("holder");
+        assert!(
+            matches!(o.get("fItems"), Some(Value::List(l)) if l.len() == 2),
+            "{o:?}"
+        );
+        assert!(items([0x40, 8], true));
+        assert!(!items([0x40, 7], true));
+        assert!(!items([0, 9], true));
+        assert!(!items([0x40, 9], false));
     }
 
     /// A class of a template the file describes (`ElementLink<…>`) is an
@@ -2240,6 +2278,51 @@ mod tests {
         assert!(d.object_members(&mut r, "Thing", 11).is_err());
     }
 
+    /// A symmetric matrix as ROOT writes it (`tests/cross/root_symmetric.C`):
+    /// its triangle, unfolded, whatever follows it. One cut short, or not
+    /// square, is refused.
+    #[test]
+    fn symmetric_matrices_unfold_their_triangle() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_symmetric.root"
+        );
+        let file = crate::File::open(path).expect("open");
+        let key = file
+            .root()
+            .raw_keys()
+            .iter()
+            .find(|k| k.name == "d")
+            .cloned();
+        let key = key.expect("d");
+        let data = file.read_object(&key, "d").expect("bytes");
+        let set = file.streamer_set().expect("descriptions");
+        let decode = |bytes: &[u8]| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            d.object(&mut RBuffer::new(bytes, 0), "TMatrixTSym<double>")
+        };
+        let mut longer = data.clone();
+        longer.extend_from_slice(&[0; 64]);
+        let m = decode(&longer).expect("a matrix");
+        let elements = m
+            .get("fElements")
+            .and_then(Value::as_array)
+            .map(Scalars::to_f64_vec);
+        let full = [11.0, 12.0, 13.0, 12.0, 22.0, 23.0, 13.0, 23.0, 33.0];
+        assert_eq!(elements.as_deref(), Some(&full[..]));
+        assert!(decode(&data[..data.len() - 8]).is_err());
+        // 1 by 9: as many elements, but not square.
+        let dims = [0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9];
+        let at = data
+            .windows(dims.len())
+            .position(|w| w == dims)
+            .expect("dimensions");
+        let mut flat = data.clone();
+        flat[at + 3] = 1;
+        flat[at + 7] = 9;
+        assert!(decode(&flat).is_err());
+    }
+
     /// What each kind of value is counted as, to the byte.
     #[test]
     fn what_is_decoded_is_counted() {
@@ -2358,21 +2441,24 @@ mod tests {
     /// elements take time for the one or the other, not both.
     #[test]
     fn long_types_are_parsed_once() {
-        let none = StreamerSet::default();
-        let long = "int,".repeat(50_000);
-        let t = format!("vector<vector<map<{long}int>>>");
-        let n = 200_000_u32;
-        let mut bytes = n.to_be_bytes().to_vec();
-        bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
-        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
-        let start = std::time::Instant::now();
-        let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
-        assert_eq!(
-            v.expect("read").as_list().map(<[Value]>::len),
-            Some(200_000)
-        );
-        // 40 GB of names otherwise.
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        // In a thread, waited for 20 s at most: 40 GB of names otherwise,
+        // which would take minutes to fail.
+        let (sent, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let none = StreamerSet::default();
+            let long = "int,".repeat(50_000);
+            let t = format!("vector<vector<map<{long}int>>>");
+            let n = 200_000_u32;
+            let mut bytes = n.to_be_bytes().to_vec();
+            bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
+            let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
+        });
+        let v = read
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("read within 20 s");
+        assert_eq!(v.expect("read"), Some(200_000));
     }
 
     /// Objects take their class's name each: a file that makes it long,

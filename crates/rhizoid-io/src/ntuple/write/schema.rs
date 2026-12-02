@@ -442,3 +442,30 @@ fn slot(out: &mut [Vec<u8>], column: usize) -> Result<&mut Vec<u8>> {
     out.get_mut(column)
         .ok_or_else(|| Error::malformed("a field with fewer columns than its tree"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Offsets start at 0, never go back, and end at the items: each of
+    /// these alone refuses them.
+    #[test]
+    fn offsets_cover_their_items_in_order() {
+        let ends_of = |offsets: &[usize], items| ends(offsets, items, &mut Vec::new());
+        assert!(ends_of(&[0, 2, 5], 5).is_ok());
+        assert!(ends_of(&[], 0).is_ok());
+        assert!(ends_of(&[0, 3, 2, 5], 5).is_err());
+        assert!(ends_of(&[0, 2, 5], 4).is_err());
+        assert!(ends_of(&[1, 2, 5], 4).is_err());
+        assert!(ends_of(&[1, 2, 5], 5).is_err());
+    }
+
+    /// Items make arrays of a length, or none of none.
+    #[test]
+    fn items_make_whole_arrays() {
+        assert_eq!(Node::whole(6, 3).expect("two"), 2);
+        assert!(Node::whole(7, 3).is_err());
+        assert_eq!(Node::whole(0, 0).expect("none"), 0);
+        assert_eq!(Node::whole(4, 0).expect("none"), 0);
+    }
+}

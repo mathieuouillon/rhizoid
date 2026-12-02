@@ -178,3 +178,43 @@ fn pages_cut_by_batches_are_read_once() {
     }
     std::fs::remove_file(&path).ok();
 }
+
+#[derive(Root, Clone)]
+struct Flat {
+    x: f32,
+}
+
+/// Part of a page, from inside it, read widened (`f32` as `f64`); and
+/// entries picked from a list, none at the start: each what it is.
+#[test]
+fn parts_of_pages_are_their_entries() {
+    let path = std::env::temp_dir().join(format!("rhizoid-parts-{}.root", std::process::id()));
+    WriteOptions::new()
+        .create(&path)
+        .expect("create")
+        .scope(|f| {
+            // 100 values a page.
+            let options = RNTupleOptions::new().cluster_bytes(9000).page_bytes(400);
+            let mut w = f.rntuple_with::<Flat>("n", options)?;
+            w.extend((0..1000_u16).map(|i| Flat { x: f32::from(i) }))?;
+            w.finish()
+        })
+        .expect("write");
+    let file = File::open(&path).expect("open");
+    let ntuple = file.rntuple("n").expect("ntuple");
+    let wide = ntuple
+        .column::<f64>("x")
+        .expect("x")
+        .read(250..260)
+        .expect("read");
+    assert_eq!(wide, (250..260).map(f64::from).collect::<Vec<_>>());
+    let picked = ntuple
+        .column::<f32>("x")
+        .expect("x")
+        .read(rhizoid_io::read::EntrySelection::from_entry_list(&[
+            153, 157, 160,
+        ]))
+        .expect("read");
+    assert_eq!(picked, [153.0, 157.0, 160.0]);
+    std::fs::remove_file(&path).ok();
+}

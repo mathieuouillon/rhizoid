@@ -961,6 +961,23 @@ impl StreamerElement {
         Self::blank(kind, 2, name, code, size, class).done()
     }
 
+    /// A member streamed by its class's own streamer (`kStreamer`, 500), as
+    /// ATLAS's containers that describe themselves as collections.
+    #[cfg(test)]
+    pub(crate) fn new_streamed(name: &str, class: &str) -> Self {
+        Self::blank(ElementClass::ObjectAny, 2, name, 500, 8, class).done()
+    }
+
+    /// A fixed array of `TString`s (`TString fX[len]`).
+    #[cfg(test)]
+    pub(crate) fn new_tstring_array(name: &str, len: i32) -> Self {
+        let mut e = Self::blank(ElementClass::String, 2, name, 65, 24 * len, "TString");
+        e.array_length = len;
+        e.array_dim = 1;
+        e.max_index[0] = len;
+        e.done()
+    }
+
     /// The member's size in memory, as described.
     pub(crate) fn size(&self) -> i32 {
         self.size
@@ -1638,6 +1655,21 @@ mod tests {
         ] {
             assert_eq!(read(known, 3), known);
         }
+    }
+
+    /// A member's type says the length of its array, or what counts it.
+    #[test]
+    fn full_types_say_their_length() {
+        assert_eq!(
+            StreamerElement::new_scalar("fX", Scalar::I32).full_type(),
+            "int"
+        );
+        let fixed = |n| StreamerElement::new_fixed_array("fX", Scalar::I32, n).full_type();
+        assert_eq!(fixed(3), "int[3]");
+        assert_eq!(fixed(2), "int[2]");
+        assert_eq!(fixed(1), "int");
+        let counted = StreamerElement::new_var_array("fX", Scalar::I32, "fN", "Holder", 1);
+        assert_eq!(counted.full_type(), "int*[fN]");
     }
 
     /// Those ROOT 6.40 writes before the pairs of a collection.
