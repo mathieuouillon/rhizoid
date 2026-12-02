@@ -1319,8 +1319,7 @@ impl<'s> Decoder<'s> {
             )));
         }
         // The triangle is in the buffer: what it unfolds to is bounded by it.
-        let triangle = rows * (rows + 1) / 2;
-        if triangle.saturating_mul(scalar.size()) > r.remaining() {
+        if triangle(rows).saturating_mul(scalar.size()) > r.remaining() {
             return Err(Error::unexpected_eof("the triangle of a symmetric matrix"));
         }
         self.spend(r, elements.saturating_mul(scalar.size()))?;
@@ -1873,6 +1872,11 @@ fn name_references(obj: &mut DynObject, placeholder: &[u8], name: &[u8]) {
     }
 }
 
+/// How many elements the upper triangle of an `n` by `n` matrix has.
+fn triangle(n: usize) -> usize {
+    n * (n + 1) / 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1901,6 +1905,27 @@ mod tests {
         assert!(d.info("TNamed", 9).is_none());
         assert!(d.info("TNamed", 0).is_some());
         assert!(d.info("TNamed", -1).is_some());
+    }
+
+    /// A `TBits` is read by its own streamer, which refuses more bits than
+    /// its bytes hold; its description alone would not.
+    #[test]
+    fn bits_past_their_bytes_are_refused() {
+        let mut body = vec![0, 1]; // the version
+        body.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0]); // TObject
+        body.extend_from_slice(&100_u32.to_be_bytes()); // fNbits
+        body.extend_from_slice(&1_u32.to_be_bytes()); // fNbytes
+        body.extend_from_slice(&[1, 0xff]); // fAllBits
+        let mut bytes = (0x4000_0000_u32 | u32::try_from(body.len()).expect("small"))
+            .to_be_bytes()
+            .to_vec();
+        bytes.extend_from_slice(&body);
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        let e = d
+            .object(&mut RBuffer::new(&bytes, 0), "TBits")
+            .expect_err("100 bits in a byte");
+        assert!(e.to_string().contains("100 bits in 1 bytes"), "{e}");
     }
 
     /// Only the references holding this object's placeholder are named:
@@ -2320,7 +2345,23 @@ mod tests {
         let mut flat = data.clone();
         flat[at + 3] = 1;
         flat[at + 7] = 9;
-        assert!(decode(&flat).is_err());
+        let e = decode(&flat).expect_err("not square").to_string();
+        assert!(e.contains("of 1 by 9 with 9 elements"), "{e}");
+        // 20000 by 20000: a triangle the buffer does not hold, refused
+        // before anything is taken for its elements.
+        let mut large = data.clone();
+        large[at..at + 4].copy_from_slice(&20_000_u32.to_be_bytes());
+        large[at + 4..at + 8].copy_from_slice(&20_000_u32.to_be_bytes());
+        large[at + 16..at + 20].copy_from_slice(&400_000_000_u32.to_be_bytes());
+        let e = decode(&large).expect_err("too large");
+        assert_eq!(e.kind(), ErrorKind::UnexpectedEof, "{e}");
+        // 0 by 0: read or refused, without overflowing.
+        let mut none = data.clone();
+        none[at..at + 20].fill(0);
+        let _ = decode(&none);
+        assert_eq!(triangle(0), 0);
+        assert_eq!(triangle(1), 1);
+        assert_eq!(triangle(3), 6);
     }
 
     /// What each kind of value is counted as, to the byte.
@@ -2455,9 +2496,16 @@ mod tests {
             let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
             let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
         });
-        let v = read
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .expect("read within 20 s");
+        // A thread left parsing would take the memory of the tests after it.
+        let v = read.recv_timeout(std::time::Duration::from_secs(20));
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = v {
+            #[expect(clippy::print_stderr, reason = "why the tests stop")]
+            {
+                eprintln!("long_types_are_parsed_once: not read within 20 s");
+            }
+            std::process::abort();
+        }
+        let v = v.expect("the reading thread panicked");
         assert_eq!(v.expect("read"), Some(200_000));
     }
 

@@ -377,8 +377,8 @@ fn packed_reals_read_as_root_wrote_them() {
 #[test]
 fn doubles_stored_as_floats_read_from_inside_pages() {
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_pages.root");
-    let file = rhizoid_io::File::open(path).expect("open");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_pages.root");
+    let file = File::open(path).expect("open");
     let nt = file.rntuple("nt").expect("nt");
     let x = nt.column::<f64>("x").expect("x");
     let all = x.read(..).expect("all");
@@ -388,11 +388,7 @@ fn doubles_stored_as_floats_read_from_inside_pages() {
     );
     for range in [37..53, 5..6, 100..200] {
         let part = x.read(range.clone()).expect("part");
-        let start = usize::try_from(range.start).expect("small");
-        assert_eq!(part[..], all[start..start + part.len()], "{range:?}");
-        assert_eq!(
-            part.len(),
-            usize::try_from(range.end - range.start).expect("small")
-        );
+        let to = |n: u64| usize::try_from(n).expect("small");
+        assert_eq!(part[..], all[to(range.start)..to(range.end)], "{range:?}");
     }
 }

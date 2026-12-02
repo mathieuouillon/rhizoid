@@ -1332,6 +1332,19 @@ impl Tree {
         })
     }
 
+    /// Empty entries before a branch's first basket: nothing read bears
+    /// them out, so they count against the read budget.
+    fn empty_within_budget(&self, before: u64, branch: &Branch) -> Result<()> {
+        let bytes = before.saturating_mul(size_of::<Value>() as u64);
+        if bytes > self.file.read_budget() {
+            return Err(Error::limit_exceeded(format!(
+                "{before} entries before the first basket of `{}`",
+                branch.name
+            )));
+        }
+        Ok(())
+    }
+
     /// Reads the entries of `runs` (sorted, disjoint, within the branch):
     /// only the baskets some run touches are fetched.
     pub(crate) fn read_runs(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
@@ -1351,14 +1364,7 @@ impl Tree {
                 .filter(|r| r.end > first)
                 .map(|r| r.start.max(first)..r.end)
                 .collect();
-            // Nothing read bears the empty entries out: they count.
-            let bytes = before.saturating_mul(size_of::<Value>() as u64);
-            if bytes > self.file.read_budget() {
-                return Err(Error::limit_exceeded(format!(
-                    "{before} entries before the first basket of `{}`",
-                    branch.name
-                )));
-            }
+            self.empty_within_budget(before, branch)?;
             let read = self.read_runs(branch, &after)?;
             return empty_first(read, usize::try_from(before).unwrap_or(usize::MAX));
         }

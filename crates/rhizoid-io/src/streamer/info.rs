@@ -499,7 +499,7 @@ impl StreamerElement {
         let Ok(len) = u32::try_from(self.array_length) else {
             return kind;
         };
-        if len < 2 && !offset {
+        if len <= 1 && !offset {
             return kind;
         }
         // A collection, of a class of no `TObject` (kAny), is its type's.
@@ -968,10 +968,11 @@ impl StreamerElement {
         Self::blank(ElementClass::ObjectAny, 2, name, 500, 8, class).done()
     }
 
-    /// A fixed array of `TString`s (`TString fX[len]`).
+    /// A fixed array of `TString`s (`TString fX[len]`), as ROOT describes
+    /// one: `kOffsetL + kTString`.
     #[cfg(test)]
     pub(crate) fn new_tstring_array(name: &str, len: i32) -> Self {
-        let mut e = Self::blank(ElementClass::String, 2, name, 65, 24 * len, "TString");
+        let mut e = Self::blank(ElementClass::String, 2, name, 85, 24 * len, "TString");
         e.array_length = len;
         e.array_dim = 1;
         e.max_index[0] = len;
@@ -1655,6 +1656,26 @@ mod tests {
         ] {
             assert_eq!(read(known, 3), known);
         }
+    }
+
+    /// An object member with an array length of 2 or more is an array of
+    /// them; of 1, the object alone.
+    #[test]
+    fn arrays_of_objects_start_at_two() {
+        let objects = |len: i32| {
+            let mut e =
+                StreamerElement::blank(ElementClass::Object, 2, "fV", 61, 40 * len, "TVector3");
+            e.array_length = len;
+            e.array_dim = 1;
+            e.max_index[0] = len;
+            e.done().kind().clone()
+        };
+        assert!(
+            matches!(objects(2), ElementKind::Array { len: 2, .. }),
+            "{:?}",
+            objects(2)
+        );
+        assert_eq!(objects(1), ElementKind::Object);
     }
 
     /// A member's type says the length of its array, or what counts it.

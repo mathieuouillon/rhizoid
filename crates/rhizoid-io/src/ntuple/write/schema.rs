@@ -458,6 +458,8 @@ mod tests {
         assert!(ends_of(&[0, 2, 5], 4).is_err());
         assert!(ends_of(&[1, 2, 5], 4).is_err());
         assert!(ends_of(&[1, 2, 5], 5).is_err());
+        // Refused, not overflowed: the first offset is past 0.
+        assert!(ends_of(&[usize::MAX], 0).is_err());
     }
 
     /// Items make arrays of a length, or none of none.
