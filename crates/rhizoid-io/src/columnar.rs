@@ -1035,6 +1035,8 @@ mod tests {
         assert_eq!(j.get(1), Some(&[][..]));
         assert_eq!(j.iter().map(<[i32]>::len).collect::<Vec<_>>(), [2, 0, 1]);
         assert!(JaggedVec::from_parts(vec![0, 3, 2], vec![1, 2, 3]).is_err());
+        // Ends right, out of order between.
+        assert!(JaggedVec::from_parts(vec![0, 3, 2, 3], vec![1, 2, 3]).is_err());
         assert!(JaggedVec::<i32>::from_parts(vec![1], vec![]).is_err());
     }
 
