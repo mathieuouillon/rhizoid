@@ -105,6 +105,9 @@ Reading:
 - A whole object of a class of a template (a `pair`, LHCb's `KeyedContainer`)
   did not read: it was read as if it had a header.
 - A whole `pair` did not read at a version its description does not have.
+- A fixed array of pointers in an object (`TGeoHMatrix* fPHOSMatrix[5]`, in
+  ALICE's `AliESDRun`) was read as one pointer, and what followed it from the
+  wrong place (a diagnostic of a byte count). Each pointer is read.
 - Empty maps of a type with a long name took as long to read as their names
   are long, each: a crafted object of many of them, seconds. They are read
   without it, and naming the items of collections streamed member by member

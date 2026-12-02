@@ -138,3 +138,39 @@ fn root_classes_read_without_their_descriptions() {
     assert!(!stored.iter().any(|i| i.class_name() == "TLorentzVector"));
     check(&file);
 }
+
+/// A fixed array of pointers (`TNamed* fNamed[3]`, as ALICE's
+/// `AliESDRun::fPHOSMatrix[5]`), the second null
+/// (`tests/cross/root_pointer_arrays.C`): every pointer, then what follows.
+#[test]
+fn arrays_of_pointers_are_each_pointer() {
+    let file = open("root_pointer_arrays");
+    let names = |o: &DynObject| -> Vec<Option<String>> {
+        o.get("fNamed")
+            .and_then(Value::as_list)
+            .expect("fNamed")
+            .iter()
+            .map(|v| {
+                v.as_object()
+                    .and_then(|n| n.str("fName").ok())
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    let want = [Some("a".to_owned()), None, Some("c".to_owned())];
+    let arrays = file.get_dyn("arrays").expect("arrays");
+    assert_eq!(names(&arrays), want);
+    assert_eq!(arrays.get("fAfter").and_then(Value::as_i64), Some(42));
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    let tree = file.tree("t").expect("tree");
+    let rows = tree
+        .column::<Value>("arrays")
+        .expect("arrays")
+        .read(..)
+        .expect("read");
+    for (row, after) in rows.iter().zip([100, 101]) {
+        let row = row.as_object().expect("an object");
+        assert_eq!(names(row), want);
+        assert_eq!(row.get("fAfter").and_then(Value::as_i64), Some(after));
+    }
+}

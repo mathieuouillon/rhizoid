@@ -514,6 +514,7 @@ impl StreamerElement {
         match kind {
             ElementKind::Object
             | ElementKind::ObjectAny
+            | ElementKind::ObjectPointer
             | ElementKind::TString
             | ElementKind::StdString
             | ElementKind::Stl { .. } => ElementKind::Array {

@@ -1,5 +1,6 @@
 //! Reads every branch of real experiment files and says what it could not:
-//! the branches it refused, and those it read with objects kept undecoded,
+//! the branches it refused, and those it read with objects kept undecoded
+//! or misread (an object that did not end where its byte count says),
 //! by reason. With a list of files and how many of each they may have, it
 //! fails when a file has more (the nightly `survey` job).
 //!
@@ -119,7 +120,7 @@ fn all_branches<'t>(b: &'t Branch, out: &mut Vec<&'t Branch>) {
 
 /// Every branch of a tree, as it reads and as values: refused if neither
 /// reads.
-fn survey_tree(tree: &Tree, entries: u64, survey: &mut Survey) {
+fn survey_tree(file: &File, tree: &Tree, entries: u64, survey: &mut Survey) {
     if tree.is_empty() {
         survey.empty_trees += 1;
         return;
@@ -138,8 +139,18 @@ fn survey_tree(tree: &Tree, entries: u64, survey: &mut Survey) {
             survey.note("a name another branch has: not read".to_owned(), b.name());
             continue;
         }
+        let before = file.diagnostics().len();
         let read = retried(|| tree.read(b.name(), 0..end).map(drop));
         let values = retried(|| tree.column::<Value>(b.name()).and_then(|c| c.read(0..end)));
+        // An object that does not end where its byte count says was read
+        // wrongly, though it read: ROOT's own byte counts disagree with us.
+        let misread = misread_since(file, before);
+        if misread {
+            survey.note(
+                "misread: an object did not end at its byte count".to_owned(),
+                b.name(),
+            );
+        }
         if let Ok(values) = &values {
             let mut kept = Vec::new();
             for v in values {
@@ -147,7 +158,7 @@ fn survey_tree(tree: &Tree, entries: u64, survey: &mut Survey) {
             }
             kept.sort();
             kept.dedup();
-            if !kept.is_empty() {
+            if !kept.is_empty() || misread {
                 survey.undecoded += 1;
             }
             for class in kept {
@@ -166,6 +177,15 @@ fn survey_tree(tree: &Tree, entries: u64, survey: &mut Survey) {
             }
         }
     }
+}
+
+/// Whether an object did not end where its byte count says, since the
+/// file had `before` diagnostics: read wrongly, though read.
+fn misread_since(file: &File, before: usize) -> bool {
+    file.diagnostics()
+        .iter()
+        .skip(before)
+        .any(|d| d.message().contains("byte count"))
 }
 
 /// Opens a file, with patience for XRootD servers.
@@ -199,8 +219,19 @@ fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
         for key in dir.keys() {
             if key.class_name() == "TTree" && trees.insert(key.name().to_owned()) {
                 let path = format!("{}/{}", dir.path().trim_end_matches('/'), key.name());
-                match retried(|| dir.tree(key.name())) {
-                    Ok(tree) => survey_tree(&tree, entries, &mut survey),
+                let before = file.diagnostics().len();
+                let tree = retried(|| dir.tree(key.name()));
+                // What its object holds (ALICE's `AliESDEvent` in its
+                // `UserInfo`), misread: it counts, as a branch would.
+                if misread_since(&file, before) {
+                    survey.undecoded += 1;
+                    survey.note(
+                        "misread: an object of the tree did not end at its byte count".to_owned(),
+                        &path,
+                    );
+                }
+                match tree {
+                    Ok(tree) => survey_tree(&file, &tree, entries, &mut survey),
                     // A tree that does not open hides its branches: it counts.
                     Err(e) => {
                         survey.refused += 1;
@@ -291,7 +322,7 @@ fn main() -> ExitCode {
         };
         reached += 1;
         println!(
-            "{} branches: {} refused (at most {}), {} with objects kept undecoded (at most {}), \
+            "{} branches: {} refused (at most {}), {} with objects kept undecoded or misread (at most {}), \
              {} failed on the network, {} empty trees",
             s.branches,
             s.refused,

@@ -47,6 +47,8 @@ pub(crate) fn leaves(v: &Value, out: &mut Vec<Leaf>) -> Option<()> {
                 leaves(item, out)?;
             }
         }
+        // uproot exposes a `TArray` as its array, without its length.
+        Value::Object(o) if o.class().starts_with("TArray") => leaves(o.get("fArray")?, out)?,
         // uproot exposes only the referenced object's id.
         Value::Object(o) if o.class() == "TRef" => {
             out.push(Leaf::Int(i128::from(o.member("fUniqueID").ok()?.as_i64()?)));

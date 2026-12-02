@@ -2,7 +2,11 @@
 //! ROOT-written files, compared with what uproot reads.
 //!
 //! Runs when `RHIZOID_CORPUS` names a directory of `.root` files and
-//! `RHIZOID_ORACLE_PYTHON` a Python with uproot. Writes a coverage report
+//! `RHIZOID_ORACLE_PYTHON` a Python with uproot. With the features `http`
+//! and `xrootd`, `RHIZOID_CORPUS_LIST` names a list of remote files
+//! instead, as `tools/real-files.txt` lists them (the URL last on each
+//! line): real experiment files, read where they are by both, compared
+//! over their first entries. Writes a coverage report
 //! to `RHIZOID_CORPUS_REPORT` (default: `corpus-report.md` in the temp dir).
 //! Fails on any branch we read that disagrees with uproot; branches we do
 //! not support yet are counted, not failed.
@@ -13,23 +17,88 @@ use std::fmt::Write as _;
 mod support;
 
 use std::path::{Path, PathBuf};
-use support::leaves::{column_leaves, tolerance};
+use support::leaves::{Leaf, column_leaves, tolerance};
 
 use rhizoid_io::tree::Branch;
 use rhizoid_io::{Directory, File, Tree};
 
-const ENTRY_STOP: u64 = 200;
+/// How many entries of each branch are compared: `RHIZOID_CORPUS_ENTRIES`,
+/// or 200. Real files take fewer: they have thousands of branches, and
+/// what uproot reads of all of them is held at once.
+fn entry_stop() -> u64 {
+    std::env::var("RHIZOID_CORPUS_ENTRIES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(200)
+}
 
 /// Branches where uproot is known to read wrongly, and why. For these, our
 /// values must equal the start of uproot's values in every entry.
-const UPROOT_OVER_READS: &[(&str, &str, &str)] = &[(
-    "uproot-Event.root",
-    "fTracks.fVertex[3]",
-    "uproot reads 3x the values of a Double32_t[3] member of a split \
-     TClonesArray, running into the next entries and then uninitialised \
-     memory (1e-310); only entry 0's start can be compared, and each of our \
-     entries holds 3 values per track (fTracks)",
-)];
+const UPROOT_OVER_READS: &[(&str, &str, &str)] = &[
+    (
+        "uproot-Event.root",
+        "fTracks.fVertex[3]",
+        "uproot reads 3x the values of a Double32_t[3] member of a split \
+         TClonesArray, running into the next entries and then uninitialised \
+         memory (1e-310); only entry 0's start can be compared, and each of our \
+         entries holds 3 values per track (fTracks)",
+    ),
+    (
+        "AliESDs.root",
+        "(every fixed array of a split TClonesArray, `fCausality[4]`, `fPID[10]`)",
+        "uproot reads n times the values of a member `[n]` of a split \
+         TClonesArray, as `fVertex[3]` above",
+    ),
+];
+
+/// Branches uproot misreads (or rhizoid cannot hold), which are not
+/// compared: why, by what their reading says, or by file and branch.
+fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
+    let reads_as = b.reads_as();
+    // An `edm::Ref` or `edm::Ptr` holds an `edm::RefCore`, as the AOD's
+    // `l1extra` particles and tracks do in their whole collections.
+    let holds_ref_core = reads_as.contains("edm::RefCore")
+        || reads_as.contains("edm::Ptr<")
+        || (file == "1EC938EF-ABEC-E211-94E0-90E6BA442F24.root"
+            && matches!(
+                b.name(),
+                "l1extraL1JetParticles_l1extraParticles_Tau_RECO.obj"
+                    | "recoTracks_cosmicMuons1Leg__RECO.obj"
+            ));
+    if holds_ref_core {
+        return Some(
+            "uproot reads the version of each `edm::RefCore` in a split collection as a \
+             member, and finds more of them (CMS MiniAOD, AOD)",
+        );
+    }
+    if reads_as.contains("ElementLink<") {
+        return Some(
+            "uproot reads the header of each `ElementLink` in a collection as its key \
+             (ATLAS PHYSLITE)",
+        );
+    }
+    if reads_as.contains("Value (GenRunInfoProduct)")
+        || reads_as.contains("Value (GenEventInfoProduct)")
+    {
+        return Some(
+            "uproot reads the members of class type of an unsplit CMS generator product \
+             without their headers: a cross section of 3.7e-248 for 12.11 pb",
+        );
+    }
+    if b.name().ends_with(".hash_") {
+        return Some(
+            "rhizoid's limitation, not uproot's: an `edm::Hash` is binary, and a \
+             `Value::String` replaces the bytes that are not UTF-8",
+        );
+    }
+    if file == "AliESDs.root" && reads_as.contains("TString of each item") {
+        return Some(
+            "uproot reads the `TString`s of a split `TClonesArray` as one string an \
+             entry (ALICE ESD)",
+        );
+    }
+    None
+}
 
 #[derive(Debug, Default)]
 struct Tally {
@@ -39,6 +108,10 @@ struct Tally {
     unsupported: usize,
     differs: Vec<String>,
     unsupported_why: BTreeMap<String, usize>,
+    /// Files uproot cannot read at all: nothing of them is compared.
+    uproot_failed: Vec<String>,
+    /// Branches uproot misreads, not compared, by why.
+    uproot_misreads: BTreeMap<&'static str, usize>,
 }
 
 fn trees(dir: &Directory, prefix: &str, out: &mut Vec<String>) {
@@ -61,26 +134,27 @@ fn trees(dir: &Directory, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-fn uproot(
-    python: &str,
-    file: &Path,
-    trees: &[String],
-) -> HashMap<(String, String), (String, Vec<String>)> {
+/// What uproot reads of a branch, by tree and branch: its counts and its
+/// leaves, or `error` and why.
+type Readings = HashMap<(String, String), (String, Vec<String>)>;
+
+/// What uproot reads of every branch of `trees`; `Err` if it cannot read
+/// the file at all.
+fn uproot(python: &str, file: &str, trees: &[String]) -> Result<Readings, String> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/uproot_leaves.py");
     let out = std::process::Command::new(python)
         .arg(script)
         .arg(file)
-        .arg(ENTRY_STOP.to_string())
+        .arg(entry_stop().to_string())
         .args(trees)
         .output()
         .expect("run uproot_leaves.py");
-    assert!(
-        out.status.success(),
-        "{}: {}",
-        file.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let mut map: HashMap<(String, String), (String, Vec<String>)> = HashMap::new();
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        let last = why.lines().rev().find(|l| !l.trim().is_empty());
+        return Err(last.unwrap_or("no message").to_owned());
+    }
+    let mut map: Readings = HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut it = line.split('\t');
         let (Some(t), Some(b), Some(kind)) = (it.next(), it.next(), it.next()) else {
@@ -116,7 +190,7 @@ fn uproot(
             }
         }
     }
-    map
+    Ok(map)
 }
 
 /// What comparing one branch with uproot found.
@@ -153,63 +227,142 @@ fn compare_branch(
             return Outcome::Unsupported(why.split(" (").next().unwrap_or_default().to_owned());
         }
     };
-    let col = match tree.read(b.name(), 0..ENTRY_STOP.min(b.len())) {
+    let entries = 0..entry_stop().min(b.len());
+    if counts == "error" {
+        // We read it, if we can; uproot cannot check it.
+        return match tree.read(b.name(), entries) {
+            Ok(_) => Outcome::Unverified,
+            Err(e) => Outcome::Differs(format!("read failed: {e}")),
+        };
+    }
+    let tol = tolerance(&interp);
+    let their_counts: Vec<usize> = counts.split(' ').filter_map(|c| c.parse().ok()).collect();
+    // A collection in an object whose items have no branches of their own
+    // reads its counts alone, and its items as values. uproot reads one or
+    // the other (the items of a collection in an object, the counts of a
+    // `TClonesArray`): either matches. It lists items member by member
+    // (every `first`, then every `second`), we item by item (as ROOT's
+    // `Scan` shows them): the same leaves, in another order.
+    if b.reads_as().contains("(counts), or Value") {
+        let items = tree
+            .column::<rhizoid_io::Value>(b.name())
+            .and_then(|c| c.read(entries.clone()))
+            .map(rhizoid_io::columnar::Column::Objects);
+        let as_items = match items {
+            Ok(col) => match column_leaves(&col) {
+                Some(ours) => compare_leaves(&ours, &their_counts, values, tol, over_read, true),
+                None => return Outcome::Unsupported("kept undecoded".to_owned()),
+            },
+            Err(e) => return Outcome::Differs(format!("read failed: {e}")),
+        };
+        let Some(why) = as_items else {
+            return Outcome::Match;
+        };
+        let as_counts = tree
+            .read(b.name(), entries)
+            .ok()
+            .and_then(|col| column_leaves(&col))
+            .map(|ours| compare_leaves(&ours, &their_counts, values, tol, over_read, false));
+        return match as_counts {
+            Some(None) => Outcome::Match,
+            _ => Outcome::Differs(why),
+        };
+    }
+    let col = match tree.read(b.name(), entries) {
         Ok(c) => c,
         Err(e) => return Outcome::Differs(format!("read failed: {e}")),
     };
-    if counts == "error" {
-        // We read it; uproot cannot check it.
-        return Outcome::Unverified;
-    }
     let Some(ours) = column_leaves(&col) else {
         return Outcome::Unsupported("kept undecoded".to_owned());
     };
-    let tol = tolerance(&interp);
-    let their_counts: Vec<usize> = counts.split(' ').filter_map(|c| c.parse().ok()).collect();
+    match compare_leaves(&ours, &their_counts, values, tol, over_read, false) {
+        None => Outcome::Match,
+        Some(why) => Outcome::Differs(why),
+    }
+}
+
+/// Our leaves of each entry against uproot's: `None` if they match, else
+/// where they first do not. `unordered`: each of ours matches one of
+/// theirs, none twice, in any order.
+fn compare_leaves(
+    ours: &[Vec<Leaf>],
+    their_counts: &[usize],
+    values: &[String],
+    tol: f64,
+    over_read: bool,
+    unordered: bool,
+) -> Option<String> {
     if their_counts.len() != ours.len() {
-        return Outcome::Differs(format!(
+        return Some(format!(
             "{} entries vs uproot's {}",
             ours.len(),
             their_counts.len()
         ));
     }
     let mut at = 0;
-    for (i, (entry, &n)) in ours.iter().zip(&their_counts).enumerate() {
+    for (i, (entry, &n)) in ours.iter().zip(their_counts).enumerate() {
         if over_read && i > 0 {
             break;
         }
         let theirs = values.get(at..at + n).unwrap_or_default();
         at += n;
         if !(entry.len() == n || (over_read && entry.len() <= n)) {
-            return Outcome::Differs(format!("entry {i}: {} leaves vs uproot's {n}", entry.len()));
+            return Some(format!("entry {i}: {} leaves vs uproot's {n}", entry.len()));
+        }
+        if unordered {
+            // Floats last: an integer of theirs (`0`) also reads as a float,
+            // and is an integer's of ours first.
+            let mut order: Vec<usize> = (0..entry.len()).collect();
+            order.sort_by_key(|&j| matches!(entry[j], Leaf::Float(_)));
+            let mut used = vec![false; theirs.len()];
+            for j in order {
+                let o = &entry[j];
+                let found = theirs
+                    .iter()
+                    .enumerate()
+                    .position(|(k, th)| !used[k] && o.matches(th, tol));
+                match found {
+                    Some(k) => used[k] = true,
+                    None => {
+                        return Some(format!(
+                            "entry {i}, leaf {j}: ours {o:?}, which uproot does not have"
+                        ));
+                    }
+                }
+            }
+            continue;
         }
         if let Some(j) = entry
             .iter()
             .zip(theirs)
             .position(|(o, th)| !o.matches(th, tol))
         {
-            return Outcome::Differs(format!(
+            return Some(format!(
                 "entry {i}, leaf {j}: ours {:?}, uproot {}",
                 entry[j], theirs[j]
             ));
         }
     }
-    Outcome::Match
+    None
 }
 
 /// Compares every branch of every tree of one file; returns the report row.
-fn compare_file(python: &str, path: &Path, total: &mut Tally) -> Option<String> {
-    let file = File::open(path).expect("open");
+fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
+    let file = open(path);
     let mut names = Vec::new();
     trees(&file.root(), "", &mut names);
     if names.is_empty() {
         return None;
     }
-    let fname = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let theirs = uproot(python, path, &names);
+    let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let theirs = match uproot(python, path, &names) {
+        Ok(theirs) => theirs,
+        // Uproot's failure, not ours: in the report, and on with the others.
+        Err(why) => {
+            total.uproot_failed.push(format!("{fname}: {why}"));
+            return None;
+        }
+    };
     let mut t = Tally::default();
     let mut branches = 0;
     for tname in &names {
@@ -231,7 +384,7 @@ fn compare_file(python: &str, path: &Path, total: &mut Tally) -> Option<String> 
                 // uproot does not list it: we must still read it.
                 let read = b.field_type().is_ok()
                     && !b.is_group()
-                    && tree.read(b.name(), 0..ENTRY_STOP.min(b.len())).is_err();
+                    && tree.read(b.name(), 0..entry_stop().min(b.len())).is_err();
                 if read {
                     t.differs.push(format!(
                         "{tname}:{}: read failed (uproot does not list it)",
@@ -240,9 +393,15 @@ fn compare_file(python: &str, path: &Path, total: &mut Tally) -> Option<String> 
                 }
                 continue;
             };
+            if let Some(why) = uproot_misreads(&fname, b) {
+                *t.uproot_misreads.entry(why).or_default() += 1;
+                continue;
+            }
+            // ALICE's fixed arrays in split `TClonesArray`s, as `fVertex[3]`.
             let over_read = UPROOT_OVER_READS
                 .iter()
-                .any(|(f, br, _)| *f == fname && *br == b.name());
+                .any(|(f, br, _)| *f == fname && *br == b.name())
+                || (fname == "AliESDs.root" && b.name().ends_with(']'));
             match compare_branch(&tree, b, counts, values, over_read) {
                 Outcome::Match => t.matched += 1,
                 Outcome::Unverified => t.unverified += 1,
@@ -273,6 +432,9 @@ fn compare_file(python: &str, path: &Path, total: &mut Tally) -> Option<String> 
     for (k, v) in t.unsupported_why {
         *total.unsupported_why.entry(k).or_default() += v;
     }
+    for (k, v) in t.uproot_misreads {
+        *total.uproot_misreads.entry(k).or_default() += v;
+    }
     Some(row)
 }
 
@@ -292,6 +454,20 @@ fn render(rows: &[String], total: &Tally) -> String {
         total.groups,
         total.unverified
     );
+    if !total.uproot_failed.is_empty() {
+        let _ = writeln!(report, "## Files uproot cannot read, not compared\n");
+        for f in &total.uproot_failed {
+            let _ = writeln!(report, "- {f}");
+        }
+        let _ = writeln!(report);
+    }
+    if !total.uproot_misreads.is_empty() {
+        let _ = writeln!(report, "## Branches uproot misreads, not compared\n");
+        for (why, n) in &total.uproot_misreads {
+            let _ = writeln!(report, "- {n} × {why}");
+        }
+        let _ = writeln!(report);
+    }
     let _ = writeln!(report, "## Not supported yet\n");
     for (why, n) in &total.unsupported_why {
         let _ = writeln!(report, "- {n} × {why}");
@@ -316,20 +492,46 @@ fn render(rows: &[String], total: &Tally) -> String {
     report
 }
 
-#[test]
-fn corpus_matches_uproot() {
-    let (Ok(dir), Ok(python)) = (
-        std::env::var("RHIZOID_CORPUS"),
-        std::env::var("RHIZOID_ORACLE_PYTHON"),
-    ) else {
-        return;
-    };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+/// A file of the corpus: on disk, or where a URL says.
+fn open(path: &str) -> File {
+    #[cfg(all(feature = "http", feature = "xrootd"))]
+    if path.contains("://") {
+        return rhizoid_io::ReadOptions::new()
+            .open_url(path)
+            .unwrap_or_else(|e| unreachable!("{path}: {e}"));
+    }
+    File::open(path).unwrap_or_else(|e| unreachable!("{path}: {e}"))
+}
+
+/// The files to compare: the `.root` files of `RHIZOID_CORPUS`, or the
+/// URLs of the list `RHIZOID_CORPUS_LIST` names.
+fn corpus() -> Option<Vec<String>> {
+    if let Ok(list) = std::env::var("RHIZOID_CORPUS_LIST") {
+        let text = std::fs::read_to_string(&list).expect("corpus list");
+        let urls = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or_default().trim())
+            .filter_map(|l| l.split_whitespace().last())
+            .map(str::to_owned)
+            .collect();
+        return Some(urls);
+    }
+    let dir = std::env::var("RHIZOID_CORPUS").ok()?;
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
         .expect("corpus dir")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "root"))
+        .map(|p| p.to_string_lossy().into_owned())
         .collect();
     files.sort();
+    Some(files)
+}
+
+#[test]
+fn corpus_matches_uproot() {
+    let (Some(files), Ok(python)) = (corpus(), std::env::var("RHIZOID_ORACLE_PYTHON")) else {
+        return;
+    };
     let mut total = Tally::default();
     let rows: Vec<String> = files
         .iter()
