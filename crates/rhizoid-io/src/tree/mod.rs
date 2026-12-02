@@ -1373,14 +1373,6 @@ impl Tree {
         self.read_as(branch, runs, None)
     }
 
-    /// The same, one value an entry.
-    pub(crate) fn read_values(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
-        if branch.class == "TBranchSTL" {
-            return self.read_stl(branch, runs);
-        }
-        self.read_as(branch, runs, None)
-    }
-
     fn read_as(
         &self,
         branch: &Branch,

@@ -422,3 +422,28 @@ fn objects_are_copied() {
          printf(\"%lld;\", t->GetEntries());";
     assert!(root(&to, body).is_none_or(|out| out.contains("40;")));
 }
+
+/// A tree copied from a later cycle of its name is the first of its name
+/// where it goes (`tests/data/root_cycles.root` has `t;1` and `t;2`).
+#[test]
+fn a_copy_is_the_first_cycle() {
+    let dir = Dir::new("cycle");
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_cycles.root");
+    let from = File::open(from).expect("open");
+    let to = dir.path("out.root");
+    WriteOptions::new()
+        .create(&to)
+        .expect("create")
+        .scope(|f| f.copy_from(&from, "t;2"))
+        .expect("copy");
+    let file = File::open(&to).expect("open");
+    let keys: Vec<(String, u16)> = file
+        .keys()
+        .map(|k| (k.name().to_owned(), k.cycle()))
+        .collect();
+    assert_eq!(keys, [("t".to_owned(), 1)]);
+    assert_eq!(
+        file.tree("t").expect("tree").len(),
+        from.tree("t;2").expect("tree").len()
+    );
+}

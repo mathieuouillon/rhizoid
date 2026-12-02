@@ -736,3 +736,38 @@ fn leaf_lists_counted_by_another_branch_are_read() {
         .expect("reader");
     assert_eq!(batches.map(|b| b.expect("batch").len()).sum::<usize>(), 9);
 }
+
+/// Arrays counted by leaves no branch holds alone (`m`, a leaf of a list
+/// whose own array is counted from outside), `tests/cross/root_outside_lists.C`:
+/// of one such counter, worked out from each entry's length; of two,
+/// refused. A counter that is a leaf of a list of its own reads with that
+/// list.
+#[test]
+fn leaf_lists_counted_by_leaves_of_lists_are_read() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_outside_lists.root");
+    let file = File::open(path).expect("open");
+    let tree = file.tree("t").expect("tree");
+    let column = |name: &str| tree.column::<Value>(name).and_then(|c| c.read(..));
+    let len_of = |v: &Value, name: &str| {
+        v.as_object()
+            .and_then(|o| o.get(name))
+            .and_then(Value::as_array)
+            .map(|a| a.to_f64_vec().len())
+    };
+    // `m` is i, so x and y hold i values each.
+    let hits = column("hit").expect("hit");
+    let lens: Vec<_> = hits.iter().map(|h| len_of(h, "x")).collect();
+    assert_eq!(lens, [0, 1, 2, 3, 4].map(Some));
+    let e = column("hit2").expect_err("two counters, no lengths");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    // `c` is (i + 2) % 5, from `pair`; a list of one leaf is its array.
+    let hits = column("hit3").expect("hit3");
+    let lens: Vec<_> = hits
+        .iter()
+        .map(|h| h.as_array().map(|a| a.to_f64_vec().len()))
+        .collect();
+    assert_eq!(lens, [2, 3, 4, 0, 1].map(Some));
+    let hits = column("hit4").expect("hit4");
+    let lens: Vec<_> = hits.iter().map(|h| len_of(h, "z")).collect();
+    assert_eq!(lens, [2, 3, 4, 0, 1].map(Some));
+}

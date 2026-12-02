@@ -73,9 +73,10 @@ jobs:
           for f in crates/rhizoid-io/tests/data/*.root; do
             # These need their dictionaries: ROOT cannot emulate the
             # std::bitset of root_members.root, nor the classes of an RNTuple, nor
-            # those of some collections.
+            # those of some collections (root_unread.root's pointers and maps of
+            # classes crash these versions; 6.42 reads them).
             case "$f" in
-              *root_members.root | *root_member_wise.root | *root_ntuple_types.root | *root_odd_objects.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
@@ -311,7 +312,17 @@ jobs:
     timeout-minutes: 330
     env:
       RUSTFLAGS: -D warnings
+      # Each mutant builds a copy of the workspace: without debug
+      # information, two of them fit the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
+      # Two copies of the workspace, with all features, fill the runner's
+      # disk; what it has installed that the job does not use makes room.
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -322,6 +333,12 @@ jobs:
           tool: cargo-mutants
       - name: Mutate the lines changed since the last release
         run: |
+          # A mutant of a limit can make a test allocate, or write, without
+          # end: with 6 GiB of memory a process, and files of 4 GiB, the test
+          # fails (the mutant is caught) instead of the runner, which lost
+          # three shards so.
+          ulimit -v $((6 * 1024 * 1024))
+          ulimit -f $((4 * 1024 * 1024))
           latest=$(git tag --list 'v*' --sort=-version:refname | head -1)
           if [ -z "$latest" ]; then echo "no release tag yet"; exit 0; fi
           git diff "$latest"... -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff

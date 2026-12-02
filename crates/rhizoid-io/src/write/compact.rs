@@ -460,3 +460,34 @@ pub(super) fn rewrite_anchor(
     let sum = xxhash_rust::xxh3::xxh3_64(object.get(6..end).unwrap_or_default());
     put(object, end, &sum.to_be_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::error::ErrorKind;
+
+    /// An envelope as large as the limits allow is read, and one byte more
+    /// is refused before anything is.
+    #[test]
+    fn envelopes_are_read_up_to_the_limit() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let most = 1 << 20;
+        let limits = crate::ReadLimits::default().max_object_bytes(most);
+        let file = crate::ReadOptions::default()
+            .limits(limits)
+            .open(path)
+            .expect("open");
+        let mover = Mover::new(&file).expect("mover");
+        // Nothing is stored there: of the length allowed, it cannot be
+        // decompressed; of one more, it is not tried.
+        let kind = |len| {
+            mover
+                .envelope(0, 0, len)
+                .map(drop)
+                .expect_err("nothing")
+                .kind()
+        };
+        assert_ne!(kind(most), ErrorKind::LimitExceeded);
+        assert_eq!(kind(most + 1), ErrorKind::LimitExceeded);
+    }
+}
