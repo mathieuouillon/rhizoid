@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::{Branch, Tree};
 use crate::columnar::{Column, Interpretation, budget_of};
-use crate::core::error::{Error, Result};
+use crate::core::error::{Diagnostic, DiagnosticKind, Error, Result};
 use crate::streamer::{DynObject, ElementKind, Scalars, StreamerInfo, StreamerSet, Value};
 
 /// `kIsOnHeap | kNotDeleted`: split branches do not store them in `fBits`;
@@ -28,6 +28,28 @@ fn restored(type_code: i32, column: Column) -> Column {
         )),
         column => column,
     }
+}
+
+/// Whether a member's column, entry by entry, has no value in any entry.
+fn holds_nothing(column: &Column) -> bool {
+    match column {
+        Column::Jagged { values, .. } => values.is_empty(),
+        Column::List { offsets, .. } => offsets.last().is_none_or(|&n| n == 0),
+        Column::Objects(entries) => entries
+            .iter()
+            .all(|e| matches!(e, Value::Null) || matches!(e, Value::List(l) if l.is_empty())),
+        _ => false,
+    }
+}
+
+/// Whether a member of a split collection is left out of its items: a
+/// `std::bitset` of which no item has a value. ROOT 6.08 writes no byte of
+/// one, whatever the items hold; any other member without values is an
+/// error. Ranges of no item keep it: no item shows it is not there.
+fn left_out(kind: Option<&ElementKind>, column: &Column, items: usize) -> bool {
+    matches!(kind, Some(ElementKind::Stl { container, .. }) if container == "bitset")
+        && items > 0
+        && holds_nothing(column)
 }
 
 /// A member's column in a split collection, entry by entry, as the items'
@@ -243,7 +265,16 @@ impl Tree {
                 .iter()
                 .find(|el| el.name() == name)
                 .map(crate::streamer::StreamerElement::kind);
-            let column = per_item(self.read_runs(c, runs)?, &offsets, kind).ok_or_else(|| {
+            let column = self.read_runs(c, runs)?;
+            if left_out(kind, &column, total) {
+                self.file.add_diagnostics(vec![Diagnostic::new(
+                    DiagnosticKind::Irregular,
+                    format!("`{}`: no value in {total} objects; left out of them", c.name),
+                    None,
+                )]);
+                continue;
+            }
+            let column = per_item(column, &offsets, kind).ok_or_else(|| {
                 Error::malformed(format!("`{}`: not a value for each object", c.name))
             })?;
             let within = within(&c.name, &b.name, &name);
@@ -438,6 +469,55 @@ mod tests {
     use super::*;
     use crate::core::error::ErrorKind;
     use crate::streamer::{StreamerElement, StreamerInfo};
+
+    /// A member's column holds nothing only when no entry has a value of it.
+    #[test]
+    fn columns_of_no_value_hold_nothing() {
+        let jagged = |offsets: Vec<usize>, values: Vec<f32>| Column::Jagged {
+            offsets,
+            values: Scalars::F32(values),
+        };
+        assert!(holds_nothing(&jagged(vec![0, 0, 0], vec![])));
+        assert!(!holds_nothing(&jagged(vec![0, 0, 1], vec![1.0])));
+        let list = |offsets: Vec<usize>| Column::List {
+            offsets,
+            items: Box::new(Column::Values(Scalars::F32(vec![]))),
+        };
+        assert!(holds_nothing(&list(vec![0, 0])));
+        assert!(!holds_nothing(&list(vec![0, 2])));
+        let empty = Value::List(vec![]);
+        assert!(holds_nothing(&Column::Objects(vec![empty.clone(), Value::Null])));
+        assert!(!holds_nothing(&Column::Objects(vec![
+            empty,
+            Value::List(vec![Value::Bool(true)]),
+        ])));
+        assert!(!holds_nothing(&Column::Values(Scalars::F32(vec![]))));
+        assert!(holds_nothing(&list(vec![])));
+        assert!(holds_nothing(&Column::Objects(vec![])));
+    }
+
+    /// Only a `std::bitset` member with no value in any item is left out:
+    /// any other member without values stays an error.
+    #[test]
+    fn bitsets_without_values_are_left_out() {
+        let none = Column::Objects(vec![Value::List(vec![]), Value::List(vec![])]);
+        let bitset = ElementKind::Stl {
+            container: "bitset".to_owned(),
+            value_type: "256".to_owned(),
+        };
+        assert!(left_out(Some(&bitset), &none, 3));
+        assert!(!left_out(Some(&bitset), &none, 0));
+        let some = Column::Objects(vec![Value::List(vec![Value::Bool(true)])]);
+        assert!(!left_out(Some(&bitset), &some, 1));
+        let vector = ElementKind::Stl {
+            container: "vector".to_owned(),
+            value_type: "int".to_owned(),
+        };
+        assert!(!left_out(Some(&vector), &none, 3));
+        assert!(!left_out(None, &none, 3));
+        // What it would have been read as: an error.
+        assert!(per_item(none, &[0, 1, 3], Some(&bitset)).is_none());
+    }
 
     /// Classes that are their own bases, at once or through others, are
     /// refused.

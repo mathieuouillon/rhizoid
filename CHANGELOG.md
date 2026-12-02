@@ -86,6 +86,11 @@ Writing:
 
 Reading:
 
+- A split `TClonesArray` read whole failed when it has a `std::bitset`
+  member, of which ROOT 6.08 writes no byte. The items leave it out, and
+  `File::diagnostics` says so.
+- `rhizoid scan` says how many values an array has past the 8 it shows, as
+  it does for a list.
 - A tree saved while some of its baskets were still in memory (`AutoSave`,
   `WriteTObject`), with others on disk, did not read.
 - An entry of as many bytes as its basket has offsets read as empty, in a
