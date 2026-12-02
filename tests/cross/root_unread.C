@@ -6,6 +6,7 @@
 
 #include <TClonesArray.h>
 #include <TFile.h>
+#include <TLeafI.h>
 #include <TLorentzVector.h>
 #include <TNamed.h>
 #include <TObject.h>
@@ -250,10 +251,35 @@ void maps()
    t.Write();
 }
 
+// A leaf list of arrays counted by leaves of other branches, two of them,
+// followed by a number. ROOT fills the leaves of a list from one buffer;
+// after an array of variable length, each leaf starts where it does (as
+// `TTree::Scan` shows): x, y and id are all read from buf[0]. Stored are
+// `n` of x, `m` of y, then id.
+void outside_counts()
+{
+   Int_t n, m, buf[8];
+   TTree t("outside", "leaf lists counted by other branches");
+   t.Branch("n", &n, "n/I");
+   t.Branch("m", &m, "m/I");
+   static_cast<TLeafI *>(t.GetLeaf("n"))->SetMaximum(4);
+   static_cast<TLeafI *>(t.GetLeaf("m"))->SetMaximum(4);
+   t.Branch("hit", buf, "x[n]/I:y[m]/I:id/I");
+   for (int e = 0; e < 7; ++e) {
+      n = e % 4;
+      m = (e + 2) % 3;
+      for (int k = 0; k < 8; ++k)
+         buf[k] = 100 * e + k;
+      t.Fill();
+   }
+   t.Write();
+}
+
 void root_unread(const char *path)
 {
    TFile f(path, "RECREATE", "", 0);
    objects_in_collections();
    containers();
    maps();
+   outside_counts();
 }

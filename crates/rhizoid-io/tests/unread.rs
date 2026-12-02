@@ -311,3 +311,39 @@ fn maps_in_branches() {
         }
     }
 }
+
+/// A leaf list whose arrays are counted by leaves of two other branches,
+/// with a number after them: entry `e` has `e % 4` of x and `(e + 2) % 3`
+/// of y, each from `100 e`, then `id` = `100 e` (as `TTree::Scan` shows).
+#[test]
+fn leaf_lists_counted_by_other_branches() {
+    let file = file();
+    let tree = file.tree("outside").expect("outside");
+    let hits = values(&tree, "hit");
+    assert_eq!(hits.len(), 7);
+    for (e, hit) in (0_i32..).zip(&hits) {
+        let from = |n: i32| {
+            format!(
+                "[{}]",
+                (0..n)
+                    .map(|k| (100 * e + k).to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        let hit = object(hit);
+        let got = ["x", "y", "id"].map(|m| hit.get(m).map(show).unwrap_or_default());
+        assert_eq!(
+            got,
+            [from(e % 4), from((e + 2) % 3), (100 * e).to_string()],
+            "{e}"
+        );
+    }
+    // A part of the entries reads as the same entries of the whole.
+    let part = tree
+        .column::<Value>("hit")
+        .expect("hit")
+        .read(2..5)
+        .expect("part");
+    assert_eq!(part, hits[2..5]);
+}

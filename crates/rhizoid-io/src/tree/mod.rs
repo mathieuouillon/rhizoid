@@ -850,27 +850,6 @@ impl Branch {
             };
             fields.push(field);
         }
-        // What an outside counter holds is not in the entry: its length
-        // gives it, if nothing else in the rest of the entry varies.
-        if let Some(first) = fields
-            .iter()
-            .position(|f| matches!(f, LeafField::Outside { .. }))
-        {
-            let LeafField::Outside { counter, name, .. } = &fields[first] else {
-                return Err("a leaf list out of step".to_owned());
-            };
-            let fits = fields[first..].iter().all(|f| match f {
-                LeafField::Values { .. } => true,
-                LeafField::Outside { counter: c, .. } => c == counter,
-                LeafField::Counted { .. } | LeafField::Text { .. } => false,
-            });
-            if !fits {
-                return Err(format!(
-                    "leaf {name} of a leaf list is counted by {counter}, a leaf of another \
-                     branch, and other leaves of variable size follow it: not supported yet"
-                ));
-            }
-        }
         Ok((
             Interpretation::Objects {
                 class: self.title.clone(),
@@ -1357,11 +1336,10 @@ impl Tree {
                 on_mismatch: self.file.on_mismatch(),
                 diagnostics: Vec::new(),
                 counts: std::collections::VecDeque::new(),
+                outside: HashMap::new(),
                 left: self.file.read_budget(),
             };
-            if let Codec::NestedVar { counts, .. } = &branch.codec {
-                cx.counts = self.element_counts(counts, runs)?;
-            }
+            self.counts_for(&branch.codec, runs, &mut cx)?;
             let mut out = Builder::new(&interp, &branch.codec, cx);
             if let Some(lists) = lists {
                 out.kind = Kind::Lists(lists);
@@ -1409,6 +1387,64 @@ impl Tree {
 
     /// The per-element counts of a split collection, entry by entry, from
     /// the branch `name` (a jagged column of integers).
+    /// What counts a branch's values that other branches hold, over `runs`.
+    fn counts_for(&self, codec: &Codec, runs: &[Range<u64>], cx: &mut DecodeCx) -> Result<()> {
+        match codec {
+            Codec::NestedVar { counts, .. } => cx.counts = self.element_counts(counts, runs)?,
+            Codec::LeafList(fields) => {
+                for f in fields {
+                    if let LeafField::Outside { counter, .. } = f
+                        && !cx.outside.contains_key(counter)
+                        && let Some(counts) = self.leaf_counts(counter, runs)?
+                    {
+                        cx.outside.insert(counter.clone(), counts);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// What leaf `name` of another branch holds over `runs`, as counts:
+    /// a branch of its own, or a leaf of a leaf list. `None` if no branch
+    /// has it.
+    fn leaf_counts(
+        &self,
+        name: &str,
+        runs: &[Range<u64>],
+    ) -> Result<Option<std::collections::VecDeque<usize>>> {
+        let bad = || Error::malformed(format!("bad count in `{name}`"));
+        let owner = self
+            .find_branch(name)
+            .filter(|b| b.leaves.len() == 1)
+            .or_else(|| {
+                self.branches()
+                    .iter()
+                    .find(|b| b.leaves.len() > 1 && b.leaves.iter().any(|l| l.name == name))
+            });
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        let count = |v: Option<i64>| v.and_then(|n| usize::try_from(n).ok()).ok_or_else(bad);
+        Ok(Some(match self.read_runs(owner, runs)? {
+            Column::Values(values) => (0..values.len())
+                .map(|i| count(values.get(i).and_then(|v| v.as_i64())))
+                .collect::<Result<_>>()?,
+            Column::Objects(lists) => lists
+                .iter()
+                .map(|v| {
+                    count(
+                        v.as_object()
+                            .and_then(|o| o.get(name))
+                            .and_then(Value::as_i64),
+                    )
+                })
+                .collect::<Result<_>>()?,
+            _ => return Err(bad()),
+        }))
+    }
+
     fn element_counts(
         &self,
         name: &str,
@@ -1587,6 +1623,9 @@ struct DecodeCx {
     diagnostics: Vec<crate::Diagnostic>,
     /// Per-element counts for `Codec::NestedVar`, one entry at a time.
     counts: std::collections::VecDeque<Vec<usize>>,
+    /// What the leaves of other branches that count those of a leaf list
+    /// hold, by name, one entry at a time.
+    outside: HashMap<String, std::collections::VecDeque<usize>>,
     /// The bytes the read may still decode to.
     left: u64,
 }
@@ -2122,7 +2161,20 @@ fn outside_len(rest: &[LeafField], bytes: usize, name: &str, inner: usize) -> Re
 }
 
 /// Decodes one entry of a leaf list: an object with a member for each leaf.
-fn decode_leaf_list(reader: &mut RBuffer<'_>, fields: &[LeafField]) -> Result<Value> {
+/// Leaves counted by those of other branches take the entry's counts from
+/// `outside`, or else from the bytes the entry has left.
+fn decode_leaf_list(
+    reader: &mut RBuffer<'_>,
+    fields: &[LeafField],
+    outside: &mut HashMap<String, std::collections::VecDeque<usize>>,
+) -> Result<Value> {
+    let mut entry: HashMap<&str, usize> = HashMap::new();
+    for (counter, counts) in outside.iter_mut() {
+        let n = counts.pop_front().ok_or_else(|| {
+            Error::malformed(format!("fewer entries of {counter} than of its leaves"))
+        })?;
+        entry.insert(counter.as_str(), n);
+    }
     let mut obj = DynObject::new("leaf list");
     // The values of the leaves read so far, for those they count.
     let mut counts: Vec<Option<i64>> = Vec::with_capacity(fields.len());
@@ -2161,10 +2213,15 @@ fn decode_leaf_list(reader: &mut RBuffer<'_>, fields: &[LeafField]) -> Result<Va
                 name,
                 scalar,
                 inner,
-                ..
+                counter,
             } => {
-                let rest = fields.get(i..).unwrap_or_default();
-                let n = outside_len(rest, reader.remaining(), name, *inner)?;
+                let n = if let Some(&n) = entry.get(counter.as_str()) {
+                    n.checked_mul(*inner)
+                        .ok_or_else(|| Error::malformed(format!("a bad count for leaf {name}")))?
+                } else {
+                    let rest = fields.get(i..).unwrap_or_default();
+                    outside_len(rest, reader.remaining(), name, *inner)?
+                };
                 (
                     name,
                     Value::Array(streamer::read_array(reader, *scalar, n)?),
@@ -2179,6 +2236,13 @@ fn decode_leaf_list(reader: &mut RBuffer<'_>, fields: &[LeafField]) -> Result<Va
         };
         obj.set(name.as_str(), v);
         counts.push(count);
+    }
+    // Counts from other branches are borne out by the entry's bytes.
+    if !entry.is_empty() && reader.remaining() != 0 {
+        return Err(Error::malformed(format!(
+            "{} bytes left after the leaves of an entry",
+            reader.remaining()
+        )));
     }
     Ok(Value::Object(Box::new(obj)))
 }
@@ -2231,7 +2295,7 @@ fn decode_entry(
             class,
             *version,
         )?)),
-        Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields)?,
+        Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields, &mut cx.outside)?,
         Codec::NestedVar { scalar, .. } => {
             let counts = cx
                 .counts
@@ -2428,6 +2492,34 @@ pub(crate) fn fuzz_basket(data: &[u8]) {
 mod tests {
     use super::*;
 
+    /// Counts from another branch that the entry's bytes do not bear out.
+    #[test]
+    fn outside_counts_are_borne_out_by_the_entry() {
+        let fields = [LeafField::Outside {
+            name: "x".to_owned(),
+            scalar: Scalar::I32,
+            inner: 1,
+            counter: "n".to_owned(),
+        }];
+        let bytes = [0, 0, 0, 1, 0, 0, 0, 2];
+        let read = |n: usize| {
+            let mut outside =
+                HashMap::from([("n".to_owned(), std::collections::VecDeque::from([n]))]);
+            decode_leaf_list(&mut RBuffer::new(&bytes, 0), &fields, &mut outside)
+        };
+        let x = read(2).expect("two");
+        let x = x.as_object().and_then(|o| o.get("x")).cloned();
+        assert_eq!(x, Some(Value::Array(Scalars::I32(vec![1, 2]))));
+        assert_eq!(
+            read(1).expect_err("bytes left").kind(),
+            ErrorKind::Malformed
+        );
+        assert!(read(3).is_err());
+        // No more counts than entries.
+        let mut none = HashMap::from([("n".to_owned(), std::collections::VecDeque::new())]);
+        assert!(decode_leaf_list(&mut RBuffer::new(&bytes, 0), &fields, &mut none).is_err());
+    }
+
     /// The entries of the baskets a branch lists.
     fn refs(entries: u64, starts: &[i64], written: i32, kept: usize) -> Result<Vec<Range<u64>>> {
         let n = starts.len();
@@ -2491,6 +2583,7 @@ mod tests {
             on_mismatch: OnMismatch::Fail,
             diagnostics: Vec::new(),
             counts: std::collections::VecDeque::new(),
+            outside: HashMap::new(),
             left: 1000,
         };
         let codec = Codec::Elements {
