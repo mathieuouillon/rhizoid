@@ -516,10 +516,14 @@ fn describe(rows: &mut Vec<[String; 7]>, b: &Branch, depth: usize) {
 }
 
 fn values(a: &Scalars, range: std::ops::Range<usize>) -> String {
-    let items: Vec<String> = range
+    let mut items: Vec<String> = range
+        .clone()
         .filter_map(|i| a.get(i))
         .map(|v| v.to_string())
         .collect();
+    if a.len() > range.end {
+        items.push(format!("… {} more", a.len() - range.end));
+    }
     format!("[{}]", items.join(", "))
 }
 
@@ -613,6 +617,16 @@ fn dump(out: &mut impl Write, obj: &DynObject, full: bool, depth: usize) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_shown_in_part_say_how_many_more() {
+        let list = Value::List((0..10).map(Value::I32).collect());
+        assert_eq!(show(&list), "[0, 1, 2, 3, 4, 5, 6, 7, … 2 more]");
+        let array = Value::Array(Scalars::I32((0..10).collect()));
+        assert_eq!(show(&array), "[0, 1, 2, 3, 4, 5, 6, 7, … 2 more]");
+        let short = Value::Array(Scalars::I32(vec![1, 2]));
+        assert_eq!(show(&short), "[1, 2]");
+    }
 
     #[test]
     fn targets_split_on_colon_but_not_drive_letters() {

@@ -485,6 +485,17 @@ impl File {
             .clone()
     }
 
+    /// Whether [`diagnostics`](Self::diagnostics) holds as many as a file
+    /// keeps: what is tolerated from then on is not recorded.
+    pub fn diagnostics_full(&self) -> bool {
+        self.inner
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+            >= streamer::MAX_DIAGNOSTICS
+    }
+
     pub(crate) fn source(&self) -> &dyn ReadAt {
         &*self.source
     }
@@ -1389,6 +1400,24 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file keeps so many diagnostics, and says when it is full.
+    #[test]
+    fn diagnostics_say_when_they_are_full() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let file = File::open(path).expect("open");
+        assert!(!file.diagnostics_full());
+        let some = |n: usize| {
+            (0..n)
+                .map(|i| Diagnostic::new(DiagnosticKind::Recovered, format!("d{i}"), None))
+                .collect::<Vec<_>>()
+        };
+        file.add_diagnostics(some(streamer::MAX_DIAGNOSTICS - 1));
+        assert!(!file.diagnostics_full());
+        file.add_diagnostics(some(streamer::MAX_DIAGNOSTICS + 5));
+        assert!(file.diagnostics_full());
+        assert_eq!(file.diagnostics().len(), streamer::MAX_DIAGNOSTICS);
+    }
 
     #[test]
     fn cycles_parse() {

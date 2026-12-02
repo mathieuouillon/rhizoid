@@ -549,6 +549,8 @@ impl<'s> Encoder<'s> {
             (ElementKind::Object | ElementKind::ObjectAny, Some(Value::Object(o))) => {
                 self.object(w, o, &[])
             }
+            // `T* fX[n]`: each pointer behind its class tag, null ones too.
+            (ElementKind::ObjectPointer, v) => self.pointer(w, v),
             (_, Some(Value::Opaque { bytes, .. })) => {
                 w.write_bytes(bytes);
                 Ok(())

@@ -514,6 +514,7 @@ impl StreamerElement {
         match kind {
             ElementKind::Object
             | ElementKind::ObjectAny
+            | ElementKind::ObjectPointer
             | ElementKind::TString
             | ElementKind::StdString
             | ElementKind::Stl { .. } => ElementKind::Array {
@@ -1239,13 +1240,20 @@ impl StreamerInfo {
     /// The classes this one needs: its bases and the classes of its object
     /// and pointer members.
     pub(crate) fn dependencies(&self) -> impl Iterator<Item = &str> {
-        self.elements.iter().filter_map(|e| match e.kind {
-            ElementKind::Base { .. } => Some(e.name()),
-            ElementKind::Object
-            | ElementKind::ObjectAny
-            | ElementKind::ObjectPointer
-            | ElementKind::Loop { .. } => Some(e.class_name()),
-            _ => None,
+        self.elements.iter().filter_map(|e| {
+            // An array of objects or pointers depends on their class.
+            let kind = match &e.kind {
+                ElementKind::Array { item, .. } => item.as_ref(),
+                kind => kind,
+            };
+            match kind {
+                ElementKind::Base { .. } => Some(e.name()),
+                ElementKind::Object
+                | ElementKind::ObjectAny
+                | ElementKind::ObjectPointer
+                | ElementKind::Loop { .. } => Some(e.class_name()),
+                _ => None,
+            }
         })
     }
 

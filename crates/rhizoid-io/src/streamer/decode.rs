@@ -1262,6 +1262,9 @@ impl<'s> Decoder<'s> {
                 self.stl(r, container, value_type, false)
             }
             ElementKind::Object | ElementKind::ObjectAny => self.object_value(r, el.class_name()),
+            // `T* fX[n]`: a pointer each, behind its class tag, null ones too
+            // (ALICE's `AliESDRun::fPHOSMatrix`).
+            ElementKind::ObjectPointer => self.object_any(r),
             other => Err(Error::unsupported(format!(
                 "arrays of members of kind {other:?}"
             ))),

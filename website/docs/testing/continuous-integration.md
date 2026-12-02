@@ -34,7 +34,7 @@ About three and a half minutes.
 | `crash` | the crash harness in release mode |
 | `mutants` | the lines changed since the last release, mutated |
 | `timings` | compile times, for information |
-| `survey` | every branch of real open-data files, over XRootD: no more refused or undecoded than `tools/real-files.txt` allows |
+| `survey` | every branch of real open-data files, over XRootD: no more refused or undecoded than `tools/real-files.txt` allows, and the same values as uproot |
 
 ## Supply chain
 

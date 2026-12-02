@@ -6,6 +6,8 @@ All notable changes, per release.
 
 ### Added
 
+- `File::diagnostics_full`: whether a file holds as many diagnostics as it
+  keeps, past which what is tolerated is not recorded.
 - `remove` takes a path, as `put` does.
 - A `Vec<T>` in a row reads a `TClonesArray` that is not split, of objects of
   `T`'s class.
@@ -84,6 +86,11 @@ Writing:
 
 Reading:
 
+- A split `TClonesArray` read whole failed when it has a `std::bitset`
+  member, of which ROOT 6.08 writes no byte. The items leave it out, and
+  `File::diagnostics` says so.
+- `rhizoid scan` says how many values an array has past the 8 it shows, as
+  it does for a list.
 - A tree saved while some of its baskets were still in memory (`AutoSave`,
   `WriteTObject`), with others on disk, did not read.
 - An entry of as many bytes as its basket has offsets read as empty, in a
@@ -105,6 +112,9 @@ Reading:
 - A whole object of a class of a template (a `pair`, LHCb's `KeyedContainer`)
   did not read: it was read as if it had a header.
 - A whole `pair` did not read at a version its description does not have.
+- A fixed array of pointers in an object (`TGeoHMatrix* fPHOSMatrix[5]`, in
+  ALICE's `AliESDRun`) was read as one pointer, and what followed it from the
+  wrong place (a diagnostic of a byte count). Each pointer is read.
 - Empty maps of a type with a long name took as long to read as their names
   are long, each: a crafted object of many of them, seconds. They are read
   without it, and naming the items of collections streamed member by member
