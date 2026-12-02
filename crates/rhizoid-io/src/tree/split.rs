@@ -1094,3 +1094,42 @@ fn items(
     }
     Ok(Some(out))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Node;
+    use crate::streamer::DynObject;
+
+    /// What the file holds of a branch.
+    fn old(name: &str, class: &str, version: i32, kind: i32, id: i32) -> DynObject {
+        DynObject::new("TBranchElement")
+            .with("fName", name)
+            .with("fClassName", class)
+            .with("fClassVersion", version)
+            .with("fType", kind)
+            .with("fID", id)
+    }
+
+    /// A branch continued from the file says what differs.
+    #[test]
+    fn branches_continue_only_as_they_are() {
+        let why = |o: &DynObject| {
+            let mut node = Node::blank("b".to_owned(), 0, 1, -1, 99);
+            node.class_name = "C".to_owned();
+            node.class_version = 2;
+            node.restore(o).expect_err("differs").to_string()
+        };
+        let e = why(&old("a", "C", 2, 0, 1));
+        assert!(e.contains("it is a, in the rows b"), "{e}");
+        let e = why(&old("b", "C", 1, 0, 1));
+        assert!(
+            e.contains("it holds C version 1, in the rows C version 2"),
+            "{e}"
+        );
+        let e = why(&old("b", "C", 2, 0, 3));
+        assert!(
+            e.contains("it holds member 3 of type 0, in the rows member 1 of type 0"),
+            "{e}"
+        );
+    }
+}

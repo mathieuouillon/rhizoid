@@ -223,7 +223,7 @@ impl Tree {
         }
         let mut members = HashMap::new();
         for c in &b.branches {
-            if c.is_group() || !c.branches.is_empty() {
+            if !c.branches.is_empty() {
                 return Err(Error::unsupported(format!(
                     "`{}`: collections of objects with split members cannot be read whole yet",
                     b.name
