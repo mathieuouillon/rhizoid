@@ -4,43 +4,108 @@
 //! `RNTuple` read in full.
 //!
 //! ```text
-//! cargo run --release -p rhizoid-io --example measure -- [--out FILE] PATH…
+//! cargo run --release -p rhizoid-io --example measure -- \
+//!     [--out FILE.tsv] [--allow FILE] [--write-allow FILE] PATH…
 //! ```
 //!
-//! A path is a file or a directory, searched for `*.root`. Each file is
-//! read in a process of its own, killed past `MEASURE_TIMEOUT` seconds (300
-//! by default) or `MEASURE_MEM_MB` of resident memory (3000): one file that
-//! hangs, crashes or eats memory does not stop the others, and the item it
-//! was at is the one blamed.
+//! A path is a file, read whatever its name, or a directory, searched for
+//! `*.root` (symbolic links to directories are not followed). A file is
+//! named by its path relative to the path given (with that path's last
+//! component in front when several are given). Each file is read in a
+//! process of its own, which stops past `MEASURE_TIMEOUT` seconds (300 by
+//! default) or `MEASURE_MEM_MB` of resident memory (3000), watched from
+//! inside and from outside: one file that hangs, crashes or eats memory
+//! does not stop the others, the item it was at is blamed, and the rest of
+//! the file is read in a new process (at most three times a file).
 //!
 //! Every item ends as one of
 //! - `ok`;
 //! - `refused`: an error, with its kind and message;
 //! - `undecoded`: read, with objects kept as their bytes or misread (an
 //!   object that did not end where its byte count says);
-//! - `panicked`: a panic, caught (always a bug);
+//! - `skipped`: a branch that holds none of its tree's entries (switched
+//!   off when the tree was copied);
+//! - `unreachable`: a branch whose name another branch has;
+//! - `panicked`: a panic, caught (always a bug), with where it was;
 //! - `crashed`, `timeout`, `memory`: the process died, ran past its time or
 //!   past its memory, at that item.
 //!
-//! Other diagnostics an item raised are listed with it. `--out` writes
-//! every item as a line `file TAB kind TAB path TAB status TAB detail`;
-//! the summary goes to standard output. The exit status is a failure when
-//! an item panicked or crashed: the nightly `measure` job.
+//! The other diagnostics an item raised are listed with it. `--out` writes
+//! every item as a line `file TAB kind TAB path TAB status TAB detail`, and
+//! a line of kind `run` a file with its time and peak memory; the summary
+//! goes to standard output.
+//!
+//! `--allow FILE` lists the items that may be not ok, a line
+//! `file TAB kind TAB path TAB status` each (`#` starts a comment): any
+//! other item not ok fails the run, and the listed ones now ok are named,
+//! to be removed. `--write-allow FILE` writes such a list of this run's
+//! items. Without `--allow`, the run fails when an item panicked, crashed,
+//! timed out or ran out of memory; a panic or a crash fails it whatever the
+//! list says.
 
 #![expect(clippy::print_stdout, clippy::print_stderr, reason = "an example")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rhizoid_io::columnar::Column;
 use rhizoid_io::ntuple::Field;
-use rhizoid_io::tree::{Branch, Tree};
+use rhizoid_io::tree::Branch;
 use rhizoid_io::{Directory, DynObject, File, RNTuple, Value};
+
+/// The child's exit codes when it stops itself.
+const MEMORY_EXIT: i32 = 86;
+const TIMEOUT_EXIT: i32 = 87;
+const ORPHAN_EXIT: i32 = 88;
+
+/// How many times a file's process is started again past a dead one.
+const MAX_RESTARTS: usize = 3;
+
+/// The diagnostics of an item written out; more are counted.
+const MAX_DIAGS: usize = 5;
+
+/// The lines of the "Other diagnostics" section of the summary.
+const MAX_DIAG_LINES: usize = 50;
+
+/// What a misread object's diagnostic says (`streamer/frame.rs`).
+const MISREAD: &str = "byte count mismatch";
+
+/// What marks a reference to an object of the same key, kept as its
+/// bytes: decoded, not undecoded.
+const REFERENCE: &str = "@reference:";
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
+/// A process's resident memory, in MB: from `/proc` on Linux, else `ps`.
+fn rss_mb(pid: u32) -> Option<u64> {
+    if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
+        let kb: u64 = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
+        return Some(kb / 1024);
+    }
+    let out = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let kb: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    Some(kb / 1024)
+}
 
 // ---------------------------------------------------------------------------
 // The child: one file, one line an item.
@@ -63,6 +128,8 @@ enum Outcome {
     Ok,
     Refused(String),
     Undecoded(String),
+    Skipped(String),
+    Unreachable(String),
 }
 
 /// An error as `Kind: first line`.
@@ -78,7 +145,7 @@ fn refusal(e: &rhizoid_io::Error) -> Outcome {
 /// The classes of the objects kept undecoded in a value.
 fn opaque(v: &Value, out: &mut BTreeSet<String>) {
     match v {
-        Value::Opaque { class, .. } => {
+        Value::Opaque { class, .. } if !class.starts_with(REFERENCE) => {
             out.insert(class.clone());
         }
         Value::List(items) => items.iter().for_each(|x| opaque(x, out)),
@@ -108,15 +175,57 @@ fn opaque_column(c: &Column, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Reads one file, writing a `BEGIN` line before each item and an `END`
-/// line after it, and `DIAG` lines for the diagnostics it raised.
-struct Child {
-    file: Option<File>,
-    seen: usize,
+/// `Ok`, or the classes kept undecoded.
+fn kept_outcome(kept: BTreeSet<String>) -> Outcome {
+    if kept.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Undecoded(format!(
+            "kept undecoded: {}",
+            kept.into_iter().collect::<Vec<_>>().join(", ")
+        ))
+    }
 }
 
-impl Child {
+/// Where the last panic was, for the item it ends.
+static PANIC_AT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Reads one file, writing a `BEGIN` line before each item and an `END`
+/// line after it, and `DIAG` lines for the diagnostics it raised.
+struct Reader {
+    path: String,
+    file: Option<File>,
+    seen: usize,
+    /// Items begun, counted from 0.
+    count: usize,
+    /// Items already measured by an earlier process: those that read
+    /// branches and fields are not read again, the others are read for
+    /// what they open but not written.
+    skip: usize,
+}
+
+impl Reader {
+    /// Opens the file again: its diagnostics start from none, so that the
+    /// misreads of what follows are all seen.
+    fn reopen(&mut self) -> Option<File> {
+        let file = File::open(&self.path).ok()?;
+        self.file = Some(file.clone());
+        self.seen = 0;
+        Some(file)
+    }
+
     fn item(&mut self, kind: &str, path: &str, read: impl FnOnce() -> Outcome) {
+        let index = self.count;
+        self.count += 1;
+        if index < self.skip {
+            if kind != "branch" && kind != "field" {
+                drop(catch_unwind(AssertUnwindSafe(read)));
+            }
+            if let Some(file) = &self.file {
+                self.seen = file.diagnostics().len();
+            }
+            return;
+        }
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "BEGIN\t{kind}\t{}", clean(path));
         let _ = out.flush();
@@ -126,37 +235,61 @@ impl Child {
         // it read: undecoded, whatever else.
         let mut misread = Vec::new();
         let mut diags = Vec::new();
+        let mut full = false;
         if let Some(file) = &self.file {
             let all = file.diagnostics();
             for d in all.iter().skip(self.seen) {
-                if d.message().contains("byte count") {
+                if d.message().contains(MISREAD) {
                     misread.push(d.message().to_owned());
                 } else {
                     diags.push(format!("{:?}: {}", d.kind(), d.message()));
                 }
             }
             self.seen = all.len();
+            full = file.diagnostics_full();
         }
-        let (status, detail) = match outcome {
+        let (status, mut detail) = match outcome {
             Err(p) => {
                 let message = p
                     .downcast_ref::<String>()
                     .cloned()
                     .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
                     .unwrap_or_default();
-                ("panicked", message)
+                let at = PANIC_AT
+                    .lock()
+                    .ok()
+                    .and_then(|mut a| a.take())
+                    .unwrap_or_default();
+                ("panicked", format!("{message} (at {at})"))
             }
             Ok(Outcome::Refused(m)) => ("refused", m),
             Ok(Outcome::Undecoded(m)) => ("undecoded", m),
+            Ok(Outcome::Skipped(m)) => ("skipped", m),
+            Ok(Outcome::Unreachable(m)) => ("unreachable", m),
             Ok(Outcome::Ok) if !misread.is_empty() => (
                 "undecoded",
                 format!("misread: {}", misread.first().cloned().unwrap_or_default()),
             ),
+            Ok(Outcome::Ok) if full => (
+                "undecoded",
+                "diagnostics full: misreads of this item may not be seen".to_owned(),
+            ),
             Ok(Outcome::Ok) => ("ok", String::new()),
         };
+        if full {
+            // The next items start from a file with no diagnostics.
+            self.reopen();
+            if status != "undecoded" && status != "ok" {
+                detail.push_str(" (diagnostics full)");
+            }
+        }
         let mut out = std::io::stdout().lock();
-        for d in diags.iter().take(5) {
+        for d in diags.iter().take(MAX_DIAGS) {
             let _ = writeln!(out, "DIAG\t{kind}\t{}\t{}", clean(path), clean(d));
+        }
+        if diags.len() > MAX_DIAGS {
+            let more = format!("(+{} more)", diags.len() - MAX_DIAGS);
+            let _ = writeln!(out, "DIAG\t{kind}\t{}\t{more}", clean(path));
         }
         let _ = writeln!(
             out,
@@ -183,83 +316,136 @@ fn all_fields<'a>(f: Field<'a>, out: &mut Vec<Field<'a>>) {
     }
 }
 
-/// A branch read in full: as it reads, else as values.
-fn read_branch(tree: &Tree, name: &str) -> Outcome {
-    let column = match tree.read(name, ..) {
-        Ok(c) => c,
-        Err(e) => match tree.column::<Value>(name).and_then(|c| c.read(..)) {
-            Ok(values) => Column::Objects(values),
-            Err(_) => return refusal(&e),
-        },
-    };
-    let mut kept = BTreeSet::new();
-    opaque_column(&column, &mut kept);
-    kept_outcome(kept)
-}
-
-fn read_field(nt: &RNTuple, path: &str) -> Outcome {
-    match nt.read(path, ..) {
-        Ok(column) => {
-            let mut kept = BTreeSet::new();
-            opaque_column(&column, &mut kept);
-            kept_outcome(kept)
-        }
-        Err(e) => refusal(&e),
+/// Whether a column holds only numbers and strings, at any depth: read
+/// as values, it would show nothing kept undecoded.
+fn plain(c: &Column) -> bool {
+    match c {
+        Column::Objects(_) => false,
+        Column::List { items, .. } | Column::Array { items, .. } => plain(items),
+        Column::Struct { fields, .. } => fields.iter().all(|(_, c)| plain(c)),
+        Column::Union { alternatives, .. } => alternatives.iter().all(plain),
+        _ => true,
     }
 }
 
-/// `Ok`, or the classes kept undecoded.
-fn kept_outcome(kept: BTreeSet<String>) -> Outcome {
-    if kept.is_empty() {
-        Outcome::Ok
+/// A column read in two ways, as `survey` does: as it reads, and as
+/// values; read if either reads, undecoded as the values show it. The
+/// values, a heavy form (a `Value` an entry and more), are read a slice of
+/// entries at a time, and not at all for a column of numbers and strings.
+fn read_both(
+    entries: u64,
+    typed: impl FnOnce() -> rhizoid_io::Result<Column>,
+    values: impl Fn(std::ops::Range<u64>) -> rhizoid_io::Result<Vec<Value>>,
+) -> Outcome {
+    let typed = typed().map(|column| {
+        let mut kept = BTreeSet::new();
+        opaque_column(&column, &mut kept);
+        (kept, plain(&column))
+    });
+    if let Ok((kept, true)) = typed {
+        return kept_outcome(kept);
+    }
+    let chunk = (entries / 50).clamp(100, 100_000);
+    let mut kept = BTreeSet::new();
+    let mut start = 0;
+    let values = loop {
+        if start >= entries {
+            break Ok(());
+        }
+        let end = entries.min(start + chunk);
+        match values(start..end) {
+            Ok(values) => values.iter().for_each(|v| opaque(v, &mut kept)),
+            Err(e) => break Err(e),
+        }
+        start = end;
+    };
+    match (typed, values) {
+        (_, Ok(())) => kept_outcome(kept),
+        (Ok((kept, _)), Err(_)) => kept_outcome(kept),
+        (Err(e), Err(_)) => refusal(&e),
+    }
+}
+
+/// `dir/name;cycle [class]`, without a leading `/`.
+fn item_path(dir: &str, at: &str, class: &str) -> String {
+    let dir = dir.trim_matches('/');
+    if dir.is_empty() {
+        format!("{at} [{class}]")
     } else {
-        Outcome::Undecoded(format!(
-            "kept undecoded: {}",
-            kept.into_iter().collect::<Vec<_>>().join(", ")
-        ))
+        format!("{dir}/{at} [{class}]")
+    }
+}
+
+/// The directory at `path` of a file.
+fn directory(file: &File, path: &str) -> rhizoid_io::Result<Directory> {
+    let path = path.trim_matches('/');
+    if path.is_empty() {
+        Ok(file.root())
+    } else {
+        file.root().subdir(path)
     }
 }
 
 /// A tree's key, then every branch of it.
-fn tree_items(c: &mut Child, dir: &Directory, at: &str, full: &str) {
+fn tree_items(c: &mut Reader, dir: &str, at: &str, full: &str) {
     let mut tree = None;
-    c.item("key", full, || match dir.tree(at) {
-        Ok(t) => {
-            tree = Some(t);
-            Outcome::Ok
+    let file = c.reopen();
+    c.item("key", full, || {
+        let Some(file) = file else {
+            return Outcome::Refused("the file does not open again".into());
+        };
+        match directory(&file, dir).and_then(|d| d.tree(at)) {
+            Ok(t) => {
+                tree = Some(t);
+                Outcome::Ok
+            }
+            Err(e) => refusal(&e),
         }
-        Err(e) => refusal(&e),
     });
     let Some(tree) = tree else { return };
     let mut branches = Vec::new();
     for b in tree.branches() {
         all_branches(b, &mut branches);
     }
-    // A branch is read by its name: a second branch of a name already read
-    // cannot be reached.
     let mut names = BTreeSet::new();
     for b in branches {
         let name = b.unique_name().to_owned();
         let item = format!("{full}:{name} [{}]", b.class_name());
         if !names.insert(name.clone()) {
             c.item("branch", &item, || {
-                Outcome::Refused("duplicate: a name another branch has".into())
+                Outcome::Unreachable("another branch has its name".into())
             });
-            continue;
+        } else if tree.holds_none_of(b) {
+            c.item("branch", &item, || {
+                Outcome::Skipped("switched off: holds none of the tree's entries".into())
+            });
+        } else {
+            c.item("branch", &item, || {
+                read_both(
+                    tree.len(),
+                    || tree.read(&name, ..),
+                    |r| tree.column::<Value>(&name).and_then(|c| c.read(r)),
+                )
+            });
         }
-        c.item("branch", &item, || read_branch(&tree, &name));
     }
 }
 
 /// An `RNTuple`'s key, then every field of it, sub-fields included.
-fn rntuple_items(c: &mut Child, dir: &Directory, at: &str, full: &str) {
-    let mut nt = None;
-    c.item("key", full, || match dir.rntuple(at) {
-        Ok(t) => {
-            nt = Some(t);
-            Outcome::Ok
+fn rntuple_items(c: &mut Reader, dir: &str, at: &str, full: &str) {
+    let mut nt: Option<RNTuple> = None;
+    let file = c.reopen();
+    c.item("key", full, || {
+        let Some(file) = file else {
+            return Outcome::Refused("the file does not open again".into());
+        };
+        match directory(&file, dir).and_then(|d| d.rntuple(at)) {
+            Ok(t) => {
+                nt = Some(t);
+                Outcome::Ok
+            }
+            Err(e) => refusal(&e),
         }
-        Err(e) => refusal(&e),
     });
     let Some(nt) = nt else { return };
     let mut fields = Vec::new();
@@ -272,15 +458,55 @@ fn rntuple_items(c: &mut Child, dir: &Directory, at: &str, full: &str) {
         .collect();
     for (p, ty) in paths {
         c.item("field", &format!("{full}:{p} [{ty}]"), || {
-            read_field(&nt, &p)
+            read_both(
+                nt.len(),
+                || nt.read(&p, ..),
+                |r| nt.column::<Value>(&p).and_then(|c| c.read(r)),
+            )
         });
     }
 }
 
-fn child(path: &str) {
-    let mut c = Child {
+/// Stops this process past its memory or its time, or when the parent is
+/// gone (its end of standard input closed).
+fn watch_self() {
+    let limit = env_u64("MEASURE_MEM_MB", 3000);
+    let timeout = Duration::from_secs(env_u64("MEASURE_TIMEOUT", 300));
+    let start = Instant::now();
+    std::thread::spawn(move || {
+        let mut sink = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut sink);
+        std::process::exit(ORPHAN_EXIT);
+    });
+    std::thread::spawn(move || {
+        let pid = std::process::id();
+        // `/proc` is cheap; `ps` is a process.
+        let every = if Path::new("/proc/self/status").exists() {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(200)
+        };
+        loop {
+            if rss_mb(pid).is_some_and(|mb| mb > limit) {
+                let _ = writeln!(std::io::stderr(), "memory: past {limit} MB");
+                std::process::exit(MEMORY_EXIT);
+            }
+            if start.elapsed() > timeout {
+                std::process::exit(TIMEOUT_EXIT);
+            }
+            std::thread::sleep(every);
+        }
+    });
+}
+
+fn child(path: &str, skip: usize) {
+    watch_self();
+    let mut c = Reader {
+        path: path.to_owned(),
         file: None,
         seen: 0,
+        count: 0,
+        skip,
     };
     let mut file = None;
     c.item("file", "", || match File::open(path) {
@@ -293,7 +519,7 @@ fn child(path: &str) {
     let Some(file) = file else { return };
     c.file = Some(file.clone());
     let mut dirs = Vec::new();
-    c.item("walk", "/", || {
+    c.item("walk", "", || {
         let mut first = None;
         for d in file.root().walk() {
             match d {
@@ -306,6 +532,7 @@ fn child(path: &str) {
         first.map_or(Outcome::Ok, |e| refusal(&e))
     });
     for dir in dirs {
+        let dir_path = dir.path().to_owned();
         let keys: Vec<(String, String, u16, bool)> = dir
             .keys()
             .map(|k| {
@@ -322,27 +549,30 @@ fn child(path: &str) {
                 continue;
             }
             let at = format!("{name};{cycle}");
-            let full = format!("{}/{at} [{class}]", dir.path().trim_end_matches('/'));
+            let full = item_path(&dir_path, &at, &class);
             match class.as_str() {
-                "TTree" | "TNtuple" | "TNtupleD" => tree_items(&mut c, &dir, &at, &full),
+                "TTree" | "TNtuple" | "TNtupleD" => tree_items(&mut c, &dir_path, &at, &full),
                 "ROOT::RNTuple" | "ROOT::Experimental::RNTuple" => {
-                    rntuple_items(&mut c, &dir, &at, &full);
+                    rntuple_items(&mut c, &dir_path, &at, &full);
                 }
-                _ => c.item("key", &full, || match dir.get::<Value>(&at) {
-                    Ok(v) => {
-                        let mut kept = BTreeSet::new();
-                        opaque(&v, &mut kept);
-                        kept_outcome(kept)
-                    }
-                    Err(e) => refusal(&e),
-                }),
+                _ => {
+                    let file = c.file.clone();
+                    c.item("key", &full, || {
+                        let Some(file) = file else {
+                            return Outcome::Refused("the file does not open again".into());
+                        };
+                        match directory(&file, &dir_path).and_then(|d| d.get::<Value>(&at)) {
+                            Ok(v) => {
+                                let mut kept = BTreeSet::new();
+                                opaque(&v, &mut kept);
+                                kept_outcome(kept)
+                            }
+                            Err(e) => refusal(&e),
+                        }
+                    });
+                }
             }
         }
-    }
-    if file.diagnostics_full() {
-        c.item("file", "diagnostics", || {
-            Outcome::Undecoded("diagnostics full: misreads from then on not seen".into())
-        });
     }
 }
 
@@ -358,38 +588,24 @@ struct Item {
     detail: String,
 }
 
-fn env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(default)
-}
-
-/// A process's resident memory, in MB.
-fn rss_mb(pid: u32) -> Option<u64> {
-    let out = Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    let kb: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-    Some(kb / 1024)
-}
-
 /// The child's lines, gathered into items.
-struct Lines<'a, F: Fn(&str, &str, &str, String) -> Item> {
-    item: &'a F,
+struct Lines {
+    file: String,
     /// The item begun and not yet ended: the one blamed if the child dies.
     current: Option<(String, String)>,
+    /// Items begun, this process and those before it.
+    begun: usize,
     diags: Vec<String>,
     items: Vec<Item>,
 }
 
-impl<F: Fn(&str, &str, &str, String) -> Item> Lines<'_, F> {
+impl Lines {
     fn handle(&mut self, line: &str) {
         let parts: Vec<&str> = line.splitn(5, '\t').collect();
         match parts.as_slice() {
             ["BEGIN", kind, at] => {
                 self.current = Some(((*kind).to_owned(), (*at).to_owned()));
+                self.begun += 1;
                 self.diags.clear();
             }
             ["DIAG", _, _, d] => self.diags.push((*d).to_owned()),
@@ -402,151 +618,298 @@ impl<F: Fn(&str, &str, &str, String) -> Item> Lines<'_, F> {
                     detail.push_str("diagnostics: ");
                     detail.push_str(&self.diags.join(" ; "));
                 }
-                self.items.push((self.item)(kind, at, status, detail));
+                self.push(kind, at, status, detail);
                 self.current = None;
                 self.diags.clear();
             }
             _ => {}
         }
     }
+
+    fn push(&mut self, kind: &str, at: &str, status: &str, detail: String) {
+        self.items.push(Item {
+            file: self.file.clone(),
+            kind: kind.to_owned(),
+            path: at.to_owned(),
+            status: status.to_owned(),
+            detail,
+        });
+    }
 }
 
-/// Reads one file in a child process; its items.
-fn measure(exe: &Path, path: &Path, shown: &str, timeout: Duration, mem_mb: u64) -> Vec<Item> {
-    let item = |kind: &str, at: &str, status: &str, detail: String| Item {
-        file: shown.to_owned(),
-        kind: kind.to_owned(),
-        path: at.to_owned(),
-        status: status.to_owned(),
-        detail,
-    };
-    let mut child = match Command::new(exe)
-        .arg("--one")
-        .arg(path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => return vec![item("file", "", "crashed", format!("cannot start: {e}"))],
-    };
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel::<String>();
-    let stdout = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
+/// The lines of a stream, read as bytes and kept lossily.
+fn lines_of(stream: impl Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut r = BufReader::new(stream);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match r.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf)
+                        .trim_end_matches(['\n', '\r'])
+                        .to_owned();
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// The last few KB of a stream, drained to its end.
+fn tail_of(stream: impl Read + Send + 'static) -> Arc<Mutex<String>> {
+    let text = Arc::new(Mutex::new(String::new()));
+    let keep = Arc::clone(&text);
+    std::thread::spawn(move || {
+        let mut r = BufReader::new(stream);
+        let mut buf = [0_u8; 4096];
+        while let Ok(n) = r.read(&mut buf) {
+            if n == 0 {
                 break;
             }
-        }
-    });
-    let stderr = child.stderr.take().expect("piped");
-    let err_reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if text.len() < 4000 {
-                text.push_str(&line);
-                text.push(' ');
+            if let (Ok(mut t), Some(bytes)) = (keep.lock(), buf.get(..n)) {
+                t.push_str(&String::from_utf8_lossy(bytes));
+                if t.len() > 8000 {
+                    let cut = t.len() - 4000;
+                    let cut = (cut..t.len()).find(|&i| t.is_char_boundary(i)).unwrap_or(0);
+                    t.replace_range(..cut, "");
+                }
             }
         }
-        text
     });
+    text
+}
+
+/// How a child ended: by itself, or stopped.
+struct Ended {
+    status: Option<ExitStatus>,
+    killed: Option<(&'static str, String)>,
+    peak_mb: u64,
+}
+
+/// Waits for a child, gathering its lines, within its limits.
+fn watch(child: &mut Child, lines: &mut Lines, timeout: Duration, mem_mb: u64) -> Ended {
+    let rx = lines_of(child.stdout.take().expect("piped"));
+    let start = Instant::now();
+    let mut peak_mb = 0;
+    let mut last_poll = Instant::now();
+    let mut open = true;
+    loop {
+        if open {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(line) => lines.handle(&line),
+                Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !open && let Ok(Some(status)) = child.try_wait() {
+            return Ended {
+                status: Some(status),
+                killed: None,
+                peak_mb,
+            };
+        }
+        if last_poll.elapsed() < Duration::from_millis(100) {
+            continue;
+        }
+        last_poll = Instant::now();
+        let mb = rss_mb(child.id()).unwrap_or(0);
+        peak_mb = peak_mb.max(mb);
+        let killed = if start.elapsed() > timeout + Duration::from_secs(5) {
+            Some(("timeout", format!("past {}s", timeout.as_secs())))
+        } else if mb > mem_mb {
+            Some(("memory", format!("{mb} MB > {mem_mb} MB")))
+        } else {
+            None
+        };
+        if killed.is_some() {
+            let _ = child.kill();
+            let status = child.wait().ok();
+            while let Ok(line) = rx.try_recv() {
+                lines.handle(&line);
+            }
+            return Ended {
+                status,
+                killed,
+                peak_mb,
+            };
+        }
+    }
+}
+
+/// What a dead child's end says: its status word and why.
+fn death(
+    status: Option<ExitStatus>,
+    stderr: &str,
+    mem_mb: u64,
+    timeout: Duration,
+) -> (&'static str, String) {
+    let stderr = stderr.trim();
+    let Some(status) = status else {
+        return ("crashed", format!("wait failed: {stderr}"));
+    };
+    match status.code() {
+        Some(MEMORY_EXIT) => return ("memory", format!("past {mem_mb} MB (stopped itself)")),
+        Some(TIMEOUT_EXIT) => {
+            return (
+                "timeout",
+                format!("past {}s (stopped itself)", timeout.as_secs()),
+            );
+        }
+        _ => {}
+    }
+    if stderr.contains("memory allocation of") {
+        return ("memory", stderr.to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        // Killed by none of us: the system, out of memory.
+        if status.signal() == Some(9) {
+            return ("memory", format!("killed (SIGKILL): {stderr}"));
+        }
+    }
+    ("crashed", format!("{status}: {stderr}"))
+}
+
+/// Reads one file in child processes; its items, then its `run` line.
+fn measure(exe: &Path, path: &Path, shown: &str, timeout: Duration, mem_mb: u64) -> Vec<Item> {
     let start = Instant::now();
     let mut lines = Lines {
-        item: &item,
+        file: shown.to_owned(),
         current: None,
+        begun: 0,
         diags: Vec::new(),
         items: Vec::new(),
     };
-    let mut killed = None;
-    let mut last_poll = Instant::now();
+    let mut peak = 0;
+    let mut restarts = 0;
     loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(line) => lines.handle(&line),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        if last_poll.elapsed() >= Duration::from_millis(500) {
-            last_poll = Instant::now();
-            if start.elapsed() > timeout {
-                killed = Some(("timeout", format!("past {}s", timeout.as_secs())));
-            } else if let Some(mb) = rss_mb(pid).filter(|&mb| mb > mem_mb) {
-                killed = Some(("memory", format!("{mb} MB > {mem_mb} MB")));
-            }
-            if killed.is_some() {
-                let _ = child.kill();
+        let spawned = Command::new(exe)
+            .arg("--one")
+            .arg(path)
+            .arg(lines.begun.to_string())
+            .env("MEASURE_TIMEOUT", timeout.as_secs().to_string())
+            .env("MEASURE_MEM_MB", mem_mb.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
+            Ok(c) => c,
+            Err(e) => {
+                lines.push("file", "", "crashed", format!("cannot start: {e}"));
                 break;
             }
+        };
+        // Held open while the child runs: closed, it tells the child the
+        // parent is gone.
+        let stdin = child.stdin.take();
+        let stderr = tail_of(child.stderr.take().expect("piped"));
+        let ended = watch(&mut child, &mut lines, timeout, mem_mb);
+        drop(stdin);
+        peak = peak.max(ended.peak_mb);
+        // The last of standard error.
+        std::thread::sleep(Duration::from_millis(20));
+        let stderr = stderr.lock().map(|s| s.clone()).unwrap_or_default();
+        let (word, why) = match ended.killed {
+            Some(k) => k,
+            None if ended.status.is_some_and(|s| s.success()) => break,
+            None => death(ended.status, &stderr, mem_mb, timeout),
+        };
+        let Some((kind, at)) = lines.current.take() else {
+            lines.push("file", "(after the last item)", word, why);
+            break;
+        };
+        lines.push(&kind, &at, word, why);
+        // The rest of the file, in a new process: past an item that only
+        // reads, not past one others need.
+        if (kind != "branch" && kind != "field") || restarts == MAX_RESTARTS {
+            break;
         }
+        restarts += 1;
     }
-    let status = child.wait();
-    while let Ok(line) = rx.try_recv() {
-        lines.handle(&line);
-    }
-    let Lines {
-        current, mut items, ..
-    } = lines;
-    let _ = reader.join();
-    let stderr = err_reader.join().unwrap_or_default();
-    let (status_word, detail) = match (killed, status) {
-        (Some((word, why)), _) => (word, why),
-        (None, Ok(s)) if s.success() => return items,
-        (None, Ok(s)) => ("crashed", format!("{s}: {}", stderr.trim())),
-        (None, Err(e)) => ("crashed", format!("wait: {e}")),
-    };
-    let (kind, at) = current.unwrap_or_else(|| ("file".to_owned(), "(after the last item)".into()));
-    items.push(item(&kind, &at, status_word, detail));
-    items
+    let detail = format!(
+        "time={:.2}s peak_rss={peak}MB restarts={restarts}",
+        start.elapsed().as_secs_f64()
+    );
+    lines.push("run", "", "info", detail);
+    lines.items
 }
 
-/// The `*.root` files under a path.
-fn root_files(path: &Path, out: &mut Vec<PathBuf>) {
-    if path.is_dir() {
-        let mut entries: Vec<_> = std::fs::read_dir(path)
-            .map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect())
-            .unwrap_or_default();
-        entries.sort();
-        for e in entries {
-            root_files(&e, out);
+/// The `*.root` files under a directory; symbolic links to directories
+/// are not followed.
+fn root_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map(|d| d.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    entries.sort_by_key(std::fs::DirEntry::path);
+    for e in entries {
+        let Ok(t) = e.file_type() else { continue };
+        let path = e.path();
+        if t.is_dir() {
+            root_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "root") && path.is_file() {
+            out.push(path);
         }
-    } else if path.extension().is_some_and(|e| e == "root") {
-        out.push(path.to_owned());
     }
 }
 
-/// An error message without what varies from item to item: names in
-/// backquotes, and numbers.
+/// A message without what varies from item to item: names in backquotes,
+/// and numbers that are not part of a name (`TH1F`, `JDAQHit*` stay).
 fn reason(detail: &str) -> String {
     let first = detail.split(" | diagnostics").next().unwrap_or_default();
-    let mut out = String::new();
+    let mut unquoted = String::new();
     for (i, part) in first.split('`').enumerate() {
-        out.push_str(if i % 2 == 0 { part } else { "…" });
+        unquoted.push_str(if i % 2 == 0 { part } else { "…" });
     }
-    let out = out
-        .split(' ')
-        .map(|w| {
-            if w.chars().any(|c| c.is_ascii_digit()) && w.len() < 24 {
-                "N"
-            } else {
-                w
+    let mut out = String::new();
+    let mut prev: Option<char> = None;
+    let mut chars = unquoted.chars().peekable();
+    while let Some(c) = chars.next() {
+        let in_name = prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || p == ':');
+        if c.is_ascii_digit() && !in_name {
+            while chars
+                .peek()
+                .is_some_and(|n| n.is_ascii_hexdigit() || matches!(n, '.' | 'x'))
+            {
+                chars.next();
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+            out.push('N');
+            prev = Some('N');
+        } else {
+            out.push(c);
+            prev = Some(c);
+        }
+    }
     out.chars().take(200).collect()
 }
 
-const STATUSES: [&str; 7] = [
+const STATUSES: [&str; 9] = [
     "ok",
     "refused",
     "undecoded",
+    "skipped",
+    "unreachable",
     "panicked",
     "crashed",
     "timeout",
     "memory",
 ];
 
-fn summary(items: &[Item], files: usize) -> bool {
+/// Statuses that are not a failure of the file's reading.
+fn fine(status: &str) -> bool {
+    matches!(status, "ok" | "skipped" | "info")
+}
+
+fn summary(items: &[Item], files: usize) {
     println!("\n## Totals ({files} files)\n");
     println!(
         "| kind | {} |\n|---|{}",
@@ -564,22 +927,19 @@ fn summary(items: &[Item], files: usize) -> bool {
             .collect();
         println!("| {kind} | {} |", row.join(" | "));
     }
-    let clean_files: BTreeSet<&str> = {
-        let mut bad = BTreeSet::new();
-        for i in items.iter().filter(|i| i.status != "ok") {
-            bad.insert(i.file.as_str());
-        }
-        let all: BTreeSet<&str> = items.iter().map(|i| i.file.as_str()).collect();
-        all.difference(&bad).copied().collect()
-    };
+    let bad: BTreeSet<&str> = items
+        .iter()
+        .filter(|i| !fine(&i.status))
+        .map(|i| i.file.as_str())
+        .collect();
     println!(
         "\n{} files read with every item ok, {} with at least one item not ok",
-        clean_files.len(),
-        files - clean_files.len()
+        files - bad.len(),
+        bad.len()
     );
     // Reasons, by how many files they hit.
     let mut reasons: BTreeMap<(String, String), (BTreeSet<&str>, usize, &Item)> = BTreeMap::new();
-    for i in items.iter().filter(|i| i.status != "ok") {
+    for i in items.iter().filter(|i| !fine(&i.status)) {
         let key = (
             i.status.clone(),
             format!("{}: {}", i.kind, reason(&i.detail)),
@@ -610,45 +970,204 @@ fn summary(items: &[Item], files: usize) -> bool {
     }
     if !diag.is_empty() {
         println!("\n## Other diagnostics, by files hit\n");
+        let total = diag.len();
         let mut diag: Vec<_> = diag.into_iter().collect();
         diag.sort_by_key(|(_, f)| std::cmp::Reverse(f.len()));
-        for (d, f) in diag {
+        for (d, f) in diag.iter().take(MAX_DIAG_LINES) {
             println!("- {d} ({} files)", f.len());
         }
+        if total > MAX_DIAG_LINES {
+            println!("- … and {} more", total - MAX_DIAG_LINES);
+        }
     }
-    items
+}
+
+/// An allow list: `file TAB kind TAB path TAB status` lines.
+fn read_allow(path: &str) -> Result<BTreeSet<[String; 4]>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = BTreeSet::new();
+    for line in text.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [file, kind, at, status] = parts.as_slice() else {
+            return Err(format!(
+                "{path}: not `file TAB kind TAB path TAB status`: {line}"
+            ));
+        };
+        out.insert([
+            (*file).into(),
+            (*kind).into(),
+            (*at).into(),
+            (*status).into(),
+        ]);
+    }
+    Ok(out)
+}
+
+fn write_allow(path: &str, items: &[Item]) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    writeln!(
+        out,
+        "# The items examples/measure.rs may find not ok: file, kind, path, status.\n\
+         # Made with --write-allow; a line no longer needed is named by a run."
+    )?;
+    for i in items.iter().filter(|i| !fine(&i.status)) {
+        writeln!(out, "{}\t{}\t{}\t{}", i.file, i.kind, i.path, i.status)?;
+    }
+    out.flush()
+}
+
+/// Whether the run passes: against the allow list if given, else with no
+/// item that panicked, crashed, timed out or ran out of memory.
+fn verdict(items: &[Item], allow: Option<&BTreeSet<[String; 4]>>) -> bool {
+    let bugs = items
         .iter()
-        .any(|i| matches!(i.status.as_str(), "panicked" | "crashed"))
+        .filter(|i| matches!(i.status.as_str(), "panicked" | "crashed"))
+        .count();
+    let Some(allow) = allow else {
+        let stopped = items
+            .iter()
+            .filter(|i| matches!(i.status.as_str(), "timeout" | "memory"))
+            .count();
+        if bugs + stopped > 0 {
+            println!(
+                "\nFAILED: {bugs} items panicked or crashed, {stopped} timed out or ran out of memory"
+            );
+        }
+        return bugs + stopped == 0;
+    };
+    let mut seen = BTreeSet::new();
+    let mut worse = Vec::new();
+    for i in items.iter().filter(|i| !fine(&i.status)) {
+        let key = [
+            i.file.clone(),
+            i.kind.clone(),
+            i.path.clone(),
+            i.status.clone(),
+        ];
+        if allow.contains(&key) {
+            seen.insert(key);
+        } else {
+            worse.push(i);
+        }
+    }
+    if !worse.is_empty() {
+        println!("\n## WORSE than the list allows: {} items\n", worse.len());
+        for i in &worse {
+            println!(
+                "- {}\t{}\t{}\t{}: {}",
+                i.file, i.kind, i.path, i.status, i.detail
+            );
+        }
+    }
+    let better: Vec<_> = allow.difference(&seen).collect();
+    if !better.is_empty() {
+        println!("\n## Better than the list allows: remove these lines\n");
+        for [file, kind, at, status] in &better {
+            println!("{file}\t{kind}\t{at}\t{status}");
+        }
+    }
+    if bugs > 0 {
+        println!("\nFAILED: {bugs} items panicked or crashed (never allowed)");
+    }
+    worse.is_empty() && bugs == 0
+}
+
+/// The arguments of a run.
+#[derive(Default)]
+struct Args {
+    out: Option<String>,
+    allow: Option<String>,
+    write_allow: Option<String>,
+    paths: Vec<PathBuf>,
+}
+
+fn parse(args: Vec<String>) -> Result<Args, String> {
+    let mut a = Args::default();
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--out" => a.out = Some(value()?),
+            "--allow" => a.allow = Some(value()?),
+            "--write-allow" => a.write_allow = Some(value()?),
+            _ => a.paths.push(PathBuf::from(arg)),
+        }
+    }
+    if a.paths.is_empty() {
+        return Err("usage: measure [--out FILE] [--allow FILE] [--write-allow FILE] PATH…".into());
+    }
+    Ok(a)
+}
+
+/// The files to read, each with the name it is shown by.
+fn files_of(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    for p in paths {
+        let prefix = if paths.len() > 1 {
+            p.file_name()
+                .map(|n| format!("{}/", n.to_string_lossy()))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if p.is_dir() {
+            let mut found = Vec::new();
+            root_files(p, &mut found);
+            for f in found {
+                let rel = f
+                    .strip_prefix(p)
+                    .unwrap_or(&f)
+                    .to_string_lossy()
+                    .into_owned();
+                files.push((f, format!("{prefix}{rel}")));
+            }
+        } else {
+            // Named: read whatever its name.
+            let name = p
+                .file_name()
+                .map_or_else(|| p.display().to_string(), |s| s.to_string_lossy().into());
+            files.push((p.clone(), name));
+        }
+    }
+    files
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [flag, path] = args.as_slice()
+    if let [flag, path, skip] = args.as_slice()
         && flag == "--one"
     {
-        // Panics are caught and reported per item: not printed as well.
-        std::panic::set_hook(Box::new(|_| {}));
-        child(path);
+        // Panics are caught and reported per item, with where they were.
+        std::panic::set_hook(Box::new(|info| {
+            if let (Ok(mut at), Some(l)) = (PANIC_AT.lock(), info.location()) {
+                *at = Some(format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            }
+        }));
+        child(path, skip.parse().unwrap_or(0));
         return ExitCode::SUCCESS;
     }
-    let mut out_path = None;
-    let mut paths = Vec::new();
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        if a == "--out" {
-            out_path = it.next();
-        } else {
-            paths.push(PathBuf::from(a));
+    let args = match parse(args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
         }
-    }
-    if paths.is_empty() {
-        eprintln!("usage: measure [--out FILE] PATH…");
+    };
+    let files = files_of(&args.paths);
+    if files.is_empty() {
+        eprintln!("no .root file found");
         return ExitCode::FAILURE;
     }
-    let mut files = Vec::new();
-    for p in &paths {
-        root_files(p, &mut files);
-    }
+    let allow = match args.allow.as_deref().map(read_allow).transpose() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -658,29 +1177,23 @@ fn main() -> ExitCode {
     };
     let timeout = Duration::from_secs(env_u64("MEASURE_TIMEOUT", 300));
     let mem_mb = env_u64("MEASURE_MEM_MB", 3000);
-    let mut out = match out_path.map(|p| std::fs::File::create(&p).map_err(|e| format!("{p}: {e}")))
-    {
-        None => None,
-        Some(Ok(f)) => Some(std::io::BufWriter::new(f)),
-        Some(Err(e)) => {
-            eprintln!("{e}");
+    let mut out = match args.out.as_deref().map(std::fs::File::create).transpose() {
+        Ok(f) => f.map(std::io::BufWriter::new),
+        Err(e) => {
+            eprintln!("{}: {e}", args.out.unwrap_or_default());
             return ExitCode::FAILURE;
         }
     };
     let mut items = Vec::new();
-    for (n, f) in files.iter().enumerate() {
-        let shown = f
-            .file_name()
-            .map_or_else(|| f.display().to_string(), |s| s.to_string_lossy().into());
-        let start = Instant::now();
-        let got = measure(&exe, f, &shown, timeout, mem_mb);
-        let bad = got.iter().filter(|i| i.status != "ok").count();
+    for (n, (f, shown)) in files.iter().enumerate() {
+        let got = measure(&exe, f, shown, timeout, mem_mb);
+        let bad = got.iter().filter(|i| !fine(&i.status)).count();
+        let run = got.last().map(|i| i.detail.as_str()).unwrap_or_default();
         eprintln!(
-            "[{}/{}] {shown}: {} items, {bad} not ok, {:.1}s",
+            "[{}/{}] {shown}: {} items, {bad} not ok, {run}",
             n + 1,
             files.len(),
-            got.len(),
-            start.elapsed().as_secs_f64()
+            got.len() - 1,
         );
         if let Some(out) = &mut out {
             for i in &got {
@@ -694,9 +1207,16 @@ fn main() -> ExitCode {
         }
         items.extend(got);
     }
-    if summary(&items, files.len()) {
-        ExitCode::FAILURE
-    } else {
+    summary(&items, files.len());
+    if let Some(path) = &args.write_allow
+        && let Err(e) = write_allow(path, &items)
+    {
+        eprintln!("{path}: {e}");
+        return ExitCode::FAILURE;
+    }
+    if verdict(&items, allow.as_ref()) {
         ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

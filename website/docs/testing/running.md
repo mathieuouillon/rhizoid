@@ -49,6 +49,33 @@ export RHIZOID_CORPUS_ENTRIES=20     # what uproot reads of every branch is held
 cargo test --release -p rhizoid-io --features http,xrootd --test corpus
 ```
 
+## Everything in every test file
+
+`examples/measure.rs` reads all there is in local files: every key, as a
+`Value` where no typed reader applies, every branch of every tree and every
+field of every RNTuple, in full, each file in a process of its own. It
+says, item by item, what is refused, kept undecoded, skipped (switched off),
+or panicked, crashed, ran past its time or its memory; with `--allow`, it
+fails on an item not ok that the list does not name, and names the listed
+ones now read. The nightly runs it over the whole scikit-hep-testdata
+corpus against `tools/measure-allow.tsv`:
+
+```bash
+pip install scikit-hep-testdata==0.6.9           # the version the list was made from
+python3 tests/cross/fetch_corpus.py everything --all   # every file, about 330 MB
+cargo build --release -p rhizoid-io --example measure
+target/release/examples/measure --out measure.tsv \
+    --allow tools/measure-allow.tsv everything
+```
+
+`--write-allow FILE` writes the list of this run's items not ok. The
+limits of each file's process:
+
+| Variable | Default | What |
+|---|---|---|
+| `MEASURE_TIMEOUT` | `300` | seconds a file may take |
+| `MEASURE_MEM_MB` | `3000` | MB of resident memory a file may use |
+
 ## One thing
 
 ```bash
