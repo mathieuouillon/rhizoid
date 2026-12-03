@@ -229,7 +229,7 @@ impl<'s> Encoder<'s> {
     /// it was built from, and marks it written.
     fn lookup<'o>(&mut self, name: &str, chain: &[&'o DynObject]) -> Option<&'o Value> {
         chain.iter().find_map(|o| {
-            let i = o.own_members().iter().position(|(n, _)| n == name)?;
+            let i = o.own_members().iter().position(|(n, _)| &**n == name)?;
             self.consumed.insert((ptr::from_ref(*o).addr(), i));
             o.own_members().get(i).map(|(_, v)| v)
         })
