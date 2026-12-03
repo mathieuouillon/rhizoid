@@ -450,7 +450,7 @@ fn scan(
             tree.branches()
                 .iter()
                 .filter(|b| b.field_type().is_ok())
-                .filter(|b| tree.is_empty() || !b.holds_no_entries())
+                .filter(|b| !tree.holds_none_of(b))
                 .map(|b| b.unique_name().to_owned())
                 .collect()
         } else {

@@ -36,11 +36,13 @@ data. A `Tree` is cheap to clone and can be shared between threads.
 gives an `Unsupported` error there, and the other branches are unaffected.
 `tree.readable_branches()` lists every one that does read, sub-branches
 included. It leaves out the branches that hold none of the tree's entries
-(`branch.holds_no_entries()`): switched off when the tree was copied, or
+(`tree.holds_none_of(branch)`): switched off when the tree was copied, or
 added after it was filled. Read alone, such a branch gives only an empty
 selection, and says why any other is refused; in an object read whole, its
 member is left out, with a diagnostic, as ROOT reads nothing into it.
-`merge` refuses such a tree.
+`merge` refuses such a tree. A chain reads each file's tree as it is: a
+branch on in one file and off in another is refused at the file where it
+is off, saying why.
 
 ## One branch, typed
 

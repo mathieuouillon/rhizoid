@@ -6,8 +6,9 @@
 //! (i, j + 0.5, i j)) whose `v.fZ` is off; `both`, a split `Both` (bases
 //! `Left` and `Right`, member `fB`) whose base `Left` is off.
 
-use rhizoid_io::columnar::Column;
-use rhizoid_io::{DynObject, ErrorKind, File, Value};
+use rhizoid_io::columnar::{Column, Jagged};
+
+use rhizoid_io::{Chain, DynObject, ErrorKind, File, Value};
 
 const FIXTURE: &[u8] = include_bytes!("data/root_switched_off.root");
 
@@ -123,6 +124,23 @@ fn branches_of_no_entries_read_only_empty() {
         );
     };
     refused(tree.read("v.fZ", 0..1).expect_err("entries it has not"));
+    // The empty tail of the tree's entries reads, as an empty range does.
+    assert!(tree.read("v.fZ", 5..).expect("empty").is_empty());
+    assert!(tree.read("v.fZ", 6..).is_err());
+    // Read with others, the check at the read itself.
+    let read = tree.read_columns::<(Jagged<f64>,)>(["v.fZ"], 0..2);
+    refused(read.map(|_| ()).expect_err("refused"));
+    // Rows, at the first one read.
+    let mut rows = tree.rows_of::<(Vec<f64>,)>(["v.fZ"]).expect("rows");
+    let first = rows.next().expect("a row");
+    refused(first.map(|_| ()).expect_err("refused"));
+    // In a chain, at the file where it is off.
+    let dir = Dir::new("chain");
+    let path = dir.0.join("copy.root");
+    std::fs::write(&path, FIXTURE).expect("file");
+    let chain = Chain::open([&path], "copy").expect("chain");
+    let built = chain.reader().projection(["v.fZ"]).build();
+    refused(built.map(|_| ()).expect_err("refused"));
     refused(
         tree.reader()
             .projection(["v.fZ"])
@@ -158,13 +176,29 @@ fn branches_of_no_entries_read_only_empty() {
 /// entries nowhere.
 #[test]
 fn trees_with_branches_of_no_entries_are_not_merged() {
-    let dir = std::env::temp_dir().join(format!("rhizoid-switched-off-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
-    let path = dir.join("in.root");
+    let dir = Dir::new("merge");
+    let path = dir.0.join("in.root");
     std::fs::write(&path, FIXTURE).expect("file");
-    let to = dir.join("out.root");
+    let to = dir.0.join("out.root");
     let merged = rhizoid_io::merge([&path, &path], &to);
     assert_eq!(merged.err().map(|e| e.kind()), Some(ErrorKind::Unsupported));
     assert!(!to.exists());
-    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A folder of its own, removed after.
+struct Dir(std::path::PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("rhizoid-switched-off-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        Self(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
 }

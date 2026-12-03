@@ -224,6 +224,20 @@ fn files() -> Vec<PathBuf> {
     out
 }
 
+/// The 1-byte members of uproot-issue327's split collections.
+const UCHAR_327: [&str; 10] = [
+    "fTracks.fCharge",
+    "fTracks.fITSSharedClusterMap",
+    "fTracks.fITSclusterMap",
+    "fTracks.fTPCClusterMap",
+    "fTracks.fTPCCrossedRows",
+    "fTracks.fTPCNcls",
+    "fTracks.fTPCNclsF",
+    "fTracks.fTPCNclsShared",
+    "fTracks.fTPCsignalN",
+    "fTracks2.fCharge",
+];
+
 /// Compares our reading of one branch with ROOT's, into `tally`.
 fn compare(
     tally: &mut Tally,
@@ -233,12 +247,26 @@ fn compare(
     branch: &str,
     r: &Root,
 ) {
-    // Made after its tree was filled (`tests/gaps.rs`): ROOT has an error, and
-    // the values it read last. And what it needs a dictionary for, and misreads
-    // without (`tests/odd.rs`).
+    // A branch that holds none of its tree's entries (switched off when the
+    // tree was copied, `tests/switched_off.rs`, or added after it was
+    // filled, `tests/gaps.rs`): ROOT reads nothing of it, or has an error and
+    // the values it read last; we read only an empty selection of it. And
+    // what ROOT needs a dictionary for, and misreads without (`tests/odd.rs`).
+    let holds_none = file
+        .as_ref()
+        .ok()
+        .and_then(|f| f.tree(tree).ok())
+        .is_some_and(|t| t.find_branch(branch).is_some_and(|b| t.holds_none_of(b)));
     let why = match (name, tree, branch) {
-        ("root_gaps.root", "gap", "late") => Some("entries in no basket"),
+        _ if holds_none => Some("branches that hold none of their tree's entries"),
         ("root_odd_objects.root", "pointers", _) => Some("arrays behind pointers"),
+        // 1-byte members of ALICE's split `TClonesArray`s, without their
+        // dictionary: ROOT's readings of the whole tree disagree with its
+        // own `Draw` entry by entry, which ours and uproot's match
+        // (`fTracks.fTPCNcls`: 187479, as ours, against 47809).
+        ("uproot-issue327.root", "DstTree", b) if UCHAR_327.contains(&b) => {
+            Some("1-byte members of a split TClonesArray, which ROOT misreads whole")
+        }
         ("root_unread.root", "boxes_split", "fVectors[2]" | "fArrayOfVectors[2]") => {
             Some("arrays of collections")
         }

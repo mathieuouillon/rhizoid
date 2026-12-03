@@ -331,3 +331,14 @@ fn listings_say_how_columns_read() {
     let x = line("var._2.x").expect("var._2.x");
     assert!(x.ends_with("Jagged<f32>"), "{x}");
 }
+
+/// `scan` of every top-level branch leaves out those that hold none of the
+/// tree's entries (switched off when it was copied); named, one is refused.
+#[test]
+fn scan_leaves_out_branches_switched_off() {
+    let copy = data("root_switched_off.root");
+    let scan = ok(&["scan", &format!("{copy}:copy"), "-n", "2"]);
+    assert!(scan.contains("both"), "{scan}");
+    let off = fails(&["scan", &format!("{copy}:copy"), "-b", "v.fZ"]);
+    assert!(off.contains("none of the tree's 5 entries"), "{off}");
+}

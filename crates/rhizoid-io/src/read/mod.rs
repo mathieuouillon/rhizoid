@@ -681,13 +681,13 @@ impl Readable for Tree {
             let held: Vec<&Branch> = all
                 .iter()
                 .copied()
-                .filter(|m| !self.holds_none_of_its(m))
+                .filter(|m| !self.holds_none_of(m))
                 .collect();
             if held.is_empty() && !all.is_empty() {
                 return Err(self.none_held(b));
             }
             held
-        } else if self.holds_none_of_its(b) {
+        } else if self.holds_none_of(b) {
             return Err(self.none_held(b));
         } else {
             vec![b]
