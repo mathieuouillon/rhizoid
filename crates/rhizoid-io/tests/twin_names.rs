@@ -63,10 +63,19 @@ fn every_branch_has_a_name_of_its_own() {
     assert_eq!(named("a/TObject/fUniqueID"), "fUniqueID");
     assert_eq!(named("b/TObject/fUniqueID"), "b/TObject/fUniqueID");
     assert_eq!(named("c/fIn/fIn.fV"), "fIn.fV");
-    assert_eq!(tree.find_branch("/b/fN").expect("/b/fN").path(), "b/fN");
+    assert_eq!(named("e/TwinBase/fN"), "e/TwinBase/fN");
+    assert_eq!(named("h/fHits/fHits.fW"), "h/fHits/fHits.fW");
     // A name is the first found among a branch's sub-branches before
     // theirs, top level first, as uproot finds it.
-    assert_eq!(tree.find_branch("fX").expect("fX").path(), "a/fX");
+    let path = |name: &str| tree.find_branch(name).map(|b| b.path().to_owned());
+    assert_eq!(path("fX").as_deref(), Some("a/fX"));
+    // Names joined by `/` are found one in the other at any depth, as
+    // uproot's; one after a leading `/` at the top level alone.
+    assert_eq!(path("/b/fN").as_deref(), Some("b/fN"));
+    assert_eq!(path("c/fIn.fV").as_deref(), Some("c/fIn/fIn.fV"));
+    assert_eq!(path("e/fN").as_deref(), Some("e/TwinBase/fN"));
+    assert_eq!(path("/b").as_deref(), Some("b"));
+    assert_eq!(path("/fX"), None);
     assert!(tree.to_string().contains("b/fV"), "{tree}");
     assert!(tree.find_branch("b/nothing").is_none());
 }
@@ -101,6 +110,53 @@ fn twins_read_their_own_values() {
         floats(&tree, "c/fIn/fIn.fV"),
         [vec![200.0], vec![201.0], vec![202.0], vec![203.0]]
     );
+    // Counted by the `fN` of their base class's branch, by what ROOT refers
+    // to (`fLeafCount`): `e`'s by its own.
+    assert_eq!(
+        floats(&tree, "fV"),
+        [vec![], vec![1.0], vec![2.0, 2.5], vec![3.0, 3.5, 4.0]]
+    );
+    assert_eq!(
+        floats(&tree, "d/fV"),
+        [vec![], vec![10.0], vec![20.0, 21.0], vec![30.0, 31.0, 32.0]]
+    );
+    assert_eq!(
+        floats(&tree, "e/fV"),
+        [vec![50.0, 51.0, 52.0], vec![51.0, 52.0], vec![52.0], vec![]]
+    );
+    // The arrays of a split collection's items, counted by their items'
+    // `fN` (`fBranchCount2`): hit k of entry e of `g` has k values from
+    // 1000 e; `h` has one hit of 2 values from -e.
+    let items = |name: &str| -> Vec<Vec<Vec<f64>>> {
+        tree.column::<Value>(name)
+            .expect(name)
+            .read(..)
+            .expect(name)
+            .iter()
+            .map(|entry| entry.as_list().expect("hits").iter().map(numbers).collect())
+            .collect()
+    };
+    let g: Vec<Vec<Vec<f64>>> = (0..4)
+        .map(|e| {
+            (0..e)
+                .map(|k| (0..k).map(|i| f64::from(1000 * e + i)).collect())
+                .collect()
+        })
+        .collect();
+    assert_eq!(items("g/fHits/fHits.fW"), g);
+    let h: Vec<Vec<Vec<f64>>> = (0..4)
+        .map(|e| vec![vec![f64::from(-e), f64::from(1 - e)]])
+        .collect();
+    assert_eq!(items("h/fHits/fHits.fW"), h);
+}
+
+/// An item's numbers, as a value holds an array of them.
+fn numbers(v: &Value) -> Vec<f64> {
+    match v {
+        Value::Array(Scalars::F32(a)) => a.iter().map(|&x| f64::from(x)).collect(),
+        Value::List(items) => items.iter().filter_map(Value::as_f64).collect(),
+        other => unreachable!("not floats: {other:?}"),
+    }
 }
 
 #[test]
@@ -119,6 +175,17 @@ fn twins_read_through_rows_readers_and_objects() {
         .build()
         .expect("reader");
     assert_eq!(reader.columns(), ["b/fX", "c/fX"]);
+    let mut seen = 0;
+    for batch in reader {
+        let batch = batch.expect("batch");
+        assert_eq!(
+            batch.get::<i32>("b/fX").expect("b/fX"),
+            [100, 101, 102, 103]
+        );
+        assert_eq!(batch.get::<i32>("c/fX").expect("c/fX"), [0, -1, -2, -3]);
+        seen += 1;
+    }
+    assert_eq!(seen, 1);
     // Every branch is a column of a reader of them all.
     let every = tree.reader().build().expect("reader");
     assert!(every.columns().iter().any(|c| c == "b/TObject/fBits"));
@@ -135,4 +202,46 @@ fn twins_read_through_rows_readers_and_objects() {
         inner.and_then(|o| o.get("fX")).and_then(Value::as_i64),
         Some(202)
     );
+}
+
+/// Our paths are uproot's keys, and a name finds the branch uproot's does.
+#[test]
+fn paths_are_uproots() {
+    let Ok(python) = std::env::var("RHIZOID_ORACLE_PYTHON") else {
+        return;
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_twin_names.root");
+    let script = "import sys, uproot\n\
+                  t = uproot.open(sys.argv[1])['t']\n\
+                  print('\\n'.join(t.keys(recursive=True, full_paths=True)))\n\
+                  for n in sys.argv[2:]:\n    \
+                      b = t[n]\n    \
+                      print('=' + n + '\\t' + next(k for k, v in t.iteritems(recursive=True, full_paths=True) if v is b))\n";
+    let names = ["fX", "fN", "fV", "fUniqueID", "c/fIn.fV", "e/fN"];
+    let out = std::process::Command::new(python)
+        .args(["-c", script])
+        .arg(&path)
+        .args(names)
+        .output()
+        .expect("run uproot");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = String::from_utf8(out.stdout).expect("utf-8");
+    let (found, keys): (Vec<&str>, Vec<&str>) = out.lines().partition(|l| l.starts_with('='));
+    let tree = tree();
+    let mut ours = Vec::new();
+    all(tree.branches(), &mut ours);
+    let ours: Vec<&str> = ours.iter().map(|b| b.path()).collect();
+    assert_eq!(ours, keys);
+    for line in found {
+        let (name, theirs) = line[1..].split_once('\t').expect("a pair");
+        assert_eq!(
+            tree.find_branch(name).map(Branch::path),
+            Some(theirs),
+            "{name}"
+        );
+    }
 }

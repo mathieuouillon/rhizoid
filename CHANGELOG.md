@@ -28,6 +28,9 @@ All notable changes, per release.
   `MaxKeySize`, 1 GiB by default). A larger page or envelope is written in
   several keys, as ROOT writes them, and a larger cluster in several blobs:
   one of more than 1 GiB once compressed was refused.
+- `Branch::path`: a branch's path from the tree, its parents' names and its
+  own joined by `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
+  `Tree::find_branch`, `column` and `read` take a path too.
 
 ### Performance
 
@@ -44,15 +47,16 @@ All notable changes, per release.
 
 ### Fixes
 
-- Every branch reads, when several have one name (the `TObject`,
-  `fUniqueID` and `fBits` of each split object of a branch named without
-  a trailing dot, ATLAS metadata's `m_folderName`): each but the first
-  reads by its path, as uproot names it (`ChannelSet/BLM1/TObject`), and
-  any branch reads by its path (`Branch::path`). A name reads the first
-  found as uproot finds it; the count of an array, or of a leaf, is its
-  nearest sibling's.
 Reading:
 
+- Of branches of one name (the `TObject`, `fUniqueID` and `fBits` of each
+  split object in a branch named without a trailing dot, ATLAS metadata's
+  `m_folderName`), only the first read. Each reads: the first by its name,
+  each other by its path, as uproot names it (`ChannelSet/BLM1/TObject`),
+  or, of siblings of one name, by its class (`hits.BitsHit::fBits`). A name
+  is the first found as uproot finds it. An array's counts, and a counted
+  leaf's, are those ROOT refers to (`fBranchCount2`, `fLeafCount`), not the
+  first branch of their name.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

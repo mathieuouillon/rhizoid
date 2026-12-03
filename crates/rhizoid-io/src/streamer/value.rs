@@ -20,6 +20,19 @@ pub struct DynObject {
     bases: Vec<DynObject>,
     members: Vec<(String, Value)>,
     source: Source,
+    at: Position,
+}
+
+/// Where in its key's buffer an object was read, which a reference to it
+/// names: copies made of references keep it, so that what refers to what
+/// can be told (a leaf's `fLeafCount`). Not part of the object's value.
+#[derive(Clone, Copy, Default)]
+struct Position(Option<u32>);
+
+impl PartialEq for Position {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The class descriptions of the file an object was read from: writing it
@@ -66,6 +79,7 @@ impl DynObject {
             bases: Vec::new(),
             members: Vec::new(),
             source: Source::default(),
+            at: Position::default(),
         }
     }
 
@@ -192,6 +206,16 @@ impl DynObject {
     /// Makes room for members.
     pub(crate) fn reserve_members(&mut self, n: usize) {
         self.members.reserve_exact(n);
+    }
+
+    /// Where in its key's buffer it was read, as a reference to it names
+    /// it; `None` if it was not read from one.
+    pub(crate) fn position(&self) -> Option<u32> {
+        self.at.0
+    }
+
+    pub(crate) fn set_position(&mut self, at: u32) {
+        self.at = Position(Some(at));
     }
 
     pub(crate) fn push_member(&mut self, name: impl Into<String>, value: Value) {

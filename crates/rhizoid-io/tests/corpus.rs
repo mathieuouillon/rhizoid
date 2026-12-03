@@ -108,6 +108,8 @@ struct Tally {
     loose: usize,
     groups: usize,
     unsupported: usize,
+    /// Branches uproot does not list, read without error.
+    unlisted: usize,
     differs: Vec<String>,
     unsupported_why: BTreeMap<String, usize>,
     /// Files uproot cannot read at all: nothing of them is compared.
@@ -204,6 +206,42 @@ enum Outcome {
     Group,
     Unsupported(String),
     Differs(String),
+}
+
+/// A branch uproot does not list: we must still read it.
+fn unlisted(tree: &Tree, tname: &str, b: &Branch, t: &mut Tally) {
+    let failed = b.field_type().is_ok()
+        && !b.is_group()
+        && tree
+            .read(b.unique_name(), 0..entry_stop().min(b.len()))
+            .is_err();
+    if failed {
+        t.differs.push(format!(
+            "{tname}:{}: read failed (uproot does not list it)",
+            b.path()
+        ));
+    } else {
+        t.unlisted += 1;
+    }
+}
+
+/// The keys uproot lists of tree `tname` that are no path of ours (`all`),
+/// but for paths two of ours have: a path that drifts from uproot's would
+/// otherwise go uncompared.
+fn unmatched_keys(
+    theirs: &Readings,
+    tname: &str,
+    all: &[&Branch],
+    alike: &HashSet<&str>,
+) -> Vec<String> {
+    let ours: HashSet<&str> = all.iter().map(|b| b.path()).collect();
+    let mut out: Vec<String> = theirs
+        .keys()
+        .filter(|(t, p)| t == tname && !ours.contains(p.as_str()) && !alike.contains(p.as_str()))
+        .map(|(_, p)| format!("{tname}:{p}: uproot lists it; no branch of ours has its path"))
+        .collect();
+    out.sort();
+    out
 }
 
 /// The paths two branches have: uproot keys branches by path, so two
@@ -428,24 +466,15 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
             walk(b, &mut all);
         }
         let alike = alike_paths(&all);
+        t.differs
+            .extend(unmatched_keys(&theirs, tname, &all, &alike));
         for b in all {
             branches += 1;
             if alike.contains(b.path()) {
                 continue;
             }
             let Some((counts, values)) = theirs.get(&(tname.clone(), b.path().to_owned())) else {
-                // uproot does not list it: we must still read it.
-                let read = b.field_type().is_ok()
-                    && !b.is_group()
-                    && tree
-                        .read(b.unique_name(), 0..entry_stop().min(b.len()))
-                        .is_err();
-                if read {
-                    t.differs.push(format!(
-                        "{tname}:{}: read failed (uproot does not list it)",
-                        b.name()
-                    ));
-                }
+                unlisted(&tree, tname, b, &mut t);
                 continue;
             };
             if let Some(why) = uproot_misreads(&fname, b) {
@@ -488,6 +517,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
     total.loose += t.loose;
     total.groups += t.groups;
     total.unsupported += t.unsupported;
+    total.unlisted += t.unlisted;
     total
         .differs
         .extend(t.differs.into_iter().map(|d| format!("{fname}: {d}")));
@@ -509,12 +539,13 @@ fn render(rows: &[String], total: &Tally) -> String {
     }
     let _ = writeln!(
         report,
-        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them, or gives only their counts; {} of the matches are collections of nested items, matched as sets of leaves, as uproot orders them otherwise).\n",
+        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them, or gives only their counts; {} that uproot does not list are read without error; {} of the matches are collections of nested items, matched as sets of leaves, as uproot orders them otherwise).\n",
         total.matched,
         total.unsupported,
         total.differs.len(),
         total.groups,
         total.unverified,
+        total.unlisted,
         total.loose
     );
     if !total.uproot_failed.is_empty() {
