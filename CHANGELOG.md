@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- A recovered file (unclosed, or truncated) listed its `StreamerInfo`
+  record as a key and left its class descriptions unread. As ROOT does, it
+  takes them from the last such record, which is no longer a key.
 - Files written by Geant4's g4tools were refused: their `StreamerInfo`
   list, a `TList` of version 4, has an option after each entry, and their
   trees, of ROOT 3's layout, count in doubles. They read.

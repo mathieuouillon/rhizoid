@@ -58,7 +58,9 @@ The records of a file tile it exactly. That makes three things possible:
 
 - **`check`** walks from `fBEGIN` by `Nbytes` and must land on `fEND`.
 - **Recovery** rebuilds the key list of an unclosed file by walking it, keeping the
-  records whose parent is the root directory.
+  records whose parent is the root directory, but for bookkeeping: the last
+  `StreamerInfo` record is where the class descriptions are, as in
+  `TFile::Recover`, not a key.
 - **Free space** is either a record with a negative length or an entry of the free
   list without a marker (which uproot leaves). The walker understands both.
 

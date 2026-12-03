@@ -277,7 +277,9 @@ the file is sound.
 ## Files that were not closed
 
 A job that was killed leaves a file without a key list. Like ROOT, rhizoid
-recovers it by walking the records, and says so:
+recovers it by walking the records, and says so. The last record named
+`StreamerInfo` holds the class descriptions, which the header of such a file
+may not name: it is read for them, and is not listed as a key.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
