@@ -176,7 +176,14 @@ pub(crate) struct Decoder<'s> {
     pid_offset: u16,
     /// The names of the classes and members decoded, each held once: the
     /// objects of a class share them.
-    names: HashSet<Arc<str>>,
+    names: Names<'s>,
+}
+
+/// The names a decoder shares among its objects: its own, or those of a
+/// whole read, entry after entry.
+enum Names<'s> {
+    Own(HashSet<Arc<str>>),
+    Shared(&'s mut HashSet<Arc<str>>),
 }
 
 /// Where a watched array was read from.
@@ -210,17 +217,28 @@ impl<'s> Decoder<'s> {
             watch: None,
             watched: Vec::new(),
             pid_offset: 0,
-            names: HashSet::new(),
+            names: Names::Own(HashSet::new()),
         }
+    }
+
+    /// The same decoder, sharing the names in `names` with other decoders
+    /// of the same read.
+    pub(crate) fn sharing_names(mut self, names: &'s mut HashSet<Arc<str>>) -> Self {
+        self.names = Names::Shared(names);
+        self
     }
 
     /// A class or member name, shared with the objects decoded before.
     fn name(&mut self, name: &str) -> Arc<str> {
-        if let Some(n) = self.names.get(name) {
+        let names = match &mut self.names {
+            Names::Own(names) => names,
+            Names::Shared(names) => &mut **names,
+        };
+        if let Some(n) = names.get(name) {
             return Arc::clone(n);
         }
         let n: Arc<str> = Arc::from(name);
-        self.names.insert(Arc::clone(&n));
+        names.insert(Arc::clone(&n));
         n
     }
 
@@ -955,13 +973,17 @@ impl<'s> Decoder<'s> {
             n.saturating_mul(size_of::<DynObject>().saturating_add(class.len())),
         )?;
         // Each object has room for just its parts: grown one by one, a
-        // part's `Vec` would take room for four.
+        // part's `Vec` would take room for four. The parts are the file's
+        // to say: no more room than the bytes left could fill, a part of
+        // each object a byte.
+        let room = r.remaining() / n.max(1);
         let bases = info
             .elements()
             .iter()
             .filter(|el| matches!(el.kind(), ElementKind::Base { .. }))
             .count();
         let members = info.elements().len() - bases;
+        let (bases, members) = (bases.min(room), members.min(room));
         let shared = self.name(class);
         let mut objects: Vec<DynObject> = (0..n)
             .map(|_| {
@@ -2354,6 +2376,30 @@ mod tests {
         for ((m, _), (n, _)) in a.own_members().iter().zip(b.own_members()) {
             assert!(Arc::ptr_eq(m, n), "{m}");
         }
+        // Room for just their parts.
+        assert_eq!(a.capacities(), (0, 2));
+    }
+
+    /// The room objects read member by member are given is what the bytes
+    /// left could fill: a class of many members, said to have many objects
+    /// in a few bytes, takes no more.
+    #[test]
+    fn room_for_parts_is_what_the_bytes_bear() {
+        let elements = (0..100_000)
+            .map(|i| StreamerElement::new_scalar(&format!("f{i}"), Scalar::I32))
+            .collect();
+        let info = StreamerInfo::new_class(9, "Wide", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        // 100 000 objects of 100 000 members: 720 GB of room, unbounded.
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 1];
+        bytes.extend_from_slice(&100_000_i32.to_be_bytes());
+        bytes.extend_from_slice(&[0; 8]);
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let e = d
+            .value_of_type(&mut RBuffer::new(&bytes, 0), "vector<Wide>", true)
+            .expect_err("too short");
+        assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
 
     /// A collection streamed member by member, of a class the file does not

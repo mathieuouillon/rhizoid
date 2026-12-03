@@ -1455,6 +1455,7 @@ impl Tree {
                 counts: VecDeque::new(),
                 outside: HashMap::new(),
                 left: self.file.read_budget(),
+                names: HashSet::new(),
             };
             self.counts_for(branch, runs, &mut cx)?;
             let mut out = Builder::new(&interp, &branch.codec, cx);
@@ -1865,6 +1866,9 @@ struct DecodeCx {
     outside: HashMap<String, VecDeque<usize>>,
     /// The bytes the read may still decode to.
     left: u64,
+    /// The names of classes and members, shared by the objects of all the
+    /// entries.
+    names: HashSet<Arc<str>>,
 }
 
 impl DecodeCx {
@@ -2527,7 +2531,9 @@ fn decode_entry(
     let origin = u32::try_from(basket.key_len + basket.entry_start(e)?)
         .map_err(|_| Error::malformed("basket too large"))?;
     let mut reader = RBuffer::new(bytes, origin);
-    let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch).within(cx.left);
+    let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch)
+        .within(cx.left)
+        .sharing_names(&mut cx.names);
     // Some writers store nothing for a member (an empty entry).
     if bytes.is_empty()
         && matches!(
@@ -3080,6 +3086,7 @@ mod tests {
             counts: VecDeque::new(),
             outside: HashMap::new(),
             left: 1000,
+            names: HashSet::new(),
         };
         let codec = Codec::Elements {
             item: "string".to_owned(),
@@ -3155,6 +3162,7 @@ mod tests {
             counts: VecDeque::new(),
             outside: HashMap::new(),
             left: 1000,
+            names: HashSet::new(),
         };
         let mut entry = |class: &str, data: &[u8]| {
             let basket = basket::Basket {

@@ -62,6 +62,11 @@ A `std::vector<Hit>` may be stored *object-wise* (a `Hit`, a `Hit`, …) or
 *member-wise* (every `fId`, then every `fE`, …), marked by a bit of the version. Both
 are read; split branches are the same idea one level up.
 
+Such collections are where objects are many: a million items of a class with three
+bases are four million objects. The objects of a class share its name and their
+members' names (one copy each a read, entry after entry), and an object read member by
+member has room for just its parts.
+
 ## References
 
 An object seen before is stored as a reference. rhizoid's values are trees, so a

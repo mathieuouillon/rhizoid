@@ -21,24 +21,35 @@ pub struct DynObject {
     version: i16,
     bases: Vec<DynObject>,
     members: Vec<(Arc<str>, Value)>,
-    source: Source,
+    source: Bookkeeping,
 }
 
 /// The class descriptions of the file an object was read from: writing it
 /// back uses them, so classes the crate does not describe itself (a fitted
 /// `TF1`) are written as the file had them; or why a class of the program
 /// has none. Not part of the object's value.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 enum Source {
-    #[default]
     None,
     Set(Arc<StreamerSet>),
     Undescribed(Arc<str>),
 }
 
-impl PartialEq for Source {
+/// What an object keeps beside its value, boxed: most objects (those inside
+/// others) have none, and decoded objects are many. Other bookkeeping is
+/// to join it here.
+#[derive(Clone, Default)]
+struct Bookkeeping(Option<Box<Source>>);
+
+impl PartialEq for Bookkeeping {
     fn eq(&self, _: &Self) -> bool {
         true
+    }
+}
+
+impl Bookkeeping {
+    fn source(&self) -> &Source {
+        self.0.as_deref().unwrap_or(&Source::None)
     }
 }
 
@@ -61,19 +72,23 @@ impl fmt::Debug for DynObject {
 impl DynObject {
     /// An empty object of `class`, to be written with the newest class
     /// description known.
-    pub fn new(class: impl Into<Arc<str>>) -> Self {
+    pub fn new(class: impl Into<String>) -> Self {
+        Self::with_version(Arc::<str>::from(class.into()), 0)
+    }
+
+    fn empty(class: Arc<str>) -> Self {
         Self {
-            class: class.into(),
+            class,
             version: 0,
             bases: Vec::new(),
             members: Vec::new(),
-            source: Source::default(),
+            source: Bookkeeping::default(),
         }
     }
 
     /// The descriptions of the file the object was read from.
     pub(crate) fn source(&self) -> Option<&Arc<StreamerSet>> {
-        match &self.source {
+        match self.source.source() {
             Source::Set(set) => Some(set),
             Source::None | Source::Undescribed(_) => None,
         }
@@ -81,7 +96,7 @@ impl DynObject {
 
     /// Why the object's class has no description, if that is known.
     pub(crate) fn undescribed(&self) -> Option<&Arc<str>> {
-        match &self.source {
+        match self.source.source() {
             Source::Undescribed(why) => Some(why),
             Source::None | Source::Set(_) => None,
         }
@@ -89,18 +104,18 @@ impl DynObject {
 
     /// Records why the object's class has no description.
     pub(crate) fn set_undescribed(&mut self, why: Arc<str>) {
-        self.source = Source::Undescribed(why);
+        self.source = Bookkeeping(Some(Box::new(Source::Undescribed(why))));
     }
 
     /// Records the descriptions of the file the object was read from.
     pub(crate) fn set_source(&mut self, set: Arc<StreamerSet>) {
-        self.source = Source::Set(set);
+        self.source = Bookkeeping(Some(Box::new(Source::Set(set))));
     }
 
     pub(crate) fn with_version(class: impl Into<Arc<str>>, version: i16) -> Self {
         Self {
             version,
-            ..Self::new(class)
+            ..Self::empty(class.into())
         }
     }
 
@@ -163,8 +178,8 @@ impl DynObject {
 
     /// Sets a member: replaces it where it is (in this class or a base), or
     /// adds it to this class.
-    pub fn set(&mut self, name: impl Into<Arc<str>>, value: impl Into<Value>) -> &mut Self {
-        let name = name.into();
+    pub fn set(&mut self, name: impl Into<String>, value: impl Into<Value>) -> &mut Self {
+        let name: Arc<str> = Arc::from(name.into());
         let value = value.into();
         match self.get_mut(&name) {
             Some(slot) => *slot = value,
@@ -175,7 +190,7 @@ impl DynObject {
 
     /// [`set`](Self::set), by value, for building.
     #[must_use]
-    pub fn with(mut self, name: impl Into<Arc<str>>, value: impl Into<Value>) -> Self {
+    pub fn with(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
         self.set(name, value);
         self
     }
@@ -200,6 +215,12 @@ impl DynObject {
     pub(crate) fn reserve_parts(&mut self, bases: usize, members: usize) {
         self.bases.reserve_exact(bases);
         self.members.reserve_exact(members);
+    }
+
+    /// The room for bases and members.
+    #[cfg(test)]
+    pub(crate) fn capacities(&self) -> (usize, usize) {
+        (self.bases.capacity(), self.members.capacity())
     }
 
     pub(crate) fn push_member(&mut self, name: impl Into<Arc<str>>, value: Value) {

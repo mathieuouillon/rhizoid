@@ -398,18 +398,20 @@ impl Column {
             }
             Self::Struct { name, fields, .. } => {
                 budget(n.saturating_mul(size_of::<DynObject>() + name.len()))?;
-                let mut objects: Vec<DynObject> =
-                    (0..n).map(|_| DynObject::new(name.as_str())).collect();
+                let mut objects: Vec<DynObject> = (0..n)
+                    .map(|_| DynObject::with_version(name.as_str(), 0))
+                    .collect();
                 for (field, column) in fields {
                     budget(
                         n.saturating_mul(size_of::<(std::sync::Arc<str>, Value)>() + field.len()),
                     )?;
+                    let shared: std::sync::Arc<str> = std::sync::Arc::from(field.as_str());
                     for (object, value) in objects.iter_mut().zip(column.into_values(budget)?) {
                         match value {
                             Value::Object(base) if field.starts_with(":_") => {
                                 object.push_base(*base);
                             }
-                            value => object.push_member(field.clone(), value),
+                            value => object.push_member(std::sync::Arc::clone(&shared), value),
                         }
                     }
                 }
