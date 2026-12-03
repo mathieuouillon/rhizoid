@@ -283,9 +283,10 @@ jobs:
         if: always()
         with:
           python-version: "3.12"
-      # uproot reads the same files over XRootD; psutil lets the script
-      # abandon a branch that takes uproot past its memory.
-      - run: python -m pip install uproot==5.7.8 awkward==2.15.1 numpy lz4 zstandard xxhash fsspec-xrootd xrootd psutil
+      # uproot reads the same files over XRootD, and over HTTPS with requests
+      # and aiohttp; psutil lets the script abandon a branch that takes
+      # uproot past its memory.
+      - run: python -m pip install uproot==5.7.8 awkward==2.15.1 numpy lz4 zstandard xxhash fsspec-xrootd xrootd psutil requests aiohttp
         if: always()
       - name: Compare their values with uproot's
         if: always()

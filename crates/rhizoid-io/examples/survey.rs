@@ -1,4 +1,5 @@
-//! Reads every branch of real experiment files and says what it could not:
+//! Reads every branch of real experiment files (and every field of their
+//! `RNTuple`s, counted as branches) and says what it could not:
 //! the branches it refused, and those it read with objects kept undecoded
 //! or misread (an object that did not end where its byte count says),
 //! by reason. With a list of files and how many of each they may have, it
@@ -23,9 +24,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use rhizoid_io::columnar::Column;
 use rhizoid_io::io::{Coalesce, ReadCache, XrootdOptions, XrootdSource};
+use rhizoid_io::ntuple::Field;
 use rhizoid_io::tree::{Branch, Tree};
-use rhizoid_io::{DynObject, ErrorKind, File, ReadOptions, Value};
+use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, ReadOptions, Value};
 
 /// How many times a read that failed on the network is tried again.
 const RETRIES: u32 = 2;
@@ -38,8 +41,10 @@ struct Survey {
     undecoded: usize,
     /// Branches that failed on the network, however many times tried.
     network: usize,
-    /// Trees with no entries: nothing of them is read.
+    /// Trees and `RNTuple`s with no entries: nothing of them is read.
     empty_trees: usize,
+    /// `RNTuple`s, whose fields count as branches.
+    rntuples: usize,
     /// Reason, with its count and a few branches that have it.
     reasons: BTreeMap<String, (usize, Vec<String>)>,
 }
@@ -115,6 +120,64 @@ fn all_branches<'t>(b: &'t Branch, out: &mut Vec<&'t Branch>) {
     out.push(b);
     for c in b.branches() {
         all_branches(c, out);
+    }
+}
+
+fn all_fields<'n>(f: Field<'n>, out: &mut Vec<Field<'n>>) {
+    let children = f.fields();
+    out.push(f);
+    for c in children {
+        all_fields(c, out);
+    }
+}
+
+/// The classes of the objects kept undecoded in a column.
+fn undecoded_column(c: &Column, out: &mut Vec<String>) {
+    match c {
+        Column::Objects(values) => values.iter().for_each(|v| undecoded(v, out)),
+        Column::List { items, .. } => undecoded_column(items, out),
+        _ => {}
+    }
+}
+
+/// Every field of an `RNTuple`, to any depth, as a branch is: refused if
+/// it does not read.
+fn survey_rntuple(nt: &RNTuple, entries: u64, survey: &mut Survey) {
+    survey.rntuples += 1;
+    if nt.is_empty() {
+        survey.empty_trees += 1;
+        return;
+    }
+    let mut fields = Vec::new();
+    for f in nt.fields() {
+        all_fields(f, &mut fields);
+    }
+    let end = entries.min(nt.len());
+    for f in fields {
+        survey.branches += 1;
+        let path = f.path();
+        match retried(|| nt.read(&path, 0..end)) {
+            Ok(column) => {
+                let mut kept = Vec::new();
+                undecoded_column(&column, &mut kept);
+                kept.sort();
+                kept.dedup();
+                if !kept.is_empty() {
+                    survey.undecoded += 1;
+                }
+                for class in kept {
+                    survey.note(format!("kept undecoded: {class}"), &path);
+                }
+            }
+            Err(e) if network(&e) => {
+                survey.network += 1;
+                survey.note(format!("network: {}", reason(&e)), &path);
+            }
+            Err(e) => {
+                survey.refused += 1;
+                survey.note(format!("field: {}", reason(&e)), &path);
+            }
+        }
     }
 }
 
@@ -223,6 +286,17 @@ fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
         // Every cycle is a key: the highest is the tree.
         let mut trees = HashSet::new();
         for key in dir.keys() {
+            if key.class_name() == "ROOT::RNTuple" && trees.insert(key.name().to_owned()) {
+                let path = format!("{}/{}", dir.path().trim_end_matches('/'), key.name());
+                match retried(|| dir.rntuple(key.name())) {
+                    Ok(nt) => survey_rntuple(&nt, entries, &mut survey),
+                    // One that does not open hides its fields: it counts.
+                    Err(e) => {
+                        survey.refused += 1;
+                        survey.note(format!("rntuple: {}", reason(&e)), &path);
+                    }
+                }
+            }
             if key.class_name() == "TTree" && trees.insert(key.name().to_owned()) {
                 let path = format!("{}/{}", dir.path().trim_end_matches('/'), key.name());
                 let before = file.diagnostics().len();
@@ -338,7 +412,7 @@ fn main() -> ExitCode {
         reached += 1;
         println!(
             "{} branches: {} refused (at most {}), {} with objects kept undecoded or misread (at most {}), \
-             {} failed on the network, {} empty trees",
+             {} failed on the network, {} empty trees, {} RNTuples",
             s.branches,
             s.refused,
             limit(*may_refuse),
@@ -346,6 +420,7 @@ fn main() -> ExitCode {
             limit(*may_keep),
             s.network,
             s.empty_trees,
+            s.rntuples,
         );
         let mut reasons: Vec<_> = s.reasons.into_iter().collect();
         reasons.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
