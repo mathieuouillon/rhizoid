@@ -556,11 +556,22 @@ fn members(o: &DynObject, parts: &mut Vec<String>) {
     parts.extend(o.members().map(|(n, m)| format!("{n}: {}", show(m))));
 }
 
+/// An object's id, which references to it name, if it has one.
+fn id(o: &DynObject) -> String {
+    o.id().map(|id| format!(" #{id}")).unwrap_or_default()
+}
+
 /// Prints an object as an indented tree: bases first, then members.
 fn dump(out: &mut impl Write, obj: &DynObject, full: bool, depth: usize) -> Result<()> {
     let indent = "  ".repeat(depth);
     if depth == 0 {
-        writeln!(out, "{} (version {})", obj.class(), obj.version())?;
+        writeln!(
+            out,
+            "{}{} (version {})",
+            obj.class(),
+            id(obj),
+            obj.version()
+        )?;
     }
     for base in obj.bases() {
         writeln!(out, "{indent}  [{} v{}]", base.class(), base.version())?;
@@ -571,8 +582,9 @@ fn dump(out: &mut impl Write, obj: &DynObject, full: bool, depth: usize) -> Resu
             Value::Object(o) => {
                 writeln!(
                     out,
-                    "{indent}  {name}: {} (version {})",
+                    "{indent}  {name}: {}{} (version {})",
                     o.class(),
+                    id(o),
                     o.version()
                 )?;
                 dump(out, o, full, depth + 1)?;
@@ -584,8 +596,9 @@ fn dump(out: &mut impl Write, obj: &DynObject, full: bool, depth: usize) -> Resu
                         Value::Object(o) => {
                             writeln!(
                                 out,
-                                "{indent}    [{i}] {} (version {})",
+                                "{indent}    [{i}] {}{} (version {})",
                                 o.class(),
+                                id(o),
                                 o.version()
                             )?;
                             dump(out, o, full, depth + 2)?;

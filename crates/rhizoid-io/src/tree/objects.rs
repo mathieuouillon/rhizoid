@@ -79,6 +79,9 @@ fn per_item(column: Column, offsets: &[usize], kind: Option<&ElementKind>) -> Op
         Column::Objects(entries) => {
             let mut items = Vec::with_capacity(offsets.last().copied().unwrap_or(0).min(1 << 16));
             for (entry, w) in entries.into_iter().zip(offsets.windows(2)) {
+                // References are within an entry: its items, apart, hold
+                // copies of what they refer to.
+                let entry = crate::streamer::refs::into_expanded(entry).ok()?;
                 match (entry, w) {
                     (Value::List(own), [a, b]) if own.len() == b - a => items.extend(own),
                     (Value::Null, [a, b]) if a == b => {}

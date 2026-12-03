@@ -136,8 +136,14 @@ pub trait Root: Row + RootClass + FromDyn + ToDyn {
     }
 }
 
+/// An entry of a column of objects, as a typed model holds it: what it
+/// refers to copied in place.
+fn from_entry<T: Element>(value: &Value) -> Result<T> {
+    T::from_value(&*value.expanded()?)
+}
+
 fn mismatch(expected: &str, found: &Value) -> Error {
-    Error::type_mismatch(format!("expected {expected}, found {}", found.type_name()))
+    found.mismatch(expected)
 }
 
 /// A typed, columnar buffer of elements. Not part of the API.
@@ -222,7 +228,7 @@ macro_rules! scalar_elements {
                         Ok(<$t as NativeType>::from_array(other).unwrap_or_default())
                     }
                     Column::Values(other) => converted(&other),
-                    Column::Objects(values) => values.iter().map(Self::from_value).collect(),
+                    Column::Objects(values) => values.iter().map(from_entry::<Self>).collect(),
                     other => Err(other_kind(&other, stringify!($t))),
                 }
             }
@@ -330,7 +336,7 @@ impl Element for String {
     fn from_column(column: Column) -> Result<Vec<Self>> {
         match column {
             Column::Strings(strings) => Ok(strings.iter().map(str::to_owned).collect()),
-            Column::Objects(values) => values.iter().map(Self::from_value).collect(),
+            Column::Objects(values) => values.iter().map(from_entry::<Self>).collect(),
             other => Err(other_kind(&other, "String")),
         }
     }
@@ -515,7 +521,7 @@ impl<T: Element> Element for Vec<T> {
     }
     fn from_column(column: Column) -> Result<Vec<Self>> {
         if let Column::Objects(values) = column {
-            return values.iter().map(Self::from_value).collect();
+            return values.iter().map(from_entry::<Self>).collect();
         }
         let (offsets, items) = lists::<T>(column)?;
         T::from_lists(&offsets, items)
@@ -578,7 +584,7 @@ impl<T: Element> Element for Option<T> {
     }
     fn from_column(column: Column) -> Result<Vec<Self>> {
         if let Column::Objects(values) = column {
-            return values.iter().map(Self::from_value).collect();
+            return values.iter().map(from_entry::<Self>).collect();
         }
         // Values that every entry has.
         if column.levels() <= T::field_type().levels() {
@@ -735,7 +741,7 @@ macro_rules! set_elements {
             }
             fn from_column(column: Column) -> Result<Vec<Self>> {
                 if let Column::Objects(values) = column {
-                    return values.iter().map(Self::from_value).collect();
+                    return values.iter().map(from_entry::<Self>).collect();
                 }
                 collected::<T, Self>(column)
             }
@@ -770,7 +776,7 @@ macro_rules! map_elements {
             }
             fn from_column(column: Column) -> Result<Vec<Self>> {
                 if let Column::Objects(values) = column {
-                    return values.iter().map(Self::from_value).collect();
+                    return values.iter().map(from_entry::<Self>).collect();
                 }
                 collected::<(K, V), Self>(column)
             }
@@ -850,7 +856,7 @@ impl<T: Element, const N: usize> Element for [T; N] {
     fn from_column(column: Column) -> Result<Vec<Self>> {
         let entries = column.len();
         let (len, items) = match column {
-            Column::Objects(values) => return values.iter().map(Self::from_value).collect(),
+            Column::Objects(values) => return values.iter().map(from_entry::<Self>).collect(),
             Column::Fixed { len, values } => (len, Column::Values(values)),
             Column::Array { len, items } => (len, *items),
             other => return Err(other_kind(&other, &Self::field_type().to_string())),
@@ -909,7 +915,12 @@ pub enum Records {
 #[doc(hidden)]
 pub fn records(column: Column, class: &str) -> Result<Records> {
     match column {
-        Column::Objects(values) => Ok(Records::Values(values)),
+        Column::Objects(values) => Ok(Records::Values(
+            values
+                .into_iter()
+                .map(crate::streamer::refs::into_expanded)
+                .collect::<Result<_>>()?,
+        )),
         // A row's columns are in a record of no name.
         Column::Struct { name, .. } if !name.is_empty() && name != class => Err(
             Error::class_mismatch(format!("the field is a {name}, not a {class}")),
@@ -1015,7 +1026,7 @@ macro_rules! tuple_elements {
                 // A pair is of any type that has its members.
                 let (len, fields) = match column {
                     Column::Objects(values) => {
-                        return values.iter().map(Self::from_value).collect();
+                        return values.iter().map(from_entry::<Self>).collect();
                     }
                     Column::Struct { len, fields, .. } => (len, fields),
                     other => return Err(other_kind(&other, "tuples")),
@@ -1141,7 +1152,7 @@ impl Element for Object {
     }
     fn from_column(column: Column) -> Result<Vec<Self>> {
         match records(column, "TObject")? {
-            Records::Values(values) => values.iter().map(Self::from_value).collect(),
+            Records::Values(values) => values.iter().map(from_entry::<Self>).collect(),
             Records::Fields(mut fields) => {
                 let ids = fields.take::<u32>(&["fUniqueID"])?;
                 let bits = fields.take::<u32>(&["fBits"])?;
@@ -1210,7 +1221,7 @@ impl Element for Named {
     }
     fn from_column(column: Column) -> Result<Vec<Self>> {
         match records(column, "TNamed")? {
-            Records::Values(values) => values.iter().map(Self::from_value).collect(),
+            Records::Values(values) => values.iter().map(from_entry::<Self>).collect(),
             Records::Fields(mut fields) => {
                 let names = fields.take::<String>(&["fName"])?;
                 let titles = fields.take::<String>(&["fTitle"])?;

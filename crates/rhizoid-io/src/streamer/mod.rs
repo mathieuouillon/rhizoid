@@ -11,6 +11,7 @@ mod decode;
 mod encode;
 mod frame;
 pub(crate) mod info;
+pub(crate) mod refs;
 pub(crate) mod value;
 
 use std::sync::{Arc, OnceLock};
@@ -30,6 +31,29 @@ pub(crate) use info::{
 pub(crate) use value::{DynObject, Scalars, Value};
 
 use crate::core::error::Result;
+
+/// Stack left below which recursion moves to a new stack segment.
+#[cfg(not(target_arch = "wasm32"))]
+const RED_ZONE: usize = 128 << 10;
+/// The size of each new segment.
+#[cfg(not(target_arch = "wasm32"))]
+const SEGMENT: usize = 2 << 20;
+
+/// Runs `f` with room on the stack to recurse in: objects nest hundreds
+/// deep (a geometry's volumes, nodes, volumes, …), deeper than the 2 MiB
+/// stack of a thread can hold. The stack grows on the heap (`stacker`) on
+/// native targets; on `wasm32`, the depth limit is lower instead.
+#[inline]
+pub(crate) fn deeper<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stacker::maybe_grow(RED_ZONE, SEGMENT, f)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        f()
+    }
+}
 
 /// A Rust type that models a ROOT class.
 pub trait RootClass {
@@ -57,8 +81,10 @@ pub trait FromDyn: Sized {
     ///
     /// As [`from_dyn`](Self::from_dyn); `TypeMismatch` for a collection
     /// where an object is expected, and the reverse.
+    ///
+    /// References to objects read before are copies of them here.
     fn from_stored(value: &Value) -> Result<Self> {
-        match value {
+        match &*value.expanded()? {
             Value::Object(object) => Self::from_dyn(object),
             other => Err(crate::Error::type_mismatch(format!(
                 "the key holds {}, not an object: ask for a `Value`, or a `Vec`, a map or a \
@@ -88,7 +114,7 @@ macro_rules! stored_collections {
                 ))
             }
             fn from_stored(value: &Value) -> Result<Self> {
-                match value {
+                match &*value.expanded()? {
                     Value::Object(object) => Self::from_dyn(object),
                     value => <Self as crate::Element>::from_value(value),
                 }
@@ -115,6 +141,13 @@ pub trait ToDyn {
 impl FromDyn for DynObject {
     fn from_dyn(obj: &DynObject) -> Result<Self> {
         Ok(obj.clone())
+    }
+    /// As it is: references stay references.
+    fn from_stored(value: &Value) -> Result<Self> {
+        match value {
+            Value::Object(object) => Ok((**object).clone()),
+            other => Err(other.mismatch("an object")),
+        }
     }
 }
 
@@ -574,6 +607,7 @@ mod tests {
         use crate::core::buffer::{RBuffer, WBuffer};
         use crate::objects::{Axis, Hist1, Named, StringObject};
         use crate::streamer::info::Packing;
+        use crate::streamer::refs::ObjectRef;
 
         fn trip(obj: &DynObject) -> DynObject {
             let mut w = WBuffer::with_origin(100);
@@ -589,6 +623,64 @@ mod tests {
             let mut w = WBuffer::with_origin(100);
             Encoder::new(builtin()).top(&mut w, obj)?;
             Ok(w.into_inner())
+        }
+
+        /// Lists in lists, `levels` deep, the innermost holding a pointer
+        /// to the outermost (the key's object) and one to its parent.
+        fn nested_lists(levels: usize) -> DynObject {
+            let list = |items: Vec<Value>, id: u32| {
+                DynObject::new("TList")
+                    .with_id(id)
+                    .with("fName", format!("l{id}"))
+                    .with("fObjects", Value::List(items))
+            };
+            let up = |id: u32| Value::Ref(ObjectRef::new(id, "TList"));
+            let n = u32::try_from(levels).expect("levels");
+            let mut inner = list(vec![up(0), up(n - 2)], n - 1);
+            for id in (0..n - 1).rev() {
+                inner = list(vec![Value::from(inner)], id);
+            }
+            inner
+        }
+
+        fn read_key(bytes: &[u8]) -> Result<Value> {
+            let set = StreamerSet::default();
+            let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail);
+            d.key(&mut RBuffer::new(bytes, 100), "TList")
+        }
+
+        /// Geometries nest a hundred objects deep and more, past what a
+        /// test thread's stack holds as it is: read, written, compared,
+        /// printed and dropped as deep as the limit, here. Pointers back
+        /// to the objects around are read and written as references.
+        #[test]
+        fn objects_nest_as_deep_as_the_limit() {
+            let levels = usize::try_from(decode::MAX_DEPTH).expect("small") - 1;
+            let deep = nested_lists(levels);
+            let bytes = encode(&deep).expect("encode");
+            let back = read_key(&bytes).expect("as deep as the limit");
+            let Value::Object(back) = back else {
+                unreachable!("an object")
+            };
+            assert_eq!(encode(&back).expect("again"), bytes);
+            assert!(format!("{back:?}").contains("l7"));
+            let copy = back.clone();
+            assert_eq!(copy, back);
+            drop(back);
+            let index = copy.index();
+            assert_eq!(index.len(), levels);
+            let last = index.get(u32::try_from(levels - 1).expect("small"));
+            let refs = last
+                .and_then(|l| l.get("fObjects"))
+                .and_then(Value::as_list);
+            let up =
+                |id: usize| Value::Ref(ObjectRef::new(u32::try_from(id).expect("small"), "TList"));
+            assert_eq!(refs, Some(&[up(0), up(levels - 2)][..]));
+            let e = copy.expanded().expect_err("a cycle");
+            assert_eq!(e.kind(), crate::ErrorKind::Unsupported, "{e}");
+            let deeper = encode(&nested_lists(levels + 2)).expect("encode");
+            let e = read_key(&deeper).expect_err("deeper than the limit");
+            assert_eq!(e.kind(), crate::ErrorKind::LimitExceeded, "{e}");
         }
 
         fn refused(obj: &DynObject, member: &str) {

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rhizoid_io::{DynObject, File, Value};
+use rhizoid_io::{DynObject, File, ObjectRef, Value};
 
 fn open() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_loops.root");
@@ -58,14 +58,11 @@ fn they_are_written_back() {
     })
     .expect("write");
     let back = File::open(&path).expect("open");
-    for name in ["s3", "s5"] {
+    // The bins of a `TH2Poly`, in its cells too, are references there.
+    for name in ["s3", "s5", "poly"] {
         let raw = |f: &File| f.root().read_raw(name).expect(name);
         assert_eq!(raw(&back), raw(&file), "{name}");
     }
-    assert_eq!(
-        back.get_dyn("poly").expect("back"),
-        file.get_dyn("poly").expect("poly")
-    );
     if let Ok(root) = std::env::var("RHIZOID_ROOT") {
         let run = std::process::Command::new(root)
             .args(["-b", "-q", "-l", "-e"])
@@ -105,10 +102,13 @@ fn pointers_and_strings_one_after_another_are_read() {
         .get("fNamed")
         .and_then(Value::as_list)
         .expect("fNamed");
+    // The fourth pointer is the first again: a reference to it.
+    let index = loops.index();
+    assert!(matches!(&named[3], Value::Ref(r) if r.class() == "TNamed"));
     let pointed: Vec<Option<(&str, &str)>> = named
         .iter()
         .map(|v| {
-            v.as_object().map(|n| {
+            index.resolve(v).map(|n| {
                 (
                     n.str("fName").expect("name"),
                     n.str("fTitle").expect("title"),
@@ -152,20 +152,27 @@ fn pointers_and_strings_one_after_another_are_read() {
         .map(|s| s.f64("fValue").expect("fValue"))
         .collect();
     assert_eq!(values, [1.0, 2.5, 4.0]);
-    // Each slice points back to the pie, the key's own object.
+    // Each slice points back to the pie, the key's own object, of id 0.
+    assert_eq!(pie.id(), Some(0));
     for slice in &slices {
-        let pie = slice.get("fPie").expect("fPie");
-        assert_eq!(pie.to_string(), "→ TPie (the key's object)");
-        assert!(matches!(pie, Value::Opaque { class, .. } if class == "@reference:TPie"));
+        let to = slice.get("fPie").expect("fPie");
+        assert_eq!(to.to_string(), "→ TPie #0");
+        assert_eq!(to, &Value::Ref(ObjectRef::new(0, "TPie")));
+        assert_eq!(pie.index().resolve(to), Some(&pie));
     }
+    // A typed model cannot hold a slice holding its pie.
+    let e = file
+        .get::<Value>("pie")
+        .and_then(|v| v.expanded().map(|_| ()));
+    let e = e.expect_err("a cycle");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
 }
 
-/// A reference to the key's object is written only under a key of that
-/// object's class: one to a key's `TNamed` has nothing to point to in a
-/// key of a `TPie`.
+/// A reference is written to an object of what is written, before the
+/// reference or around it: one to no such object is refused.
 #[test]
-fn references_to_the_key_object_stay_in_their_key() {
+fn references_stay_in_their_key() {
     let file = open_pointer_loops();
     let mut pie = file.get_dyn("pie").expect("pie");
     let mut slices = pie
@@ -176,29 +183,18 @@ fn references_to_the_key_object_stay_in_their_key() {
     let Some(Value::Object(slice)) = slices.first_mut() else {
         unreachable!("a slice");
     };
-    let to_key = slice.get("fPie").cloned().expect("fPie");
-    let Value::Opaque { bytes, .. } = to_key else {
-        unreachable!("a reference");
-    };
-    slice.set(
-        "fPie",
-        Value::Opaque {
-            class: "@reference:TNamed".to_owned(),
-            bytes,
-        },
-    );
+    slice.set("fPie", ObjectRef::new(99, "TPie"));
     pie.set("fPieSlices", Value::List(slices));
     let path = std::env::temp_dir().join(format!("rhizoid-slice-{}.root", std::process::id()));
-    let e = rhizoid_io::create(&path, |f| f.put("pie", &pie)).expect_err("no TNamed");
+    let e = rhizoid_io::create(&path, |f| f.put("pie", &pie)).expect_err("no #99");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
-    assert!(e.to_string().contains("the key's TNamed"), "{e}");
+    assert!(e.to_string().contains("a reference to TPie #99"), "{e}");
     std::fs::remove_file(&path).ok();
 }
 
-/// They are written as ROOT writes them: the pie byte for byte, the
-/// arrays to the same object. Not byte for byte: a pointer repeated in an
-/// array is read as a copy, and written so (ROOT writes a reference to the
-/// first). With `RHIZOID_ROOT`, ROOT reads what is written.
+/// They are written as ROOT writes them, byte for byte: a pointer repeated
+/// in an array, and the slices' pointers to their pie, as references. With
+/// `RHIZOID_ROOT`, ROOT reads what is written.
 #[test]
 fn pointers_and_strings_are_written_back() {
     let file = open_pointer_loops();
@@ -212,8 +208,10 @@ fn pointers_and_strings_are_written_back() {
     })
     .expect("write");
     let back = File::open(&path).expect("open");
-    let raw = |f: &File| f.root().read_raw("pie").expect("pie");
-    assert_eq!(raw(&back), raw(&file));
+    for name in ["loops", "pie"] {
+        let raw = |f: &File| f.root().read_raw(name).expect(name);
+        assert_eq!(raw(&back), raw(&file), "{name}");
+    }
     assert_eq!(
         back.get_dyn("loops").expect("back"),
         file.get_dyn("loops").expect("loops")

@@ -6,7 +6,7 @@
 //! `DynObject::new("TH1D").with("fEntries", 3.0)` puts `fEntries` in `TH1`.
 //! Members not set are written as zero, empty or null.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ptr;
 use std::sync::Arc;
 
@@ -41,15 +41,13 @@ pub(crate) fn is_shared(class: &str) -> bool {
     class.starts_with("TLeaf") || class == "TBranchElement"
 }
 
-/// The class of a [`Value::Opaque`] standing for a reference to a shared
-/// object of the same key written (or being written) earlier, named by
-/// its bytes: a branch of a split collection refers to its counter, its
-/// parent, through `fBranchCount`.
+/// The class of a [`Value::Opaque`] the tree writer builds for a reference
+/// to a shared object of the same key written (or being written) earlier,
+/// named by its bytes: a branch of a split collection refers to its
+/// counter, its parent, through `fBranchCount`. Reads give [`Value::Ref`]s.
 pub(crate) const REFERENCE: &str = "@reference:";
-/// The bytes of a [`REFERENCE`] to the key's own object, which ROOT maps
-/// first, at 1 (`TKey`'s `MapObject`): a slice of a `TPie` to its pie.
-pub(crate) const KEY_OBJECT: &[u8] = b"\0key";
-/// Where the key's object is in the map of its buffer.
+/// Where the key's object is in the map of its buffer, which ROOT maps
+/// first (`TKey`'s `MapObject`): a slice of a `TPie` refers to its pie so.
 pub(crate) const KEY_OBJECT_TAG: u32 = 1;
 
 /// Encodes the objects of one key.
@@ -72,12 +70,13 @@ pub(crate) struct Encoder<'s> {
     consumed: HashSet<(usize, usize)>,
     /// Shared objects written so far, by class and name, with their map
     /// positions.
-    shared: std::collections::HashMap<(String, String), Vec<(u32, DynObject)>>,
+    shared: HashMap<(String, String), Vec<(u32, DynObject)>>,
     /// Where each shared object starts, by class and name, from the moment
     /// it starts (references to it may come from inside it).
-    positions: std::collections::HashMap<(String, String), u32>,
-    /// The class of the key's object, once [`top`](Self::top) writes it.
-    key_class: Option<String>,
+    positions: HashMap<(String, String), u32>,
+    /// Where the objects with an id start, from the moment they start
+    /// (references to them may come from inside them).
+    ids: HashMap<u32, u32>,
 }
 
 impl HasClassTags for Encoder<'_> {
@@ -95,9 +94,9 @@ impl<'s> Encoder<'s> {
             tags: ClassTags::default(),
             used: Vec::new(),
             consumed: HashSet::new(),
-            shared: std::collections::HashMap::new(),
-            positions: std::collections::HashMap::new(),
-            key_class: None,
+            shared: HashMap::new(),
+            positions: HashMap::new(),
+            ids: HashMap::new(),
         }
     }
 
@@ -121,7 +120,9 @@ impl<'s> Encoder<'s> {
     /// built in code was written.
     pub(crate) fn top(&mut self, w: &mut WBuffer, obj: &DynObject) -> Result<()> {
         self.source = obj.source().cloned();
-        self.key_class = Some(obj.class().to_owned());
+        if let Some(id) = obj.id() {
+            self.ids.insert(id, KEY_OBJECT_TAG);
+        }
         self.object(w, obj, &[])?;
         self.check_consumed(obj)
     }
@@ -265,7 +266,7 @@ impl<'s> Encoder<'s> {
         let mut chain = Vec::with_capacity(loose.len() + 1);
         chain.push(obj);
         chain.extend_from_slice(loose);
-        let out = self.object_inner(w, obj, &chain);
+        let out = super::deeper(|| self.object_inner(w, obj, &chain));
         out.map_err(|e| {
             if e.context()
                 .any(|c| matches!(c, Context::Class(_) | Context::Member(..)))
@@ -365,6 +366,11 @@ impl<'s> Encoder<'s> {
             }
             ElementKind::VarArray { scalar, count } => {
                 let v = self.lookup(name, chain);
+                // A null pointer, whatever the count.
+                if matches!(v, Some(Value::Null)) {
+                    w.write_u8(0);
+                    return Ok(());
+                }
                 let n = array_len(v)?;
                 // The count may sit in a base of an object read from a file
                 // (`fNpoints` of `TGraph`, for `TGraphErrors::fEX`).
@@ -806,7 +812,8 @@ impl<'s> Encoder<'s> {
                 w.write_u32(0);
                 Ok(())
             }
-            Some(Value::Object(o)) if is_shared(o.class()) => {
+            // Built in code, without ids: the same object twice is one.
+            Some(Value::Object(o)) if is_shared(o.class()) && o.id().is_none() => {
                 let id = (
                     o.class().to_owned(),
                     o.get("fName")
@@ -830,22 +837,17 @@ impl<'s> Encoder<'s> {
                 self.shared.entry(id).or_default().push((at, (**o).clone()));
                 Ok(())
             }
-            Some(Value::Opaque { class, bytes })
-                if class.starts_with(REFERENCE) && bytes == KEY_OBJECT =>
-            {
-                // Only the key's object is at 1: a reference to the key's
-                // object of another key is to no object of this one.
-                let to = &class[REFERENCE.len()..];
-                match &self.key_class {
-                    Some(k) if k == to => {
-                        w.write_u32(KEY_OBJECT_TAG);
-                        Ok(())
-                    }
-                    k => Err(Error::invalid_input(format!(
-                        "a reference to the key's {to}, written under a key of class {}",
-                        k.as_deref().unwrap_or("none")
-                    ))),
-                }
+            Some(Value::Ref(to)) => {
+                let at = self.ids.get(&to.id()).copied().ok_or_else(|| {
+                    Error::invalid_input(format!(
+                        "a reference to {} #{}, which is not written before it, nor around \
+                         it: references are to objects of what is written",
+                        to.class(),
+                        to.id()
+                    ))
+                })?;
+                w.write_u32(at);
+                Ok(())
             }
             Some(Value::Opaque { class, bytes }) if class.starts_with(REFERENCE) => {
                 let id = (
@@ -862,6 +864,16 @@ impl<'s> Encoder<'s> {
                 Ok(())
             }
             Some(Value::Object(o)) => {
+                let at = w.key_position()? + MAP_OFFSET;
+                if let Some(id) = o.id() {
+                    self.ids.entry(id).or_insert(at);
+                }
+                if is_shared(o.class()) {
+                    // A tree's own branches, which new ones count by name.
+                    let name = o.get("fName").and_then(Value::as_str).unwrap_or_default();
+                    let key = (o.class().to_owned(), name.to_owned());
+                    self.positions.entry(key).or_insert(at);
+                }
                 write_tagged(w, self, o.class(), |w, me| me.object(w, o, &[]))
             }
             Some(Value::Opaque { class, bytes }) => write_tagged(w, self, class, |w, _| {

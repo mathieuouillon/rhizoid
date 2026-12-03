@@ -1,6 +1,6 @@
 //! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
-use super::encode::{KEY_OBJECT, REFERENCE};
+use super::refs::ObjectRef;
 use super::{Scalar, StreamerSet};
 use core::fmt;
 use std::sync::Arc;
@@ -21,6 +21,17 @@ pub struct DynObject {
     bases: Vec<DynObject>,
     members: Vec<(String, Value)>,
     source: Source,
+    id: Id,
+}
+
+/// The id [`Value::Ref`]s name an object by. Not part of the object's value.
+#[derive(Clone, Copy, Default)]
+struct Id(Option<u32>);
+
+impl PartialEq for Id {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The class descriptions of the file an object was read from: writing it
@@ -48,8 +59,11 @@ impl PartialEq for Source {
 )]
 impl fmt::Debug for DynObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DynObject")
-            .field("class", &self.class)
+        let mut d = f.debug_struct("DynObject");
+        if let Some(id) = self.id.0 {
+            d.field("id", &id);
+        }
+        d.field("class", &self.class)
             .field("version", &self.version)
             .field("bases", &self.bases)
             .field("members", &self.members)
@@ -67,7 +81,28 @@ impl DynObject {
             bases: Vec::new(),
             members: Vec::new(),
             source: Source::default(),
+            id: Id::default(),
         }
+    }
+
+    /// The id references to this object name it by: objects read behind a
+    /// pointer have one, numbered in the order they were read (the key's
+    /// own object is 0).
+    pub fn id(&self) -> Option<u32> {
+        self.id.0
+    }
+
+    /// Sets the id [`Value::Ref`]s name this object by when it is written.
+    pub fn set_id(&mut self, id: Option<u32>) -> &mut Self {
+        self.id = Id(id);
+        self
+    }
+
+    /// [`set_id`](Self::set_id), by value, for building.
+    #[must_use]
+    pub fn with_id(mut self, id: u32) -> Self {
+        self.id = Id(Some(id));
+        self
     }
 
     /// The descriptions of the file the object was read from.
@@ -94,6 +129,18 @@ impl DynObject {
     /// Records the descriptions of the file the object was read from.
     pub(crate) fn set_source(&mut self, set: Arc<StreamerSet>) {
         self.source = Source::Set(set);
+    }
+
+    /// The object without its bases and members.
+    pub(crate) fn clone_shallow(&self) -> Self {
+        Self {
+            class: self.class.clone(),
+            version: self.version,
+            bases: Vec::new(),
+            members: Vec::new(),
+            source: self.source.clone(),
+            id: self.id,
+        }
     }
 
     pub(crate) fn with_version(class: impl Into<String>, version: i16) -> Self {
@@ -422,11 +469,12 @@ pub enum Value {
     List(Vec<Value>),
     /// An object.
     Object(Box<DynObject>),
+    /// A pointer to an object read before it in the same key (or tree
+    /// entry), or to one that contains it: the object is where it was read
+    /// first, and [`ObjectIndex`](crate::ObjectIndex) finds it.
+    Ref(ObjectRef),
     /// A member this version cannot decode, kept as its bytes so that it can
-    /// be written back unchanged. Also a reference to an object of the same
-    /// key, written as such: its `class` is `@reference:` then the class
-    /// referred to, and its bytes name the object (`\0key` for the key's
-    /// own object, as a `TPieSlice`'s `fPie`).
+    /// be written back unchanged.
     Opaque {
         /// The member's class or type name.
         class: String,
@@ -455,6 +503,7 @@ impl Value {
             Self::Array(_) => "array",
             Self::List(_) => "list",
             Self::Object(_) => "object",
+            Self::Ref(_) => "reference",
             Self::Opaque { .. } => "opaque",
         }
     }
@@ -530,6 +579,14 @@ impl Value {
         }
     }
 
+    /// A reference to another object.
+    pub fn as_ref_to(&self) -> Option<&ObjectRef> {
+        match self {
+            Self::Ref(r) => Some(r),
+            _ => None,
+        }
+    }
+
     /// Whether this is a null pointer.
     pub fn is_null(&self) -> bool {
         matches!(self, Self::Null)
@@ -537,7 +594,13 @@ impl Value {
 
     #[cold]
     pub(crate) fn mismatch(&self, expected: &str) -> Error {
-        Error::type_mismatch(format!("expected {expected}, found {}", self.type_name()))
+        match self {
+            Self::Ref(r) => Error::type_mismatch(format!(
+                "expected {expected}, found a reference ({r}): `expanded()` copies the \
+                 objects referred to in place"
+            )),
+            _ => Error::type_mismatch(format!("expected {expected}, found {}", self.type_name())),
+        }
     }
 }
 
@@ -578,6 +641,12 @@ impl From<Scalars> for Value {
 impl From<DynObject> for Value {
     fn from(v: DynObject) -> Self {
         Self::Object(Box::new(v))
+    }
+}
+
+impl From<ObjectRef> for Value {
+    fn from(v: ObjectRef) -> Self {
+        Self::Ref(v)
     }
 }
 
@@ -686,11 +755,10 @@ impl fmt::Display for Value {
             }
             Self::List(l) => write!(f, "list of {}", l.len()),
             Self::Object(o) => write!(f, "{}", o.class()),
-            Self::Opaque { class, bytes } => match class.strip_prefix(REFERENCE) {
-                Some(to) if bytes == KEY_OBJECT => write!(f, "→ {to} (the key's object)"),
-                Some(to) => write!(f, "→ {to} `{}`", String::from_utf8_lossy(bytes)),
-                None => write!(f, "<{class}: {} undecoded bytes>", bytes.len()),
-            },
+            Self::Ref(r) => write!(f, "{r}"),
+            Self::Opaque { class, bytes } => {
+                write!(f, "<{class}: {} undecoded bytes>", bytes.len())
+            }
         }
     }
 }

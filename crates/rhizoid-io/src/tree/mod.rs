@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use self::lists::Lists;
+use crate::ObjectIndex;
 use crate::columnar::{Column, FieldType, Interpretation, Strings, extend_array, reserve_array};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{
@@ -468,10 +469,10 @@ pub struct Leaf {
 }
 
 impl Leaf {
-    fn from_dyn(obj: &DynObject) -> Result<Self> {
-        let count = match obj.get("fLeafCount") {
-            Some(Value::Object(c)) => Some(c.str("fName")?.to_owned()),
-            _ => None,
+    fn from_dyn(obj: &DynObject, index: &ObjectIndex<'_>) -> Result<Self> {
+        let count = match obj.get("fLeafCount").and_then(|c| index.resolve(c)) {
+            Some(c) => Some(c.str("fName")?.to_owned()),
+            None => None,
         };
         Ok(Self {
             name: obj.str("fName")?.to_owned(),
@@ -563,14 +564,15 @@ fn count(obj: &DynObject, name: &str) -> Result<u64> {
 }
 
 impl Branch {
-    fn from_dyn(obj: &DynObject) -> Result<Self> {
+    /// The branch `obj`; `index` finds the objects of its tree it refers to.
+    fn from_dyn<'o>(obj: &'o DynObject, index: &ObjectIndex<'o>) -> Result<Self> {
         let name = obj.str("fName")?.to_owned();
         let build = || -> Result<Self> {
-            let leaves = stored::objects(obj, "fLeaves")
-                .map(Leaf::from_dyn)
+            let leaves = stored::resolved(obj, "fLeaves", index)
+                .map(|l| Leaf::from_dyn(l, index))
                 .collect::<Result<Vec<_>>>()?;
-            let branches = stored::objects(obj, "fBranches")
-                .map(Branch::from_dyn)
+            let branches = stored::resolved(obj, "fBranches", index)
+                .map(|b| Branch::from_dyn(b, index))
                 .collect::<Result<Vec<_>>>()?;
             // A branch made after its tree was filled starts at its first
             // entry, and ends where the tree does.
@@ -1063,8 +1065,11 @@ impl Tree {
             })?
         };
         let entries = count(tree, "fEntries")?;
-        let mut branches = stored::objects(tree, "fBranches")
-            .map(Branch::from_dyn)
+        // Branches and leaves refer to one another (a leaf to the one that
+        // counts it, a branch to its tree's leaves).
+        let index = obj.index();
+        let mut branches = stored::resolved(tree, "fBranches", &index)
+            .map(|b| Branch::from_dyn(b, &index))
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
@@ -1083,7 +1088,7 @@ impl Tree {
         file.add_diagnostics(said);
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
-        let aliases = stored::objects(tree, "fAliases")
+        let aliases = stored::resolved(tree, "fAliases", &index)
             .filter_map(|o| {
                 Some((
                     o.str("fName").ok()?.to_owned(),
@@ -1091,7 +1096,7 @@ impl Tree {
                 ))
             })
             .collect();
-        let friends = stored::objects(tree, "fFriends")
+        let friends = stored::resolved(tree, "fFriends", &index)
             .filter_map(|o| {
                 let base = named(o);
                 let file = base.str("fTitle").ok().filter(|f| !f.is_empty());

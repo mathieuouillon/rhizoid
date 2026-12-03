@@ -1918,6 +1918,8 @@ impl Reading<'_> {
         for e in ends {
             let (a, b) = (to_usize(prev - start)?, to_usize(e.saturating_sub(start))?);
             let object = data.get(a..b).unwrap_or_default();
+            // Each element is a buffer of its own, with its own map.
+            decoder.reset_map();
             let mut value =
                 decoder.object(&mut crate::core::buffer::RBuffer::new(object, 0), class)?;
             value.set_source(Arc::clone(&set));
