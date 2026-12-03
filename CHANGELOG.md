@@ -29,6 +29,21 @@ All notable changes, per release.
   several keys, as ROOT writes them, and a larger cluster in several blobs:
   one of more than 1 GiB once compressed was refused.
 
+### Breaking
+
+- **Objects referred to more than once:** a pointer to an object already
+  read in the same key (or tree entry), or to one that contains it, reads
+  as `Value::Ref`, a reference to the object's id (`DynObject::id`), where
+  it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
+  object a reference names; `expanded()` copies them in place, as typed
+  models take them (`File::get` does so), and refuses a reference to an
+  object that contains it. Written back, a reference is the reference ROOT
+  wrote: `TPie`, `TH2Poly` and geometries are written byte for byte. Code
+  that took such members with `as_object` resolves them through an index.
+- The `Value::Opaque` of class `@reference:…` that stood for a pointer to
+  the key's own object, or to a branch of the same tree, is gone: those
+  are `Value::Ref`s.
+
 ### Performance
 
 - Compressed `RNTuple` columns of numbers read in about 80 % of the time
@@ -46,6 +61,19 @@ All notable changes, per release.
 
 Reading:
 
+- Geometries (`TGeoManager`) were refused as nested more than 64 deep, or,
+  deeper, as expanding too far: each pointer to a volume read before was a
+  copy of it, nodes and all. They read, at the size of their bytes
+  (nEXO's in 9 MB, EDepSim's 8.5 MB object in 160 MB), as ROOT reads them.
+  Objects nest up to 512 deep (64 on `wasm32`): the stack grows on the
+  heap past a thread's (the `stacker` crate, which uses `unsafe` inside).
+- What an object decoded to kept a copy of every object behind a pointer,
+  each counted in the budget again at every level it was in.
+- The decoder of an `RNTuple` streamer field kept the objects of one element
+  for the next: a tag of one could name an object of another.
+- A null array counted by a member that is not 0 (a `TGeoMixture`'s
+  `fNatoms`) read as empty, and could not be written back. It is
+  `Value::Null`, written as the null pointer it was.
 - Arrays counted by a member of pointers (`T** fX //[fN]`, as
   `TPie::fPieSlices`) and of strings (`TString* fX //[fN]`, as ROOT 5's
   `TFormula::fNames`) were read as objects in place. They read, and are
@@ -63,6 +91,9 @@ Reading:
 
 Writing:
 
+- Two equal leaves of a tree read from a file (a leaf `v` in each of two
+  branches) were written as one object, the second a reference to the
+  first. Each is written once, itself.
 - Extending an `RNTuple` with attribute sets dropped them, and an update
   could write over their blobs. An update keeps them, and refuses to extend
   it; `merge` and `compact` refuse it, as they did.

@@ -82,6 +82,7 @@ On the command line, `rhizoid dump hists.root:g` does this.
 | `Array` | an array of a basic type, fixed or counted, and `std::vector` of one |
 | `List` | `TList`, `TObjArray`, `std::vector`, `std::set`, `std::map` … of other things |
 | `Object` | an object, or a pointer to one |
+| `Ref` | a pointer to an object [read before it, or around it](#objects-referred-to-more-than-once) |
 | `Opaque` | [bytes only the class's own code understands](#opaque-members) |
 
 Conversions that cannot fail silently: `as_f64`, `as_i64`, `as_str`, `as_array`,
@@ -184,20 +185,37 @@ if let Some(object) = refs.get(&r#ref) {
 # Ok::<(), rhizoid_io::Error>(())
 ```
 
-## Limits
+## Objects referred to more than once
 
-Objects can point to each other, and even to themselves. rhizoid follows a
-pointer to an object that was already read by copying its value, up to a limit
-on depth and on the total size of such copies, so that no file can make this
-expand without end. [Safety](../internals/safety.md) has the numbers.
+ROOT writes an object behind a pointer once in a key; another pointer to it
+is a reference to the first. rhizoid reads the object where it was first,
+with an id (`DynObject::id`: the key's object is 0, then each object behind
+a pointer in the order read), and the other pointers as `Value::Ref`, which
+names that id. A pointer may name an object that contains it: a geometry's
+node points to the volume it is in, a `TPieSlice` to its `TPie`. An
+`ObjectIndex` finds the object a reference names:
 
-Two pointers are not copies: a pointer back to the key's own object (a
-`TPieSlice`'s `fPie`, to its `TPie`), and one of a tree's branches or leaves
-to another. Each is a `Value::Opaque` whose `class` is `@reference:` and the
-class referred to, and whose bytes name the object (`\0key` for the key's
-own); it prints as `→ TPie (the key's object)`, and is written back as the
-reference it was. A reference to the key's object is written only under a
-key of that class.
+```rust,no_run
+use rhizoid_io::File;
 
-A pointer repeated in an array of pointers is read as a copy, and written
-as one: the objects are equal, no longer the same object.
+let file = File::open("geometry.root")?;
+let geometry = file.get_dyn("Geometry")?;
+let index = geometry.index();
+let top = index.resolve(geometry.member("fMasterVolume")?).expect("a volume");
+println!("top volume: {}", top.str("fName")?);
+# Ok::<(), rhizoid_io::Error>(())
+```
+
+`expanded()` gives the value with each reference replaced by a copy of the
+object it names, as a typed model holds it, and is what `File::get` and the
+typed columns of trees do. A reference to an object that contains it cannot
+be copied (the copy would contain itself): it is an error. Copies are
+bounded ([Safety](../internals/safety.md) has the numbers). In a tree, ROOT
+maps objects entry by entry: references are to objects of the same entry.
+
+Written back, a reference is written as ROOT wrote it, to the object
+written with that id, before it or around it in the same key; a reference
+to an object not written there is refused.
+
+Objects can nest hundreds deep: a geometry's levels of volumes take four
+objects each. rhizoid reads up to 512 (64 on `wasm32`).
