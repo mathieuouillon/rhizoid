@@ -26,7 +26,7 @@ use crate::core::names;
 use crate::element::{Builder, Row, RowField, field_columns, named_fields};
 use crate::streamer::{DynObject, Scalar, Scalars, StreamerSet, Value};
 use crate::write::IfExists;
-use crate::write::{BasketRecord, WritableFile, check_name};
+use crate::write::{BasketRecord, PreparedBasket, WritableFile, check_name};
 
 /// `TBranch::fBasketSize` and `TBasket::fBufferSize`, as ROOT and uproot
 /// declare them (readers size their buffers from the key, not from this).
@@ -377,7 +377,19 @@ pub(crate) struct Entries<'a> {
     pub(crate) size: i32,
 }
 
-impl Entries<'_> {
+/// A basket's part of the entries: their bytes, their offsets (when of
+/// variable size: in the whole entries', with the first of them, which
+/// they are counted from in the basket), its `fNevBuf` and `fNevBufSize`,
+/// and its first entry.
+#[derive(Clone, Copy)]
+struct Cut<'a> {
+    data: &'a [u8],
+    starts: Option<(&'a [usize], usize)>,
+    nev: (i32, i32),
+    first: i64,
+}
+
+impl<'a> Entries<'a> {
     /// Where each basket ends, counted in entries: as many entries as fit
     /// in `limit` bytes, and one at least.
     fn basket_ends(&self, limit: usize) -> Vec<usize> {
@@ -415,6 +427,10 @@ impl Entries<'_> {
         (limit, compression): (usize, Compression),
         mut written: impl FnMut(&BasketRecord, i64) -> Result<()>,
     ) -> Result<()> {
+        // Each basket's entries, then their objects made a window at a
+        // time (compressed in parallel with the `rayon` feature), written
+        // in order.
+        let mut cuts = Vec::new();
         let mut lo = 0;
         for hi in self.basket_ends(limit) {
             let nev = i32::try_from(hi - lo)
@@ -424,29 +440,47 @@ impl Entries<'_> {
                 .and_then(|lo| self.first.checked_add(lo))
                 .ok_or_else(|| Error::limit_exceeded("too many entries"))?;
             let (data, starts) = if hi - lo == self.count {
-                (self.data, self.starts.map(Cow::Borrowed))
+                (self.data, self.starts.map(|s| (s, 0)))
             } else if let Some(starts) = self.starts {
                 let begin = starts[lo];
                 let end = starts.get(hi).copied().unwrap_or(self.data.len());
-                let own: Vec<usize> = starts[lo..hi].iter().map(|s| s - begin).collect();
-                (&self.data[begin..end], Some(Cow::Owned(own)))
+                (&self.data[begin..end], Some((&starts[lo..hi], begin)))
             } else {
                 let size = usize::try_from(self.size).unwrap_or(0);
                 (&self.data[lo * size..hi * size], None)
             };
             let size = match &starts {
-                Some(s) => OFFSETS_CAPACITY.max(i32::try_from(s.len() + 1).unwrap_or(i32::MAX)),
+                Some((s, _)) => {
+                    OFFSETS_CAPACITY.max(i32::try_from(s.len() + 1).unwrap_or(i32::MAX))
+                }
                 None => self.size,
             };
-            let record = file.append_basket(
-                (dir, branch, tree),
+            cuts.push(Cut {
                 data,
-                starts.as_deref(),
-                (nev, size),
-                compression,
-            )?;
-            written(&record, first)?;
+                starts,
+                nev: (nev, size),
+                first,
+            });
             lo = hi;
+        }
+        let prepare =
+            |cut: &Cut<'a>| PreparedBasket::new((branch, tree), cut.data, cut.starts, compression);
+        // Uncompressed, an object is a copy: one at a time.
+        let window = if compression.algorithm().is_some() {
+            crate::par_window()
+        } else {
+            1
+        };
+        for window in cuts.chunks(window) {
+            let prepared = if compression.algorithm().is_some() {
+                crate::par_map(window, prepare)
+            } else {
+                window.iter().map(prepare).collect()
+            };
+            for (cut, prepared) in window.iter().zip(prepared) {
+                let record = file.place_basket((dir, branch, tree), &prepared?, cut.nev)?;
+                written(&record, cut.first)?;
+            }
         }
         Ok(())
     }

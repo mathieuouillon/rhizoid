@@ -128,7 +128,23 @@ macro_rules! unsplit {
 
 unsplit!(2: a b);
 unsplit!(4: a b c d);
-unsplit!(8: a b c d e f g h);
+
+// Eight planes as two halves of four, each put together as the four-byte
+// elements are: the eight-way loop is not vectorised as well.
+impl Unsplit for [u8; 8] {
+    fn unsplit<T>(raw: &[u8], n: usize, of: impl Fn(Self) -> T) -> Result<Vec<T>> {
+        let all = raw.get(..n.saturating_mul(8));
+        let all = all.ok_or_else(|| short(n, raw.len()))?;
+        let (low, high) = all.split_at(4 * n);
+        let low = <[u8; 4]>::unsplit(low, n, u32::from_le_bytes)?;
+        let high = <[u8; 4]>::unsplit(high, n, u32::from_le_bytes)?;
+        Ok(low
+            .iter()
+            .zip(&high)
+            .map(|(&l, &h)| of((u64::from(h) << 32 | u64::from(l)).to_le_bytes()))
+            .collect())
+    }
+}
 
 /// Elements stored back to back, little-endian.
 fn plain<const S: usize, T>(raw: &[u8], n: usize, of: impl Fn([u8; S]) -> T) -> Result<Vec<T>> {

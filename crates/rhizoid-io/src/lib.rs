@@ -89,8 +89,9 @@
 //!
 //! - `derive` (default): `#[derive(Root)]` (crate `rhizoid-derive`).
 //! - `rayon`: `read::ReaderBuilder::par_batches`, batches read in
-//!   parallel on the caller's rayon pool; `RNTuple` pages compressed in
-//!   parallel when written.
+//!   parallel on the caller's rayon pool; and, on the pool a read or write
+//!   runs in, tree baskets and `RNTuple` pages decompressed and decoded in
+//!   parallel when read, and compressed in parallel when written.
 //! - `async`: async reading — `File::open_async`, `AsyncFile`,
 //!   `AsyncTree`, `AsyncRNTuple` and streams of batches, over any
 //!   `AsyncReadAt` (or `LocalAsyncReadAt`, for the browser).
@@ -145,6 +146,31 @@ pub mod __fuzz;
 /// Whether checksums are verified: always, except in fuzz builds, where a
 /// checksum would stop the fuzzer before the decoder it protects.
 pub(crate) const CHECKSUMS: bool = !cfg!(fuzzing);
+
+/// `f` of each of `items`, in order: on rayon's pool with the `rayon`
+/// feature (when there is more than one), one after the other without it.
+pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(feature = "rayon")]
+    if items.len() > 1 {
+        use rayon::prelude::*;
+        return items.par_iter().map(f).collect();
+    }
+    items.iter().map(f).collect()
+}
+
+/// How many baskets are decompressed, or compressed, at once: a few for
+/// each of rayon's threads with the `rayon` feature, else one, so that no
+/// more than these are held before they are used.
+pub(crate) fn par_window() -> usize {
+    #[cfg(feature = "rayon")]
+    {
+        rayon::current_num_threads().saturating_mul(2).max(1)
+    }
+    #[cfg(not(feature = "rayon"))]
+    {
+        1
+    }
+}
 
 pub use rhizoid_source::{FileOffset, ReadAt, WriteAt};
 

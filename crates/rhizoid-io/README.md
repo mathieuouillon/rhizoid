@@ -85,7 +85,7 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 - `zstd-c`: Zstandard written by the C library at ROOT's levels, for files
   as small as ROOT's; the only feature that is not pure Rust.
 - `async`: `File::open_async` and streams of batches; builds for WASM.
-- `rayon`: batches read, and `RNTuple` pages compressed, in parallel.
+- `rayon`: batches read in parallel; baskets and pages decompressed when read, and compressed when written, in parallel.
 
 ## Untrusted input
 
