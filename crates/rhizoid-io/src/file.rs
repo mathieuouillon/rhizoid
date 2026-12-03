@@ -422,7 +422,7 @@ impl File {
         let len = source.len()?;
         let probe =
             source.read_at(FileOffset::new(0)..FileOffset::new(len.min(FileHeader::PROBE_LEN)))?;
-        let header = FileHeader::decode(&probe)?;
+        let mut header = FileHeader::decode(&probe)?;
 
         // The TFile key at fBEGIN: key header, then TNamed (name, title), then
         // the root directory record.
@@ -458,7 +458,11 @@ impl File {
                         format!("the key list is unreadable and recovery is disabled: {e}"),
                     ));
                 }
-                let keys = recover(&*source, &header, &root_dir, len);
+                let (keys, info) = recover(&*source, &header, &root_dir, len);
+                if let Some(info) = info {
+                    header.seek_info = info.seek_key;
+                    header.nbytes_info = info.nbytes;
+                }
                 diagnostics.push(Diagnostic::new(
                     DiagnosticKind::Recovered,
                     format!("file was not closed or is truncated ({e}); recovered {} keys by walking the records", keys.len()),
@@ -978,15 +982,18 @@ fn read_keys(
 
 /// Rebuilds the root directory's keys by walking the records, as ROOT's
 /// `TFile::Recover` does: every record whose parent is the root directory,
-/// except bookkeeping records.
+/// except bookkeeping records. A record named `StreamerInfo` is not a key
+/// but the class descriptions: the last one found is returned apart, to
+/// read them from.
 fn recover(
     source: &dyn ReadAt,
     header: &FileHeader,
     root: &DirectoryRecord,
     len: u64,
-) -> Vec<KeyHeader> {
+) -> (Vec<KeyHeader>, Option<KeyHeader>) {
     // The free list of an unclosed file is not trustworthy: walk without it.
     let mut keys = Vec::new();
+    let mut info = None;
     walk(
         source,
         header.begin(),
@@ -1001,11 +1008,15 @@ fn recover(
                 && k.class_name != "TBasket"
                 && k.class_name != "RBlob"
             {
-                keys.push(k);
+                if k.name == "StreamerInfo" && k.class_name == "TList" {
+                    info = Some(k);
+                } else {
+                    keys.push(k);
+                }
             }
         },
     );
-    keys
+    (keys, info)
 }
 
 /// A record's key length and decompressed object.

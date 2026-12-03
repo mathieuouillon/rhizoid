@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- A recovered file (unclosed, or truncated) whose header names no
+  `StreamerInfo` record takes the record named so for its class
+  descriptions, as ROOT does, instead of listing it as a key.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

@@ -90,6 +90,50 @@ fn unclosed_file_is_recovered_by_default() {
     assert_eq!(file.keys().count(), 0);
 }
 
+/// A file whose header never named its `StreamerInfo` record, as an
+/// unclosed file that ROOT wrote: recovery takes the record named so for
+/// the file's class descriptions, as `TFile::Recover` does, and does not
+/// list it as a key.
+#[test]
+fn recovered_files_find_their_class_descriptions() {
+    let dir = TempDir::new("unnamed-info");
+    let path = dir.path("u.root");
+    rhizoid_io::create(&path, |f| {
+        f.put("s", &rhizoid_io::objects::StringObject::new("kept"))
+    })
+    .expect("write");
+    let mut bytes = std::fs::read(&path).expect("read");
+    // `fSeekInfo` and `fNbytesInfo`, after `fCompress`: 4 bytes, or 8 for
+    // `fSeekInfo` in a large file (version past 1000000).
+    let version = u32::from_be_bytes(bytes[4..8].try_into().expect("4 bytes"));
+    let (at, len) = if version > 1_000_000 {
+        (45, 12)
+    } else {
+        (37, 8)
+    };
+    bytes[at..at + len].fill(0);
+    // The key list's end cut: it is recovered by walking the records.
+    bytes.truncate(bytes.len() - 20);
+    std::fs::write(&path, &bytes).expect("write");
+    let file = File::open(&path).expect("recovered");
+    assert_eq!(file.diagnostics()[0].kind(), DiagnosticKind::Recovered);
+    let keys: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
+    assert_eq!(keys, ["s"]);
+    assert!(
+        file.streamer_infos()
+            .expect("infos")
+            .iter()
+            .any(|i| i.class_name() == "TObjString")
+    );
+    assert_eq!(
+        file.get_dyn("s")
+            .expect("s")
+            .str("fString")
+            .expect("fString"),
+        "kept"
+    );
+}
+
 #[test]
 fn strict_mode_refuses_unclosed_files() {
     let dir = TempDir::new("strict");
