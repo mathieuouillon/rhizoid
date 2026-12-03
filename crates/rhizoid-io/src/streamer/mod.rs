@@ -242,22 +242,29 @@ const FUZZ_BUDGET: u64 = 8 << 20;
 #[cfg(feature = "_fuzz")]
 fn fuzz_type(c: &mut crate::__fuzz::Choices<'_>, classes: &[String], depth: usize) -> String {
     if depth > 6 || c.below(3) == 0 {
-        return match c.below(6) {
+        return match c.below(7) {
             0 => "int".to_owned(),
             1 => "char".to_owned(),
             2 => "string".to_owned(),
             3 => "TString".to_owned(),
+            // An enum the members name (see `fuzz_classes`).
+            4 => "E0".to_owned(),
             _ => classes[c.below(classes.len())].clone(),
         };
     }
     let inner = fuzz_type(c, classes, depth + 1);
-    match c.below(6) {
+    match c.below(9) {
         0 => format!("map<{inner},{}>", fuzz_type(c, classes, depth + 1)),
         1 => format!("set<{inner}>"),
         2 => {
             let n = c.one_of(&[2, 30, 63, 64, 65, 2000]);
             format!("{}{inner}{}", "vector<".repeat(n), ">".repeat(n))
         }
+        // A class of a template that nothing describes.
+        3 => format!("T<{inner}>"),
+        // A pointer to one, or to a collection (kSTLp).
+        4 => format!("T<{inner}>*"),
+        5 => format!("vector<{inner}>*"),
         _ => format!("vector<{inner}>"),
     }
 }
@@ -281,8 +288,27 @@ fn fuzz_classes(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<String>, StreamerSet
             .map(|i| {
                 let name = format!("f{i}{}", "m".repeat(c.one_of(&[0, 0, 0, 100, 60_000])));
                 let other = &classes[c.below(classes.len())];
-                match c.below(9) {
+                match c.below(13) {
                     0 => StreamerElement::new_base(other, 1, ""),
+                    // An enum, and a collection of them.
+                    9 => StreamerElement::new_scalar(&name, Scalar::I32).with_type("E0", 3),
+                    10 => StreamerElement::new_stl(&name, "vector<E0>", 24, (1, 3)),
+                    // A pointer to a class of a template, and to a
+                    // collection.
+                    11 => StreamerElement::new_object(&name, other, 8, c.below(2) == 0)
+                        .with_type(&format!("T<{other}>*"), c.one_of(&[64, 69])),
+                    // As ROOT describes one, a collection; as another
+                    // writer might, a member whose bytes are kept.
+                    12 => {
+                        let class = format!("vector<{}>*", fuzz_type(c, &classes, 0));
+                        if c.below(2) == 0 {
+                            StreamerElement::new_stl(&name, &class, 8, (1, 61))
+                                .with_type(&class, 71)
+                        } else {
+                            StreamerElement::new_object(&name, &class, 8, false)
+                                .with_type(&class, 71)
+                        }
+                    }
                     1 => StreamerElement::new_object(&name, other, 8, false),
                     2 => StreamerElement::new_object(&name, other, 8, true),
                     3 | 4 => {
@@ -437,10 +463,19 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
         }
         1 => {
             // One by one, or member by member.
-            let t = fuzz_type(&mut c, &classes, 0);
+            let mut t = fuzz_type(&mut c, &classes, 0);
             let mut bytes = fuzz_bytes(&mut c);
             let header = c.one_of(&[false, true]);
             if header {
+                // Items of a class named by its checksum: version 0, then
+                // the checksum of their class, or one of no class.
+                if c.below(2) == 0 {
+                    let class = &classes[c.below(classes.len())];
+                    t = format!("vector<{class}>");
+                    let sum = set.latest(class).map_or(0, |i| i.checksum());
+                    let sum = c.one_of(&[sum, sum ^ 1]);
+                    bytes.splice(..0, [&[0, 0][..], &sum.to_be_bytes()].concat());
+                }
                 bytes.splice(..0, [0x40, 10]);
                 let n = u32::try_from(bytes.len()).unwrap_or(0) | 0x4000_0000;
                 bytes.splice(..0, n.to_be_bytes());

@@ -75,8 +75,8 @@ fn contents(file: &File) -> String {
             if let Ok(tree) = dir.tree(&path) {
                 let _ = writeln!(out, "  {} entries", tree.len());
                 for branch in tree.readable_branches() {
-                    let column = tree.read(branch.name(), ..).map_err(|e| e.kind());
-                    let _ = writeln!(out, "  {}: {column:?}", branch.name());
+                    let column = tree.read(branch.unique_name(), ..).map_err(|e| e.kind());
+                    let _ = writeln!(out, "  {}: {column:?}", branch.unique_name());
                 }
             } else if let Ok(ntuple) = dir.rntuple(&path) {
                 let _ = writeln!(out, "  {} entries", ntuple.len());

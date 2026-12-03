@@ -135,20 +135,26 @@ fn survey_tree(file: &File, tree: &Tree, entries: u64, survey: &mut Survey) {
     let mut names = HashSet::new();
     for b in branches {
         survey.branches += 1;
-        if !names.insert(b.name()) {
-            survey.note("a name another branch has: not read".to_owned(), b.name());
+        if !names.insert(b.unique_name()) {
+            survey.note(
+                "a name another branch has: not read".to_owned(),
+                b.unique_name(),
+            );
             continue;
         }
         let before = file.diagnostics().len();
-        let read = retried(|| tree.read(b.name(), 0..end).map(drop));
-        let values = retried(|| tree.column::<Value>(b.name()).and_then(|c| c.read(0..end)));
+        let read = retried(|| tree.read(b.unique_name(), 0..end).map(drop));
+        let values = retried(|| {
+            tree.column::<Value>(b.unique_name())
+                .and_then(|c| c.read(0..end))
+        });
         // An object that does not end where its byte count says was read
         // wrongly, though it read: ROOT's own byte counts disagree with us.
         let misread = misread_since(file, before);
         if misread {
             survey.note(
                 "misread: an object did not end at its byte count".to_owned(),
-                b.name(),
+                b.unique_name(),
             );
         }
         if let Ok(values) = &values {
@@ -162,18 +168,18 @@ fn survey_tree(file: &File, tree: &Tree, entries: u64, survey: &mut Survey) {
                 survey.undecoded += 1;
             }
             for class in kept {
-                survey.note(format!("kept undecoded: {class}"), b.name());
+                survey.note(format!("kept undecoded: {class}"), b.unique_name());
             }
         }
         match (read, values) {
             (Ok(()), _) | (_, Ok(_)) => {}
             (Err(e), Err(_)) if network(&e) => {
                 survey.network += 1;
-                survey.note(format!("network: {}", reason(&e)), b.name());
+                survey.note(format!("network: {}", reason(&e)), b.unique_name());
             }
             (Err(e), Err(_)) => {
                 survey.refused += 1;
-                survey.note(reason(&e), b.name());
+                survey.note(reason(&e), b.unique_name());
             }
         }
     }

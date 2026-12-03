@@ -87,10 +87,10 @@ fn fingerprint(file: &File) -> Vec<String> {
             c if is_tree(c) => {
                 let tree = file.tree(&name).expect("tree");
                 for b in tree.readable_branches() {
-                    let col = tree.read(b.name(), 0..b.len().min(ENTRIES));
+                    let col = tree.read(b.unique_name(), 0..b.len().min(ENTRIES));
                     out.push(format!(
                         "{}: {:?}",
-                        b.name(),
+                        b.unique_name(),
                         col.map_err(|e| e.to_string())
                     ));
                 }
@@ -126,10 +126,10 @@ async fn fingerprint_async<S: AsyncSource>(file: &AsyncFile<S>) -> Vec<String> {
             c if is_tree(c) => {
                 let tree = file.tree(&name).await.expect("tree");
                 for b in tree.readable_branches() {
-                    let col = tree.read(b.name(), 0..b.len().min(ENTRIES)).await;
+                    let col = tree.read(b.unique_name(), 0..b.len().min(ENTRIES)).await;
                     out.push(format!(
                         "{}: {:?}",
-                        b.name(),
+                        b.unique_name(),
                         col.map_err(|e| e.to_string())
                     ));
                 }

@@ -449,7 +449,7 @@ fn scan(
             tree.branches()
                 .iter()
                 .filter(|b| b.field_type().is_ok())
-                .map(|b| b.name().to_owned())
+                .map(|b| b.unique_name().to_owned())
                 .collect()
         } else {
             branches
@@ -502,7 +502,7 @@ fn write_rows<const N: usize>(out: &mut impl Write, rows: &[[String; N]]) -> Res
 
 fn describe(rows: &mut Vec<[String; 7]>, b: &Branch, depth: usize) {
     rows.push([
-        format!("{}{}", "  ".repeat(depth), b.name()),
+        format!("{}{}", "  ".repeat(depth), b.unique_name()),
         b.reads_as(),
         b.len().to_string(),
         b.num_baskets().to_string(),

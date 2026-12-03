@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use rhizoid_io::columnar::{Column, Scalars};
 use rhizoid_io::{Datime, DynObject, File, Value};
 
 fn open(name: &str) -> File {
@@ -217,4 +218,89 @@ fn symmetric_matrices_are_whole() {
         a.type_name()
     };
     assert_eq!((scalars("d"), scalars("f")), ("f64", "f32"));
+}
+
+/// A split item's member `fBits` (a `std::bitset<16>`) and its `TObject`'s
+/// `fBits` make two branches `hits.fBits` (`tests/cross/root_split_bitset.C`):
+/// the name is the first, as in ROOT, and the member has a name of its own.
+#[test]
+fn members_named_as_their_objects_bits_read() {
+    let tree = open("root_split_bitset").tree("t").expect("t");
+    let object = tree.find_branch("hits.fBits").expect("hits.fBits");
+    assert_eq!(object.unique_name(), "hits.fBits");
+    let member = tree
+        .find_branch("hits.BitsHit::fBits")
+        .expect("hits.BitsHit::fBits");
+    assert_eq!(member.name(), "hits.fBits");
+    assert_eq!(member.unique_name(), "hits.BitsHit::fBits");
+    assert!(!core::ptr::eq(object, member));
+    let keys: Vec<&str> = tree
+        .readable_branches()
+        .iter()
+        .map(|b| b.unique_name())
+        .collect();
+    assert_eq!(
+        keys.iter().filter(|k| k.ends_with("fBits")).count(),
+        2,
+        "{keys:?}"
+    );
+    // ROOT stores the member's bits as the object's: what is stored reads.
+    let Column::Jagged { offsets, values } = tree.read("hits.fBits", ..).expect("object bits")
+    else {
+        unreachable!("not jagged")
+    };
+    assert_eq!(offsets, [0, 0, 1, 3, 6]);
+    assert_eq!(values, Scalars::U32(vec![1, 1, 2, 1, 2, 4]));
+    // Hit k of each entry has bit k set, of 16.
+    let Column::Objects(entries) = tree.read("hits.BitsHit::fBits", ..).expect("member bits")
+    else {
+        unreachable!("not objects")
+    };
+    let set: Vec<Vec<usize>> = entries
+        .iter()
+        .flat_map(|e| e.as_list().expect("a list").to_vec())
+        .map(|bits| {
+            let Value::Array(Scalars::Bool(bits)) = bits else {
+                unreachable!("not bits")
+            };
+            assert_eq!(bits.len(), 16);
+            (0..16).filter(|&i| bits[i]).collect()
+        })
+        .collect();
+    assert_eq!(set, [vec![0], vec![0], vec![1], vec![0], vec![1], vec![2]]);
+    // A diagnostic says how the second reads; the tree lists it so.
+    let file = open("root_split_bitset");
+    let tree = file.tree("t").expect("t");
+    let said = file.diagnostics();
+    assert!(
+        said.iter().any(|d| d
+            .to_string()
+            .contains("the second reads by `hits.BitsHit::fBits`")),
+        "{said:?}"
+    );
+    assert!(tree.to_string().contains("hits.BitsHit::fBits"), "{tree}");
+    // A reader of the member reads it, not its object's bits.
+    let only = tree
+        .reader()
+        .projection(["hits.BitsHit::fBits"])
+        .build()
+        .expect("reader");
+    assert_eq!(only.columns(), ["hits.BitsHit::fBits"]);
+    // The collection reads whole, each item with its member's bits.
+    let entries: Vec<Value> = tree
+        .column::<Value>("hits")
+        .expect("hits")
+        .read(..)
+        .expect("hits");
+    let firsts: Vec<Option<bool>> = entries
+        .iter()
+        .map(|e| {
+            let hit = e.as_list().expect("a list").last()?;
+            let Some(Value::Array(Scalars::Bool(bits))) = hit.as_object()?.get("fBits") else {
+                unreachable!("no bits in {hit:?}")
+            };
+            bits.first().copied()
+        })
+        .collect();
+    assert_eq!(firsts, [None, Some(true), Some(false), Some(false)]);
 }

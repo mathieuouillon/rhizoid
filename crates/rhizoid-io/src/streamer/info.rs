@@ -2,6 +2,7 @@
 //! hand-written bootstrap codec for the `StreamerInfo` list.
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -980,6 +981,16 @@ impl StreamerElement {
         e.done()
     }
 
+    /// The same member under another type name and code: an `int` named
+    /// as an enum, a pointer (`T<U>*`, kObjectP or kAnyP), a pointer to a
+    /// collection (kSTLp).
+    #[cfg(feature = "_fuzz")]
+    pub(crate) fn with_type(mut self, type_name: &str, code: i32) -> Self {
+        type_name.clone_into(&mut self.type_name);
+        self.type_code = code;
+        self.done()
+    }
+
     /// The member's size in memory, as described.
     pub(crate) fn size(&self) -> i32 {
         self.size
@@ -1491,8 +1502,22 @@ pub(crate) fn append_to_list(old: &[u8], infos: &[&StreamerInfo], origin: u32) -
 pub(crate) struct StreamerSet {
     infos: Vec<Arc<StreamerInfo>>,
     by_class: HashMap<String, Vec<usize>>,
+    /// The same, by [`short_name`]: how members may name their classes.
+    by_short: HashMap<String, Vec<usize>>,
     /// The enums the descriptions' members are of: they have none.
     enums: HashSet<String>,
+}
+
+/// A class's name without what its members' names of it may differ by:
+/// the default coordinate system of `ROOT::Math`'s vectors, which a member
+/// names its class without (`PositionVector3D<Cartesian3D<Double32_t> >`),
+/// and the spaces before a `>`. The name itself when it has neither.
+fn short_name(class: &str) -> Cow<'_, str> {
+    const TAG: &str = ",ROOT::Math::DefaultCoordinateSystemTag";
+    if !class.contains(TAG) && !class.contains(" >") {
+        return Cow::Borrowed(class);
+    }
+    Cow::Owned(class.replace(TAG, "").replace(" >", ">"))
 }
 
 impl StreamerSet {
@@ -1504,6 +1529,9 @@ impl StreamerSet {
                 .entry(info.class_name().to_owned())
                 .or_default()
                 .push(set.infos.len());
+            if let Cow::Owned(short) = short_name(info.class_name()) {
+                set.by_short.entry(short).or_default().push(set.infos.len());
+            }
             set.enums.extend(
                 info.elements()
                     .iter()
@@ -1519,6 +1547,28 @@ impl StreamerSet {
         Self::from_arcs(infos.into_iter().map(Arc::new).collect())
     }
 
+    /// The descriptions of `class`, by its name, or by its short name.
+    fn indices(&self, class: &str) -> Option<&Vec<usize>> {
+        self.by_class
+            .get(class)
+            .or_else(|| match short_name(class) {
+                Cow::Borrowed(_) => self.by_short.get(class),
+                Cow::Owned(short) => self
+                    .by_class
+                    .get(&short)
+                    .or_else(|| self.by_short.get(&short)),
+            })
+    }
+
+    /// Whether `class` is described, and with no members at every version.
+    pub(crate) fn only_empty(&self, class: &str) -> bool {
+        self.indices(class).is_some_and(|at| {
+            at.iter()
+                .filter_map(|&i| self.infos.get(i))
+                .all(|info| info.elements().is_empty())
+        })
+    }
+
     /// Whether `name` is an enum, as the descriptions use it, and not a
     /// class they describe.
     pub(crate) fn is_enum(&self, name: &str) -> bool {
@@ -1527,8 +1577,7 @@ impl StreamerSet {
 
     /// The description of `class` at `version`.
     pub(crate) fn get(&self, class: &str, version: i32) -> Option<&Arc<StreamerInfo>> {
-        self.by_class
-            .get(class)?
+        self.indices(class)?
             .iter()
             .filter_map(|&i| self.infos.get(i))
             .find(|info| info.class_version == version)
@@ -1536,8 +1585,7 @@ impl StreamerSet {
 
     /// The highest version of `class` described.
     pub(crate) fn latest(&self, class: &str) -> Option<&Arc<StreamerInfo>> {
-        self.by_class
-            .get(class)?
+        self.indices(class)?
             .iter()
             .filter_map(|&i| self.infos.get(i))
             .max_by_key(|info| info.class_version)
@@ -1551,8 +1599,7 @@ impl StreamerSet {
 
     /// The description of `class` with this checksum, if it has one.
     pub(crate) fn with_checksum(&self, class: &str, checksum: u32) -> Option<&Arc<StreamerInfo>> {
-        self.by_class
-            .get(class)?
+        self.indices(class)?
             .iter()
             .filter_map(|&i| self.infos.get(i))
             .find(|info| info.checksum() == checksum)
@@ -1927,6 +1974,39 @@ mod tests {
             }
         }
         assert_eq!(Scalar::from_type_name("TString"), None);
+    }
+
+    /// A member may name a vector of `ROOT::Math` without its default
+    /// coordinate system, and a class with spaces before its `>`s: the
+    /// description, named with it and without them, is that class's.
+    #[test]
+    fn classes_are_found_by_their_short_names() {
+        let full = "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<Double32_t>,\
+                    ROOT::Math::DefaultCoordinateSystemTag>";
+        let info = StreamerInfo::new_class(9, full, 1, Vec::new(), |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        for name in [
+            full,
+            "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<Double32_t> >",
+            "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<Double32_t>>",
+        ] {
+            assert!(set.get(name, 1).is_some(), "{name}");
+            assert!(set.latest(name).is_some(), "{name}");
+        }
+        assert!(
+            set.get(
+                "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<double> >",
+                1
+            )
+            .is_none()
+        );
+        assert!(
+            set.get(
+                "ROOT::Math::DisplacementVector3D<ROOT::Math::Cartesian3D<Double32_t> >",
+                1
+            )
+            .is_none()
+        );
     }
 
     /// An `int` named as a class is an enum, alone or in a fixed array, as

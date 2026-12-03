@@ -2436,6 +2436,44 @@ mod tests {
         assert_eq!(e.expect_err("one deeper").kind(), ErrorKind::Unsupported);
     }
 
+    /// A field's path names at most one more field than may nest: past
+    /// that depth fields are listed, not read.
+    #[test]
+    fn paths_of_fields_nested_too_deep_stop() {
+        let n = u32::try_from(MAX_DEPTH).expect("small") + 5;
+        let fields = (0..n).map(|i| field(i.saturating_sub(1), LEAF, 0));
+        let ntuple = RNTuple {
+            kept: None,
+            file: File::open(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/root_dirs.root"
+            ))
+            .expect("open"),
+            inner: Arc::new(Inner {
+                path: "nt".to_owned(),
+                name: "nt".to_owned(),
+                description: String::new(),
+                writer: String::new(),
+                version: [1, 0, 0, 0],
+                entries: 0,
+                clusters: Vec::new(),
+                model: model(fields.collect(), Vec::new()),
+            }),
+        };
+        let path = |id: u32| {
+            Field {
+                ntuple: &ntuple,
+                id,
+            }
+            .path()
+        };
+        assert_eq!(path(2), "f.f.f");
+        let deep = u32::try_from(MAX_DEPTH).expect("small");
+        assert_eq!(path(deep - 1).split('.').count(), MAX_DEPTH);
+        assert_eq!(path(deep).split('.').count(), MAX_DEPTH + 1);
+        assert_eq!(path(n - 1).split('.').count(), MAX_DEPTH + 1);
+    }
+
     /// Fields without the columns or sub-fields their role needs are named
     /// in the error, and do not stop the others from reading.
     #[test]

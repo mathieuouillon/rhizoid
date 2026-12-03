@@ -32,8 +32,8 @@ fn fingerprint(file: &File) -> Vec<String> {
             for b in tree.readable_branches() {
                 out.push(format!(
                     "{}: {:?}",
-                    b.name(),
-                    tree.read(b.name(), ..).map_err(|e| e.to_string())
+                    b.unique_name(),
+                    tree.read(b.unique_name(), ..).map_err(|e| e.to_string())
                 ));
             }
         } else {
@@ -57,8 +57,10 @@ async fn fingerprint_async(file: &rhizoid_io::AsyncFile) -> Vec<String> {
             for b in tree.readable_branches() {
                 out.push(format!(
                     "{}: {:?}",
-                    b.name(),
-                    tree.read(b.name(), ..).await.map_err(|e| e.to_string())
+                    b.unique_name(),
+                    tree.read(b.unique_name(), ..)
+                        .await
+                        .map_err(|e| e.to_string())
                 ));
             }
         } else {

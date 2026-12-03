@@ -232,7 +232,7 @@ fn what_others_wrote_is_merged() {
                     let b = out.tree(key.name()).expect("tree");
                     assert_eq!(b.len(), 2 * a.len());
                     for branch in a.readable_branches() {
-                        let name = branch.name();
+                        let name = branch.unique_name();
                         let Ok(read) = a.read(name, ..) else { continue };
                         twice(read, b.read(name, ..).expect(name), name);
                         columns += 1;
