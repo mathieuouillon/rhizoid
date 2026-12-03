@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- A fixed array of objects in the elements of a split `TClonesArray`
+  (Delphes's `Jet.TrimmedP4[5]`, `TLorentzVector[5]`; `TNamed fX[2]`) was
+  refused. It reads, a list of arrays per entry.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

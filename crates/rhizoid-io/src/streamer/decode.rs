@@ -656,6 +656,43 @@ impl<'s> Decoder<'s> {
         Ok(obj.get(el.name()).cloned().unwrap_or(Value::Null))
     }
 
+    /// A member of each element of a split collection, one after another
+    /// (`TStreamerInfo::ReadBufferClones`). An array of strings, `TObject`s
+    /// or `TNamed`s has one header around those of all the elements
+    /// (`kOffsetL + kTNamed`): an entry of no element has it too.
+    pub(crate) fn member_of_each(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+    ) -> Result<Value> {
+        let header = match el.kind() {
+            ElementKind::Array { framed: true, .. } => Some(read_header(r)?),
+            _ => None,
+        };
+        let mut items = Vec::new();
+        while r.remaining() > 0 {
+            let before = r.remaining();
+            self.spend(r, size_of::<Value>())?;
+            items.push(match el.kind() {
+                ElementKind::Array { len, item, .. } => self.array(r, el, *len, item, false)?,
+                _ => self.member(r, el)?,
+            });
+            if r.remaining() == before {
+                return Err(Error::malformed("an item of no bytes"));
+            }
+        }
+        if let Some(h) = header {
+            frame::finish(
+                r,
+                h.end,
+                el.type_name(),
+                self.on_mismatch,
+                &mut self.diagnostics,
+            )?;
+        }
+        Ok(Value::List(items))
+    }
+
     fn element(
         &mut self,
         r: &mut RBuffer<'_>,
