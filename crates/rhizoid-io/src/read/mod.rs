@@ -1254,7 +1254,9 @@ impl<H: SyncReadable, R: Row> Iterator for Rows<H, R> {
 impl<H: SyncReadable, R: Row> FusedIterator for Rows<H, R> {}
 
 impl Tree {
-    /// A typed reader of a branch; the type is checked here, once.
+    /// A typed reader of a branch; the type is checked here, once. `name`
+    /// is a branch's name, its [`unique_name`](crate::tree::Branch::unique_name)
+    /// or its [`path`](crate::tree::Branch::path) (see [`Tree::find_branch`]).
     ///
     /// # Errors
     ///

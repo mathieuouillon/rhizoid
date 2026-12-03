@@ -179,6 +179,34 @@ assert_eq!(ids.get(2), Some(&[20, 21][..]));
 To read such a branch back as whole Rust objects, use a
 [row with your class in it](user-classes.md#in-trees).
 
+### Branches of one name
+
+A split object in a branch named without a trailing dot (`t->Branch("a", &obj)`)
+names its sub-branches without its own name: `fX`, `TObject`, `fUniqueID`. Two such
+objects, or each member's `TObject`, give branches of one name. A name finds the first,
+looked for as uproot does: among the tree's branches, then among each one's
+sub-branches before theirs. Every branch is also found by its path, its parents' names
+and its own joined by `/`, as uproot names it (`b/fX`, `ChannelSet/BLM1/TObject`). Names
+joined by `/` that are no path are looked for as uproot does, each within the one
+before at any depth (`BLM1/TObject`); after a leading `/`, the first is of the top
+level alone. `Branch::unique_name` gives the name that reads each branch, which
+listings and reader columns show: its own for the first of a name, its path for the
+others. Two siblings of one name, whose paths are alike, read by their class
+(`hits.BitsHit::fBits`); a name still taken is numbered (`b/fX#2`). Across a chain,
+read by path: which branch a bare name finds is each file's.
+
+```rust
+use rhizoid_io::File;
+
+let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_twin_names.root"))?;
+let tree = file.tree("t")?;
+// `a` and `b` are both split objects with a member `fX`.
+assert_eq!(tree.column::<i32>("fX")?.read(..)?, [0, 1, 2, 3]);
+assert_eq!(tree.column::<i32>("b/fX")?.read(..)?, [100, 101, 102, 103]);
+assert_eq!(tree.find_branch("b/fX").map(|b| b.unique_name()), Some("b/fX"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Objects that are not split
 
 Nested collections (`vector<vector<float>>`) and strings in vectors read untyped as

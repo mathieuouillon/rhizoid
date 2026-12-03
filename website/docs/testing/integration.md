@@ -119,6 +119,13 @@ reads back; the tree object **equals ROOT's**; ROOT reads ours with its dictiona
 two byte totals agree; trees are extended, and only by their own rows; a collection
 larger than its members is refused.
 
+### `twin_names.rs`
+
+Branches of one name: each has a name of its own and is found by it and by its path;
+names are found as uproot finds them, and the paths are uproot's keys; each reads its
+own values, counted by the counts ROOT refers to, through columns, rows, readers and
+whole objects.
+
 ### `derive.rs`, `ui.rs`
 
 - `derive.rs`: descriptions equal those ROOT makes for the C++ twins, checksum included;
@@ -182,6 +189,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_loops.root` | ROOT, `root_loops.C` | `TH2Poly` and splines: arrays of objects counted by a member |
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |
 | `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
+| `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
 | `root_members.root` | ROOT, `root_members.C` | rare members |
 | `root_codecs.root` | ROOT, `root_codecs.C` | every codec |

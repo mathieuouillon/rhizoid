@@ -36,11 +36,21 @@ enum Source {
     Undescribed(Arc<str>),
 }
 
-/// What an object keeps beside its value, boxed: most objects (those inside
-/// others) have none, and decoded objects are many. Other bookkeeping is
-/// to join it here.
+/// What an object keeps beside its value (its source, where it was read),
+/// boxed: most objects (those inside others) have none, and decoded objects
+/// are many.
 #[derive(Clone, Default)]
-struct Bookkeeping(Option<Box<Source>>);
+struct Bookkeeping(Option<Box<Kept>>);
+
+/// The bookkeeping of an object that has some.
+#[derive(Clone)]
+struct Kept {
+    source: Source,
+    /// Where in its key's buffer the object was read, which a reference to
+    /// it names: copies made of references keep it, so that what refers to
+    /// what can be told (a leaf's `fLeafCount`).
+    at: Option<u32>,
+}
 
 impl PartialEq for Bookkeeping {
     fn eq(&self, _: &Self) -> bool {
@@ -50,7 +60,16 @@ impl PartialEq for Bookkeeping {
 
 impl Bookkeeping {
     fn source(&self) -> &Source {
-        self.0.as_deref().unwrap_or(&Source::None)
+        self.0.as_ref().map_or(&Source::None, |b| &b.source)
+    }
+
+    fn get(&mut self) -> &mut Kept {
+        self.0.get_or_insert_with(|| {
+            Box::new(Kept {
+                source: Source::None,
+                at: None,
+            })
+        })
     }
 }
 
@@ -105,12 +124,12 @@ impl DynObject {
 
     /// Records why the object's class has no description.
     pub(crate) fn set_undescribed(&mut self, why: Arc<str>) {
-        self.source = Bookkeeping(Some(Box::new(Source::Undescribed(why))));
+        self.source.get().source = Source::Undescribed(why);
     }
 
     /// Records the descriptions of the file the object was read from.
     pub(crate) fn set_source(&mut self, set: Arc<StreamerSet>) {
-        self.source = Bookkeeping(Some(Box::new(Source::Set(set))));
+        self.source.get().source = Source::Set(set);
     }
 
     pub(crate) fn with_version(class: impl Into<Arc<str>>, version: i16) -> Self {
@@ -222,6 +241,16 @@ impl DynObject {
     #[cfg(test)]
     pub(crate) fn capacities(&self) -> (usize, usize) {
         (self.bases.capacity(), self.members.capacity())
+    }
+
+    /// Where in its key's buffer it was read, as a reference to it names
+    /// it; `None` if it was not read from one.
+    pub(crate) fn position(&self) -> Option<u32> {
+        self.source.0.as_ref().and_then(|b| b.at)
+    }
+
+    pub(crate) fn set_position(&mut self, at: u32) {
+        self.source.get().at = Some(at);
     }
 
     pub(crate) fn push_member(&mut self, name: impl Into<Arc<str>>, value: Value) {

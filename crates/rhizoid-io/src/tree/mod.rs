@@ -76,7 +76,7 @@ struct Inner {
     index: Option<TreeIndex>,
     stats: Stats,
     /// Where each branch is, by name: a path of indices.
-    names: OnceLock<HashMap<String, Vec<usize>>>,
+    names: OnceLock<Names>,
     /// The other files branches keep their baskets in, opened.
     beside: Mutex<HashMap<String, File>>,
 }
@@ -283,9 +283,20 @@ pub struct Branch {
     /// Whether its entries before its first basket hold nothing: of the
     /// branch of a class of a `TBranchSTL`, made at its first object.
     empty_before: bool,
-    /// The name that reads it, when its own is an earlier branch's: the
-    /// member `fBits` of a split item, after its `TObject`'s `fBits`.
+    /// The name that reads it, when its own is an earlier branch's: its
+    /// path, or, when an earlier branch has that too, its class-qualified
+    /// name (the member `fBits` of a split item, after its `TObject`'s).
     unique: Option<String>,
+    /// Its path from the tree: its parents' names and its own, joined by
+    /// `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
+    path: String,
+    /// The indices down to it from the tree.
+    index: Vec<usize>,
+    /// Where it was read in the tree's key, and where the branch its
+    /// `fBranchCount2` refers to was: the counts of an array of a split
+    /// collection's items.
+    at: Seen,
+    count2_at: Seen,
 }
 
 impl fmt::Debug for Branch {
@@ -457,7 +468,7 @@ enum Codec {
 }
 
 /// A leaf of a branch: the type of its values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Leaf {
     name: String,
     title: String,
@@ -468,13 +479,66 @@ pub struct Leaf {
     /// Objects behind the names of their classes (`fVirtual`).
     named: bool,
     count: Option<String>,
+    refs: LeafRefs,
 }
+
+/// Where a leaf and its count leaf were read in the tree's key, what
+/// `fLeafCount` refers to, which names may not tell; and the branch of the
+/// count leaf so found. Bookkeeping, not part of a leaf's value.
+#[derive(Clone, Default)]
+struct LeafRefs {
+    at: Option<u32>,
+    count_at: Option<u32>,
+    /// The indices down to the branch of the count leaf.
+    count_branch: Option<Vec<usize>>,
+}
+
+impl PartialEq for LeafRefs {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for LeafRefs {}
+
+// The derived output, without `refs`, which is not part of the value.
+#[allow(
+    clippy::missing_fields_in_debug,
+    reason = "`refs` is bookkeeping, not part of the leaf"
+)]
+impl fmt::Debug for Leaf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Leaf")
+            .field("name", &self.name)
+            .field("title", &self.title)
+            .field("class", &self.class)
+            .field("len", &self.len)
+            .field("unsigned", &self.unsigned)
+            .field("is_counter", &self.is_counter)
+            .field("named", &self.named)
+            .field("count", &self.count)
+            .finish()
+    }
+}
+
+/// A position in the tree's key, as a reference names an object there;
+/// bookkeeping, not part of a leaf's value.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen(Option<u32>);
+
+impl PartialEq for Seen {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Seen {}
 
 impl Leaf {
     fn from_dyn(obj: &DynObject) -> Result<Self> {
-        let count = match obj.get("fLeafCount") {
-            Some(Value::Object(c)) => Some(c.str("fName")?.to_owned()),
-            _ => None,
+        let (count, count_at) = match obj.get("fLeafCount") {
+            Some(Value::Object(c)) => (Some(c.str("fName")?.to_owned()), c.position()),
+            _ => (None, None),
         };
         Ok(Self {
             name: obj.str("fName")?.to_owned(),
@@ -491,6 +555,11 @@ impl Leaf {
                 .get("fVirtual")
                 .is_some_and(|v| bool::try_from(v).unwrap_or(false)),
             count,
+            refs: LeafRefs {
+                at: obj.position(),
+                count_at,
+                count_branch: None,
+            },
         })
     }
 
@@ -618,6 +687,13 @@ impl Branch {
                 codec: Codec::Plain { header: 0 },
                 empty_before: false,
                 unique: None,
+                path: String::new(),
+                index: Vec::new(),
+                at: Seen(obj.position()),
+                count2_at: Seen(match obj.get("fBranchCount2") {
+                    Some(Value::Object(c)) => c.position(),
+                    _ => None,
+                }),
             })
         };
         build().map_err(|e| e.with_context(Context::Column(name.clone())))
@@ -955,18 +1031,30 @@ impl Branch {
         })
     }
 
-    /// The branch's name.
+    /// The branch's name, as ROOT stored it: two branches may have it (see
+    /// [`unique_name`](Branch::unique_name)).
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The name that reads it: its own, or, when an earlier branch of the
-    /// tree has that name and it is a member of a class, its parent's, its
-    /// class and its own (`hits.BitsHit::fBits`, after `TObject`'s
-    /// `hits.fBits`). Another branch of an earlier one's name reads as that
-    /// one.
+    /// tree has that name, its [path](Branch::path) (`BLM1/TObject`, after
+    /// `BLM0`'s `TObject`), or, when a sibling has that path too, its
+    /// parent's, its class and its own (`hits.BitsHit::fBits` after
+    /// `TObject`'s `hits.fBits`; `p/C::x` for a member `x` of class `C`
+    /// under `p`), numbered (`b/fX#2`) if that is taken too. A name with
+    /// `/` that is another branch's path gives way to that one. No
+    /// two branches share it; it is what listings, reader columns and
+    /// `Tree`'s `Display` show.
     pub fn unique_name(&self) -> &str {
         self.unique.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Its path from the tree: its parents' names and its own, joined by
+    /// `/`, as uproot names it (`ChannelSet/BLM1/TObject`). A path reads
+    /// it too, when no sibling has its name.
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// The branch's title (its leaf list, `x[n]/F`).
@@ -1053,11 +1141,8 @@ impl Branch {
         out
     }
 
-    fn with_leaf(&self, leaf: &str) -> Option<&Branch> {
-        if self.leaves.iter().any(|l| l.name == leaf) {
-            return Some(self);
-        }
-        self.branches.iter().find_map(|b| b.with_leaf(leaf))
+    fn has_leaf(&self, leaf: &str) -> bool {
+        self.leaves.iter().any(|l| l.name == leaf)
     }
 }
 
@@ -1087,7 +1172,7 @@ impl Tree {
             b.resolve(&infos);
         }
         let mut said = Vec::new();
-        name_twins(&mut branches, &mut HashSet::new(), &mut said);
+        name_branches(&mut branches, &mut said);
         file.add_diagnostics(said);
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
@@ -1219,7 +1304,7 @@ impl Tree {
         }
         if matches!(branch.codec, Codec::Plain { header: 0 })
             && let Some(count) = branch.leaves.first().and_then(|l| l.count.as_deref())
-            && let Some(c) = self.inner.branches.iter().find_map(|b| b.with_leaf(count))
+            && let Some(c) = self.counter(branch, count, |b| b.has_leaf(count))
         {
             add(c);
         }
@@ -1260,29 +1345,55 @@ impl Tree {
             .collect()
     }
 
-    /// A branch by name, searched at every level. Of branches of one name,
-    /// as of a split item's `fBits` and its `TObject`'s, this is the first,
-    /// as in ROOT; [`Branch::unique_name`] names the others that are
-    /// members of a class, and a diagnostic says so.
+    /// A branch by name, searched at every level, or by path, as uproot
+    /// finds it.
+    ///
+    /// - A name without `/` is the first branch of the name found looking
+    ///   among a branch's sub-branches before theirs, top level first (as
+    ///   uproot does, and ROOT's `TTree::GetBranch` of the top level); or
+    ///   the branch whose [`unique_name`](Branch::unique_name) it is
+    ///   (`hits.BitsHit::fBits`).
+    /// - A name with `/` is first a [path](Branch::path), the names from the
+    ///   tree down joined by `/` (`ChannelSet/BLM1/TObject`); then a unique
+    ///   name (`p/C::x`, `b/fX#2`); then, as uproot reads it, names each
+    ///   found within the one before at any depth (`BLM1/TObject`).
+    /// - After a leading `/`, the first name is of the top level alone.
+    ///
+    /// Each branch's unique name finds it, and so does its path, unless two
+    /// siblings share it.
     pub fn find_branch(&self, name: &str) -> Option<&Branch> {
-        // Depth first: the first branch of a name is the one it stands for.
-        fn list(branches: &[Branch], at: &mut Vec<usize>, out: &mut HashMap<String, Vec<usize>>) {
-            for (i, branch) in branches.iter().enumerate() {
-                at.push(i);
-                out.entry(branch.unique_name().to_owned())
-                    .or_insert_with(|| at.clone());
-                list(&branch.branches, at, out);
-                at.pop();
-            }
+        let top = self.inner.branches.as_slice();
+        let names = self.inner.names.get_or_init(|| Names::of(top));
+        let (top_only, name) = match name.strip_prefix('/') {
+            Some(rest) => (true, rest),
+            None => (false, name),
+        };
+        let at = if name.contains('/') {
+            names.paths.get(name).or_else(|| names.unique.get(name))
+        } else if top_only {
+            return top.iter().find(|b| b.name == name);
+        } else {
+            names.unique.get(name)
+        };
+        if let Some(at) = at {
+            return branch_at(top, at);
         }
-        let names = self.inner.names.get_or_init(|| {
-            let mut out = HashMap::new();
-            list(&self.inner.branches, &mut Vec::new(), &mut out);
-            out
-        });
-        let (first, rest) = names.get(name)?.split_first()?;
-        let top = self.inner.branches.get(*first)?;
-        rest.iter().try_fold(top, |b, &i| b.branches.get(i))
+        // As uproot: each name within the one before, at any depth.
+        let mut scope = top;
+        let mut found = None;
+        for (i, piece) in name.split('/').filter(|p| !p.is_empty()).enumerate() {
+            let b = if i == 0 && top_only {
+                scope.iter().find(|b| b.name == piece)?
+            } else {
+                lookup_order(scope)
+                    .iter()
+                    .filter_map(|at| branch_at(scope, at))
+                    .find(|b| b.name == piece)?
+            };
+            scope = &b.branches;
+            found = Some(b);
+        }
+        found
     }
 
     /// The entry ranges of the clusters: reading whole clusters reads whole
@@ -1300,6 +1411,17 @@ impl Tree {
             bytes_read: s.bytes_read.load(Ordering::Relaxed),
             bytes_decompressed: s.bytes_decompressed.load(Ordering::Relaxed),
         }
+    }
+
+    /// The branch of the leaf `count` that counts `reading`'s leaves (see
+    /// [`counter_of`]).
+    pub(crate) fn counter(
+        &self,
+        reading: &Branch,
+        count: &str,
+        holds: impl Fn(&Branch) -> bool,
+    ) -> Option<&Branch> {
+        counter_of(&self.inner.branches, reading, count, &holds)
     }
 
     pub(crate) fn branch_or_err(&self, name: &str) -> Result<&Branch> {
@@ -1324,7 +1446,9 @@ impl Tree {
     }
 
     /// Reads a branch over a selection of entries (`..`, `0..1000`, an
-    /// [`EntrySelection`]), without naming its type.
+    /// [`EntrySelection`]), without naming its type. `name` is a branch's
+    /// name, its [`unique_name`](Branch::unique_name) or its
+    /// [`path`](Branch::path) (see [`Tree::find_branch`]).
     ///
     /// # Errors
     ///
@@ -1357,7 +1481,7 @@ impl Tree {
         selection: &EntrySelection,
     ) -> Result<Vec<Range<u64>>> {
         selection.resolve(branch.entries).map_err(|e| {
-            e.with_context(Context::Column(branch.name.clone()))
+            e.with_context(Context::Column(branch.unique_name().to_owned()))
                 .with_context(Context::Key(self.inner.path.clone()))
         })
     }
@@ -1512,7 +1636,7 @@ impl Tree {
             Ok(column)
         };
         read().map_err(|e| {
-            e.with_context(Context::Column(branch.name.clone()))
+            e.with_context(Context::Column(branch.unique_name().to_owned()))
                 .with_context(Context::Key(self.inner.path.clone()))
         })
     }
@@ -1560,32 +1684,25 @@ impl Tree {
         Ok(())
     }
 
-    /// What leaf `name` holds over `runs`, as counts: the first leaf of the
-    /// name in the tree, as ROOT finds it, of a branch other than `reading`
-    /// whose own leaves are not counted from outside. `None` if there is
-    /// none.
+    /// What leaf `name` holds over `runs`, as counts: the leaf that counts
+    /// `reading`'s (see [`Tree::counter`]), of a branch other than
+    /// `reading` whose own leaves are not counted from outside. `None` if
+    /// there is none.
     fn leaf_counts(
         &self,
         reading: &Branch,
         name: &str,
         runs: &[Range<u64>],
     ) -> Result<Option<VecDeque<usize>>> {
-        fn find<'b>(branches: &'b [Branch], reading: &Branch, name: &str) -> Option<&'b Branch> {
-            branches.iter().find_map(|b| {
-                let counted_outside = matches!(&b.codec, Codec::LeafList(fields)
-                    if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })));
-                let holds = !core::ptr::eq(b, reading)
-                    && !counted_outside
-                    && b.leaves.iter().any(|l| l.name == name);
-                if holds {
-                    Some(b)
-                } else {
-                    find(&b.branches, reading, name)
-                }
-            })
-        }
+        let holds = |b: &Branch| {
+            let counted_outside = matches!(&b.codec, Codec::LeafList(fields)
+                if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })));
+            !core::ptr::eq(b, reading)
+                && !counted_outside
+                && b.leaves.iter().any(|l| l.name == name)
+        };
         let bad = || Error::malformed(format!("bad count in `{name}`"));
-        let Some(owner) = find(self.branches(), reading, name) else {
+        let Some(owner) = self.counter(reading, name, holds) else {
             return Ok(None);
         };
         let count = |v: Option<i64>| v.and_then(|n| usize::try_from(n).ok()).ok_or_else(bad);
@@ -1644,7 +1761,7 @@ impl Tree {
         match &branch.file_name {
             Some(name) => self
                 .beside(name)
-                .context(Context::Column(branch.name.clone())),
+                .context(Context::Column(branch.unique_name().to_owned())),
             None => Ok(self.file.clone()),
         }
     }
@@ -1803,11 +1920,10 @@ impl Tree {
             return Ok(());
         };
         let counter = self
-            .inner
-            .branches
-            .iter()
-            .find_map(|b| b.with_leaf(count))
-            .ok_or_else(|| Error::malformed(format!("no branch holds the counter leaf {count}")))?;
+            .counter(branch, count, |b| b.has_leaf(count))
+            .ok_or_else(|| {
+                Error::malformed(format!("no branch holds the counter leaf `{count}`"))
+            })?;
         let Column::Values(counts) = self.read_runs(counter, core::slice::from_ref(entries))?
         else {
             return Err(Error::malformed(format!(
@@ -2883,29 +2999,276 @@ pub(crate) fn fuzz_basket(data: &[u8]) {
     let _ = basket::decode_embedded(data);
 }
 
-/// Gives a name of its own to each branch whose name an earlier one has,
-/// depth first: its parent's, the class that declares it and its own. Says
-/// so, of each, in `said`.
-fn name_twins(branches: &mut [Branch], seen: &mut HashSet<String>, said: &mut Vec<Diagnostic>) {
-    for b in branches {
-        if !seen.insert(b.name.clone())
-            && let Some(e) = &b.element
-            && !e.class_name.is_empty()
-            && let Some((parent, member)) = b.name.rsplit_once('.')
-        {
-            let unique = format!("{parent}.{}::{member}", e.class_name);
+/// Where each branch is (the indices down to it), in the order a name is
+/// looked up in: a branch's sub-branches, then theirs, each in turn, as
+/// uproot's `_get_recursive` does; of the top level first, as ROOT's
+/// `TTree::GetBranch` does.
+fn lookup_order(branches: &[Branch]) -> Vec<Vec<usize>> {
+    fn visit(branches: &[Branch], at: &[usize], out: &mut Vec<Vec<usize>>) {
+        let here = |i: usize| [at, &[i]].concat();
+        out.extend((0..branches.len()).map(here));
+        for (i, b) in branches.iter().enumerate() {
+            visit(&b.branches, &here(i), out);
+        }
+    }
+    let mut out = Vec::new();
+    visit(branches, &[], &mut out);
+    out
+}
+
+/// The branch at `at`.
+fn branch_at<'b>(branches: &'b [Branch], at: &[usize]) -> Option<&'b Branch> {
+    let (first, rest) = at.split_first()?;
+    rest.iter()
+        .try_fold(branches.get(*first)?, |b, &i| b.branches.get(i))
+}
+
+/// How many numbered names to try: one of as many as there are names, and
+/// two more, is free.
+fn numbers(paths: usize, taken: usize) -> usize {
+    paths + taken + 2
+}
+
+/// Where each branch is, by its unique name and by its path: of a path two
+/// siblings share, the first; a branch named as another's path (`b/fX`)
+/// gives way to it.
+#[derive(Debug, Default)]
+struct Names {
+    unique: HashMap<String, Vec<usize>>,
+    paths: HashMap<String, Vec<usize>>,
+}
+
+impl Names {
+    fn of(branches: &[Branch]) -> Self {
+        let order = lookup_order(branches);
+        let mut out = Self::default();
+        for at in &order {
+            if let Some(b) = branch_at(branches, at) {
+                out.unique
+                    .entry(b.unique_name().to_owned())
+                    .or_insert_with(|| at.clone());
+            }
+        }
+        // Paths of names with `/` last: those of names without come first.
+        for slash in [false, true] {
+            for at in &order {
+                if let Some(b) = branch_at(branches, at)
+                    && slashed(branches, at) == slash
+                {
+                    out.paths
+                        .entry(b.path.clone())
+                        .or_insert_with(|| at.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether the branch at `at`, or one above it, has a name with `/`.
+fn slashed(branches: &[Branch], at: &[usize]) -> bool {
+    (1..=at.len()).any(|n| branch_at(branches, &at[..n]).is_some_and(|b| b.name.contains('/')))
+}
+
+/// The branch at `at`, to change.
+fn branch_at_mut<'b>(branches: &'b mut [Branch], at: &[usize]) -> Option<&'b mut Branch> {
+    let (first, rest) = at.split_first()?;
+    rest.iter()
+        .try_fold(branches.get_mut(*first)?, |b, &i| b.branches.get_mut(i))
+}
+
+/// Gives each branch its path, then a name of its own to each whose name
+/// an earlier one has, in lookup order: its path, as uproot names it, or,
+/// when another branch has that path too (siblings of one name), its
+/// parent's, the class that declares it and its own. Says so, of the
+/// latter, in `said`. Points the counts of each array of a split item at
+/// its sibling.
+fn name_branches(branches: &mut [Branch], said: &mut Vec<Diagnostic>) {
+    fn paths(branches: &mut [Branch], parent: &str, out: &mut HashMap<String, usize>) {
+        for b in branches {
+            b.path = if parent.is_empty() {
+                b.name.clone()
+            } else {
+                format!("{parent}/{}", b.name)
+            };
+            *out.entry(b.path.clone()).or_default() += 1;
+            let path = b.path.clone();
+            paths(&mut b.branches, &path, out);
+        }
+    }
+    let mut all = HashMap::new();
+    paths(branches, "", &mut all);
+    let mut seen = HashSet::new();
+    for at in lookup_order(branches) {
+        let Some(b) = branch_at_mut(branches, &at) else {
+            continue;
+        };
+        // A name with a `/` that is another branch's path is that one's
+        // (`b/fX` under `x`, or at the top level beside `b`'s `fX`).
+        let others = all.get(&b.name).copied().unwrap_or(0) - usize::from(b.path == b.name);
+        if !(b.name.contains('/') && others > 0) && seen.insert(b.name.clone()) {
+            continue;
+        }
+        // A path is free unless a sibling has it too, or a branch has it as
+        // its name.
+        let unique = if all.get(&b.path) == Some(&1) && !seen.contains(&b.path) {
+            b.path.clone()
+        } else {
+            let class = b.element.as_ref().map_or("", |e| e.class_name.as_str());
+            let parent = b.path.rsplit_once('/').map_or("", |(p, _)| p);
+            let base = match b.name.rsplit_once('.') {
+                Some((within, member)) if !class.is_empty() => {
+                    format!("{within}.{class}::{member}")
+                }
+                _ if !class.is_empty() && !parent.is_empty() => {
+                    format!("{parent}/{class}::{}", b.name)
+                }
+                _ => b.path.clone(),
+            };
+            let free = |n: &String| !seen.contains(n) && !all.contains_key(n);
+            // Else numbered, `#2` on.
+            let unique = core::iter::once(base.clone())
+                .chain((2..=numbers(all.len(), seen.len())).map(|i| format!("{base}#{i}")))
+                .find(free)
+                .unwrap_or(base);
+            let of = if parent.is_empty() {
+                "the tree".to_owned()
+            } else {
+                format!("`{parent}`")
+            };
             said.push(Diagnostic::new(
                 DiagnosticKind::Irregular,
                 format!(
-                    "two branches are named `{}`: the second reads by `{unique}`",
+                    "branches of {of} share the name `{}`: a later one reads by `{unique}`",
                     b.name
                 ),
                 None,
             ));
-            b.unique = Some(unique);
-        }
-        name_twins(&mut b.branches, seen, said);
+            unique
+        };
+        seen.insert(unique.clone());
+        b.unique = Some(unique);
     }
+    resolve_counts(branches);
+}
+
+/// Where a branch is, where the count leaf of each of its leaves is, and
+/// the counts of its array: what [`resolve_counts`] finds.
+type Counts = (Vec<usize>, Vec<Option<Vec<usize>>>, Option<String>);
+
+/// Points each counted leaf of a `TBranch` at the branch of its count
+/// leaf, and the counts of each array of a split item at their branch, by
+/// what ROOT refers to (`TLeaf::fLeafCount`, `TBranchElement::fBranchCount2`):
+/// names repeat. ROOT reads a `TBranch`'s leaves by `fLeafCount`, and a
+/// split collection's arrays by `fBranchCount2`; a split object's member
+/// it reads by the object's own count, and the `fLeafCount` of its leaf is
+/// the first leaf of the name in the tree, as `TTree::GetLeaf` finds it
+/// (a second object's `Float_t* fV //[fN]` refers to the first's `fN`),
+/// so is not used. Without a reference, an array's counts are its
+/// sibling's of the name, or the nearest's. Notes where each branch is.
+fn resolve_counts(branches: &mut [Branch]) {
+    fn index(branches: &mut [Branch], above: &[usize]) {
+        for (i, b) in branches.iter_mut().enumerate() {
+            b.index = [above, &[i]].concat();
+            let here = b.index.clone();
+            index(&mut b.branches, &here);
+        }
+    }
+    index(branches, &[]);
+    let order = lookup_order(branches);
+    let mut leaves: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut places: HashMap<u32, &Branch> = HashMap::new();
+    for b in order.iter().filter_map(|at| branch_at(branches, at)) {
+        for p in b.leaves.iter().filter_map(|l| l.refs.at) {
+            leaves.entry(p).or_insert_with(|| b.index.clone());
+        }
+        if let Some(p) = b.at.0 {
+            places.entry(p).or_insert(b);
+        }
+    }
+    // What each branch's counts are, found while nothing changes.
+    let mut found: Vec<Counts> = Vec::new();
+    for b in order.iter().filter_map(|at| branch_at(branches, at)) {
+        let counted = b
+            .leaves
+            .iter()
+            .map(|l| {
+                let at = l.refs.count_at.filter(|_| b.element.is_none())?;
+                leaves.get(&at).cloned()
+            })
+            .collect();
+        let array = match &b.codec {
+            Codec::NestedVar { counts, .. } => {
+                let parent = &b.index[..b.index.len() - 1];
+                let siblings = match parent {
+                    [] => &branches[..],
+                    above => branch_at(branches, above).map_or(&[][..], |p| &p.branches),
+                };
+                b.count2_at
+                    .0
+                    .and_then(|p| places.get(&p).copied())
+                    .or_else(|| siblings.iter().find(|s| s.name == *counts))
+                    .or_else(|| nearest(branches, &b.index, &|c| c.name == *counts))
+                    .map(|c| c.unique_name().to_owned())
+            }
+            _ => None,
+        };
+        found.push((b.index.clone(), counted, array));
+    }
+    for (at, counted, array) in found {
+        let Some(b) = branch_at_mut(branches, &at) else {
+            continue;
+        };
+        for (l, c) in b.leaves.iter_mut().zip(counted) {
+            l.refs.count_branch = c;
+        }
+        if let (Some(c), Codec::NestedVar { counts, .. }) = (array, &mut b.codec) {
+            *counts = c;
+        }
+    }
+}
+
+/// The branch of the leaf `count` that counts `reading`'s leaves: the one
+/// ROOT refers to (see [`resolve_counts`]), if it `holds`, else none; or,
+/// without a reference, the nearest that `holds`.
+fn counter_of<'b>(
+    branches: &'b [Branch],
+    reading: &Branch,
+    count: &str,
+    holds: &dyn Fn(&Branch) -> bool,
+) -> Option<&'b Branch> {
+    let referred = reading
+        .leaves
+        .iter()
+        .filter(|l| l.count.as_deref() == Some(count))
+        .find_map(|l| l.refs.count_branch.as_deref());
+    match referred {
+        Some(at) => branch_at(branches, at).filter(|b| holds(b)),
+        None => nearest(branches, &reading.index, holds),
+    }
+}
+
+/// The first branch that `holds` under the parent of the branch at `from`,
+/// in lookup order (children before grandchildren), then under its
+/// grandparent, and so on to the whole tree (the whole tree alone when
+/// `from` is empty): a count named by a leaf without a reference to it, of
+/// which two parents may have one (each split object's `fN`); the nearest
+/// is its own.
+fn nearest<'b>(
+    branches: &'b [Branch],
+    from: &[usize],
+    holds: &dyn Fn(&Branch) -> bool,
+) -> Option<&'b Branch> {
+    (0..from.len().max(1)).rev().find_map(|depth| {
+        let scope = match from.get(..depth).unwrap_or_default() {
+            [] => branches,
+            above => &branch_at(branches, above)?.branches,
+        };
+        lookup_order(scope)
+            .iter()
+            .filter_map(|at| branch_at(scope, at))
+            .find(|b| holds(b))
+    })
 }
 
 #[cfg(test)]
@@ -2931,6 +3294,10 @@ mod tests {
             codec: Codec::Plain { header: 0 },
             empty_before: false,
             unique: None,
+            path: name.to_owned(),
+            index: Vec::new(),
+            at: Seen::default(),
+            count2_at: Seen::default(),
         }
     }
 
@@ -2972,6 +3339,7 @@ mod tests {
                 is_counter: false,
                 named: true,
                 count: None,
+                refs: LeafRefs::default(),
             });
             if subs {
                 b.branches.push(bare("o.fName", "TBranch"));
@@ -3289,5 +3657,298 @@ mod tests {
             .and_then(Value::as_i64);
         assert_eq!(second, Some(2));
         assert!(entry("Thing", &[0x40, 0, 0, 6, 0, 1, 0, 0, 0, 7]).is_err());
+    }
+
+    /// Twins read by their paths; siblings of one name, whose paths are
+    /// alike, by their class; the counts of an array are its sibling's.
+    #[test]
+    fn twins_have_names_of_their_own() {
+        let member = |name: &str, class: &str| {
+            let mut b = bare(name, "TBranchElement");
+            b.element = Some(ElementInfo {
+                kind: 0,
+                id: 0,
+                streamer_type: 0,
+                class_name: class.to_owned(),
+                class_version: 1,
+                clones_name: String::new(),
+            });
+            b
+        };
+        let parent = |name: &str| {
+            let mut p = bare(name, "TBranchElement");
+            p.branches.push(member("fN", "Inner"));
+            let mut v = member("fV", "Inner");
+            v.codec = Codec::NestedVar {
+                scalar: Scalar::F32,
+                counts: "fN".to_owned(),
+            };
+            p.branches.push(v);
+            p
+        };
+        let mut hits = bare("hits", "TBranchElement");
+        hits.branches.push(member("hits.fBits", "TObject"));
+        hits.branches.push(member("hits.fBits", "BitsHit"));
+        let mut branches = vec![parent("a"), parent("b"), hits];
+        let mut said = Vec::new();
+        name_branches(&mut branches, &mut said);
+        let names = |b: &Branch| -> Vec<String> {
+            b.branches
+                .iter()
+                .map(|b| b.unique_name().to_owned())
+                .collect()
+        };
+        assert_eq!(names(&branches[0]), ["fN", "fV"]);
+        assert_eq!(names(&branches[1]), ["b/fN", "b/fV"]);
+        assert_eq!(names(&branches[2]), ["hits.fBits", "hits.BitsHit::fBits"]);
+        assert_eq!(branches[1].branches[1].path(), "b/fV");
+        let Codec::NestedVar { counts, .. } = &branches[1].branches[1].codec else {
+            unreachable!("not an array")
+        };
+        assert_eq!(counts, "b/fN");
+        // Only the siblings' is said: a path is as uproot names it.
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(branches[1].branches[1].index, [1, 1]);
+    }
+
+    /// A branch of `name` holding `subs`.
+    fn holding(name: &str, subs: Vec<Branch>) -> Branch {
+        let mut b = bare(name, "TBranchElement");
+        b.branches = subs;
+        b
+    }
+
+    /// Every branch's unique name, in lookup order, after naming them.
+    fn unique_names(branches: &mut [Branch]) -> Vec<String> {
+        name_branches(branches, &mut Vec::new());
+        lookup_order(branches)
+            .iter()
+            .filter_map(|at| branch_at(branches, at))
+            .map(|b| b.unique_name().to_owned())
+            .collect()
+    }
+
+    /// A branch named as another's path gives the name way to it: no two
+    /// share one, and the path finds the branch it is the path of.
+    #[test]
+    fn a_name_that_is_a_path_gives_way() {
+        let mut branches = vec![
+            holding("a", vec![bare("fX", "TBranch"), bare("b", "TBranch")]),
+            holding("x", vec![bare("b/fX", "TBranch")]),
+            holding("b", vec![bare("fX", "TBranch")]),
+            bare("a/b", "TBranch"),
+        ];
+        let names = unique_names(&mut branches);
+        let distinct: HashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+        assert_eq!(branches[1].branches[0].unique_name(), "x/b/fX");
+        assert_eq!(branches[2].branches[0].unique_name(), "b/fX");
+        // `a/b` and `a`'s `b`, whose name the top level's `b` has, share a
+        // path: each is numbered, and the path finds `a`'s.
+        assert_eq!(branches[3].unique_name(), "a/b#2");
+        assert_eq!(branches[0].branches[1].unique_name(), "a/b#3");
+        let names = Names::of(&branches);
+        assert_eq!(names.paths["b/fX"], [2, 0]);
+        assert_eq!(names.paths["a/b"], [0, 1]);
+        assert_eq!(names.unique["a/b#2"], [3]);
+    }
+
+    /// A name is the first among a branch's sub-branches before theirs, as
+    /// uproot finds it: `p/n`, not `p/q/n`, though `q` comes first.
+    #[test]
+    fn names_are_looked_up_level_by_level() {
+        let mut branches = vec![holding(
+            "p",
+            vec![
+                holding("q", vec![bare("n", "TBranch")]),
+                bare("n", "TBranch"),
+            ],
+        )];
+        unique_names(&mut branches);
+        assert_eq!(branches[0].branches[1].unique_name(), "n");
+        assert_eq!(branches[0].branches[0].branches[0].unique_name(), "p/q/n");
+    }
+
+    /// Siblings of one name: by their class, or numbered.
+    #[test]
+    fn siblings_of_one_name_have_names_of_their_own() {
+        let member = |name: &str| {
+            let mut b = bare(name, "TBranchElement");
+            b.element = Some(ElementInfo {
+                kind: 0,
+                id: 0,
+                streamer_type: 0,
+                class_name: "C".to_owned(),
+                class_version: 1,
+                clones_name: String::new(),
+            });
+            b
+        };
+        let mut branches = vec![
+            holding("p", vec![member("x"), member("x")]),
+            holding("p2", vec![bare("y", "TBranch"), bare("y", "TBranch")]),
+            bare("z", "TBranch"),
+            bare("z", "TBranch"),
+        ];
+        let mut said = Vec::new();
+        name_branches(&mut branches, &mut said);
+        assert_eq!(branches[0].branches[1].unique_name(), "p/C::x");
+        assert_eq!(branches[1].branches[1].unique_name(), "p2/y#2");
+        assert_eq!(branches[3].unique_name(), "z#2");
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(
+            said.iter().any(|d| d
+                .to_string()
+                .contains("branches of `p` share the name `x`: a later one reads by `p/C::x`")),
+            "{said:?}"
+        );
+    }
+
+    /// A count found by name is the nearest: a sibling before a nephew, a
+    /// twin's own before its twin's, a grandparent's when its parent has
+    /// none.
+    #[test]
+    fn counts_by_name_are_the_nearest() {
+        let leaf = |name: &str| {
+            let mut b = bare(name, "TBranch");
+            b.leaves.push(Leaf {
+                name: name.to_owned(),
+                title: name.to_owned(),
+                class: "TLeafI".to_owned(),
+                len: 1,
+                unsigned: false,
+                is_counter: true,
+                named: false,
+                count: None,
+                refs: LeafRefs::default(),
+            });
+            b
+        };
+        let mut branches = vec![
+            holding("a", vec![leaf("n"), bare("x", "TBranch")]),
+            holding("b", vec![leaf("n"), bare("x", "TBranch")]),
+            holding(
+                "g",
+                vec![holding("p", vec![bare("x", "TBranch")]), leaf("n")],
+            ),
+            holding(
+                "s",
+                vec![
+                    holding("q", vec![leaf("n")]),
+                    bare("x", "TBranch"),
+                    leaf("n"),
+                ],
+            ),
+        ];
+        name_branches(&mut branches, &mut Vec::new());
+        let holds = |b: &Branch| b.has_leaf("n");
+        let count =
+            |from: &Branch| nearest(&branches, &from.index, &holds).map(|b| b.path().to_owned());
+        assert_eq!(count(&branches[1].branches[1]).as_deref(), Some("b/n"));
+        assert_eq!(count(&branches[0].branches[1]).as_deref(), Some("a/n"));
+        assert_eq!(
+            count(&branches[2].branches[0].branches[0]).as_deref(),
+            Some("g/n")
+        );
+        assert_eq!(count(&branches[3].branches[1]).as_deref(), Some("s/n"));
+        // Of a top-level branch, the first in lookup order.
+        assert_eq!(count(&branches[0]).as_deref(), Some("a/n"));
+    }
+
+    /// A branch with one leaf `name`, read at `at`, counted by the leaf
+    /// read at `count_at` if any.
+    fn with_leaf(name: &str, at: u32, count_at: Option<u32>) -> Branch {
+        let mut b = bare(name, "TBranch");
+        b.leaves.push(Leaf {
+            name: name.to_owned(),
+            title: name.to_owned(),
+            class: "TLeafI".to_owned(),
+            len: 1,
+            unsigned: false,
+            is_counter: count_at.is_none(),
+            named: false,
+            count: count_at.map(|_| "n".to_owned()),
+            refs: LeafRefs {
+                at: Some(at),
+                count_at,
+                count_branch: None,
+            },
+        });
+        b
+    }
+
+    /// A leaf's count is the leaf ROOT refers to, though another of its
+    /// name is nearer; one the reader refuses is none, not a guess by name.
+    #[test]
+    fn counted_leaves_follow_their_references() {
+        let mut branches = vec![
+            holding(
+                "a",
+                vec![with_leaf("n", 1, None), with_leaf("x", 2, Some(7))],
+            ),
+            holding("b", vec![with_leaf("n", 7, None)]),
+        ];
+        name_branches(&mut branches, &mut Vec::new());
+        let x = &branches[0].branches[1];
+        let any = |c: &Branch| c.has_leaf("n");
+        let found = counter_of(&branches, x, "n", &any).map(Branch::path);
+        assert_eq!(found, Some("b/n"));
+        let not_b = |c: &Branch| c.path() != "b/n";
+        assert!(counter_of(&branches, x, "n", &not_b).is_none());
+        // A split object's leaf refers to the first of the name (as
+        // `TTree::GetLeaf` finds it): not followed, the nearest is.
+        let mut x = with_leaf("x", 2, Some(7));
+        x.element = Some(ElementInfo {
+            kind: 0,
+            id: 0,
+            streamer_type: 0,
+            class_name: "C".to_owned(),
+            class_version: 1,
+            clones_name: String::new(),
+        });
+        branches[0].branches[1] = x;
+        name_branches(&mut branches, &mut Vec::new());
+        let x = &branches[0].branches[1];
+        let found = counter_of(&branches, x, "n", &any).map(Branch::path);
+        assert_eq!(found, Some("a/n"));
+        // Without where it is, the whole tree.
+        let found = nearest(&branches, &[], &any).map(Branch::path);
+        assert_eq!(found, Some("a/n"));
+    }
+
+    /// An array's counts are the branch `fBranchCount2` refers to, though a
+    /// sibling has its name; without one, the sibling's, or the nearest's.
+    #[test]
+    fn array_counts_follow_their_references() {
+        let array = |count2_at: Option<u32>| {
+            let mut v = bare("fV", "TBranchElement");
+            v.codec = Codec::NestedVar {
+                scalar: Scalar::F32,
+                counts: "fN".to_owned(),
+            };
+            v.count2_at = Seen(count2_at);
+            v
+        };
+        let at = |mut b: Branch, p: u32| {
+            b.at = Seen(Some(p));
+            b
+        };
+        let mut branches = vec![
+            holding("z", vec![bare("fN", "TBranch")]),
+            holding("p", vec![at(bare("fN", "TBranch"), 8), array(Some(9))]),
+            holding("q", vec![at(bare("fN", "TBranch"), 9), array(None)]),
+            holding(
+                "r",
+                vec![holding("s", vec![array(None)]), bare("fN", "TBranch")],
+            ),
+        ];
+        name_branches(&mut branches, &mut Vec::new());
+        let counts = |b: &Branch| match &b.codec {
+            Codec::NestedVar { counts, .. } => counts.clone(),
+            _ => unreachable!("not an array"),
+        };
+        assert_eq!(counts(&branches[1].branches[1]), "q/fN");
+        assert_eq!(counts(&branches[2].branches[1]), "q/fN");
+        assert_eq!(counts(&branches[3].branches[0].branches[0]), "r/fN");
     }
 }

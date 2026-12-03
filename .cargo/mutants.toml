@@ -132,6 +132,9 @@ exclude_re = [
     # Keeping a page that ends where the batch does: the next batch does not
     # read it, and nothing else is kept for its column.
     "ntuple/mod\\.rs:\\d+:46: replace > with >= in Reading<'_>::segments",
+    # How many numbered names to try for a branch whose name and path are
+    # taken: a bound that is never reached, any of them free.
+    "replace \\+ with (-|\\*) in numbers",
     # The arms of builds without `http` or `xrootd`, compiled out of the
     # mutants' build. Their text is that of the arms they stand for.
     "delete match arm (\"http\" \\| \"https\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\") in ReadOptions::open_url",

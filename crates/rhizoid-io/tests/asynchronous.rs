@@ -17,10 +17,11 @@ use rhizoid_io::io::{Coalesce, Counted, Inline};
 use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::{AsyncFile, Compression, File, Root, Value, WriteOptions};
 
-const FIXTURES: [&str; 3] = [
+const FIXTURES: [&str; 4] = [
     "uproot_trees.root",
     "uproot_hists.root",
     "uproot_rntuple.root",
+    "root_twin_names.root",
 ];
 
 fn data(name: &str) -> PathBuf {

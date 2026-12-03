@@ -28,6 +28,9 @@ All notable changes, per release.
   `MaxKeySize`, 1 GiB by default). A larger page or envelope is written in
   several keys, as ROOT writes them, and a larger cluster in several blobs:
   one of more than 1 GiB once compressed was refused.
+- `Branch::path`: a branch's path from the tree, its parents' names and its
+  own joined by `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
+  `Tree::find_branch`, `column` and `read` take a path too.
 
 ### Performance
 
@@ -51,6 +54,15 @@ All notable changes, per release.
 
 Reading:
 
+- Of branches of one name (the `TObject`, `fUniqueID` and `fBits` of each
+  split object in a branch named without a trailing dot, ATLAS metadata's
+  `m_folderName`), only the first read. Each now reads: the first by its
+  name, each other by its path, as uproot names it
+  (`ChannelSet/BLM1/TObject`), or, of siblings of one name, by its class
+  (`hits.BitsHit::fBits`). A name reads the first branch uproot finds by
+  it. An array's counts, and a counted leaf's, are the branches ROOT refers
+  to (`fBranchCount2`, a `TBranch` leaf's `fLeafCount`), or the nearest of
+  their name, not the first.
 - Arrays counted by a member of pointers (`T** fX //[fN]`, as
   `TPie::fPieSlices`) and of strings (`TString* fX //[fN]`, as ROOT 5's
   `TFormula::fNames`) were read as objects in place. They read, and are

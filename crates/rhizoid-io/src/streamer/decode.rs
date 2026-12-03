@@ -672,7 +672,10 @@ impl<'s> Decoder<'s> {
                 let decoded = self.object(r, &class);
                 self.pending.remove(&position);
                 let v = match (decoded, end) {
-                    (Ok(o), _) => Value::Object(Box::new(o)),
+                    (Ok(mut o), _) => {
+                        o.set_position(position);
+                        Value::Object(Box::new(o))
+                    }
                     // Skip by the tag's byte count: some hand-written
                     // streamers (TBasket) write no header of their own.
                     (Err(e), Some(end)) if e.kind() == ErrorKind::Unsupported => {
