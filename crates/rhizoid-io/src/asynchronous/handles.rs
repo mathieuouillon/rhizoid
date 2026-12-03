@@ -115,7 +115,8 @@ impl<S: AsyncSource> AsyncTree<S> {
         self.tree.readable_branches()
     }
 
-    /// A branch by name, at any depth.
+    /// A branch by name, at any depth: of branches of one name, the first
+    /// (see [`Tree::find_branch`]).
     pub fn find_branch(&self, name: &str) -> Option<&Branch> {
         self.tree.find_branch(name)
     }

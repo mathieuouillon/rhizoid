@@ -80,7 +80,7 @@ fn read_tree(file: &File, path: &str) {
     let names: Vec<String> = tree
         .readable_branches()
         .iter()
-        .map(|b| b.name().to_owned())
+        .map(|b| b.unique_name().to_owned())
         .collect();
     for name in &names {
         let _ = tree.read(name, 0..n);

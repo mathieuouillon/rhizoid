@@ -93,6 +93,9 @@ fn tree_rntuple_and_scan_show_columns() {
     for b in ["i32", "f64", "jag", "str"] {
         assert!(t.lines().any(|l| l.starts_with(b)), "branch {b}: {t}");
     }
+    // Of two branches of one name, the second is listed as it reads.
+    let twins = ok(&["tree", &format!("{}:t", data("root_split_bitset.root"))]);
+    assert!(twins.contains("hits.BitsHit::fBits"), "{twins}");
     let nt = ok(&["rntuple", &format!("{}:t", data("root_ntuple.root"))]);
     assert!(
         nt.contains("format 1.1.0.2") && nt.contains("std::int32_t"),

@@ -38,7 +38,11 @@ pub(crate) struct Header {
 /// first two bytes are the version.
 pub(crate) fn read_header(r: &mut RBuffer<'_>) -> Result<Header> {
     let start = r.position();
-    let word = r.peek_u32()?;
+    // Too short for a byte count, and not the start of one: a version
+    // alone, as ROOT writes an object of no members, split (CMS's
+    // `edm::RefCore::CheckTransientOnWrite`).
+    let bare = r.remaining() < 4 && r.clone().read_u8().is_ok_and(|b| b & 0x40 == 0);
+    let word = if bare { 0 } else { r.peek_u32()? };
     let end = if word & BYTE_COUNT_MASK == 0 {
         None
     } else {
@@ -238,6 +242,25 @@ pub(crate) fn write_tobject(w: &mut WBuffer, unique_id: u32, bits: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Too short for a byte count, a version alone is read; the start of
+    /// a byte count cut short, or a count past the end, is not.
+    #[test]
+    fn versions_alone_are_read_and_cut_counts_are_not() {
+        let read = |bytes: &[u8]| read_header(&mut RBuffer::new(bytes, 0));
+        let h = read(&[0, 3]).expect("a version alone");
+        assert_eq!((h.version, h.end), (3, None));
+        assert_eq!(
+            read(&[0x40, 0]).expect_err("cut").kind(),
+            ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            read(&[0x40, 0, 0]).expect_err("cut").kind(),
+            ErrorKind::UnexpectedEof
+        );
+        let e = read(&[0x40, 0, 0, 2]).expect_err("past the end");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+    }
 
     /// A foreign class (version 0) writes a checksum after its version, if
     /// its object is long enough to hold one, wherever the object starts.

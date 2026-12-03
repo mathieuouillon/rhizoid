@@ -2,13 +2,21 @@
 # (crates/rhizoid-io/examples/survey.rs): the most branches each may refuse,
 # the most it may read with objects kept undecoded, and its URL.
 
-# CMS MiniAOD: Run 2 UL, and 2016 (80X).
+# CMS MiniAOD: Run 2 UL, 2016 (80X) and 2015, and a flat ntuple of 2015
+# (POET).
 0 0 root://eospublic.cern.ch//eos/opendata/cms/mc/RunIISummer20UL16MiniAODv2/ZZ_TuneCP5_13TeV-pythia8/MINIAODSIM/106X_mcRun2_asymptotic_v17-v1/120000/BB3EB5DF-6B33-E44E-8F0F-646EF7A48DC1.root
+0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2015D/SingleMuon/MINIAOD/16Dec2015-v1/10000/00006301-CAA8-E511-AD39-549F35AD8BC9.root
+0 0 root://eospublic.cern.ch//eos/opendata/cms/derived-data/POET/23-Jul-22/Run2015D_SingleMuon/07FC2CD2-106C-4419-9260-12B3E271C345.root
 0 0 root://eospublic.cern.ch//eos/opendata/cms/MonteCarlo2016/RunIISummer16MiniAODv2/BulkGravTohhTohbbhbb_narrow_M-2500_13TeV-madgraph/MINIAODSIM/PUMoriond17_80X_mcRun2_asymptotic_2016_TrancheIV_v6-v1/80000/A88400F5-39B6-E611-BEB3-A0369F7F9DE0.root
+# CMS of 2010, by ROOT 5: RAW, and AOD.
+0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2010B/Mu/RAW/v1/000/146/589/6609EC50-86C8-DF11-898D-001D09F25456.root
+0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2010B/Mu/AOD/Apr21ReReco-v1/0000/00459D48-EB70-E011-AF09-90E6BA19A252.root
 # CMS NanoAOD, and AOD of 2012.
 0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2016H/MuonEG/NANOAOD/UL2016_MiniAODv2_NanoAODv9-v1/130000/0E3D51CB-3B75-974F-B868-0E2ABA272073.root
 0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2012B/DoubleMuParked/AOD/22Jan2013-v1/10000/1EC938EF-ABEC-E211-94E0-90E6BA442F24.root
-# ATLAS PHYSLITE.
+# ATLAS PHYSLITE, and ntuples for education released in 2016 and 2020.
+0 0 root://eospublic.cern.ch//eos/opendata/atlas/OutreachDatasets/2016-07-29/MC/mc_105986.ZZ.root
+0 0 root://eospublic.cern.ch//eos/opendata/atlas/OutreachDatasets/2020-01-22/4lep/MC/mc_345060.ggH125_ZZ4lep.4lep.root
 0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data16_13TeV/DAOD_PHYSLITE.37019878._000001.pool.root.1
 # LHCb: an ntuple, and a DST.
 0 0 root://eospublic.cern.ch//eos/opendata/lhcb/AntimatterMatters2017/data/B2HHH_MagnetUp.root

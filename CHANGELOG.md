@@ -15,6 +15,10 @@ All notable changes, per release.
   `TClonesArray` and `TProcessID` are read.
 - `Context::File`, `Context::Column` and `Context::Member`: the file, the column
   and the member an error is of.
+- `Branch::unique_name`: the name a branch reads by. When a split item has a
+  member named as one of its `TObject`'s (`fBits`), ROOT writes two branches
+  `hits.fBits`: that name reads the first, as in ROOT, and
+  `hits.BitsHit::fBits` the member. A diagnostic says so.
 
 ### Changed
 
@@ -90,6 +94,12 @@ Writing:
 
 Reading:
 
+- An object of no members at a version a file does not describe (CMS's
+  `edm::RefCore::CheckTransientOnWrite`, in files of 2010), whole or split, was
+  refused. It reads as empty.
+- A member that names a `ROOT::Math` vector without its default coordinate
+  system, or a class without the spaces before its `>`s, did not find its
+  class's description (CMS AOD of 2010).
 - A split `TClonesArray` read whole failed when it has a `std::bitset`
   member, of which ROOT 6.08 writes no byte. The items leave it out, and
   `File::diagnostics` says so.

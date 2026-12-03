@@ -19,7 +19,7 @@ fn inspect(dir: &Directory, depth: usize) -> Result<()> {
                 let tree = dir.tree(&name)?;
                 println!("{:deeper$}{} entries", "", tree.len());
                 for b in tree.readable_branches() {
-                    println!("{:deeper$}{}: {}", "", b.name(), b.field_type()?);
+                    println!("{:deeper$}{}: {}", "", b.unique_name(), b.field_type()?);
                 }
             }
             "ROOT::RNTuple" => {

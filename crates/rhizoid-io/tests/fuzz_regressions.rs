@@ -67,7 +67,7 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
         {
             let n = tree.len().min(MAX_ENTRIES);
             for b in tree.readable_branches() {
-                let _ = tree.read(b.name(), 0..n);
+                let _ = tree.read(b.unique_name(), 0..n);
             }
         }
         if class == "ROOT::RNTuple"
@@ -136,8 +136,8 @@ fn every_fuzz_finding_reads_the_same_async() {
             };
             let n = tree.len().min(1024);
             for b in tree.readable_branches() {
-                let want = tree.read(b.name(), 0..n).map_err(|e| e.kind());
-                let got = block_on(atree.read(b.name(), 0..n)).map_err(|e| e.kind());
+                let want = tree.read(b.unique_name(), 0..n).map_err(|e| e.kind());
+                let got = block_on(atree.read(b.unique_name(), 0..n)).map_err(|e| e.kind());
                 // The async API stops reads of too many dependent requests.
                 if !matches!(got, Err(rhizoid_io::ErrorKind::LimitExceeded)) {
                     let name = path.display();
@@ -145,7 +145,7 @@ fn every_fuzz_finding_reads_the_same_async() {
                         format!("{got:?}"),
                         format!("{want:?}"),
                         "{name} {}",
-                        b.name()
+                        b.unique_name()
                     );
                     compared += 1;
                 }

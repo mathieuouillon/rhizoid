@@ -44,7 +44,9 @@ use rhizoid_source::{FileOffset, ReadAt};
 use self::lists::Lists;
 use crate::columnar::{Column, FieldType, Interpretation, Strings, extend_array, reserve_array};
 use crate::core::buffer::RBuffer;
-use crate::core::error::{Context, Error, ErrorKind, Result, ResultExt};
+use crate::core::error::{
+    Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result, ResultExt,
+};
 use crate::core::names::instead;
 use crate::file::File;
 use crate::read::EntrySelection;
@@ -281,6 +283,9 @@ pub struct Branch {
     /// Whether its entries before its first basket hold nothing: of the
     /// branch of a class of a `TBranchSTL`, made at its first object.
     empty_before: bool,
+    /// The name that reads it, when its own is an earlier branch's: the
+    /// member `fBits` of a split item, after its `TObject`'s `fBits`.
+    unique: Option<String>,
 }
 
 impl fmt::Debug for Branch {
@@ -299,7 +304,7 @@ impl fmt::Debug for Branch {
 /// Its name, and the type to ask for to read it.
 impl fmt::Display for Branch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.name, self.reads_as())
+        write!(f, "{}: {}", self.unique_name(), self.reads_as())
     }
 }
 
@@ -355,7 +360,7 @@ impl fmt::Display for Tree {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fn lines(branches: &[Branch], depth: usize, out: &mut Vec<(usize, String, String)>) {
             for b in branches {
-                out.push((depth, b.name.clone(), b.reads_as()));
+                out.push((depth, b.unique_name().to_owned(), b.reads_as()));
                 if depth < PRINTED_DEPTH {
                     lines(&b.branches, depth + 1, out);
                 }
@@ -609,6 +614,7 @@ impl Branch {
                 interpretation: Err("not resolved".to_owned()),
                 codec: Codec::Plain { header: 0 },
                 empty_before: false,
+                unique: None,
             })
         };
         build().map_err(|e| e.with_context(Context::Column(name.clone())))
@@ -946,6 +952,15 @@ impl Branch {
         &self.name
     }
 
+    /// The name that reads it: its own, or, when an earlier branch of the
+    /// tree has that name and it is a member of a class, its parent's, its
+    /// class and its own (`hits.BitsHit::fBits`, after `TObject`'s
+    /// `hits.fBits`). Another branch of an earlier one's name reads as that
+    /// one.
+    pub fn unique_name(&self) -> &str {
+        self.unique.as_deref().unwrap_or(&self.name)
+    }
+
     /// The branch's title (its leaf list, `x[n]/F`).
     pub fn title(&self) -> &str {
         &self.title
@@ -1063,6 +1078,9 @@ impl Tree {
         for b in &mut branches {
             b.resolve(&infos);
         }
+        let mut said = Vec::new();
+        name_twins(&mut branches, &mut HashSet::new(), &mut said);
+        file.add_diagnostics(said);
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
         let aliases = stored::objects(tree, "fAliases")
@@ -1234,13 +1252,17 @@ impl Tree {
             .collect()
     }
 
-    /// A branch by name, searched at every level.
+    /// A branch by name, searched at every level. Of branches of one name,
+    /// as of a split item's `fBits` and its `TObject`'s, this is the first,
+    /// as in ROOT; [`Branch::unique_name`] names the others that are
+    /// members of a class, and a diagnostic says so.
     pub fn find_branch(&self, name: &str) -> Option<&Branch> {
         // Depth first: the first branch of a name is the one it stands for.
         fn list(branches: &[Branch], at: &mut Vec<usize>, out: &mut HashMap<String, Vec<usize>>) {
             for (i, branch) in branches.iter().enumerate() {
                 at.push(i);
-                out.entry(branch.name.clone()).or_insert_with(|| at.clone());
+                out.entry(branch.unique_name().to_owned())
+                    .or_insert_with(|| at.clone());
                 list(&branch.branches, at, out);
                 at.pop();
             }
@@ -1280,7 +1302,7 @@ impl Tree {
     fn no_branch(&self, name: &str) -> Error {
         fn names<'b>(branches: &'b [Branch], out: &mut Vec<&'b str>) {
             for b in branches {
-                out.push(b.name());
+                out.push(b.unique_name());
                 names(&b.branches, out);
             }
         }
@@ -1772,7 +1794,7 @@ impl Tree {
 struct DecodeCx {
     set: Arc<StreamerSet>,
     on_mismatch: OnMismatch,
-    diagnostics: Vec<crate::Diagnostic>,
+    diagnostics: Vec<Diagnostic>,
     /// Per-element counts for `Codec::NestedVar`, one entry at a time.
     counts: VecDeque<Vec<usize>>,
     /// What the leaves of other branches that count those of a leaf list
@@ -2074,7 +2096,7 @@ impl Builder {
         }
     }
 
-    fn finish(self) -> (Column, Vec<crate::Diagnostic>) {
+    fn finish(self) -> (Column, Vec<Diagnostic>) {
         let empty = streamer::empty_array;
         let column = match self.kind {
             Kind::Values {
@@ -2733,9 +2755,139 @@ pub(crate) fn fuzz_basket(data: &[u8]) {
     let _ = basket::decode_embedded(data);
 }
 
+/// Gives a name of its own to each branch whose name an earlier one has,
+/// depth first: its parent's, the class that declares it and its own. Says
+/// so, of each, in `said`.
+fn name_twins(branches: &mut [Branch], seen: &mut HashSet<String>, said: &mut Vec<Diagnostic>) {
+    for b in branches {
+        if !seen.insert(b.name.clone())
+            && let Some(e) = &b.element
+            && !e.class_name.is_empty()
+            && let Some((parent, member)) = b.name.rsplit_once('.')
+        {
+            let unique = format!("{parent}.{}::{member}", e.class_name);
+            said.push(Diagnostic::new(
+                DiagnosticKind::Irregular,
+                format!(
+                    "two branches are named `{}`: the second reads by `{unique}`",
+                    b.name
+                ),
+                None,
+            ));
+            b.unique = Some(unique);
+        }
+        name_twins(&mut b.branches, seen, said);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A branch of nothing: no leaves, sub-branches, baskets or element.
+    fn bare(name: &str, class: &str) -> Branch {
+        Branch {
+            name: name.to_owned(),
+            title: String::new(),
+            class: class.to_owned(),
+            leaves: Vec::new(),
+            branches: Vec::new(),
+            entries: 1,
+            baskets: Vec::new(),
+            tot_bytes: 0,
+            zip_bytes: 0,
+            element: None,
+            object_class: None,
+            file_name: None,
+            interpretation: Err("not resolved".to_owned()),
+            codec: Codec::Plain { header: 0 },
+            empty_before: false,
+            unique: None,
+        }
+    }
+
+    fn element(kind: i32, id: i32) -> ElementInfo {
+        ElementInfo {
+            kind,
+            id,
+            streamer_type: -1,
+            class_name: "Event".to_owned(),
+            class_version: 1,
+            clones_name: "Hit".to_owned(),
+        }
+    }
+
+    fn basket() -> BasketRef {
+        BasketRef {
+            loc: Loc::Disk {
+                seek: FileOffset::new(100),
+                bytes: 10,
+            },
+            entries: 0..1,
+        }
+    }
+
+    /// A `TBranchObject` reads its objects whole, but split it is a group
+    /// of its members: one without sub-branches, or with baskets of its
+    /// own, is not split.
+    #[test]
+    fn object_branches_are_split_by_their_sub_branches_alone() {
+        let object = |subs: bool, baskets: bool| {
+            let mut b = bare("o", "TBranchObject");
+            b.object_class = Some("TNamed".to_owned());
+            b.leaves.push(Leaf {
+                name: "o".to_owned(),
+                title: "o".to_owned(),
+                class: "TLeafObject".to_owned(),
+                len: 1,
+                unsigned: false,
+                is_counter: false,
+                named: true,
+                count: None,
+            });
+            if subs {
+                b.branches.push(bare("o.fName", "TBranch"));
+            }
+            if baskets {
+                b.baskets.push(basket());
+            }
+            b.interpret_object().map(|(i, _)| i)
+        };
+        let whole = Ok(Interpretation::Objects {
+            class: "TNamed".to_owned(),
+        });
+        assert_eq!(object(false, false), whole);
+        assert_eq!(object(false, true), whole);
+        assert_eq!(object(true, true), whole);
+        assert!(object(true, false).is_err());
+    }
+
+    /// What a branch reads as: a split object names its class, at `fID` -1
+    /// of `fType` 0 only; a count of a split collection says it counts
+    /// only when it has members.
+    #[test]
+    fn groups_and_counts_say_what_they_read_as() {
+        let group = |kind: i32, id: i32| {
+            let mut b = bare("event", "TBranchElement");
+            b.element = Some(element(kind, id));
+            b.branches.push(bare("event.fX", "TBranchElement"));
+            b.reads_as()
+        };
+        assert_eq!(group(0, -1), "Value (Event), or its 1 sub-branches");
+        assert_eq!(group(0, 0), "Value, or its 1 sub-branches");
+        assert_eq!(group(1, -1), "Value, or its 1 sub-branches");
+        let count = |members: bool| {
+            let mut b = bare("hits", "TBranchElement");
+            b.element = Some(element(3, -1));
+            b.interpretation = Ok(Interpretation::Primitive(Scalar::I32));
+            if members {
+                b.branches.push(bare("hits.fE", "TBranchElement"));
+            }
+            b.reads_as()
+        };
+        assert_eq!(count(true), "i32 (counts), or Value (its Hit items)");
+        assert_eq!(count(false), "i32");
+    }
 
     /// A member found by its branch's name where `fID` counts members the
     /// file's description lacks, and by `fID` where the name is not one.

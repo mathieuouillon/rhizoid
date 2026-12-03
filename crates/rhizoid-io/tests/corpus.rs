@@ -11,7 +11,7 @@
 //! Fails on any branch we read that disagrees with uproot; branches we do
 //! not support yet are counted, not failed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 mod support;
@@ -417,8 +417,17 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         for b in tree.branches() {
             walk(b, &mut all);
         }
+        // uproot names two branches of one name alike: neither is compared.
+        let twinned: HashSet<&str> = all
+            .iter()
+            .filter(|b| b.unique_name() != b.name())
+            .map(|b| b.name())
+            .collect();
         for b in all {
             branches += 1;
+            if twinned.contains(b.name()) {
+                continue;
+            }
             let Some((counts, values)) = theirs.get(&(tname.clone(), b.name().to_owned())) else {
                 // uproot does not list it: we must still read it.
                 let read = b.field_type().is_ok()

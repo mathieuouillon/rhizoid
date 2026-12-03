@@ -325,13 +325,39 @@ impl<'s> Decoder<'s> {
             )));
         }
         let h = read_header(r)?;
-        let info = self.info(class, h.version).ok_or_else(|| {
-            Error::unsupported(format!(
+        let Some(info) = self.info(class, h.version) else {
+            // An object of no bytes has no members, whatever its version.
+            // Nor, taken to have none, has one without a byte count of a
+            // class described with none at every version: CMS's
+            // `edm::RefCore::CheckTransientOnWrite` is version 3 in files
+            // that describe version 4, split, items after items.
+            match h.end {
+                Some(end) if end == r.position() => {
+                    return Ok(DynObject::with_version(class, h.version));
+                }
+                None if r.remaining() == 0 => {
+                    return Ok(DynObject::with_version(class, h.version));
+                }
+                None if self.file.only_empty(class) || self.builtin.only_empty(class) => {
+                    self.note(
+                        r,
+                        format!(
+                            "read {class} version {} as of no members, as its \
+                             described versions are",
+                            h.version
+                        ),
+                    );
+                    return Ok(DynObject::with_version(class, h.version));
+                }
+                _ => {}
+            }
+            return Err(Error::unsupported(format!(
                 "no description of class {class} version {}",
                 h.version
-            ))
-        })?;
-        let mut obj = DynObject::with_version(class, h.version);
+            )));
+        };
+        // Named as described: a member may name it otherwise.
+        let mut obj = DynObject::with_version(info.class_name(), h.version);
         obj.reserve_members(info.elements().len());
         for el in info.elements() {
             self.element(r, el, &mut obj)?;
@@ -357,7 +383,7 @@ impl<'s> Decoder<'s> {
                 Error::unsupported(format!("no description of class {class} version {version}"))
             })?;
         self.spend_object(r, class)?;
-        let mut obj = DynObject::with_version(class, version);
+        let mut obj = DynObject::with_version(info.class_name(), version);
         for el in info.elements() {
             self.element(r, el, &mut obj)
                 .map_err(|e| e.with_context(Context::Class(class.to_owned())))?;
@@ -1908,6 +1934,73 @@ mod tests {
         assert!(d.info("TNamed", 9).is_none());
         assert!(d.info("TNamed", 0).is_some());
         assert!(d.info("TNamed", -1).is_some());
+    }
+
+    /// An object of no bytes after its version has no members, of a
+    /// version described or not: alone in its bytes, without a byte count
+    /// (split, as CMS's `edm::RefCore::CheckTransientOnWrite`), or with
+    /// one; without one, so is any of a class described with none. An
+    /// object with bytes is not decoded with another version's
+    /// description.
+    #[test]
+    fn objects_of_nothing_need_no_description() {
+        let marker = StreamerInfo::new_class(9, "Marker", 4, Vec::new(), |_, _| None);
+        let set = StreamerSet::new(vec![marker]);
+        let read = |bytes: &[u8]| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(bytes, 0);
+            d.object(&mut r, "Marker")
+                .map(|o| (o.version(), r.remaining()))
+        };
+        assert_eq!(read(&[0, 3]).expect("version alone"), (3, 0));
+        assert_eq!(read(&[0, 4]).expect("described"), (4, 0));
+        assert_eq!(read(&[0x40, 0, 0, 2, 0, 3]).expect("counted"), (3, 0));
+        // Bytes after it, of a version not described: refused.
+        let e = read(&[0x40, 0, 0, 3, 0, 3, 7]).expect_err("a member");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        // Alone in its bytes, of a class described with members.
+        let filled = || {
+            StreamerInfo::new_class(
+                9,
+                "Filled",
+                4,
+                vec![StreamerElement::new_scalar("fN", Scalar::I32)],
+                |_, _| None,
+            )
+        };
+        let filled_set = StreamerSet::new(vec![filled()]);
+        let mut d = Decoder::new(&filled_set, super::super::builtin(), OnMismatch::Fail);
+        let alone = d.object(&mut RBuffer::new(&[0, 3], 0), "Filled");
+        assert_eq!(alone.expect("alone").version(), 3);
+        // Without a byte count, of a class described with no member: items
+        // one after another, each its version, said to be.
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let mut r = RBuffer::new(&[0, 3, 0, 3], 0);
+        for _ in 0..2 {
+            assert_eq!(d.object(&mut r, "Marker").expect("item").version(), 3);
+        }
+        // The first is taken to be empty, and said to be; the last ends the
+        // bytes, so is.
+        assert_eq!(d.diagnostics.len(), 1);
+        // Of a class described with members, at one version of two, refused.
+        let marker = StreamerInfo::new_class(9, "Filled", 5, Vec::new(), |_, _| None);
+        let set = StreamerSet::new(vec![filled(), marker]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let e = d
+            .object(&mut RBuffer::new(&[0, 3, 0, 0, 0, 7], 0), "Filled")
+            .expect_err("a member");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        let set = StreamerSet::new(vec![filled()]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let e = d
+            .object(&mut RBuffer::new(&[0, 3, 0, 0, 0, 7], 0), "Filled")
+            .expect_err("a member");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        // One byte: no version.
+        assert_eq!(
+            read(&[0]).expect_err("short").kind(),
+            ErrorKind::UnexpectedEof
+        );
     }
 
     /// A `TBits` is read by its own streamer, which refuses more bits than

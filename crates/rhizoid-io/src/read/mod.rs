@@ -659,7 +659,7 @@ impl Readable for Tree {
     fn every_column(&self) -> Vec<String> {
         self.readable_branches()
             .iter()
-            .map(|b| b.name().to_owned())
+            .map(|b| b.unique_name().to_owned())
             .collect()
     }
     fn interpretation_of(&self, name: &str, wanted: Wanted) -> Result<Interpretation> {
@@ -678,7 +678,7 @@ impl Readable for Tree {
             .into_iter()
             .map(|b| {
                 b.interpretation()?;
-                Ok(b.name().to_owned())
+                Ok(b.unique_name().to_owned())
             })
             .collect()
     }
@@ -1358,6 +1358,34 @@ impl<H: SyncReadable> FusedIterator for Reader<H> {}
 #[expect(clippy::single_range_in_vec_init, reason = "selections of one run")]
 mod tests {
     use super::*;
+
+    /// A reader reads at most 2^24 batches: as many is fine, one more is
+    /// refused when it is built.
+    #[test]
+    fn readers_read_at_most_so_many_batches() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let tree = crate::File::open(path).expect("open").tree("t").expect("t");
+        let builder = |entries: u64, offset: u64| {
+            ReaderBuilder {
+                handle: tree.clone(),
+                columns: Vec::new(),
+                wanted: Vec::new(),
+                absent: Vec::new(),
+                selection: vec![0..entries],
+                batch_size: BatchSize::Entries(NonZeroU64::MIN),
+                offset,
+                limit: None,
+                failed: None,
+            }
+            .checked()
+        };
+        assert!(builder(MAX_BATCHES, 0).is_ok());
+        let Err(e) = builder(MAX_BATCHES + 1, 0) else {
+            unreachable!("one more is refused")
+        };
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+        assert!(builder(MAX_BATCHES + 1, 1).is_ok());
+    }
 
     /// A selection made of one with a range going backwards is refused,
     /// whatever it is combined with, on either side.
