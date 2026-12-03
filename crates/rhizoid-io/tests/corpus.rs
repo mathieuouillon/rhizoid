@@ -206,6 +206,16 @@ enum Outcome {
     Differs(String),
 }
 
+/// The paths two branches have: uproot keys branches by path, so two
+/// siblings of one name are alike to it, and neither is compared.
+fn alike_paths<'a>(all: &[&'a Branch]) -> HashSet<&'a str> {
+    let mut seen = HashSet::new();
+    all.iter()
+        .map(|b| b.path())
+        .filter(|p| !seen.insert(*p))
+        .collect()
+}
+
 fn walk<'a>(b: &'a Branch, out: &mut Vec<&'a Branch>) {
     out.push(b);
     for sub in b.branches() {
@@ -234,7 +244,7 @@ fn compare_branch(
     let entries = 0..entry_stop().min(b.len());
     if counts == "error" {
         // We read it, if we can; uproot cannot check it.
-        return match tree.read(b.name(), entries) {
+        return match tree.read(b.unique_name(), entries) {
             Ok(_) => Outcome::Unverified,
             Err(e) => Outcome::Differs(format!("read failed: {e}")),
         };
@@ -249,7 +259,7 @@ fn compare_branch(
     // leave the items unchecked.
     if b.reads_as().contains("(counts), or Value") {
         let items = tree
-            .column::<rhizoid_io::Value>(b.name())
+            .column::<rhizoid_io::Value>(b.unique_name())
             .and_then(|c| c.read(entries.clone()));
         let items = match items {
             Ok(items) => items,
@@ -276,7 +286,7 @@ fn compare_branch(
             Err(why) => why,
         };
         let counts_match = tree
-            .read(b.name(), entries)
+            .read(b.unique_name(), entries)
             .ok()
             .and_then(|col| column_leaves(&col))
             .is_some_and(|ours| {
@@ -288,7 +298,7 @@ fn compare_branch(
             Outcome::Differs(why)
         };
     }
-    let col = match tree.read(b.name(), entries) {
+    let col = match tree.read(b.unique_name(), entries) {
         Ok(c) => c,
         Err(e) => return Outcome::Differs(format!("read failed: {e}")),
     };
@@ -417,22 +427,19 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         for b in tree.branches() {
             walk(b, &mut all);
         }
-        // uproot names two branches of one name alike: neither is compared.
-        let twinned: HashSet<&str> = all
-            .iter()
-            .filter(|b| b.unique_name() != b.name())
-            .map(|b| b.name())
-            .collect();
+        let alike = alike_paths(&all);
         for b in all {
             branches += 1;
-            if twinned.contains(b.name()) {
+            if alike.contains(b.path()) {
                 continue;
             }
-            let Some((counts, values)) = theirs.get(&(tname.clone(), b.name().to_owned())) else {
+            let Some((counts, values)) = theirs.get(&(tname.clone(), b.path().to_owned())) else {
                 // uproot does not list it: we must still read it.
                 let read = b.field_type().is_ok()
                     && !b.is_group()
-                    && tree.read(b.name(), 0..entry_stop().min(b.len())).is_err();
+                    && tree
+                        .read(b.unique_name(), 0..entry_stop().min(b.len()))
+                        .is_err();
                 if read {
                     t.differs.push(format!(
                         "{tname}:{}: read failed (uproot does not list it)",
@@ -464,7 +471,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
                     t.unsupported += 1;
                     *t.unsupported_why.entry(why).or_default() += 1;
                 }
-                Outcome::Differs(d) => t.differs.push(format!("{tname}:{}: {d}", b.name())),
+                Outcome::Differs(d) => t.differs.push(format!("{tname}:{}: {d}", b.path())),
             }
         }
     }

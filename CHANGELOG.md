@@ -44,6 +44,13 @@ All notable changes, per release.
 
 ### Fixes
 
+- Every branch reads, when several have one name (the `TObject`,
+  `fUniqueID` and `fBits` of each split object of a branch named without
+  a trailing dot, ATLAS metadata's `m_folderName`): each but the first
+  reads by its path, as uproot names it (`ChannelSet/BLM1/TObject`), and
+  any branch reads by its path (`Branch::path`). A name reads the first
+  found as uproot finds it; the count of an array, or of a leaf, is its
+  nearest sibling's.
 Reading:
 
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
