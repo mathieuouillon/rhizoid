@@ -42,5 +42,5 @@ The latest minor release of each crate gets security fixes.
 
 | Crate | Supported |
 |---|---|
-| `rhizoid-io`, `rhizoid-derive`, `rhizoid-source`, `rhizoid-cli` | 1.5.x |
+| `rhizoid-io`, `rhizoid-derive`, `rhizoid-source`, `rhizoid-cli` | 1.6.x |
 | `rhizoid-object-store` | 0.1.x |
