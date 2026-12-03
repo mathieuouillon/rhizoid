@@ -761,6 +761,11 @@ impl Branch {
         }
         let fix = |s: Scalar| self.signedness(s);
         Ok(match (el.kind(), in_collection) {
+            // TObject::fBits: a u32, plus a process ID when the object is
+            // referenced, in a split object as in a collection.
+            (ElementKind::Scalar(_), false) if el.type_code() == 15 => {
+                (Interpretation::Primitive(Scalar::U32), Codec::Bits)
+            }
             (ElementKind::Scalar(s), false) => (Interpretation::Primitive(fix(*s)), plain(0)),
             // TObject::fBits in a collection: a u32, plus a process ID when
             // the object is referenced.
@@ -2108,6 +2113,7 @@ impl Builder {
             Kind::Jagged {
                 offsets, values, ..
             } if self.bits => push_bits(basket, lo..hi, offsets, values),
+            Kind::Values { values, .. } if self.bits => push_bit_values(basket, lo..hi, values),
             Kind::Values {
                 scalar,
                 len,
@@ -2349,6 +2355,46 @@ fn push_bits(
             total += 1;
         }
         offsets.push(total);
+    }
+    Builder::append(values, Scalars::U32(out))
+}
+
+/// `TObject::fBits` of an object, an entry each: `u32`, then a `u16`
+/// process ID when `kIsReferenced` is set. Without entry offsets, entries
+/// are 4 or 6 bytes: they are walked from the basket's first.
+fn push_bit_values(
+    basket: &basket::Basket,
+    entries: Range<usize>,
+    values: &mut Option<Scalars>,
+) -> Result<()> {
+    let read = |r: &mut RBuffer<'_>| -> Result<u32> {
+        let bits = r.read_u32()?;
+        if bits & 0x10 != 0 {
+            r.skip(2)?;
+        }
+        Ok(bits)
+    };
+    // Each entry takes four bytes at least.
+    let mut out = Vec::with_capacity(entries.len().min(basket.data.len() / 4));
+    if basket.offsets.is_some() {
+        for e in entries {
+            let mut r = RBuffer::new(basket.entry(e)?, 0);
+            out.push(read(&mut r)?);
+            if r.remaining() != 0 {
+                return Err(Error::malformed(format!(
+                    "{} bytes left after the fBits of entry {e}",
+                    r.remaining()
+                )));
+            }
+        }
+    } else {
+        let mut r = RBuffer::new(&basket.data, 0);
+        for e in 0..entries.end {
+            let bits = read(&mut r)?;
+            if e >= entries.start {
+                out.push(bits);
+            }
+        }
     }
     Builder::append(values, Scalars::U32(out))
 }
@@ -3026,6 +3072,46 @@ mod tests {
         // No more counts than entries.
         let mut none = HashMap::from([("n".to_owned(), VecDeque::new())]);
         assert!(decode_leaf_list(&mut RBuffer::new(&bytes, 0), &fields, &mut none).is_err());
+    }
+
+    /// The `fBits` of a referenced object take six bytes: entries read in
+    /// a basket without entry offsets are walked to from its first.
+    #[test]
+    fn bits_of_referenced_objects_are_walked_to() {
+        let mut data = Vec::new();
+        for bits in [0x18_u32, 0, 0x18, 0x10] {
+            data.extend_from_slice(&bits.to_be_bytes());
+            if bits & 0x10 != 0 {
+                data.extend_from_slice(&1_u16.to_be_bytes());
+            }
+        }
+        let offsets = vec![0, 6, 10, 16, 22];
+        let mut basket = basket::Basket {
+            data: data.clone().into(),
+            offsets: None,
+            entries: 4,
+            entry_size: 4,
+            uncompressed: data.len(),
+            key_len: 0,
+        };
+        for with_offsets in [false, true] {
+            if with_offsets {
+                basket.offsets = Some(offsets.clone());
+            }
+            let mut values = None;
+            push_bit_values(&basket, 1..4, &mut values).expect("bits");
+            assert_eq!(
+                values,
+                Some(Scalars::U32(vec![0, 0x18, 0x10])),
+                "{with_offsets}"
+            );
+            let mut values = None;
+            push_bit_values(&basket, 3..4, &mut values).expect("bits");
+            assert_eq!(values, Some(Scalars::U32(vec![0x10])), "{with_offsets}");
+        }
+        // Past the end: an error, not a panic.
+        basket.offsets = None;
+        assert!(push_bit_values(&basket, 4..5, &mut None).is_err());
     }
 
     /// The entries of the baskets a branch lists.
