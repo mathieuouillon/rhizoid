@@ -1396,8 +1396,6 @@ impl<'s> Decoder<'s> {
         Ok(Some(self.offset_pid(obj)))
     }
 
-    /// An array member (`ElementKind::Array`): its items, behind one header
-    /// if `framed`.
     /// What an array of collections holds, when the one header of the
     /// array says they are streamed member by member: the class of their
     /// items, whose version follows the header once
@@ -1423,6 +1421,8 @@ impl<'s> Decoder<'s> {
         self.items_class(r, &t, version).map(Some)
     }
 
+    /// An array member (`ElementKind::Array`): its items, behind one header
+    /// if `framed`.
     fn array(
         &mut self,
         r: &mut RBuffer<'_>,
