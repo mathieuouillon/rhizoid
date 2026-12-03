@@ -1929,6 +1929,7 @@ impl<'t> Template<'t> {
     }
 
     fn parse(container: &'t str, args: &'t str, depth: u32) -> Self {
+        let (container, args) = sequence_of(container, args);
         let parts = split_args(args)
             .into_iter()
             .map(|part| CppType::nested(part, depth + 1))
@@ -1938,6 +1939,33 @@ impl<'t> Template<'t> {
             args,
             parts,
         }
+    }
+}
+
+/// A sequence as it is streamed: `ROOT::VecOps::RVec<T>` as `vector<T>`
+/// (ROOT gives it the collection proxy of a vector), and only the first
+/// argument of a vector, list, deque or set, whose others (an allocator such
+/// as `ROOT::Detail::VecOps::RAdoptAllocator<T>`, a comparator) change
+/// nothing on disk. uproot's `_parse_ignore_extra_arguments` does the same.
+pub(crate) fn sequence_of<'t>(container: &'t str, args: &'t str) -> (&'t str, &'t str) {
+    let container = match container.trim_start_matches("ROOT::") {
+        "VecOps::RVec" | "RVec" => "vector",
+        _ => container,
+    };
+    let sequence = matches!(
+        container,
+        "vector"
+            | "list"
+            | "forward_list"
+            | "deque"
+            | "set"
+            | "multiset"
+            | "unordered_set"
+            | "unordered_multiset"
+    );
+    match split_args(args).as_slice() {
+        [first, _, ..] if sequence => (container, *first),
+        _ => (container, args),
     }
 }
 
@@ -2253,6 +2281,45 @@ mod tests {
             .stl(&mut RBuffer::new(&v, 0), "vector", "int", true)
             .expect_err("vector");
         assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
+
+    /// `RVec<T>` and a vector with an allocator of its own are streamed as
+    /// `vector<T>`; a list's other arguments change nothing on disk.
+    #[test]
+    fn rvecs_and_allocators_read_as_vectors() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        // vector<float> {1.5, -2}: byte count, version 9, size, values.
+        let mut v = 0x4000_000E_u32.to_be_bytes().to_vec();
+        v.extend_from_slice(&9_u16.to_be_bytes());
+        v.extend_from_slice(&2_i32.to_be_bytes());
+        v.extend_from_slice(&1.5_f32.to_be_bytes());
+        v.extend_from_slice(&(-2.0_f32).to_be_bytes());
+        for (container, args) in [
+            ("ROOT::VecOps::RVec", "float"),
+            ("RVec", "float"),
+            (
+                "vector",
+                "float,ROOT::Detail::VecOps::RAdoptAllocator<float>",
+            ),
+            ("vector", "float, std::allocator<float> "),
+            ("set", "float,std::less<float>"),
+        ] {
+            let got = d
+                .stl(&mut RBuffer::new(&v, 0), container, args, true)
+                .unwrap_or_else(|e| unreachable!("{container}<{args}>: {e}"));
+            assert_eq!(
+                got,
+                Value::Array(Scalars::F32(vec![1.5, -2.0])),
+                "{container}<{args}>"
+            );
+        }
+        let parsed = CppType::parse("ROOT::VecOps::RVec<vector<int,allocator<int> > >");
+        let inner = parsed.items().and_then(CppType::items);
+        assert!(
+            matches!(inner, Some(CppType::Scalar(Scalar::I32))),
+            "{parsed:?}"
+        );
     }
 
     /// What values take: their own size, the names of their classes and

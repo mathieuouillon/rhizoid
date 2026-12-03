@@ -188,7 +188,7 @@ fn branch_type(el: &StreamerElement) -> i32 {
 fn member_bits(el: &StreamerElement) -> u32 {
     fn holds(ty: &str) -> bool {
         let ty = ty.trim().trim_start_matches("std::");
-        match streamer::split_template(ty) {
+        match streamer::split_template(ty).map(|(c, args)| streamer::sequence_of(c, args)) {
             Some(("vector" | "set" | "unordered_set", item)) => holds(item),
             _ => ty != "string" && streamer::Scalar::from_type_name(ty).is_none(),
         }

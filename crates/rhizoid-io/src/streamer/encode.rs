@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Context, Error, Result};
 
-use super::decode::{is_not_writable, split_args, split_template, tarray_scalar};
+use super::decode::{is_not_writable, sequence_of, split_args, split_template, tarray_scalar};
 use super::frame::{
     ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
     write_tagged, write_tobject,
@@ -581,6 +581,8 @@ impl<'s> Encoder<'s> {
             w.write_bytes(bytes);
             return Ok(());
         }
+        // An `RVec`, a vector with an allocator, as a `vector`.
+        let (container, args) = sequence_of(container, args);
         let parts = split_args(args);
         if let (true, Some(Value::List(pairs))) = (header, v)
             && let Some((types, checksum)) = self.pair_types(container, args)?

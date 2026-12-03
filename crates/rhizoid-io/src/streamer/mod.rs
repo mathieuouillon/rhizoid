@@ -19,7 +19,7 @@ pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{
     CppType, Decoder, MAX_DIAGNOSTICS, names_collection, pair_value, read_array, read_array_into,
-    split_template, weight,
+    sequence_of, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};

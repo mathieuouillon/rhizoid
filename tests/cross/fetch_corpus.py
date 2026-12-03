@@ -36,6 +36,9 @@ names = [
     "uproot-foriter.root",
     "uproot-nesteddirs.root",
     "uproot-issue21.root",
+    # ROOT::VecOps::RVec<T>, and a vector with RVec's allocator
+    "uproot-issue-589.root",
+    "uproot-issue-172.root",
     "uproot-mc10events.root",
     "uproot-Event.root",
     # RNTuple, written by ROOT (format 1.0.0.0 to 1.0.1.0)

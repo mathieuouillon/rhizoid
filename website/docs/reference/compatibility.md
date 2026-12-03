@@ -60,6 +60,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
 | Trees and RNTuples from columns typed at run time | yes |
+| `ROOT::VecOps::RVec<T>`, and vectors with an allocator of their own (`RAdoptAllocator`) | yes, as `vector<T>` |
 | Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
 | Trees: `std::vector<std::string>`, and vectors of them | yes, as a collection kept whole |
 | Trees: vectors of classes, with strings, collections and objects in them | yes, split; whole if a member is an array behind a pointer |
