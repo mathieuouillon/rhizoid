@@ -1892,7 +1892,7 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
         "vector" | "list" | "forward_list" | "deque" | "set" | "multiset" | "unordered_set"
         | "unordered_multiset",
         item,
-    )) = streamer::split_template(t)
+    )) = streamer::split_template(t).map(|(c, args)| streamer::sequence_of(c, args))
         && let Some(scalar) = Scalar::from_type_name(item)
     {
         return (

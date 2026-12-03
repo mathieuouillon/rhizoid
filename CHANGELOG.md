@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- `ROOT::VecOps::RVec<T>` branches and members, and vectors with an
+  allocator of their own (`vector<float,ROOT::Detail::VecOps::RAdoptAllocator<float>>`),
+  were kept undecoded. They read as `vector<T>`.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items
