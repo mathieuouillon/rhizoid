@@ -459,3 +459,71 @@ mod corrupted {
         }
     }
 }
+
+/// The object of a key of a class the file does not describe is kept as
+/// its bytes, with a diagnostic, as a member of one is: walking a file
+/// does not fail on it. Asked for as an object, it is refused, and says
+/// why.
+#[test]
+fn objects_of_classes_not_described_are_kept_undecoded() {
+    let dir = TempDir::new("undescribed");
+    let path = dir.path("u.root");
+    rhizoid_io::create(&path, |f| f.put("s", &StringObject::new("kept"))).expect("write");
+    // The class renamed where the key names it (its descriptions are
+    // compressed): a class neither the file nor rhizoid describes.
+    let mut bytes = std::fs::read(&path).expect("read");
+    let mut renamed = 0;
+    for i in 0..bytes.len().saturating_sub(10) {
+        if &bytes[i..i + 10] == b"TObjString" {
+            bytes[i] = b'X';
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0);
+    std::fs::write(&path, &bytes).expect("write");
+    let file = File::open(&path).expect("open");
+    let raw = file.root().read_raw("s").expect("raw");
+    match file.get::<Value>("s").expect("kept") {
+        Value::Opaque { class, bytes } => {
+            assert_eq!(class, "XObjString");
+            assert_eq!(bytes, raw);
+        }
+        other => unreachable!("kept as bytes, not {other:?}"),
+    }
+    assert!(
+        file.diagnostics()
+            .iter()
+            .any(|d| d.message().contains("no description of class XObjString")),
+        "{:?}",
+        file.diagnostics()
+    );
+    let e = file.get_dyn("s").expect_err("not an object");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    assert!(e.to_string().contains("XObjString"), "{e}");
+}
+
+/// Classes scikit-hep-testdata's `uproot-issue-861.root` (in
+/// `RHIZOID_CORPUS`, else skipped) does not describe, `TTime` and
+/// `CalibrationCoefficient`, are kept as their bytes.
+#[test]
+fn keys_of_undescribed_classes_in_a_real_file_are_kept() {
+    let Some(path) = std::env::var_os("RHIZOID_CORPUS")
+        .map(|d| Path::new(&d).join("uproot-issue-861.root"))
+        .filter(|p| p.exists())
+    else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    for (key, class) in [
+        ("RealTime_0", "TTime"),
+        ("Energy/Calibration_0", "CalibrationCoefficient"),
+    ] {
+        match file.get::<Value>(key).expect(key) {
+            Value::Opaque { class: kept, bytes } => {
+                assert_eq!(kept, class);
+                assert_ne!(bytes, []);
+            }
+            other => unreachable!("{key}: kept as bytes, not {other:?}"),
+        }
+    }
+}

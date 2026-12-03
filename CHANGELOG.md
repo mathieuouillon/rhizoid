@@ -46,6 +46,11 @@ All notable changes, per release.
 
 Reading:
 
+- The object of a key of a class the file does not describe (`TTime`,
+  `MGTRun`, `StIOEvent`, …), or of a hand-written streamer rhizoid does
+  not implement, was refused: read as a `Value`, it is kept as its bytes,
+  with a diagnostic, as a member of one is. As an object it is still
+  refused, with why.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

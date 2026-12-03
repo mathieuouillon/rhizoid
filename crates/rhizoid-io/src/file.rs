@@ -1190,8 +1190,10 @@ impl Directory {
     ///
     /// As [`File::get`].
     pub fn get<T: FromDyn>(&self, path: &str) -> Result<T> {
-        let value = self.value(path)?;
-        T::from_stored(&value).context(Context::Key(self.full_path(path)))
+        let (value, kept) = self.value(path)?;
+        T::from_stored(&value)
+            .map_err(|e| kept.unwrap_or(e))
+            .context(Context::Key(self.full_path(path)))
     }
 
     /// Reads an object by path relative to this directory, decoded from its
@@ -1203,13 +1205,18 @@ impl Directory {
     pub fn get_dyn(&self, path: &str) -> Result<DynObject> {
         match self.value(path)? {
             // As it is, not a copy of it.
-            Value::Object(object) => Ok(*object),
-            other => DynObject::from_stored(&other).context(Context::Key(self.full_path(path))),
+            (Value::Object(object), _) => Ok(*object),
+            (other, kept) => DynObject::from_stored(&other)
+                .map_err(|e| kept.unwrap_or(e))
+                .context(Context::Key(self.full_path(path))),
         }
     }
 
-    /// What a key holds: an object, or an STL collection.
-    fn value(&self, path: &str) -> Result<Value> {
+    /// What a key holds: an object, or an STL collection. An object this
+    /// version cannot decode (of a class the file does not describe, or
+    /// of a hand-written streamer) is kept as its bytes, with a diagnostic,
+    /// as a member is: with why, for a caller that wants more than bytes.
+    fn value(&self, path: &str) -> Result<(Value, Option<Error>)> {
         let (dir, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (self.subdir(dir)?, name),
             None => (self.clone(), path),
@@ -1234,14 +1241,28 @@ impl Directory {
         {
             r = r.at(at);
         }
-        let mut value = decoder
-            .key(&mut r, &key.class_name)
-            .context(Context::Key(full))?;
+        let (mut value, kept) = match decoder.key(&mut r, &key.class_name) {
+            Ok(value) => (value, None),
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                let e = e.with_context(Context::Key(full));
+                file.add_diagnostics(vec![Diagnostic::new(
+                    DiagnosticKind::Irregular,
+                    format!("kept an object of class {} undecoded: {e}", key.class_name),
+                    Some(key.seek_key),
+                )]);
+                let value = Value::Opaque {
+                    class: key.class_name.clone(),
+                    bytes: data,
+                };
+                (value, Some(e))
+            }
+            Err(e) => return Err(e).context(Context::Key(full)),
+        };
         file.add_diagnostics(decoder.into_diagnostics());
         if let Value::Object(object) = &mut value {
             object.set_source(set);
         }
-        Ok(value)
+        Ok((value, kept))
     }
 
     /// Opens an `RNTuple` by path relative to this directory; see
