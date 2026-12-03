@@ -76,6 +76,9 @@ fn every_branch_has_a_name_of_its_own() {
     assert_eq!(path("e/fN").as_deref(), Some("e/TwinBase/fN"));
     assert_eq!(path("/b").as_deref(), Some("b"));
     assert_eq!(path("/fX"), None);
+    assert_eq!(path("fIn/fIn.fV").as_deref(), Some("c/fIn/fIn.fV"));
+    assert_eq!(path("/fIn/fIn.fV"), None);
+    assert_eq!(path("/c/fIn.fV").as_deref(), Some("c/fIn/fIn.fV"));
     assert!(tree.to_string().contains("b/fV"), "{tree}");
     assert!(tree.find_branch("b/nothing").is_none());
 }
@@ -110,8 +113,11 @@ fn twins_read_their_own_values() {
         floats(&tree, "c/fIn/fIn.fV"),
         [vec![200.0], vec![201.0], vec![202.0], vec![203.0]]
     );
-    // Counted by the `fN` of their base class's branch, by what ROOT refers
-    // to (`fLeafCount`): `e`'s by its own.
+    // Counted by the `fN` of their base class's branch, `e`'s by its own.
+    // ROOT writes an `fLeafCount` for `d/fV` and `e/fV`, but both refer to
+    // the first `fN` of the tree, `a`'s (fID 2, a `TwinInner` member), as
+    // `TTree::GetLeaf` found it: a split object's leaves are found by where
+    // they are, not by it.
     assert_eq!(
         floats(&tree, "fV"),
         [vec![], vec![1.0], vec![2.0, 2.5], vec![3.0, 3.5, 4.0]]

@@ -51,12 +51,13 @@ Reading:
 
 - Of branches of one name (the `TObject`, `fUniqueID` and `fBits` of each
   split object in a branch named without a trailing dot, ATLAS metadata's
-  `m_folderName`), only the first read. Each reads: the first by its name,
-  each other by its path, as uproot names it (`ChannelSet/BLM1/TObject`),
-  or, of siblings of one name, by its class (`hits.BitsHit::fBits`). A name
-  is the first found as uproot finds it. An array's counts, and a counted
-  leaf's, are those ROOT refers to (`fBranchCount2`, `fLeafCount`), not the
-  first branch of their name.
+  `m_folderName`), only the first read. Each now reads: the first by its
+  name, each other by its path, as uproot names it
+  (`ChannelSet/BLM1/TObject`), or, of siblings of one name, by its class
+  (`hits.BitsHit::fBits`). A name reads the first branch uproot finds by
+  it. An array's counts, and a counted leaf's, are the branches ROOT refers
+  to (`fBranchCount2`, a `TBranch` leaf's `fLeafCount`), or the nearest of
+  their name, not the first.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

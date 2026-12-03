@@ -186,13 +186,14 @@ names its sub-branches without its own name: `fX`, `TObject`, `fUniqueID`. Two s
 objects, or each member's `TObject`, give branches of one name. A name finds the first,
 looked for as uproot does: among the tree's branches, then among each one's
 sub-branches before theirs. Every branch is also found by its path, its parents' names
-and its own joined by `/`, as uproot names it (`b/fX`, `ChannelSet/BLM1/TObject`);
-names joined by `/` are looked for one in the other at any depth, and a name after a
-leading `/` at the top level alone. `Branch::unique_name` gives the name that reads
-each branch, which listings and reader columns show: its own for the first of a name,
-its path for the others. Two siblings of one name, whose paths are alike, read by
-their class (`hits.BitsHit::fBits`). Across a chain, read by path: which branch a bare
-name finds is each file's.
+and its own joined by `/`, as uproot names it (`b/fX`, `ChannelSet/BLM1/TObject`). Names
+joined by `/` that are no path are looked for as uproot does, each within the one
+before at any depth (`BLM1/TObject`); after a leading `/`, the first is of the top
+level alone. `Branch::unique_name` gives the name that reads each branch, which
+listings and reader columns show: its own for the first of a name, its path for the
+others. Two siblings of one name, whose paths are alike, read by their class
+(`hits.BitsHit::fBits`); a name still taken is numbered (`b/fX#2`). Across a chain,
+read by path: which branch a bare name finds is each file's.
 
 ```rust
 use rhizoid_io::File;
