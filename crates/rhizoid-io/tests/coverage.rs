@@ -224,6 +224,19 @@ fn files() -> Vec<PathBuf> {
     out
 }
 
+/// The members of uproot-issue187's and issue232's split collections that
+/// ROOT misreads whole.
+const MISREAD_V0: [&str; 8] = [
+    "MCparticles.fStatus",
+    "MCparticles.nbodies",
+    "V0Hyper.fFlags",
+    "V0Hyper.fITSInfo",
+    "V0Hyper.fLeastNxedRows",
+    "V0s.fFlags",
+    "V0s.fITSInfo",
+    "V0s.fLeastNxedRows",
+];
+
 /// Compares our reading of one branch with ROOT's, into `tally`.
 fn compare(
     tally: &mut Tally,
@@ -239,6 +252,21 @@ fn compare(
     let why = match (name, tree, branch) {
         ("root_gaps.root", "gap", "late") => Some("entries in no basket"),
         ("root_odd_objects.root", "pointers", _) => Some("arrays behind pointers"),
+        // Members of split collections of ALICE classes, without their
+        // dictionary: ROOT's readings of the whole tree disagree with its
+        // own `Draw` entry by entry, which ours and uproot's match
+        // (`V0s.fFlags`: 561068, as ours, against 0).
+        ("uproot-issue187.root" | "uproot-issue232.root", "fTreeV0", b)
+            if MISREAD_V0.contains(&b) =>
+        {
+            Some("members of a split collection, which ROOT misreads whole")
+        }
+        // A basket of no entries (its key alone) starts where the next
+        // does: ROOT reads that entry from it, keeping the value read
+        // before, where the next basket holds it, as we and uproot read.
+        ("uproot-issue-750.root", "tout", _) => {
+            Some("an entry ROOT reads from a basket of none, keeping the one before")
+        }
         ("root_unread.root", "boxes_split", "fVectors[2]" | "fArrayOfVectors[2]") => {
             Some("arrays of collections")
         }

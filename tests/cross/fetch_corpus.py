@@ -1,6 +1,6 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, about 44 MB, capped at 50 MB.
+TTree and RNTuple files, about 46 MB, capped at 56 MB.
 Usage: python fetch_corpus.py DIR
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
 (and --test rntuple).
@@ -12,7 +12,7 @@ import sys
 import skhep_testdata
 
 out = sys.argv[1]
-cap = 50 * 1024 * 1024
+cap = 56 * 1024 * 1024
 names = [
     "uproot-HZZ.root",
     "uproot-Zmumu.root",
@@ -41,6 +41,12 @@ names = [
     "uproot-issue-172.root",
     "uproot-mc10events.root",
     "uproot-Event.root",
+    # Baskets in the tree object, or a key alone (tests/cases/corpus_trees.toml)
+    "uproot-issue187.root",
+    "uproot-issue232.root",
+    "uproot-issue60.root",
+    "uproot-issue-750.root",
+    "uproot-issue413.root",
     # ROOT 5's TFormula: TString* loops (loops.rs)
     "uproot-issue-181.root",
     # Keys of classes the file does not describe (objects.rs)

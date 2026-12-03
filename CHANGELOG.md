@@ -103,6 +103,11 @@ Reading:
 - An `RNTuple` page or envelope larger than a key, which ROOT writes in
   several keys, was refused, or, a page without a checksum, read wrong. It
   reads.
+- A tree filled in memory, then saved, has all its baskets in the tree
+  object, none on disk: its branches were refused. They read. So do those
+  with a basket of no entries among the others (its key alone), and those
+  whose tree object holds baskets that do not decode besides those on disk
+  that hold every entry.
 - A file over HTTP from a server that refuses a request for several byte
   ranges with `501` (raw.githubusercontent.com), `416` or `400` failed
   after retries. The source reads one range at a time from it, as from a
