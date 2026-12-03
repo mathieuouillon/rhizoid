@@ -163,6 +163,12 @@ description does not cover. ROOT records how many bytes such a member has, so
 rhizoid keeps them, unread, as `Value::Opaque { class, bytes }`, and goes on with
 the next member. Written back, the bytes are unchanged.
 
+So is the object of a key of a class the file does not describe, or of a
+hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`
+gives `Value::Opaque`, with a diagnostic, and walking the file does not stop
+there. `get_dyn` and typed models refuse it, saying why. Its bytes are laid
+out for its key: `copy_from`, `compact` and `merge` copy the key as it is.
+
 ## References
 
 A `TRef` or a `TRefArray` names objects by their unique ID and the index of
