@@ -446,6 +446,24 @@ fn decoded_objects_are_copied_not_written() {
     }
 }
 
+/// Values as text, without the ids of their objects, which count the
+/// objects read before them: a tree with a branch added has more.
+fn without_ids(values: &[Value]) -> String {
+    let text = format!("{values:?}");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("id: ") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 4..];
+        let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        rest = after[digits..]
+            .strip_prefix(", ")
+            .unwrap_or(&after[digits..]);
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A tree whose user information holds an object of a built-in decoder's
 /// class (a `TChainElement`) is merged, and branches are added to it: its
 /// object is read to be written again without decoders, that object kept
@@ -471,7 +489,7 @@ fn trees_holding_decoded_objects_are_merged_and_added_to() {
     let merged = temp("merged.root");
     rhizoid_io::merge([fixture(), fixture()], &merged).expect("merge");
     let (entries, again) = info(&File::open(&merged).expect("merged"));
-    assert_eq!((entries, again), (6.0, items.clone()));
+    assert_eq!((entries, without_ids(&again)), (6.0, without_ids(&items)));
 
     let added = temp("added.root");
     std::fs::copy(fixture(), &added).expect("copy");
@@ -487,7 +505,7 @@ fn trees_holding_decoded_objects_are_merged_and_added_to() {
     .expect("add a branch");
     let file = File::open(&added).expect("added");
     let (entries, again) = info(&file);
-    assert_eq!((entries, again), (3.0, items));
+    assert_eq!((entries, without_ids(&again)), (3.0, without_ids(&items)));
     let m = file
         .tree("info")
         .expect("info")

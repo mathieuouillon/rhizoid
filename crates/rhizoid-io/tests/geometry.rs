@@ -1,7 +1,7 @@
 //! Geometries (`TGeoManager`): objects pointing to one another, a node to
 //! its volume and to the volume it is in. From ROOT
 //! (`tests/cross/root_geometry.C`), and the geometries of nEXO and `EDepSim` of
-//! scikit-hep-testdata (in `RHIZOID_CORPUS`, else skipped), checked against
+//! scikit-hep-testdata (in `RHIZOID_CORPUS`'s `geometries`, else skipped), checked against
 //! what ROOT reads. With `RHIZOID_ROOT`, ROOT reads what is written.
 
 use std::path::Path;
@@ -235,9 +235,19 @@ fn entries_refer_to_their_own_object() {
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
 }
 
+/// A geometry of the corpus: in its `geometries` folder (as
+/// `tests/cross/fetch_corpus.py` puts them), or in it. With
+/// `RHIZOID_CORPUS_REQUIRED`, one missing is an error.
 fn corpus(name: &str) -> Option<File> {
-    let path = Path::new(&std::env::var_os("RHIZOID_CORPUS")?).join(name);
-    path.exists().then(|| File::open(path).expect("open"))
+    let dir = Path::new(&std::env::var_os("RHIZOID_CORPUS")?).to_path_buf();
+    let found = [dir.join("geometries").join(name), dir.join(name)]
+        .into_iter()
+        .find(|p| p.exists());
+    assert!(
+        found.is_some() || std::env::var_os("RHIZOID_CORPUS_REQUIRED").is_none(),
+        "{name} is not in the corpus"
+    );
+    found.map(|p| File::open(p).expect("open"))
 }
 
 /// nEXO's geometry (`uproot-issue475.root`, `uproot-issue475b.root`):

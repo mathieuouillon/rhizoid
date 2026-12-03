@@ -555,7 +555,7 @@ const HOLDERS: [&str; 6] = [
 ];
 
 /// Calls `f` with every branch (the part of it that has baskets) in an
-/// object, however often it is in it.
+/// object, where it is read first: references to it are left as they are.
 fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()>) -> Result<()> {
     if has(o, "fBasketSeek") {
         f(o)?;

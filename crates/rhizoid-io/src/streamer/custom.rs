@@ -400,7 +400,8 @@ impl ObjectReader<'_> {
     }
 
     /// An object behind a pointer (`TBuffer::ReadObjectAny`): a class tag,
-    /// then the object; or a reference to one read before; or null.
+    /// then the object; or, of an object read before in the same key (or
+    /// one that contains it), a [`Value::Ref`] to its id; or null.
     ///
     /// # Errors
     ///
@@ -731,7 +732,12 @@ mod tests {
         assert!(o.get("null").is_some_and(Value::is_null));
         let first = o.get("first").and_then(Value::as_object).expect("first");
         assert_eq!(first.get("fUniqueID").and_then(Value::as_i64), Some(7));
-        assert_eq!(o.get("again"), o.get("first"));
+        // The second pointer to it: a reference to its id.
+        let again = o
+            .get("again")
+            .and_then(Value::as_object_ref)
+            .expect("a reference");
+        assert_eq!(Some(again.id()), first.id());
         assert_eq!(o.get("bytes"), Some(&Value::Array(Scalars::U8(vec![9, 8]))));
         assert_eq!(o.get("array"), Some(&Value::Array(Scalars::I16(vec![5]))));
         assert_eq!(o.get("text").and_then(Value::as_str), Some("hi"));

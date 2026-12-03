@@ -1,9 +1,11 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, and geometries, about 70 MB, capped at 80 MB; and,
-in DIR/streamers, the files of classes with hand-written streamers that
-`tests/custom_streamers.rs` reads (KM3NeT, RooFit, TTime, TMatrixTSym; about
-2 MB), which uproot does not read whole.
+TTree and RNTuple files, about 48 MB, capped at 56 MB; in DIR/streamers, the
+files of classes with hand-written streamers that `tests/custom_streamers.rs`
+reads (KM3NeT, RooFit, TTime, TMatrixTSym; about 2 MB), which uproot does not
+read whole; and, in DIR/geometries, the geometries (`TGeoManager`) that
+`tests/geometry.rs` reads (nEXO's twice, EDepSim's; about 22 MB), whose trees
+hold classes the files do not describe.
 Usage: python fetch_corpus.py DIR
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
 (and --test rntuple, --test custom_streamers, --test geometry).
@@ -15,7 +17,7 @@ import sys
 import skhep_testdata
 
 out = sys.argv[1]
-cap = 80 * 1024 * 1024
+cap = 56 * 1024 * 1024
 names = [
     "uproot-HZZ.root",
     "uproot-Zmumu.root",
@@ -62,11 +64,6 @@ names = [
     "uproot-issue327.root",
     # Empty branches of a type not read (tests/cases/empty.toml)
     "uproot-issue431.root",
-    # TGeoManager, objects referring to one another (geometry.rs): nEXO's,
-    # twice, and EDepSim's
-    "uproot-issue475.root",
-    "uproot-issue475b.root",
-    "uproot-issue510b.root",
     # RNTuple, written by ROOT (format 1.0.0.0 to 1.0.1.0)
     "Run2012BC_DoubleMuParked_Muons_1000evts_rntuple_v1-0-0-0.root",
     "cmsopendata2015_ttbar_19980_NANOAOD_RNTupleImporter_rntuple_v1-0-0-1.root",
@@ -130,3 +127,13 @@ for name in [
         print("failed", name, e)
         continue
     print(f"{os.path.getsize(path):>10}  streamers/{name}")
+
+geometries = os.path.join(out, "geometries")
+os.makedirs(geometries, exist_ok=True)
+for name in ["uproot-issue475.root", "uproot-issue475b.root", "uproot-issue510b.root"]:
+    try:
+        path = skhep_testdata.data_path(name, cache_dir=geometries)
+    except Exception as e:  # noqa: BLE001
+        print("failed", name, e)
+        continue
+    print(f"{os.path.getsize(path):>10}  geometries/{name}")
