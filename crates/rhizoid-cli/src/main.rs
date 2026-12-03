@@ -151,20 +151,19 @@ fn chain(e: &anyhow::Error) -> String {
     out
 }
 
-/// The URL schemes `open_file` takes, besides local paths.
-const SCHEMES: [&str; 6] = [
-    "https://",
-    "http://",
-    "root://",
-    "xroot://",
-    "roots://",
-    "xroots://",
-];
-
-/// Opens a local path, an `http(s)://` URL or a `root://` (XRootD) URL.
+/// Opens a local path or a URL: `http(s)://`, `dav(s)://`, `root://`
+/// (XRootD), `file://`; another scheme is refused with what to use instead.
 fn open_file(path: &std::path::Path) -> Result<File> {
     let s = path.to_string_lossy();
-    if SCHEMES.iter().any(|p| s.starts_with(p)) {
+    if s.starts_with("file:") {
+        return Ok(File::open_url(&s)?);
+    }
+    if let Some((scheme, _)) = s.split_once("://")
+        && !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+')
+    {
         return Ok(File::open_url(&s)?);
     }
     Ok(File::open(path)?)

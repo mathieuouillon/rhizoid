@@ -27,7 +27,7 @@ pub(crate) mod format;
 mod pages;
 pub(crate) mod write;
 
-pub use write::{RNTupleOptions, RNTupleWriter};
+pub use write::{FloatPrecision, RNTupleOptions, RNTupleWriter};
 
 use core::cell::Cell;
 use core::fmt;
@@ -503,6 +503,11 @@ struct Inner {
     entries: u64,
     clusters: Vec<Range<u64>>,
     model: Model,
+    /// The most bytes a key holds (`fMaxKeySize`): larger blobs are in
+    /// several (see [`format::chunks`]).
+    max_key_size: u64,
+    /// The attribute sets its footer links to, or why they cannot be read.
+    attribute_sets: core::result::Result<Vec<format::AttributeSet>, String>,
 }
 
 /// The fields and the types to ask for to read them.
@@ -726,40 +731,136 @@ pub(crate) struct Metadata {
 
 impl Metadata {
     /// Where the data of every blob of the `RNTuple` starts: its header and
-    /// footer, its page lists and its pages.
-    pub(crate) fn blob_offsets(&self) -> Vec<u64> {
-        let mut out = vec![self.anchor.seek_header, self.anchor.seek_footer];
-        out.extend(
+    /// footer, its page lists and its pages, and the keys after the first
+    /// of a blob in several.
+    pub(crate) fn blob_offsets(&self, file: &File) -> Result<Vec<u64>> {
+        let a = &self.anchor;
+        let mut blobs = vec![
+            (a.seek_header, a.nbytes_header),
+            (a.seek_footer, a.nbytes_footer),
+        ];
+        blobs.extend(
             self.footer
                 .groups
                 .iter()
-                .map(|g| g.page_list.locator.offset),
+                .map(|g| (g.page_list.locator.offset, g.page_list.locator.nbytes)),
         );
         for cluster in &self.clusters {
             for column in &cluster.columns {
-                out.extend(column.pages.iter().map(|p| p.locator.offset));
+                blobs.extend(column.pages.iter().map(|p| {
+                    let checksum = if p.checksum { 8 } else { 0 };
+                    (p.locator.offset, p.locator.nbytes.saturating_add(checksum))
+                }));
             }
         }
-        out
+        let mut out = Vec::with_capacity(blobs.len());
+        for (offset, nbytes) in blobs {
+            out.push(offset);
+            out.extend(chunk_offsets(file, offset, nbytes, a.max_key_size)?);
+        }
+        // Its attribute sets: their anchors, and their own blobs. Of a list
+        // that cannot be read, what is whose is not known.
+        if let Some(why) = &self.footer.attribute_error {
+            return Err(Error::malformed(format!("RNTuple attribute sets: {why}")));
+        }
+        for set in &self.footer.attribute_sets {
+            let (offset, nbytes) = (set.locator.offset, set.locator.nbytes);
+            out.push(offset);
+            out.extend(chunk_offsets(file, offset, nbytes, a.max_key_size)?);
+            let raw = read_blob(file, offset, nbytes, a.max_key_size)?;
+            let len = u64::from(set.anchor_len);
+            if len > file.max_object_bytes() {
+                return Err(Error::limit_exceeded(format!(
+                    "an attribute anchor of {len} bytes"
+                )));
+            }
+            let anchor = if raw.len() as u64 == len {
+                raw
+            } else {
+                compress::decompress(&raw, to_usize(len)?)?
+            };
+            let inner = metadata(file, &anchor)?;
+            // An attribute set has none of its own.
+            if !inner.footer.attribute_sets.is_empty() {
+                return Err(Error::malformed("an attribute set with attribute sets"));
+            }
+            out.extend(inner.blob_offsets(file)?);
+        }
+        Ok(out)
     }
+}
+
+/// The bytes of a blob of `nbytes` at `offset`, in one key or in several
+/// (see [`format::chunks`]).
+pub(crate) fn read_blob(file: &File, offset: u64, nbytes: u64, max_key: u64) -> Result<Vec<u8>> {
+    let range = |at: u64, n: u64| -> Result<Range<FileOffset>> {
+        let start = FileOffset::new(at);
+        let end = start
+            .checked_add(n)
+            .filter(|end| end.get() <= file.len())
+            .ok_or_else(|| Error::unexpected_eof("an RNTuple blob past the end of the file"))?;
+        Ok(start..end)
+    };
+    let Some(n) = format::chunks(nbytes, max_key)? else {
+        return Ok(file.source().read_at(range(offset, nbytes)?)?.to_vec());
+    };
+    if nbytes > file.len() {
+        return Err(Error::unexpected_eof(
+            "an RNTuple blob larger than its file",
+        ));
+    }
+    let first = file.source().read_at(range(offset, max_key)?)?;
+    let tail = to_usize((n - 1) * 8)?;
+    let (data, offsets) = first.split_at(first.len() - tail);
+    let mut out = Vec::with_capacity(to_usize(nbytes)?);
+    out.extend_from_slice(data);
+    for at in offsets.as_chunks::<8>().0 {
+        let at = u64::from_le_bytes(*at);
+        let left = nbytes - out.len() as u64;
+        out.extend_from_slice(&file.source().read_at(range(at, left.min(max_key))?)?);
+    }
+    if out.len() as u64 != nbytes {
+        return Err(Error::malformed(
+            "an RNTuple blob of fewer chunks than it needs",
+        ));
+    }
+    Ok(out)
+}
+
+/// Where the keys of a blob of `nbytes` at `offset` after its first are,
+/// if it is in several.
+fn chunk_offsets(file: &File, offset: u64, nbytes: u64, max_key: u64) -> Result<Vec<u64>> {
+    let Some(n) = format::chunks(nbytes, max_key)? else {
+        return Ok(Vec::new());
+    };
+    let tail = (n - 1) * 8;
+    let start = FileOffset::new(offset)
+        .checked_add(max_key - tail)
+        .ok_or_else(|| Error::malformed("an RNTuple blob position"))?;
+    let end = start
+        .checked_add(tail)
+        .ok_or_else(|| Error::malformed("an RNTuple blob position"))?;
+    let bytes = file.source().read_at(start..end)?;
+    Ok(bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| u64::from_le_bytes(*b))
+        .collect())
 }
 
 /// Reads the metadata of the `RNTuple` whose anchor object is `anchor_bytes`.
 pub(crate) fn metadata(file: &File, anchor_bytes: &[u8]) -> Result<Metadata> {
     let anchor = format::Anchor::decode(anchor_bytes)?;
     let read = |seek: u64, nbytes: u64, len: u64| -> Result<Vec<u8>> {
-        if len > file.max_object_bytes() {
+        if len > file.max_object_bytes() || nbytes > file.max_object_bytes() {
             return Err(Error::limit_exceeded(format!(
                 "RNTuple metadata of {len} bytes"
             )));
         }
-        let at = FileOffset::new(seek);
-        let end = at
-            .checked_add(nbytes)
-            .ok_or_else(|| Error::malformed("RNTuple envelope position"))?;
-        let raw = file.source().read_at(at..end)?;
+        let raw = read_blob(file, seek, nbytes, anchor.max_key_size)?;
         if nbytes == len {
-            Ok(raw.to_vec())
+            Ok(raw)
         } else {
             compress::decompress(&raw, to_usize(len)?)
         }
@@ -833,7 +934,12 @@ impl RNTuple {
                 version: anchor.version,
                 entries,
                 clusters: ranges,
+                attribute_sets: match &footer.attribute_error {
+                    None => Ok(footer.attribute_sets.clone()),
+                    Some(why) => Err(why.clone()),
+                },
                 model: Model::new(schema, clusters),
+                max_key_size: anchor.max_key_size,
             }),
         })
     }
@@ -857,15 +963,16 @@ impl RNTuple {
         })
     }
 
-    /// Where a page's bytes are: its locator, and the checksum after it.
+    /// Where a page's bytes are: its locator, and the checksum after it;
+    /// of a page in several keys, none: they are read when it is decoded
+    /// (see [`format::chunks`]).
     fn page_range(&self, p: &format::Page) -> Range<FileOffset> {
         let extra = if p.checksum { 8 } else { 0 };
-        let end = p
-            .locator
-            .offset
-            .saturating_add(p.locator.nbytes)
-            .saturating_add(extra)
-            .min(self.file.len());
+        let mut nbytes = p.locator.nbytes.saturating_add(extra);
+        if !matches!(format::chunks(nbytes, self.inner.max_key_size), Ok(None)) {
+            nbytes = 0;
+        }
+        let end = p.locator.offset.saturating_add(nbytes).min(self.file.len());
         FileOffset::new(p.locator.offset)..FileOffset::new(end.max(p.locator.offset))
     }
 
@@ -980,6 +1087,77 @@ impl RNTuple {
     /// Its description.
     pub fn description(&self) -> &str {
         &self.inner.description
+    }
+
+    /// The names of its attribute sets (format 1.0.1): `RNTuple`s of their
+    /// own whose entries each give metadata to a range of its entries.
+    /// ROOT 6.42 writes them as an experimental feature, warning that
+    /// later versions may not read them.
+    /// Those it has that this version cannot read are not named: see
+    /// [`attributes`](Self::attributes).
+    pub fn attribute_sets(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.inner
+            .attribute_sets
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|a| a.name.as_str())
+    }
+
+    /// Attribute set `name`, as an `RNTuple`. Each entry gives the values
+    /// of the fields under `_userData` to `_rangeLen` entries of this one
+    /// from `_rangeStart`: `_rangeStart + _rangeLen` is past the last.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a set it does not have; `UnsupportedVersion` for one
+    /// of a schema this version does not know (major version other than
+    /// 1); read and format errors.
+    pub fn attributes(&self, name: &str) -> Result<RNTuple> {
+        let sets = self.inner.attribute_sets.as_deref().map_err(|why| {
+            Error::malformed(format!(
+                "the attribute sets of RNTuple `{}`: {why}",
+                self.inner.path
+            ))
+        })?;
+        let Some(set) = sets.iter().find(|a| a.name == name) else {
+            return Err(Error::not_found(format!(
+                "RNTuple `{}` has no attribute set `{name}`{}",
+                self.inner.path,
+                instead(name, self.attribute_sets())
+            )));
+        };
+        if set.version.0 != 1 {
+            return Err(Error::new(
+                crate::ErrorKind::UnsupportedVersion,
+                format!(
+                    "attribute set `{name}` of schema version {}.{}",
+                    set.version.0, set.version.1
+                ),
+            ));
+        }
+        let len = u64::from(set.anchor_len);
+        if len > self.file.max_object_bytes() {
+            return Err(Error::limit_exceeded(format!(
+                "an attribute anchor of {len} bytes"
+            )));
+        }
+        let raw = read_blob(
+            &self.file,
+            set.locator.offset,
+            set.locator.nbytes,
+            self.inner.max_key_size,
+        )?;
+        let anchor = if raw.len() as u64 == len {
+            raw
+        } else {
+            compress::decompress(&raw, to_usize(len)?)?
+        };
+        RNTuple::open(
+            self.file.clone(),
+            format!("{}/{name}", self.inner.path),
+            &anchor,
+        )
     }
 
     /// The software that wrote it (`ROOT v6.34.00`, `uproot 5.7`, …).
@@ -1300,7 +1478,25 @@ impl Reading<'_> {
             } else {
                 let Some(bytes) = fetched.next() else { break };
                 let n = to_usize(page.elements)?;
-                let payload = page_payload(&bytes, page.locator.nbytes, page.checksum)?;
+                // A page in several keys: its first was fetched; all of it.
+                let extra = if page.checksum { 8 } else { 0 };
+                let nbytes = page.locator.nbytes.saturating_add(extra);
+                let whole;
+                let bytes: &[u8] = if format::chunks(nbytes, self.inner.max_key_size)?.is_some() {
+                    if nbytes > self.file.max_object_bytes() {
+                        return Err(Error::limit_exceeded(format!("a page of {nbytes} bytes")));
+                    }
+                    whole = read_blob(
+                        &self.file,
+                        page.locator.offset,
+                        nbytes,
+                        self.inner.max_key_size,
+                    )?;
+                    &whole
+                } else {
+                    &bytes
+                };
+                let payload = page_payload(bytes, page.locator.nbytes, page.checksum)?;
                 let expected = pages::page_bytes(rec.kind, rec.bits, page.elements);
                 if expected > self.file.max_object_bytes() {
                     return Err(Error::limit_exceeded(format!("a page of {expected} bytes")));
@@ -2097,6 +2293,10 @@ fn fuzz_schema(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
 /// A generated schema, clusters and pages, for the fuzz targets: every field
 /// read, a few entries and all of them.
 #[cfg(feature = "_fuzz")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a whole RNTuple, built field by field"
+)]
 pub(crate) fn fuzz_nested(data: &[u8]) {
     const FILE: &[u8] = include_bytes!("../../tests/data/root_dirs.root");
     const COUNTS: [u64; 10] = [
@@ -2184,6 +2384,8 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
                 .map(|c| c.first_entry..c.first_entry + c.entries)
                 .collect(),
             model: Model::new(schema, clusters),
+            max_key_size: 0,
+            attribute_sets: Ok(Vec::new()),
         }),
     };
     let names: Vec<String> = ntuple
@@ -2359,6 +2561,8 @@ mod tests {
                 entries: 10,
                 clusters: core::iter::once(0..10).collect(),
                 model: Model::new(schema, vec![cluster]),
+                max_key_size: 0,
+                attribute_sets: Ok(Vec::new()),
             }),
         };
         let counted = |name: &str, range: Range<u64>| {
@@ -2436,6 +2640,21 @@ mod tests {
         assert_eq!(e.expect_err("one deeper").kind(), ErrorKind::Unsupported);
     }
 
+    /// The footer of an `RNTuple` ROOT 6.42 merged from parts whose items took
+    /// other column representations (`tests/cross/root_ntuple_flagged.C`)
+    /// sets feature flag 0, which reads.
+    #[test]
+    fn merged_parts_set_feature_flag_zero() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_ntuple_flagged.root"
+        );
+        let file = File::open(path).expect("open");
+        let anchor = file.root().read_raw("nt").expect("anchor");
+        let meta = metadata(&file, &anchor).expect("metadata");
+        assert_eq!(meta.footer.flags, 1);
+    }
+
     /// A field's path names at most one more field than may nest: past
     /// that depth fields are listed, not read.
     #[test]
@@ -2458,6 +2677,8 @@ mod tests {
                 entries: 0,
                 clusters: Vec::new(),
                 model: model(fields.collect(), Vec::new()),
+                max_key_size: 0,
+                attribute_sets: Ok(Vec::new()),
             }),
         };
         let path = |id: u32| {

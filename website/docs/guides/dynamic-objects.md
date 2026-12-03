@@ -163,6 +163,27 @@ description does not cover. ROOT records how many bytes such a member has, so
 rhizoid keeps them, unread, as `Value::Opaque { class, bytes }`, and goes on with
 the next member. Written back, the bytes are unchanged.
 
+## References
+
+A `TRef` or a `TRefArray` names objects by their unique ID and the index of
+their process ID: an object one names has `fPID` on its `TObject`.
+`File::references` collects the objects of the file's keys that references
+name, and finds those a `TRef` or a `TRefArray` refers to. In a tree, collect
+those of an entry with `References::from_values`; references to other
+entries, which ROOT follows through the tree's `TBranchRef`, are not followed.
+
+```rust,no_run
+use rhizoid_io::File;
+
+let file = File::open("refs.root")?;
+let refs = file.references()?;
+let r#ref = file.get_dyn("ref")?;
+if let Some(object) = refs.get(&r#ref) {
+    println!("it refers to a {}", object.class());
+}
+# Ok::<(), rhizoid_io::Error>(())
+```
+
 ## Limits
 
 Objects can point to each other, and even to themselves. rhizoid follows a

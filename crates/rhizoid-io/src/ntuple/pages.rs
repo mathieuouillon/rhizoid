@@ -162,7 +162,7 @@ where
 }
 
 /// `n` values of `nbits` bits from a little-endian bit stream.
-fn bit_fields(raw: &[u8], n: usize, nbits: u32) -> Result<Vec<u64>> {
+pub(crate) fn bit_fields(raw: &[u8], n: usize, nbits: u32) -> Result<Vec<u64>> {
     if !(1..=32).contains(&nbits) {
         return Err(Error::malformed(format!("{nbits}-bit packed floats")));
     }

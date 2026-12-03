@@ -381,3 +381,32 @@ fn a_put_that_is_refused_is_an_error() {
     assert_eq!(b.puts.load(Ordering::Relaxed), 5);
     assert!(b.put.lock().expect("put").is_empty());
 }
+
+/// URLs of other schemes: `file://` is a local path and `dav://` HTTP, as
+/// ROOT takes them; object stores, dCache's own protocol and ROOT's old
+/// file daemon are refused, saying what to use instead.
+#[test]
+fn other_schemes_open_or_say_what_to_use() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_references.root");
+    let local = File::open_url(&format!("file://{}", path.display())).expect("file://");
+    assert!(local.get_dyn("a").is_ok());
+    let server = Server::start(vec![(
+        "refs.root".to_owned(),
+        std::fs::read(&path).expect("read"),
+    )]);
+    let http = server.url("refs.root");
+    let dav = http.replacen("http://", "dav://", 1);
+    let remote = File::open_url(&dav).expect("dav://");
+    assert!(remote.get_dyn("a").is_ok());
+    for (url, says) in [
+        ("gs://bucket/run.root", "rhizoid-object-store"),
+        ("s3://bucket/run.root", "rhizoid-object-store"),
+        ("dcap://door.example.org/pnfs/run.root", "root://"),
+        ("rootd://host.example.org/run.root", "root://"),
+        ("gopher://host.example.org/run.root", "not a URL"),
+    ] {
+        let e = File::open_url(url).expect_err(url);
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{url}");
+        assert!(e.to_string().contains(says), "{url}: {e}");
+    }
+}

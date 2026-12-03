@@ -1109,18 +1109,49 @@ impl WritableFile {
         Ok(at)
     }
 
+    /// Appends the blob of an `RNTuple`, of keys of at most `max_key`
+    /// bytes: in one, or in several (`RNTupleFileWriter::WriteBlob`): the
+    /// others first, then the first, with where they are at its end. Where
+    /// its data starts.
+    pub(crate) fn append_chunked(
+        &mut self,
+        dir: usize,
+        blob: &[u8],
+        obj_len: u32,
+        max_key: u64,
+    ) -> Result<u64> {
+        let nbytes = blob.len() as u64;
+        let Some(n) = crate::ntuple::format::chunks(nbytes, max_key)? else {
+            return self.append_blob(dir, blob, obj_len);
+        };
+        let max = usize::try_from(max_key).map_err(|_| Error::limit_exceeded("key size"))?;
+        let tail = usize::try_from((n - 1) * 8).map_err(|_| Error::limit_exceeded("key size"))?;
+        let (first, rest) = blob.split_at(max - tail);
+        let mut head = Vec::with_capacity(max);
+        head.extend_from_slice(first);
+        for chunk in rest.chunks(max) {
+            let len = u32::try_from(chunk.len()).map_err(|_| Error::limit_exceeded("key size"))?;
+            let at = self.append_blob(dir, chunk, len)?;
+            head.extend_from_slice(&at.to_le_bytes());
+        }
+        let len = u32::try_from(max).map_err(|_| Error::limit_exceeded("key size"))?;
+        self.append_blob(dir, &head, len)
+    }
+
     /// Appends an `RNTuple` envelope as an `RBlob`, compressed (whatever
-    /// its size, as ROOT does) when that makes it smaller.
+    /// its size, as ROOT does) when that makes it smaller, in keys of at
+    /// most `max_key` bytes.
     pub(crate) fn append_envelope(
         &mut self,
         dir: usize,
         envelope: &[u8],
+        max_key: u64,
     ) -> Result<EnvelopeRecord> {
         let stored = compress::compress_basket(self.options.compression, envelope)?;
         let stored = stored.as_deref().unwrap_or(envelope);
         let len = u32::try_from(envelope.len())
             .map_err(|_| Error::limit_exceeded("envelope too large"))?;
-        let offset = self.append_blob(dir, stored, len)?;
+        let offset = self.append_chunked(dir, stored, len, max_key)?;
         Ok(EnvelopeRecord {
             offset,
             nbytes: stored.len() as u64,

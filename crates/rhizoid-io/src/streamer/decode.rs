@@ -81,14 +81,7 @@ pub(crate) fn weight(v: &Value) -> Weight {
 
 /// Classes whose hand-written streamers this version does not implement.
 /// Their objects are kept as [`Value::Opaque`] when they have a byte count.
-const NOT_IMPLEMENTED: &[&str] = &[
-    "TRefArray",
-    "TExMap",
-    "TProcessUUID",
-    "TDirectory",
-    "TDirectoryFile",
-    "TBasket",
-];
+const NOT_IMPLEMENTED: &[&str] = &["TDirectory", "TDirectoryFile", "TBasket"];
 
 /// The class of an entry of a `TMap`: a pair of two objects.
 const TMAP_PAIR: &str = "pair<TObject*,TObject*>";
@@ -144,6 +137,8 @@ pub(crate) fn is_not_writable(class: &str) -> bool {
         || matches!(
             class,
             "TRef"
+                | "TRefArray"
+                | "TExMap"
                 | "TMap"
                 | "TClonesArray"
                 | "TProcessID"
@@ -175,6 +170,10 @@ pub(crate) struct Decoder<'s> {
     /// places.
     watch: Option<&'static str>,
     watched: Vec<Watched>,
+    /// What the key adds to the process-ID indices it holds (its
+    /// `fSeekPdir`'s top bits): a merged file's keys keep apart those of
+    /// the files merged.
+    pid_offset: u16,
 }
 
 /// Where a watched array was read from.
@@ -207,7 +206,41 @@ impl<'s> Decoder<'s> {
             depth: 0,
             watch: None,
             watched: Vec::new(),
+            pid_offset: 0,
         }
+    }
+
+    /// The same decoder, of objects of a key whose process-ID indices are
+    /// offset by `offset`.
+    pub(crate) fn pid_offset(mut self, offset: u16) -> Self {
+        self.pid_offset = offset;
+        self
+    }
+
+    /// Offsets the process-ID index `fPID` of `obj`, if it has one, by the
+    /// key's.
+    fn offset_pid(&self, mut obj: DynObject) -> DynObject {
+        if self.pid_offset == 0 {
+            return obj;
+        }
+        let offset = |o: &mut DynObject| {
+            if let Some(pid) = o
+                .get("fPID")
+                .and_then(Value::as_i64)
+                .and_then(|p| u16::try_from(p).ok())
+            {
+                o.set("fPID", pid.wrapping_add(self.pid_offset));
+            }
+        };
+        offset(&mut obj);
+        // The `TObject` of a class of a hand-written streamer (a list, a
+        // `TClonesArray`, a `TRefArray`), referred to.
+        for base in obj.bases_mut() {
+            if base.class() == "TObject" {
+                offset(base);
+            }
+        }
+        obj
     }
 
     /// The same decoder, noting where every counted array named `member`
@@ -1206,6 +1239,60 @@ impl<'s> Decoder<'s> {
         }
     }
 
+    /// A `TRefArray`: its name, how many, its lower bound, the index of the
+    /// process ID of its objects, and their unique IDs (0: none).
+    fn ref_array(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
+        let class = "TRefArray";
+        let h = read_header(r)?;
+        let base = tobject_base(r)?;
+        let name = r.read_string()?;
+        let n = r.read_count("TRefArray size")?;
+        let lower = r.read_i32()?;
+        let pid = r.read_u16()?;
+        self.spend(r, n.saturating_mul(4))?;
+        let uids = read_array(r, Scalar::U32, n)?;
+        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        Ok(DynObject::with_version(class, h.version)
+            .with_base(base)
+            .with("fName", name)
+            .with("fLowerBound", lower)
+            .with("fPID", pid)
+            .with("fUIDs", Value::Array(uids)))
+    }
+
+    /// A `TExMap`, the map of 64-bit keys to 64-bit values ROOT keeps
+    /// process IDs in: its keys and its values. Versions 2 and later store
+    /// each pair's slot and hash too.
+    fn ex_map(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
+        let class = "TExMap";
+        let h = read_header(r)?;
+        let base = tobject_base(r)?;
+        let slots = h.version >= 2;
+        if slots {
+            r.read_i32()?; // the table's size
+        }
+        let n = r.read_count("TExMap size")?;
+        let each = if slots { 28 } else { 24 };
+        if n.saturating_mul(each) > r.remaining() {
+            return Err(Error::unexpected_eof("a TExMap past its bytes"));
+        }
+        self.spend(r, n.saturating_mul(16))?;
+        let (mut keys, mut values) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for _ in 0..n {
+            if slots {
+                r.read_i32()?; // the slot
+            }
+            r.read_u64()?; // the hash
+            keys.push(r.read_i64()?);
+            values.push(r.read_i64()?);
+        }
+        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        Ok(DynObject::with_version(class, h.version)
+            .with_base(base)
+            .with("fKeys", Value::Array(Scalars::I64(keys)))
+            .with("fValues", Value::Array(Scalars::I64(values))))
+    }
+
     /// Classes whose streamers ROOT writes by hand.
     fn hand_written(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Option<DynObject>> {
         if let Some(s) = tarray_scalar(class) {
@@ -1218,17 +1305,22 @@ impl<'s> Decoder<'s> {
                     .with("fArray", values),
             ));
         }
-        Ok(Some(match class {
+        let obj = match class {
             "TObject" => tobject_base(r)?,
             // TRef: TObject (fUniqueID is the referenced object's id), then
-            // the process-ID index.
+            // the process-ID index, or, of an object of a UUID, the UUID.
             "TRef" => {
                 let base = tobject_base(r)?;
-                let pid = r.read_u16()?;
-                DynObject::with_version(class, 1)
-                    .with_base(base)
-                    .with("fPID", pid)
+                let bits = base.get("fBits").and_then(Value::as_i64).unwrap_or(0);
+                let r#ref = DynObject::with_version(class, 1).with_base(base);
+                if bits & i64::from(frame::HAS_UUID) != 0 {
+                    r#ref.with("fUUID", r.read_string()?)
+                } else {
+                    r#ref.with("fPID", r.read_u16()?)
+                }
             }
+            "TRefArray" => self.ref_array(r)?,
+            "TExMap" => self.ex_map(r)?,
             "TList" | "THashList" | "TObjArray" => self.collection(r, class)?,
             "TMap" => self.map(r)?,
             "TClonesArray" => self.clones(r)?,
@@ -1238,7 +1330,9 @@ impl<'s> Decoder<'s> {
             "TMatrixTSym<double>" => self.symmetric(r, class, Scalar::F64)?,
             "TMatrixTSym<float>" => self.symmetric(r, class, Scalar::F32)?,
             _ => return Ok(None),
-        }))
+        };
+        // Process-ID indices, offset by the key's, as ROOT's streamers do.
+        Ok(Some(self.offset_pid(obj)))
     }
 
     /// An array member (`ElementKind::Array`): its items, behind one header
@@ -1496,10 +1590,15 @@ fn list_header(r: &mut RBuffer<'_>, class: &str) -> Result<(Header, DynObject, S
 
 /// A `TObject`, as a base.
 fn tobject_base(r: &mut RBuffer<'_>) -> Result<DynObject> {
-    let (unique_id, bits) = read_tobject(r)?;
-    Ok(DynObject::with_version("TObject", 1)
+    let (unique_id, bits, pid) = read_tobject(r)?;
+    let mut base = DynObject::with_version("TObject", 1)
         .with("fUniqueID", unique_id)
-        .with("fBits", bits))
+        .with("fBits", bits);
+    // Of an object referred to: where its process ID is.
+    if let Some(pid) = pid {
+        base.set("fPID", pid);
+    }
+    Ok(base)
 }
 
 fn read_scalar(r: &mut RBuffer<'_>, s: Scalar) -> Result<Value> {
@@ -1723,6 +1822,8 @@ enum ItemClass {
 /// the objects of a collection are streamed with it, one by one.
 const OWN_STREAMERS: &[&str] = &[
     "TArray",
+    "TExMap",
+    "TRefArray",
     "TAttAxis",
     "TAttPad",
     "TAxis",
@@ -2001,6 +2102,49 @@ mod tests {
             read(&[0]).expect_err("short").kind(),
             ErrorKind::UnexpectedEof
         );
+    }
+
+    /// A `TExMap` of each layout: version 1, keys and values with their
+    /// hashes; version 3, with their slots too. A count past its bytes is
+    /// refused.
+    #[test]
+    fn ex_maps_read_their_keys_and_values() {
+        let map = |version: u16, pairs: &[(i64, i64)], claimed: u32| {
+            let mut body = version.to_be_bytes().to_vec();
+            body.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0]); // TObject
+            if version >= 2 {
+                body.extend_from_slice(&16_i32.to_be_bytes()); // the size
+            }
+            body.extend_from_slice(&claimed.to_be_bytes());
+            for (slot, &(key, value)) in (0_i32..).zip(pairs) {
+                if version >= 2 {
+                    body.extend_from_slice(&slot.to_be_bytes());
+                }
+                body.extend_from_slice(&7_u64.to_be_bytes()); // the hash
+                body.extend_from_slice(&key.to_be_bytes());
+                body.extend_from_slice(&value.to_be_bytes());
+            }
+            let mut bytes = (0x4000_0000_u32 | u32::try_from(body.len()).expect("small"))
+                .to_be_bytes()
+                .to_vec();
+            bytes.extend_from_slice(&body);
+            let none = StreamerSet::default();
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            d.object(&mut RBuffer::new(&bytes, 0), "TExMap")
+        };
+        for version in [1, 3] {
+            let m = map(version, &[(5, -1), (9, 1 << 40)], 2).expect("a map");
+            assert_eq!(
+                m.get("fKeys"),
+                Some(&Value::Array(Scalars::I64(vec![5, 9])))
+            );
+            assert_eq!(
+                m.get("fValues"),
+                Some(&Value::Array(Scalars::I64(vec![-1, 1 << 40])))
+            );
+            let e = map(version, &[(5, -1)], 1000).expect_err("past its bytes");
+            assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+        }
     }
 
     /// A `TBits` is read by its own streamer, which refuses more bits than

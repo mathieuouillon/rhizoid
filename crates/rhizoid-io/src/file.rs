@@ -164,11 +164,37 @@ impl ReadOptions {
     /// As [`File::open_url`].
     #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
     pub fn open_url(self, url: &str) -> Result<File> {
+        // A local path, as ROOT takes `file:`: `file:/p`, `file:///p`,
+        // `file://localhost/p`, percent-encoded.
+        if let Some(rest) = url.strip_prefix("file:") {
+            let path = match rest.strip_prefix("//") {
+                None => rest,
+                Some(r) if r.starts_with('/') => r,
+                Some(r) => r
+                    .strip_prefix("localhost")
+                    .filter(|p| p.starts_with('/'))
+                    .ok_or_else(|| {
+                        Error::unsupported(format!("{url:?}: a file of another host"))
+                    })?,
+            };
+            return self.open(percent_decoded(path));
+        }
         let scheme = url
             .split_once("://")
             .map(|(s, _)| s.to_ascii_lowercase())
             .unwrap_or_default();
         match scheme.as_str() {
+            // WebDAV is HTTP: ROOT reads `dav[s]:` through Davix.
+            #[cfg(feature = "http")]
+            "dav" | "davs" => {
+                let rest = url.split_once("://").map_or(url, |(_, r)| r);
+                let http = if scheme == "davs" { "https" } else { "http" };
+                crate::io::HttpSource::open(format!("{http}://{rest}"))
+                    .map_err(Error::from)
+                    .and_then(|source| self.open_source(source))
+                    .map(|file| file.located(url))
+                    .context(Context::File(url.to_owned()))
+            }
             #[cfg(feature = "http")]
             "http" | "https" => crate::io::HttpSource::open(url)
                 .map_err(Error::from)
@@ -182,15 +208,29 @@ impl ReadOptions {
                 .map(|file| file.located(url))
                 .context(Context::File(url.to_owned())),
             #[cfg(not(feature = "http"))]
-            "http" | "https" => Err(Error::unsupported(
-                "http(s):// URLs need rhizoid-io's `http` feature",
+            "http" | "https" | "dav" | "davs" => Err(Error::unsupported(
+                "http(s):// and dav(s):// URLs need rhizoid-io's `http` feature",
             )),
             #[cfg(not(feature = "xrootd"))]
             "root" | "xroot" | "roots" | "xroots" => Err(Error::unsupported(
                 "root:// URLs need rhizoid-io's `xrootd` feature",
             )),
+            "s3" | "s3a" | "gs" | "az" | "adl" | "azure" | "abfs" | "abfss" => {
+                Err(Error::unsupported(format!(
+                    "{url:?}: object stores are read by the `rhizoid-object-store` crate \
+                     (`ObjectStoreSource::from_url`, then `File::from_source`)"
+                )))
+            }
+            "dcap" | "dcaps" | "gsidcap" | "dcache" => Err(Error::unsupported(format!(
+                "{url:?}: dCache's own protocol is not read; dCache serves files over \
+                 root:// and https:// too"
+            ))),
+            "rootd" | "rootk" | "rootug" | "rootup" => Err(Error::unsupported(format!(
+                "{url:?}: ROOT's own file daemon, which ROOT no longer has; \
+                 open the file over root:// (XRootD)"
+            ))),
             _ => Err(Error::unsupported(format!(
-                "not a URL rhizoid can open (http, https, root): {url:?}"
+                "not a URL rhizoid can open (file, http, https, dav, davs, root): {url:?}"
             ))),
         }
     }
@@ -650,6 +690,27 @@ impl File {
             .iter()
             .map(|i| StreamerInfo::clone(i))
             .collect())
+    }
+
+    /// The schema rules the file holds (ROOT's `#pragma read` rules, which
+    /// a dictionary embeds in the files it writes): their text, one each,
+    /// as `sourceClass="…" … code="{…}"`. They are C++, which rhizoid does
+    /// not run; it reads objects as the file describes them.
+    ///
+    /// # Errors
+    ///
+    /// Read, decompression and format errors of the `StreamerInfo` record.
+    pub fn schema_rules(&self) -> Result<Vec<String>> {
+        let h = &self.inner.header;
+        if h.seek_info.get() == 0 || h.nbytes_info == 0 {
+            return Ok(Vec::new());
+        }
+        let at = h.seek_info;
+        let rec = fetch(&*self.source, at, u64::from(h.nbytes_info), self.inner.len)?;
+        let key = KeyHeader::decode(&mut RBuffer::new(&rec, 0).at(at))?;
+        let data = self.read_object(&key, "StreamerInfo")?;
+        streamer::decode_rules(&data, u32::from(key.key_len))
+            .context(Context::Key("StreamerInfo".to_owned()))
     }
 
     pub(crate) fn streamer_set(&self) -> Result<Arc<StreamerSet>> {
@@ -1156,8 +1217,9 @@ impl Directory {
         let file = &dir.file;
         let data = file.read_object(key, &full)?;
         let set = file.streamer_set()?;
-        let mut decoder =
-            Decoder::new(&set, streamer::builtin(), file.on_mismatch()).within(file.read_budget());
+        let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
+            .within(file.read_budget())
+            .pid_offset(key.pid_offset);
         let mut r = RBuffer::new(&data, u32::from(key.key_len));
         if !key.is_compressed()
             && let Some(at) = key.seek_key.checked_add(u64::from(key.key_len))
@@ -1395,6 +1457,29 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
         return options.open_url(location);
     }
     options.open(location)
+}
+
+/// A URL's path with its `%XX` escapes decoded; one that is not a byte, or
+/// not UTF-8, is kept as it is.
+#[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+fn percent_decoded(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        if let (b'%', Some(v)) = (b, hex) {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| path.to_owned())
 }
 
 #[cfg(test)]

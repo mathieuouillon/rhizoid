@@ -2,6 +2,56 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Added
+
+- `File::open_url` and the CLI open `file://` and WebDAV URLs (`dav://`,
+  `davs://`), as ROOT does. Object-store URLs, dCache's own protocol and
+  ROOT's old file daemon are refused, with what to use instead.
+- `File::schema_rules`: the schema rules a file holds (`#pragma read`), as
+  their text. They are C++, which rhizoid does not run.
+- `RNTuple::attribute_sets` and `RNTuple::attributes`: an `RNTuple`'s
+  attribute sets (format 1.0.1), each an `RNTuple` of its own whose entries
+  give metadata to ranges of the main one's. ROOT 6.42 writes them as
+  experimental.
+- `File::references` and `References`: the object a `TRef` or a `TRefArray`
+  refers to, among the objects of the file's keys, or of a tree's entry
+  (`References::from_values`). A referenced object's `TObject` has `fPID`,
+  the index of its process ID, offset by its key's as ROOT does. References
+  to other entries, which ROOT follows through a tree's `TBranchRef`, are
+  not followed.
+- `RNTupleOptions::float_precision` and `FloatPrecision`: a `float` field
+  in fewer bits, in half precision, truncated or quantized, as ROOT's
+  `SetHalfPrecision`, `SetTruncated` and `SetQuantized`. ROOT reads them.
+- `RNTupleOptions::max_key_size`: the most bytes a key holds (ROOT's
+  `MaxKeySize`, 1 GiB by default). A larger page or envelope is written in
+  several keys, as ROOT writes them, and a larger cluster in several blobs:
+  one of more than 1 GiB once compressed was refused.
+
+### Fixes
+
+Reading:
+
+- `TRefArray` and `TExMap` objects were kept undecoded or refused. They
+  read. A `TRef` to an object of a UUID read its UUID as a number.
+- An `RNTuple` that ROOT 6.42 merged from parts whose collections' items
+  took other column representations (feature flag 0, format 1.1) was
+  refused. It reads.
+- An `RNTuple` page or envelope larger than a key, which ROOT writes in
+  several keys, was refused, or, a page without a checksum, read wrong. It
+  reads.
+
+Writing:
+
+- Extending an `RNTuple` with attribute sets dropped them, and an update
+  could write over their blobs. An update keeps them, and refuses to extend
+  it; `merge` and `compact` refuse it, as they did.
+- An update kept only the first key of an `RNTuple` blob in several, and
+  could write over the others. It keeps them all. `compact` and `merge`
+  copied such a blob as if it were one key; they refuse it, as `merge` does
+  `RNTuple`s of other largest keys.
+
 ## 1.6.0 — 2026-12-03
 
 More of what experiments wrote reads, and an `RNTuple` writes in about two

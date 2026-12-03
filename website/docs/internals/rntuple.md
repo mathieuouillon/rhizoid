@@ -86,7 +86,10 @@ of this compared places, and a review found it giving values of the wrong page.
 
 The header envelope is written first, then clusters as rows arrive: each column's
 elements are cut into pages, encoded, compressed (in parallel with `rayon`) and
-written as one `RBlob` per cluster. The page list, footer and anchor come at the end.
+written as one `RBlob` per cluster, or as several when the cluster is larger than a
+key holds (`RNTupleOptions::max_key_size`, 1 GiB by default); a page or an envelope
+larger than a key is in several keys, the first naming the others at its end, as ROOT
+writes it. The page list, footer and anchor come at the end.
 The anchor is what makes it visible, so an interrupted writer leaves no RNTuple rather
 than a broken one.
 

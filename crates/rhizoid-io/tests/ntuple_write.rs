@@ -82,6 +82,11 @@ fn data(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// A small integer, as a float.
+fn small(x: i32) -> f32 {
+    f32::from(i16::try_from(x).expect("small"))
+}
+
 fn out(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("rhizoid-ntuple-write-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -768,4 +773,395 @@ fn backward_offsets_are_refused() {
         let e = nt.read("pt", part.clone()).expect_err("backwards");
         assert_eq!(e.kind(), ErrorKind::Malformed, "{part:?}: {e}");
     }
+}
+
+/// Keys of at most 1 KiB: pages of 4 KiB are each in several keys, and a
+/// cluster in several blobs. They read back; an update keeps them, and
+/// frees them all when the `RNTuple` is removed; a copy or a merge, which
+/// would not move the keys a blob names, refuses.
+#[test]
+fn blobs_larger_than_a_key_are_written_in_several() {
+    let path = out("chunked.root");
+    let rows: Vec<(i32, Vec<f32>)> = (0..4)
+        .map(|e| (e, (0..1000).map(|k| small(e) + small(k) / 1000.0).collect()))
+        .collect();
+    rhizoid_io::create(&path, |f| {
+        let options = RNTupleOptions::new()
+            .column_names(["n", "x"])
+            .compression(rhizoid_io::Compression::NONE)
+            .page_bytes(4096)
+            .max_key_size(1024);
+        let mut w = f.rntuple_with::<(i32, Vec<f32>)>("nt", options)?;
+        for row in &rows {
+            w.fill(row)?;
+        }
+        w.finish()
+    })
+    .expect("write");
+    let read = |path: &Path| -> Vec<(i32, Vec<f32>)> {
+        File::open(path)
+            .expect("open")
+            .rntuple("nt")
+            .expect("nt")
+            .rows_of::<(i32, Vec<f32>)>(["n", "x"])
+            .expect("rows")
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(read(&path), rows);
+    assert!(
+        File::open(&path)
+            .expect("open")
+            .check()
+            .expect("check")
+            .is_ok()
+    );
+    // An update keeps every key of its blobs.
+    rhizoid_io::update(&path, |f| {
+        f.put("more", &rhizoid_io::objects::Named::new("more", "t"))
+    })
+    .expect("update");
+    assert_eq!(read(&path), rows);
+    let e = rhizoid_io::compact(&path, out("chunked-copy.root")).expect_err("copy");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    let e = rhizoid_io::merge([&path], out("chunked-merged.root")).expect_err("merge");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    // Removed, every key of it is free: its 16 000 bytes of floats, three
+    // quarters of them in keys after the first of their page.
+    rhizoid_io::update(&path, |f| f.remove("nt")).expect("remove");
+    let report = File::open(&path).expect("open").check().expect("check");
+    assert!(report.is_ok(), "{report:?}");
+    assert!(report.gap_bytes >= 16_000, "{report:?}");
+}
+
+/// Blobs in several keys, as we write them, read in ROOT: every value.
+#[test]
+fn root_reads_our_blobs_in_several_keys() {
+    let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = out("root_chunked.root");
+    rhizoid_io::create(&path, |f| {
+        let options = RNTupleOptions::new()
+            .column_names(["n", "x"])
+            .compression(rhizoid_io::Compression::NONE)
+            .page_bytes(4096)
+            .max_key_size(1024);
+        let mut w = f.rntuple_with::<(i32, Vec<f32>)>("nt", options)?;
+        for e in 0..4 {
+            let x: Vec<f32> = (0..1000).map(|k| small(e) + small(k) / 1000.0).collect();
+            w.fill(&(e, x))?;
+        }
+        w.finish()
+    })
+    .expect("write");
+    let script = out("root_chunked.C");
+    std::fs::write(
+        &script,
+        r#"#include <ROOT/RNTupleReader.hxx>
+#include <TROOT.h>
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
+namespace RNT = ROOT::Experimental;
+#else
+namespace RNT = ROOT;
+#endif
+void root_chunked(const char *p) {
+  auto r = RNT::RNTupleReader::Open("nt", p);
+  auto x = r->GetView<std::vector<float>>("x");
+  double sum = 0;
+  size_t n = 0;
+  for (auto i : r->GetEntryRange())
+    for (auto v : x(i)) { sum += v; ++n; }
+  printf("ENTRIES %llu VALUES %zu SUM %.3f\n", (unsigned long long)r->GetNEntries(), n, sum);
+}
+"#,
+    )
+    .expect("macro");
+    let out = std::process::Command::new(&root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("ENTRIES 4 VALUES 4000 SUM 7998.000"),
+        "{stdout}{stderr}"
+    );
+}
+
+/// Pages of 64 bytes, 250 of them: the page list is over a key of 1 KiB,
+/// so in several keys; its keys of 1 byte are 1 KiB. An extension keeps
+/// its keys. Every value reads.
+#[test]
+fn envelopes_larger_than_a_key_are_in_several() {
+    let path = out("chunked-envelope.root");
+    let x = |e: i32| -> Vec<f32> { (0..1000).map(|k| small(e) + small(k) / 1000.0).collect() };
+    let options = || {
+        RNTupleOptions::new()
+            .column_names(["x"])
+            .page_bytes(64)
+            .max_key_size(1)
+    };
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create");
+    {
+        let mut w = f
+            .rntuple_with::<(Vec<f32>,)>("nt", options())
+            .expect("rntuple");
+        for e in 0..4 {
+            w.fill(&(x(e),)).expect("fill");
+        }
+        w.finish().expect("finish");
+    }
+    f.finish().expect("close");
+    rhizoid_io::update(&path, |f| {
+        let mut w = f.rntuple_with::<(Vec<f32>,)>(
+            "nt",
+            options()
+                .max_key_size(1 << 20)
+                .if_exists(rhizoid_io::IfExists::Extend),
+        )?;
+        w.fill(&(x(4),))?;
+        w.finish()
+    })
+    .expect("extend");
+    let file = File::open(&path).expect("open");
+    let read: Vec<(Vec<f32>,)> = file
+        .rntuple("nt")
+        .expect("nt")
+        .rows_of::<(Vec<f32>,)>(["x"])
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    let want: Vec<(Vec<f32>,)> = (0..5).map(|e| (x(e),)).collect();
+    assert_eq!(read, want);
+    assert!(file.check().expect("check").is_ok());
+    let anchor = file.get_dyn("nt").expect("anchor");
+    assert!((anchor.f64("fMaxKeySize").expect("key size") - 1024.0).abs() < 0.5);
+}
+
+/// Floats in fewer bits: half precision, truncated to 12 bits, quantized
+/// to 8 bits over -1 to 1, and a vector's items in half precision. Each
+/// reads back within what its bits keep; a value out of the quantized range,
+/// a non-float, a path of no field and bits out of range are refused.
+#[test]
+fn floats_are_written_in_fewer_bits() {
+    use rhizoid_io::ntuple::FloatPrecision;
+    type Row = (f32, f32, f32, Vec<f32>, i32);
+    let names = ["h", "t", "q", "v", "n"];
+    let options = || {
+        RNTupleOptions::new()
+            .column_names(names)
+            .float_precision("h", FloatPrecision::Half)
+            .float_precision("t", FloatPrecision::Truncated { bits: 12 })
+            .float_precision(
+                "q",
+                FloatPrecision::Quantized {
+                    min: -1.0,
+                    max: 1.0,
+                    bits: 8,
+                },
+            )
+            .float_precision("v._0", FloatPrecision::Half)
+    };
+    let rows: Vec<Row> = (0..100)
+        .map(|i| {
+            let x = small(i) / 7.0 - 5.0;
+            (x, x * 1000.0, (small(i) / 50.0) - 1.0, vec![x, -x / 3.0], i)
+        })
+        .collect();
+    let path = out("precision.root");
+    rhizoid_io::create(&path, |f| {
+        let mut w = f.rntuple_with::<Row>("nt", options())?;
+        for row in &rows {
+            w.fill(row)?;
+        }
+        w.finish()
+    })
+    .expect("write");
+    let read: Vec<Row> = File::open(&path)
+        .expect("open")
+        .rntuple("nt")
+        .expect("nt")
+        .rows_of::<Row>(names)
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    let near = |a: f32, b: f32, rel: f32, abs: f32| (a - b).abs() <= rel * b.abs() + abs;
+    for (r, w) in read.iter().zip(&rows) {
+        assert!(near(r.0, w.0, 1.0 / 2048.0, 1e-7), "half {} {}", r.0, w.0);
+        assert!(near(r.1, w.1, 1.0 / 8.0, 0.0), "truncated {} {}", r.1, w.1);
+        assert!(
+            r.1.abs() <= w.1.abs(),
+            "truncated toward 0: {} {}",
+            r.1,
+            w.1
+        );
+        assert!(
+            near(r.2, w.2, 0.0, 1.0 / 255.0),
+            "quantized {} {}",
+            r.2,
+            w.2
+        );
+        for (a, b) in r.3.iter().zip(&w.3) {
+            assert!(near(*a, *b, 1.0 / 2048.0, 1e-7), "items {a} {b}");
+        }
+        assert_eq!(r.4, w.4);
+    }
+    // Refused: a value out of range, a non-float, no such field, 9 bits.
+    let refused = |options: RNTupleOptions, q: f32| {
+        rhizoid_io::create(out("precision-bad.root"), |f| {
+            let mut w = f.rntuple_with::<Row>("nt", options)?;
+            w.fill(&(0.0, 0.0, q, vec![], 0))?;
+            w.finish()
+        })
+        .expect_err("refused")
+        .kind()
+    };
+    assert_eq!(refused(options(), 1.5), ErrorKind::InvalidInput);
+    let on_int = options().float_precision("n", FloatPrecision::Half);
+    assert_eq!(refused(on_int, 0.0), ErrorKind::InvalidInput);
+    let nowhere = options().float_precision("w", FloatPrecision::Half);
+    assert_eq!(refused(nowhere, 0.0), ErrorKind::InvalidInput);
+    let short = options().float_precision("t", FloatPrecision::Truncated { bits: 9 });
+    assert_eq!(refused(short, 0.0), ErrorKind::InvalidInput);
+    // Continued with another quantized range: its values would read wrong.
+    let e = rhizoid_io::update(&path, |f| {
+        let other = options()
+            .float_precision(
+                "q",
+                FloatPrecision::Quantized {
+                    min: -2.0,
+                    max: 2.0,
+                    bits: 8,
+                },
+            )
+            .if_exists(rhizoid_io::IfExists::Extend);
+        let mut w = f.rntuple_with::<Row>("nt", other)?;
+        w.fill(&(0.0, 0.0, 0.0, vec![], 0))?;
+        w.finish()
+    })
+    .expect_err("another range");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+}
+
+/// ROOT reads our floats in fewer bits as we read them, and stores the same
+/// floats, by its own `SetHalfPrecision`, `SetTruncated` and
+/// `SetQuantized`, as we do: we read its file as ours.
+#[test]
+#[expect(clippy::too_many_lines, reason = "a macro of ROOT's, and both files")]
+fn root_reads_our_floats_in_fewer_bits() {
+    use rhizoid_io::ntuple::FloatPrecision;
+    let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = out("root_precision.root");
+    let values: Vec<f32> = (0..50).map(|i| small(i) / 25.0 - 1.0).collect();
+    rhizoid_io::create(&path, |f| {
+        let options = RNTupleOptions::new()
+            .column_names(["h", "t", "q"])
+            .float_precision("h", FloatPrecision::Half)
+            .float_precision("t", FloatPrecision::Truncated { bits: 14 })
+            .float_precision(
+                "q",
+                FloatPrecision::Quantized {
+                    min: -1.0,
+                    max: 1.0,
+                    bits: 10,
+                },
+            );
+        let mut w = f.rntuple_with::<(f32, f32, f32)>("nt", options)?;
+        for &x in &values {
+            w.fill((x, x * 100.0, x))?;
+        }
+        w.finish()
+    })
+    .expect("write");
+    let ours: Vec<(f32, f32, f32)> = File::open(&path)
+        .expect("open")
+        .rntuple("nt")
+        .expect("nt")
+        .rows_of::<(f32, f32, f32)>(["h", "t", "q"])
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    let root_file = out("root_precision_theirs.root");
+    let script = out("root_precision.C");
+    std::fs::write(
+        &script,
+        r#"#include <ROOT/RField.hxx>
+#include <ROOT/RNTupleModel.hxx>
+#include <ROOT/RNTupleReader.hxx>
+#include <ROOT/RNTupleWriter.hxx>
+void root_precision(const char *p, const char *theirs) {
+  auto r = ROOT::RNTupleReader::Open("nt", p);
+  auto h = r->GetView<float>("h");
+  auto t = r->GetView<float>("t");
+  auto q = r->GetView<float>("q");
+  for (auto i : r->GetEntryRange())
+    printf("ROW %.9g %.9g %.9g\n", h(i), t(i), q(i));
+  auto model = ROOT::RNTupleModel::Create();
+  auto fh = std::make_unique<ROOT::RField<float>>("h");
+  fh->SetHalfPrecision();
+  model->AddField(std::move(fh));
+  auto ft = std::make_unique<ROOT::RField<float>>("t");
+  ft->SetTruncated(14);
+  model->AddField(std::move(ft));
+  auto fq = std::make_unique<ROOT::RField<float>>("q");
+  fq->SetQuantized(10, {-1.0f, 1.0f});
+  model->AddField(std::move(fq));
+  auto w = ROOT::RNTupleWriter::Recreate(std::move(model), "nt", theirs);
+  auto &e = w->GetModel().GetDefaultEntry();
+  auto ph = e.GetPtr<float>("h");
+  auto pt = e.GetPtr<float>("t");
+  auto pq = e.GetPtr<float>("q");
+  for (int i = 0; i < 50; ++i) {
+    float x = i / 25.0f - 1.0f;
+    *ph = x;
+    *pt = x * 100.0f;
+    *pq = x;
+    w->Fill();
+  }
+}
+"#,
+    )
+    .expect("macro");
+    let out = std::process::Command::new(&root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!(
+            "{}(\"{}\", \"{}\")",
+            script.display(),
+            path.display(),
+            root_file.display()
+        ))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let theirs: Vec<(f32, f32, f32)> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("ROW "))
+        .map(|l| {
+            let v: Vec<f32> = l.split(' ').map(|x| x.parse().expect("a float")).collect();
+            (v[0], v[1], v[2])
+        })
+        .collect();
+    assert_eq!(theirs, ours);
+    let root_wrote: Vec<(f32, f32, f32)> = File::open(&root_file)
+        .expect("open ROOT's")
+        .rntuple("nt")
+        .expect("nt")
+        .rows_of::<(f32, f32, f32)>(["h", "t", "q"])
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(root_wrote, ours, "ROOT's encoding differs from ours");
 }

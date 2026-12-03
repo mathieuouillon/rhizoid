@@ -305,6 +305,14 @@ fn files_of_other_writers_compact() {
                 assert!(e.to_string().contains("baskets in another file"), "{e}");
                 continue;
             }
+            Err(e) if name == "root_ntuple_chunked.root" => {
+                assert!(e.to_string().contains("several keys"), "{e}");
+                continue;
+            }
+            Err(e) if name == "root_ntuple_attributes.root" => {
+                assert!(e.to_string().contains("attribute sets"), "{e}");
+                continue;
+            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;
