@@ -1,9 +1,12 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, about 46 MB, capped at 56 MB.
+TTree and RNTuple files, about 46 MB, capped at 56 MB; and, in DIR/streamers,
+the files of classes with hand-written streamers that
+`tests/custom_streamers.rs` reads (KM3NeT, RooFit, TTime, TMatrixTSym; about
+2 MB), which uproot does not read whole.
 Usage: python fetch_corpus.py DIR
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
-(and --test rntuple).
+(and --test rntuple, --test custom_streamers).
 """
 
 import os
@@ -105,3 +108,20 @@ for name in names:
         total -= size
         print("removed (over cap)", name)
 print("total", total)
+
+streamers = os.path.join(out, "streamers")
+os.makedirs(streamers, exist_ok=True)
+for name in [
+    "uproot-issue407.root",
+    "uproot-issue433-splitlevel2.root",
+    "uproot-issue49.root",
+    "uproot-issue-861.root",
+    "uproot-issue-350.root",
+    "uproot-issue-1610.root",
+]:
+    try:
+        path = skhep_testdata.data_path(name, cache_dir=streamers)
+    except Exception as e:  # noqa: BLE001
+        print("failed", name, e)
+        continue
+    print(f"{os.path.getsize(path):>10}  streamers/{name}")

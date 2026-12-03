@@ -33,14 +33,19 @@ is classified once into an `ElementKind` (a scalar, a fixed or counted array, a
 string, a base, an object, a pointer, an STL collection, …), and the decoder
 interprets the list. There are no per-class decoders apart from the classes ROOT
 itself streams by hand: `TObject`, `TString`, arrays (`TArrayD` …), `TList` and its
-relatives, `TRef`, and STL collections.
+relatives, `TRef`, and STL collections; and the decoders of
+`streamer::Decoders` (`streamer/custom.rs`), for classes whose hand-written
+streamers the file does not describe: built in (`streamer/known.rs`: `TCanvas`,
+RooFit's, KM3NeT's, …), or registered by the reader. Those come first, wherever
+an object of their class is streamed by its streamer; the encoder refuses the
+objects they read, whose keys are copied whole instead.
 
 After each class part the cursor must be where the byte count says. If it is not,
 lenient mode moves there and records a diagnostic, as ROOT does, and strict mode
 fails. This is what makes one misunderstood member a local problem.
 
 A member of a class whose bytes cannot be interpreted is kept whole
-(`Value::Opaque`), thanks to the same count.
+(`Value::Opaque`), thanks to the same count; so is one a decoder gives up on.
 
 ### Schema evolution
 

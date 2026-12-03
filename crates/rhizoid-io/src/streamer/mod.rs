@@ -7,14 +7,17 @@
 //! descriptions embedded in this crate (captured from ROOT-written files)
 //! and stores the ones it used in the file, as ROOT does.
 
+mod custom;
 mod decode;
 mod encode;
 mod frame;
 pub(crate) mod info;
+mod known;
 pub(crate) mod value;
 
 use std::sync::{Arc, OnceLock};
 
+pub use custom::{Decoders, ObjectHeader, ObjectReader};
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{

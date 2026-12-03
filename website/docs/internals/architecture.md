@@ -47,7 +47,7 @@ flowchart TB
 |---|---|
 | `core` | header, keys, directories, free list, dates, the record walker, cursors over bytes |
 | `compress` | ROOT's compressed blocks and every codec |
-| `streamer` | class descriptions, the object decoder and encoder, dynamic objects |
+| `streamer` | class descriptions, the object decoder and encoder, dynamic objects, decoders of hand-written streamers (`custom`, `known`) |
 | `objects` | data models: histograms, profiles, graphs, strings |
 | `tree` | trees: branches, baskets, readers, writers, split objects, and (`stored`) the tree objects of files |
 | `ntuple` | RNTuples: envelopes, pages, fields, reader, writer |

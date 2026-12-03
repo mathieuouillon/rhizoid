@@ -6,6 +6,32 @@ All notable changes, per release.
 
 ### Added
 
+- `streamer::Decoders`, `ReadOptions::decoders` and `ObjectReader`:
+  decoders of classes whose hand-written streamers write what the file's
+  descriptions do not say, by class name and version range. They read such
+  objects wherever their streamer wrote them: keys, members (kStreamer ones
+  too), bases, items of collections, objects behind pointers, tree branches
+  that hold the class whole, `RNTuple` streamer fields, sync and async. One
+  declines an object by an `Unsupported` error before reading it; after,
+  the error keeps the object as `Opaque` where its byte count gives its end.
+  Objects a decoder read, and those holding them, cannot be written (copy
+  their keys with `copy_from`, `compact` or `merge`), nor can objects built
+  anew of a class a built-in decoder reads.
+- Built-in decoders (`Decoders::builtin`), at the versions their sources
+  document: `TCanvas`, `TChainElement`, `TTime`, `TBtree`,
+  `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
+  `RooRefArray`, `RooWorkspace::CodeRepo`; and KM3NeT's DAQ classes, with
+  and without their namespace (`JDAQPreamble`, `JDAQHit`,
+  `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`).
+  `THashTable`, `TOrdCollection` and `TSortedList` read as the collections
+  they stream as (`TCollection`'s and `TList`'s streamers); `TQObject` is
+  read and written as the nothing its streamer writes, so pads are written.
+- Collections of classes of templates with hand-written streamers
+  (`vector<TMatrixTSym<double>>`), and bases of the elements of split
+  collections (branches of type 41), also when a split collection is read
+  whole.
+- Loop members (`T* a; //[n]`) of split collections (branches of type 41),
+  and of collections streamed member by member, which share one header.
 - `File::open_url` and the CLI open `file://` and WebDAV URLs (`dav://`,
   `davs://`), as ROOT does. Object-store URLs, dCache's own protocol and
   ROOT's old file daemon are refused, with what to use instead.
@@ -31,6 +57,14 @@ All notable changes, per release.
 - `Branch::path`: a branch's path from the tree, its parents' names and its
   own joined by `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
   `Tree::find_branch`, `column` and `read` take a path too.
+
+### Changed
+
+- Objects of the classes the built-in decoders read (`TChain`'s elements,
+  RooFit's, `TCanvas`, `TTime`, …), read with `get_dyn`, are no longer
+  written back with `put`: copy their keys with `copy_from`, `compact` or
+  `merge`. Trees holding such objects are merged and have branches added
+  as before.
 
 ### Performance
 

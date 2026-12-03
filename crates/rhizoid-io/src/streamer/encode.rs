@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Context, Error, Result};
 
+use super::custom::Decoders;
 use super::decode::{
     LoopItems, is_not_writable, sequence_of, split_args, split_template, tarray_scalar,
 };
@@ -286,8 +287,20 @@ impl<'s> Encoder<'s> {
         chain: &[&DynObject],
     ) -> Result<()> {
         let class = obj.class();
+        if obj.is_decoded() {
+            return Err(Error::unsupported(format!(
+                "an object of {class} was read by a decoder of a hand-written streamer and \
+                 cannot be written; copy its key with `copy_from`, `compact` or `merge`"
+            )));
+        }
         if self.hand_written(w, class, chain)? {
             return Ok(());
+        }
+        if Decoders::builtin().contains(class) {
+            return Err(Error::unsupported(format!(
+                "objects of {class} are written by a hand-written streamer rhizoid has no \
+                 encoder for"
+            )));
         }
         if is_not_writable(class) {
             return Err(Error::unsupported(format!(
@@ -907,6 +920,8 @@ impl<'s> Encoder<'s> {
                 write_tobject(w, unique_id, bits);
                 Ok(true)
             }
+            // `TQObject::Streamer` writes nothing.
+            "TQObject" => Ok(true),
             "TList" | "THashList" | "TObjArray" => {
                 self.note_used(class);
                 self.collection(w, class, chain)?;

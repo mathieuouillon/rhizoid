@@ -166,9 +166,11 @@ jobs:
           cargo test -p rhizoid-io --test corpus
           cargo test -p rhizoid-io --test cases --test update --test objects --test loops
           cargo test -p rhizoid-io --test rntuple
-          cargo test -p rhizoid-io --test cases
           cargo test -p rhizoid-io --features http --test sources corpus
           cargo test --release -p rhizoid-io --features async,http --test asynchronous
+          RHIZOID_CORPUS_REQUIRED=1 cargo test -p rhizoid-io --features async --test custom_streamers
+          # The values those tests check, as uproot reads them with KM3NeT's layouts.
+          python tests/cross/uproot_km3net.py corpus/streamers | diff - tests/cross/uproot_km3net.expected
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -208,10 +210,10 @@ jobs:
           # These need their dictionaries: ROOT cannot emulate the std::bitset of
           # root_members.root, the classes of an RNTuple, nor those of the
           # collections in root_member_wise.root, root_member_wise_arrays.root and
-          # root_odd_objects.root, which it wrote, nor the hand-written streamer of
-          # root_empty.root's Hand.
+          # root_odd_objects.root, which it wrote, nor the hand-written streamers of
+          # root_empty.root's Hand and of root_custom_streamers.root.
           for f in crates/rhizoid-io/tests/data/*.root; do
-            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_odd_objects.root) continue ;; esac
+            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_odd_objects.root | root_custom_streamers.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
 

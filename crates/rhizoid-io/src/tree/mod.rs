@@ -452,6 +452,21 @@ enum Codec {
     /// A `//[fN]` array in each element of a split collection: per element,
     /// a 1-byte flag and the values; the counts are in a sibling branch.
     NestedVar { scalar: Scalar, counts: String },
+    /// A `T* a; //[n]` member of each element of a split collection: one
+    /// header, then each element's objects; the counts are in a sibling
+    /// branch.
+    NestedLoop {
+        element: Box<streamer::StreamerElement>,
+        counts: String,
+    },
+    /// A base of the elements of a split collection: its members, those of
+    /// all the elements of an entry one after the other (member by
+    /// member); how many elements, its collection's branch says.
+    NestedBase {
+        class: String,
+        version: i16,
+        counts: String,
+    },
     /// A collection or a string, a member of each element of a split
     /// collection: a header, but for `TString`s, then those of the elements
     /// back to back.
@@ -918,6 +933,9 @@ impl Branch {
                     },
                 )
             }
+            (ElementKind::Base { .. } | ElementKind::Loop { .. }, true) => {
+                self.nested_objects(el)?
+            }
             // A collection of enums reads as one of their numbers.
             (ElementKind::Stl { .. } | ElementKind::StdString | ElementKind::TString, true) => (
                 Interpretation::Objects {
@@ -933,6 +951,40 @@ impl Branch {
                     e.kind
                 ));
             }
+        })
+    }
+
+    /// A base, or a loop member (`T* a; //[n]`), of the elements of a
+    /// split collection: their counts are in their collection's branch, or
+    /// in a sibling.
+    fn nested_objects(
+        &self,
+        el: &streamer::StreamerElement,
+    ) -> core::result::Result<(Interpretation, Codec), String> {
+        let parent = self.name.rsplit_once('.').map(|(parent, _)| parent);
+        Ok(match el.kind() {
+            ElementKind::Base { version } => (
+                Interpretation::Objects {
+                    class: format!("{} of each item", el.name()),
+                },
+                Codec::NestedBase {
+                    class: el.name().to_owned(),
+                    version: i16::try_from(*version).unwrap_or(0),
+                    counts: parent
+                        .ok_or_else(|| format!("a base `{}` of no collection", self.name))?
+                        .to_owned(),
+                },
+            ),
+            ElementKind::Loop { count } => (
+                Interpretation::Objects {
+                    class: format!("{}[{count}] of each item", el.type_name()),
+                },
+                Codec::NestedLoop {
+                    element: Box::new(el.clone()),
+                    counts: parent.map_or_else(|| count.clone(), |p| format!("{p}.{count}")),
+                },
+            ),
+            kind => return Err(format!("members of kind {kind:?} of each item")),
         })
     }
 
@@ -1313,7 +1365,9 @@ impl Tree {
             }
         };
         add(branch);
-        if let Codec::NestedVar { counts, .. } = &branch.codec
+        if let Codec::NestedVar { counts, .. }
+        | Codec::NestedLoop { counts, .. }
+        | Codec::NestedBase { counts, .. } = &branch.codec
             && let Some(c) = self.find_branch(counts)
         {
             add(c);
@@ -1654,6 +1708,7 @@ impl Tree {
                 } else {
                     self.file.streamer_set()?
                 },
+                decoders: self.file.decoders(),
                 on_mismatch: self.file.on_mismatch(),
                 diagnostics: Vec::new(),
                 counts: VecDeque::new(),
@@ -1716,7 +1771,10 @@ impl Tree {
     /// What counts a branch's values that other branches hold, over `runs`.
     fn counts_for(&self, branch: &Branch, runs: &[Range<u64>], cx: &mut DecodeCx) -> Result<()> {
         match &branch.codec {
-            Codec::NestedVar { counts, .. } => cx.counts = self.element_counts(counts, runs)?,
+            Codec::NestedVar { counts, .. } | Codec::NestedLoop { counts, .. } => {
+                cx.counts = self.element_counts(counts, runs)?;
+            }
+            Codec::NestedBase { counts, .. } => cx.counts = self.entry_counts(counts, runs)?,
             Codec::LeafList(fields) => {
                 for f in fields {
                     if let LeafField::Outside { counter, .. } = f
@@ -1794,6 +1852,27 @@ impl Tree {
                 .collect::<Result<_>>()?,
             _ => return Err(bad()),
         }))
+    }
+
+    /// How many elements the split collection of branch `name` has in
+    /// each entry over `runs`, each alone.
+    fn entry_counts(&self, name: &str, runs: &[Range<u64>]) -> Result<VecDeque<Vec<usize>>> {
+        let branch = self
+            .find_branch(name)
+            .ok_or_else(|| Error::malformed(format!("no count branch `{name}`")))?;
+        let Column::Values(values) = self.read_runs(branch, runs)? else {
+            return Err(Error::malformed(format!("`{name}` holds no counts")));
+        };
+        (0..values.len())
+            .map(|i| {
+                values
+                    .get(i)
+                    .and_then(|v| v.as_i64())
+                    .and_then(|n| usize::try_from(n).ok())
+                    .map(|n| vec![n])
+                    .ok_or_else(|| Error::malformed(format!("bad count in `{name}`")))
+            })
+            .collect()
     }
 
     /// The per-element counts of a split collection, entry by entry, from
@@ -2053,6 +2132,8 @@ impl Tree {
 /// What a branch read needs to decode objects.
 struct DecodeCx {
     set: Arc<StreamerSet>,
+    /// The decoders the reader registered.
+    decoders: Arc<streamer::Decoders>,
     on_mismatch: OnMismatch,
     diagnostics: Vec<Diagnostic>,
     /// Per-element counts for `Codec::NestedVar`, one entry at a time.
@@ -2215,6 +2296,8 @@ impl Builder {
                 | Codec::Members { .. }
                 | Codec::LeafList(_)
                 | Codec::NestedVar { .. }
+                | Codec::NestedLoop { .. }
+                | Codec::NestedBase { .. }
                 | Codec::Elements { .. }
                 | Codec::Member(_)
                 | Codec::MemberOfEach(_)
@@ -2778,6 +2861,7 @@ fn decode_entry(
         .map_err(|_| Error::malformed("basket too large"))?;
     let mut reader = RBuffer::new(bytes, origin);
     let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch)
+        .decoders(&cx.decoders)
         .within(cx.left)
         .sharing_names(&mut cx.names);
     // Some writers store nothing for a member (an empty entry).
@@ -2790,7 +2874,7 @@ fn decode_entry(
         return Ok(Value::Null);
     }
     let value = match codec {
-        Codec::Object(class) => Value::Object(Box::new(decoder.object(&mut reader, class)?)),
+        Codec::Object(class) => decoder.whole(&mut reader, class)?,
         Codec::Streamed { class, named } => {
             let class = if *named {
                 let n = usize::from(reader.read_u8()?);
@@ -2804,27 +2888,13 @@ fn decode_entry(
             } else {
                 Cow::Borrowed(class.as_str())
             };
-            Value::Object(Box::new(decoder.object(&mut reader, &class)?))
+            decoder.whole(&mut reader, &class)?
         }
         Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
         Codec::Pointer => decoder.object_any(&mut reader)?,
         // A collection of a class the file does not describe says so in its
         // header; other objects are their members.
-        Codec::Members { class, version } => {
-            match decoder.undescribed_collection(&mut reader, class)? {
-                Some(items) => items,
-                // A class of a template that is not described: kept
-                // undecoded, behind its first header, as a collection is.
-                None if !decoder.describes(class) && streamer::split_template(class).is_some() => {
-                    decoder.value_of(&mut reader, &streamer::CppType::parse(class), true)?
-                }
-                None => Value::Object(Box::new(decoder.object_members(
-                    &mut reader,
-                    class,
-                    *version,
-                )?)),
-            }
-        }
+        Codec::Members { class, version } => members(&mut decoder, &mut reader, class, *version)?,
         Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields, &mut cx.outside)?,
         Codec::NestedVar { scalar, .. } => {
             let counts = cx
@@ -2844,6 +2914,14 @@ fn decode_entry(
             }
             Value::List(arrays)
         }
+        Codec::NestedBase { .. } | Codec::NestedLoop { .. } => nested_objects(
+            codec,
+            &mut reader,
+            &mut decoder,
+            &mut cx.counts,
+            cx.on_mismatch,
+            &mut cx.diagnostics,
+        )?,
         Codec::Elements { .. } => Value::List(decoder.rest(&mut reader, item_type(parsed)?)?),
         Codec::Member(el) => decoder.member(&mut reader, el)?,
         Codec::MemberOfEach(el) => decoder.member_of_each(&mut reader, el)?,
@@ -2878,6 +2956,76 @@ fn decode_entry(
     cx.diagnostics
         .extend(decoder.into_diagnostics().into_iter().take(room));
     Ok(value)
+}
+
+/// An object of `class` stored as its members (`Codec::Members`), without
+/// a header: the file says its class is streamed as described, so decoders
+/// are not asked. The items of a collection its header says it is, or its
+/// members.
+fn members(
+    decoder: &mut Decoder<'_>,
+    reader: &mut RBuffer<'_>,
+    class: &str,
+    version: i16,
+) -> Result<Value> {
+    Ok(match decoder.undescribed_collection(reader, class)? {
+        Some(items) => items,
+        // A class of a template that is not described: kept undecoded,
+        // behind its first header, as a collection is.
+        None if !decoder.describes(class) && streamer::split_template(class).is_some() => {
+            decoder.value_of(reader, &streamer::CppType::parse(class), true)?
+        }
+        None => Value::Object(Box::new(decoder.object_members(reader, class, version)?)),
+    })
+}
+
+/// The bases, or the loop members, of the elements of a split collection in
+/// one entry (`Codec::NestedBase`, `Codec::NestedLoop`).
+fn nested_objects(
+    codec: &Codec,
+    reader: &mut RBuffer<'_>,
+    decoder: &mut Decoder<'_>,
+    counts: &mut VecDeque<Vec<usize>>,
+    on_mismatch: OnMismatch,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Value> {
+    let counts = counts
+        .pop_front()
+        .ok_or_else(|| Error::malformed("fewer count entries than entries"))?;
+    match codec {
+        // All their members, member by member.
+        Codec::NestedBase { class, version, .. } => {
+            let n = counts.first().copied().unwrap_or(0);
+            let objects = decoder.member_wise_objects(reader, class, *version, n)?;
+            Ok(Value::List(
+                objects
+                    .into_iter()
+                    .map(|o| Value::Object(Box::new(o)))
+                    .collect(),
+            ))
+        }
+        // One header, then each element's objects; of no elements, nothing
+        // is written, not even the header.
+        Codec::NestedLoop { element, .. } => {
+            if reader.remaining() == 0 {
+                if counts.iter().any(|&n| n > 0) {
+                    return Err(Error::malformed(format!(
+                        "no bytes for the objects of {}, which its counts say there are",
+                        element.name()
+                    )));
+                }
+                return Ok(Value::List(vec![Value::List(Vec::new()); counts.len()]));
+            }
+            let h = streamer::read_header(reader)?;
+            let mut lists = Vec::with_capacity(counts.len());
+            for n in counts {
+                lists.push(Value::List(decoder.loop_items(reader, element, n)?));
+            }
+            streamer::finish(reader, h.end, element.name(), on_mismatch, diagnostics)?;
+            Ok(Value::List(lists))
+        }
+        _ => Err(Error::malformed("objects of each item of another codec")),
+    }
 }
 
 /// A column with `n` entries of nothing before its own: no values, an
@@ -3760,6 +3908,7 @@ mod tests {
         };
         let mut cx = DecodeCx {
             set: Arc::default(),
+            decoders: Arc::default(),
             on_mismatch: OnMismatch::Fail,
             diagnostics: Vec::new(),
             counts: VecDeque::new(),
@@ -3836,6 +3985,7 @@ mod tests {
         );
         let mut cx = DecodeCx {
             set: Arc::new(StreamerSet::new(vec![pair])),
+            decoders: Arc::default(),
             on_mismatch: OnMismatch::Fail,
             diagnostics: Vec::new(),
             counts: VecDeque::new(),

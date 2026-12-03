@@ -55,9 +55,11 @@ important to know what it leaves out:
 - **It does not analyse.** There are no cuts, no derived columns and no event loop, as
   `RDataFrame` and `TTree::Draw` have. Read columns, batches or
   rows, and compute with Rust, `ndarray` or [Polars](cookbook/compute-with-polars.md).
-- **It does not run C++.** There is no interpreter, no dictionary and no
-  custom streamer. Classes whose bytes only their C++ code understands read
-  as [opaque members](guides/dynamic-objects.md#opaque-members).
+- **It does not run C++.** There is no interpreter and no dictionary. Classes
+  whose bytes only their C++ streamer understands read with a
+  [decoder](guides/dynamic-objects.md#classes-with-hand-written-streamers):
+  built in for ROOT's common ones and KM3NeT's, one you register for yours,
+  else as [opaque members](guides/dynamic-objects.md#opaque-members).
 - **It does not evaluate `TF1` formulas.** They read and write as data.
 - **It does not log in to XRootD servers** with GSI (X.509) or Kerberos. Anonymous and
   `unix` logins, TLS and bearer tokens work

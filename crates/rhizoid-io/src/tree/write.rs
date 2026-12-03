@@ -1523,7 +1523,7 @@ fn existing_tree(
         return Ok(None);
     }
     let path = file.path(dir, &format!("{};{}", key.name, key.cycle));
-    let tree = reader.get_dyn(&path)?;
+    let tree = reader.get_dyn_undecoded(&path)?;
     // ROOT 3's layout (and g4tools'): counts in doubles, and branches of
     // another version. As `merge` does, it is read, not continued.
     if tree.get("fEntries").and_then(Value::as_i64).is_none() {

@@ -36,6 +36,8 @@ exclude_re = [
     "replace declared_len -> u64 with (0|1)",
     "replace (\\+ with (-|\\*)|> with (==|<|>=)|>= with <) in Tree::decode_window",
     # Capacity hints: they change allocations, not results.
+    "replace (/ with (%|\\*)|\\.min\\(ROOM\\)) in (roo_code_repo|roo_linked_list)",
+    "replace / with (%|\\*) in roo_code_repo::map",
     "replace / with (%|\\*) in decode_key_list",
     "replace / with (%|\\*) in Decoder<'s>::map",
     "replace Le<'a>::remaining -> usize with (0|1)",

@@ -14,6 +14,10 @@ use crate::core::error::{Context, Error, Result};
 /// [`with`](DynObject::with): members not set are written as zero or empty,
 /// and members are matched to the class description by name, whichever
 /// base they belong to.
+///
+/// An object read by a decoder of a hand-written streamer
+/// ([`Decoders`](crate::streamer::Decoders)), or one holding such an
+/// object, cannot be written. Equality compares values only.
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
     /// Shared with the class description and the other objects of the
@@ -36,9 +40,9 @@ enum Source {
     Undescribed(Arc<str>),
 }
 
-/// What an object keeps beside its value (its source, where it was read),
-/// boxed: most objects (those inside others) have none, and decoded objects
-/// are many.
+/// What an object keeps beside its value (its source, where it was read,
+/// whether a decoder read it), boxed: most objects (those inside others)
+/// have none, and decoded objects are many.
 #[derive(Clone, Default)]
 struct Bookkeeping(Option<Box<Kept>>);
 
@@ -50,6 +54,8 @@ struct Kept {
     /// it names: copies made of references keep it, so that what refers to
     /// what can be told (a leaf's `fLeafCount`).
     at: Option<u32>,
+    /// Whether a decoder of a hand-written streamer read it.
+    decoded: bool,
 }
 
 impl PartialEq for Bookkeeping {
@@ -68,6 +74,7 @@ impl Bookkeeping {
             Box::new(Kept {
                 source: Source::None,
                 at: None,
+                decoded: false,
             })
         })
     }
@@ -76,7 +83,7 @@ impl Bookkeeping {
 // The derived output, without `source`, which is not part of the value.
 #[allow(
     clippy::missing_fields_in_debug,
-    reason = "`source` is bookkeeping, not part of the object"
+    reason = "`source` and `decoded` are bookkeeping, not part of the object"
 )]
 impl fmt::Debug for DynObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -104,6 +111,16 @@ impl DynObject {
             members: Vec::new(),
             source: Bookkeeping::default(),
         }
+    }
+
+    /// Notes that a decoder of a hand-written streamer read the object.
+    pub(crate) fn set_decoded(&mut self) {
+        self.source.get().decoded = true;
+    }
+
+    /// Whether a decoder of a hand-written streamer read the object.
+    pub(crate) fn is_decoded(&self) -> bool {
+        self.source.0.as_ref().is_some_and(|b| b.decoded)
     }
 
     /// The descriptions of the file the object was read from.
