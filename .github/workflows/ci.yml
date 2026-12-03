@@ -141,7 +141,7 @@ jobs:
       - name: The fuzz targets compile
         run: cargo check --manifest-path fuzz/Cargo.toml --bins
 
-  # Every branch of ~40 MB of ROOT-written files
+  # Every branch of ~48 MB of ROOT-written files
   # (scikit-hep-testdata) compared with uproot.
   corpus:
     runs-on: ubuntu-latest

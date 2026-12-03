@@ -75,9 +75,10 @@ jobs:
             # These need their dictionaries: ROOT cannot emulate the
             # std::bitset of root_members.root, nor the classes of an RNTuple, nor
             # those of some collections (root_unread.root's pointers and maps of
-            # classes crash these versions; 6.42 reads them).
+            # classes crash these versions; 6.42 reads them), nor classes with
+            # hand-written streamers or member-wise arrays compiled by ACLiC.
             case "$f" in
-              *root_members.root | *root_member_wise.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"

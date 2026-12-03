@@ -164,6 +164,12 @@ rhizoid keeps them, unread, as `Value::Opaque { class, bytes }`, and goes on wit
 the next member. Written back, the bytes are unchanged. A
 [decoder](#classes-with-hand-written-streamers) reads them.
 
+So is the object of a key of a class the file does not describe, or of a
+hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`
+gives `Value::Opaque`, with a diagnostic, and walking the file does not stop
+there. `get_dyn` and typed models refuse it, saying why. Its bytes are laid
+out for its key: `copy_from`, `compact` and `merge` copy the key as it is.
+
 ## Classes with hand-written streamers
 
 A decoder reads such a class: what its `Streamer` wrote, from its first byte,
@@ -233,12 +239,6 @@ you registered a decoder for is written by the file's description of the class
 when it sits in an object read from that file (refused otherwise, for want of a
 description). That is not what its streamer reads, so neither ROOT nor your
 decoder reads it back.
-
-So is the object of a key of a class the file does not describe, or of a
-hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`
-gives `Value::Opaque`, with a diagnostic, and walking the file does not stop
-there. `get_dyn` and typed models refuse it, saying why. Its bytes are laid
-out for its key: `copy_from`, `compact` and `merge` copy the key as it is.
 
 ## References
 
