@@ -1552,8 +1552,8 @@ impl<'s> Decoder<'s> {
         for _ in 0..n {
             self.spend(r, 2 * size_of::<Value>())?;
             items.push(self.object_any(r)?);
-            if !is_array && h.version > 4 {
-                options.push(Value::String(r.read_string()?));
+            if !is_array && let Some(option) = read_link_option(r, h.version)? {
+                options.push(Value::String(option));
             }
         }
         frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
@@ -1586,6 +1586,22 @@ fn list_header(r: &mut RBuffer<'_>, class: &str) -> Result<(Header, DynObject, S
         String::new()
     };
     Ok((h, obj, name))
+}
+
+/// The option a `TList` (and `THashList`) writes after each entry, from
+/// version 4 on; its long form, byte 255 then a 32-bit length, from version
+/// 5 (`TList::Streamer`). Geant4's g4tools writes version 4.
+pub(crate) fn read_link_option(r: &mut RBuffer<'_>, version: i16) -> Result<Option<String>> {
+    match version {
+        ..=3 => Ok(None),
+        4 => {
+            let n = r.read_u8()?;
+            Ok(Some(
+                String::from_utf8_lossy(r.take(usize::from(n))?).into_owned(),
+            ))
+        }
+        _ => r.read_string().map(Some),
+    }
 }
 
 /// A `TObject`, as a base.

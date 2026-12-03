@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::error::{Context, Diagnostic, Error, Result, ResultExt};
 
-use super::decode::{split_args, split_template};
+use super::decode::{read_link_option, split_args, split_template};
 use super::frame::{
     self, ClassMap, ClassTags, OnMismatch, TOBJECT_DEFAULT_BITS, Tag, begin_object, read_header,
     read_tag, read_tobject, write_tagged, write_tobject,
@@ -1422,9 +1422,7 @@ pub(crate) fn decode_list(
             }
             Tag::Null | Tag::Ref(_) => {}
         }
-        if h.version > 4 {
-            r.read_string()?; // the link's option
-        }
+        read_link_option(&mut r, h.version)?;
     }
     frame::finish(
         &mut r,
@@ -1479,9 +1477,7 @@ pub(crate) fn decode_rules(data: &[u8], origin: u32) -> Result<Vec<String>> {
             }
             Tag::Null | Tag::Ref(_) => {}
         }
-        if h.version > 4 {
-            r.read_string()?; // the link's option
-        }
+        read_link_option(&mut r, h.version)?;
     }
     Ok(rules)
 }
@@ -1710,6 +1706,25 @@ mod tests {
         ] {
             assert!(!same(a, b), "{a} {b}");
         }
+    }
+
+    /// A `TList` of version 4, as Geant4's g4tools writes the
+    /// `StreamerInfo` list, has an option after each entry too: only its
+    /// long form came with version 5.
+    #[test]
+    fn version_4_lists_have_options() {
+        let infos = [
+            StreamerInfo::new_class(9, "A", 1, vec![], |_, _| None),
+            StreamerInfo::new_class(9, "B", 2, vec![], |_, _| None),
+        ];
+        let refs: Vec<&StreamerInfo> = infos.iter().collect();
+        let origin = 60;
+        let mut bytes = encode_list(&refs, origin).expect("encode");
+        bytes[4..6].copy_from_slice(&4_i16.to_be_bytes());
+        let (read, diagnostics) = decode_list(&bytes, origin).expect("decode");
+        let names: Vec<_> = read.iter().map(StreamerInfo::class_name).collect();
+        assert_eq!(names, ["A", "B"]);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     /// Two members are laid out alike only with the same kind and type: a

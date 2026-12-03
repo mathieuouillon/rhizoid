@@ -558,7 +558,7 @@ fn i64_array(obj: &DynObject, name: &str) -> Result<Vec<i64>> {
 /// A count that must be there, and not negative.
 fn count(obj: &DynObject, name: &str) -> Result<u64> {
     let v = obj.member(name)?;
-    let i = i64::try_from(v)?;
+    let i = stored::whole(v).ok_or_else(|| v.mismatch("an integer"))?;
     u64::try_from(i).map_err(|_| Error::malformed(format!("negative {name} ({i})")))
 }
 
