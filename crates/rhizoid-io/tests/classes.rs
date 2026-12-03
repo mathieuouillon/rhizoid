@@ -275,7 +275,7 @@ fn members_named_as_their_objects_bits_read() {
     assert!(
         said.iter().any(|d| d
             .to_string()
-            .contains("the second reads by `hits.BitsHit::fBits`")),
+            .contains("a later one reads by `hits.BitsHit::fBits`")),
         "{said:?}"
     );
     assert!(tree.to_string().contains("hits.BitsHit::fBits"), "{tree}");

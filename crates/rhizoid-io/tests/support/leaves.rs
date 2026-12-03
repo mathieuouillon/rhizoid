@@ -34,6 +34,14 @@ pub(crate) fn json(s: &str) -> String {
 
 /// The scalar leaves of a value; `None` if it holds undecoded bytes.
 pub(crate) fn leaves(v: &Value, out: &mut Vec<Leaf>) -> Option<()> {
+    leaves_as(v, out, false)
+}
+
+/// As [`leaves`]; with `tobject`, objects keep their `TObject` part, as
+/// uproot lists the items of a split collection branch by branch
+/// (`hits.fUniqueID`, `hits.fBits`), where it leaves it out of an object.
+fn leaves_as(v: &Value, out: &mut Vec<Leaf>, tobject: bool) -> Option<()> {
+    let leaves = |v: &Value, out: &mut Vec<Leaf>| leaves_as(v, out, tobject);
     match v {
         Value::Null => {}
         Value::String(s) => out.push(Leaf::Str(json(s))),
@@ -53,9 +61,21 @@ pub(crate) fn leaves(v: &Value, out: &mut Vec<Leaf>) -> Option<()> {
         Value::Object(o) if o.class() == "TRef" => {
             out.push(Leaf::Int(i128::from(o.member("fUniqueID").ok()?.as_i64()?)));
         }
+        // As stored: rhizoid sets `kIsOnHeap` in `fBits` as ROOT does when
+        // it reads (`kNotDeleted` is stored, the object being alive when
+        // written); uproot lists the branch as it is.
+        Value::Object(o) if o.class() == "TObject" => {
+            out.push(Leaf::Int(i128::from(o.member("fUniqueID").ok()?.as_i64()?)));
+            let bits = o.member("fBits").ok()?.as_i64()?;
+            out.push(Leaf::Int(i128::from(bits & !0x0100_0000)));
+        }
         Value::Object(o) => {
             // uproot's objects leave out their TObject part.
-            for b in o.bases().iter().filter(|b| b.class() != "TObject") {
+            for b in o
+                .bases()
+                .iter()
+                .filter(|b| tobject || b.class() != "TObject")
+            {
                 leaves(&Value::Object(Box::new(b.clone())), out)?;
             }
             for (_, m) in o.members() {
@@ -108,6 +128,18 @@ pub(crate) fn tolerance(ty: &FieldType) -> f64 {
         FieldType::Array { item, .. } | FieldType::Vec(item) => tolerance(item),
         _ => 0.0,
     }
+}
+
+/// Per-entry leaves of objects, their `TObject` parts kept (see
+/// [`leaves_as`]); `None` if some value is undecoded.
+pub(crate) fn object_leaves_with_tobject(objects: &[Value]) -> Option<Vec<Vec<Leaf>>> {
+    objects
+        .iter()
+        .map(|v| {
+            let mut entry = Vec::new();
+            leaves_as(v, &mut entry, true).map(|()| entry)
+        })
+        .collect()
 }
 
 /// Per-entry leaves of a column; `None` if some value is undecoded.

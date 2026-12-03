@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::objects::Named;
 use rhizoid_io::{
     DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Strictness, WriteOptions,
 };
@@ -88,6 +89,89 @@ fn unclosed_file_is_recovered_by_default() {
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0].kind(), DiagnosticKind::Recovered);
     assert_eq!(file.keys().count(), 0);
+}
+
+/// Makes the file at `path` as an unclosed file that ROOT wrote: its header
+/// names no `StreamerInfo` record (`fSeekInfo`, `fNbytesInfo` zero), and its
+/// end, the key list's, is cut.
+fn unname_info(path: &Path) {
+    let mut bytes = std::fs::read(path).expect("read");
+    // `fSeekInfo` and `fNbytesInfo`, after `fCompress`: 4 bytes, or 8 for
+    // `fSeekInfo` in a large file (version past 1000000).
+    let version = u32::from_be_bytes(bytes[4..8].try_into().expect("4 bytes"));
+    let (at, len) = if version > 1_000_000 {
+        (45, 12)
+    } else {
+        (37, 8)
+    };
+    bytes[at..at + len].fill(0);
+    bytes.truncate(bytes.len() - 20);
+    std::fs::write(path, &bytes).expect("write");
+}
+
+fn recovered(path: &Path) -> (File, Vec<String>) {
+    let file = File::open(path).expect("recovered");
+    let diagnostics = file.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].kind(), DiagnosticKind::Recovered);
+    let mut keys: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
+    keys.sort();
+    (file, keys)
+}
+
+fn describes(file: &File, class: &str) -> bool {
+    file.streamer_infos()
+        .expect("infos")
+        .iter()
+        .any(|i| i.class_name() == class)
+}
+
+/// A file whose header never named its `StreamerInfo` record, as an
+/// unclosed file that ROOT wrote: recovery takes the record named so for
+/// the file's class descriptions, as `TFile::Recover` does, and does not
+/// list it as a key; a key of that name of another class is a key.
+#[test]
+fn recovered_files_find_their_class_descriptions() {
+    let dir = TempDir::new("unnamed-info");
+    let path = dir.path("u.root");
+    rhizoid_io::create(&path, |f| {
+        f.put("s", &rhizoid_io::objects::StringObject::new("kept"))?;
+        f.put("StreamerInfo", &Named::new("StreamerInfo", "a key"))
+    })
+    .expect("write");
+    unname_info(&path);
+    let (file, keys) = recovered(&path);
+    assert_eq!(keys, ["StreamerInfo", "s"]);
+    assert!(describes(&file, "TObjString"));
+    assert_eq!(
+        file.get_dyn("s")
+            .expect("s")
+            .str("fString")
+            .expect("fString"),
+        "kept"
+    );
+    assert_eq!(
+        file.get::<Named>("StreamerInfo").expect("named").title(),
+        "a key"
+    );
+}
+
+/// Of several `StreamerInfo` records (a file updated with a class it did
+/// not describe), the last one is read, which describes every class.
+#[test]
+fn recovered_files_take_their_last_class_descriptions() {
+    let dir = TempDir::new("two-infos");
+    let path = dir.path("u.root");
+    rhizoid_io::create(&path, |f| {
+        f.put("s", &rhizoid_io::objects::StringObject::new("kept"))
+    })
+    .expect("write");
+    rhizoid_io::update(&path, |f| f.put("n", &Named::new("n", "added"))).expect("update");
+    unname_info(&path);
+    let (file, keys) = recovered(&path);
+    assert_eq!(keys, ["n", "s"]);
+    assert!(describes(&file, "TObjString"));
+    assert!(describes(&file, "TNamed"));
 }
 
 #[test]

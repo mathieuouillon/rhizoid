@@ -23,7 +23,9 @@ which are shown too.
 ### My branch says `Unsupported`.
 
 The message says why. `rhizoid tree file.root:tree` shows each branch, with its class. If
-ROOT reads it, it is a bug worth reporting, ideally with a small file.
+ROOT reads it, it is a bug worth reporting, ideally with a small file. A class of your own
+with a hand-written `Streamer` needs a
+[decoder](../guides/dynamic-objects.md#classes-with-hand-written-streamers).
 
 ### Why does `column::<f32>` fail on a double?
 

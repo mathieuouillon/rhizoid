@@ -75,9 +75,10 @@ jobs:
             # These need their dictionaries: ROOT cannot emulate the
             # std::bitset of root_members.root, nor the classes of an RNTuple, nor
             # those of some collections (root_unread.root's pointers and maps of
-            # classes crash these versions; 6.42 reads them).
+            # classes crash these versions; 6.42 reads them), nor classes with
+            # hand-written streamers or member-wise arrays compiled by ACLiC.
             case "$f" in
-              *root_members.root | *root_member_wise.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
@@ -359,7 +360,25 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants
+      # The files of classes with hand-written streamers (about 2 MB), so
+      # that the paths only they reach are tested too.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Fetch the corpus of hand-written streamers
+        run: |
+          python -m pip install scikit-hep-testdata
+          python - <<'PY'
+          import os, skhep_testdata
+          os.makedirs("corpus/streamers", exist_ok=True)
+          for name in ["uproot-issue407.root", "uproot-issue433-splitlevel2.root",
+                       "uproot-issue49.root", "uproot-issue-861.root",
+                       "uproot-issue-350.root", "uproot-issue-1610.root"]:
+              skhep_testdata.data_path(name, cache_dir="corpus/streamers")
+          PY
       - name: Mutate the lines changed since the last release
+        env:
+          RHIZOID_CORPUS: ${{ github.workspace }}/corpus
         run: |
           # A mutant of a limit can make a test allocate, or write, without
           # end: with 6 GiB of memory a process, and files of 4 GiB, the test

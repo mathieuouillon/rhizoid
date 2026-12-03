@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 
-use super::encode::{REFERENCE, is_shared};
+use super::custom::{Decoders, Nested, ObjectReader, ReadFn};
+use super::encode::{KEY_OBJECT, KEY_OBJECT_TAG, REFERENCE, is_shared};
 use super::frame::{
     self, ClassMap, Header, MEMBER_WISE, OnMismatch, Tag, read_header, read_tag, read_tobject,
 };
@@ -53,7 +54,7 @@ pub(crate) fn weight(v: &Value) -> Weight {
         }
         for (name, v) in o.own_members() {
             add(&mut w, weight(v), 1);
-            w.bytes = w.bytes.saturating_add(name.len() + size_of::<String>());
+            w.bytes = w.bytes.saturating_add(name.len() + size_of::<Arc<str>>());
         }
         w
     }
@@ -101,7 +102,7 @@ fn pair_cost(class: &str) -> usize {
     size_of::<Value>()
         + size_of::<DynObject>()
         + class.len()
-        + 2 * size_of::<(String, Value)>()
+        + 2 * size_of::<(Arc<str>, Value)>()
         + "first".len()
         + "second".len()
 }
@@ -139,6 +140,10 @@ pub(crate) fn is_not_writable(class: &str) -> bool {
             "TRef"
                 | "TRefArray"
                 | "TExMap"
+                | "TCollection"
+                | "THashTable"
+                | "TOrdCollection"
+                | "TSortedList"
                 | "TMap"
                 | "TClonesArray"
                 | "TProcessID"
@@ -153,6 +158,8 @@ pub(crate) fn is_not_writable(class: &str) -> bool {
 pub(crate) struct Decoder<'s> {
     file: &'s StreamerSet,
     builtin: &'s StreamerSet,
+    /// The decoders the reader registered.
+    decoders: &'s Decoders,
     classes: ClassMap,
     /// The objects decoded, by position, for references to them.
     objects: HashMap<u32, (Value, Weight)>,
@@ -170,10 +177,28 @@ pub(crate) struct Decoder<'s> {
     /// places.
     watch: Option<&'static str>,
     watched: Vec<Watched>,
+    /// Whether decoders of hand-written streamers are asked: not when an
+    /// object is read to be written back.
+    use_decoders: bool,
+    /// Of the last decoder that failed after reading: the end of the header
+    /// its object starts with, if it has one.
+    failed: Option<usize>,
     /// What the key adds to the process-ID indices it holds (its
     /// `fSeekPdir`'s top bits): a merged file's keys keep apart those of
     /// the files merged.
     pid_offset: u16,
+    /// The class of the key's object, when the decoder reads one.
+    key_class: Option<String>,
+    /// The names of the classes and members decoded, each held once: the
+    /// objects of a class share them.
+    names: Names<'s>,
+}
+
+/// The names a decoder shares among its objects: its own, or those of a
+/// whole read, entry after entry.
+enum Names<'s> {
+    Own(HashSet<Arc<str>>),
+    Shared(&'s mut HashSet<Arc<str>>),
 }
 
 /// Where a watched array was read from.
@@ -195,6 +220,7 @@ impl<'s> Decoder<'s> {
         Self {
             file,
             builtin,
+            decoders: no_decoders(),
             classes: ClassMap::default(),
             objects: HashMap::new(),
             spent: 0,
@@ -207,7 +233,44 @@ impl<'s> Decoder<'s> {
             watch: None,
             watched: Vec::new(),
             pid_offset: 0,
+            key_class: None,
+            names: Names::Own(HashSet::new()),
+            failed: None,
+            use_decoders: true,
         }
+    }
+
+    /// The same decoder, sharing the names in `names` with other decoders
+    /// of the same read.
+    pub(crate) fn sharing_names(mut self, names: &'s mut HashSet<Arc<str>>) -> Self {
+        self.names = Names::Shared(names);
+        self
+    }
+
+    /// A class or member name, shared with the objects decoded before.
+    fn name(&mut self, name: &str) -> Arc<str> {
+        let names = match &mut self.names {
+            Names::Own(names) => names,
+            Names::Shared(names) => &mut **names,
+        };
+        if let Some(n) = names.get(name) {
+            return Arc::clone(n);
+        }
+        let n: Arc<str> = Arc::from(name);
+        names.insert(Arc::clone(&n));
+        n
+    }
+
+    /// The same decoder, asking decoders of hand-written streamers or not.
+    pub(crate) fn using_decoders(mut self, yes: bool) -> Self {
+        self.use_decoders = yes;
+        self
+    }
+
+    /// The same decoder, with the decoders the reader registered.
+    pub(crate) fn decoders(mut self, decoders: &'s Decoders) -> Self {
+        self.decoders = decoders;
+        self
     }
 
     /// The same decoder, of objects of a key whose process-ID indices are
@@ -332,6 +395,168 @@ impl<'s> Decoder<'s> {
     /// An object of a known class, streamed by its class's streamer (the
     /// object of a key, a base, an embedded member).
     pub(crate) fn object(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
+        match self.registered(r, class, None)? {
+            Some(v) => into_object(v, class),
+            None => self.described(r, class),
+        }
+    }
+
+    /// An object of a class, as a value: as the decoder registered for its
+    /// class reads it, which may be any value, else an object.
+    pub(crate) fn whole(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        self.whole_within(r, class, None)
+    }
+
+    /// [`whole`](Self::whole), of an object that ends at `end` if known.
+    fn whole_within(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+        end: Option<usize>,
+    ) -> Result<Value> {
+        match self.registered(r, class, end)? {
+            Some(v) => Ok(v),
+            None => Ok(Value::Object(Box::new(self.described(r, class)?))),
+        }
+    }
+
+    /// Whether objects of `class` at the start of `r` are read: described,
+    /// of a hand-written streamer, or of a registered decoder of their
+    /// version.
+    fn knows(&self, r: &RBuffer<'_>, class: &str) -> bool {
+        if self.info(class, 0).is_some()
+            || matches!(class, "TMatrixTSym<double>" | "TMatrixTSym<float>")
+        {
+            return true;
+        }
+        if !self.use_decoders {
+            return false;
+        }
+        let entries = self.decoders.entries(class).iter();
+        let mut version = None;
+        entries.chain(Decoders::builtin().entries(class)).any(|e| {
+            e.any_version()
+                || version
+                    .get_or_insert_with(|| read_header(&mut r.clone()).map(|h| h.version).ok())
+                    .is_some_and(|v| e.reads(v))
+        })
+    }
+
+    /// An object of `class` at the start of `r` (ending at `end`, if
+    /// known), as the first registered decoder of its version that does
+    /// not decline it reads it: the reader's, then the built-in ones.
+    /// `None`, nothing read, if none does.
+    fn registered(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+        end: Option<usize>,
+    ) -> Result<Option<Value>> {
+        self.failed = None;
+        if !self.use_decoders {
+            return Ok(None);
+        }
+        let decoders = self.decoders;
+        let (mine, builtin) = (decoders.entries(class), Decoders::builtin().entries(class));
+        if mine.is_empty() && builtin.is_empty() {
+            return Ok(None);
+        }
+        let mut version = None;
+        let mut unknown = false;
+        for entry in mine.iter().chain(builtin) {
+            if !entry.any_version() {
+                let v = *version
+                    .get_or_insert_with(|| read_header(&mut r.clone()).map(|h| h.version).ok());
+                match v {
+                    Some(v) if entry.reads(v) => {}
+                    Some(_) => continue,
+                    None => {
+                        unknown = true;
+                        continue;
+                    }
+                }
+            }
+            if let Some(v) = self.run_custom(r, class, &*entry.read, end)? {
+                return Ok(Some(v));
+            }
+        }
+        // Noted once, if nothing else reads it.
+        if unknown && !self.describes(class) {
+            self.note(
+                r,
+                format!("the version of an object of {class} could not be read ahead"),
+            );
+        }
+        Ok(None)
+    }
+
+    /// An object read by a registered decoder; `None`, nothing read, if it
+    /// declines it (an `Unsupported` error before reading a byte). An object
+    /// it reads cannot be written.
+    fn run_custom(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+        read: &ReadFn,
+        end: Option<usize>,
+    ) -> Result<Option<Value>> {
+        if self.depth >= MAX_DEPTH {
+            return Err(too_deep("objects"));
+        }
+        let (start, spent) = (r.position(), self.spent);
+        self.depth += 1;
+        let mut reader = ObjectReader {
+            r: end.map_or_else(|| r.clone(), |end| r.until(end)),
+            d: self,
+            class,
+            start,
+            first: None,
+            closed: false,
+        };
+        let mut out = read(&mut reader);
+        // The byte count of the header the object starts with, unchecked.
+        if out.is_ok()
+            && let Some(end) = reader.first
+            && !reader.closed
+            && let Err(e) = reader.d.finish(&mut reader.r, Some(end), class)
+        {
+            out = Err(e);
+        }
+        let (at, first) = (reader.r.position(), reader.first);
+        self.depth -= 1;
+        let mut v = match out {
+            Ok(v) => v,
+            Err(e) if e.kind() == ErrorKind::Unsupported && at == start => {
+                self.failed = None;
+                return Ok(None);
+            }
+            Err(e) => {
+                // Where its header says it ends, if it starts with one.
+                self.failed = first;
+                if e.context().any(|c| matches!(c, Context::Class(_))) {
+                    return Err(e);
+                }
+                return Err(e.with_context(Context::Class(class.to_owned())));
+            }
+        };
+        r.seek(at)?;
+        if let Value::Object(o) = &mut v {
+            o.set_decoded();
+        }
+        // The object, and what it holds beyond what the objects inside it
+        // took, counted already.
+        // A value of no object is charged the object it stands for.
+        let mut w = weight(&v).bytes;
+        if !matches!(v, Value::Object(_)) {
+            w = w.saturating_add(size_of::<DynObject>() + class.len());
+        }
+        self.spend(r, w.saturating_sub(self.spent.saturating_sub(spent)))?;
+        Ok(Some(v))
+    }
+
+    /// An object streamed by its class's streamer, of the built-in
+    /// hand-written ones or as its class is described.
+    fn described(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deep("objects"));
         }
@@ -390,7 +615,7 @@ impl<'s> Decoder<'s> {
             )));
         };
         // Named as described: a member may name it otherwise.
-        let mut obj = DynObject::with_version(info.class_name(), h.version);
+        let mut obj = DynObject::with_version(self.name(info.class_name()), h.version);
         obj.reserve_members(info.elements().len());
         for el in info.elements() {
             self.element(r, el, &mut obj)?;
@@ -416,7 +641,7 @@ impl<'s> Decoder<'s> {
                 Error::unsupported(format!("no description of class {class} version {version}"))
             })?;
         self.spend_object(r, class)?;
-        let mut obj = DynObject::with_version(info.class_name(), version);
+        let mut obj = DynObject::with_version(self.name(info.class_name()), version);
         for el in info.elements() {
             self.element(r, el, &mut obj)
                 .map_err(|e| e.with_context(Context::Class(class.to_owned())))?;
@@ -428,14 +653,29 @@ impl<'s> Decoder<'s> {
     /// [`Value::Opaque`] for undecodable objects that carry a byte count.
     fn object_value(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
         let start = r.position();
-        if let Some(items) = self.undescribed_collection(r, class)? {
-            return Ok(items);
-        }
-        match self.object(r, class) {
-            Ok(o) => Ok(Value::Object(Box::new(o))),
+        let (decoded, by_decoder) = match self.registered(r, class, None) {
+            Ok(Some(v)) => (Ok(v), true),
+            Ok(None) => {
+                if let Some(items) = self.undescribed_collection(r, class)? {
+                    return Ok(items);
+                }
+                let o = self.described(r, class).map(|o| Value::Object(Box::new(o)));
+                (o, false)
+            }
+            Err(e) => (Err(e), true),
+        };
+        match decoded {
+            Ok(v) => Ok(v),
             Err(e) if e.kind() == ErrorKind::Unsupported => {
-                r.seek(start)?;
-                let Some(end) = read_header(r)?.end else {
+                // A decoder's object ends where the header it read at its
+                // start says; without one, nothing says.
+                let end = if by_decoder {
+                    self.failed.take()
+                } else {
+                    r.seek(start)?;
+                    read_header(r)?.end
+                };
+                let Some(end) = end else {
                     return Err(e);
                 };
                 r.seek(end)?;
@@ -462,6 +702,27 @@ impl<'s> Decoder<'s> {
         let name = el.name();
         let start = r.position();
         let h = read_header(r)?;
+        // A member of a class of a registered decoder (kStreamer), not a
+        // pointer: its streamer's bytes, behind the member's header.
+        let class = el.type_name().trim();
+        if code == 500 && !class.contains('*') {
+            let at = r.position();
+            match self.registered(r, class, h.end) {
+                Ok(Some(v)) => {
+                    frame::finish(r, h.end, name, self.on_mismatch, &mut self.diagnostics)?;
+                    return Ok(v);
+                }
+                Ok(None) => {}
+                Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
+                    r.seek(at)?;
+                    self.note(
+                        r,
+                        format!("the decoder of {class} could not read {name}: {e}"),
+                    );
+                }
+                Err(e) => return Err(e),
+            }
+        }
         let Some(end) = h.end else {
             return Err(Error::unsupported(format!(
                 "member {name} (type code {code}) without a byte count"
@@ -488,7 +749,11 @@ impl<'s> Decoder<'s> {
         r: &mut RBuffer<'_>,
         class: &str,
     ) -> Result<Option<Value>> {
-        if self.file.latest(class).is_some() || self.builtin.latest(class).is_some() {
+        // Nor one of a streamer rhizoid implements (a bare `TQObject`).
+        if self.file.latest(class).is_some()
+            || self.builtin.latest(class).is_some()
+            || has_own_streamer(class)
+        {
             return Ok(None);
         }
         self.collection_by_checksum(r, class)
@@ -550,12 +815,18 @@ impl<'s> Decoder<'s> {
     ) -> Result<Value> {
         let start = r.position();
         let class = el.class_name();
+        let items = LoopItems::of(el);
         let h = read_header(r)?;
         let mut objects = Vec::new();
         for _ in 0..n {
             self.spend(r, size_of::<Value>())?;
-            match self.object(r, class) {
-                Ok(o) => objects.push(Value::Object(Box::new(o))),
+            let item = match items {
+                LoopItems::Pointers => self.object_any(r),
+                LoopItems::Strings => r.read_string().map(Value::String),
+                LoopItems::Objects => self.whole(r, class),
+            };
+            match item {
+                Ok(v) => objects.push(v),
                 Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
                     r.seek(h.end.unwrap_or(start))?;
                     self.spend(r, class.len())?;
@@ -571,6 +842,50 @@ impl<'s> Decoder<'s> {
         }
         frame::finish(r, h.end, el.name(), self.on_mismatch, &mut self.diagnostics)?;
         Ok(Value::List(objects))
+    }
+
+    /// `n` objects of `class` at `version`, member by member, as its
+    /// description says: the base of the elements of a split collection.
+    pub(crate) fn member_wise_objects(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+        version: i16,
+        n: usize,
+    ) -> Result<Vec<DynObject>> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let info = self
+            .info(class, version)
+            .or_else(|| self.info(class, 0))
+            .ok_or_else(|| {
+                Error::unsupported(format!("no description of class {class} version {version}"))
+            })?;
+        self.members_of(r, &info, version, n)
+    }
+
+    /// The `n` objects of a loop member (`T* a; //[n]`), whole, or, of one
+    /// of pointers (`T** a; //[n]`), behind their class tags; of one of
+    /// strings (`TString* a; //[n]`), the strings alone.
+    pub(crate) fn loop_items(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+        n: usize,
+    ) -> Result<Vec<Value>> {
+        let kind = LoopItems::of(el);
+        let class = el.class_name();
+        let mut items = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
+        for _ in 0..n {
+            self.spend(r, size_of::<Value>())?;
+            items.push(match kind {
+                LoopItems::Pointers => self.object_any(r)?,
+                LoopItems::Strings => Value::String(r.read_string()?),
+                LoopItems::Objects => self.whole(r, class)?,
+            });
+        }
+        Ok(items)
     }
 
     /// A pointed-to object, behind a class tag (`ReadObjectAny`).
@@ -591,6 +906,16 @@ impl<'s> Decoder<'s> {
                 // collection's member to the collection, by
                 // `fBranchCount`): a reference by name, as written, once
                 // that object's name is known.
+                // The key's own object, which ROOT maps first: a back
+                // pointer to it (`TPieSlice::fPie`), named as such.
+                if at == KEY_OBJECT_TAG
+                    && let Some(class) = &self.key_class
+                {
+                    return Ok(Value::Opaque {
+                        class: format!("{REFERENCE}{class}"),
+                        bytes: KEY_OBJECT.to_vec(),
+                    });
+                }
                 if let Some(class) = self.pending.get(&at).filter(|c| is_shared(c)) {
                     self.referenced.insert(at);
                     return Ok(Value::Opaque {
@@ -609,12 +934,24 @@ impl<'s> Decoder<'s> {
                 position,
                 end,
             } => {
+                // A `TString` behind a tag (a `TString**` loop) is
+                // streamed by `TString::Streamer`: the string alone.
+                if class == "TString" {
+                    let s = r.read_string()?;
+                    frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
+                    return Ok(Value::String(s));
+                }
                 let start = r.position();
                 self.pending.insert(position, class.clone());
-                let decoded = self.object(r, &class);
+                let decoded = self.whole_within(r, &class, end);
                 self.pending.remove(&position);
                 let v = match (decoded, end) {
-                    (Ok(o), _) => Value::Object(Box::new(o)),
+                    (Ok(mut v), _) => {
+                        if let Value::Object(o) = &mut v {
+                            o.set_position(position);
+                        }
+                        v
+                    }
                     // Skip by the tag's byte count: some hand-written
                     // streamers (TBasket) write no header of their own.
                     (Err(e), Some(end)) if e.kind() == ErrorKind::Unsupported => {
@@ -656,6 +993,67 @@ impl<'s> Decoder<'s> {
         Ok(obj.get(el.name()).cloned().unwrap_or(Value::Null))
     }
 
+    /// A member of each element of a split collection, one after another
+    /// (`TStreamerInfo::ReadBufferClones`). An array of strings, `TObject`s
+    /// or `TNamed`s has one header around those of all the elements
+    /// (`kOffsetL + kTNamed`): an entry of no element has it too.
+    pub(crate) fn member_of_each(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+    ) -> Result<Value> {
+        let (header, member_wise) = match el.kind() {
+            ElementKind::Array {
+                framed: true, item, ..
+            } => {
+                let h = read_header(r)?;
+                // Collections of a class (`std::vector<Hit> fX[2]`),
+                // member by member: their class's version once, then each
+                // collection's size and members (`ReadBufferClones`, kSTL).
+                let items = self.member_wise_items(r, h.version, item)?;
+                (Some(h), items)
+            }
+            _ => (None, None),
+        };
+        // The elements end where the header says, or with the entry.
+        let end = header.as_ref().and_then(|h| h.end);
+        let more = |r: &RBuffer<'_>| end.map_or(r.remaining() > 0, |end| r.position() < end);
+        let mut items = Vec::new();
+        while more(r) {
+            let before = r.remaining();
+            self.spend(r, size_of::<Value>())?;
+            items.push(match (el.kind(), &member_wise) {
+                (ElementKind::Array { len, .. }, Some(class)) => {
+                    let len =
+                        usize::try_from(*len).map_err(|_| Error::malformed("array too long"))?;
+                    let mut slots = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
+                    for _ in 0..len {
+                        self.spend(r, size_of::<Value>())?;
+                        slots.push(self.items(r, class)?);
+                    }
+                    Value::List(slots)
+                }
+                (ElementKind::Array { len, item, .. }, None) => {
+                    self.array(r, el, *len, item, false)?
+                }
+                _ => self.member(r, el)?,
+            });
+            if r.remaining() == before {
+                return Err(Error::malformed("an item of no bytes"));
+            }
+        }
+        if let Some(h) = header {
+            frame::finish(
+                r,
+                h.end,
+                el.type_name(),
+                self.on_mismatch,
+                &mut self.diagnostics,
+            )?;
+        }
+        Ok(Value::List(items))
+    }
+
     fn element(
         &mut self,
         r: &mut RBuffer<'_>,
@@ -663,7 +1061,7 @@ impl<'s> Decoder<'s> {
         obj: &mut DynObject,
     ) -> Result<()> {
         let name = el.name();
-        self.spend(r, size_of::<(String, Value)>() + name.len())?;
+        self.spend(r, size_of::<(Arc<str>, Value)>() + name.len())?;
         let value = match el.kind() {
             ElementKind::Base { .. } => {
                 let base = self.object(r, name)?;
@@ -748,6 +1146,7 @@ impl<'s> Decoder<'s> {
                 )));
             }
         };
+        let name = self.name(name);
         obj.push_member(name, value);
         Ok(())
     }
@@ -780,10 +1179,9 @@ impl<'s> Decoder<'s> {
             CppType::Text(_) => Ok(Value::String(r.read_string()?)),
             CppType::Template(t) if t.container == "pair" => self.pair(r, t),
             // A class of a template (`ElementLink<…>`) that the file
-            // describes is an object of it.
-            CppType::Template(t)
-                if !t.is_collection_kind() && self.info(&t.class_name(), 0).is_some() =>
-            {
+            // describes, or of a streamer of its own (`TMatrixTSym<double>`),
+            // is an object of it.
+            CppType::Template(t) if !t.is_collection_kind() && self.knows(r, &t.class_name()) => {
                 self.object_value(r, &t.class_name())
             }
             CppType::Template(t) => self.template(r, t, header),
@@ -798,11 +1196,12 @@ impl<'s> Decoder<'s> {
     /// The object of a key, or the collection: `TFile::WriteObject` writes
     /// any class, STL collections without a header.
     pub(crate) fn key(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        self.key_class = Some(class.to_owned());
         let t = CppType::parse(class);
         match t {
             CppType::Template(_) if t.is_collection() => self.value_of(r, &t, false),
             CppType::Text(true) => self.value_of(r, &t, false),
-            _ => Ok(Value::Object(Box::new(self.object(r, class)?))),
+            _ => self.whole(r, class),
         }
     }
 
@@ -939,8 +1338,25 @@ impl<'s> Decoder<'s> {
             r,
             n.saturating_mul(size_of::<DynObject>().saturating_add(class.len())),
         )?;
+        // Each object has room for just its parts: grown one by one, a
+        // part's `Vec` would take room for four. The parts are the file's
+        // to say: no more room than the bytes left could fill, a part of
+        // each object a byte.
+        let room = r.remaining() / n.max(1);
+        let bases = info
+            .elements()
+            .iter()
+            .filter(|el| matches!(el.kind(), ElementKind::Base { .. }))
+            .count();
+        let members = info.elements().len() - bases;
+        let (bases, members) = (bases.min(room), members.min(room));
+        let shared = self.name(class);
         let mut objects: Vec<DynObject> = (0..n)
-            .map(|_| DynObject::with_version(class, version))
+            .map(|_| {
+                let mut o = DynObject::with_version(Arc::clone(&shared), version);
+                o.reserve_parts(bases, members);
+                o
+            })
             .collect();
         self.depth += 1;
         let read = info
@@ -982,6 +1398,23 @@ impl<'s> Decoder<'s> {
             ElementKind::StdString if matches!(el.type_code(), 300 | 500) => {
                 self.column(r, &CppType::Text(true), n)?
             }
+            // One header for all of them, then each one's objects
+            // (`TStreamerInfo::ReadBuffer`, `kStreamLoop`, of `narr`
+            // objects).
+            ElementKind::Loop { count } => {
+                let h = read_header(r)?;
+                let mut values = Vec::with_capacity(n);
+                for object in objects.iter() {
+                    let k = object.get(count).and_then(Value::as_i64).ok_or_else(|| {
+                        Error::malformed(format!("count member {count} of {name} not read"))
+                    })?;
+                    let k = usize::try_from(k)
+                        .map_err(|_| Error::malformed(format!("negative count {count} = {k}")))?;
+                    values.push(Value::List(self.loop_items(r, el, k)?));
+                }
+                frame::finish(r, h.end, name, self.on_mismatch, &mut self.diagnostics)?;
+                values
+            }
             ElementKind::Stl {
                 container,
                 value_type,
@@ -994,9 +1427,10 @@ impl<'s> Decoder<'s> {
                 return objects.iter_mut().try_for_each(|o| self.element(r, el, o));
             }
         };
+        let name = self.name(name);
         for (object, value) in objects.iter_mut().zip(values) {
-            self.spend(r, size_of::<(String, Value)>() + name.len())?;
-            object.push_member(name, value);
+            self.spend(r, size_of::<(Arc<str>, Value)>() + name.len())?;
+            object.push_member(Arc::clone(&name), value);
         }
         Ok(())
     }
@@ -1307,6 +1741,9 @@ impl<'s> Decoder<'s> {
         }
         let obj = match class {
             "TObject" => tobject_base(r)?,
+            // `TQObject::Streamer` (core/base/src/TQObject.cxx) reads and
+            // writes nothing: as a base (of `TPad`), it takes no bytes.
+            "TQObject" => DynObject::with_version(class, 1),
             // TRef: TObject (fUniqueID is the referenced object's id), then
             // the process-ID index, or, of an object of a UUID, the UUID.
             "TRef" => {
@@ -1322,6 +1759,13 @@ impl<'s> Decoder<'s> {
             "TRefArray" => self.ref_array(r)?,
             "TExMap" => self.ex_map(r)?,
             "TList" | "THashList" | "TObjArray" => self.collection(r, class)?,
+            // `TCollection::Streamer`, which `THashTable` and
+            // `TOrdCollection` (of version 0) stream with, and `TList`'s,
+            // which `TSortedList` does (core/cont/src/TCollection.cxx,
+            // TList.cxx).
+            "TCollection" | "THashTable" | "TOrdCollection" | "TSortedList" => {
+                self.collection(r, class)?
+            }
             "TMap" => self.map(r)?,
             "TClonesArray" => self.clones(r)?,
             // The date and time packed in a `u32`, with no header.
@@ -1333,6 +1777,31 @@ impl<'s> Decoder<'s> {
         };
         // Process-ID indices, offset by the key's, as ROOT's streamers do.
         Ok(Some(self.offset_pid(obj)))
+    }
+
+    /// What an array of collections holds, when the one header of the
+    /// array says they are streamed member by member: the class of their
+    /// items, whose version follows the header once
+    /// (`TStreamerInfo::ReadBuffer`, kSTL).
+    fn member_wise_items<'t>(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        version: i16,
+        item: &'t ElementKind,
+    ) -> Result<Option<(CppType<'t>, ItemClass)>> {
+        let ElementKind::Stl {
+            container,
+            value_type,
+        } = item
+        else {
+            return Ok(None);
+        };
+        if version & MEMBER_WISE == 0 {
+            return Ok(None);
+        }
+        self.spend(r, value_type.len())?;
+        let t = Template::parse(container, value_type, 0);
+        self.items_class(r, &t, version).map(Some)
     }
 
     /// An array member (`ElementKind::Array`): its items, behind one header
@@ -1348,9 +1817,18 @@ impl<'s> Decoder<'s> {
         let h = if framed { Some(read_header(r)?) } else { None };
         let len = usize::try_from(len).map_err(|_| Error::malformed("array too long"))?;
         let mut items = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
+        // Collections of a class streamed member by member: the one header
+        // says so, and the class of their items follows it once.
+        let member_wise = match (&h, item) {
+            (Some(h), item) => self.member_wise_items(r, h.version, item)?,
+            (None, _) => None,
+        };
         for _ in 0..len {
             self.spend(r, size_of::<Value>())?;
-            items.push(self.array_item(r, el, item)?);
+            items.push(match &member_wise {
+                Some(class) => self.items(r, class)?,
+                None => self.array_item(r, el, item)?,
+            });
         }
         if let Some(h) = h {
             frame::finish(
@@ -1522,7 +2000,7 @@ impl<'s> Decoder<'s> {
                 items.push(if r.read_u8()? == 0 {
                     Value::Null
                 } else {
-                    Value::Object(Box::new(self.object(r, class)?))
+                    self.object_value(r, class)?
                 });
             }
         }
@@ -1552,8 +2030,8 @@ impl<'s> Decoder<'s> {
         for _ in 0..n {
             self.spend(r, 2 * size_of::<Value>())?;
             items.push(self.object_any(r)?);
-            if !is_array && h.version > 4 {
-                options.push(Value::String(r.read_string()?));
+            if !is_array && let Some(option) = read_link_option(r, h.version)? {
+                options.push(Value::String(option));
             }
         }
         frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
@@ -1572,6 +2050,45 @@ impl<'s> Decoder<'s> {
     }
 }
 
+/// What a decoder registered for `class` read, where an object is needed.
+fn into_object(v: Value, class: &str) -> Result<DynObject> {
+    match v {
+        Value::Object(o) => Ok(*o),
+        v => Err(Error::type_mismatch(format!(
+            "the decoder of {class} read {}, where an object of it is",
+            v.type_name()
+        ))),
+    }
+}
+
+/// No decoders: those of a decoder the reader gave none.
+fn no_decoders() -> &'static Decoders {
+    static NONE: std::sync::OnceLock<Decoders> = std::sync::OnceLock::new();
+    NONE.get_or_init(Decoders::default)
+}
+
+impl Nested for Decoder<'_> {
+    fn object(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
+        Decoder::object(self, r, class)
+    }
+    fn whole(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        Decoder::whole(self, r, class)
+    }
+    fn pointer(&mut self, r: &mut RBuffer<'_>) -> Result<Value> {
+        self.object_any(r)
+    }
+    fn value(&mut self, r: &mut RBuffer<'_>, type_name: &str) -> Result<Value> {
+        self.spend(r, type_name.len())?;
+        self.value_of(r, &CppType::parse(type_name), true)
+    }
+    fn finish(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, class: &str) -> Result<()> {
+        frame::finish(r, end, class, self.on_mismatch, &mut self.diagnostics)
+    }
+    fn note(&mut self, r: &RBuffer<'_>, message: String) {
+        Decoder::note(self, r, message);
+    }
+}
+
 /// The start of a hand-written collection: its header, the object with its
 /// `TObject` base, and its name.
 fn list_header(r: &mut RBuffer<'_>, class: &str) -> Result<(Header, DynObject, String)> {
@@ -1586,6 +2103,48 @@ fn list_header(r: &mut RBuffer<'_>, class: &str) -> Result<(Header, DynObject, S
         String::new()
     };
     Ok((h, obj, name))
+}
+
+/// The option a `TList` (and `THashList`) writes after each entry, from
+/// version 4 on; its long form, byte 255 then a 32-bit length, from version
+/// 5 (`TList::Streamer`). Geant4's g4tools writes version 4.
+pub(crate) fn read_link_option(r: &mut RBuffer<'_>, version: i16) -> Result<Option<String>> {
+    match version {
+        ..=3 => Ok(None),
+        4 => {
+            let n = r.read_u8()?;
+            Ok(Some(
+                String::from_utf8_lossy(r.take(usize::from(n))?).into_owned(),
+            ))
+        }
+        _ => r.read_string().map(Some),
+    }
+}
+
+/// How the items of a `TStreamerLoop` are streamed
+/// (`TStreamerInfo::ReadBuffer`, `kStreamLoop`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LoopItems {
+    /// `T* fX //[fN]`: objects in place, each by its class's streamer.
+    Objects,
+    /// `T** fX //[fN]`: pointers, each behind a class tag
+    /// (`TBufferFile::ReadFastArray(void**, …)`, then `ReadObjectAny`).
+    Pointers,
+    /// `TString* fX //[fN]`: strings, by `TString::Streamer`, without a
+    /// header each.
+    Strings,
+}
+
+impl LoopItems {
+    pub(crate) fn of(el: &StreamerElement) -> Self {
+        if el.type_name().trim_end().ends_with("**") {
+            Self::Pointers
+        } else if el.class_name() == "TString" {
+            Self::Strings
+        } else {
+            Self::Objects
+        }
+    }
 }
 
 /// A `TObject`, as a base.
@@ -2039,6 +2598,29 @@ fn triangle(n: usize) -> usize {
 mod tests {
     use super::*;
 
+    /// A `TList`'s link option: none before version 4; a byte of length
+    /// (255 a length like another) in version 4; 255 then a 32-bit length
+    /// from version 5.
+    #[test]
+    fn link_options_by_version() {
+        let read = |bytes: &[u8], version| {
+            let mut r = RBuffer::new(bytes, 0);
+            let option = read_link_option(&mut r, version).expect("option");
+            (option, r.position())
+        };
+        let short = [2, b'o', b'k', 9];
+        assert_eq!(read(&short, 3), (None, 0));
+        assert_eq!(read(&short, 4), (Some("ok".to_owned()), 3));
+        assert_eq!(read(&short, 5), (Some("ok".to_owned()), 3));
+        let mut long = vec![255];
+        long.extend_from_slice(&3_u32.to_be_bytes());
+        long.extend_from_slice(b"abc");
+        long.resize(300, b'x');
+        let (v4, at) = read(&long, 4);
+        assert_eq!((v4.map(|s| s.len()), at), (Some(255), 256));
+        assert_eq!(read(&long, 5), (Some("abc".to_owned()), 8));
+    }
+
     #[test]
     fn templates_split_at_the_top_level() {
         assert_eq!(
@@ -2322,6 +2904,75 @@ mod tests {
         );
     }
 
+    /// A fixed array of collections of a class in an object, member by
+    /// member: one header that says so, the items' version once, then each
+    /// collection's size and members; object by object, each collection's
+    /// size and items.
+    #[test]
+    fn arrays_of_member_wise_collections_read() {
+        let item = StreamerInfo::new_class(
+            9,
+            "Item",
+            1,
+            vec![StreamerElement::new_scalar("fX", Scalar::I32)],
+            |_, _| None,
+        );
+        let holder = StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![StreamerElement::new_stl_array("v", "vector<Item>", 2)],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![item, holder]);
+        let framed = |version: u16, body: &[u8]| {
+            let mut b = (0x4000_0002_u32 + u32::try_from(body.len()).expect("short"))
+                .to_be_bytes()
+                .to_vec();
+            b.extend_from_slice(&version.to_be_bytes());
+            b.extend_from_slice(body);
+            b
+        };
+        let ints = |xs: &[i32]| xs.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        // Member-wise: Item version 1, [7], [8, 9].
+        let mut body = 1_u16.to_be_bytes().to_vec();
+        body.extend(ints(&[1, 7, 2, 8, 9]));
+        let member_wise = framed(1, &framed(0x400a, &body));
+        // Object-wise: each Item behind its header.
+        let mut body = ints(&[1]);
+        body.extend(framed(1, &ints(&[7])));
+        body.extend(ints(&[2]));
+        body.extend(framed(1, &ints(&[8])));
+        body.extend(framed(1, &ints(&[9])));
+        let object_wise = framed(1, &framed(10, &body));
+        for bytes in [member_wise, object_wise] {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(&bytes, 0);
+            let o = d.object_value(&mut r, "Holder").expect("holder");
+            assert_eq!(r.remaining(), 0);
+            let o = o.as_object().expect("object");
+            let xs: Vec<Vec<i64>> = o
+                .get("v")
+                .and_then(Value::as_list)
+                .expect("v")
+                .iter()
+                .map(|slot| {
+                    slot.as_list()
+                        .expect("slot")
+                        .iter()
+                        .map(|i| {
+                            i.as_object()
+                                .and_then(|i| i.get("fX"))
+                                .and_then(Value::as_i64)
+                                .expect("fX")
+                        })
+                        .collect()
+                })
+                .collect();
+            assert_eq!(xs, [vec![7], vec![8, 9]]);
+        }
+    }
+
     /// What values take: their own size, the names of their classes and
     /// members, and what they hold.
     #[test]
@@ -2339,7 +2990,7 @@ mod tests {
         assert_eq!(bytes(&opaque), value + 5 + 7);
         let list = Value::List(vec![Value::Null, Value::String("ab".to_owned())]);
         assert_eq!(bytes(&list), 3 * value + 2);
-        let member = |name: &str| size_of::<String>() + name.len() + value;
+        let member = |name: &str| size_of::<Arc<str>>() + name.len() + value;
         let o = DynObject::new("Class").with("x", 1).with("three", 2);
         let one = object + 5 + member("x") + member("three");
         let boxed = |o: DynObject| Value::Object(Box::new(o));
@@ -2355,6 +3006,67 @@ mod tests {
         assert_eq!(height(&boxed(holder)), 3);
         assert_eq!(height(&list), 0);
         assert_eq!(height(&Value::List(vec![list])), 1);
+    }
+
+    /// The objects of a collection share their class's name and their
+    /// members' names: decoded member by member, they are many.
+    #[test]
+    fn objects_share_their_names() {
+        let elements = vec![
+            StreamerElement::new_scalar("fX", Scalar::I32),
+            StreamerElement::new_scalar("fY", Scalar::I32),
+        ];
+        let info = StreamerInfo::new_class(9, "Item", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        // vector<Item> member by member: the header, the items' version (1),
+        // the count, every fX, then every fY.
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 1, 0, 0, 0, 2];
+        for x in [1_i32, 2, 10, 20] {
+            bytes.extend_from_slice(&x.to_be_bytes());
+        }
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let v = d
+            .value_of_type(&mut RBuffer::new(&bytes, 0), "vector<Item>", true)
+            .expect("vector");
+        let items: Vec<&DynObject> = v
+            .as_list()
+            .expect("items")
+            .iter()
+            .filter_map(Value::as_object)
+            .collect();
+        let [a, b] = items.as_slice() else {
+            unreachable!("{v:?}")
+        };
+        assert_eq!(b.get("fY").and_then(Value::as_i64), Some(20));
+        assert_eq!(a.class().as_ptr(), b.class().as_ptr());
+        for ((m, _), (n, _)) in a.own_members().iter().zip(b.own_members()) {
+            assert!(Arc::ptr_eq(m, n), "{m}");
+        }
+        // Room for just their parts.
+        assert_eq!(a.capacities(), (0, 2));
+    }
+
+    /// The room objects read member by member are given is what the bytes
+    /// left could fill: a class of many members, said to have many objects
+    /// in a few bytes, takes no more.
+    #[test]
+    fn room_for_parts_is_what_the_bytes_bear() {
+        let elements = (0..100_000)
+            .map(|i| StreamerElement::new_scalar(&format!("f{i}"), Scalar::I32))
+            .collect();
+        let info = StreamerInfo::new_class(9, "Wide", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        // 100 000 objects of 100 000 members: 720 GB of room, unbounded.
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 1];
+        bytes.extend_from_slice(&100_000_i32.to_be_bytes());
+        bytes.extend_from_slice(&[0; 8]);
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let e = d
+            .value_of_type(&mut RBuffer::new(&bytes, 0), "vector<Wide>", true)
+            .expect_err("too short");
+        assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
 
     /// A collection streamed member by member, of a class the file does not
@@ -2676,7 +3388,7 @@ mod tests {
     fn what_is_decoded_is_counted() {
         let value = size_of::<Value>();
         let object = size_of::<DynObject>();
-        let member = size_of::<(String, Value)>();
+        let member = size_of::<(Arc<str>, Value)>();
         let elements = vec![
             StreamerElement::new_scalar("fX", Scalar::I8),
             StreamerElement::new_stl("fLong", "vector<int>", 24, (1, 3)),

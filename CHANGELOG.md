@@ -6,6 +6,32 @@ All notable changes, per release.
 
 ### Added
 
+- `streamer::Decoders`, `ReadOptions::decoders` and `ObjectReader`:
+  decoders of classes whose hand-written streamers write what the file's
+  descriptions do not say, by class name and version range. They read such
+  objects wherever their streamer wrote them: keys, members (kStreamer ones
+  too), bases, items of collections, objects behind pointers, tree branches
+  that hold the class whole, `RNTuple` streamer fields, sync and async. One
+  declines an object by an `Unsupported` error before reading it; after,
+  the error keeps the object as `Opaque` where its byte count gives its end.
+  Objects a decoder read, and those holding them, cannot be written (copy
+  their keys with `copy_from`, `compact` or `merge`), nor can objects built
+  anew of a class a built-in decoder reads.
+- Built-in decoders (`Decoders::builtin`), at the versions their sources
+  document: `TCanvas`, `TChainElement`, `TTime`, `TBtree`,
+  `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
+  `RooRefArray`, `RooWorkspace::CodeRepo`; and KM3NeT's DAQ classes, with
+  and without their namespace (`JDAQPreamble`, `JDAQHit`,
+  `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`).
+  `THashTable`, `TOrdCollection` and `TSortedList` read as the collections
+  they stream as (`TCollection`'s and `TList`'s streamers); `TQObject` is
+  read and written as the nothing its streamer writes, so pads are written.
+- Collections of classes of templates with hand-written streamers
+  (`vector<TMatrixTSym<double>>`), and bases of the elements of split
+  collections (branches of type 41), also when a split collection is read
+  whole.
+- Loop members (`T* a; //[n]`) of split collections (branches of type 41),
+  and of collections streamed member by member, which share one header.
 - `File::open_url` and the CLI open `file://` and WebDAV URLs (`dav://`,
   `davs://`), as ROOT does. Object-store URLs, dCache's own protocol and
   ROOT's old file daemon are refused, with what to use instead.
@@ -28,9 +54,25 @@ All notable changes, per release.
   `MaxKeySize`, 1 GiB by default). A larger page or envelope is written in
   several keys, as ROOT writes them, and a larger cluster in several blobs:
   one of more than 1 GiB once compressed was refused.
+- `Branch::path`: a branch's path from the tree, its parents' names and its
+  own joined by `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
+  `Tree::find_branch`, `column` and `read` take a path too.
+
+### Changed
+
+- Objects of the classes the built-in decoders read (`TChain`'s elements,
+  RooFit's, `TCanvas`, `TTime`, …), read with `get_dyn`, are no longer
+  written back with `put`: copy their keys with `copy_from`, `compact` or
+  `merge`. Trees holding such objects are merged and have branches added
+  as before.
 
 ### Performance
 
+- Objects decoded without a Rust model take less memory: those of a class
+  share its name and their members' names, and objects read member by
+  member have room for just their parts. A member-wise
+  `vector<AnalysisTree::Particle>` peaks at about a third of the memory it
+  took.
 - Compressed `RNTuple` columns of numbers read in about 80 % of the time
   they took: a zlib page is inflated in one call, without zlib's Adler-32
   when the page's own checksum vouches for it, and 8-byte columns are put
@@ -46,6 +88,44 @@ All notable changes, per release.
 
 Reading:
 
+- Of branches of one name (the `TObject`, `fUniqueID` and `fBits` of each
+  split object in a branch named without a trailing dot, ATLAS metadata's
+  `m_folderName`), only the first read. Each now reads: the first by its
+  name, each other by its path, as uproot names it
+  (`ChannelSet/BLM1/TObject`), or, of siblings of one name, by its class
+  (`hits.BitsHit::fBits`). A name reads the first branch uproot finds by
+  it. An array's counts, and a counted leaf's, are the branches ROOT refers
+  to (`fBranchCount2`, a `TBranch` leaf's `fLeafCount`), or the nearest of
+  their name, not the first.
+- Arrays counted by a member of pointers (`T** fX //[fN]`, as
+  `TPie::fPieSlices`) and of strings (`TString* fX //[fN]`, as ROOT 5's
+  `TFormula::fNames`) were read as objects in place. They read, and are
+  written, as ROOT streams them: `TPie` and ROOT 5's `TF1` read. A pointer
+  back to the key's own object (a slice's `fPie`), read as null, is a
+  reference to it.
+- The object of a key of a class the file does not describe (`MGTRun`,
+  `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
+  rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as
+  its bytes (`Value::Opaque`), with a diagnostic, as a member of one is;
+  `get_dyn` and typed models still refuse it, saying why.
+- A recovered file (unclosed, or truncated) listed its `StreamerInfo`
+  record as a key and left its class descriptions unread. As ROOT does, it
+  takes them from the last such record, which is no longer a key.
+- Files written by Geant4's g4tools were refused: their `StreamerInfo`
+  list, a `TList` of version 4, has an option after each entry, and their
+  trees, of ROOT 3's layout, count in doubles. They read.
+- The split `fBits` of an object a `TRef` refers to, which ROOT follows
+  with the object's process ID, was refused (`24 bytes for 4 values`). It
+  reads, in split objects as it did in split collections.
+- Such an object written again split kept `kIsReferenced` in its `fBits`
+  without the process ID it announces: rhizoid and ROOT misread it. The
+  bit is cleared.
+- A fixed array of collections of a class in an object
+  (`std::vector<Hit> fX[2]`), which ROOT streams member by member, was
+  read as streamed object by object and refused. It reads.
+- A fixed array of objects in the elements of a split `TClonesArray`
+  (Delphes's `Jet.TrimmedP4[5]`, `TLorentzVector[5]`; `TNamed fX[2]`) was
+  refused. It reads, a list of arrays per entry.
 - `ROOT::VecOps::RVec<T>` branches and members, and vectors with an
   allocator of their own (`vector<float,ROOT::Detail::VecOps::RAdoptAllocator<float>>`),
   were kept undecoded. They read as `vector<T>`.
@@ -57,6 +137,21 @@ Reading:
 - An `RNTuple` page or envelope larger than a key, which ROOT writes in
   several keys, was refused, or, a page without a checksum, read wrong. It
   reads.
+- A branch of no entries of a type rhizoid cannot read (KM3NeT's
+  `JDAQSuperFrame.buffer`), or an object of such branches, was refused.
+  `Tree::read` gives it as empty: there is nothing to decode.
+- A branch that holds none of its tree's entries (switched off when the tree
+  was copied, or added after it was filled) made a split object or
+  collection that has it as a member fail to read. Such members are left out
+  of the objects, with a diagnostic, as ROOT reads nothing into them. The
+  tree's columns (`readable_branches`, readers) leave such branches out;
+  read alone, one gives no entries, and a selection of entries says why it
+  is refused. Merging such a tree is refused.
+- A tree filled in memory, then saved, has all its baskets in the tree
+  object, none on disk: its branches were refused. They read. So do those
+  with a basket of no entries among the others (its key alone), and those
+  whose tree object holds baskets that do not decode besides those on disk
+  that hold every entry.
 - A file over HTTP from a server that refuses a request for several byte
   ranges with `501` (raw.githubusercontent.com), `416` or `400` failed
   after retries. The source reads one range at a time from it, as from a

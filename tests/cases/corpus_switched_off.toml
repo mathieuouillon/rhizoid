@@ -1,0 +1,11 @@
+# Branches switched off when the tree was copied (in `RHIZOID_CORPUS`, else
+# skipped): ALICE's `DstTree` of uproot-issue327, 98 entries, of which 110
+# members of split collections hold none. Expected values: uproot 5's.
+
+[[case]]
+name = "a-member-beside-those-switched-off"
+file = "uproot-issue327.root"
+tree = "DstTree"
+branch = "fTracks.fTrackId"
+count = 1421
+sum = 1458147
