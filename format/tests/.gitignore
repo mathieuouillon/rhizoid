@@ -1,0 +1,5 @@
+build/
+*.so
+*.d
+*_ACLiC_dict_rdict.pcm
+__pycache__/
