@@ -94,6 +94,7 @@ fn server() -> Server {
 fn every_source_reads_like_a_local_file() {
     let server = server();
     let pool = HttpPool::new().expect("pool");
+    let mut refused = 0;
     for name in FIXTURES {
         let local = fingerprint(&File::open(data(name)).expect("local"), u64::MAX);
         let bytes = std::fs::read(data(name)).expect("read");
@@ -130,6 +131,23 @@ fn every_source_reads_like_a_local_file() {
         );
         server.behaviour.multipart.store(true, Ordering::Relaxed);
 
+        // Refused several ranges at once: single ranges, refused once.
+        for status in [501, 416, 400] {
+            let b = &server.behaviour;
+            b.refuse_multi_range.store(status, Ordering::Relaxed);
+            b.multi_range_refused.store(0, Ordering::Relaxed);
+            check(
+                &format!("HttpSource, several ranges answered {status}"),
+                open(Coalesce::new(
+                    HttpSource::with(&url, pool.clone(), fast().retries(0)).expect("http"),
+                )),
+            );
+            let n = b.multi_range_refused.load(Ordering::Relaxed);
+            assert!(n <= 1, "{name}: {status} asked again");
+            refused += n;
+            b.refuse_multi_range.store(0, Ordering::Relaxed);
+        }
+
         server.behaviour.no_head.store(true, Ordering::Relaxed);
         check(
             "HttpSource, HEAD refused",
@@ -137,6 +155,7 @@ fn every_source_reads_like_a_local_file() {
         );
         server.behaviour.no_head.store(false, Ordering::Relaxed);
     }
+    assert!(refused > 0, "no multi-range request was refused");
 }
 
 /// A pool over a client of the caller's (for credentials, a proxy) reads
@@ -188,6 +207,18 @@ fn faults_are_retried_or_reported() {
     let e = src.read_at(at(100, 200)).expect_err("changed");
     assert!(e.to_string().contains("changed"), "{e}");
     *b.etag.lock().expect("etag") = "\"v1\"".to_owned();
+
+    // A 501 to one range is not retried: what is not implemented stays so.
+    let before = b.requests.load(Ordering::Relaxed);
+    b.not_implemented_next.store(1, Ordering::Relaxed);
+    let e = HttpSource::with(&url, pool.clone(), fast().retries(3))
+        .expect("open")
+        .read_at(at(100, 200))
+        .expect_err("501");
+    assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "{e}");
+    // The open's HEAD, and the one 501.
+    assert_eq!(b.requests.load(Ordering::Relaxed) - before, 2);
+    b.not_implemented_next.store(0, Ordering::Relaxed);
 
     // A server that ignores ranges: refused, the body is not downloaded.
     b.ignore_ranges.store(true, Ordering::Relaxed);

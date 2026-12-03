@@ -103,11 +103,29 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(secs.min(30)))
 }
 
+/// Whether a status answering a multi-range request says the server does
+/// not serve several ranges at once: `501`, `416` or `400`. Only these: a
+/// `404`, `412` or `429` means the same as for one range, and other server
+/// errors are retried.
+pub(super) fn refuses_multi_range(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::NOT_IMPLEMENTED | StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::BAD_REQUEST
+    )
+}
+
 /// Classifies a response status: success passes, the rest fail.
 pub(super) fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), Failure> {
     if status == StatusCode::PRECONDITION_FAILED {
         return Err(Failure::Fatal(invalid(
             "the file changed on the server while it was read",
+        )));
+    }
+    // What the server does not implement, it will not on a second try.
+    if status == StatusCode::NOT_IMPLEMENTED {
+        return Err(Failure::Fatal(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "HTTP 501 Not Implemented",
         )));
     }
     if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
