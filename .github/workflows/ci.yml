@@ -207,9 +207,9 @@ jobs:
           # These need their dictionaries: ROOT cannot emulate the std::bitset of
           # root_members.root, the classes of an RNTuple, nor those of the
           # collections in root_member_wise.root and root_odd_objects.root, which
-          # it wrote.
+          # it wrote, nor the hand-written streamer of root_empty.root's Hand.
           for f in crates/rhizoid-io/tests/data/*.root; do
-            case "${f##*/}" in root_members.root | root_member_wise.root | root_ntuple_types.root | root_odd_objects.root) continue ;; esac
+            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_ntuple_types.root | root_odd_objects.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
 

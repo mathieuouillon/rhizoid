@@ -1,6 +1,6 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, about 45 MB, capped at 56 MB.
+TTree and RNTuple files, about 42 MB, capped at 56 MB.
 Usage: python fetch_corpus.py DIR
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
 (and --test rntuple).
