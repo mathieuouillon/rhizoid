@@ -1523,7 +1523,7 @@ fn existing_tree(
         return Ok(None);
     }
     let path = file.path(dir, &format!("{};{}", key.name, key.cycle));
-    Ok(Some((key.clone(), reader.get_dyn(&path)?)))
+    Ok(Some((key.clone(), reader.get_dyn_undecoded(&path)?)))
 }
 
 /// Writes rows of `R` to a `TTree`, from

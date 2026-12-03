@@ -175,9 +175,11 @@ impl<'f> DirWriter<'f> {
     /// `InvalidPath` for an empty name or one with `;`; as
     /// [`mkdir`](Self::mkdir) for a path; `AlreadyExists` for a directory of
     /// the name, or a tree or an `RNTuple` being written; `Unsupported` if
-    /// the object's class has no known description, or if the file has the
-    /// class in another layout at the same version; `InvalidInput` if a
-    /// member does not fit it; I/O errors.
+    /// the object's class has no known description, if the file has the
+    /// class in another layout at the same version, or for an object a
+    /// decoder of a hand-written streamer read, or one holding it (copy its
+    /// key with [`copy_from`](Self::copy_from)); `InvalidInput` if a member
+    /// does not fit it; I/O errors.
     pub fn put<T: ToDyn + ?Sized>(&self, name: &str, object: &T) -> Result<()> {
         let (at, name) = self.place(name)?;
         let object = object.to_dyn();

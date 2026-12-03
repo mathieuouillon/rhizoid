@@ -285,7 +285,13 @@ impl<'s> Encoder<'s> {
         if self.hand_written(w, class, chain)? {
             return Ok(());
         }
-        if is_not_writable(class) || Decoders::builtin().contains(class) {
+        if Decoders::builtin().contains(class) {
+            return Err(Error::unsupported(format!(
+                "objects of {class} are written by a hand-written streamer rhizoid has no \
+                 encoder for"
+            )));
+        }
+        if is_not_writable(class) {
             return Err(Error::unsupported(format!(
                 "writing class {class} is not supported yet"
             )));

@@ -177,6 +177,9 @@ pub(crate) struct Decoder<'s> {
     /// places.
     watch: Option<&'static str>,
     watched: Vec<Watched>,
+    /// Whether decoders of hand-written streamers are asked: not when an
+    /// object is read to be written back.
+    use_decoders: bool,
     /// Of the last decoder that failed after reading: the end of the header
     /// its object starts with, if it has one.
     failed: Option<usize>,
@@ -219,7 +222,14 @@ impl<'s> Decoder<'s> {
             watched: Vec::new(),
             pid_offset: 0,
             failed: None,
+            use_decoders: true,
         }
+    }
+
+    /// The same decoder, asking decoders of hand-written streamers or not.
+    pub(crate) fn using_decoders(mut self, yes: bool) -> Self {
+        self.use_decoders = yes;
+        self
     }
 
     /// The same decoder, with the decoders the reader registered.
@@ -384,6 +394,9 @@ impl<'s> Decoder<'s> {
         {
             return true;
         }
+        if !self.use_decoders {
+            return false;
+        }
         let entries = self.decoders.entries(class).iter();
         let mut version = None;
         entries.chain(Decoders::builtin().entries(class)).any(|e| {
@@ -405,6 +418,9 @@ impl<'s> Decoder<'s> {
         end: Option<usize>,
     ) -> Result<Option<Value>> {
         self.failed = None;
+        if !self.use_decoders {
+            return Ok(None);
+        }
         let decoders = self.decoders;
         let (mine, builtin) = (decoders.entries(class), Decoders::builtin().entries(class));
         if mine.is_empty() && builtin.is_empty() {
@@ -494,7 +510,11 @@ impl<'s> Decoder<'s> {
         }
         // The object, and what it holds beyond what the objects inside it
         // took, counted already.
-        let w = (size_of::<DynObject>() + class.len()).saturating_add(weight(&v).bytes);
+        // A value of no object is charged the object it stands for.
+        let mut w = weight(&v).bytes;
+        if !matches!(v, Value::Object(_)) {
+            w = w.saturating_add(size_of::<DynObject>() + class.len());
+        }
         self.spend(r, w.saturating_sub(self.spent.saturating_sub(spent)))?;
         Ok(Some(v))
     }
@@ -694,7 +714,11 @@ impl<'s> Decoder<'s> {
         r: &mut RBuffer<'_>,
         class: &str,
     ) -> Result<Option<Value>> {
-        if self.file.latest(class).is_some() || self.builtin.latest(class).is_some() {
+        // Nor one of a streamer rhizoid implements (a bare `TQObject`).
+        if self.file.latest(class).is_some()
+            || self.builtin.latest(class).is_some()
+            || has_own_streamer(class)
+        {
             return Ok(None);
         }
         self.collection_by_checksum(r, class)

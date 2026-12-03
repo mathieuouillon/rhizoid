@@ -55,6 +55,14 @@ All notable changes, per release.
   several keys, as ROOT writes them, and a larger cluster in several blobs:
   one of more than 1 GiB once compressed was refused.
 
+### Changed
+
+- Objects of the classes the built-in decoders read (`TChain`'s elements,
+  RooFit's, `TCanvas`, `TTime`, …), read with `get_dyn`, are no longer
+  written back with `put`: copy their keys with `copy_from`, `compact` or
+  `merge`. Trees holding such objects are merged and have branches added
+  as before.
+
 ### Performance
 
 - Compressed `RNTuple` columns of numbers read in about 80 % of the time

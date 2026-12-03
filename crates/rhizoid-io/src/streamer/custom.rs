@@ -811,7 +811,8 @@ mod tests {
             "TTime",
         );
         assert!(v.is_err());
-        // A `TQObject` takes no bytes.
+        // A `TQObject` takes no bytes: one of rhizoid's own streamers, not
+        // a decoder.
         assert_eq!(builtin_read(&set, &[], "TQObject").class(), "TQObject");
         // A version alone, a `TObject`, two points, an option.
         let mut bytes = vec![0, 1, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 2];
@@ -835,6 +836,32 @@ mod tests {
             "TPointsArray3D",
         );
         assert_eq!(v.expect_err("too many").kind(), ErrorKind::Malformed);
+        // A `TBtree` whose byte count says more than it holds: repositioned,
+        // with a diagnostic, or an error when strict.
+        let mut body = 0_i16.to_be_bytes().to_vec();
+        for v in [3_i32, 8, 1, 2, 3, 7] {
+            body.extend_from_slice(&v.to_be_bytes());
+        }
+        let mut collection = vec![0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0];
+        collection.extend_from_slice(&0_i32.to_be_bytes());
+        body.extend(framed(3, &collection));
+        body.extend_from_slice(&[0, 0]);
+        let btree = counted(&body);
+        let (v, left, diagnostics) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Reposition,
+            &btree,
+            "TBtree",
+        );
+        assert_eq!((v.is_ok(), left, diagnostics), (true, 0, 1));
+        let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &btree, "TBtree");
+        assert_eq!(v.expect_err("strict").kind(), ErrorKind::Strict);
+        // One whose byte count runs past its bytes.
+        let mut past = btree.clone();
+        past.truncate(past.len() - 4);
+        let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &past, "TBtree");
+        assert_eq!(v.expect_err("past").kind(), ErrorKind::Malformed);
         // A `TBtree` without a byte count is not read.
         let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &[0; 12], "TBtree");
         assert_eq!(v.expect_err("no byte count").kind(), ErrorKind::Unsupported);

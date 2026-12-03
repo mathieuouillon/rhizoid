@@ -349,14 +349,19 @@ fn async_reads_use_the_decoders() {
 
 // ---- Writing ----------------------------------------------------------------
 
-/// The `Unsupported` error writing `o` meets.
-fn refused(name: &str, o: &DynObject) {
+/// Hand-built objects of a built-in decoder's class: what they are refused
+/// with.
+const NO_ENCODER: &str = "hand-written streamer rhizoid has no encoder for";
+
+/// The `Unsupported` error writing `o` meets, which says `needle`.
+fn refused(name: &str, o: &DynObject, needle: &str) {
     // A file of each: tests run at once.
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let e =
         rhizoid_io::create(temp(&format!("refused{n}.root")), |w| w.put(name, o)).expect_err(name);
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{name}: {e}");
+    assert!(e.to_string().contains(needle), "{name}: {e}");
 }
 
 /// Objects decoders read, and those holding them, are not written; their
@@ -381,14 +386,24 @@ fn decoded_objects_are_copied_not_written() {
     let list = DynObject::new("TList")
         .with("fName", "")
         .with("fObjects", Value::List(elements));
-    refused("elements", &list);
+    refused("elements", &list, "copy_from");
     // Built anew, of a class a built-in decoder reads.
-    refused("time", &DynObject::new("TTime").with("fMilliSec", 1_i64));
-    refused("canvas", &DynObject::new("TCanvas").with("fCw", 1_u32));
+    refused(
+        "time",
+        &DynObject::new("TTime").with("fMilliSec", 1_i64),
+        NO_ENCODER,
+    );
+    refused(
+        "canvas",
+        &DynObject::new("TCanvas").with("fCw", 1_u32),
+        NO_ENCODER,
+    );
 
     // Copied, they read the same.
     let path = temp("copied.root");
-    let keys = ["time", "chain", "canvas", "btree", "x"];
+    // `list` too, not read back by ROOT here: its items are `RooAbsArg`s,
+    // which ROOT reads only within a workspace or a dataset.
+    let keys = ["time", "chain", "canvas", "btree", "x", "list"];
     rhizoid_io::create(&path, |w| {
         keys.iter().try_for_each(|k| w.copy_from(&file, k))
     })
@@ -406,15 +421,71 @@ fn decoded_objects_are_copied_not_written() {
             .args(["-b", "-q", "-l", "-e"])
             .arg(format!(
                 "TFile f(\"{}\"); auto t = f.Get<TTime>(\"time\"); \
-                 auto c = f.Get<TChain>(\"chain\"); \
-                 printf(\"time %lld files %d;\", (Long64_t)*t, c->GetListOfFiles()->GetEntries());",
+                 auto c = f.Get<TChain>(\"chain\"); auto v = f.Get<TCanvas>(\"canvas\"); \
+                 auto b = f.Get<TBtree>(\"btree\"); auto x = f.Get<RooRealVar>(\"x\"); \
+                 printf(\"time %lld files %d ww %u btree %d x %g;\", (Long64_t)*t, \
+                 c->GetListOfFiles()->GetEntries(), v->GetWw(), b->GetSize(), x->getVal());",
                 path.display()
             ))
             .output()
             .expect("run root");
         let stdout = String::from_utf8_lossy(&run.stdout);
-        assert!(stdout.contains("time 1234 files 2;"), "{stdout}");
+        assert!(
+            stdout.contains("time 1234 files 2 ww 296 btree 2 x 1.5;"),
+            "{stdout}"
+        );
     }
+}
+
+/// A tree whose user information holds an object of a built-in decoder's
+/// class (a `TChainElement`) is merged, and branches are added to it: its
+/// object is read to be written again without decoders, that object kept
+/// as it was. (`IfExists::Extend` writes a tree object of its own, without
+/// the user information, as it always did.)
+#[cfg(feature = "derive")]
+#[test]
+fn trees_holding_decoded_objects_are_merged_and_added_to() {
+    #[derive(rhizoid_io::Root)]
+    struct Added {
+        m: i32,
+    }
+    let info = |file: &File| {
+        let tree = file.get_dyn("info").expect("info");
+        let user = object(tree.get("fUserInfo").expect("fUserInfo"));
+        let items = list(user.get("fObjects").expect("items")).to_vec();
+        (tree.f64("fEntries").expect("entries"), items)
+    };
+    let source = File::open(fixture()).expect("open");
+    let (_, items) = info(&source);
+    assert_eq!(object(&items[0]).class(), "TChainElement");
+
+    let merged = temp("merged.root");
+    rhizoid_io::merge([fixture(), fixture()], &merged).expect("merge");
+    let (entries, again) = info(&File::open(&merged).expect("merged"));
+    assert_eq!((entries, again), (6.0, items.clone()));
+
+    let added = temp("added.root");
+    std::fs::copy(fixture(), &added).expect("copy");
+    rhizoid_io::update(&added, |f| {
+        let options =
+            rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::AddBranches);
+        let mut t = f.tree_with::<Added>("info", options)?;
+        for m in 0..3 {
+            t.fill(Added { m })?;
+        }
+        t.finish()
+    })
+    .expect("add a branch");
+    let file = File::open(&added).expect("added");
+    let (entries, again) = info(&file);
+    assert_eq!((entries, again), (3.0, items));
+    let m = file
+        .tree("info")
+        .expect("info")
+        .column::<i32>("m")
+        .expect("m")
+        .read(..);
+    assert_eq!(m.expect("read"), [0, 1, 2]);
 }
 
 /// A pad, described, with a `TQObject` base of no bytes that no decoder
@@ -431,6 +502,19 @@ fn pads_are_written_edited() {
     let back = again.get_dyn("pad").expect("pad");
     assert_eq!(text(&back, "fTitle"), "an edited pad");
     assert_eq!(back, pad);
+    if let Ok(root) = std::env::var("RHIZOID_ROOT") {
+        let run = std::process::Command::new(root)
+            .args(["-b", "-q", "-l", "-e"])
+            .arg(format!(
+                "TFile f(\"{}\"); auto p = f.Get<TPad>(\"pad\"); \
+                 printf(\"title %s;\", p->GetTitle());",
+                path.display()
+            ))
+            .output()
+            .expect("run root");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("title an edited pad;"), "{stdout}");
+    }
 }
 
 /// An object a decoder the reader registered read is not written either.
@@ -446,7 +530,7 @@ fn objects_of_registered_decoders_are_not_written() {
         .decoders(decoders)
         .open(fixture())
         .expect("open");
-    refused("time", &file.get_dyn("time").expect("time"));
+    refused("time", &file.get_dyn("time").expect("time"), "copy_from");
     // Read from a tree too.
     let decoders = Decoders::new().register("CsHit", |r| {
         let h = r.read_header()?;
@@ -459,7 +543,11 @@ fn objects_of_registered_decoders_are_not_written() {
         .expect("open");
     let tree = file.tree("t").expect("tree");
     let hits = values(&tree, "v.fHits");
-    refused("from a tree", object(&list(&list(&hits[0])[0])[0]));
+    refused(
+        "from a tree",
+        object(&list(&list(&hits[0])[0])[0]),
+        "copy_from",
+    );
 }
 
 // ---- KM3NeT -------------------------------------------------------------------

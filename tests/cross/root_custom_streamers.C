@@ -12,6 +12,7 @@
 #include <TBuffer.h>
 #include <TCanvas.h>
 #include <TChain.h>
+#include <TChainElement.h>
 #include <TFile.h>
 #include <THashTable.h>
 #include <TNamed.h>
@@ -153,4 +154,14 @@ void root_custom_streamers(const char *path)
       t.Fill();
    }
    t.Write();
+
+   // A plain tree whose user information is an object of a class with a
+   // hand-written streamer: merged and extended as it is.
+   TTree info("info", "a tree with user information");
+   Int_t n = 0;
+   info.Branch("n", &n, "n/I");
+   for (n = 0; n < 3; ++n)
+      info.Fill();
+   info.GetUserInfo()->Add(new TChainElement("t", "info.root"));
+   info.Write();
 }

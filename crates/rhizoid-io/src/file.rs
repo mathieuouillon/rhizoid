@@ -699,6 +699,12 @@ impl File {
         self.root().get_dyn(path)
     }
 
+    /// [`get_dyn`](Self::get_dyn) without decoders of hand-written
+    /// streamers; see [`Directory::get_dyn_undecoded`].
+    pub(crate) fn get_dyn_undecoded(&self, path: &str) -> Result<DynObject> {
+        self.root().get_dyn_undecoded(path)
+    }
+
     /// The class descriptions stored in the file.
     ///
     /// # Errors
@@ -1227,6 +1233,21 @@ impl Directory {
 
     /// What a key holds: an object, or an STL collection.
     fn value(&self, path: &str) -> Result<Value> {
+        self.value_with(path, true)
+    }
+
+    /// An object as [`get_dyn`](Self::get_dyn) reads it, but without
+    /// decoders of hand-written streamers: what they would read is kept
+    /// undecoded where its byte count allows, and is written back as it
+    /// was. How a tree object is read to be written again.
+    pub(crate) fn get_dyn_undecoded(&self, path: &str) -> Result<DynObject> {
+        match self.value_with(path, false)? {
+            Value::Object(object) => Ok(*object),
+            other => DynObject::from_stored(&other).context(Context::Key(self.full_path(path))),
+        }
+    }
+
+    fn value_with(&self, path: &str, decoders: bool) -> Result<Value> {
         let (dir, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (self.subdir(dir)?, name),
             None => (self.clone(), path),
@@ -1242,9 +1263,10 @@ impl Directory {
         let file = &dir.file;
         let data = file.read_object(key, &full)?;
         let set = file.streamer_set()?;
-        let decoders = file.decoders();
+        let registered = file.decoders();
         let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
-            .decoders(&decoders)
+            .decoders(&registered)
+            .using_decoders(decoders)
             .within(file.read_budget())
             .pid_offset(key.pid_offset);
         let mut r = RBuffer::new(&data, u32::from(key.key_len));

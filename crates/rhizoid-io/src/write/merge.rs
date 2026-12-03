@@ -329,7 +329,7 @@ impl Merge {
         key: &KeyHeader,
         at: usize,
     ) -> Result<DynObject> {
-        let mut tree = dir.get_dyn(&format!("{};{}", key.name, key.cycle))?;
+        let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
         let entries = tree.get("fEntries").and_then(Value::as_i64);
         let entries =
             entries.ok_or_else(|| Error::unsupported("a tree of an old version of ROOT"))?;

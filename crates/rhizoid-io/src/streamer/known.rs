@@ -96,16 +96,27 @@ fn tchain_element(r: &mut ObjectReader<'_>) -> Result<Value> {
 /// byte count is checked when the decoder returns, as `read_header`'s is.
 fn tbtree(r: &mut ObjectReader<'_>) -> Result<Value> {
     let at = r.r.position();
-    let count = r.read_u32()?;
-    let version = r.read_i16()?;
-    if count & 0x4000_0000 == 0 {
+    // Without a byte count, declined: nothing is read.
+    if r.r.peek_u32()? & 0x4000_0000 == 0 {
         return Err(Error::unsupported("a TBtree without a byte count"));
     }
-    // Its end, as `read_header` notes it: a failure past here keeps the
-    // object, as far as that.
+    let count = r.read_u32()?;
+    let version = r.read_i16()?;
+    // Its end, checked as `read_header` checks it, and noted as it notes
+    // it: a failure past here keeps the object, as far as that.
     let len = usize::try_from(count & !0x4000_0000).unwrap_or(usize::MAX);
-    if at == r.start {
-        r.first = at.checked_add(4).and_then(|a| a.checked_add(len));
+    let end = at.checked_add(4).and_then(|a| a.checked_add(len));
+    match end {
+        Some(end) if len >= 2 && end <= r.r.len() => {
+            if at == r.start {
+                r.first = Some(end);
+            }
+        }
+        _ => {
+            return Err(Error::malformed(format!(
+                "byte count {len} runs past the end of the object"
+            )));
+        }
     }
     let mut o = named(r, version);
     for name in [

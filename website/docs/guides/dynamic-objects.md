@@ -226,11 +226,13 @@ Objects a decoder read cannot be written, nor objects that hold one: what
 rhizoid would write is the file's description of their class, which is not what
 their streamer reads. Writing one is an `Unsupported` error; copy its key whole
 instead, with `copy_from`, `compact` or `merge`. Nor can an object built anew of
-a class a built-in decoder reads be written. `TQObject`, which streams as
-nothing, is no decoder's: the pads and canvases' parts that have it as a base
-are written, edited or not, as their descriptions say. Objects of a class you
-registered a decoder for that you build yourself are written as the file
-describes the class: not what its own streamer reads.
+a class a built-in decoder reads be written. `TQObject` streams as nothing and no
+decoder reads it, so a `TPad` (or a canvas's `TPad` part, taken out of it) is
+written as its description says, edited or not. An object you build of a class
+you registered a decoder for is written by the file's description of the class
+when it sits in an object read from that file (refused otherwise, for want of a
+description). That is not what its streamer reads, so neither ROOT nor your
+decoder reads it back.
 
 ## References
 
