@@ -263,11 +263,13 @@ fn compare_branch(
         let Some(ours) = column_leaves(&col) else {
             return Outcome::Unsupported("kept undecoded".to_owned());
         };
+        // The items are objects, which may hold packed floats: their
+        // tolerance, not the counts'.
         let why = match compare_leaves(
             &ours,
             &their_counts,
             values,
-            tol,
+            tol.max(1e-6),
             over_read,
             Some(&per_entry),
         ) {

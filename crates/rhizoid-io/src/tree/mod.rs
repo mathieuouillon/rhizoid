@@ -2666,12 +2666,17 @@ fn empty_first(column: Column, n: usize) -> Result<Column> {
 /// The baskets of a branch of so many entries: those on disk, then those
 /// the tree object holds.
 fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
-    let written = usize::try_from(count(obj, "fWriteBasket")?).unwrap_or(usize::MAX);
     let (bytes, starts, seeks) = (
         i64_array(obj, "fBasketBytes")?,
         i64_array(obj, "fBasketEntry")?,
         i64_array(obj, "fBasketSeek")?,
     );
+    // Those on disk are the first `fWriteBasket`, up to the first with no
+    // position: a tree kept in memory and saved whole has its baskets, all
+    // of them, in the tree object (uproot's `_num_normal_baskets`).
+    let written = usize::try_from(count(obj, "fWriteBasket")?)
+        .unwrap_or(usize::MAX)
+        .min(seeks.iter().position(|&s| s == 0).unwrap_or(usize::MAX));
     let mut baskets = Vec::with_capacity(written.min(bytes.len()));
     for i in 0..written {
         let field = |v: &[i64], what: &str| -> Result<u64> {
@@ -2709,8 +2714,13 @@ fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
         });
     }
     // Baskets not yet written when the tree was saved live in the
-    // tree object; they hold the entries after the written ones.
+    // tree object; they hold the entries after the written ones. When
+    // those cover every entry, what the tree object holds is not read, as
+    // uproot does not: some writers leave baskets there that do not decode.
     let mut covered = baskets.last().map_or(0, |b| b.entries.end);
+    if covered >= entries {
+        return Ok(baskets);
+    }
     for item in stored::items(obj, "fBaskets") {
         if let Value::Opaque { class, bytes } = item
             && class == "TBasket"
@@ -3017,16 +3027,37 @@ mod tests {
 
     /// The entries of the baskets a branch lists.
     fn refs(entries: u64, starts: &[i64], written: i32, kept: usize) -> Result<Vec<Range<u64>>> {
+        let embedded = basket::tests::embedded(4, &[0; 12], None);
+        refs_at(
+            entries,
+            starts,
+            &vec![1000; starts.len()],
+            written,
+            kept,
+            embedded,
+        )
+    }
+
+    /// As [`refs`], with the baskets' positions and what the tree object
+    /// holds of each it keeps.
+    fn refs_at(
+        entries: u64,
+        starts: &[i64],
+        seeks: &[i64],
+        written: i32,
+        kept: usize,
+        embedded: Vec<u8>,
+    ) -> Result<Vec<Range<u64>>> {
         let n = starts.len();
         let basket = Value::Opaque {
             class: "TBasket".to_owned(),
-            bytes: basket::tests::embedded(4, &[0; 12], None),
+            bytes: embedded,
         };
         let branch = DynObject::new("TBranch")
             .with("fWriteBasket", written)
             .with("fBasketBytes", Scalars::I32(vec![100; n]))
             .with("fBasketEntry", Scalars::I64(starts.to_vec()))
-            .with("fBasketSeek", Scalars::I64(vec![1000; n]))
+            .with("fBasketSeek", Scalars::I64(seeks.to_vec()))
             .with(
                 "fBaskets",
                 Value::Object(Box::new(stored::obj_array(0, vec![basket; kept]))),
@@ -3057,6 +3088,29 @@ mod tests {
             let e = refs(9, starts, 3, 0).expect_err("baskets");
             assert_eq!(e.kind(), ErrorKind::Malformed, "{starts:?}: {e}");
         }
+    }
+
+    /// A tree kept in memory, then saved: `fWriteBasket` counts baskets
+    /// that have no position, all in the tree object (uproot-issue187,
+    /// issue232, issue60).
+    #[test]
+    fn baskets_of_no_position_are_in_the_tree_object() {
+        let embedded = || basket::tests::embedded(4, &[0; 12], None);
+        let ok = |seeks: &[i64], written, kept| {
+            refs_at(9, &[0, 3, 6], seeks, written, kept, embedded()).expect("baskets")
+        };
+        assert_eq!(ok(&[0, 0, 0], 2, 3), [0..3, 3..6, 6..9]);
+        assert_eq!(ok(&[1000, 0, 0], 2, 2), [0..3, 3..6, 6..9]);
+        assert_eq!(ok(&[1000, 2000, 0], 2, 1), [0..3, 3..6, 6..9]);
+    }
+
+    /// Baskets on disk that hold every entry: what the tree object holds
+    /// is not decoded (uproot-issue413 has baskets there that do not).
+    #[test]
+    fn baskets_kept_besides_all_entries_are_not_read() {
+        let got = refs_at(9, &[0, 9], &[1000, 0], 1, 1, vec![0xff; 7]).expect("baskets");
+        assert_eq!(got, [Range { start: 0, end: 9 }]);
+        assert!(refs_at(12, &[0, 9], &[1000, 0], 1, 1, vec![0xff; 7]).is_err());
     }
 
     /// A collection stored element by element: none in an empty entry, which

@@ -162,6 +162,17 @@ pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
     let key_len = usize::from(key.key_len);
     let fields = Fields::decode(&mut cursor, key_len)?;
     let nbytes = usize::try_from(key.nbytes).map_err(|_| Error::malformed("Nbytes"))?;
+    // A basket of no entries, flushed as its key alone.
+    if nbytes == key_len && fields.entries == 0 {
+        return Ok(Basket {
+            data: Bytes::new(),
+            offsets: None,
+            entries: 0,
+            entry_size: fields.entry_size,
+            uncompressed: 0,
+            key_len,
+        });
+    }
     if nbytes <= key_len {
         return Err(Error::unsupported(
             "baskets embedded in the tree object are not supported yet",
@@ -462,10 +473,20 @@ pub(super) mod tests {
             decode(&r, 11).expect_err("too large").kind(),
             ErrorKind::LimitExceeded
         );
-        // A record of its key alone is a basket kept in the tree object.
+    }
+
+    /// A record of its key alone is a basket of no entries (uproot-issue-750
+    /// has one in the middle of each branch); with entries, it is not one
+    /// that can be read.
+    #[test]
+    fn a_key_alone_is_a_basket_of_no_entries() {
         let alone = key(4, 0, 0, small(key_len(4)), 0);
+        let b = decode(&alone, 1 << 20).expect("empty");
+        assert_eq!((b.entries, b.data.len(), &b.offsets), (0, 0, &None));
+        assert_eq!(b.key_len, key_len(4));
+        let claims = key(4, 2, 0, small(key_len(4)), 0);
         assert_eq!(
-            decode(&alone, 1 << 20).expect_err("embedded").kind(),
+            decode(&claims, 1 << 20).expect_err("entries").kind(),
             ErrorKind::Unsupported
         );
     }
