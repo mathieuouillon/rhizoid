@@ -2678,22 +2678,14 @@ fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
     let written = usize::try_from(count(obj, "fWriteBasket")?)
         .unwrap_or(usize::MAX)
         .min(seeks.iter().position(|&s| s == 0).unwrap_or(usize::MAX));
-    // The tree object's baskets, by basket number (`TBranch::GetBasket`),
-    // empty slots included.
-    let lower = obj
-        .get("fBaskets")
-        .and_then(Value::as_object)
-        .and_then(|l| l.get("fLowerBound"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    // The tree object's baskets, by basket number, empty slots included:
+    // `TBranch::GetBasket` takes `fBaskets.UncheckedAt(n)`, the n-th slot
+    // whatever the array's lower bound.
     let kept: Vec<(usize, &[u8])> = stored::items(obj, "fBaskets")
         .iter()
         .enumerate()
-        .filter_map(|(at, item)| match item {
-            Value::Opaque { class, bytes } if class == "TBasket" => {
-                let slot = i64::try_from(at).ok()?.checked_add(lower)?;
-                Some((usize::try_from(slot).ok()?, bytes.as_slice()))
-            }
+        .filter_map(|(slot, item)| match item {
+            Value::Opaque { class, bytes } if class == "TBasket" => Some((slot, bytes.as_slice())),
             _ => None,
         })
         .collect();
@@ -2731,16 +2723,22 @@ fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
         });
     }
     // Those of the tree object after the ones on disk, each from where
-    // `fBasketEntry` says it starts. One that starts past the last entry is
-    // not decoded: some writers leave baskets there that do not
-    // (uproot-issue413), and it holds none of them.
+    // `fBasketEntry` says it starts (or where the one before ends, if it
+    // says nothing of it, or less). One that starts at or past the last
+    // entry is not decoded: some writers leave baskets there that do not
+    // (uproot-issue413), and it holds none of them. One that starts after
+    // the one before ends would leave entries in no basket.
     let mut covered = baskets.last().map_or(0, |b| b.entries.end);
     for &(slot, bytes) in kept.iter().filter(|&&(slot, _)| slot >= written) {
-        let first = start_of(slot)
-            .filter(|&s| s >= covered && s <= entries)
-            .unwrap_or(covered);
+        let first = start_of(slot).filter(|&s| s >= covered).unwrap_or(covered);
         if first >= entries {
             continue;
+        }
+        if first > covered {
+            return Err(Error::malformed(format!(
+                "basket {slot}, kept in the tree object, starts at entry {first}: entries \
+                 {covered}..{first} are in no basket"
+            )));
         }
         let b = basket::decode_embedded(bytes)?;
         let n = u64::try_from(b.entries).unwrap_or(0);
@@ -3144,6 +3142,18 @@ mod tests {
         let starts = [0, 3, 6, 6];
         let got = refs_at(9, &starts, &[1000, 0, 0, 0], 1, &[1, 3], &embedded).expect("baskets");
         assert_eq!(got, [0..3, 3..6, 6..9]);
+        // One that starts past the entries is not read, not put after the
+        // one before.
+        let seeks = [1000, 0, 0];
+        let got = refs_at(9, &[0, 3, 12], &seeks, 1, &[1, 2], &embedded).expect("baskets");
+        assert_eq!(got, [0..3, 3..6]);
+        // One that starts after the one before ends leaves a gap.
+        let e = refs_at(9, &[0, 3, 7], &seeks, 1, &[1, 2], &embedded).expect_err("a gap");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert!(
+            e.to_string().contains("entries 6..7 are in no basket"),
+            "{e}"
+        );
     }
 
     /// The last basket on disk, a key alone, holds no entry when the next,

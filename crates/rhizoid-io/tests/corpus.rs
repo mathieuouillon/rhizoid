@@ -284,8 +284,10 @@ fn compare_branch(
         };
         // The items are objects, which may hold packed floats, read by
         // ROOT's formulas where uproot approximates them: close, reported.
-        if compare(tol.max(1e-6)).is_ok() {
-            return Outcome::Close;
+        match compare(tol.max(1e-6)) {
+            Ok(true) => return Outcome::Close,
+            Ok(false) => return Outcome::Loose,
+            Err(_) => {}
         }
         let counts_match = tree
             .read(b.name(), entries)
