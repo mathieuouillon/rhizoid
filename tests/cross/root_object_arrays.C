@@ -11,21 +11,42 @@
 #include <TLorentzVector.h>
 #include <TNamed.h>
 #include <TObject.h>
+#include <TString.h>
 #include <TTree.h>
+
+#include <vector>
+
+// An item of collections in arrays: streamed member by member.
+struct ArrayHit {
+   Int_t fId = 0;
+   Float_t fE = 0;
+   ClassDef(ArrayHit, 1)
+};
 
 class ArrayJet : public TObject {
 public:
    Float_t fPT = 0;
    TLorentzVector fP4[3];
    TNamed fTags[2];
+   TString fLabels[2];
+   std::vector<ArrayHit> fHits[2];
    ClassDef(ArrayJet, 1)
 };
 
+#ifdef __ROOTCLING__
+#pragma link C++ class ArrayHit+;
+#pragma link C++ class ArrayJet+;
+#pragma link C++ class std::vector<ArrayHit>+;
+#endif
+
 // Entry e has e % 4 jets; jet j of entry e: fPT = 10e + j, fP4[k] =
-// (e, j, k, 100e + 10j + k), fTags[k] named "e.j.k", titled "t".
+// (e, j, k, 100e + 10j + k), fTags[k] named "e.j.k", titled "t<k>",
+// fLabels[k] "L<e>.<j>.<k>", fHits[k] k hits of fId 100e + 10j + h and
+// fE = k + h / 2.
 void root_object_arrays(const char *path)
 {
    TFile f(path, "RECREATE");
+   f.SetBit(TFile::kReproducible);
    TTree t("t", "fixed arrays of objects in a split TClonesArray");
    auto *jets = new TClonesArray("ArrayJet");
    t.Branch("jets", &jets, 32000, 99);
@@ -38,7 +59,15 @@ void root_object_arrays(const char *path)
             jet->fP4[k].SetPxPyPzE(e, j, k, 100 * e + 10 * j + k);
          for (int k = 0; k < 2; ++k) {
             jet->fTags[k].SetName(Form("%d.%d.%d", e, j, k));
-            jet->fTags[k].SetTitle("t");
+            jet->fTags[k].SetTitle(Form("t%d", k));
+            jet->fLabels[k] = Form("L%d.%d.%d", e, j, k);
+            jet->fHits[k].clear();
+            for (int h = 0; h < k; ++h) {
+               ArrayHit hit;
+               hit.fId = 100 * e + 10 * j + h;
+               hit.fE = k + h / 2.f;
+               jet->fHits[k].push_back(hit);
+            }
          }
       }
       t.Fill();

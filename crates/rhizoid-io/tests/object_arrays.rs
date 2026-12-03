@@ -69,6 +69,66 @@ fn arrays_of_objects_in_split_collections_read() {
                 .map(|t| object(t).str("fName").expect("fName"))
                 .collect();
             assert_eq!(names, [format!("{e}.{j}.0"), format!("{e}.{j}.1")]);
+            let titles: Vec<&str> = list(jet)
+                .iter()
+                .map(|t| object(t).str("fTitle").expect("fTitle"))
+                .collect();
+            assert_eq!(titles, ["t0", "t1"]);
+        }
+    }
+
+    // Strings: one header around those of all the jets, as for `TNamed`s.
+    let labels = tree
+        .column::<Value>("jets.fLabels[2]")
+        .expect("fLabels")
+        .read(..)
+        .expect("fLabels");
+    for (e, entry) in labels.iter().enumerate() {
+        let entry = list(entry);
+        assert_eq!(entry.len(), jets(e), "entry {e}");
+        for (j, jet) in entry.iter().enumerate() {
+            let got: Vec<&str> = list(jet).iter().filter_map(Value::as_str).collect();
+            assert_eq!(got, [format!("L{e}.{j}.0"), format!("L{e}.{j}.1")]);
+        }
+    }
+}
+
+/// Arrays of collections of a class, member by member: one header and one
+/// version of the class for all the jets of an entry, then each
+/// collection's size and members.
+#[test]
+fn arrays_of_member_wise_collections_in_split_collections_read() {
+    let tree = file().tree("t").expect("tree");
+    let hits = tree
+        .column::<Value>("jets.fHits[2]")
+        .expect("fHits")
+        .read(..)
+        .expect("fHits");
+    for (e, entry) in hits.iter().enumerate() {
+        let entry = list(entry);
+        assert_eq!(entry.len(), jets(e), "entry {e}");
+        for (j, jet) in entry.iter().enumerate() {
+            let slots = list(jet);
+            assert_eq!(slots.len(), 2, "{e} {j}");
+            for (k, slot) in slots.iter().enumerate() {
+                let got: Vec<(i64, f64)> = list(slot)
+                    .iter()
+                    .map(|h| {
+                        let h = object(h);
+                        let id = h.get("fId").and_then(Value::as_i64).expect("fId");
+                        (id, h.f64("fE").expect("fE"))
+                    })
+                    .collect();
+                let want: Vec<(i64, f64)> = (0..k)
+                    .map(|h| {
+                        let id = i64::try_from(100 * e + 10 * j + h).expect("small");
+                        #[expect(clippy::cast_precision_loss, reason = "small numbers")]
+                        let energy = k as f64 + h as f64 / 2.0;
+                        (id, energy)
+                    })
+                    .collect();
+                assert_eq!(got, want, "{e} {j} {k}");
+            }
         }
     }
 }
