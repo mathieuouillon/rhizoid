@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// A body a `PUT` stored, and the `Authorization` it came with.
@@ -20,9 +20,13 @@ pub(crate) type Put = (Vec<u8>, Option<String>);
 pub(crate) struct Behaviour {
     /// Answer multi-range requests with `multipart/byteranges` (else `200`).
     pub(crate) multipart: AtomicBool,
-    /// Answer multi-range requests with `501`, as raw.githubusercontent.com
-    /// does.
-    pub(crate) multirange_501: AtomicBool,
+    /// Refuse multi-range requests with this status (`501`, as
+    /// raw.githubusercontent.com does, `416`, `400`); 0 serves them.
+    pub(crate) refuse_multi_range: AtomicU16,
+    /// Multi-range requests refused.
+    pub(crate) multi_range_refused: AtomicU64,
+    /// Answer the next N range requests with `501`.
+    pub(crate) not_implemented_next: AtomicUsize,
     /// Ignore every `Range` header (answer `200` with the whole file).
     pub(crate) ignore_ranges: AtomicBool,
     /// Answer `HEAD` with `405`.
@@ -235,7 +239,18 @@ fn serve(
         let slice = |(a, e): (u64, u64)| {
             &data[usize::try_from(a).expect("small")..=usize::try_from(e).expect("small")]
         };
-        if ranges.len() > 1 && b.multirange_501.load(Ordering::Relaxed) {
+        let refuse = b.refuse_multi_range.load(Ordering::Relaxed);
+        if ranges.len() > 1 && refuse != 0 {
+            b.multi_range_refused.fetch_add(1, Ordering::Relaxed);
+            let status = match refuse {
+                501 => "501 Not Implemented",
+                416 => "416 Range Not Satisfiable",
+                _ => "400 Bad Request",
+            };
+            respond(&mut out, status, &[], b"")?;
+            continue;
+        }
+        if take(&b.not_implemented_next) {
             respond(&mut out, "501 Not Implemented", &[], b"")?;
             continue;
         }

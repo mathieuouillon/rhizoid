@@ -54,10 +54,13 @@ Reading:
 - An `RNTuple` page or envelope larger than a key, which ROOT writes in
   several keys, was refused, or, a page without a checksum, read wrong. It
   reads.
-- A file over HTTP from a server that answers a request for several byte
-  ranges with `501` (raw.githubusercontent.com) failed after retries. The
-  source reads one range at a time from it, as from a server that answers
-  `200`.
+- A file over HTTP from a server that refuses a request for several byte
+  ranges with `501` (raw.githubusercontent.com), `416` or `400` failed
+  after retries. The source reads one range at a time from it, as from a
+  server that answers `200`. Once refused, the rest of a read went on in
+  multi-range requests, each answered with the whole file by a server that
+  answers `200`; they go as single ranges. A `501` to one range is no
+  longer retried.
 
 Writing:
 

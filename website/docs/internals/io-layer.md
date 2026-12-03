@@ -45,7 +45,10 @@ test measures the over-read on a tree made for this.
 
 Multi-range requests (`Range: bytes=a-b,c-d`) are tried first, answered by
 `multipart/byteranges`. Servers differ, so the answer decides: a 200 means the server
-ignored it, the body is dropped unread, and single ranges are used from then on. Every
+ignored it, the body is dropped unread, and single ranges are used from then on; a 501,
+416 or 400 means it refused it, with the same outcome. Ranges are checked against the
+file's length before sending, so a 416 there is no range past the end. A 501 to a single
+range is not retried. Every
 part's `Content-Range` is checked, and parts may come in any order.
 
 ## XRootD
