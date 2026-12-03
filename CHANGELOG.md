@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- A fixed array of collections of a class in an object
+  (`std::vector<Hit> fX[2]`), which ROOT streams member by member, was
+  read as streamed object by object and refused. It reads.
 - A fixed array of objects in the elements of a split `TClonesArray`
   (Delphes's `Jet.TrimmedP4[5]`, `TLorentzVector[5]`; `TNamed fX[2]`) was
   refused. It reads, a list of arrays per entry.

@@ -1434,9 +1434,18 @@ impl<'s> Decoder<'s> {
         let h = if framed { Some(read_header(r)?) } else { None };
         let len = usize::try_from(len).map_err(|_| Error::malformed("array too long"))?;
         let mut items = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
+        // Collections of a class streamed member by member: the one header
+        // says so, and the class of their items follows it once.
+        let member_wise = match (&h, item) {
+            (Some(h), item) => self.member_wise_items(r, h.version, item)?,
+            (None, _) => None,
+        };
         for _ in 0..len {
             self.spend(r, size_of::<Value>())?;
-            items.push(self.array_item(r, el, item)?);
+            items.push(match &member_wise {
+                Some(class) => self.items(r, class)?,
+                None => self.array_item(r, el, item)?,
+            });
         }
         if let Some(h) = h {
             frame::finish(
@@ -2406,6 +2415,75 @@ mod tests {
             matches!(inner, Some(CppType::Scalar(Scalar::I32))),
             "{parsed:?}"
         );
+    }
+
+    /// A fixed array of collections of a class in an object, member by
+    /// member: one header that says so, the items' version once, then each
+    /// collection's size and members; object by object, each collection's
+    /// size and items.
+    #[test]
+    fn arrays_of_member_wise_collections_read() {
+        let item = StreamerInfo::new_class(
+            9,
+            "Item",
+            1,
+            vec![StreamerElement::new_scalar("fX", Scalar::I32)],
+            |_, _| None,
+        );
+        let holder = StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![StreamerElement::new_stl_array("v", "vector<Item>", 2)],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![item, holder]);
+        let framed = |version: u16, body: &[u8]| {
+            let mut b = (0x4000_0002_u32 + u32::try_from(body.len()).expect("short"))
+                .to_be_bytes()
+                .to_vec();
+            b.extend_from_slice(&version.to_be_bytes());
+            b.extend_from_slice(body);
+            b
+        };
+        let ints = |xs: &[i32]| xs.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        // Member-wise: Item version 1, [7], [8, 9].
+        let mut body = 1_u16.to_be_bytes().to_vec();
+        body.extend(ints(&[1, 7, 2, 8, 9]));
+        let member_wise = framed(1, &framed(0x400a, &body));
+        // Object-wise: each Item behind its header.
+        let mut body = ints(&[1]);
+        body.extend(framed(1, &ints(&[7])));
+        body.extend(ints(&[2]));
+        body.extend(framed(1, &ints(&[8])));
+        body.extend(framed(1, &ints(&[9])));
+        let object_wise = framed(1, &framed(10, &body));
+        for bytes in [member_wise, object_wise] {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(&bytes, 0);
+            let o = d.object_value(&mut r, "Holder").expect("holder");
+            assert_eq!(r.remaining(), 0);
+            let o = o.as_object().expect("object");
+            let xs: Vec<Vec<i64>> = o
+                .get("v")
+                .and_then(Value::as_list)
+                .expect("v")
+                .iter()
+                .map(|slot| {
+                    slot.as_list()
+                        .expect("slot")
+                        .iter()
+                        .map(|i| {
+                            i.as_object()
+                                .and_then(|i| i.get("fX"))
+                                .and_then(Value::as_i64)
+                                .expect("fX")
+                        })
+                        .collect()
+                })
+                .collect();
+            assert_eq!(xs, [vec![7], vec![8, 9]]);
+        }
     }
 
     /// What values take: their own size, the names of their classes and
