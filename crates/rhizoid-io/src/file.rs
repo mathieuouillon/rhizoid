@@ -982,9 +982,10 @@ fn read_keys(
 
 /// Rebuilds the root directory's keys by walking the records, as ROOT's
 /// `TFile::Recover` does: every record whose parent is the root directory,
-/// except bookkeeping records. A record named `StreamerInfo` is not a key
+/// except bookkeeping records (the key list and the free segments, of class
+/// `TFile`, baskets, blobs). A `TList` named `StreamerInfo` is not a key
 /// but the class descriptions: the last one found is returned apart, to
-/// read them from.
+/// read them from, whatever the header said.
 fn recover(
     source: &dyn ReadAt,
     header: &FileHeader,
@@ -1003,8 +1004,8 @@ fn recover(
             if let Step::Record(k) = s
                 && k.seek_pdir == root.seek_dir
                 && k.seek_key != root.seek_keys
-                && k.seek_key != header.seek_info
                 && k.seek_key != header.seek_free
+                && !k.class_name.contains("TFile")
                 && k.class_name != "TBasket"
                 && k.class_name != "RBlob"
             {
