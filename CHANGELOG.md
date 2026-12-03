@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- Files written by Geant4's g4tools were refused: their `StreamerInfo`
+  list, a `TList` of version 4, has an option after each entry, and their
+  trees, of ROOT 3's layout, count in doubles. They read.
 - The split `fBits` of an object a `TRef` refers to, which ROOT follows
   with the object's process ID, was refused (`24 bytes for 4 values`). It
   reads, in split objects as it did in split collections.

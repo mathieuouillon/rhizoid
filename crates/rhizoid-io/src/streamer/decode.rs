@@ -1647,8 +1647,8 @@ impl<'s> Decoder<'s> {
         for _ in 0..n {
             self.spend(r, 2 * size_of::<Value>())?;
             items.push(self.object_any(r)?);
-            if !is_array && h.version > 4 {
-                options.push(Value::String(r.read_string()?));
+            if !is_array && let Some(option) = read_link_option(r, h.version)? {
+                options.push(Value::String(option));
             }
         }
         frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
@@ -1681,6 +1681,22 @@ fn list_header(r: &mut RBuffer<'_>, class: &str) -> Result<(Header, DynObject, S
         String::new()
     };
     Ok((h, obj, name))
+}
+
+/// The option a `TList` (and `THashList`) writes after each entry, from
+/// version 4 on; its long form, byte 255 then a 32-bit length, from version
+/// 5 (`TList::Streamer`). Geant4's g4tools writes version 4.
+pub(crate) fn read_link_option(r: &mut RBuffer<'_>, version: i16) -> Result<Option<String>> {
+    match version {
+        ..=3 => Ok(None),
+        4 => {
+            let n = r.read_u8()?;
+            Ok(Some(
+                String::from_utf8_lossy(r.take(usize::from(n))?).into_owned(),
+            ))
+        }
+        _ => r.read_string().map(Some),
+    }
 }
 
 /// A `TObject`, as a base.
@@ -2133,6 +2149,29 @@ fn triangle(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `TList`'s link option: none before version 4; a byte of length
+    /// (255 a length like another) in version 4; 255 then a 32-bit length
+    /// from version 5.
+    #[test]
+    fn link_options_by_version() {
+        let read = |bytes: &[u8], version| {
+            let mut r = RBuffer::new(bytes, 0);
+            let option = read_link_option(&mut r, version).expect("option");
+            (option, r.position())
+        };
+        let short = [2, b'o', b'k', 9];
+        assert_eq!(read(&short, 3), (None, 0));
+        assert_eq!(read(&short, 4), (Some("ok".to_owned()), 3));
+        assert_eq!(read(&short, 5), (Some("ok".to_owned()), 3));
+        let mut long = vec![255];
+        long.extend_from_slice(&3_u32.to_be_bytes());
+        long.extend_from_slice(b"abc");
+        long.resize(300, b'x');
+        let (v4, at) = read(&long, 4);
+        assert_eq!((v4.map(|s| s.len()), at), (Some(255), 256));
+        assert_eq!(read(&long, 5), (Some("abc".to_owned()), 8));
+    }
 
     #[test]
     fn templates_split_at_the_top_level() {

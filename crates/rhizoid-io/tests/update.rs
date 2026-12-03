@@ -899,3 +899,39 @@ fn root_reads_extended_trees_and_new_classes() {
         "{stdout}{stderr}"
     );
 }
+
+/// A tree of ROOT 3's layout (`TTree` version 5, counts in doubles), as
+/// Geant4's g4tools writes it (scikit-hep-testdata's
+/// `uproot-issue-250.root`, in `RHIZOID_CORPUS`, else skipped), is read,
+/// and neither extended nor added to: as `merge`, update mode refuses it.
+#[test]
+fn trees_of_root_3_are_not_extended() {
+    use rhizoid_io::columnar::{FieldType, Scalar};
+    let Some(source) = std::env::var_os("RHIZOID_CORPUS")
+        .map(|d| Path::new(&d).join("uproot-issue-250.root"))
+        .filter(|p| p.exists())
+    else {
+        return;
+    };
+    let path = std::env::temp_dir().join(format!("rhizoid-root3-{}.root", std::process::id()));
+    std::fs::copy(&source, &path).expect("copy");
+    let columns: Vec<(&str, FieldType)> = ["Eabs", "Egap", "Labs", "Lgap"]
+        .into_iter()
+        .map(|n| (n, FieldType::Scalar(Scalar::F64)))
+        .collect();
+    for how in [
+        rhizoid_io::IfExists::Extend,
+        rhizoid_io::IfExists::AddBranches,
+    ] {
+        let e = rhizoid_io::update(&path, |f| {
+            let t = f.tree_columns_with("B4", &columns, TreeOptions::new().if_exists(how))?;
+            t.finish()
+        })
+        .expect_err("an old tree");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert!(e.to_string().contains("old version of ROOT"), "{e}");
+    }
+    let tree = File::open(&path).expect("open").tree("B4").expect("B4");
+    assert_eq!(tree.len(), 1000);
+    std::fs::remove_file(&path).ok();
+}

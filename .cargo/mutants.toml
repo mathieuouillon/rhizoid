@@ -84,15 +84,11 @@ exclude_re = [
     "basket\\.rs:\\d+:\\d+: replace > with < in decode$",
     "replace > with >= in decode_embedded",
     # Class versions older than any ROOT 5 file (TStreamerElement 2,
-    # TList 4, TObjArray 2): no file to test them with.
+    # TList 3, TObjArray 2): no file to test them with.
     "replace match guard (outer|self)\\.version > 2 with true in StreamerElement::(decode|encode)",
     "replace > with >= in StreamerElement::(decode|encode)",
     "replace > with >= in Decoder<'s>::(collection|map)",
     "replace > with >= in StreamerInfo::decode",
-    "replace > with >= in decode_list",
-    # Differs only for a TList of version 4 or less, or a TObjArray past
-    # version 3: none exists.
-    "replace && with \\|\\| in Decoder<'s>::collection",
     # ROOT clears the mantissa's bit `nbits` wherever it packs a float
     # (`TBufferFile.cxx`, checked in 6.42): whether the mask keeps it changes
     # nothing on data ROOT wrote.
