@@ -46,9 +46,9 @@ All notable changes, per release.
 
 Reading:
 
-- Files written by Geant4's g4tools are read: their `StreamerInfo` list (a
-  `TList` of version 4, whose entries have options too) no longer fails,
-  and their trees, of ROOT 3's layout (counts as doubles), open.
+- Files written by Geant4's g4tools were refused: their `StreamerInfo`
+  list, a `TList` of version 4, has an option after each entry, and their
+  trees, of ROOT 3's layout, count in doubles. They read.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

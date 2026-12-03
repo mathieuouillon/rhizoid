@@ -1523,7 +1523,16 @@ fn existing_tree(
         return Ok(None);
     }
     let path = file.path(dir, &format!("{};{}", key.name, key.cycle));
-    Ok(Some((key.clone(), reader.get_dyn(&path)?)))
+    let tree = reader.get_dyn(&path)?;
+    // ROOT 3's layout (and g4tools'): counts in doubles, and branches of
+    // another version. As `merge` does, it is read, not continued.
+    if tree.get("fEntries").and_then(Value::as_i64).is_none() {
+        return Err(Error::unsupported(format!(
+            "tree `{path}` is of an old version of ROOT (its counts are doubles): \
+             it can be read, not extended or added to"
+        )));
+    }
+    Ok(Some((key.clone(), tree)))
 }
 
 /// Writes rows of `R` to a `TTree`, from
