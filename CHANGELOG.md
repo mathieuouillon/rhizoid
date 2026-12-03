@@ -46,6 +46,12 @@ All notable changes, per release.
 
 Reading:
 
+- Arrays counted by a member of pointers (`T** fX //[fN]`, as
+  `TPie::fPieSlices`) are read each pointer behind its class tag, and of
+  strings (`TString* fX //[fN]`, as ROOT 5's `TFormula::fNames`) each a
+  string, as ROOT streams them, and written so; `TPie` and ROOT 5's `TF1`
+  read. A pointer to the key's own object (a slice's `fPie`) is no longer
+  read as null.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

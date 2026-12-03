@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Context, Error, Result};
 
-use super::decode::{is_not_writable, split_args, split_template, tarray_scalar};
+use super::decode::{LoopItems, is_not_writable, split_args, split_template, tarray_scalar};
 use super::frame::{
     ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
     write_tagged, write_tobject,
@@ -46,6 +46,11 @@ pub(crate) fn is_shared(class: &str) -> bool {
 /// its bytes: a branch of a split collection refers to its counter, its
 /// parent, through `fBranchCount`.
 pub(crate) const REFERENCE: &str = "@reference:";
+/// The bytes of a [`REFERENCE`] to the key's own object, which ROOT maps
+/// first, at 1 (`TKey`'s `MapObject`): a slice of a `TPie` to its pie.
+pub(crate) const KEY_OBJECT: &[u8] = b"\0key";
+/// Where the key's object is in the map of its buffer.
+pub(crate) const KEY_OBJECT_TAG: u32 = 1;
 
 /// Encodes the objects of one key.
 /// What writing one object used.
@@ -502,7 +507,25 @@ impl<'s> Encoder<'s> {
                     )));
                 }
                 let start = begin_object(w, STL_VERSION);
+                let items = LoopItems::of(el);
                 for object in objects {
+                    match (items, object) {
+                        (LoopItems::Pointers, v) => {
+                            self.pointer(w, Some(v))?;
+                            continue;
+                        }
+                        (LoopItems::Strings, Value::String(s)) => {
+                            w.write_string(s)?;
+                            continue;
+                        }
+                        (LoopItems::Strings, v) => {
+                            return Err(Error::invalid_input(format!(
+                                "expected a string, found {}",
+                                v.type_name()
+                            )));
+                        }
+                        (LoopItems::Objects, _) => {}
+                    }
                     let Value::Object(object) = object else {
                         return Err(Error::invalid_input(format!(
                             "expected an object, found {}",
@@ -796,6 +819,12 @@ impl<'s> Encoder<'s> {
                 self.positions.entry(id.clone()).or_insert(at);
                 write_tagged(w, self, o.class(), |w, me| me.object(w, o, &[]))?;
                 self.shared.entry(id).or_default().push((at, (**o).clone()));
+                Ok(())
+            }
+            Some(Value::Opaque { class, bytes })
+                if class.starts_with(REFERENCE) && bytes == KEY_OBJECT =>
+            {
+                w.write_u32(KEY_OBJECT_TAG);
                 Ok(())
             }
             Some(Value::Opaque { class, bytes }) if class.starts_with(REFERENCE) => {
