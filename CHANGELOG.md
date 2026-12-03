@@ -31,6 +31,11 @@ All notable changes, per release.
 
 ### Performance
 
+- Objects decoded without a Rust model take less memory: those of a class
+  share its name and their members' names, and objects read member by
+  member have room for just their parts. A member-wise
+  `vector<AnalysisTree::Particle>` of 94 MB peaks at 1.7 GB, down from
+  4.7 GB.
 - Compressed `RNTuple` columns of numbers read in about 80 % of the time
   they took: a zlib page is inflated in one call, without zlib's Adler-32
   when the page's own checksum vouches for it, and 8-byte columns are put

@@ -401,7 +401,9 @@ impl Column {
                 let mut objects: Vec<DynObject> =
                     (0..n).map(|_| DynObject::new(name.as_str())).collect();
                 for (field, column) in fields {
-                    budget(n.saturating_mul(size_of::<(String, Value)>() + field.len()))?;
+                    budget(
+                        n.saturating_mul(size_of::<(std::sync::Arc<str>, Value)>() + field.len()),
+                    )?;
                     for (object, value) in objects.iter_mut().zip(column.into_values(budget)?) {
                         match value {
                             Value::Object(base) if field.starts_with(":_") => {

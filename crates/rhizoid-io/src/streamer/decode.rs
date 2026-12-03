@@ -53,7 +53,7 @@ pub(crate) fn weight(v: &Value) -> Weight {
         }
         for (name, v) in o.own_members() {
             add(&mut w, weight(v), 1);
-            w.bytes = w.bytes.saturating_add(name.len() + size_of::<String>());
+            w.bytes = w.bytes.saturating_add(name.len() + size_of::<Arc<str>>());
         }
         w
     }
@@ -101,7 +101,7 @@ fn pair_cost(class: &str) -> usize {
     size_of::<Value>()
         + size_of::<DynObject>()
         + class.len()
-        + 2 * size_of::<(String, Value)>()
+        + 2 * size_of::<(Arc<str>, Value)>()
         + "first".len()
         + "second".len()
 }
@@ -174,6 +174,9 @@ pub(crate) struct Decoder<'s> {
     /// `fSeekPdir`'s top bits): a merged file's keys keep apart those of
     /// the files merged.
     pid_offset: u16,
+    /// The names of the classes and members decoded, each held once: the
+    /// objects of a class share them.
+    names: HashSet<Arc<str>>,
 }
 
 /// Where a watched array was read from.
@@ -207,7 +210,18 @@ impl<'s> Decoder<'s> {
             watch: None,
             watched: Vec::new(),
             pid_offset: 0,
+            names: HashSet::new(),
         }
+    }
+
+    /// A class or member name, shared with the objects decoded before.
+    fn name(&mut self, name: &str) -> Arc<str> {
+        if let Some(n) = self.names.get(name) {
+            return Arc::clone(n);
+        }
+        let n: Arc<str> = Arc::from(name);
+        self.names.insert(Arc::clone(&n));
+        n
     }
 
     /// The same decoder, of objects of a key whose process-ID indices are
@@ -390,7 +404,7 @@ impl<'s> Decoder<'s> {
             )));
         };
         // Named as described: a member may name it otherwise.
-        let mut obj = DynObject::with_version(info.class_name(), h.version);
+        let mut obj = DynObject::with_version(self.name(info.class_name()), h.version);
         obj.reserve_members(info.elements().len());
         for el in info.elements() {
             self.element(r, el, &mut obj)?;
@@ -416,7 +430,7 @@ impl<'s> Decoder<'s> {
                 Error::unsupported(format!("no description of class {class} version {version}"))
             })?;
         self.spend_object(r, class)?;
-        let mut obj = DynObject::with_version(info.class_name(), version);
+        let mut obj = DynObject::with_version(self.name(info.class_name()), version);
         for el in info.elements() {
             self.element(r, el, &mut obj)
                 .map_err(|e| e.with_context(Context::Class(class.to_owned())))?;
@@ -663,7 +677,7 @@ impl<'s> Decoder<'s> {
         obj: &mut DynObject,
     ) -> Result<()> {
         let name = el.name();
-        self.spend(r, size_of::<(String, Value)>() + name.len())?;
+        self.spend(r, size_of::<(Arc<str>, Value)>() + name.len())?;
         let value = match el.kind() {
             ElementKind::Base { .. } => {
                 let base = self.object(r, name)?;
@@ -748,6 +762,7 @@ impl<'s> Decoder<'s> {
                 )));
             }
         };
+        let name = self.name(name);
         obj.push_member(name, value);
         Ok(())
     }
@@ -939,8 +954,21 @@ impl<'s> Decoder<'s> {
             r,
             n.saturating_mul(size_of::<DynObject>().saturating_add(class.len())),
         )?;
+        // Each object has room for just its parts: grown one by one, a
+        // part's `Vec` would take room for four.
+        let bases = info
+            .elements()
+            .iter()
+            .filter(|el| matches!(el.kind(), ElementKind::Base { .. }))
+            .count();
+        let members = info.elements().len() - bases;
+        let shared = self.name(class);
         let mut objects: Vec<DynObject> = (0..n)
-            .map(|_| DynObject::with_version(class, version))
+            .map(|_| {
+                let mut o = DynObject::with_version(Arc::clone(&shared), version);
+                o.reserve_parts(bases, members);
+                o
+            })
             .collect();
         self.depth += 1;
         let read = info
@@ -994,9 +1022,10 @@ impl<'s> Decoder<'s> {
                 return objects.iter_mut().try_for_each(|o| self.element(r, el, o));
             }
         };
+        let name = self.name(name);
         for (object, value) in objects.iter_mut().zip(values) {
-            self.spend(r, size_of::<(String, Value)>() + name.len())?;
-            object.push_member(name, value);
+            self.spend(r, size_of::<(Arc<str>, Value)>() + name.len())?;
+            object.push_member(Arc::clone(&name), value);
         }
         Ok(())
     }
@@ -2272,7 +2301,7 @@ mod tests {
         assert_eq!(bytes(&opaque), value + 5 + 7);
         let list = Value::List(vec![Value::Null, Value::String("ab".to_owned())]);
         assert_eq!(bytes(&list), 3 * value + 2);
-        let member = |name: &str| size_of::<String>() + name.len() + value;
+        let member = |name: &str| size_of::<Arc<str>>() + name.len() + value;
         let o = DynObject::new("Class").with("x", 1).with("three", 2);
         let one = object + 5 + member("x") + member("three");
         let boxed = |o: DynObject| Value::Object(Box::new(o));
@@ -2288,6 +2317,43 @@ mod tests {
         assert_eq!(height(&boxed(holder)), 3);
         assert_eq!(height(&list), 0);
         assert_eq!(height(&Value::List(vec![list])), 1);
+    }
+
+    /// The objects of a collection share their class's name and their
+    /// members' names: decoded member by member, they are many.
+    #[test]
+    fn objects_share_their_names() {
+        let elements = vec![
+            StreamerElement::new_scalar("fX", Scalar::I32),
+            StreamerElement::new_scalar("fY", Scalar::I32),
+        ];
+        let info = StreamerInfo::new_class(9, "Item", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        // vector<Item> member by member: the header, the items' version (1),
+        // the count, every fX, then every fY.
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 1, 0, 0, 0, 2];
+        for x in [1_i32, 2, 10, 20] {
+            bytes.extend_from_slice(&x.to_be_bytes());
+        }
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let v = d
+            .value_of_type(&mut RBuffer::new(&bytes, 0), "vector<Item>", true)
+            .expect("vector");
+        let items: Vec<&DynObject> = v
+            .as_list()
+            .expect("items")
+            .iter()
+            .filter_map(Value::as_object)
+            .collect();
+        let [a, b] = items.as_slice() else {
+            unreachable!("{v:?}")
+        };
+        assert_eq!(b.get("fY").and_then(Value::as_i64), Some(20));
+        assert_eq!(a.class().as_ptr(), b.class().as_ptr());
+        for ((m, _), (n, _)) in a.own_members().iter().zip(b.own_members()) {
+            assert!(Arc::ptr_eq(m, n), "{m}");
+        }
     }
 
     /// A collection streamed member by member, of a class the file does not
@@ -2609,7 +2675,7 @@ mod tests {
     fn what_is_decoded_is_counted() {
         let value = size_of::<Value>();
         let object = size_of::<DynObject>();
-        let member = size_of::<(String, Value)>();
+        let member = size_of::<(Arc<str>, Value)>();
         let elements = vec![
             StreamerElement::new_scalar("fX", Scalar::I8),
             StreamerElement::new_stl("fLong", "vector<int>", 24, (1, 3)),

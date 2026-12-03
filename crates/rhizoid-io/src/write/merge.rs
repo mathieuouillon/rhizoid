@@ -540,7 +540,7 @@ impl WritableFile {
 }
 
 fn has(o: &DynObject, member: &str) -> bool {
-    o.own_members().iter().any(|(name, _)| name == member)
+    o.own_members().iter().any(|(name, _)| &**name == member)
 }
 
 /// The members of a tree, a branch or a leaf that hold branches and leaves.
@@ -563,7 +563,7 @@ fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()
         each_branch(base, f)?;
     }
     for (name, value) in o.members_mut() {
-        if !HOLDERS.contains(&name.as_str()) {
+        if !HOLDERS.contains(&&**name) {
             continue;
         }
         match value {
@@ -659,7 +659,7 @@ fn join_parts(a: &mut DynObject, b: &DynObject, entries: i64, class: &str) -> Re
         ))
     };
     for (name, value) in a.members_mut() {
-        if !HOLDERS.contains(&name.as_str()) {
+        if !HOLDERS.contains(&&**name) {
             continue;
         }
         let other = b.own_members().iter().find(|(n, _)| n == name);

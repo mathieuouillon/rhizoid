@@ -15,10 +15,12 @@ use crate::core::error::{Context, Error, Result};
 /// base they belong to.
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
-    class: String,
+    /// Shared with the class description and the other objects of the
+    /// class, as member names are: decoded objects are many.
+    class: Arc<str>,
     version: i16,
     bases: Vec<DynObject>,
-    members: Vec<(String, Value)>,
+    members: Vec<(Arc<str>, Value)>,
     source: Source,
 }
 
@@ -59,7 +61,7 @@ impl fmt::Debug for DynObject {
 impl DynObject {
     /// An empty object of `class`, to be written with the newest class
     /// description known.
-    pub fn new(class: impl Into<String>) -> Self {
+    pub fn new(class: impl Into<Arc<str>>) -> Self {
         Self {
             class: class.into(),
             version: 0,
@@ -95,7 +97,7 @@ impl DynObject {
         self.source = Source::Set(set);
     }
 
-    pub(crate) fn with_version(class: impl Into<String>, version: i16) -> Self {
+    pub(crate) fn with_version(class: impl Into<Arc<str>>, version: i16) -> Self {
         Self {
             version,
             ..Self::new(class)
@@ -120,7 +122,7 @@ impl DynObject {
     /// The base-class part of class `class`, searched through every level.
     pub fn base(&self, class: &str) -> Option<&DynObject> {
         self.bases.iter().find_map(|b| {
-            if b.class == class {
+            if &*b.class == class {
                 Some(b)
             } else {
                 b.base(class)
@@ -130,14 +132,14 @@ impl DynObject {
 
     /// This class's own members (not those of its bases), in streaming order.
     pub fn members(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.members.iter().map(|(n, v)| (n.as_str(), v))
+        self.members.iter().map(|(n, v)| (&**n, v))
     }
 
     /// A member by name, searched in this class, then in its bases.
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.members
             .iter()
-            .find_map(|(n, v)| (n == name).then_some(v))
+            .find_map(|(n, v)| (&**n == name).then_some(v))
             .or_else(|| self.bases.iter().find_map(|b| b.get(name)))
     }
 
@@ -153,7 +155,7 @@ impl DynObject {
     }
 
     fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
-        if let Some(i) = self.members.iter().position(|(n, _)| n == name) {
+        if let Some(i) = self.members.iter().position(|(n, _)| &**n == name) {
             return self.members.get_mut(i).map(|(_, v)| v);
         }
         self.bases.iter_mut().find_map(|b| b.get_mut(name))
@@ -161,7 +163,7 @@ impl DynObject {
 
     /// Sets a member: replaces it where it is (in this class or a base), or
     /// adds it to this class.
-    pub fn set(&mut self, name: impl Into<String>, value: impl Into<Value>) -> &mut Self {
+    pub fn set(&mut self, name: impl Into<Arc<str>>, value: impl Into<Value>) -> &mut Self {
         let name = name.into();
         let value = value.into();
         match self.get_mut(&name) {
@@ -173,7 +175,7 @@ impl DynObject {
 
     /// [`set`](Self::set), by value, for building.
     #[must_use]
-    pub fn with(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn with(mut self, name: impl Into<Arc<str>>, value: impl Into<Value>) -> Self {
         self.set(name, value);
         self
     }
@@ -194,11 +196,17 @@ impl DynObject {
         self.members.reserve_exact(n);
     }
 
-    pub(crate) fn push_member(&mut self, name: impl Into<String>, value: Value) {
+    /// Makes room for bases and members.
+    pub(crate) fn reserve_parts(&mut self, bases: usize, members: usize) {
+        self.bases.reserve_exact(bases);
+        self.members.reserve_exact(members);
+    }
+
+    pub(crate) fn push_member(&mut self, name: impl Into<Arc<str>>, value: Value) {
         self.members.push((name.into(), value));
     }
 
-    pub(crate) fn members_mut(&mut self) -> &mut [(String, Value)] {
+    pub(crate) fn members_mut(&mut self) -> &mut [(Arc<str>, Value)] {
         &mut self.members
     }
 
@@ -206,7 +214,7 @@ impl DynObject {
         &mut self.bases
     }
 
-    pub(crate) fn own_members(&self) -> &[(String, Value)] {
+    pub(crate) fn own_members(&self) -> &[(Arc<str>, Value)] {
         &self.members
     }
 
@@ -218,7 +226,7 @@ impl DynObject {
     pub fn f64(&self, name: &str) -> Result<f64> {
         self.member(name)?
             .try_into()
-            .map_err(|e: Error| e.with_context(Context::member(name, self.class.as_str())))
+            .map_err(|e: Error| e.with_context(Context::member(name, &*self.class)))
     }
 
     /// A string member.
@@ -230,7 +238,7 @@ impl DynObject {
         let v = self.member(name)?;
         v.as_str().ok_or_else(|| {
             v.mismatch("a string")
-                .with_context(Context::member(name, self.class.as_str()))
+                .with_context(Context::member(name, &*self.class))
         })
     }
 }
