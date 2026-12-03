@@ -298,6 +298,9 @@ From a shell: `rhizoid compact run.root run.compact.root`.
   and write them to a new file.
 - It does not add to a list of class descriptions that is damaged (`Unsupported`):
   the file might lose them all.
+- It does not extend an `RNTuple` that has attribute sets (`Unsupported`): its
+  new footer would not name them. Nor does it remove or replace one whose
+  attribute sets cannot be read (`Malformed`): what is theirs is not known.
 
 [The update protocol](../internals/updates.md) explains how this works, and
 [the crash harness](../testing/crash.md) how it is tested.

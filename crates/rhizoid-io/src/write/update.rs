@@ -575,14 +575,16 @@ fn payload(
             let mut blobs: Vec<(u64, u32)> = Vec::new();
             let h = reader.header();
             walk(reader.source(), h.begin(), h.end(), &[], &mut |s| {
+                // Blobs, and the anchors of its attribute sets, which are
+                // keys of no directory.
                 if let Step::Record(k) = s
-                    && k.class_name == "RBlob"
+                    && (k.class_name == "RBlob" || k.class_name == "ROOT::RNTuple")
                 {
                     blobs.push((k.seek_key.get(), k.nbytes));
                 }
             });
             let mut out = Vec::new();
-            for at in meta.blob_offsets() {
+            for at in meta.blob_offsets(reader)? {
                 let i = blobs.partition_point(|&(seek, _)| seek <= at);
                 if let Some(&(seek, nbytes)) = i.checked_sub(1).and_then(|i| blobs.get(i))
                     && at < seek.saturating_add(u64::from(nbytes))

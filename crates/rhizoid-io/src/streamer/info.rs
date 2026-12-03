@@ -346,7 +346,7 @@ struct Named {
 impl Named {
     fn decode(r: &mut RBuffer<'_>) -> Result<Self> {
         let h = read_header(r)?;
-        let (unique_id, bits) = read_tobject(r)?;
+        let (unique_id, bits, _) = read_tobject(r)?;
         let name = r.read_string()?;
         let title = r.read_string()?;
         frame::finish(r, h.end, "TNamed", OnMismatch::Fail, &mut Vec::new())?;
@@ -1434,6 +1434,56 @@ pub(crate) fn decode_list(
         &mut diagnostics,
     )?;
     Ok((infos, diagnostics))
+}
+
+/// The schema rules of a `StreamerInfo` list: the strings of the `TList`
+/// ROOT puts after the class descriptions (`listOfRules`), one rule each,
+/// as `#pragma read` gives it (`sourceClass="…" … code="{…}"`).
+pub(crate) fn decode_rules(data: &[u8], origin: u32) -> Result<Vec<String>> {
+    let mut r = RBuffer::new(data, origin);
+    let h = read_header(&mut r)?;
+    read_tobject(&mut r)?;
+    r.read_string()?;
+    let n = r.read_len32("StreamerInfo count")?;
+    let mut classes = ClassMap::default();
+    let mut rules = Vec::new();
+    for _ in 0..n {
+        let start = r.position();
+        match read_tag(&mut r, &mut classes)? {
+            Tag::Object { class, end, .. } if class == "TList" => {
+                let none = StreamerSet::default();
+                let mut d =
+                    super::decode::Decoder::new(&none, super::builtin(), OnMismatch::Reposition);
+                let list = d.object(&mut r, "TList")?;
+                if list.str("fName").ok() != Some("listOfRules") {
+                    if let Some(end) = end {
+                        r.seek(end)?;
+                    }
+                    continue;
+                }
+                let items = list.get("fObjects").and_then(super::Value::as_list);
+                for item in items.unwrap_or_default() {
+                    if let Some(rule) = item.as_object().and_then(|o| o.str("fString").ok()) {
+                        rules.push(rule.to_owned());
+                    }
+                }
+                if let Some(end) = end {
+                    r.seek(end)?;
+                }
+            }
+            Tag::Object { end: Some(end), .. } => r.seek(end)?,
+            Tag::Object { class, .. } => {
+                return Err(Error::malformed(format!(
+                    "entry of class {class} without a byte count at {start}"
+                )));
+            }
+            Tag::Null | Tag::Ref(_) => {}
+        }
+        if h.version > 4 {
+            r.read_string()?; // the link's option
+        }
+    }
+    Ok(rules)
 }
 
 /// Encodes a `StreamerInfo` list.

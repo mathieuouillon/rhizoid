@@ -53,6 +53,8 @@ assert_eq!(nt.len(), 1000);
 | `description` | empty | stored with the RNTuple |
 | `cluster_bytes` | 64 MiB | uncompressed size of a cluster; also the memory used while writing |
 | `page_bytes` | 1 MiB | largest uncompressed page |
+| `float_precision` | none | a `float` field in fewer bits: half precision, truncated or quantized (`FloatPrecision`), as ROOT's `SetHalfPrecision`, `SetTruncated` and `SetQuantized` |
+| `max_key_size` | 1 GiB | most bytes a key holds; larger blobs are in several keys |
 
 With the `rayon` feature, pages are compressed in parallel.
 
@@ -160,6 +162,28 @@ as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` i
 | `std::variant` | `Value` (whichever it holds); untyped, a `Union` column |
 | collections of anything else, nested ones, maps | `Value` (a list; a map's entries are `_0`, `_1`); untyped, a `List` column |
 | classes stored by a ROOT streamer | `Value` (an object, decoded from the class's description in the file) |
+
+## Attribute sets
+
+ROOT 6.42 can give an `RNTuple` attribute sets: `RNTuple`s of their own whose
+entries each give values to a range of its entries. ROOT warns that they are
+experimental. `RNTuple::attribute_sets` names them, and `RNTuple::attributes`
+reads one: its fields are `_rangeStart` and `_rangeLen`, the entries an entry
+is of, and the set's own under `_userData`.
+
+```rust,no_run
+use rhizoid_io::File;
+use rhizoid_io::columnar::Column;
+
+let nt = File::open("run.root")?.rntuple("Events")?;
+for name in nt.attribute_sets() {
+    let set = nt.attributes(name)?;
+    if let Column::Values(starts) = set.read("_rangeStart", ..)? {
+        println!("{name}: {} ranges, from entry {:?}", set.len(), starts.get(0));
+    }
+}
+# Ok::<(), rhizoid_io::Error>(())
+```
 
 ## Which format?
 

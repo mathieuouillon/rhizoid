@@ -44,7 +44,10 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | yes, as none or one value an entry |
-| `TProcessID` references (`TRef`) | read as data, not followed |
+| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys, and of a tree's entry: `File::references`, `References::from_values`; not to other entries |
+| RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
+| RNTuple: merged parts of other column representations (feature flag 0) | yes |
+| RNTuple: pages and envelopes larger than a key, in several keys | yes |
 | Files with several layouts of a class at one version | with the first, as they are described: objects of another may read wrongly |
 
 ## Writing
@@ -72,6 +75,9 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
 | RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
+| RNTuples: floats in fewer bits (half precision, truncated, quantized) | yes: `RNTupleOptions::float_precision` |
+| RNTuples: attribute sets | no; an update keeps them, and does not extend an RNTuple that has some; `merge` and `compact` refuse one |
+| RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `merge` and `compact` refuse them |
 | Updates: objects, directories, trees, RNTuples | yes, of files of ROOT and uproot too |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
 | Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
@@ -92,7 +98,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 
 | | Status |
 |---|---|
-| HTTP, HTTPS | yes |
+| HTTP, HTTPS; WebDAV (`dav://`, `davs://`); `file://` | yes |
 | XRootD, anonymous or `unix` | yes |
 | XRootD over TLS (`roots://`), bearer tokens (`ztn`) | with the `xrootd-tls` feature |
 | XRootD with GSI, Kerberos | no |
@@ -101,3 +107,4 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Writing over XRootD | new files: `io::XrootdSink` |
 | Writing over HTTP(S), WebDAV | new files, with one `PUT`: `io::HttpSink` |
 | Updating a remote file in place | no |
+| dCache's own protocol (`dcap://`), ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |

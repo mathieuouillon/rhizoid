@@ -111,6 +111,9 @@ pub(super) struct Mover<'f> {
     /// The directories copied or being copied, by where their keys are: a
     /// crafted file may put a directory inside itself.
     entered: HashSet<u64>,
+    /// The most bytes a key of the `RNTuple` being copied holds: a blob in
+    /// several keys names them inside itself, which a copy does not move.
+    pub(super) max_key: u64,
 }
 
 /// Puts `bytes` at `at` in `buffer`.
@@ -138,6 +141,7 @@ impl<'f> Mover<'f> {
             records: file.records()?,
             moved: HashMap::new(),
             entered: HashSet::new(),
+            max_key: 0,
         })
     }
 
@@ -337,8 +341,19 @@ impl<'f> Mover<'f> {
         at.is_ok()
     }
 
+    /// Refuses a blob of the `RNTuple` being copied in several keys.
+    fn one_key(&self, nbytes: u64) -> Result<()> {
+        match format::chunks(nbytes, self.max_key)? {
+            None => Ok(()),
+            Some(_) => Err(Error::unsupported(
+                "an RNTuple with a blob in several keys (over its largest key)",
+            )),
+        }
+    }
+
     /// Reads an envelope of `len` bytes stored as `nbytes` at `offset`.
     pub(super) fn envelope(&self, offset: u64, nbytes: u64, len: u64) -> Result<Vec<u8>> {
+        self.one_key(nbytes)?;
         if len > self.file.max_object_bytes() {
             return Err(Error::limit_exceeded(format!(
                 "RNTuple metadata of {len} bytes"
@@ -367,6 +382,17 @@ impl<'f> Mover<'f> {
     ) -> Result<(Vec<u8>, Vec<format::Cluster>)> {
         let mut list = self.envelope(link.locator.offset, link.locator.nbytes, link.len)?;
         let clusters = format::page_list(&list, checksum)?;
+        for page in clusters
+            .iter()
+            .flat_map(|c| &c.columns)
+            .flat_map(|c| &c.pages)
+        {
+            self.one_key(
+                page.locator
+                    .nbytes
+                    .saturating_add(if page.checksum { 8 } else { 0 }),
+            )?;
+        }
         // A page of no bytes is nowhere.
         let pages: Vec<format::Locator> = clusters
             .iter()
@@ -407,12 +433,13 @@ impl<'f> Mover<'f> {
     ) -> Result<KeyHeader> {
         let mut object = self.file.read_object(key, &key.name)?;
         let anchor = format::Anchor::decode(&object)?;
+        self.max_key = anchor.max_key_size;
         let header = self.envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)?;
         let (_, checksum) = format::envelope(&header, format::HEADER)?;
         let mut footer =
             self.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
         let read = format::Footer::decode(&footer, checksum)?;
-        if read.attribute_sets > 0 {
+        if !read.attribute_sets.is_empty() || read.attribute_error.is_some() {
             return Err(Error::unsupported("an RNTuple with attribute sets"));
         }
         let (seek_header, _) = self.record(out, dir, anchor.seek_header, None)?;
@@ -421,7 +448,7 @@ impl<'f> Mover<'f> {
             let link = group.page_list;
             let (mut list, _) = self.page_list(out, dir, link, checksum)?;
             format::reseal(&mut list)?;
-            let written = out.append_envelope(dir, &list)?;
+            let written = out.append_envelope(dir, &list, self.max_key)?;
             // The link is the envelope's length, then its locator.
             let length_at = link
                 .locator
@@ -433,7 +460,7 @@ impl<'f> Mover<'f> {
                 .rewrite(&mut footer, written.offset, written.nbytes)?;
         }
         format::reseal(&mut footer)?;
-        let written = out.append_envelope(dir, &footer)?;
+        let written = out.append_envelope(dir, &footer, self.max_key)?;
 
         rewrite_anchor(&mut object, seek_header, written)?;
         out.copy_object(dir, key, &object, Compression::NONE)

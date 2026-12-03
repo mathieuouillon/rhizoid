@@ -391,3 +391,137 @@ fn doubles_stored_as_floats_read_from_inside_pages() {
         assert_eq!(part[..], all[to(range.start)..to(range.end)], "{range:?}");
     }
 }
+
+/// Two `RNTuple`s whose items took other column representations, merged by
+/// ROOT 6.42 (`tests/cross/root_ntuple_flagged.C`): the second's floats are
+/// a deferred column of a collection, which sets feature flag 0 (format
+/// 1.1). Every entry reads, as ROOT reads it.
+#[test]
+fn merged_representations_of_items_read() {
+    let file = File::open("tests/data/root_ntuple_flagged.root").expect("open");
+    let nt = file.rntuple("nt").expect("nt");
+    assert_eq!(nt.len(), 6);
+    let Column::Values(n) = nt.read("n", ..).expect("n") else {
+        unreachable!("not values")
+    };
+    let n: Vec<i64> = (0..n.len()).filter_map(|i| n.get(i)?.as_i64()).collect();
+    assert_eq!(n, [0, 1, 2, 100, 101, 102]);
+    let Column::Jagged { offsets, values } = nt.read("v", ..).expect("v") else {
+        unreachable!("not jagged")
+    };
+    assert_eq!(offsets, [0, 0, 1, 3, 3, 4, 6]);
+    let values: Vec<f64> = (0..values.len())
+        .filter_map(|i| values.get(i)?.as_f64())
+        .collect();
+    assert_eq!(values, [10.0, 20.0, 21.0, 1010.0, 1020.0, 1021.0]);
+}
+
+/// An `RNTuple` of keys of at most 1 KiB, written by ROOT 6.42
+/// (`tests/cross/root_ntuple_chunked.C`): its pages and its header are in
+/// several keys, the first naming the others. Every value reads.
+#[test]
+fn blobs_in_several_keys_read() {
+    let file = File::open("tests/data/root_ntuple_chunked.root").expect("open");
+    let nt = file.rntuple("nt").expect("nt");
+    assert_eq!(nt.len(), 4);
+    let Column::Jagged { offsets, values } = nt.read("x", ..).expect("x") else {
+        unreachable!("not jagged")
+    };
+    assert_eq!(offsets, [0, 1000, 2000, 3000, 4000]);
+    // The header, of 40 fields more, is over 1 KiB.
+    let anchor = file.get_dyn("nt").expect("anchor");
+    assert!(anchor.f64("fNBytesHeader").expect("header") > 1024.0);
+    let Column::Values(f39) = nt.read("f39", ..).expect("f39") else {
+        unreachable!("not values")
+    };
+    let f39: Vec<i64> = (0..f39.len())
+        .filter_map(|i| f39.get(i)?.as_i64())
+        .collect();
+    assert_eq!(f39, [0, 1, 2, 3]);
+    for e in 0..4_u32 {
+        for k in [0_u32, 1, 999] {
+            let i = usize::try_from(1000 * e + k).expect("small");
+            let read = values.get(i).and_then(|v| v.as_f64()).expect("a value");
+            let small = |x: u32| f32::from(u16::try_from(x).expect("small"));
+            let want = f64::from(small(e) + small(k) / 1000.0);
+            assert!((read - want).abs() < 1e-6, "{e} {k}: {read} {want}");
+        }
+    }
+    assert!(file.check().expect("check").is_ok());
+}
+
+/// An `RNTuple` with an attribute set, written by ROOT 6.42
+/// (`tests/cross/root_ntuple_attributes.C`): "runs" gives a tag and a run
+/// number to entries 0 to 2 and to entries 3 to 5. It reads as an `RNTuple`
+/// of its own; one of another name is not found.
+#[test]
+fn attribute_sets_read() {
+    let file = File::open("tests/data/root_ntuple_attributes.root").expect("open");
+    let nt = file.rntuple("nt").expect("nt");
+    assert_eq!(nt.len(), 6);
+    assert_eq!(nt.attribute_sets().collect::<Vec<_>>(), ["runs"]);
+    let runs = nt.attributes("runs").expect("runs");
+    assert_eq!(runs.len(), 2);
+    let ints = |name: &str| -> Vec<i64> {
+        let Column::Values(v) = runs.read(name, ..).expect(name) else {
+            unreachable!("not values")
+        };
+        (0..v.len()).filter_map(|i| v.get(i)?.as_i64()).collect()
+    };
+    assert_eq!(ints("_rangeStart"), [0, 3]);
+    assert_eq!(ints("_rangeLen"), [3, 3]);
+    assert_eq!(ints("_userData.run"), [1, 2]);
+    let tags = runs
+        .column::<String>("_userData.tag")
+        .expect("tag")
+        .read(..)
+        .expect("tags");
+    assert_eq!(tags, ["first", "second"]);
+    let e = nt.attributes("none").expect_err("no such set");
+    assert_eq!(e.kind(), ErrorKind::NotFound);
+}
+
+/// An update keeps an `RNTuple`'s attribute set, which its footer names, and
+/// refuses to extend it, which would drop it; removed, the set's blobs are
+/// free too.
+#[test]
+fn updates_keep_attribute_sets() {
+    let path = std::env::temp_dir().join(format!("rhizoid-attributes-{}.root", std::process::id()));
+    std::fs::copy("tests/data/root_ntuple_attributes.root", &path).expect("copy");
+    rhizoid_io::update(&path, |f| {
+        f.put("more", &rhizoid_io::objects::Named::new("more", "t"))
+    })
+    .expect("update");
+    let runs = File::open(&path)
+        .expect("open")
+        .rntuple("nt")
+        .expect("nt")
+        .attributes("runs")
+        .expect("runs");
+    assert_eq!(runs.len(), 2);
+    let e = rhizoid_io::update(&path, |f| {
+        let mut w = f.rntuple_with::<(i32,)>(
+            "nt",
+            rhizoid_io::ntuple::RNTupleOptions::new()
+                .column_names(["x"])
+                .if_exists(rhizoid_io::IfExists::Extend),
+        )?;
+        w.fill((6,))?;
+        w.finish()
+    })
+    .expect_err("extend");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    let check = |p: &Path| File::open(p).expect("open").check().expect("check");
+    let before = check(&path);
+    rhizoid_io::update(&path, |f| f.remove("nt")).expect("remove");
+    let after = check(&path);
+    assert!(after.is_ok(), "{after:?}");
+    // Its anchor, header, footer, page list and pages are free, and the
+    // set's, with its anchor key: as many records as before, less 14.
+    assert_eq!(
+        after.records + 14,
+        before.records,
+        "{before:?} then {after:?}"
+    );
+    std::fs::remove_file(&path).expect("remove");
+}

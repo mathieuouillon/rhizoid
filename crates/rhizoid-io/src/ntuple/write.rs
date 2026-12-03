@@ -33,8 +33,8 @@ use crate::write::{WritableFile, check_name};
 
 /// The format version written: ROOT 6.42's.
 pub(crate) const FORMAT_VERSION: [u16; 4] = [1, 1, 0, 2];
-/// The largest key ROOT writes (`fMaxKeySize`, 1 GiB); larger blobs would
-/// be chunked, which this writer does not do.
+/// The largest key ROOT writes by default (`fMaxKeySize`, 1 GiB); a larger
+/// blob is in several keys (see [`format::chunks`](super::format::chunks)).
 pub(crate) const MAX_KEY_SIZE: u64 = 0x4000_0000;
 
 fn too_large() -> Error {
@@ -50,6 +50,78 @@ pub struct RNTupleOptions {
     page_bytes: usize,
     compression: Option<Compression>,
     if_exists: IfExists,
+    max_key_size: u64,
+    precisions: Vec<(String, FloatPrecision)>,
+}
+
+/// How a `float` field is stored, in fewer bits than its 32: ROOT's
+/// reduced-precision column types, which ROOT 6.34 and later read. ROOT
+/// also stores `double` fields so, as floats; rhizoid does `float`s only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum FloatPrecision {
+    /// IEEE half precision, 16 bits, rounded to the nearest (`Real16`, as
+    /// ROOT's `SetHalfPrecision`).
+    Half,
+    /// The first `bits` bits of each float, 10 to 31: its sign, exponent,
+    /// and as much of its mantissa as fits, cut (`Real32Trunc`, as
+    /// `SetTruncated`).
+    Truncated {
+        /// Bits a value takes.
+        bits: u8,
+    },
+    /// Each float of `min` to `max` as one of `2^bits` evenly spaced values,
+    /// `bits` 1 to 32 (`Real32Quant`, as `SetQuantized`). `min` and `max`
+    /// are taken as floats; a value outside them is an error when written.
+    Quantized {
+        /// The least value.
+        min: f64,
+        /// The greatest value.
+        max: f64,
+        /// Bits a value takes.
+        bits: u8,
+    },
+}
+
+/// A column's type, its bits and the range of its values, if quantized.
+type ColumnOf = (u16, u16, Option<(f64, f64)>);
+
+impl FloatPrecision {
+    /// The column type, bits and value range it is stored with.
+    fn column(self) -> Result<ColumnOf> {
+        let bad = |what: String| Err(Error::invalid_input(what));
+        match self {
+            // Not split: ROOT 6.42 does not read `SplitReal16`.
+            Self::Half => Ok((kind::REAL16, 16, None)),
+            Self::Truncated { bits } if (10..=31).contains(&bits) => {
+                Ok((kind::REAL32_TRUNC, u16::from(bits), None))
+            }
+            Self::Truncated { bits } => {
+                bad(format!("truncated floats of {bits} bits, not 10 to 31"))
+            }
+            Self::Quantized { min, max, bits } => {
+                if !(1..=32).contains(&bits) {
+                    return bad(format!("quantized floats of {bits} bits, not 1 to 32"));
+                }
+                // As floats, as ROOT takes them.
+                let (min, max) = (f64::from(narrow(min)), f64::from(narrow(max)));
+                // ROOT refuses a bound of a subnormal float.
+                let fit = |x: f64| x == 0.0 || x.is_normal();
+                if !(fit(min) && fit(max) && min < max) {
+                    return bad(format!("quantized floats of {min} to {max}"));
+                }
+                Ok((kind::REAL32_QUANT, u16::from(bits), Some((min, max))))
+            }
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a float's range, as ROOT takes it"
+)]
+fn narrow(x: f64) -> f32 {
+    x as f32
 }
 
 impl Default for RNTupleOptions {
@@ -61,6 +133,8 @@ impl Default for RNTupleOptions {
             page_bytes: 1 << 20,
             compression: None,
             if_exists: IfExists::Refuse,
+            max_key_size: MAX_KEY_SIZE,
+            precisions: Vec::new(),
         }
     }
 }
@@ -122,6 +196,30 @@ impl RNTupleOptions {
     #[must_use]
     pub fn page_bytes(mut self, bytes: usize) -> Self {
         self.page_bytes = bytes.clamp(8, 64 << 20);
+        self
+    }
+
+    /// Stores the `float` field at `path` in fewer bits (see
+    /// [`FloatPrecision`]): a field's path as reads take it, `x`, or
+    /// `muons._0.pt` for a member of the items of a collection. A path of
+    /// no `float` field is an error when the `RNTuple` is made.
+    #[must_use]
+    pub fn float_precision(mut self, path: impl Into<String>, precision: FloatPrecision) -> Self {
+        let path = path.into();
+        self.precisions.retain(|(p, _)| *p != path);
+        self.precisions.push((path, precision));
+        self
+    }
+
+    /// The most bytes a key holds (ROOT's internal
+    /// `RNTupleWriteOptionsManip::SetMaxKeySize`): a cluster
+    /// larger than this is written in several blobs, and a page or an
+    /// envelope larger than this in several keys, as ROOT writes them. It
+    /// is at least 1 KiB and at most 1 GiB, the default, ROOT's. An
+    /// `RNTuple` being extended keeps its own.
+    #[must_use]
+    pub fn max_key_size(mut self, bytes: u64) -> Self {
+        self.max_key_size = bytes.clamp(1 << 10, MAX_KEY_SIZE);
         self
     }
 }
@@ -216,6 +314,8 @@ struct FieldSpec {
 struct ColumnSpec {
     kind: u16,
     bits: u16,
+    /// Of quantized floats: their least and greatest value.
+    range: Option<(f64, f64)>,
     field: u32,
     /// Elements written in earlier clusters.
     written: u64,
@@ -270,6 +370,116 @@ fn type_name(s: Scalar) -> &'static str {
         Scalar::F32 => "float",
         _ => "double",
     }
+}
+
+/// The bytes an element of column `c` takes in memory, as it is filled:
+/// reduced-precision floats are floats.
+fn memory_width(c: &ColumnSpec) -> usize {
+    match c.kind {
+        kind::REAL16 | kind::REAL32_TRUNC | kind::REAL32_QUANT => 4,
+        _ => usize::from(c.bits.div_ceil(8)).max(1),
+    }
+}
+
+/// The page of the floats `le` of a reduced-precision column, or `None`
+/// for another column.
+fn encode_reduced(c: &ColumnSpec, le: &[u8]) -> Option<Result<Vec<u8>>> {
+    let floats = le.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
+    Some(Ok(match c.kind {
+        kind::REAL16 => floats.flat_map(|x| f32_to_half(x).to_le_bytes()).collect(),
+        kind::REAL32_TRUNC => {
+            let shift = 32 - u32::from(c.bits);
+            pack_bits(floats.map(|x| u64::from(x.to_bits() >> shift)), c.bits)
+        }
+        kind::REAL32_QUANT => {
+            let (min, max) = c.range?;
+            let steps = f64::from(u32::try_from((1_u64 << c.bits) - 1).unwrap_or(u32::MAX));
+            let scale = steps / (max - min);
+            let mut q = Vec::with_capacity(le.len() / 4);
+            for x in floats {
+                let x = f64::from(x);
+                if !(min <= x && x <= max) {
+                    return Some(Err(Error::invalid_input(format!(
+                        "{x} is outside the quantized range {min} to {max}"
+                    ))));
+                }
+                // ROOT's rounding: half up.
+                q.push(quantized(0.5 + (x - min) * scale));
+            }
+            pack_bits(q.into_iter(), c.bits)
+        }
+        _ => return None,
+    }))
+}
+
+/// A quantized value, of 0 to `2^bits - 1`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a value of the quantized range, in it"
+)]
+fn quantized(x: f64) -> u64 {
+    x as u64
+}
+
+/// Values of `bits` bits each, packed from the lowest bit of the first
+/// byte, little-endian.
+fn pack_bits(values: impl Iterator<Item = u64>, bits: u16) -> Vec<u8> {
+    let width = usize::from(bits);
+    let mut out = Vec::new();
+    let (mut acc, mut held) = (0_u128, 0_usize);
+    for v in values {
+        acc |= u128::from(v & ((1_u64 << width) - 1)) << held;
+        held += width;
+        while held >= 8 {
+            out.push(u8::try_from(acc & 0xFF).unwrap_or_default());
+            acc >>= 8;
+            held -= 8;
+        }
+    }
+    if held > 0 {
+        out.push(u8::try_from(acc & 0xFF).unwrap_or_default());
+    }
+    out
+}
+
+/// IEEE single to half precision, rounded to the nearest, ties to even,
+/// as ROOT's `FloatToHalf`: too large is infinite.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the bits of a half, each shifted into 16"
+)]
+fn f32_to_half(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let abs = bits & 0x7FFF_FFFF;
+    let rounded =
+        |v: u16, guard: u32, sticky: bool| v + u16::from(guard == 1 && (sticky || v & 1 == 1));
+    if abs >= 0x7F80_0000 {
+        let nan = if abs > 0x7F80_0000 {
+            0x200 | ((abs >> 13) & 0x3FF) as u16
+        } else {
+            0
+        };
+        return sign | 0x7C00 | nan;
+    }
+    if abs >= 0x4780_0000 {
+        return sign | 0x7C00;
+    }
+    if abs >= 0x3880_0000 {
+        let v = sign | ((((abs >> 23) - 112) << 10) as u16) | (((abs >> 13) & 0x3FF) as u16);
+        return rounded(v, (abs >> 12) & 1, abs & 0xFFF != 0);
+    }
+    if abs >= 0x3300_0000 {
+        let i = 125 - (abs >> 23);
+        let m = (abs & 0x7F_FFFF) | 0x80_0000;
+        return rounded(
+            sign | ((m >> (i + 1)) as u16),
+            (m >> i) & 1,
+            m & ((1 << i) - 1) != 0,
+        );
+    }
+    sign
 }
 
 /// The page bytes of `n` elements of `width` bytes, little-endian in
@@ -400,6 +610,7 @@ impl NTupleState {
         }
         let mut specs: Vec<FieldSpec> = Vec::new();
         let mut columns: Vec<ColumnSpec> = Vec::new();
+        let mut applied = vec![false; options.precisions.len()];
         let mut nodes = Vec::with_capacity(fields.len());
         for (i, (name, ty)) in fields.iter().enumerate() {
             if name.is_empty() || name.contains(['.', '/']) {
@@ -413,8 +624,21 @@ impl NTupleState {
             let mut schema = schema::Schema {
                 fields: &mut specs,
                 columns: &mut columns,
+                precisions: &options.precisions,
+                applied: &mut applied,
             };
             nodes.push(schema.field(name, ty)?);
+        }
+        if let Some((path, _)) = options
+            .precisions
+            .iter()
+            .zip(&applied)
+            .find(|(_, a)| !**a)
+            .map(|(p, _)| p)
+        {
+            return Err(Error::invalid_input(format!(
+                "RNTuple `{name}` has no float field `{path}`"
+            )));
         }
         let fields = specs;
         let mut state = Self {
@@ -447,7 +671,7 @@ impl NTupleState {
                 .try_into()
                 .map_err(|_| Error::malformed("envelope"))?,
         );
-        state.header = file.append_envelope(dir, &header)?;
+        state.header = file.append_envelope(dir, &header, state.options.max_key_size)?;
         Ok(state)
     }
 
@@ -483,8 +707,13 @@ impl NTupleState {
                 b.u16(c.kind);
                 b.u16(c.bits);
                 b.u32(c.field);
-                b.u16(0); // flags
+                // Flags: 0x02, a value range follows.
+                b.u16(if c.range.is_some() { 0x02 } else { 0 });
                 b.u16(0); // representation
+                if let Some((min, max)) = c.range {
+                    b.0.extend_from_slice(&min.to_le_bytes());
+                    b.0.extend_from_slice(&max.to_le_bytes());
+                }
                 Ok(())
             })
         })?;
@@ -534,6 +763,10 @@ impl NTupleState {
     /// Continues the `RNTuple` of `key` (update mode): the same fields and
     /// columns, none added after its header; its header and clusters are
     /// kept, its entries the first ones.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each of what an extension needs, checked in turn"
+    )]
     fn continue_from(&mut self, file: &WritableFile, key: KeyHeader) -> Result<()> {
         let reader = file
             .reader()
@@ -566,7 +799,17 @@ impl NTupleState {
         let columns = |s: &super::format::Schema| -> Vec<_> {
             s.columns
                 .iter()
-                .map(|c| (c.kind, c.bits, c.field, c.representation, c.first_element))
+                .map(|c| {
+                    let range = c.range.map(|(min, max)| (min.to_bits(), max.to_bits()));
+                    (
+                        c.kind,
+                        c.bits,
+                        c.field,
+                        c.representation,
+                        c.first_element,
+                        range,
+                    )
+                })
                 .collect()
         };
         let (now, had) = (fields(&ours.schema), fields(&old.header.schema));
@@ -586,6 +829,12 @@ impl NTupleState {
         }
         if columns(&ours.schema) != columns(&old.header.schema) {
             return Err(mismatch("the same fields in other columns"));
+        }
+        if !old.footer.attribute_sets.is_empty() || old.footer.attribute_error.is_some() {
+            return Err(Error::unsupported(format!(
+                "RNTuple `{}` has attribute sets: extending it is not supported",
+                self.name
+            )));
         }
         let extension = &old.footer.extension;
         if !(extension.fields.is_empty()
@@ -618,6 +867,16 @@ impl NTupleState {
             len: old.anchor.len_header,
         };
         self.header_checksum = old.header.checksum;
+        // Its keys stay as large as they were: no larger than a key's
+        // size, a signed 32-bit number, can be.
+        if old.anchor.max_key_size > u64::from(i32::MAX.unsigned_abs()) - (1 << 16) {
+            return Err(Error::unsupported(format!(
+                "RNTuple `{}` of keys of up to {} bytes",
+                self.name, old.anchor.max_key_size
+            )));
+        }
+        // 0: no key is too large, as the blobs there may be.
+        self.options.max_key_size = old.anchor.max_key_size;
         self.extends = Some(Extends {
             key,
             groups: old.footer.groups,
@@ -684,7 +943,7 @@ impl NTupleState {
         // Pages, column by column, uncompressed.
         let mut pages: Vec<(usize, u32, Vec<u8>)> = Vec::new();
         for ((ci, c), le) in self.columns.iter().enumerate().zip(&elements) {
-            let width = usize::from(c.bits.div_ceil(8)).max(1);
+            let width = memory_width(c);
             let per_page = if c.kind == kind::BIT {
                 self.options.page_bytes * 8
             } else {
@@ -692,30 +951,15 @@ impl NTupleState {
             };
             for chunk in le.chunks(per_page * width) {
                 let n = u32::try_from(chunk.len() / width).map_err(|_| too_large())?;
-                pages.push((ci, n, encode_page(c.kind, width, chunk)));
+                let page = encode_reduced(c, chunk)
+                    .unwrap_or_else(|| Ok(encode_page(c.kind, width, chunk)))
+                    .map_err(|e| e.with_context(Context::Column(self.column_path(c.field))))?;
+                pages.push((ci, n, page));
             }
         }
         let setting = self.compression(file);
         let compressed = compress_pages(setting, &pages)?;
-        // One blob: each page as stored, then its checksum.
-        let obj_len: usize = pages.iter().map(|(_, _, raw)| raw.len()).sum();
-        let mut blob = Vec::with_capacity(compressed.iter().map(|p| p.len() + 8).sum());
-        let mut placed = Vec::with_capacity(pages.len());
-        for p in &compressed {
-            placed.push((blob.len() as u64, p.len() as u64));
-            blob.extend_from_slice(p);
-            blob.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(p).to_le_bytes());
-        }
-        if blob.len() as u64 > MAX_KEY_SIZE {
-            return Err(Error::limit_exceeded(
-                "an RNTuple cluster larger than 1 GiB once compressed: lower cluster_bytes",
-            ));
-        }
-        let at = file.append_blob(
-            self.dir,
-            &blob,
-            u32::try_from(obj_len).map_err(|_| too_large())?,
-        )?;
+        let placed = self.write_pages(file, &pages, &compressed)?;
         let mut columns: Vec<(Vec<PageRecord>, u64)> = self
             .columns
             .iter()
@@ -725,7 +969,7 @@ impl NTupleState {
             columns[*ci].0.push(PageRecord {
                 elements: *n,
                 nbytes,
-                offset: at + offset,
+                offset,
             });
             self.columns[*ci].written += u64::from(*n);
         }
@@ -739,10 +983,63 @@ impl NTupleState {
         Ok(())
     }
 
+    /// Writes compressed pages, each followed by its checksum, in blobs of
+    /// whole pages, as many as fit in a key; a page larger than a key alone,
+    /// in several. Where each page went, and its size.
+    fn write_pages(
+        &self,
+        file: &mut WritableFile,
+        pages: &[(usize, u32, Vec<u8>)],
+        compressed: &[Vec<u8>],
+    ) -> Result<Vec<(u64, u64)>> {
+        let max_key = self.options.max_key_size;
+        let mut placed = Vec::with_capacity(pages.len());
+        let mut start = 0;
+        while start < compressed.len() {
+            let mut end = start;
+            let mut size = 0_u64;
+            while let Some(p) = compressed.get(end) {
+                let stored = p.len() as u64 + 8;
+                if end > start && size + stored > max_key {
+                    break;
+                }
+                size += stored;
+                end += 1;
+            }
+            let mut blob = Vec::with_capacity(usize::try_from(size).map_err(|_| too_large())?);
+            let mut offsets = Vec::with_capacity(end - start);
+            for p in &compressed[start..end] {
+                offsets.push((blob.len() as u64, p.len() as u64));
+                blob.extend_from_slice(p);
+                blob.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(p).to_le_bytes());
+            }
+            let obj_len: usize = pages[start..end].iter().map(|(_, _, raw)| raw.len()).sum();
+            let obj_len = u32::try_from(obj_len).map_err(|_| too_large())?;
+            let at = file.append_chunked(self.dir, &blob, obj_len, max_key)?;
+            placed.extend(offsets.into_iter().map(|(offset, n)| (at + offset, n)));
+            start = end;
+        }
+        Ok(placed)
+    }
+
     /// How its pages are compressed.
     fn compression(&self, file: &WritableFile) -> Compression {
         let own = self.options.compression;
         own.unwrap_or_else(|| file.compression_setting_value())
+    }
+
+    /// The path of field `id`, as reads take it.
+    fn column_path(&self, mut id: u32) -> String {
+        let mut names = Vec::new();
+        while let Some(f) = self.fields.get(id as usize) {
+            names.push(f.name.as_str());
+            if f.parent == id {
+                break;
+            }
+            id = f.parent;
+        }
+        names.reverse();
+        names.join(".")
     }
 
     /// The name of top-level field `i`.
@@ -795,7 +1092,11 @@ impl NTupleState {
                 b.patch(start, true)
             })
         })?;
-        let page_list = file.append_envelope(self.dir, &Le::envelope(PAGE_LIST, &b.0))?;
+        let page_list = file.append_envelope(
+            self.dir,
+            &Le::envelope(PAGE_LIST, &b.0),
+            self.options.max_key_size,
+        )?;
 
         // The groups of the RNTuple continued, then the new clusters'.
         let first_new = self.extends.as_ref().map_or(0, |e| e.first_new);
@@ -813,9 +1114,17 @@ impl NTupleState {
                 locator: super::format::Locator::new(page_list.offset, page_list.nbytes),
             },
         });
-        let footer = file.append_envelope(self.dir, &footer(self.header_checksum, &groups)?)?;
+        let footer = file.append_envelope(
+            self.dir,
+            &footer(self.header_checksum, &groups)?,
+            self.options.max_key_size,
+        )?;
 
-        file.put_anchor(self.dir, &self.name, &anchor(self.header, footer))?;
+        file.put_anchor(
+            self.dir,
+            &self.name,
+            &anchor(self.header, footer, self.options.max_key_size),
+        )?;
         if let Some(e) = self.extends.take() {
             file.continue_key(self.dir, &e.key);
         }
@@ -866,7 +1175,7 @@ fn compress_pages(setting: Compression, pages: &[(usize, u32, Vec<u8>)]) -> Resu
 
 /// The anchor object (class version 2): big-endian, its byte count not
 /// covering the XXH3 checksum of everything after the version that ends it.
-fn anchor(header: Written, footer: Written) -> Vec<u8> {
+fn anchor(header: Written, footer: Written, max_key_size: u64) -> Vec<u8> {
     let mut a = Vec::with_capacity(78);
     a.extend_from_slice(&(0x4000_0000u32 | 0x42).to_be_bytes());
     a.extend_from_slice(&2u16.to_be_bytes());
@@ -880,7 +1189,7 @@ fn anchor(header: Written, footer: Written) -> Vec<u8> {
         footer.offset,
         footer.nbytes,
         footer.len,
-        MAX_KEY_SIZE,
+        max_key_size,
     ] {
         a.extend_from_slice(&v.to_be_bytes());
     }
@@ -1036,6 +1345,69 @@ impl<R: Row> Drop for RNTupleWriter<'_, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A footer whose attribute sets cannot be read, of a locator of an
+    /// unknown type, still gives its cluster groups; why, it keeps.
+    #[test]
+    fn footers_of_unreadable_attribute_sets_read() {
+        let good = footer(7, &[]).expect("footer");
+        // Its body, without the list of attribute sets (12 bytes, empty).
+        let mut body = Le(good[8..good.len() - 8 - 12].to_vec());
+        body.list([()].into_iter(), |b, ()| {
+            b.record(|b| {
+                b.u16(1);
+                b.u16(0);
+                b.u32(78);
+                b.i32(-(0x7F << 24) - 12); // a locator of type 127
+                b.0.extend_from_slice(&[0; 12]);
+                b.string("runs")
+            })
+        })
+        .expect("list");
+        let bad = Le::envelope(FOOTER, &body.0);
+        let read = Footer::decode(&bad, 7).expect("decode");
+        assert_eq!(read.attribute_sets, []);
+        let why = read.attribute_error.expect("why");
+        assert!(why.contains("locator type"), "{why}");
+        assert_eq!(
+            Footer::decode(&good, 7).expect("good").attribute_error,
+            None
+        );
+    }
+
+    /// Half precision as ROOT rounds it: to the nearest, ties to even; too
+    /// large is infinite, too small zero; every half reads back as itself.
+    #[test]
+    fn floats_round_to_half_precision_as_root_does() {
+        use super::super::pages::half_to_f32;
+        // Every half but the NaNs.
+        for h in (0..=0xFFFF_u16).filter(|h| h & 0x7C00 != 0x7C00 || h.trailing_zeros() >= 10) {
+            assert_eq!(f32_to_half(half_to_f32(h)), h, "{h:#06x}");
+        }
+        assert_eq!(f32_to_half(1.0), 0x3C00);
+        assert_eq!(f32_to_half(-2.5), 0xC100);
+        assert_eq!(f32_to_half(65504.0), 0x7BFF);
+        assert_eq!(f32_to_half(1.0e6), 0x7C00);
+        assert_eq!(f32_to_half(1.0e-9), 0);
+        // 1 + 2^-11 is halfway between 1 and the next half: to even, 1.
+        assert_eq!(f32_to_half(1.0 + 2.0_f32.powi(-11)), 0x3C00);
+        assert_eq!(f32_to_half(1.0 + 3.0 * 2.0_f32.powi(-11)), 0x3C02);
+        assert!(half_to_f32(f32_to_half(f32::NAN)).is_nan());
+    }
+
+    /// Packed bits read back as they were, of every width.
+    #[test]
+    fn packed_bits_read_back() {
+        for bits in 1..=32_u16 {
+            let mask = (1_u64 << bits) - 1;
+            let values: Vec<u64> = (0..37_u64).map(|i| (i * 0x9E37_79B9) & mask).collect();
+            let packed = pack_bits(values.iter().copied(), bits);
+            assert_eq!(packed.len(), (values.len() * usize::from(bits)).div_ceil(8));
+            let read = super::super::pages::bit_fields(&packed, values.len(), u32::from(bits))
+                .expect("unpack");
+            assert_eq!(read, values, "{bits}");
+        }
+    }
     use crate::ntuple::format::{Anchor, Cluster, Footer, Header, page_list};
     use crate::ntuple::pages::{Decoded, decode};
     use crate::streamer::Scalars;

@@ -304,3 +304,66 @@ fn members_named_as_their_objects_bits_read() {
         .collect();
     assert_eq!(firsts, [None, Some(true), Some(false), Some(false)]);
 }
+
+/// References written by ROOT (`tests/cross/root_references.C`): in keys,
+/// a `TRef` and a `TRefArray` name objects of other keys; in a tree, a
+/// `TRef` and a `TRefArray` name objects of the same entry's collection.
+#[test]
+fn references_name_their_objects() {
+    let file = open("root_references");
+    let refs = file.references().expect("references");
+    let name = |o: Option<&DynObject>| o.and_then(|o| o.str("fName").ok()).map(str::to_owned);
+    let r#ref = file.get_dyn("ref").expect("ref");
+    assert_eq!(name(refs.get(&r#ref)), Some("a".to_owned()));
+    let both = file.get_dyn("refs").expect("refs");
+    let named: Vec<Option<String>> = refs.get_all(&both).into_iter().map(name).collect();
+    assert_eq!(named, [Some("a".to_owned()), Some("b".to_owned())]);
+    // Objects a reference names carry the index of their process ID.
+    let a = file.get_dyn("a").expect("a");
+    assert_eq!(
+        a.base("TObject").and_then(|b| b.get("fPID")),
+        Some(&Value::U16(0))
+    );
+    // In the tree, by entry.
+    let tree = file.tree("t").expect("t");
+    let column = |name: &str| {
+        tree.column::<Value>(name)
+            .expect(name)
+            .read(..)
+            .expect(name)
+    };
+    let (strings, last, even) = (column("strings"), column("last"), column("even"));
+    let text = |o: Option<&DynObject>| o.and_then(|o| o.str("fString").ok()).map(str::to_owned);
+    for e in 0..3_usize {
+        let entry = rhizoid_io::References::from_values([&strings[e]]);
+        let last = last[e].as_object().expect("a TRef");
+        assert_eq!(text(entry.get(last)), Some(format!("{e}:{e}")));
+        let even = even[e].as_object().expect("a TRefArray");
+        let found: Vec<Option<String>> = entry.get_all(even).into_iter().map(text).collect();
+        let want: Vec<Option<String>> = (0..=e)
+            .step_by(2)
+            .map(|k| Some(format!("{e}:{k}")))
+            .collect();
+        assert_eq!(found, want, "entry {e}");
+    }
+}
+
+/// A class with a schema rule (`tests/cross/root_rules.C`): ROOT embeds the
+/// rule in the file, and it reads as its text. A file of a tree holds
+/// `TTree`'s two.
+#[test]
+fn schema_rules_are_read() {
+    let rules = open("root_rules").schema_rules().expect("rules");
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert!(
+        rules[0].contains(r#"sourceClass="Ruled""#)
+            && rules[0].contains(r#"code="{ fX = 2 * onfile.fY; }""#),
+        "{rules:?}"
+    );
+    let tree = open("root_references").schema_rules().expect("tree");
+    assert_eq!(tree.len(), 2, "{tree:?}");
+    assert!(
+        tree.iter().all(|r| r.contains(r#"sourceClass="TTree""#)),
+        "{tree:?}"
+    );
+}

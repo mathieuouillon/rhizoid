@@ -164,6 +164,8 @@ struct Ntuple {
     entries: u64,
     /// How many elements each column has.
     elements: Vec<u64>,
+    /// The most bytes a key holds, the first file's: its anchor's.
+    max_key: u64,
 }
 
 struct Merge {
@@ -372,12 +374,22 @@ impl Merge {
     ) -> Result<()> {
         let object = mover.file.read_object(key, &key.name)?;
         let anchor = format::Anchor::decode(&object)?;
+        mover.max_key = anchor.max_key_size;
+        // Blobs fit the keys of the first file's anchor, the merged one's.
+        if ntuple
+            .as_ref()
+            .is_some_and(|all| all.max_key != anchor.max_key_size)
+        {
+            return Err(Error::unsupported(
+                "RNTuples of other largest keys than those in the files before",
+            ));
+        }
         let header = mover.envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)?;
         let (_, checksum) = format::envelope(&header, format::HEADER)?;
         let schema = format::schema_bytes(&header)?.to_vec();
         let footer = mover.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
         let footer = format::Footer::decode(&footer, checksum)?;
-        if footer.attribute_sets > 0 {
+        if !footer.attribute_sets.is_empty() || footer.attribute_error.is_some() {
             return Err(Error::unsupported("an RNTuple with attribute sets"));
         }
         if footer.extension != format::Schema::default() {
@@ -399,6 +411,7 @@ impl Merge {
                 groups: Vec::new(),
                 entries: 0,
                 elements: Vec::new(),
+                max_key: anchor.max_key_size,
             })),
         };
         let before = (all.entries, all.elements.clone());
@@ -432,7 +445,7 @@ impl Merge {
                 }
             }
             format::reseal(&mut list)?;
-            let written = self.out.append_envelope(at, &list)?;
+            let written = self.out.append_envelope(at, &list, all.max_key)?;
             all.groups.push(format::ClusterGroup {
                 first_entry: before
                     .0
@@ -463,7 +476,7 @@ impl Merge {
 
     fn write_ntuple(&mut self, dir: usize, name: &str, ntuple: Ntuple) -> Result<()> {
         let footer = crate::ntuple::write::footer(ntuple.checksum, &ntuple.groups)?;
-        let written: EnvelopeRecord = self.out.append_envelope(dir, &footer)?;
+        let written: EnvelopeRecord = self.out.append_envelope(dir, &footer, ntuple.max_key)?;
         let mut anchor = ntuple.anchor;
         rewrite_anchor(&mut anchor, ntuple.seek_header, written)?;
         // Under a key of its own: that of the first file may be too short

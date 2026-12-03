@@ -23,7 +23,9 @@ pub(crate) use decode::{
 };
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};
-pub(crate) use info::{Scalar, StreamerSet, append_to_list, decode_list, encode_list};
+pub(crate) use info::{
+    Scalar, StreamerSet, append_to_list, decode_list, decode_rules, encode_list,
+};
 
 pub(crate) use value::{DynObject, Scalars, Value};
 

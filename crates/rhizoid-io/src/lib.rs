@@ -132,6 +132,7 @@ pub mod ntuple;
 pub mod objects;
 pub mod prelude;
 pub mod read;
+mod references;
 pub mod streamer;
 pub mod tree;
 mod write;
@@ -159,6 +160,7 @@ pub use crate::file::{
 };
 pub use crate::ntuple::RNTuple;
 pub use crate::read::chain::{Chain, RNTupleChain};
+pub use crate::references::References;
 pub use crate::streamer::value::{DynObject, Value};
 pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 pub use crate::tree::Tree;

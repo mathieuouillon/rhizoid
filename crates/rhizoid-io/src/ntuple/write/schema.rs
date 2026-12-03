@@ -13,7 +13,9 @@
 //! The same tree of nodes is then walked with a cluster's columns, each
 //! node taking its own: no value is looked at one by one but offsets.
 
-use super::{COLLECTION, ColumnSpec, FieldSpec, LEAF, column_kind, kind, type_name};
+use super::{
+    COLLECTION, ColumnSpec, FieldSpec, FloatPrecision, LEAF, column_kind, kind, type_name,
+};
 use crate::class;
 use crate::columnar::{Column, FieldType};
 use crate::core::buffer::push_chunks;
@@ -103,6 +105,9 @@ fn cpp_type(ty: &FieldType) -> Result<String> {
 pub(super) struct Schema<'s> {
     pub(super) fields: &'s mut Vec<FieldSpec>,
     pub(super) columns: &'s mut Vec<ColumnSpec>,
+    /// Floats stored in fewer bits, by path; which of them were used.
+    pub(super) precisions: &'s [(String, FloatPrecision)],
+    pub(super) applied: &'s mut Vec<bool>,
 }
 
 impl Schema<'_> {
@@ -132,10 +137,43 @@ impl Schema<'_> {
         self.columns.push(ColumnSpec {
             kind: kind.0,
             bits: kind.1,
+            range: None,
             field,
             written: 0,
         });
         self.columns.len() - 1
+    }
+
+    /// The path of field `id`, as reads take it.
+    fn path(&self, mut id: u32) -> String {
+        let mut names = Vec::new();
+        while let Some(f) = self.fields.get(id as usize) {
+            names.push(f.name.as_str());
+            if f.parent == id {
+                break;
+            }
+            id = f.parent;
+        }
+        names.reverse();
+        names.join(".")
+    }
+
+    /// The column of a scalar field: of fewer bits, if one is asked of it.
+    fn scalar_column(&mut self, id: u32, scalar: Scalar) -> Result<usize> {
+        let path = self.path(id);
+        let Some(i) = self.precisions.iter().position(|(p, _)| *p == path) else {
+            return Ok(self.column(id, column_kind(scalar)));
+        };
+        if scalar != Scalar::F32 {
+            return Err(Error::invalid_input(format!(
+                "field `{path}` is not a float: it cannot be stored in fewer bits"
+            )));
+        }
+        let (kind, bits, range) = self.precisions[i].1.column()?;
+        self.applied[i] = true;
+        let column = self.column(id, (kind, bits));
+        self.columns[column].range = range;
+        Ok(column)
     }
 
     /// A collection field named `name` of the C++ type `ty`, whose items
@@ -191,7 +229,7 @@ impl Schema<'_> {
                 let id = self.add(parent, LEAF, name, cpp)?;
                 Node {
                     kind: Kind::Leaf(scalar),
-                    column: self.column(id, column_kind(scalar)),
+                    column: self.scalar_column(id, scalar)?,
                 }
             }
             FieldType::String => {

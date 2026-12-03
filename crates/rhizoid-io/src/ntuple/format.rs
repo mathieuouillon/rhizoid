@@ -234,20 +234,58 @@ pub(crate) fn envelope(data: &[u8], expected: u16) -> Result<(Le<'_>, u64)> {
     Ok((le, checksum))
 }
 
-/// Feature flags: no feature is defined in format 1.0, so any bit set is a
-/// feature this reader does not know, and the specification says to refuse.
-fn feature_flags(le: &mut Le<'_>) -> Result<()> {
+/// Feature flags this reader knows: 0, nested deferred columns (format
+/// 1.1), which a merge sets when a collection's items take another column
+/// representation in later clusters.
+const KNOWN_FLAGS: u64 = 1;
+
+/// Feature flags: a feature this reader does not know, the specification
+/// says to refuse. Each word holds 63 flags; its top bit says another
+/// follows. The first word's flags.
+fn feature_flags(le: &mut Le<'_>) -> Result<u64> {
+    let mut flags = None;
     loop {
         let word = le.u64()?;
-        if word & !(1 << 63) != 0 {
+        let known = if flags.is_none() { KNOWN_FLAGS } else { 0 };
+        flags.get_or_insert(word & !(1 << 63));
+        if word & !(1 << 63) & !known != 0 {
             return Err(Error::unsupported(format!(
                 "RNTuple uses features this version does not know (flags {word:#x})"
             )));
         }
         if word & (1 << 63) == 0 {
-            return Ok(());
+            return Ok(flags.unwrap_or(0));
         }
     }
+}
+
+/// How many keys a blob of `nbytes` takes when no key holds more than `max`
+/// (`ComputeNumChunks` of ROOT's `RMiniFile`): `None` when it fits in one.
+/// The first key holds, at its end, the offsets of the others, one `u64`
+/// each; it is `max` bytes, and the others follow it in the blob, each of
+/// `max` bytes but the last.
+pub(crate) fn chunks(nbytes: u64, max: u64) -> Result<Option<u64>> {
+    if max == 0 || nbytes <= max {
+        return Ok(None);
+    }
+    let bad = || {
+        Error::malformed(format!(
+            "an RNTuple blob of {nbytes} bytes in keys of {max}"
+        ))
+    };
+    let mut n = nbytes.div_ceil(max);
+    let tail = nbytes % max;
+    let room = if tail > 0 { max - tail } else { 0 };
+    let mut offsets = (n - 1).checked_mul(8).ok_or_else(bad)?;
+    if offsets > room {
+        n += 1;
+        offsets = offsets.checked_add(8).ok_or_else(bad)?;
+    }
+    // The offsets fit in the first key.
+    if offsets > max {
+        return Err(bad());
+    }
+    Ok(Some(n))
 }
 
 /// Where a blob is: a file offset and a size.
@@ -328,6 +366,19 @@ fn locator(le: &mut Le<'_>) -> Result<Locator> {
     Err(Error::unsupported(format!(
         "RNTuple locator type {kind} (object stores, …)"
     )))
+}
+
+/// An attribute set a footer links to: an `RNTuple` of its own, whose
+/// entries each give the values of its fields to a range of the main one's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttributeSet {
+    /// Its schema version, major and minor (1.0).
+    pub(crate) version: (u16, u16),
+    /// Its anchor's size, uncompressed, with its checksum.
+    pub(crate) anchor_len: u32,
+    /// Where its anchor is.
+    pub(crate) locator: Locator,
+    pub(crate) name: String,
 }
 
 /// A link to another envelope: its uncompressed size and where it is.
@@ -520,14 +571,18 @@ pub(crate) struct ClusterGroup {
 pub(crate) struct Footer {
     pub(crate) extension: Schema,
     pub(crate) groups: Vec<ClusterGroup>,
-    /// How many attribute sets the footer links to (format 1.0.1).
-    pub(crate) attribute_sets: u32,
+    /// The attribute sets the footer links to (format 1.0.1).
+    pub(crate) attribute_sets: Vec<AttributeSet>,
+    /// Why they could not be read, if they could not.
+    pub(crate) attribute_error: Option<String>,
+    /// Its feature flags, of the first word.
+    pub(crate) flags: u64,
 }
 
 impl Footer {
     pub(crate) fn decode(data: &[u8], header_checksum: u64) -> Result<Self> {
         let (mut le, _) = envelope(data, FOOTER)?;
-        feature_flags(&mut le)?;
+        let flags = feature_flags(&mut le)?;
         if le.u64()? != header_checksum && crate::CHECKSUMS {
             return Err(Error::malformed(
                 "the RNTuple footer belongs to another header",
@@ -548,18 +603,36 @@ impl Footer {
                 })
             })
         })?;
-        // Linked attribute sets (format 1.0.1) follow; not needed to read,
-        // but what moves the data must know that there are some.
-        let attribute_sets = if le.remaining() >= 12 {
-            le.i64()?;
-            le.u32()?
+        // Linked attribute sets (format 1.0.1) follow, if any. A list this
+        // version cannot read leaves the rest readable.
+        let mut attribute_error = None;
+        let attribute_sets = if le.remaining() > 0 {
+            let sets = le.list(|l| {
+                l.record(|r| {
+                    let version = (r.u16()?, r.u16()?);
+                    let anchor_len = r.u32()?;
+                    let locator = locator(r)?;
+                    Ok(AttributeSet {
+                        version,
+                        anchor_len,
+                        locator,
+                        name: r.string()?,
+                    })
+                })
+            });
+            sets.unwrap_or_else(|e| {
+                attribute_error = Some(e.to_string());
+                Vec::new()
+            })
         } else {
-            0
+            Vec::new()
         };
         Ok(Self {
             extension,
             groups,
             attribute_sets,
+            attribute_error,
+            flags,
         })
     }
 
@@ -718,6 +791,29 @@ mod tests {
         );
     }
 
+    /// The keys of a blob, as ROOT's `ComputeNumChunks` counts them: the
+    /// first holds the others' offsets, so a blob that fills its keys
+    /// exactly takes one more.
+    #[test]
+    fn blobs_take_as_many_keys_as_root_gives_them() {
+        assert_eq!(chunks(1024, 1024).expect("fits"), None);
+        assert_eq!(chunks(5000, 0).expect("no limit"), None);
+        assert_eq!(chunks(1025, 1024).expect("two"), Some(2));
+        assert_eq!(chunks(2500, 1024).expect("three"), Some(3));
+        // 2048 fills two keys: no room for the offset, a third.
+        assert_eq!(chunks(2048, 1024).expect("three"), Some(3));
+        assert_eq!(chunks(2040, 1024).expect("two"), Some(2));
+        assert_eq!(chunks(2041, 1024).expect("three"), Some(3));
+        // Of keys of 16 bytes: 32 fills two, so three, of which the first
+        // holds two offsets; 40 would need a fourth, and three offsets.
+        assert_eq!(chunks(32, 16).expect("three"), Some(3));
+        assert!(chunks(40, 16).is_err());
+        // More offsets than a key holds, or than a number holds.
+        let e = chunks(1 << 40, 16).expect_err("too many");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert!(chunks(u64::MAX - 3, 7).is_err());
+    }
+
     #[test]
     fn unknown_feature_flags_are_refused() {
         let mut le = Le::new(&[0, 0, 0, 0, 0, 0, 0, 0]);
@@ -734,6 +830,17 @@ mod tests {
         let mut two = (1_u64 << 63).to_le_bytes().to_vec();
         two.extend_from_slice(&0_u64.to_le_bytes());
         assert!(feature_flags(&mut Le::new(&two)).is_ok());
+        // Flag 0, nested deferred columns, is known; flag 1 is not, nor
+        // flag 63, bit 0 of the second word.
+        assert!(feature_flags(&mut Le::new(&1_u64.to_le_bytes())).is_ok());
+        for word in [3_u64, 2] {
+            let e = feature_flags(&mut Le::new(&word.to_le_bytes())).expect_err("flag 1");
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+        }
+        let mut second = ((1_u64 << 63) | 1).to_le_bytes().to_vec();
+        second.extend_from_slice(&1_u64.to_le_bytes());
+        let e = feature_flags(&mut Le::new(&second)).expect_err("flag 63");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
     }
 
     #[test]

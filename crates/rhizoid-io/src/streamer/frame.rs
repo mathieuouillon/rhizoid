@@ -23,6 +23,8 @@ pub(crate) const MEMBER_WISE: i16 = 0x4000;
 const MAX_CLASS_NAME: usize = 4096;
 /// `TObject::kIsReferenced`: a process-ID index follows the bits.
 const IS_REFERENCED: u32 = 0x10;
+/// `kHasUUID`: a `TRef` to an object of a UUID names it, not a process ID.
+pub(crate) const HAS_UUID: u32 = 0x20;
 /// `kIsOnHeap | kNotDeleted`, which ROOT ≤ 6.28 and uproot write.
 pub(crate) const TOBJECT_DEFAULT_BITS: u32 = 0x0300_0000;
 
@@ -216,19 +218,22 @@ pub(crate) fn begin_object(w: &mut WBuffer, version: i16) -> usize {
     start
 }
 
-/// `TObject` as streamed by its hand-written streamer: bare version,
-/// `fUniqueID`, `fBits`, and a process-ID index when referenced.
-pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32)> {
+/// Reads a `TObject`: its unique ID, its bits, and, of an object a `TRef`
+/// or a `TRefArray` refers to (`kIsReferenced`), the index of its process
+/// ID in the file (`pidf`).
+pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32, Option<u16>)> {
     let h = read_header(r)?;
     let unique_id = r.read_u32()?;
     let bits = r.read_u32()?;
-    if bits & IS_REFERENCED != 0 {
-        r.skip(2)?;
-    }
+    let pid = if bits & IS_REFERENCED != 0 {
+        Some(r.read_u16()?)
+    } else {
+        None
+    };
     if let Some(end) = h.end {
         r.seek(end)?;
     }
-    Ok((unique_id, bits))
+    Ok((unique_id, bits, pid))
 }
 
 /// Writes a `TObject` (version 1). The referenced bit is cleared, as no
