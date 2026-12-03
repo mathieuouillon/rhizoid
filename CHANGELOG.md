@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- A fixed array of collections of a class in an object
+  (`std::vector<Hit> fX[2]`), which ROOT streams member by member, was
+  read as streamed object by object and refused. It reads.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items

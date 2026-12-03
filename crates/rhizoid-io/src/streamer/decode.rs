@@ -1348,9 +1348,29 @@ impl<'s> Decoder<'s> {
         let h = if framed { Some(read_header(r)?) } else { None };
         let len = usize::try_from(len).map_err(|_| Error::malformed("array too long"))?;
         let mut items = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
+        // Collections of a class streamed member by member: the one header
+        // says so, the items' class version follows it once, then each
+        // collection's size and members (`TStreamerInfo::ReadBuffer`, kSTL).
+        let member_wise = match (&h, item) {
+            (
+                Some(h),
+                ElementKind::Stl {
+                    container,
+                    value_type,
+                },
+            ) if h.version & MEMBER_WISE != 0 => {
+                self.spend(r, value_type.len())?;
+                let t = Template::parse(container, value_type, 0);
+                Some(self.items_class(r, &t, h.version)?)
+            }
+            _ => None,
+        };
         for _ in 0..len {
             self.spend(r, size_of::<Value>())?;
-            items.push(self.array_item(r, el, item)?);
+            items.push(match &member_wise {
+                Some(class) => self.items(r, class)?,
+                None => self.array_item(r, el, item)?,
+            });
         }
         if let Some(h) = h {
             frame::finish(
