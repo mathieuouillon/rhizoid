@@ -970,6 +970,19 @@ impl StreamerElement {
         Self::blank(ElementClass::ObjectAny, 2, name, 500, 8, class).done()
     }
 
+    /// A fixed array of collections of a class (`std::vector<Hit> fX[len]`),
+    /// as ROOT describes one: `kSTL` with an array length.
+    #[cfg(test)]
+    pub(crate) fn new_stl_array(name: &str, class: &str, len: i32) -> Self {
+        let mut e = Self::blank(ElementClass::Stl, 3, name, 500, 24 * len, class);
+        e.stl_type = 1;
+        e.ctype = 61;
+        e.array_length = len;
+        e.array_dim = 1;
+        e.max_index[0] = len;
+        e.done()
+    }
+
     /// A fixed array of `TString`s (`TString fX[len]`), as ROOT describes
     /// one: `kOffsetL + kTString`.
     #[cfg(test)]

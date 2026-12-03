@@ -22,7 +22,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Any class with a description | yes |
 | ROOT's common classes in a file without their descriptions (`TLorentzVector`, `TVector3`, `TMatrixT`, `TParameter`, …) | yes, by descriptions rhizoid has |
 | Classes with hand-written streamers | ROOT's common ones (`TDatime`, `TBits`, `TMatrixTSym` among them); others kept as opaque bytes |
-| Fixed arrays of objects, strings and collections (`TNamed fX[2]`, `std::array<std::string, 2>`) | yes |
+| Fixed arrays of objects, strings and collections (`TNamed fX[2]`, `std::array<std::string, 2>`) | yes, in the elements of split `TClonesArray`s too, and collections of a class member by member (`std::vector<Hit> fX[2]`) |
 | `std::forward_list`, collections of pointers, `std::unique_ptr` | yes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
 | Unsplit objects of ROOT's classes (`TBranchObject`), `TClonesArray` | yes |
