@@ -1033,6 +1033,22 @@ impl Branch {
             .map_err(|why| Error::unsupported(why.clone()))
     }
 
+    /// Whether it holds no entry and no basket (`fEntries` 0, none listed).
+    /// In a tree that has entries, that is a branch switched off
+    /// (`kDoNotProcess`) when the tree was copied, or one added after it was
+    /// filled: ROOT reads nothing of it.
+    pub(crate) fn holds_none(&self) -> bool {
+        self.entries == 0 && self.baskets.is_empty()
+    }
+
+    /// Whether neither it nor any branch in it holds an entry or a basket
+    /// (no entries and no basket, at every level): there is nothing of it
+    /// to read. In a tree that has entries, it was switched off when the
+    /// tree was copied, or added after the tree was filled.
+    pub fn holds_no_entries(&self) -> bool {
+        self.holds_none() && self.branches.iter().all(Self::holds_no_entries)
+    }
+
     pub(crate) fn readable(&self) -> Vec<&Branch> {
         let mut out: Vec<&Branch> = if self.interpretation.is_ok() {
             vec![self]
@@ -1043,13 +1059,6 @@ impl Branch {
             out.extend(b.readable());
         }
         out
-    }
-
-    /// Whether neither it nor any branch in it has an entry or a basket.
-    fn holds_nothing(&self) -> bool {
-        self.entries == 0
-            && self.baskets.is_empty()
-            && self.branches.iter().all(Self::holds_nothing)
     }
 
     fn with_leaf(&self, leaf: &str) -> Option<&Branch> {
@@ -1380,7 +1389,7 @@ impl Tree {
         // Nothing to decode: a branch of no entries reads as empty, whether
         // or not its type can be read (as uproot reads KM3NeT's empty
         // `JDAQSuperFrame.buffer`, of a class with a hand-written streamer).
-        if branch.holds_nothing()
+        if branch.holds_no_entries()
             && runs.iter().all(Range::is_empty)
             && branch.interpretation.is_err()
         {
@@ -2917,12 +2926,13 @@ mod tests {
         };
         let mut parent = empty("p");
         parent.branches.push(empty("p.a"));
-        assert!(parent.holds_nothing());
+        assert!(parent.holds_no_entries());
         parent.branches.push(bare("p.b", "TBranchElement"));
-        assert!(!parent.holds_nothing());
+        assert!(!parent.holds_no_entries());
+        assert!(parent.holds_none());
         let mut kept = empty("k");
         kept.baskets.push(basket());
-        assert!(!kept.holds_nothing());
+        assert!(!kept.holds_no_entries());
     }
 
     /// A `TBranchObject` reads its objects whole, but split it is a group

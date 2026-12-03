@@ -64,3 +64,38 @@ tree = "KM3NET_TIMESLICE_L2"
 branch = "km3net_timeslice_L2"
 count = 0
 sum = 0
+
+# Branches of a class with a hand-written streamer (tests/cross/root_empty.C),
+# which rhizoid cannot read: of no entries, nothing to decode; else refused.
+# The file describes `Hand` by its members, which its streamer does not
+# write: decoding by that description runs out of bytes (`UnexpectedEof`).
+
+[[case]]
+name = "an-empty-object-of-a-hand-written-streamer"
+file = "root_empty.root"
+tree = "none"
+branch = "hand"
+count = 0
+sum = 0
+
+[[case]]
+name = "an-empty-vector-of-a-hand-written-streamer"
+file = "root_empty.root"
+tree = "none"
+branch = "hands"
+count = 0
+sum = 0
+
+[[case]]
+name = "an-object-of-a-hand-written-streamer"
+file = "root_empty.root"
+tree = "some"
+branch = "hand"
+error = "UnexpectedEof"
+
+[[case]]
+name = "a-vector-of-a-hand-written-streamer"
+file = "root_empty.root"
+tree = "some"
+branch = "hands"
+error = "UnexpectedEof"

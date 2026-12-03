@@ -55,8 +55,8 @@ Reading:
   several keys, was refused, or, a page without a checksum, read wrong. It
   reads.
 - A branch of no entries of a type rhizoid cannot read (KM3NeT's
-  `JDAQSuperFrame.buffer`), or an object of such branches, was refused. It
-  reads as empty: there is nothing to decode.
+  `JDAQSuperFrame.buffer`), or an object of such branches, was refused.
+  `Tree::read` gives it as empty: there is nothing to decode.
 
 Writing:
 
