@@ -42,6 +42,56 @@ fn holds_nothing(column: &Column) -> bool {
     }
 }
 
+/// Whether a member's branch holds none of the entries read (no entries
+/// and no basket, in a tree that has some): switched off when the tree was
+/// copied (uproot-issue327), or added after it was filled. ROOT reads
+/// nothing into such a member, which keeps what the class's constructor
+/// gave it: it is left out of the objects.
+fn switched_off(tree: &Tree, b: &Branch, runs: &[Range<u64>]) -> bool {
+    tree.holds_none_of(b) && runs.iter().any(|r| r.start < r.end)
+}
+
+/// The most members a diagnostic names.
+const NAMED: usize = 8;
+
+impl Tree {
+    /// Says which members of an object or collection branch are left out of
+    /// its objects, their branches holding none of their entries.
+    fn left_out_empty(&self, b: &Branch, members: &[&str]) {
+        if let Some(message) = left_out_message(&b.name, self.len(), members) {
+            self.file.add_diagnostics(vec![Diagnostic::new(
+                DiagnosticKind::Irregular,
+                message,
+                None,
+            )]);
+        }
+    }
+}
+
+/// What a diagnostic says of the members of `branch` left out, holding none
+/// of the tree's `entries`: the first [`NAMED`] of them by name.
+fn left_out_message(branch: &str, entries: u64, members: &[&str]) -> Option<String> {
+    let first = members.first()?;
+    let mut names = members
+        .iter()
+        .take(NAMED)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if members.len() > NAMED {
+        names.push_str(", …");
+    }
+    let what = if members.len() == 1 {
+        format!("`{first}` holds")
+    } else {
+        format!("{} members hold", members.len())
+    };
+    Some(format!(
+        "`{branch}`: {what} none of the tree's {entries} entries (switched off when the tree \
+         was copied, or added after it was filled): left out: {names}"
+    ))
+}
+
 /// Whether a member of a split collection is left out of its items: a
 /// `std::bitset` of which no item has a value. ROOT 6.08 writes no byte of
 /// one, whatever the items hold; any other member without values is an
@@ -181,7 +231,15 @@ impl Tree {
             .map_err(|_| Error::malformed("too many entries"))?;
         let mut fields = Vec::with_capacity(b.branches.len());
         let mut bases = 0;
+        let mut off = Vec::new();
         for c in &b.branches {
+            let base = c.element.as_ref().is_some_and(|e| e.kind == 1);
+            if switched_off(self, c, runs) {
+                off.push(c.name.as_str());
+                // The bases after it keep their places.
+                bases += usize::from(base && c.is_group());
+                continue;
+            }
             let (name, code) = Self::member(c, set)?;
             // A split collection in the object: its elements, not their count.
             if c.element.as_ref().is_some_and(|e| matches!(e.kind, 3 | 4)) {
@@ -193,13 +251,14 @@ impl Tree {
                 continue;
             }
             let part = self.assemble(c, runs, set)?;
-            if c.element.as_ref().is_some_and(|e| e.kind == 1) {
+            if base {
                 fields.push((format!(":_{bases}"), part));
                 bases += 1;
             } else {
                 fields.push((name, part));
             }
         }
+        self.left_out_empty(b, &off);
         if fields.is_empty() {
             self.bound(n)?;
         }
@@ -242,12 +301,14 @@ impl Tree {
                 offsets.push(total);
             }
         }
-        // The counts are the file's claim: the members' values bear it out.
-        if b.branches.is_empty() {
-            self.bound(total)?;
-        }
         let mut members = HashMap::new();
+        let mut off = Vec::new();
         for c in &b.branches {
+            // Left out first: whatever it is, nothing of it is read.
+            if switched_off(self, c, runs) {
+                off.push(c.name.as_str());
+                continue;
+            }
             if !c.branches.is_empty() {
                 return Err(Error::unsupported(format!(
                     "`{}`: collections of objects with split members cannot be read whole yet",
@@ -286,6 +347,12 @@ impl Tree {
                 restored(code, column),
             );
         }
+        self.left_out_empty(b, &off);
+        // The counts are the file's claim: the members' values bear it out,
+        // if any was read.
+        if members.is_empty() {
+            self.bound(total)?;
+        }
         let items = build(&item, set, &mut members, "", total, 0, &mut { MAX_PARTS })?;
         Ok(Column::List {
             offsets,
@@ -306,7 +373,15 @@ impl Tree {
         let malformed = |what: &str| Error::malformed(format!("`{}`: {what}", b.name));
         // Each class's objects, entry by entry.
         let mut classes = Vec::with_capacity(b.branches.len());
+        let mut off = Vec::new();
         for c in &b.branches {
+            // A class whose collection holds none of the entries has no
+            // objects: a pointer to one is refused below.
+            if switched_off(self, c, runs) {
+                off.push(c.name.as_str());
+                classes.push(VecDeque::new());
+                continue;
+            }
             let Column::List { offsets, items } = self.collection(c, runs, &set)? else {
                 return Err(malformed("a class of no collection"));
             };
@@ -320,6 +395,7 @@ impl Tree {
             }
             classes.push(lists);
         }
+        self.left_out_empty(b, &off);
         let mut out = Vec::with_capacity(indices.len());
         for ids in &indices {
             let Value::Array(Scalars::U8(ids)) = ids else {
@@ -470,6 +546,33 @@ pub(crate) fn fuzz_build(set: &StreamerSet, class: &str, budget: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The diagnostic of members left out: one by its name, more by their
+    /// number, the first eight named.
+    #[test]
+    fn members_left_out_are_named() {
+        assert_eq!(left_out_message("v", 5, &[]), None);
+        let one = left_out_message("v", 5, &["v.fZ"]).expect("one");
+        assert!(
+            one.starts_with("`v`: `v.fZ` holds none of the tree's 5 entries"),
+            "{one}"
+        );
+        assert!(one.ends_with("left out: v.fZ"), "{one}");
+        let names: Vec<String> = (0..9).map(|i| format!("m{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let eight = left_out_message("o", 98, &names[..8]).expect("eight");
+        assert!(
+            eight.starts_with("`o`: 8 members hold none of the tree's 98"),
+            "{eight}"
+        );
+        assert!(
+            eight.ends_with("left out: m0, m1, m2, m3, m4, m5, m6, m7"),
+            "{eight}"
+        );
+        let nine = left_out_message("o", 98, &names).expect("nine");
+        assert!(nine.starts_with("`o`: 9 members hold"), "{nine}");
+        assert!(nine.ends_with("m6, m7, …"), "{nine}");
+    }
     use crate::core::error::ErrorKind;
     use crate::streamer::{StreamerElement, StreamerInfo};
 

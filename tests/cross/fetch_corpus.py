@@ -55,6 +55,8 @@ names = [
     # ROOT 3's layout (tests/cases/g4tools.toml, update.rs)
     "uproot-from-geant4.root",
     "uproot-issue-250.root",
+    # Branches switched off when the tree was copied (tests/cases/corpus_switched_off.toml)
+    "uproot-issue327.root",
     # RNTuple, written by ROOT (format 1.0.0.0 to 1.0.1.0)
     "Run2012BC_DoubleMuParked_Muons_1000evts_rntuple_v1-0-0-0.root",
     "cmsopendata2015_ttbar_19980_NANOAOD_RNTupleImporter_rntuple_v1-0-0-1.root",

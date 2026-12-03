@@ -103,6 +103,13 @@ Reading:
 - An `RNTuple` page or envelope larger than a key, which ROOT writes in
   several keys, was refused, or, a page without a checksum, read wrong. It
   reads.
+- A branch that holds none of its tree's entries (switched off when the tree
+  was copied, or added after it was filled) made a split object or
+  collection that has it as a member fail to read. Such members are left out
+  of the objects, with a diagnostic, as ROOT reads nothing into them. The
+  tree's columns (`readable_branches`, readers) leave such branches out;
+  read alone, one gives no entries, and a selection of entries says why it
+  is refused. Merging such a tree is refused.
 - A tree filled in memory, then saved, has all its baskets in the tree
   object, none on disk: its branches were refused. They read. So do those
   with a basket of no entries among the others (its key alone), and those

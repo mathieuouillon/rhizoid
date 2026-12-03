@@ -1129,6 +1129,22 @@ impl Branch {
             .map_err(|why| Error::unsupported(why.clone()))
     }
 
+    /// Whether it holds no entry and no basket (`fEntries` 0, none listed).
+    /// In a tree that has entries, that is a branch switched off
+    /// (`kDoNotProcess`) when the tree was copied, or one added after it was
+    /// filled: ROOT reads nothing of it.
+    pub(crate) fn holds_none(&self) -> bool {
+        self.entries == 0 && self.baskets.is_empty()
+    }
+
+    /// Whether neither it nor any branch in it holds an entry or a basket
+    /// (no entries and no basket, at every level): there is nothing of it
+    /// to read. In a tree that has entries, it was switched off when the
+    /// tree was copied, or added after the tree was filled.
+    pub fn holds_no_entries(&self) -> bool {
+        self.holds_none() && self.branches.iter().all(Self::holds_no_entries)
+    }
+
     pub(crate) fn readable(&self) -> Vec<&Branch> {
         let mut out: Vec<&Branch> = if self.interpretation.is_ok() {
             vec![self]
@@ -1336,12 +1352,17 @@ impl Tree {
         &self.inner.branches
     }
 
-    /// Every branch that can be read, at every level, in tree order.
+    /// Every branch that can be read, at every level, in tree order. Of a
+    /// tree that has entries, those that hold none of them
+    /// ([`Tree::holds_none_of`]: switched off when the tree was copied,
+    /// or added after it was filled) are left out: read alone, such a
+    /// branch reads only an empty selection.
     pub fn readable_branches(&self) -> Vec<&Branch> {
         self.inner
             .branches
             .iter()
             .flat_map(Branch::readable)
+            .filter(|b| !self.holds_none_of(b))
             .collect()
     }
 
@@ -1453,7 +1474,11 @@ impl Tree {
     /// # Errors
     ///
     /// As [`Tree::column`], plus `InvalidInput` for a selection outside the
-    /// branch, and read, decompression and format errors.
+    /// branch, and read, decompression and format errors. A branch that
+    /// holds none of its tree's entries ([`Tree::holds_none_of`]:
+    /// switched off when the tree was copied, or added after it was filled)
+    /// reads only an empty selection; in a split object or collection read
+    /// whole, its member is left out of the objects, with a diagnostic.
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let branch = self.branch_or_err(name)?;
         let runs = self.runs(branch, &selection.into())?;
@@ -1480,10 +1505,46 @@ impl Tree {
         branch: &Branch,
         selection: &EntrySelection,
     ) -> Result<Vec<Range<u64>>> {
-        selection.resolve(branch.entries).map_err(|e| {
+        let context = |e: Error| {
             e.with_context(Context::Column(branch.unique_name().to_owned()))
                 .with_context(Context::Key(self.inner.path.clone()))
-        })
+        };
+        let resolved = selection.resolve(branch.entries);
+        if resolved.is_ok() || !self.holds_none_of(branch) {
+            return resolved.map_err(context);
+        }
+        // Of the tree's entries, which the branch does not have (`..` of it
+        // is none): only an empty selection (`5..` of 5) reads, and any
+        // other says why not.
+        let runs = selection.resolve(self.len()).map_err(context)?;
+        if runs.iter().any(|r| r.start < r.end) {
+            return Err(self.none_held(branch));
+        }
+        Ok(Vec::new())
+    }
+
+    /// Whether a branch holds none of the tree's entries, of which it has
+    /// some: no entry and no basket ([`Branch::holds_no_entries`]), as a
+    /// branch switched off (`kDoNotProcess`) when the tree was copied, or
+    /// one added after the tree was filled. ROOT reads nothing of it.
+    /// [`Tree::readable_branches`] and readers leave such branches out;
+    /// [`Tree::read`] reads only an empty selection of one, and leaves it
+    /// out of the objects it is a member of. Of a tree of no entries, no
+    /// branch is such.
+    pub fn holds_none_of(&self, branch: &Branch) -> bool {
+        branch.holds_none() && !self.is_empty()
+    }
+
+    /// The error for entries of a branch that holds none of the tree's: one
+    /// for every way of reading it.
+    pub(crate) fn none_held(&self, branch: &Branch) -> Error {
+        Error::invalid_input(format!(
+            "the branch holds none of the tree's {} entries (switched off when the tree \
+             was copied, or added after it was filled); only an empty selection can be read",
+            self.len()
+        ))
+        .with_context(Context::Column(branch.unique_name().to_owned()))
+        .with_context(Context::Key(self.inner.path.clone()))
     }
 
     /// Empty entries before a branch's first basket: nothing read bears
@@ -1502,6 +1563,9 @@ impl Tree {
     /// Reads the entries of `runs` (sorted, disjoint, within the branch):
     /// only the baskets some run touches are fetched.
     pub(crate) fn read_runs(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        if self.holds_none_of(branch) && runs.iter().any(|r| r.start < r.end) {
+            return Err(self.none_held(branch));
+        }
         if branch.class == "TBranchSTL" {
             return self.read_stl(branch, runs);
         }
@@ -1539,7 +1603,6 @@ impl Tree {
         runs: &[Range<u64>],
         lists: Option<Lists>,
     ) -> Result<Column> {
-        let total = branch.entries;
         let interp = branch.interpretation()?.clone();
         let read = || -> Result<Column> {
             let wanted = runs.iter().fold(0_usize, |n, r| {
@@ -1556,7 +1619,7 @@ impl Tree {
                 let missing = if first.start < held.start {
                     Some(first.start..held.start)
                 } else if last.end > held.end {
-                    Some(held.end..total)
+                    Some(held.end..last.end)
                 } else {
                     None
                 };
