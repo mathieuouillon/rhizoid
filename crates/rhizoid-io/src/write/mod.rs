@@ -13,6 +13,7 @@ mod scope;
 mod update;
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -62,6 +63,72 @@ pub(crate) struct EnvelopeRecord {
     pub(crate) offset: u64,
     pub(crate) nbytes: u64,
     pub(crate) len: u64,
+}
+
+/// A basket's object, laid out and compressed, before it has a place in
+/// the file: of nothing but its branch's and tree's names, so that many
+/// are made at once.
+pub(crate) struct PreparedBasket<'a> {
+    key_len: u16,
+    obj_len: u32,
+    /// `fLast`: where its entries end, counted from the key's start.
+    last: i32,
+    object: Cow<'a, [u8]>,
+    compressed: Option<Vec<u8>>,
+}
+
+impl<'a> PreparedBasket<'a> {
+    /// The entries and, for entries of variable size, their offsets
+    /// (`starts`, less the first of them `base`; counted from the key's
+    /// start; the last is written as 0, as ROOT does: readers take the end
+    /// from `fLast`), compressed.
+    pub(crate) fn new(
+        (branch, tree): (&str, &str),
+        data: &'a [u8],
+        starts: Option<(&[usize], usize)>,
+        compression: Compression,
+    ) -> Result<Self> {
+        let too_large = || Error::limit_exceeded("basket too large");
+        let key_len = u16::try_from(KeyHeader::encoded_len("TBasket", branch, tree, true))
+            .ok()
+            .and_then(|k| k.checked_add(BASKET_HEADER_LEN))
+            .ok_or_else(|| {
+                Error::limit_exceeded("a name, a title and a class too long for a key")
+            })?;
+        let last = i32::try_from(usize::from(key_len) + data.len()).map_err(|_| too_large())?;
+        // Entries of one size are the object as they are; others are
+        // followed by their offsets.
+        let object = match starts {
+            None => Cow::Borrowed(data),
+            Some((starts, base)) => {
+                let mut object = Vec::with_capacity(data.len() + 4 * (starts.len() + 2));
+                object.extend_from_slice(data);
+                let n = i32::try_from(starts.len() + 1).map_err(|_| too_large())?;
+                object.extend_from_slice(&n.to_be_bytes());
+                for &s in starts {
+                    let at = i32::try_from(usize::from(key_len) + (s - base))
+                        .map_err(|_| too_large())?;
+                    object.extend_from_slice(&at.to_be_bytes());
+                }
+                object.extend_from_slice(&0i32.to_be_bytes());
+                Cow::Owned(object)
+            }
+        };
+        let obj_len = u32::try_from(object.len()).map_err(|_| too_large())?;
+        let compressed = compress::compress_basket(compression, &object)?;
+        Ok(Self {
+            key_len,
+            obj_len,
+            last,
+            object,
+            compressed,
+        })
+    }
+
+    /// The bytes stored after its key.
+    fn stored(&self) -> &[u8] {
+        self.compressed.as_deref().unwrap_or(&self.object)
+    }
 }
 
 /// A basket record written.
@@ -1177,40 +1244,22 @@ impl WritableFile {
         cycle_after(self.find_key(dir, name))
     }
 
-    /// Appends a basket: a large key with the basket header, then
-    /// the entries and, for entries of variable size, their offsets
-    /// (counted from the key's start; the last is written as 0, as ROOT
-    /// does: readers take the end from `fLast`).
-    pub(crate) fn append_basket(
+    /// Writes a basket [`PreparedBasket::new`] made at the end of the file:
+    /// a large key with the basket header, then its object.
+    pub(crate) fn place_basket(
         &mut self,
         (dir, branch, tree): (usize, &str, &str),
-        data: &[u8],
-        starts: Option<&[usize]>,
+        prepared: &PreparedBasket<'_>,
         (nev_buf, nev_buf_size): (i32, i32),
-        compression: Compression,
     ) -> Result<BasketRecord> {
         let too_large = || Error::limit_exceeded("basket too large");
-        let key_len = u16::try_from(KeyHeader::encoded_len("TBasket", branch, tree, true))
-            .ok()
-            .and_then(|k| k.checked_add(BASKET_HEADER_LEN))
-            .ok_or_else(|| {
-                Error::limit_exceeded("a name, a title and a class too long for a key")
-            })?;
-        let mut object = Vec::with_capacity(data.len() + starts.map_or(0, |s| 4 * (s.len() + 2)));
-        object.extend_from_slice(data);
-        let last = i32::try_from(usize::from(key_len) + data.len()).map_err(|_| too_large())?;
-        if let Some(starts) = starts {
-            let n = i32::try_from(starts.len() + 1).map_err(|_| too_large())?;
-            object.extend_from_slice(&n.to_be_bytes());
-            for &s in starts {
-                let at = i32::try_from(usize::from(key_len) + s).map_err(|_| too_large())?;
-                object.extend_from_slice(&at.to_be_bytes());
-            }
-            object.extend_from_slice(&0i32.to_be_bytes());
-        }
-        let stored = compress::compress_basket(compression, &object)?;
-        let stored = stored.as_deref().unwrap_or(&object);
-        let obj_len = u32::try_from(object.len()).map_err(|_| too_large())?;
+        let PreparedBasket {
+            key_len,
+            obj_len,
+            last,
+            ..
+        } = *prepared;
+        let stored = prepared.stored();
         let data_len = u32::try_from(stored.len()).map_err(|_| too_large())?;
         let mut key = KeyHeader::for_record(
             KeyForm::AlwaysLarge,

@@ -46,7 +46,8 @@ default = ["derive"]
 derive = ["dep:rhizoid-derive"]
 ## Async reading: `AsyncFile`, `AsyncTree`, `AsyncRNTuple`, batch streams.
 async = ["dep:futures-core", "dep:futures-util", "dep:futures-timer"]
-## Parallel batches: `ReaderBuilder::par_batches`, on the caller's rayon pool.
+## Parallel work on the caller's rayon pool: `ReaderBuilder::par_batches`;
+## baskets and pages decompressed when read, and compressed when written.
 rayon = ["dep:rayon"]
 ## Remote files over HTTP(S): `io::HttpSource`, `io::HttpPool` (reqwest, rustls);
 ## with `async`, `io::AsyncHttpSource` (also in the browser, through `fetch`).

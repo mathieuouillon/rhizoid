@@ -59,9 +59,12 @@ reserved once from the number of entries and the compressed size (never more tha
 times what is stored, since the entry count is the file's word). What a read decodes
 to is counted against a budget ([safety](safety.md)). On ROOT's own files
 this took jagged reads from 39 to 16 ms with LZ4 and from 56 to 35 ms with zlib, with
-a peak of 25 MiB. Baskets are decoded one at a time, and their bytes released, so
-memory follows the output and not the tree. A basket that is not compressed is read
-where it was fetched: nothing is copied before its values are.
+a peak of 25 MiB. Baskets are decoded a window at a time: one without `rayon`; with
+it, two per thread of the pool, decompressed in parallel, and no more together than
+the largest basket allowed. Their values are taken in order and their bytes released,
+so memory follows the output and not the tree. A window of baskets that are not
+compressed is decoded on the calling thread: each is read where it was fetched, and
+nothing is copied before its values are.
 
 Offsets are checked **together**, then converted: they are in order, and the last is in
 the basket, which says it of all. Only when that fails are they looked at one by one, to
@@ -101,7 +104,8 @@ sets. A test compares the tree object with the one ROOT writes for the same clas
 ## Writing
 
 Rows are buffered per branch, already in their stored form. At the end of a cluster,
-each branch's buffer is cut into baskets of bounded size, compressed and written; the
+each branch's buffer is cut into baskets of bounded size, compressed (a window at a time,
+in parallel with `rayon`) and written in order; the
 tree object is written last, in `finish`. Until then nothing refers to the baskets, so
 a crash leaves a file without the tree rather than with half of one.
 

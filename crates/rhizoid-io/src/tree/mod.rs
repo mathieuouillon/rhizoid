@@ -1466,23 +1466,29 @@ impl Tree {
                 entries: wanted,
                 bytes: fetched.saturating_mul(MAX_EXPANSION),
             });
-            for b in &baskets {
-                let (mut basket, at) = self.decode_one(b, &mut records)?;
-                if basket.offsets.is_none() {
-                    self.offsets_from_counter(branch, &interp, &b.entries, &mut basket)?;
-                }
-                for r in runs
-                    .iter()
-                    .filter(|r| r.start < b.entries.end && r.end > b.entries.start)
-                {
-                    let lo = usize::try_from(r.start.max(b.entries.start) - b.entries.start)
-                        .unwrap_or(0);
-                    let hi =
-                        usize::try_from(r.end.min(b.entries.end) - b.entries.start).unwrap_or(0);
-                    let pushed = out.push(&basket, lo, hi);
-                    match at {
-                        Some(seek) => pushed.context(Context::Offset(seek))?,
-                        None => pushed?,
+            // Decompressed a window at a time, in parallel with the
+            // `rayon` feature; their values taken in order, so that of
+            // damaged baskets the first is found.
+            let mut rest = baskets.as_slice();
+            while !rest.is_empty() {
+                for (b, decoded) in self.decode_window(&mut rest, &mut records)? {
+                    let (mut basket, at) = decoded?;
+                    if basket.offsets.is_none() {
+                        self.offsets_from_counter(branch, &interp, &b.entries, &mut basket)?;
+                    }
+                    for r in runs
+                        .iter()
+                        .filter(|r| r.start < b.entries.end && r.end > b.entries.start)
+                    {
+                        let lo = usize::try_from(r.start.max(b.entries.start) - b.entries.start)
+                            .unwrap_or(0);
+                        let hi = usize::try_from(r.end.min(b.entries.end) - b.entries.start)
+                            .unwrap_or(0);
+                        let pushed = out.push(&basket, lo, hi);
+                        match at {
+                            Some(seek) => pushed.context(Context::Offset(seek))?,
+                            None => pushed?,
+                        }
                     }
                 }
             }
@@ -1620,6 +1626,9 @@ impl Tree {
     }
 }
 
+/// A basket decoded, with its position when it has one.
+type DecodedBasket = (basket::Basket, Option<FileOffset>);
+
 impl Tree {
     /// The file a branch's baskets are in: the tree's, or another.
     fn file_of(&self, branch: &Branch) -> Result<File> {
@@ -1647,8 +1656,9 @@ impl Tree {
     }
 
     /// Fetches the records of the baskets on disk, in one vector read. They
-    /// are decoded one at a time ([`decode_one`](Self::decode_one)), so
-    /// only one basket's decompressed bytes are alive at once.
+    /// are decoded a window at a time ([`decode_window`](Self::decode_window)),
+    /// so that no more decompressed bytes are alive at once than the
+    /// largest basket allowed.
     fn fetch(
         &self,
         file: &File,
@@ -1674,25 +1684,75 @@ impl Tree {
         Ok(records.into_iter())
     }
 
-    /// Decodes basket `b`, from the next of `records` when it is on disk;
-    /// with its position, when it has one.
-    fn decode_one(
+    /// Decodes the next baskets of `rest`, from the next of `records` for
+    /// those on disk: as many as [`par_window`](crate::par_window) says, of
+    /// no more than the largest object together (but always one), so that
+    /// no more is held decompressed than one basket could be. In parallel
+    /// with the `rayon` feature, if any is compressed (those stored as
+    /// they are only take a copy, not worth waking threads for).
+    fn decode_window<'b>(
         &self,
+        rest: &mut &[&'b BasketRef],
+        records: &mut std::vec::IntoIter<bytes::Bytes>,
+    ) -> Result<Vec<(&'b BasketRef, Result<DecodedBasket>)>> {
+        let (most, limit) = (crate::par_window(), self.file.max_object_bytes());
+        let mut jobs = Vec::new();
+        let mut held = 0_u64;
+        while let Some((&b, more)) = rest.split_first() {
+            let size = match b.loc {
+                Loc::Disk { .. } => records
+                    .as_slice()
+                    .first()
+                    .map_or(0, |r| basket::declared_len(r)),
+                Loc::Embedded(_) => 0,
+            };
+            if !jobs.is_empty() && (jobs.len() >= most || held.saturating_add(size) > limit) {
+                break;
+            }
+            held = held.saturating_add(size);
+            jobs.push((b, Self::record_of(b, records)?));
+            *rest = more;
+        }
+        let decode = |(b, record): &(&BasketRef, Option<bytes::Bytes>)| {
+            self.decode_record(b, record.as_ref())
+        };
+        let decoded = if jobs
+            .iter()
+            .any(|(_, r)| r.as_deref().is_some_and(basket::is_compressed))
+        {
+            crate::par_map(&jobs, decode)
+        } else {
+            jobs.iter().map(decode).collect()
+        };
+        Ok(jobs.into_iter().map(|(b, _)| b).zip(decoded).collect())
+    }
+
+    /// The next of `records`, for a basket on disk.
+    fn record_of(
         b: &BasketRef,
         records: &mut impl Iterator<Item = bytes::Bytes>,
-    ) -> Result<(basket::Basket, Option<FileOffset>)> {
+    ) -> Result<Option<bytes::Bytes>> {
+        match b.loc {
+            Loc::Disk { .. } => records
+                .next()
+                .map(Some)
+                .ok_or_else(|| Error::malformed("the source returned too few ranges")),
+            Loc::Embedded(_) => Ok(None),
+        }
+    }
+
+    /// Decodes basket `b`, from `record` when it is on disk; with its
+    /// position, when it has one.
+    fn decode_record(&self, b: &BasketRef, record: Option<&bytes::Bytes>) -> Result<DecodedBasket> {
         let stats = &self.inner.stats;
-        let (basket, at) = match &b.loc {
-            Loc::Disk { seek, .. } => {
-                let record = records
-                    .next()
-                    .ok_or_else(|| Error::malformed("the source returned too few ranges"))?;
+        let (basket, at) = match (&b.loc, record) {
+            (Loc::Disk { seek, .. }, Some(record)) => {
                 stats.baskets.fetch_add(1, Ordering::Relaxed);
                 stats.bytes_read.fetch_add(
                     u64::try_from(record.len()).unwrap_or(u64::MAX),
                     Ordering::Relaxed,
                 );
-                let basket = basket::decode(&record, self.file.max_object_bytes())
+                let basket = basket::decode(record, self.file.max_object_bytes())
                     .context(Context::Offset(*seek))?;
                 stats.bytes_decompressed.fetch_add(
                     u64::try_from(basket.uncompressed).unwrap_or(u64::MAX),
@@ -1700,7 +1760,10 @@ impl Tree {
                 );
                 (basket, Some(*seek))
             }
-            Loc::Embedded(basket) => (basket::Basket::clone(basket), None),
+            (Loc::Embedded(basket), _) => (basket::Basket::clone(basket), None),
+            (Loc::Disk { .. }, None) => {
+                return Err(Error::malformed("the source returned too few ranges"));
+            }
         };
         let n = usize::try_from(b.entries.end - b.entries.start).unwrap_or(usize::MAX);
         if basket.entries != n {

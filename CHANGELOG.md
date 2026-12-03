@@ -29,6 +29,19 @@ All notable changes, per release.
   several keys, as ROOT writes them, and a larger cluster in several blobs:
   one of more than 1 GiB once compressed was refused.
 
+### Performance
+
+- Compressed `RNTuple` columns of numbers read in about 80 % of the time
+  they took: a zlib page is inflated in one call, without zlib's Adler-32
+  when the page's own checksum vouches for it, and 8-byte columns are put
+  together from two halves of four.
+- With the `rayon` feature, compressed baskets and `RNTuple` pages are
+  decompressed and decoded on rayon's pool, a few per thread at a time, and
+  baskets are compressed so when written: jagged tree columns read in a
+  third of the time with zlib (three quarters with LZ4), `RNTuple` columns
+  in about half, and trees written with zlib in under half. Baskets stored
+  uncompressed are read and written as before.
+
 ### Fixes
 
 Reading:

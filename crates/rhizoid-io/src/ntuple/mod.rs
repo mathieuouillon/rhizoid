@@ -1460,8 +1460,11 @@ impl Reading<'_> {
             self.file.source().read_ranges(&ranges)?
         };
         let mut fetched = fetched.into_iter();
-        let mut out = Vec::with_capacity(plan.len());
-        let mut last = None;
+        // What each page needs, in order; the pages to decode are decoded
+        // after, in parallel with the `rayon` feature. So a page over the
+        // limits is found before one that is damaged; of damaged pages,
+        // the first is.
+        let mut jobs = Vec::with_capacity(plan.len());
         for (c, col, start, page, kept) in plan {
             let rec = m
                 .column(col)
@@ -1472,48 +1475,49 @@ impl Reading<'_> {
                 self.elements(page.elements, width)?;
                 self.spend(page.elements, width)
             };
-            let data = if let Some(data) = kept {
+            let work = if let Some(data) = kept {
                 spend()?;
-                data
+                PageWork::Kept(data)
             } else {
                 let Some(bytes) = fetched.next() else { break };
-                let n = to_usize(page.elements)?;
                 // A page in several keys: its first was fetched; all of it.
                 let extra = if page.checksum { 8 } else { 0 };
                 let nbytes = page.locator.nbytes.saturating_add(extra);
-                let whole;
-                let bytes: &[u8] = if format::chunks(nbytes, self.inner.max_key_size)?.is_some() {
+                let bytes = if format::chunks(nbytes, self.inner.max_key_size)?.is_some() {
                     if nbytes > self.file.max_object_bytes() {
                         return Err(Error::limit_exceeded(format!("a page of {nbytes} bytes")));
                     }
-                    whole = read_blob(
+                    // Held until every page is decoded: counted as well.
+                    self.spend(nbytes, 1)?;
+                    bytes::Bytes::from(read_blob(
                         &self.file,
                         page.locator.offset,
                         nbytes,
                         self.inner.max_key_size,
-                    )?;
-                    &whole
+                    )?)
                 } else {
-                    &bytes
+                    bytes
                 };
-                let payload = page_payload(bytes, page.locator.nbytes, page.checksum)?;
                 let expected = pages::page_bytes(rec.kind, rec.bits, page.elements);
                 if expected > self.file.max_object_bytes() {
                     return Err(Error::limit_exceeded(format!("a page of {expected} bytes")));
                 }
                 spend()?;
-                let raw = if u64::try_from(payload.len()).unwrap_or(u64::MAX) < expected {
-                    std::borrow::Cow::Owned(compress::decompress(payload, to_usize(expected)?)?)
-                } else {
-                    std::borrow::Cow::Borrowed(payload)
-                };
-                let data = pages::decode(rec.kind, rec.bits, rec.range, &raw, n).map_err(|e| {
-                    e.with_context(Context::Offset(FileOffset::new(page.locator.offset)))
-                })?;
-                Arc::new(data)
+                PageWork::Decode {
+                    bytes,
+                    rec: rec.clone(),
+                    expected,
+                }
             };
+            jobs.push((c, col, start, page, rec.kind, work));
+        }
+        let decoded = crate::par_map(&jobs, |(.., page, _, work)| decode_page(page, work));
+        let mut out = Vec::with_capacity(jobs.len());
+        let mut last = None;
+        for ((c, col, start, page, kind, _), data) in jobs.into_iter().zip(decoded) {
+            let data = data?;
             // The next batch needs the rest of it, or the last of its offsets.
-            let more = start + page.elements > range.end || pages::is_index(rec.kind);
+            let more = start + page.elements > range.end || pages::is_index(kind);
             last = more.then(|| (col, page, Arc::clone(&data)));
             out.push(Segment {
                 cluster: c,
@@ -2060,6 +2064,56 @@ impl Reading<'_> {
     }
 }
 
+/// What a page needs before its values are had: nothing, kept from the
+/// last read; or decoding, from its bytes.
+enum PageWork {
+    Kept(Arc<Decoded>),
+    Decode {
+        bytes: bytes::Bytes,
+        rec: ColumnRecord,
+        expected: u64,
+    },
+}
+
+/// A page's values: kept from the last read, or decoded from its bytes;
+/// what is wrong with it, at its offset.
+fn decode_page(page: &format::Page, work: &PageWork) -> Result<Arc<Decoded>> {
+    decode_page_at(page, work)
+        .map_err(|e| e.with_context(Context::Offset(FileOffset::new(page.locator.offset))))
+}
+
+fn decode_page_at(page: &format::Page, work: &PageWork) -> Result<Arc<Decoded>> {
+    match work {
+        PageWork::Kept(data) => Ok(Arc::clone(data)),
+        PageWork::Decode {
+            bytes,
+            rec,
+            expected,
+        } => {
+            let n = to_usize(page.elements)?;
+            let payload = page_payload(bytes, page.locator.nbytes, page.checksum)?;
+            let raw = unpacked(payload, *expected, page.checksum)?;
+            Ok(Arc::new(pages::decode(
+                rec.kind, rec.bits, rec.range, &raw, n,
+            )?))
+        }
+    }
+}
+
+/// A page's bytes, decompressed if they are fewer than `expected`. A page
+/// whose checksum was checked skips zlib's Adler-32.
+fn unpacked(payload: &[u8], expected: u64, checksum: bool) -> Result<std::borrow::Cow<'_, [u8]>> {
+    if u64::try_from(payload.len()).unwrap_or(u64::MAX) >= expected {
+        return Ok(std::borrow::Cow::Borrowed(payload));
+    }
+    let n = to_usize(expected)?;
+    Ok(std::borrow::Cow::Owned(if checksum && crate::CHECKSUMS {
+        compress::decompress_verified(payload, n)?
+    } else {
+        compress::decompress(payload, n)?
+    }))
+}
+
 /// The payload of a page, with its checksum (when it has one) checked:
 /// an XXH3-64 of the stored bytes, right after the bytes the locator counts
 /// (as ROOT writes it).
@@ -2416,6 +2470,18 @@ mod tests {
     use super::format::{COLLECTION, ColumnRecord, LEAF, RECORD, Schema, VARIANT};
     use super::*;
     use crate::core::error::ErrorKind;
+
+    /// Only a page with its own checksum skips zlib's.
+    #[test]
+    fn pages_without_checksums_keep_zlib_s() {
+        let data = vec![7u8; 1000];
+        let mut c = compress::compress(crate::Compression::zlib::<1>(), &data)
+            .expect("ok")
+            .expect("compressible");
+        *c.last_mut().expect("trailer") ^= 0xFF;
+        assert!(unpacked(&c, 1000, false).is_err());
+        assert_eq!(*unpacked(&c, 1000, true).expect("its XXH3"), data[..]);
+    }
 
     #[test]
     fn offsets_start_at_the_first_item() {

@@ -1011,3 +1011,76 @@ fn versions_of_one_layout_are_each_described() {
     versions.sort_unstable();
     assert_eq!(versions, [1, 2]);
 }
+
+#[derive(Root, Clone, Debug, PartialEq)]
+struct Many {
+    x: f64,
+    v: Vec<f32>,
+}
+
+/// Hundreds of zlib baskets a branch, read a window at a time (in parallel
+/// with the `rayon` feature): the values in order, and of two damaged
+/// baskets the first one's error.
+#[test]
+fn many_compressed_baskets_read_in_order() {
+    let rows: Vec<Many> = (0..20_000u16)
+        .map(|i| Many {
+            x: f64::from(i),
+            v: (0..i % 5).map(|k| f32::from(i) + f32::from(k)).collect(),
+        })
+        .collect();
+    let path = out("many_baskets.root");
+    WriteOptions::default()
+        .compression(Compression::zlib::<1>())
+        .create(&path)
+        .expect("open")
+        .scope(|f| {
+            let mut t = f.tree_with::<Many>("t", TreeOptions::default().basket_bytes(512))?;
+            t.extend(&rows)?;
+            t.finish()
+        })
+        .expect("write");
+    let tree = File::open(&path).expect("open").tree("t").expect("tree");
+    assert!(tree.branches().iter().all(|b| b.num_baskets() > 64));
+    let x = tree.column::<f64>("x").expect("x").read(..).expect("x");
+    assert_eq!(x, rows.iter().map(|r| r.x).collect::<Vec<_>>());
+    let v = tree
+        .column::<rhizoid_io::columnar::Jagged<f32>>("v")
+        .expect("v")
+        .read(..)
+        .expect("v");
+    let v: Vec<Vec<f32>> = v.iter().map(<[f32]>::to_vec).collect();
+    assert_eq!(v, rows.iter().map(|r| r.v.clone()).collect::<Vec<_>>());
+
+    // The baskets of `x`, by their keys: "TBasket" 35 bytes into a large
+    // key, then the name "x".
+    let bytes = std::fs::read(&path).expect("read");
+    let keys: Vec<usize> = bytes
+        .windows(10)
+        .enumerate()
+        .filter(|(_, w)| w == b"\x07TBasket\x01x")
+        .map(|(p, _)| p - 34)
+        .collect();
+    let damaged = |which: &[usize]| {
+        let mut b = bytes.clone();
+        for &k in which {
+            let n = u32::from_be_bytes(b[keys[k]..keys[k] + 4].try_into().expect("4"));
+            // The last byte of its zlib stream's Adler-32.
+            b[keys[k] + usize::try_from(n).expect("fits") - 1] ^= 0xFF;
+        }
+        File::from_source(b)
+            .expect("open")
+            .tree("t")
+            .expect("tree")
+            .column::<f64>("x")
+            .expect("x")
+            .read(..)
+            .expect_err("damaged")
+            .offset()
+    };
+    let (first, last) = (1, keys.len() - 1);
+    assert!(damaged(&[first]).is_some());
+    assert_ne!(damaged(&[first]), damaged(&[last]));
+    assert_eq!(damaged(&[first, last]), damaged(&[first]));
+    assert_eq!(damaged(&[first, first + 1]), damaged(&[first]));
+}

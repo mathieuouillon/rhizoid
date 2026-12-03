@@ -124,6 +124,36 @@ impl Fields {
     }
 }
 
+/// Whether a basket's record is compressed, by its key header: fewer bytes
+/// stored than its object holds. What cannot be told is taken as so.
+pub(crate) fn is_compressed(record: &[u8]) -> bool {
+    let word = |at: usize| {
+        record
+            .get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_be_bytes)
+    };
+    let key_len = record
+        .get(14..16)
+        .and_then(|b| b.try_into().ok())
+        .map(u16::from_be_bytes);
+    match (word(0), word(6), key_len) {
+        (Some(nbytes), Some(obj_len), Some(key_len)) => {
+            nbytes.saturating_sub(u32::from(key_len)) != obj_len
+        }
+        _ => true,
+    }
+}
+
+/// What a basket's object says it holds once decompressed, by its key
+/// header (`ObjLen`); what cannot be told, as much as can be.
+pub(crate) fn declared_len(record: &[u8]) -> u64 {
+    record
+        .get(6..10)
+        .and_then(|b| b.try_into().ok())
+        .map_or(u64::MAX, |b| u64::from(u32::from_be_bytes(b)))
+}
+
 /// Decodes a basket record (key and data), allowing at most `max_bytes`
 /// after decompression.
 pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {

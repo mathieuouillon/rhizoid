@@ -197,6 +197,16 @@ fn le24(b: &[u8]) -> usize {
 /// Decompresses a record's data into exactly `obj_len` bytes, walking the
 /// 9-byte block headers.
 pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
+    decompress_with(data, obj_len, false)
+}
+
+/// Decompresses data a checksum of its own already vouches for (an
+/// `RNTuple` page's XXH3): zlib's Adler-32 of it is not computed again.
+pub(crate) fn decompress_verified(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
+    decompress_with(data, obj_len, true)
+}
+
+fn decompress_with(data: &[u8], obj_len: usize, verified: bool) -> Result<Vec<u8>> {
     let too_large = |n: usize| Error::limit_exceeded(format!("cannot allocate {n} bytes"));
     // Room for one block at once; for more as the blocks are found: a
     // record of a few bytes cannot reserve the gigabyte it claims.
@@ -220,6 +230,7 @@ pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
         out.try_reserve(u_size).map_err(|_| too_large(obj_len))?;
         let start = out.len();
         match &tag {
+            b"ZL" if verified => zlib_decode_unchecked(payload, u_size, &mut out)?,
             b"ZL" => zlib_decode(payload, u_size, &mut out)?,
             b"L4" => lz4_decode(payload, u_size, &mut out)?,
             b"ZS" => zstd_decode(payload, u_size, &mut out)?,
@@ -246,12 +257,41 @@ pub(crate) fn decompress(data: &[u8], obj_len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn zlib_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
-    let mut dec =
-        flate2::read::ZlibDecoder::new(payload).take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1);
-    dec.read_to_end(out)
-        .map_err(|e| Error::decompress("zlib stream is corrupt").with_source(e))?;
-    Ok(())
+fn zlib_decode(payload: &[u8], _u_size: usize, out: &mut Vec<u8>) -> Result<()> {
+    inflate(payload, out, true, "zlib")
+}
+
+/// A zlib stream without checking its Adler-32: its deflate data, after
+/// its two-byte header (ROOT sets no preset dictionary), its four-byte
+/// trailer not read.
+fn zlib_decode_unchecked(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
+    match payload {
+        // A header of no preset dictionary (FDICT, 0x20) whose check
+        // bits hold.
+        [cmf, flg, deflate @ ..]
+            if cmf & 0x0F == 8
+                && flg & 0x20 == 0
+                && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0 =>
+        {
+            inflate(deflate, out, false, "zlib")
+        }
+        _ => zlib_decode(payload, u_size, out),
+    }
+}
+
+/// Inflates `payload` (a zlib stream, or raw deflate) into the room `out`
+/// has after its bytes, in one call: no zeroed buffer, no growth. The
+/// caller reserved `u_size` bytes, and checks that it got as many; a stream
+/// that does not end in that room is an error.
+fn inflate(payload: &[u8], out: &mut Vec<u8>, zlib: bool, what: &str) -> Result<()> {
+    let mut d = flate2::Decompress::new(zlib);
+    match d.decompress_vec(payload, out, flate2::FlushDecompress::Finish) {
+        Ok(flate2::Status::StreamEnd) => Ok(()),
+        Ok(_) => Err(Error::decompress(format!(
+            "{what} stream is longer than its block, or cut short"
+        ))),
+        Err(e) => Err(Error::decompress(format!("{what} stream is corrupt")).with_source(e)),
+    }
 }
 
 /// ROOT's old algorithm: raw deflate, no zlib header or checksum.
@@ -561,6 +601,49 @@ mod tests {
             let short = data.len() - 1;
             block[6..9].copy_from_slice(&short.to_le_bytes()[..3]);
             assert!(decompress(&block, short).is_err(), "{c:?}");
+        }
+    }
+
+    /// Of a page its own checksum vouches for, a bad Adler-32 is not
+    /// looked at; a header ROOT never writes is still refused.
+    #[test]
+    fn verified_zlib_skips_only_the_adler_32() {
+        let data = sample(5000);
+        let block = compress(Compression::zlib::<1>(), &data)
+            .expect("ok")
+            .expect("compressible");
+        let mut bad = block.clone();
+        *bad.last_mut().expect("trailer") ^= 0xFF;
+        assert!(decompress(&bad, data.len()).is_err());
+        assert_eq!(
+            decompress_verified(&bad, data.len()).expect("unchecked"),
+            data
+        );
+        assert_eq!(decompress_verified(&block, data.len()).expect("good"), data);
+        // CMF and FLG are bytes 9 and 10: method 9, a preset dictionary,
+        // bad check bits.
+        for (cmf, flg) in [(0x79, 0x18), (0x78, 0x20), (0x78, 0x02)] {
+            let mut b = block.clone();
+            (b[9], b[10]) = (cmf, flg);
+            assert!(
+                decompress_verified(&b, data.len()).is_err(),
+                "{cmf:#x} {flg:#x}"
+            );
+        }
+    }
+
+    /// A block of nothing: a stream that ends with no room to write in.
+    #[test]
+    fn empty_zlib_blocks_decode() {
+        let stream = zlib_encode(&[], 1).expect("encode");
+        for verified in [false, true] {
+            let mut out = Vec::new();
+            if verified {
+                zlib_decode_unchecked(&stream, 0, &mut out).expect("empty");
+            } else {
+                zlib_decode(&stream, 0, &mut out).expect("empty");
+            }
+            assert_eq!(out, []);
         }
     }
 

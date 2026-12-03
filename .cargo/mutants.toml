@@ -24,6 +24,17 @@ exclude_re = [
     "replace \\| with \\^ in write_tagged",
     "replace \\| with \\^ in open$",
     "replace \\| with \\^ in check_protocol",
+    "replace \\| with \\^ in zlib_decode_unchecked",
+    "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
+    # With the `rayon` feature, how many baskets are decoded at once and
+    # whether threads are woken for them: the speed, not the values (a
+    # window of 0 panics in `chunks`, and is caught).
+    "replace par_window -> usize with 1",
+    "replace > with (==|<|>=) in par_map",
+    "replace is_compressed -> bool with (true|false)",
+    "replace (!= with ==|\\+ with (-|\\*)) in is_compressed",
+    "replace declared_len -> u64 with (0|1)",
+    "replace (\\+ with (-|\\*)|> with (==|<|>=)|>= with <) in Tree::decode_window",
     # Capacity hints: they change allocations, not results.
     "replace / with (%|\\*) in decode_key_list",
     "replace / with (%|\\*) in Decoder<'s>::map",
