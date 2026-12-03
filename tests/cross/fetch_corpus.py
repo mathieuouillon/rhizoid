@@ -1,6 +1,6 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, about 46 MB, capped at 56 MB; and, in DIR/streamers,
+TTree and RNTuple files, about 48 MB, capped at 56 MB; and, in DIR/streamers,
 the files of classes with hand-written streamers that
 `tests/custom_streamers.rs` reads (KM3NeT, RooFit, TTime, TMatrixTSym; about
 2 MB), which uproot does not read whole.

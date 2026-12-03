@@ -840,6 +840,7 @@ impl Branch {
 
     /// A member branch (`fID` ≥ 0): one member per entry (`fType` 0, 1, 2),
     /// or the member of every element of a split collection (31, 41).
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of member")]
     fn interpret_member(
         &self,
         e: &ElementInfo,
