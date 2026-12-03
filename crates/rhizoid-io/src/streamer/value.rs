@@ -1,5 +1,6 @@
 //! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
+use super::encode::{KEY_OBJECT, REFERENCE};
 use super::{Scalar, StreamerSet};
 use core::fmt;
 use std::sync::Arc;
@@ -422,7 +423,10 @@ pub enum Value {
     /// An object.
     Object(Box<DynObject>),
     /// A member, or the object of a key, this version cannot decode, kept
-    /// as its bytes so that it can be written back unchanged.
+    /// as its bytes so that it can be written back unchanged. Also a
+    /// reference to an object of the same key, written as such: its `class`
+    /// is `@reference:` then the class referred to, and its bytes name the
+    /// object (`\0key` for the key's own object, as a `TPieSlice`'s `fPie`).
     Opaque {
         /// The member's class or type name.
         class: String,
@@ -682,9 +686,11 @@ impl fmt::Display for Value {
             }
             Self::List(l) => write!(f, "list of {}", l.len()),
             Self::Object(o) => write!(f, "{}", o.class()),
-            Self::Opaque { class, bytes } => {
-                write!(f, "<{class}: {} undecoded bytes>", bytes.len())
-            }
+            Self::Opaque { class, bytes } => match class.strip_prefix(REFERENCE) {
+                Some(to) if bytes == KEY_OBJECT => write!(f, "→ {to} (the key's object)"),
+                Some(to) => write!(f, "→ {to} `{}`", String::from_utf8_lossy(bytes)),
+                None => write!(f, "<{class}: {} undecoded bytes>", bytes.len()),
+            },
         }
     }
 }

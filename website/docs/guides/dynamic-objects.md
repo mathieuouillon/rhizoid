@@ -196,3 +196,14 @@ Objects can point to each other, and even to themselves. rhizoid follows a
 pointer to an object that was already read by copying its value, up to a limit
 on depth and on the total size of such copies, so that no file can make this
 expand without end. [Safety](../internals/safety.md) has the numbers.
+
+Two pointers are not copies: a pointer back to the key's own object (a
+`TPieSlice`'s `fPie`, to its `TPie`), and one of a tree's branches or leaves
+to another. Each is a `Value::Opaque` whose `class` is `@reference:` and the
+class referred to, and whose bytes name the object (`\0key` for the key's
+own); it prints as `→ TPie (the key's object)`, and is written back as the
+reference it was. A reference to the key's object is written only under a
+key of that class.
+
+A pointer repeated in an array of pointers is read as a copy, and written
+as one: the objects are equal, no longer the same object.

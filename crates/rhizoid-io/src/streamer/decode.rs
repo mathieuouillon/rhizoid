@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 
-use super::encode::{REFERENCE, is_shared};
+use super::encode::{KEY_OBJECT, KEY_OBJECT_TAG, REFERENCE, is_shared};
 use super::frame::{
     self, ClassMap, Header, MEMBER_WISE, OnMismatch, Tag, read_header, read_tag, read_tobject,
 };
@@ -174,6 +174,8 @@ pub(crate) struct Decoder<'s> {
     /// `fSeekPdir`'s top bits): a merged file's keys keep apart those of
     /// the files merged.
     pid_offset: u16,
+    /// The class of the key's object, when the decoder reads one.
+    key_class: Option<String>,
 }
 
 /// Where a watched array was read from.
@@ -207,6 +209,7 @@ impl<'s> Decoder<'s> {
             watch: None,
             watched: Vec::new(),
             pid_offset: 0,
+            key_class: None,
         }
     }
 
@@ -550,12 +553,18 @@ impl<'s> Decoder<'s> {
     ) -> Result<Value> {
         let start = r.position();
         let class = el.class_name();
+        let items = LoopItems::of(el);
         let h = read_header(r)?;
         let mut objects = Vec::new();
         for _ in 0..n {
             self.spend(r, size_of::<Value>())?;
-            match self.object(r, class) {
-                Ok(o) => objects.push(Value::Object(Box::new(o))),
+            let item = match items {
+                LoopItems::Pointers => self.object_any(r),
+                LoopItems::Strings => r.read_string().map(Value::String),
+                LoopItems::Objects => self.object(r, class).map(|o| Value::Object(Box::new(o))),
+            };
+            match item {
+                Ok(v) => objects.push(v),
                 Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
                     r.seek(h.end.unwrap_or(start))?;
                     self.spend(r, class.len())?;
@@ -591,6 +600,16 @@ impl<'s> Decoder<'s> {
                 // collection's member to the collection, by
                 // `fBranchCount`): a reference by name, as written, once
                 // that object's name is known.
+                // The key's own object, which ROOT maps first: a back
+                // pointer to it (`TPieSlice::fPie`), named as such.
+                if at == KEY_OBJECT_TAG
+                    && let Some(class) = &self.key_class
+                {
+                    return Ok(Value::Opaque {
+                        class: format!("{REFERENCE}{class}"),
+                        bytes: KEY_OBJECT.to_vec(),
+                    });
+                }
                 if let Some(class) = self.pending.get(&at).filter(|c| is_shared(c)) {
                     self.referenced.insert(at);
                     return Ok(Value::Opaque {
@@ -609,6 +628,13 @@ impl<'s> Decoder<'s> {
                 position,
                 end,
             } => {
+                // A `TString` behind a tag (a `TString**` loop) is
+                // streamed by `TString::Streamer`: the string alone.
+                if class == "TString" {
+                    let s = r.read_string()?;
+                    frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
+                    return Ok(Value::String(s));
+                }
                 let start = r.position();
                 self.pending.insert(position, class.clone());
                 let decoded = self.object(r, &class);
@@ -859,6 +885,7 @@ impl<'s> Decoder<'s> {
     /// The object of a key, or the collection: `TFile::WriteObject` writes
     /// any class, STL collections without a header.
     pub(crate) fn key(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        self.key_class = Some(class.to_owned());
         let t = CppType::parse(class);
         match t {
             CppType::Template(_) if t.is_collection() => self.value_of(r, &t, false),
@@ -1696,6 +1723,32 @@ pub(crate) fn read_link_option(r: &mut RBuffer<'_>, version: i16) -> Result<Opti
             ))
         }
         _ => r.read_string().map(Some),
+    }
+}
+
+/// How the items of a `TStreamerLoop` are streamed
+/// (`TStreamerInfo::ReadBuffer`, `kStreamLoop`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LoopItems {
+    /// `T* fX //[fN]`: objects in place, each by its class's streamer.
+    Objects,
+    /// `T** fX //[fN]`: pointers, each behind a class tag
+    /// (`TBufferFile::ReadFastArray(void**, …)`, then `ReadObjectAny`).
+    Pointers,
+    /// `TString* fX //[fN]`: strings, by `TString::Streamer`, without a
+    /// header each.
+    Strings,
+}
+
+impl LoopItems {
+    pub(crate) fn of(el: &StreamerElement) -> Self {
+        if el.type_name().trim_end().ends_with("**") {
+            Self::Pointers
+        } else if el.class_name() == "TString" {
+            Self::Strings
+        } else {
+            Self::Objects
+        }
     }
 }
 

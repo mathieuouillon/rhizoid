@@ -46,6 +46,12 @@ All notable changes, per release.
 
 Reading:
 
+- Arrays counted by a member of pointers (`T** fX //[fN]`, as
+  `TPie::fPieSlices`) and of strings (`TString* fX //[fN]`, as ROOT 5's
+  `TFormula::fNames`) were read as objects in place. They read, and are
+  written, as ROOT streams them: `TPie` and ROOT 5's `TF1` read. A pointer
+  back to the key's own object (a slice's `fPie`), read as null, is a
+  reference to it.
 - The object of a key of a class the file does not describe (`MGTRun`,
   `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
   rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as
