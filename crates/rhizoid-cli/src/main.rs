@@ -445,9 +445,12 @@ fn scan(
     } else {
         let tree = file.tree(&name)?;
         let names = if branches.is_empty() {
+            // As the tree's columns: not those that hold none of its
+            // entries (switched off when it was copied).
             tree.branches()
                 .iter()
                 .filter(|b| b.field_type().is_ok())
+                .filter(|b| tree.is_empty() || !b.holds_no_entries())
                 .map(|b| b.unique_name().to_owned())
                 .collect()
         } else {

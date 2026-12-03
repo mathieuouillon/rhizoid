@@ -48,7 +48,7 @@ use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
 use crate::ntuple::RNTuple;
-use crate::tree::Tree;
+use crate::tree::{Branch, Tree};
 
 /// Which entries to read: sorted, disjoint runs, built from ranges or entry
 /// lists and combined with [`union`](Self::union),
@@ -674,10 +674,21 @@ impl Readable for Tree {
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         let b = self.branch_or_err(name)?;
         // A group's members that hold none of the tree's entries are left
-        // out, as from the tree's columns.
+        // out, as from the tree's columns; a branch named that holds none,
+        // or a group all of whose members do, is refused now, not when read.
         let expanded = if b.is_group() {
-            let all = b.readable().into_iter();
-            all.filter(|m| self.is_empty() || !m.holds_none()).collect()
+            let all = b.readable();
+            let held: Vec<&Branch> = all
+                .iter()
+                .copied()
+                .filter(|m| !self.holds_none_of_its(m))
+                .collect();
+            if held.is_empty() && !all.is_empty() {
+                return Err(self.none_held(b));
+            }
+            held
+        } else if self.holds_none_of_its(b) {
+            return Err(self.none_held(b));
         } else {
             vec![b]
         };

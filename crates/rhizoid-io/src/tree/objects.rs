@@ -42,24 +42,44 @@ fn holds_nothing(column: &Column) -> bool {
     }
 }
 
-/// Whether a member's branch holds none of the entries read: no entry and
-/// no basket, of a tree that has some. A branch switched off
-/// (`kDoNotProcess`) when its tree was copied is so (uproot-issue327), or
-/// one made after the tree was filled. ROOT reads nothing into such a member
-/// and it keeps what the class's constructor gave it; it is left out of the
-/// objects.
-fn holds_no_entries(b: &Branch, runs: &[Range<u64>]) -> bool {
-    b.holds_none() && runs.iter().any(|r| r.start < r.end)
+/// Whether a member's branch holds none of the entries read (no entries
+/// and no basket, in a tree that has some): switched off when the tree was
+/// copied (uproot-issue327), or added after it was filled. ROOT reads
+/// nothing into such a member, which keeps what the class's constructor
+/// gave it: it is left out of the objects.
+fn switched_off(tree: &Tree, b: &Branch, runs: &[Range<u64>]) -> bool {
+    tree.holds_none_of_its(b) && runs.iter().any(|r| r.start < r.end)
 }
 
+/// The most members a diagnostic names.
+const NAMED: usize = 8;
+
 impl Tree {
-    /// Says that a member is left out of the objects, its branch holding
-    /// none of their entries.
-    fn left_out_empty(&self, b: &Branch) {
+    /// Says which members of an object or collection branch are left out of
+    /// its objects, their branches holding none of their entries.
+    fn left_out_empty(&self, b: &Branch, members: &[&str]) {
+        let Some(first) = members.first() else {
+            return;
+        };
+        let mut names = members
+            .iter()
+            .take(NAMED)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if members.len() > NAMED {
+            names.push_str(", …");
+        }
+        let what = if members.len() == 1 {
+            format!("`{first}` holds")
+        } else {
+            format!("{} members hold", members.len())
+        };
         self.file.add_diagnostics(vec![Diagnostic::new(
             DiagnosticKind::Irregular,
             format!(
-                "`{}`: no entries, of the tree's {}; left out of its objects",
+                "`{}`: {what} none of the tree's {} entries (switched off when the tree was \
+                 copied, or added after it was filled): left out: {names}",
                 b.name,
                 self.len()
             ),
@@ -207,9 +227,13 @@ impl Tree {
             .map_err(|_| Error::malformed("too many entries"))?;
         let mut fields = Vec::with_capacity(b.branches.len());
         let mut bases = 0;
+        let mut off = Vec::new();
         for c in &b.branches {
-            if holds_no_entries(c, runs) {
-                self.left_out_empty(c);
+            let base = c.element.as_ref().is_some_and(|e| e.kind == 1);
+            if switched_off(self, c, runs) {
+                off.push(c.name.as_str());
+                // The bases after it keep their places.
+                bases += usize::from(base && c.is_group());
                 continue;
             }
             let (name, code) = Self::member(c, set)?;
@@ -223,13 +247,14 @@ impl Tree {
                 continue;
             }
             let part = self.assemble(c, runs, set)?;
-            if c.element.as_ref().is_some_and(|e| e.kind == 1) {
+            if base {
                 fields.push((format!(":_{bases}"), part));
                 bases += 1;
             } else {
                 fields.push((name, part));
             }
         }
+        self.left_out_empty(b, &off);
         if fields.is_empty() {
             self.bound(n)?;
         }
@@ -272,11 +297,8 @@ impl Tree {
                 offsets.push(total);
             }
         }
-        // The counts are the file's claim: the members' values bear it out.
-        if b.branches.is_empty() {
-            self.bound(total)?;
-        }
         let mut members = HashMap::new();
+        let mut off = Vec::new();
         for c in &b.branches {
             if !c.branches.is_empty() {
                 return Err(Error::unsupported(format!(
@@ -288,8 +310,8 @@ impl Tree {
                 .element
                 .as_ref()
                 .ok_or_else(|| Error::unsupported("not a split branch"))?;
-            if holds_no_entries(c, runs) {
-                self.left_out_empty(c);
+            if switched_off(self, c, runs) {
+                off.push(c.name.as_str());
                 continue;
             }
             let (name, code) = Self::member(c, set)?;
@@ -319,6 +341,12 @@ impl Tree {
                 (within, ce.class_name.clone(), name),
                 restored(code, column),
             );
+        }
+        self.left_out_empty(b, &off);
+        // The counts are the file's claim: the members' values bear it out,
+        // if any was read.
+        if members.is_empty() {
+            self.bound(total)?;
         }
         let items = build(&item, set, &mut members, "", total, 0, &mut { MAX_PARTS })?;
         Ok(Column::List {

@@ -1,73 +1,170 @@
-//! Branches that hold none of their tree's entries: switched off
-//! (`kDoNotProcess`) when the tree was copied. Of `uproot-issue327.root`, in
-//! `RHIZOID_CORPUS` (else skipped): ALICE's `DstTree`, 98 entries, of which
-//! 110 sub-branches of split collections hold none.
+//! Branches that hold none of their tree's entries: switched off when the
+//! tree was copied (`kDoNotProcess`), as in uproot-issue327 or an `LHCb`
+//! masterclass `DecayTree`. The fixture, written by ROOT
+//! (`tests/cross/root_switched_off.C`): tree `copy`, 5 entries; `v`, a
+//! split `TClonesArray` of `TVector3` (entry i holds i of them,
+//! (i, j + 0.5, i j)) whose `v.fZ` is off; `both`, a split `Both` (bases
+//! `Left` and `Right`, member `fB`) whose base `Left` is off.
 
-use std::path::PathBuf;
+use rhizoid_io::columnar::Column;
+use rhizoid_io::{DynObject, ErrorKind, File, Value};
 
-use rhizoid_io::{File, Value};
+const FIXTURE: &[u8] = include_bytes!("data/root_switched_off.root");
 
-fn file() -> Option<File> {
-    let path = PathBuf::from(std::env::var("RHIZOID_CORPUS").ok()?).join("uproot-issue327.root");
-    path.exists().then(|| File::open(path).expect("open"))
+fn file() -> File {
+    File::from_source(FIXTURE.to_vec()).expect("file")
 }
 
-/// The members of every item of every entry, by name, bases flattened.
-fn members(entries: &[Value], name: &str) -> Vec<Option<Value>> {
-    fn find(v: &Value, name: &str) -> Option<Value> {
-        let o = v.as_object()?;
-        if let Some(x) = o.get(name) {
-            return Some(x.clone());
-        }
-        o.members()
-            .filter(|(k, _)| k.starts_with(':'))
-            .find_map(|(_, part)| find(part, name))
+/// A member of an object, its bases' parts searched too.
+fn member(v: &Value, name: &str) -> Option<Value> {
+    fn find(o: &DynObject, name: &str) -> Option<Value> {
+        o.get(name)
+            .cloned()
+            .or_else(|| o.bases().iter().find_map(|b| find(b, name)))
     }
-    entries
+    find(v.as_object()?, name)
+}
+
+fn numbers(items: &[&Value], name: &str) -> Vec<f64> {
+    items
         .iter()
-        .flat_map(|e| e.as_list().unwrap_or_default().iter())
-        .map(|item| find(item, name))
+        .map(|i| {
+            member(i, name)
+                .as_ref()
+                .and_then(Value::as_f64)
+                .expect("a number")
+        })
         .collect()
 }
 
-/// A collection read whole leaves out the members whose branches hold
-/// nothing, and says so; the others are the values of their branches.
+/// A collection read whole leaves out the member whose branch holds
+/// nothing, and says so once; the others are as ROOT reads them.
 #[test]
-fn members_of_no_entries_are_left_out() {
-    let Some(file) = file() else { return };
-    let tree = file.tree("DstTree").expect("tree");
-    assert_eq!(tree.len(), 98);
-    let tracks = tree
-        .column::<Value>("fTracks")
-        .expect("fTracks")
+fn members_of_no_entries_are_left_out_of_collections() {
+    let file = file();
+    let tree = file.tree("copy").expect("tree");
+    assert_eq!(tree.len(), 5);
+    let v = tree
+        .column::<Value>("v")
+        .expect("v")
         .read(..)
         .expect("read");
-    assert_eq!(tracks.len(), 98);
-    assert!(members(&tracks, "fMCFlags").iter().all(Option::is_none));
-    let ids = members(&tracks, "fTrackId");
-    let leaf = tree.read("fTracks.fTrackId", ..).expect("leaf");
-    let leaf: Vec<f64> = (0..leaf.len())
-        .filter_map(|i| leaf.get(i))
-        .flat_map(|v| match v {
-            Value::Array(a) => a.to_f64_vec(),
-            _ => Vec::new(),
-        })
-        .collect();
-    assert_ne!(leaf.len(), 0);
-    let ids: Vec<f64> = ids
+    assert_eq!(v.len(), 5);
+    let items: Vec<&Value> = v
         .iter()
-        .map(|v| v.as_ref().and_then(Value::as_f64).expect("an id"))
+        .flat_map(|e| e.as_list().unwrap_or_default())
         .collect();
-    assert_eq!(ids, leaf);
+    assert_eq!(items.len(), 10);
+    assert!(items.iter().all(|i| member(i, "fZ").is_none()));
+    let x = [1., 2., 2., 3., 3., 3., 4., 4., 4., 4.];
+    assert_eq!(numbers(&items, "fX"), x);
+    let y = [0.5, 0.5, 1.5, 0.5, 1.5, 2.5, 0.5, 1.5, 2.5, 3.5];
+    assert_eq!(numbers(&items, "fY"), y);
+    let said = file.diagnostics();
+    let left_out = said
+        .iter()
+        .filter(|d| {
+            d.message()
+                .starts_with("`v`: `v.fZ` holds none of the tree's 5 entries")
+        })
+        .count();
+    assert_eq!(left_out, 1, "{said:?}");
+}
+
+/// An object read whole leaves out the base whose branches hold nothing;
+/// the next base keeps its place (`:_1`).
+#[test]
+fn bases_of_no_entries_are_left_out_of_objects() {
+    let file = file();
+    let tree = file.tree("copy").expect("tree");
+    let both = tree
+        .column::<Value>("both")
+        .expect("both")
+        .read(..)
+        .expect("read");
+    let mut i = 0.0;
+    for o in &both {
+        let object = o.as_object().expect("an object");
+        let bases: Vec<&str> = object.bases().iter().map(DynObject::class).collect();
+        assert_eq!(bases, ["Right"], "{o:?}");
+        assert!(member(o, "fL").is_none(), "{o:?}");
+        let r = member(o, "fR").and_then(|v| v.as_f64());
+        let b = object.get("fB").and_then(Value::as_f64);
+        assert_eq!((r, b), (Some(i * 0.5), Some(i * 10.)));
+        i += 1.0;
+    }
+    assert!((i - 5.0).abs() < f64::EPSILON);
+    // As a record, the base read keeps its place among the class's bases.
+    let names: Vec<String> = match tree.read("both", ..).expect("both") {
+        Column::Struct { fields, .. } => fields.into_iter().map(|(n, _)| n).collect(),
+        _ => Vec::new(),
+    };
+    assert_eq!(names, [":_1", "fB"]);
     let said = file.diagnostics();
     assert!(
         said.iter()
-            .any(|d| d.message().contains("fTracks.fMCFlags") && d.message().contains("left out")),
+            .any(|d| d.message().starts_with("`both`: `Left` holds none")),
         "{said:?}"
     );
-    // The whole event reads too.
-    assert_eq!(tree.read("Event", ..).expect("Event").len(), 98);
-    // A switched-off branch alone reads only as empty.
-    assert!(tree.read("fTracks.fMCFlags", ..).expect("empty").is_empty());
-    assert!(tree.read("fTracks.fMCFlags", 0..1).is_err());
+}
+
+/// Alone, such a branch reads an empty selection, and says why any other
+/// is refused, whichever way it is read; the tree's columns leave it out.
+#[test]
+fn branches_of_no_entries_read_only_empty() {
+    let file = file();
+    let tree = file.tree("copy").expect("tree");
+    assert!(tree.read("v.fZ", ..).expect("empty").is_empty());
+    let refused = |e: rhizoid_io::Error| {
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+        assert!(
+            e.to_string().contains("none of the tree's 5 entries"),
+            "{e}"
+        );
+    };
+    refused(tree.read("v.fZ", 0..1).expect_err("entries it has not"));
+    refused(
+        tree.reader()
+            .projection(["v.fZ"])
+            .build()
+            .map(|_| ())
+            .expect_err("refused"),
+    );
+    refused(
+        tree.reader()
+            .projection(["Left"])
+            .build()
+            .map(|_| ())
+            .expect_err("refused"),
+    );
+    for name in ["v.fZ", "Left", "fL"] {
+        let b = tree.find_branch(name).expect("a branch");
+        assert!(b.holds_no_entries(), "{name}");
+    }
+    assert!(!tree.find_branch("v").expect("v").holds_no_entries());
+    let names: Vec<&str> = tree.readable_branches().iter().map(|b| b.name()).collect();
+    for off in ["v.fZ", "Left", "fL"] {
+        assert!(!names.contains(&off), "{names:?}");
+    }
+    assert!(names.contains(&"v.fX"), "{names:?}");
+    let mut read = 0;
+    for batch in tree.reader().build().expect("reader") {
+        read += batch.expect("batch").len();
+    }
+    assert_eq!(read, 5);
+}
+
+/// Merging such a tree is refused: the copy would hold the branch's
+/// entries nowhere.
+#[test]
+fn trees_with_branches_of_no_entries_are_not_merged() {
+    let dir = std::env::temp_dir().join(format!("rhizoid-switched-off-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("in.root");
+    std::fs::write(&path, FIXTURE).expect("file");
+    let to = dir.join("out.root");
+    let merged = rhizoid_io::merge([&path, &path], &to);
+    assert_eq!(merged.err().map(|e| e.kind()), Some(ErrorKind::Unsupported));
+    assert!(!to.exists());
+    std::fs::remove_dir_all(&dir).ok();
 }

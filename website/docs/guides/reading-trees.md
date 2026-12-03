@@ -35,7 +35,12 @@ data. A `Tree` is cheap to clone and can be shared between threads.
 `Vec<f32>`, which `column` reads as `Jagged<f32>`. A branch this version cannot read
 gives an `Unsupported` error there, and the other branches are unaffected.
 `tree.readable_branches()` lists every one that does read, sub-branches
-included.
+included. It leaves out the branches that hold none of the tree's entries
+(`branch.holds_no_entries()`): switched off when the tree was copied, or
+added after it was filled. Read alone, such a branch gives only an empty
+selection, and says why any other is refused; in an object read whole, its
+member is left out, with a diagnostic, as ROOT reads nothing into it.
+`merge` refuses such a tree.
 
 ## One branch, typed
 

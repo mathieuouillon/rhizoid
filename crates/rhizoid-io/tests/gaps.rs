@@ -93,6 +93,9 @@ fn entries_in_no_basket_are_refused() {
     );
     let names: Vec<&str> = tree.readable_branches().iter().map(|b| b.name()).collect();
     assert_eq!(names, ["x"]);
+    // Past a branch that holds entries: not that error.
+    let e = tree.read("x", 0..200).expect_err("past the end");
+    assert!(!e.to_string().contains("none of the tree's"), "{e}");
     let mut read = 0;
     for batch in tree.reader().build().expect("reader") {
         let batch = batch.expect("batch");
@@ -1103,4 +1106,14 @@ fn classes_are_added_to_files_of_uproot() {
         }
         assert_eq!(file.tree("zz_t").expect("tree").len(), 1);
     }
+}
+
+/// A tree of no entries: its branches, of none, are its columns still.
+#[test]
+fn branches_of_trees_of_no_entries_are_columns() {
+    const TREES: &[u8] = include_bytes!("data/uproot_trees.root");
+    let file = File::from_source(TREES.to_vec()).expect("file");
+    let tree = file.tree("empty").expect("tree");
+    assert!(tree.is_empty());
+    assert_ne!(tree.readable_branches().len(), 0);
 }
