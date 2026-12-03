@@ -17,10 +17,11 @@ use rhizoid_io::io::{Coalesce, Counted, Inline};
 use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::{AsyncFile, Compression, File, Root, Value, WriteOptions};
 
-const FIXTURES: [&str; 3] = [
+const FIXTURES: [&str; 4] = [
     "uproot_trees.root",
     "uproot_hists.root",
     "uproot_rntuple.root",
+    "root_twin_names.root",
 ];
 
 fn data(name: &str) -> PathBuf {
@@ -778,6 +779,23 @@ mod http {
                     .expect("open");
                 assert_eq!(fingerprint_async(&file).await, expected, "single ranges");
                 b.multipart.store(true, Ordering::Relaxed);
+                for status in [501, 416, 400] {
+                    b.refuse_multi_range.store(status, Ordering::Relaxed);
+                    b.multi_range_refused.store(0, Ordering::Relaxed);
+                    let file = File::open_async(source(&url, fast().retries(0)).await)
+                        .await
+                        .expect("open");
+                    assert_eq!(
+                        fingerprint_async(&file).await,
+                        expected,
+                        "several ranges answered {status}"
+                    );
+                    assert!(
+                        b.multi_range_refused.load(Ordering::Relaxed) <= 1,
+                        "{status} asked again"
+                    );
+                    b.refuse_multi_range.store(0, Ordering::Relaxed);
+                }
                 b.no_head.store(true, Ordering::Relaxed);
                 let file = File::open_async(source(&url, fast()).await)
                     .await
@@ -894,4 +912,28 @@ fn async_errors_name_what_holds_the_column() {
         .map(drop)
         .expect_err("numbers");
     assert!(e.to_string().contains("in key `nt`"), "{e}");
+}
+
+/// Read as a `Value`, an object of a class neither the file nor rhizoid
+/// describes is kept as its bytes through the async API, as through the
+/// sync one.
+#[test]
+fn undescribed_objects_are_kept_async() {
+    let path = std::env::temp_dir().join(format!("rhizoid-async-kept-{}.root", std::process::id()));
+    rhizoid_io::create(&path, |f| {
+        f.put("s", &rhizoid_io::objects::StringObject::new("kept"))
+    })
+    .expect("write");
+    let mut bytes = std::fs::read(&path).expect("read");
+    for i in 0..bytes.len().saturating_sub(10) {
+        if &bytes[i..i + 10] == b"TObjString" {
+            bytes[i] = b'X';
+        }
+    }
+    std::fs::remove_file(&path).ok();
+    let sync = File::from_source(bytes.clone()).expect("sync");
+    let file = block_on(File::open_local_async(Inline(bytes))).expect("async");
+    let kept = block_on(file.get::<Value>("s")).expect("kept");
+    assert!(matches!(&kept, Value::Opaque { class, .. } if class == "XObjString"));
+    assert_eq!(kept, sync.get::<Value>("s").expect("kept"));
 }

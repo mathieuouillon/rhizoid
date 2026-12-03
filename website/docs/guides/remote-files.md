@@ -50,7 +50,8 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 
 - Several ranges are sent as one multi-range request. If the server ignores them
   and answers with the whole file, the body is not read: the source falls back to
-  single ranges, a few at a time.
+  single ranges, a few at a time. So it does when the server refuses them with
+  `501`, `416` or `400` (raw.githubusercontent.com answers `501`).
 - Every answer is checked against the request: status, `Content-Range`, total
   length, body length. A short or mislabelled body is never decoded.
 - Server errors, rate limits and broken connections are retried with exponential

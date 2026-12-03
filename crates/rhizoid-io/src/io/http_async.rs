@@ -19,7 +19,7 @@ use rhizoid_source::{FileOffset, LocalAsyncReadAt, LocalBoxFuture};
 use super::Coalesce;
 use super::http_common::{
     Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    invalid, parse_multipart, range_spec, transport, validator,
+    invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
 };
 
 /// A file served over HTTP(S), read with `Range` requests from async code:
@@ -258,6 +258,13 @@ impl AsyncHttpSource {
                 .send()
                 .await
                 .map_err(|e| transport(&e))?;
+            // A server that does not serve several ranges at once may say
+            // so: a 501 (raw.githubusercontent.com), a 416 or a 400 (every
+            // range is in the file: checked before sending). Single ranges,
+            // as for a 200.
+            if refuses_multi_range(resp.status()) {
+                return Ok(None);
+            }
             check_status(resp.status(), resp.headers())?;
             if resp.status() != StatusCode::PARTIAL_CONTENT {
                 return Ok(None); // a 200: dropped unread
@@ -300,6 +307,11 @@ impl AsyncHttpSource {
         if self.multi_range.load(Ordering::Relaxed) && todo.len() > 1 {
             let mut left = Vec::new();
             for chunk in todo.chunks(self.options.max_ranges_per_request) {
+                // Once refused, the rest go as single ranges too.
+                if !self.multi_range.load(Ordering::Relaxed) {
+                    left.extend_from_slice(chunk);
+                    continue;
+                }
                 let chunk_ranges: Vec<Range<u64>> = chunk.iter().map(|&i| rs[i].clone()).collect();
                 if let Some(parts) = self.get_multi(&chunk_ranges).await? {
                     for (&i, b) in chunk.iter().zip(parts) {

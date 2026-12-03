@@ -1,11 +1,15 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, about 44 MB, capped at 50 MB.
-Usage: python fetch_corpus.py DIR
-With --all, every .root file it knows (some 225, about 330 MB), uncapped:
-the nightly `measure` job reads all of them (examples/measure.rs).
+TTree and RNTuple files, about 48 MB, capped at 56 MB; and, in DIR/streamers,
+the files of classes with hand-written streamers that
+`tests/custom_streamers.rs` reads (KM3NeT, RooFit, TTime, TMatrixTSym; about
+2 MB), which uproot does not read whole.
+Usage: python fetch_corpus.py DIR [--all]
+With --all, every .root file it knows (some 225, about 330 MB), uncapped and
+all in DIR (no DIR/streamers): the nightly `measure` job reads all of them
+(examples/measure.rs).
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
-(and --test rntuple).
+(and --test rntuple, --test custom_streamers).
 """
 
 import os
@@ -15,7 +19,7 @@ import sys
 import skhep_testdata
 
 out = sys.argv[1]
-cap = 50 * 1024 * 1024
+cap = 56 * 1024 * 1024
 every = "--all" in sys.argv[2:]
 names = [
     "uproot-HZZ.root",
@@ -40,8 +44,29 @@ names = [
     "uproot-foriter.root",
     "uproot-nesteddirs.root",
     "uproot-issue21.root",
+    # ROOT::VecOps::RVec<T>, and a vector with RVec's allocator
+    "uproot-issue-589.root",
+    "uproot-issue-172.root",
     "uproot-mc10events.root",
     "uproot-Event.root",
+    # Baskets in the tree object, or a key alone (tests/cases/corpus_trees.toml)
+    "uproot-issue187.root",
+    "uproot-issue232.root",
+    "uproot-issue60.root",
+    "uproot-issue-750.root",
+    "uproot-issue413.root",
+    # ROOT 5's TFormula: TString* loops (loops.rs)
+    "uproot-issue-181.root",
+    # Keys of classes the file does not describe (objects.rs)
+    "uproot-issue-861.root",
+    # Written by Geant4's g4tools: a TList v4 of descriptions, trees of
+    # ROOT 3's layout (tests/cases/g4tools.toml, update.rs)
+    "uproot-from-geant4.root",
+    "uproot-issue-250.root",
+    # Branches switched off when the tree was copied (tests/cases/corpus_switched_off.toml)
+    "uproot-issue327.root",
+    # Empty branches of a type not read (tests/cases/empty.toml)
+    "uproot-issue431.root",
     # RNTuple, written by ROOT (format 1.0.0.0 to 1.0.1.0)
     "Run2012BC_DoubleMuParked_Muons_1000evts_rntuple_v1-0-0-0.root",
     "cmsopendata2015_ttbar_19980_NANOAOD_RNTupleImporter_rntuple_v1-0-0-1.root",
@@ -95,3 +120,23 @@ for name in names:
         total -= size
         print("removed (over cap)", name)
 print("total", total)
+# Every file is in DIR already: none again in DIR/streamers.
+if every:
+    sys.exit(0)
+
+streamers = os.path.join(out, "streamers")
+os.makedirs(streamers, exist_ok=True)
+for name in [
+    "uproot-issue407.root",
+    "uproot-issue433-splitlevel2.root",
+    "uproot-issue49.root",
+    "uproot-issue-861.root",
+    "uproot-issue-350.root",
+    "uproot-issue-1610.root",
+]:
+    try:
+        path = skhep_testdata.data_path(name, cache_dir=streamers)
+    except Exception as e:  # noqa: BLE001
+        print("failed", name, e)
+        continue
+    print(f"{os.path.getsize(path):>10}  streamers/{name}")

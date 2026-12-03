@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 mod support;
 
 use std::path::{Path, PathBuf};
-use support::leaves::{Leaf, column_leaves, tolerance};
+use support::leaves::{Leaf, column_leaves, object_leaves_with_tobject, tolerance};
 
 use rhizoid_io::tree::Branch;
 use rhizoid_io::{Directory, File, Tree};
@@ -106,14 +106,21 @@ struct Tally {
     unverified: usize,
     /// Matched as sets of leaves, uproot's order not ours.
     loose: usize,
+    close: usize,
     groups: usize,
     unsupported: usize,
+    /// Branches uproot does not list, read without error.
+    unlisted: usize,
     differs: Vec<String>,
     unsupported_why: BTreeMap<String, usize>,
     /// Files uproot cannot read at all: nothing of them is compared.
     uproot_failed: Vec<String>,
     /// Branches uproot misreads, not compared, by why.
     uproot_misreads: BTreeMap<&'static str, usize>,
+    /// Remote files not compared: the network failed, for us or uproot.
+    skipped: Vec<String>,
+    /// Files with `RNTuple`s, which this test does not compare.
+    rntuples: Vec<String>,
 }
 
 fn trees(dir: &Directory, prefix: &str, out: &mut Vec<String>) {
@@ -200,10 +207,59 @@ enum Outcome {
     Match,
     /// Matched as a set of leaves, not in uproot's order: nested items.
     Loose,
+    /// Items of objects matched to 1e-6 relative, not exactly (packed
+    /// floats in them).
+    Close,
     Unverified,
     Group,
     Unsupported(String),
     Differs(String),
+}
+
+/// A branch uproot does not list: we must still read it.
+fn unlisted(tree: &Tree, tname: &str, b: &Branch, t: &mut Tally) {
+    let failed = b.field_type().is_ok()
+        && !b.is_group()
+        && tree
+            .read(b.unique_name(), 0..entry_stop().min(b.len()))
+            .is_err();
+    if failed {
+        t.differs.push(format!(
+            "{tname}:{}: read failed (uproot does not list it)",
+            b.path()
+        ));
+    } else {
+        t.unlisted += 1;
+    }
+}
+
+/// The keys uproot lists of tree `tname` that are no path of ours (`all`),
+/// but for paths two of ours have: a path that drifts from uproot's would
+/// otherwise go uncompared.
+fn unmatched_keys(
+    theirs: &Readings,
+    tname: &str,
+    all: &[&Branch],
+    alike: &HashSet<&str>,
+) -> Vec<String> {
+    let ours: HashSet<&str> = all.iter().map(|b| b.path()).collect();
+    let mut out: Vec<String> = theirs
+        .keys()
+        .filter(|(t, p)| t == tname && !ours.contains(p.as_str()) && !alike.contains(p.as_str()))
+        .map(|(_, p)| format!("{tname}:{p}: uproot lists it; no branch of ours has its path"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The paths two branches have: uproot keys branches by path, so two
+/// siblings of one name are alike to it, and neither is compared.
+fn alike_paths<'a>(all: &[&'a Branch]) -> HashSet<&'a str> {
+    let mut seen = HashSet::new();
+    all.iter()
+        .map(|b| b.path())
+        .filter(|p| !seen.insert(*p))
+        .collect()
 }
 
 fn walk<'a>(b: &'a Branch, out: &mut Vec<&'a Branch>) {
@@ -234,7 +290,7 @@ fn compare_branch(
     let entries = 0..entry_stop().min(b.len());
     if counts == "error" {
         // We read it, if we can; uproot cannot check it.
-        return match tree.read(b.name(), entries) {
+        return match tree.read(b.unique_name(), entries) {
             Ok(_) => Outcome::Unverified,
             Err(e) => Outcome::Differs(format!("read failed: {e}")),
         };
@@ -249,7 +305,7 @@ fn compare_branch(
     // leave the items unchecked.
     if b.reads_as().contains("(counts), or Value") {
         let items = tree
-            .column::<rhizoid_io::Value>(b.name())
+            .column::<rhizoid_io::Value>(b.unique_name())
             .and_then(|c| c.read(entries.clone()));
         let items = match items {
             Ok(items) => items,
@@ -259,24 +315,44 @@ fn compare_branch(
             .iter()
             .map(|v| v.as_list().map_or(0, <[rhizoid_io::Value]>::len))
             .collect();
-        let col = rhizoid_io::columnar::Column::Objects(items);
-        let Some(ours) = column_leaves(&col) else {
+        // Split, items whose class has a `TObject` part have its members as
+        // branches of their own, which uproot lists with the others.
+        let tobject = b
+            .branches()
+            .iter()
+            .any(|s| s.name() == format!("{}.fUniqueID", b.name()));
+        let ours = if tobject {
+            object_leaves_with_tobject(&items)
+        } else {
+            column_leaves(&rhizoid_io::columnar::Column::Objects(items))
+        };
+        let Some(ours) = ours else {
             return Outcome::Unsupported("kept undecoded".to_owned());
         };
-        let why = match compare_leaves(
-            &ours,
-            &their_counts,
-            values,
-            tol,
-            over_read,
-            Some(&per_entry),
-        ) {
+        let compare = |tol| {
+            compare_leaves(
+                &ours,
+                &their_counts,
+                values,
+                tol,
+                over_read,
+                Some(&per_entry),
+            )
+        };
+        let why = match compare(tol) {
             Ok(true) => return Outcome::Match,
             Ok(false) => return Outcome::Loose,
             Err(why) => why,
         };
+        // The items are objects, which may hold packed floats, read by
+        // ROOT's formulas where uproot approximates them: close, reported.
+        match compare(tol.max(1e-6)) {
+            Ok(true) => return Outcome::Close,
+            Ok(false) => return Outcome::Loose,
+            Err(_) => {}
+        }
         let counts_match = tree
-            .read(b.name(), entries)
+            .read(b.unique_name(), entries)
             .ok()
             .and_then(|col| column_leaves(&col))
             .is_some_and(|ours| {
@@ -288,7 +364,7 @@ fn compare_branch(
             Outcome::Differs(why)
         };
     }
-    let col = match tree.read(b.name(), entries) {
+    let col = match tree.read(b.unique_name(), entries) {
         Ok(c) => c,
         Err(e) => return Outcome::Differs(format!("read failed: {e}")),
     };
@@ -386,22 +462,63 @@ fn compare_leaves(
 }
 
 /// Compares every branch of every tree of one file; returns the report row.
+/// A file to compare, opened; `None`, noted, when the network fails. Its
+/// `RNTuple`s are noted: tests/rntuple.rs compares them.
+fn open_noted(path: &str, fname: &str, total: &mut Tally) -> Option<File> {
+    let file = match open(path) {
+        Ok(file) => file,
+        // The server's failure, not ours: in the report, and on.
+        Err(e) if e.kind() == rhizoid_io::ErrorKind::Io && path.contains("://") => {
+            total.skipped.push(format!("{fname}: {e}"));
+            return None;
+        }
+        Err(e) => unreachable!("{path}: {e}"),
+    };
+    let ntuples = file
+        .keys()
+        .filter(|k| k.class_name() == "ROOT::RNTuple")
+        .map(|k| k.name().to_owned())
+        .collect::<HashSet<_>>()
+        .len();
+    if ntuples > 0 {
+        total.rntuples.push(format!(
+            "{fname}: {ntuples} RNTuples (tests/rntuple.rs compares them)"
+        ));
+    }
+    Some(file)
+}
+
+/// What uproot reads of `names`; `None`, noted, when it cannot: on the
+/// network (skipped), or at all (uproot's failure, not ours).
+fn uproot_noted(
+    python: &str,
+    path: &str,
+    fname: &str,
+    names: &[String],
+    total: &mut Tally,
+) -> Option<Readings> {
+    match uproot(python, path, names) {
+        Ok(theirs) => Some(theirs),
+        Err(why) if path.contains("://") && uproot_network(&why) => {
+            total.skipped.push(format!("{fname}: uproot: {why}"));
+            None
+        }
+        Err(why) => {
+            total.uproot_failed.push(format!("{fname}: {why}"));
+            None
+        }
+    }
+}
+
 fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
-    let file = open(path);
+    let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let file = open_noted(path, &fname, total)?;
     let mut names = Vec::new();
     trees(&file.root(), "", &mut names);
     if names.is_empty() {
         return None;
     }
-    let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
-    let theirs = match uproot(python, path, &names) {
-        Ok(theirs) => theirs,
-        // Uproot's failure, not ours: in the report, and on with the others.
-        Err(why) => {
-            total.uproot_failed.push(format!("{fname}: {why}"));
-            return None;
-        }
-    };
+    let theirs = uproot_noted(python, path, &fname, &names, total)?;
     let mut t = Tally::default();
     let mut branches = 0;
     for tname in &names {
@@ -417,28 +534,16 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         for b in tree.branches() {
             walk(b, &mut all);
         }
-        // uproot names two branches of one name alike: neither is compared.
-        let twinned: HashSet<&str> = all
-            .iter()
-            .filter(|b| b.unique_name() != b.name())
-            .map(|b| b.name())
-            .collect();
+        let alike = alike_paths(&all);
+        t.differs
+            .extend(unmatched_keys(&theirs, tname, &all, &alike));
         for b in all {
             branches += 1;
-            if twinned.contains(b.name()) {
+            if alike.contains(b.path()) {
                 continue;
             }
-            let Some((counts, values)) = theirs.get(&(tname.clone(), b.name().to_owned())) else {
-                // uproot does not list it: we must still read it.
-                let read = b.field_type().is_ok()
-                    && !b.is_group()
-                    && tree.read(b.name(), 0..entry_stop().min(b.len())).is_err();
-                if read {
-                    t.differs.push(format!(
-                        "{tname}:{}: read failed (uproot does not list it)",
-                        b.name()
-                    ));
-                }
+            let Some((counts, values)) = theirs.get(&(tname.clone(), b.path().to_owned())) else {
+                unlisted(&tree, tname, b, &mut t);
                 continue;
             };
             if let Some(why) = uproot_misreads(&fname, b) {
@@ -458,13 +563,17 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
                     t.matched += 1;
                     t.loose += 1;
                 }
+                Outcome::Close => {
+                    t.matched += 1;
+                    t.close += 1;
+                }
                 Outcome::Unverified => t.unverified += 1,
                 Outcome::Group => t.groups += 1,
                 Outcome::Unsupported(why) => {
                     t.unsupported += 1;
                     *t.unsupported_why.entry(why).or_default() += 1;
                 }
-                Outcome::Differs(d) => t.differs.push(format!("{tname}:{}: {d}", b.name())),
+                Outcome::Differs(d) => t.differs.push(format!("{tname}:{}: {d}", b.path())),
             }
         }
     }
@@ -476,21 +585,29 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         t.unsupported,
         t.differs.len()
     );
-    total.matched += t.matched;
-    total.unverified += t.unverified;
-    total.loose += t.loose;
-    total.groups += t.groups;
-    total.unsupported += t.unsupported;
-    total
-        .differs
-        .extend(t.differs.into_iter().map(|d| format!("{fname}: {d}")));
-    for (k, v) in t.unsupported_why {
-        *total.unsupported_why.entry(k).or_default() += v;
-    }
-    for (k, v) in t.uproot_misreads {
-        *total.uproot_misreads.entry(k).or_default() += v;
-    }
+    total.add(t, &fname);
     Some(row)
+}
+
+impl Tally {
+    /// Adds a file's tally to the total.
+    fn add(&mut self, t: Self, fname: &str) {
+        self.matched += t.matched;
+        self.unverified += t.unverified;
+        self.loose += t.loose;
+        self.close += t.close;
+        self.groups += t.groups;
+        self.unsupported += t.unsupported;
+        self.unlisted += t.unlisted;
+        self.differs
+            .extend(t.differs.into_iter().map(|d| format!("{fname}: {d}")));
+        for (k, v) in t.unsupported_why {
+            *self.unsupported_why.entry(k).or_default() += v;
+        }
+        for (k, v) in t.uproot_misreads {
+            *self.uproot_misreads.entry(k).or_default() += v;
+        }
+    }
 }
 
 fn render(rows: &[String], total: &Tally) -> String {
@@ -502,14 +619,28 @@ fn render(rows: &[String], total: &Tally) -> String {
     }
     let _ = writeln!(
         report,
-        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them, or gives only their counts; {} of the matches are collections of nested items, matched as sets of leaves, as uproot orders them otherwise).\n",
+        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them, or gives only their counts; {} that uproot does not list are read without error; {} of the matches are collections of nested items, matched as sets of leaves, as uproot orders them otherwise; {} are items of objects matched to 1e-6 relative only, as packed floats).\n",
         total.matched,
         total.unsupported,
         total.differs.len(),
         total.groups,
         total.unverified,
-        total.loose
+        total.unlisted,
+        total.loose,
+        total.close
     );
+    for (heading, files) in [
+        ("Files not compared: the network failed", &total.skipped),
+        ("RNTuples, not compared here", &total.rntuples),
+    ] {
+        if !files.is_empty() {
+            let _ = writeln!(report, "## {heading}\n");
+            for f in files {
+                let _ = writeln!(report, "- {f}");
+            }
+            let _ = writeln!(report);
+        }
+    }
     if !total.uproot_failed.is_empty() {
         let _ = writeln!(report, "## Files uproot cannot read, not compared\n");
         for f in &total.uproot_failed {
@@ -560,14 +691,27 @@ fn render(rows: &[String], total: &Tally) -> String {
 }
 
 /// A file of the corpus: on disk, or where a URL says.
-fn open(path: &str) -> File {
+fn open(path: &str) -> rhizoid_io::Result<File> {
     #[cfg(all(feature = "http", feature = "xrootd"))]
     if path.contains("://") {
-        return rhizoid_io::ReadOptions::new()
-            .open_url(path)
-            .unwrap_or_else(|e| unreachable!("{path}: {e}"));
+        return rhizoid_io::ReadOptions::new().open_url(path);
     }
-    File::open(path).unwrap_or_else(|e| unreachable!("{path}: {e}"))
+    File::open(path)
+}
+
+/// Whether what uproot printed on failing is the network's doing.
+fn uproot_network(why: &str) -> bool {
+    [
+        "OSError",
+        "XRootD",
+        "timed out",
+        "Timeout",
+        "Connection",
+        "ServerError",
+        "HTTP",
+    ]
+    .iter()
+    .any(|w| why.contains(w))
 }
 
 /// The files to compare: the `.root` files of `RHIZOID_CORPUS`, or the

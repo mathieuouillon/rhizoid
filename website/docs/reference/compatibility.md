@@ -21,18 +21,19 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 |---|---|
 | Any class with a description | yes |
 | ROOT's common classes in a file without their descriptions (`TLorentzVector`, `TVector3`, `TMatrixT`, `TParameter`, …) | yes, by descriptions rhizoid has |
-| Classes with hand-written streamers | ROOT's common ones (`TDatime`, `TBits`, `TMatrixTSym` among them); others kept as opaque bytes |
-| Fixed arrays of objects, strings and collections (`TNamed fX[2]`, `std::array<std::string, 2>`) | yes |
+| Classes with hand-written streamers, or that the file does not describe | ROOT's common ones (`TDatime`, `TBits`, `TMatrixTSym`, `TCanvas`, RooFit's among them) and KM3NeT's built in; others with a [decoder you register](../guides/dynamic-objects.md#classes-with-hand-written-streamers), else kept as opaque bytes, members and objects of keys alike |
+| Fixed arrays of objects, strings and collections (`TNamed fX[2]`, `std::array<std::string, 2>`) | yes, in the elements of split `TClonesArray`s too, and collections of a class member by member (`std::vector<Hit> fX[2]`) |
 | `std::forward_list`, collections of pointers, `std::unique_ptr` | yes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
 | Unsplit objects of ROOT's classes (`TBranchObject`), `TClonesArray` | yes |
 | Trees saved with baskets still in memory (`AutoSave`) | yes; `merge` and extending refuse them |
-| Arrays of objects counted by a member (`TH2Poly`, `TSpline3`) | yes. Objects that several refer to (a `TH2Poly`'s bins) are written back as copies; `compact` keeps them |
+| Arrays counted by a member, of objects, pointers or strings (`TH2Poly`, `TSpline3`, `TPie`, ROOT 5's `TFormula`) | yes. Objects that several refer to (a `TH2Poly`'s bins, a pointer repeated) are written back as copies; `compact` keeps them |
 | Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
 | Strings and collections in split collections | yes |
 | Objects and pointers in split collections (`std::vector<Track>` with a `TLorentzVector` or a `Hit*` member) | yes |
 | Collections of pointers split by class (`TBranchSTL`) | yes |
 | Split `TClonesArray`s of ROOT 3 and 4 (`TBranchClones`) | no |
+| Files of Geant4's g4tools (`TList` v4, trees of ROOT 3's layout with counts as doubles) | yes; `merge` and update refuse their trees |
 | Branches with their baskets in another file (`TBranch::SetFile`) | yes, when it is named next to the tree's file (not an absolute path, a URL or `..`), of a file opened by a path or a URL; `merge` and `compact` refuse them |
 | STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
 | A leaf list counted by other branches | yes |
@@ -44,7 +45,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | yes, as none or one value an entry |
-| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys, and of a tree's entry: `File::references`, `References::from_values`; not to other entries |
+| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys, and of a tree's entry: `File::references`, `References::from_values`; not to other entries; a referenced object's split `fBits` reads |
 | RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
 | RNTuple: merged parts of other column representations (feature flag 0) | yes |
 | RNTuple: pages and envelopes larger than a key, in several keys | yes |
@@ -60,6 +61,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
 | Trees and RNTuples from columns typed at run time | yes |
+| `ROOT::VecOps::RVec<T>`, and vectors with an allocator of their own (`RAdoptAllocator`) | yes, as `vector<T>` |
 | Trees: `std::vector<std::vector<T>>` of numbers | yes, as a collection kept whole |
 | Trees: `std::vector<std::string>`, and vectors of them | yes, as a collection kept whole |
 | Trees: vectors of classes, with strings, collections and objects in them | yes, split; whole if a member is an array behind a pointer |

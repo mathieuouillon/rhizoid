@@ -1,6 +1,7 @@
 """Print every branch of the given trees as flat scalar leaves, per entry.
 
-For each branch, two tab-separated lines:
+For each branch, by its path (its parents' names and its own, joined by
+`/`, which tells apart branches of one name), two tab-separated lines:
     TREE  BRANCH  counts  N0 N1 ...      (leaves per entry)
     TREE  BRANCH  leaves  L0 L1 ...      (all leaves, entries back to back)
 or  TREE  BRANCH  error   MESSAGE
@@ -115,17 +116,17 @@ with uproot.open(path) as f:
         if START is not None:
             print("OPEN", tname, sep="\t", file=sys.stderr, flush=True)
         tree = f[tname]
-        for b in tree.itervalues(recursive=True):
+        for bpath, b in tree.iteritems(recursive=True, full_paths=True):
             index += 1
             if index < first:
                 continue
             if START is not None:
-                print("START", index, tname, b.name, sep="\t", file=sys.stderr, flush=True)
+                print("START", index, tname, bpath, sep="\t", file=sys.stderr, flush=True)
             try:
                 entries = b.array(library="ak", entry_stop=stop).to_list()
             except Exception as e:  # noqa: BLE001
-                print(tname, b.name, "error", f"{type(e).__name__}: {e}".replace("\t", " ").replace("\n", " "), sep="\t", flush=True)
+                print(tname, bpath, "error", f"{type(e).__name__}: {e}".replace("\t", " ").replace("\n", " "), sep="\t", flush=True)
                 continue
             per = [list(leaves(e)) for e in entries]
-            print(tname, b.name, "counts", " ".join(str(len(p)) for p in per), sep="\t")
-            print(tname, b.name, "leaves", "\t".join(x for p in per for x in p), sep="\t", flush=True)
+            print(tname, bpath, "counts", " ".join(str(len(p)) for p in per), sep="\t")
+            print(tname, bpath, "leaves", "\t".join(x for p in per for x in p), sep="\t", flush=True)

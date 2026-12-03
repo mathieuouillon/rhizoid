@@ -13,7 +13,10 @@ use std::sync::Arc;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Context, Error, Result};
 
-use super::decode::{is_not_writable, split_args, split_template, tarray_scalar};
+use super::custom::Decoders;
+use super::decode::{
+    LoopItems, is_not_writable, sequence_of, split_args, split_template, tarray_scalar,
+};
 use super::frame::{
     ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
     write_tagged, write_tobject,
@@ -46,6 +49,11 @@ pub(crate) fn is_shared(class: &str) -> bool {
 /// its bytes: a branch of a split collection refers to its counter, its
 /// parent, through `fBranchCount`.
 pub(crate) const REFERENCE: &str = "@reference:";
+/// The bytes of a [`REFERENCE`] to the key's own object, which ROOT maps
+/// first, at 1 (`TKey`'s `MapObject`): a slice of a `TPie` to its pie.
+pub(crate) const KEY_OBJECT: &[u8] = b"\0key";
+/// Where the key's object is in the map of its buffer.
+pub(crate) const KEY_OBJECT_TAG: u32 = 1;
 
 /// Encodes the objects of one key.
 /// What writing one object used.
@@ -71,6 +79,8 @@ pub(crate) struct Encoder<'s> {
     /// Where each shared object starts, by class and name, from the moment
     /// it starts (references to it may come from inside it).
     positions: std::collections::HashMap<(String, String), u32>,
+    /// The class of the key's object, once [`top`](Self::top) writes it.
+    key_class: Option<String>,
 }
 
 impl HasClassTags for Encoder<'_> {
@@ -90,6 +100,7 @@ impl<'s> Encoder<'s> {
             consumed: HashSet::new(),
             shared: std::collections::HashMap::new(),
             positions: std::collections::HashMap::new(),
+            key_class: None,
         }
     }
 
@@ -113,6 +124,7 @@ impl<'s> Encoder<'s> {
     /// built in code was written.
     pub(crate) fn top(&mut self, w: &mut WBuffer, obj: &DynObject) -> Result<()> {
         self.source = obj.source().cloned();
+        self.key_class = Some(obj.class().to_owned());
         self.object(w, obj, &[])?;
         self.check_consumed(obj)
     }
@@ -218,7 +230,7 @@ impl<'s> Encoder<'s> {
     /// it was built from, and marks it written.
     fn lookup<'o>(&mut self, name: &str, chain: &[&'o DynObject]) -> Option<&'o Value> {
         chain.iter().find_map(|o| {
-            let i = o.own_members().iter().position(|(n, _)| n == name)?;
+            let i = o.own_members().iter().position(|(n, _)| &**n == name)?;
             self.consumed.insert((ptr::from_ref(*o).addr(), i));
             o.own_members().get(i).map(|(_, v)| v)
         })
@@ -275,8 +287,20 @@ impl<'s> Encoder<'s> {
         chain: &[&DynObject],
     ) -> Result<()> {
         let class = obj.class();
+        if obj.is_decoded() {
+            return Err(Error::unsupported(format!(
+                "an object of {class} was read by a decoder of a hand-written streamer and \
+                 cannot be written; copy its key with `copy_from`, `compact` or `merge`"
+            )));
+        }
         if self.hand_written(w, class, chain)? {
             return Ok(());
+        }
+        if Decoders::builtin().contains(class) {
+            return Err(Error::unsupported(format!(
+                "objects of {class} are written by a hand-written streamer rhizoid has no \
+                 encoder for"
+            )));
         }
         if is_not_writable(class) {
             return Err(Error::unsupported(format!(
@@ -502,7 +526,30 @@ impl<'s> Encoder<'s> {
                     )));
                 }
                 let start = begin_object(w, STL_VERSION);
+                let items = LoopItems::of(el);
                 for object in objects {
+                    match (items, object) {
+                        // A `TString**`'s strings, each behind a tag.
+                        (LoopItems::Pointers, Value::String(s)) => {
+                            write_tagged(w, self, "TString", |w, _| w.write_string(s))?;
+                            continue;
+                        }
+                        (LoopItems::Pointers, v) => {
+                            self.pointer(w, Some(v))?;
+                            continue;
+                        }
+                        (LoopItems::Strings, Value::String(s)) => {
+                            w.write_string(s)?;
+                            continue;
+                        }
+                        (LoopItems::Strings, v) => {
+                            return Err(Error::invalid_input(format!(
+                                "expected a string, found {}",
+                                v.type_name()
+                            )));
+                        }
+                        (LoopItems::Objects, _) => {}
+                    }
                     let Value::Object(object) = object else {
                         return Err(Error::invalid_input(format!(
                             "expected an object, found {}",
@@ -581,6 +628,8 @@ impl<'s> Encoder<'s> {
             w.write_bytes(bytes);
             return Ok(());
         }
+        // An `RVec`, a vector with an allocator, as a `vector`.
+        let (container, args) = sequence_of(container, args);
         let parts = split_args(args);
         if let (true, Some(Value::List(pairs))) = (header, v)
             && let Some((types, checksum)) = self.pair_types(container, args)?
@@ -798,6 +847,23 @@ impl<'s> Encoder<'s> {
                 self.shared.entry(id).or_default().push((at, (**o).clone()));
                 Ok(())
             }
+            Some(Value::Opaque { class, bytes })
+                if class.starts_with(REFERENCE) && bytes == KEY_OBJECT =>
+            {
+                // Only the key's object is at 1: a reference to the key's
+                // object of another key is to no object of this one.
+                let to = &class[REFERENCE.len()..];
+                match &self.key_class {
+                    Some(k) if k == to => {
+                        w.write_u32(KEY_OBJECT_TAG);
+                        Ok(())
+                    }
+                    k => Err(Error::invalid_input(format!(
+                        "a reference to the key's {to}, written under a key of class {}",
+                        k.as_deref().unwrap_or("none")
+                    ))),
+                }
+            }
             Some(Value::Opaque { class, bytes }) if class.starts_with(REFERENCE) => {
                 let id = (
                     class[REFERENCE.len()..].to_owned(),
@@ -854,6 +920,8 @@ impl<'s> Encoder<'s> {
                 write_tobject(w, unique_id, bits);
                 Ok(true)
             }
+            // `TQObject::Streamer` writes nothing.
+            "TQObject" => Ok(true),
             "TList" | "THashList" | "TObjArray" => {
                 self.note_used(class);
                 self.collection(w, class, chain)?;

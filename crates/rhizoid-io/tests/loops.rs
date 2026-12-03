@@ -87,3 +87,192 @@ fn they_are_written_back() {
     }
     std::fs::remove_file(&path).ok();
 }
+
+fn open_pointer_loops() -> File {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_pointer_loops.root");
+    File::open(path).expect("open")
+}
+
+/// Arrays of pointers counted by a member (`TNamed** fNamed //[fN]`), from
+/// ROOT (`tests/cross/root_pointer_loops.C`): each pointer behind its class
+/// tag, null or a second pointer to an object already read; and arrays of
+/// strings (`TString* fNames //[fN]`), each a string alone.
+#[test]
+fn pointers_and_strings_one_after_another_are_read() {
+    let file = open_pointer_loops();
+    let loops = file.get_dyn("loops").expect("loops");
+    let named = loops
+        .get("fNamed")
+        .and_then(Value::as_list)
+        .expect("fNamed");
+    let pointed: Vec<Option<(&str, &str)>> = named
+        .iter()
+        .map(|v| {
+            v.as_object().map(|n| {
+                (
+                    n.str("fName").expect("name"),
+                    n.str("fTitle").expect("title"),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        pointed,
+        [
+            Some(("a", "first")),
+            None,
+            Some(("c", "third")),
+            Some(("a", "first")),
+        ]
+    );
+    let strings: Vec<&str> = loops
+        .get("fNames")
+        .and_then(Value::as_list)
+        .expect("fNames")
+        .iter()
+        .map(|v| v.as_str().expect("a string"))
+        .collect();
+    assert_eq!(strings, ["p0", "", "slope", "a much longer name"]);
+    // `TString** fLabels //[fN]`: strings behind tags, or null.
+    let labels: Vec<Option<&str>> = loops
+        .get("fLabels")
+        .and_then(Value::as_list)
+        .expect("fLabels")
+        .iter()
+        .map(Value::as_str)
+        .collect();
+    assert_eq!(labels, [Some("x"), None, Some(""), Some("z")]);
+    assert_eq!(loops.get("fAfter").and_then(Value::as_i64), Some(42));
+
+    // `TPie::fPieSlices` is a `TPieSlice**`.
+    let pie = file.get_dyn("pie").expect("pie");
+    let slices = objects(&pie, "fPieSlices");
+    let values: Vec<f64> = slices
+        .iter()
+        .map(|s| s.f64("fValue").expect("fValue"))
+        .collect();
+    assert_eq!(values, [1.0, 2.5, 4.0]);
+    // Each slice points back to the pie, the key's own object.
+    for slice in &slices {
+        let pie = slice.get("fPie").expect("fPie");
+        assert_eq!(pie.to_string(), "→ TPie (the key's object)");
+        assert!(matches!(pie, Value::Opaque { class, .. } if class == "@reference:TPie"));
+    }
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+}
+
+/// A reference to the key's object is written only under a key of that
+/// object's class: one to a key's `TNamed` has nothing to point to in a
+/// key of a `TPie`.
+#[test]
+fn references_to_the_key_object_stay_in_their_key() {
+    let file = open_pointer_loops();
+    let mut pie = file.get_dyn("pie").expect("pie");
+    let mut slices = pie
+        .get("fPieSlices")
+        .and_then(Value::as_list)
+        .expect("slices")
+        .to_vec();
+    let Some(Value::Object(slice)) = slices.first_mut() else {
+        unreachable!("a slice");
+    };
+    let to_key = slice.get("fPie").cloned().expect("fPie");
+    let Value::Opaque { bytes, .. } = to_key else {
+        unreachable!("a reference");
+    };
+    slice.set(
+        "fPie",
+        Value::Opaque {
+            class: "@reference:TNamed".to_owned(),
+            bytes,
+        },
+    );
+    pie.set("fPieSlices", Value::List(slices));
+    let path = std::env::temp_dir().join(format!("rhizoid-slice-{}.root", std::process::id()));
+    let e = rhizoid_io::create(&path, |f| f.put("pie", &pie)).expect_err("no TNamed");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
+    assert!(e.to_string().contains("the key's TNamed"), "{e}");
+    std::fs::remove_file(&path).ok();
+}
+
+/// They are written as ROOT writes them: the pie byte for byte, the
+/// arrays to the same object. Not byte for byte: a pointer repeated in an
+/// array is read as a copy, and written so (ROOT writes a reference to the
+/// first). With `RHIZOID_ROOT`, ROOT reads what is written.
+#[test]
+fn pointers_and_strings_are_written_back() {
+    let file = open_pointer_loops();
+    let path =
+        std::env::temp_dir().join(format!("rhizoid-pointer-loops-{}.root", std::process::id()));
+    rhizoid_io::create(&path, |f| {
+        for name in ["loops", "pie"] {
+            f.put(name, &file.get_dyn(name)?)?;
+        }
+        Ok::<_, rhizoid_io::Error>(())
+    })
+    .expect("write");
+    let back = File::open(&path).expect("open");
+    let raw = |f: &File| f.root().read_raw("pie").expect("pie");
+    assert_eq!(raw(&back), raw(&file));
+    assert_eq!(
+        back.get_dyn("loops").expect("back"),
+        file.get_dyn("loops").expect("loops")
+    );
+    if let Ok(root) = std::env::var("RHIZOID_ROOT") {
+        // Without the class's dictionary: ROOT reads it as described.
+        let run = std::process::Command::new(root)
+            .args(["-b", "-q", "-l", "-e"])
+            .arg(format!(
+                "TFile f(\"{}\"); auto p = f.Get<TPie>(\"pie\"); \
+                 printf(\"%d %g %s;\", p->GetEntries(), p->GetEntryVal(1), p->GetEntryLabel(1)); \
+                 printf(\"%d;\", f.Get(\"loops\") != nullptr);",
+                path.display()
+            ))
+            .output()
+            .expect("run root");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            !stderr.contains("Error") && !stderr.contains("dictionary for class TPie"),
+            "{stderr}"
+        );
+        let out = String::from_utf8_lossy(&run.stdout);
+        assert!(out.contains("3 2.5 second;1;"), "{out}");
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+/// ROOT 5's `TFormula` (`uproot-issue-181.root` of scikit-hep-testdata, in
+/// `RHIZOID_CORPUS`, else skipped): its expression and its parameters'
+/// names are `TString* //[n]`, as uproot reads them. The `TProfile` holding
+/// the function reads with it.
+#[test]
+fn strings_of_root_5_formulas_are_read() {
+    let Some(path) = std::env::var_os("RHIZOID_CORPUS")
+        .map(|d| Path::new(&d).join("uproot-issue-181.root"))
+        .filter(|p| p.exists())
+    else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    let strings = |o: &DynObject, member: &str| -> Vec<String> {
+        o.get(member)
+            .and_then(Value::as_list)
+            .expect(member)
+            .iter()
+            .map(|v| v.as_str().expect("a string").to_owned())
+            .collect()
+    };
+    let f = file.get_dyn("correctedE").expect("TF1");
+    assert_eq!(strings(&f, "fExpr"), ["pol5"]);
+    assert_eq!(strings(&f, "fNames"), [""; 6]);
+    let profile = file.get_dyn("meanetruevseest").expect("TProfile");
+    let functions = profile
+        .get("fFunctions")
+        .and_then(Value::as_object)
+        .and_then(|l| l.get("fObjects"))
+        .and_then(Value::as_list)
+        .expect("fFunctions");
+    let f = functions[0].as_object().expect("a TF1");
+    assert_eq!(strings(f, "fNames").len(), 6);
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+}

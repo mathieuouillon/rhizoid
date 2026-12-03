@@ -1,5 +1,6 @@
 //! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
+use super::encode::{KEY_OBJECT, REFERENCE};
 use super::{Scalar, StreamerSet};
 use core::fmt;
 use std::sync::Arc;
@@ -13,37 +14,76 @@ use crate::core::error::{Context, Error, Result};
 /// [`with`](DynObject::with): members not set are written as zero or empty,
 /// and members are matched to the class description by name, whichever
 /// base they belong to.
+///
+/// An object read by a decoder of a hand-written streamer
+/// ([`Decoders`](crate::streamer::Decoders)), or one holding such an
+/// object, cannot be written. Equality compares values only.
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
-    class: String,
+    /// Shared with the class description and the other objects of the
+    /// class, as member names are: decoded objects are many.
+    class: Arc<str>,
     version: i16,
     bases: Vec<DynObject>,
-    members: Vec<(String, Value)>,
-    source: Source,
+    members: Vec<(Arc<str>, Value)>,
+    source: Bookkeeping,
 }
 
 /// The class descriptions of the file an object was read from: writing it
 /// back uses them, so classes the crate does not describe itself (a fitted
 /// `TF1`) are written as the file had them; or why a class of the program
 /// has none. Not part of the object's value.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 enum Source {
-    #[default]
     None,
     Set(Arc<StreamerSet>),
     Undescribed(Arc<str>),
 }
 
-impl PartialEq for Source {
+/// What an object keeps beside its value (its source, where it was read,
+/// whether a decoder read it), boxed: most objects (those inside others)
+/// have none, and decoded objects are many.
+#[derive(Clone, Default)]
+struct Bookkeeping(Option<Box<Kept>>);
+
+/// The bookkeeping of an object that has some.
+#[derive(Clone)]
+struct Kept {
+    source: Source,
+    /// Where in its key's buffer the object was read, which a reference to
+    /// it names: copies made of references keep it, so that what refers to
+    /// what can be told (a leaf's `fLeafCount`).
+    at: Option<u32>,
+    /// Whether a decoder of a hand-written streamer read it.
+    decoded: bool,
+}
+
+impl PartialEq for Bookkeeping {
     fn eq(&self, _: &Self) -> bool {
         true
+    }
+}
+
+impl Bookkeeping {
+    fn source(&self) -> &Source {
+        self.0.as_ref().map_or(&Source::None, |b| &b.source)
+    }
+
+    fn get(&mut self) -> &mut Kept {
+        self.0.get_or_insert_with(|| {
+            Box::new(Kept {
+                source: Source::None,
+                at: None,
+                decoded: false,
+            })
+        })
     }
 }
 
 // The derived output, without `source`, which is not part of the value.
 #[allow(
     clippy::missing_fields_in_debug,
-    reason = "`source` is bookkeeping, not part of the object"
+    reason = "`source` and `decoded` are bookkeeping, not part of the object"
 )]
 impl fmt::Debug for DynObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -60,18 +100,32 @@ impl DynObject {
     /// An empty object of `class`, to be written with the newest class
     /// description known.
     pub fn new(class: impl Into<String>) -> Self {
+        Self::with_version(Arc::<str>::from(class.into()), 0)
+    }
+
+    fn empty(class: Arc<str>) -> Self {
         Self {
-            class: class.into(),
+            class,
             version: 0,
             bases: Vec::new(),
             members: Vec::new(),
-            source: Source::default(),
+            source: Bookkeeping::default(),
         }
+    }
+
+    /// Notes that a decoder of a hand-written streamer read the object.
+    pub(crate) fn set_decoded(&mut self) {
+        self.source.get().decoded = true;
+    }
+
+    /// Whether a decoder of a hand-written streamer read the object.
+    pub(crate) fn is_decoded(&self) -> bool {
+        self.source.0.as_ref().is_some_and(|b| b.decoded)
     }
 
     /// The descriptions of the file the object was read from.
     pub(crate) fn source(&self) -> Option<&Arc<StreamerSet>> {
-        match &self.source {
+        match self.source.source() {
             Source::Set(set) => Some(set),
             Source::None | Source::Undescribed(_) => None,
         }
@@ -79,7 +133,7 @@ impl DynObject {
 
     /// Why the object's class has no description, if that is known.
     pub(crate) fn undescribed(&self) -> Option<&Arc<str>> {
-        match &self.source {
+        match self.source.source() {
             Source::Undescribed(why) => Some(why),
             Source::None | Source::Set(_) => None,
         }
@@ -87,18 +141,18 @@ impl DynObject {
 
     /// Records why the object's class has no description.
     pub(crate) fn set_undescribed(&mut self, why: Arc<str>) {
-        self.source = Source::Undescribed(why);
+        self.source.get().source = Source::Undescribed(why);
     }
 
     /// Records the descriptions of the file the object was read from.
     pub(crate) fn set_source(&mut self, set: Arc<StreamerSet>) {
-        self.source = Source::Set(set);
+        self.source.get().source = Source::Set(set);
     }
 
-    pub(crate) fn with_version(class: impl Into<String>, version: i16) -> Self {
+    pub(crate) fn with_version(class: impl Into<Arc<str>>, version: i16) -> Self {
         Self {
             version,
-            ..Self::new(class)
+            ..Self::empty(class.into())
         }
     }
 
@@ -120,7 +174,7 @@ impl DynObject {
     /// The base-class part of class `class`, searched through every level.
     pub fn base(&self, class: &str) -> Option<&DynObject> {
         self.bases.iter().find_map(|b| {
-            if b.class == class {
+            if &*b.class == class {
                 Some(b)
             } else {
                 b.base(class)
@@ -130,14 +184,14 @@ impl DynObject {
 
     /// This class's own members (not those of its bases), in streaming order.
     pub fn members(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.members.iter().map(|(n, v)| (n.as_str(), v))
+        self.members.iter().map(|(n, v)| (&**n, v))
     }
 
     /// A member by name, searched in this class, then in its bases.
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.members
             .iter()
-            .find_map(|(n, v)| (n == name).then_some(v))
+            .find_map(|(n, v)| (&**n == name).then_some(v))
             .or_else(|| self.bases.iter().find_map(|b| b.get(name)))
     }
 
@@ -153,7 +207,7 @@ impl DynObject {
     }
 
     fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
-        if let Some(i) = self.members.iter().position(|(n, _)| n == name) {
+        if let Some(i) = self.members.iter().position(|(n, _)| &**n == name) {
             return self.members.get_mut(i).map(|(_, v)| v);
         }
         self.bases.iter_mut().find_map(|b| b.get_mut(name))
@@ -162,7 +216,7 @@ impl DynObject {
     /// Sets a member: replaces it where it is (in this class or a base), or
     /// adds it to this class.
     pub fn set(&mut self, name: impl Into<String>, value: impl Into<Value>) -> &mut Self {
-        let name = name.into();
+        let name: Arc<str> = Arc::from(name.into());
         let value = value.into();
         match self.get_mut(&name) {
             Some(slot) => *slot = value,
@@ -194,11 +248,33 @@ impl DynObject {
         self.members.reserve_exact(n);
     }
 
-    pub(crate) fn push_member(&mut self, name: impl Into<String>, value: Value) {
+    /// Makes room for bases and members.
+    pub(crate) fn reserve_parts(&mut self, bases: usize, members: usize) {
+        self.bases.reserve_exact(bases);
+        self.members.reserve_exact(members);
+    }
+
+    /// The room for bases and members.
+    #[cfg(test)]
+    pub(crate) fn capacities(&self) -> (usize, usize) {
+        (self.bases.capacity(), self.members.capacity())
+    }
+
+    /// Where in its key's buffer it was read, as a reference to it names
+    /// it; `None` if it was not read from one.
+    pub(crate) fn position(&self) -> Option<u32> {
+        self.source.0.as_ref().and_then(|b| b.at)
+    }
+
+    pub(crate) fn set_position(&mut self, at: u32) {
+        self.source.get().at = Some(at);
+    }
+
+    pub(crate) fn push_member(&mut self, name: impl Into<Arc<str>>, value: Value) {
         self.members.push((name.into(), value));
     }
 
-    pub(crate) fn members_mut(&mut self) -> &mut [(String, Value)] {
+    pub(crate) fn members_mut(&mut self) -> &mut [(Arc<str>, Value)] {
         &mut self.members
     }
 
@@ -206,7 +282,7 @@ impl DynObject {
         &mut self.bases
     }
 
-    pub(crate) fn own_members(&self) -> &[(String, Value)] {
+    pub(crate) fn own_members(&self) -> &[(Arc<str>, Value)] {
         &self.members
     }
 
@@ -218,7 +294,7 @@ impl DynObject {
     pub fn f64(&self, name: &str) -> Result<f64> {
         self.member(name)?
             .try_into()
-            .map_err(|e: Error| e.with_context(Context::member(name, self.class.as_str())))
+            .map_err(|e: Error| e.with_context(Context::member(name, &*self.class)))
     }
 
     /// A string member.
@@ -230,7 +306,7 @@ impl DynObject {
         let v = self.member(name)?;
         v.as_str().ok_or_else(|| {
             v.mismatch("a string")
-                .with_context(Context::member(name, self.class.as_str()))
+                .with_context(Context::member(name, &*self.class))
         })
     }
 }
@@ -421,8 +497,11 @@ pub enum Value {
     List(Vec<Value>),
     /// An object.
     Object(Box<DynObject>),
-    /// A member this version cannot decode, kept as its bytes so that it can
-    /// be written back unchanged.
+    /// A member, or the object of a key, this version cannot decode, kept
+    /// as its bytes so that it can be written back unchanged. Also a
+    /// reference to an object of the same key, written as such: its `class`
+    /// is `@reference:` then the class referred to, and its bytes name the
+    /// object (`\0key` for the key's own object, as a `TPieSlice`'s `fPie`).
     Opaque {
         /// The member's class or type name.
         class: String,
@@ -682,9 +761,11 @@ impl fmt::Display for Value {
             }
             Self::List(l) => write!(f, "list of {}", l.len()),
             Self::Object(o) => write!(f, "{}", o.class()),
-            Self::Opaque { class, bytes } => {
-                write!(f, "<{class}: {} undecoded bytes>", bytes.len())
-            }
+            Self::Opaque { class, bytes } => match class.strip_prefix(REFERENCE) {
+                Some(to) if bytes == KEY_OBJECT => write!(f, "→ {to} (the key's object)"),
+                Some(to) => write!(f, "→ {to} `{}`", String::from_utf8_lossy(bytes)),
+                None => write!(f, "<{class}: {} undecoded bytes>", bytes.len()),
+            },
         }
     }
 }

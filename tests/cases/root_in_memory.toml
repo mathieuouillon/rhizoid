@@ -1,0 +1,27 @@
+# A tree filled in memory and then saved whole (tests/cross/root_in_memory.C):
+# every basket is in the tree object, with no position. Counts and sums as
+# ROOT 6.42 reads them, printed by the generator.
+
+[[case]]
+name = "root-in-memory-x"
+file = "root_in_memory.root"
+tree = "memory"
+branch = "x"
+count = 1000
+sum = 499500
+
+[[case]]
+name = "root-in-memory-y"
+file = "root_in_memory.root"
+tree = "memory"
+branch = "y"
+count = 1000
+sum = 249750
+
+[[case]]
+name = "root-in-memory-v"
+file = "root_in_memory.root"
+tree = "memory"
+branch = "v"
+count = 1500
+sum = 187625

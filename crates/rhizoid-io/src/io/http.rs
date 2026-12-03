@@ -3,12 +3,14 @@
 //! - Several ranges go in one multi-range request (`Range: bytes=a-b,c-d`),
 //!   answered as `multipart/byteranges`. When a server answers `200` (it
 //!   ignores ranges in that form) the body is not read, and the source
-//!   switches to single ranges, at most `max_parallel` at a time.
+//!   switches to single ranges, at most `max_parallel` at a time; so it
+//!   does when the server refuses them (`501`, `416`, `400`), for the rest
+//!   of the request and every later one.
 //! - Every response is checked against the request: status `206`, each
 //!   `Content-Range`, the total length, the body length. A truncated or
 //!   mislabelled body is never decoded.
-//! - Transient failures (5xx, 429, connection or body errors) are retried
-//!   with exponential backoff, `Retry-After` honoured.
+//! - Transient failures (5xx but 501, 429, connection or body errors) are
+//!   retried with exponential backoff, `Retry-After` honoured.
 //! - The file must not change while it is read: requests carry the `ETag`
 //!   (`If-Match`) or `Last-Modified` (`If-Unmodified-Since`) seen at open,
 //!   and a `412` is an error.
@@ -27,7 +29,7 @@ use rhizoid_source::{FileOffset, ReadAt};
 
 use super::http_common::{
     Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    invalid, parse_multipart, range_spec, transport, validator,
+    invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
 };
 use super::{Coalesce, ReadCache};
 
@@ -318,6 +320,13 @@ impl HttpSource {
                 .header(RANGE, spec.as_str())
                 .send()
                 .map_err(|e| transport(&e))?;
+            // A server that does not serve several ranges at once may say
+            // so: a 501 (raw.githubusercontent.com), a 416 or a 400 (every
+            // range is in the file: checked before sending). Single ranges,
+            // as for a 200.
+            if refuses_multi_range(resp.status()) {
+                return Ok(None);
+            }
             check_status(resp.status(), resp.headers())?;
             if resp.status() != StatusCode::PARTIAL_CONTENT {
                 return Ok(None); // a 200: dropped unread
@@ -419,6 +428,11 @@ impl ReadAt for HttpSource {
         if self.multi_range.load(Ordering::Relaxed) && todo.len() > 1 {
             let mut left = Vec::new();
             for chunk in todo.chunks(self.options.max_ranges_per_request) {
+                // Once refused, the rest go as single ranges too.
+                if !self.multi_range.load(Ordering::Relaxed) {
+                    left.extend_from_slice(chunk);
+                    continue;
+                }
                 let chunk_ranges: Vec<Range<u64>> = chunk.iter().map(|&i| rs[i].clone()).collect();
                 if let Some(parts) = self.get_multi(&chunk_ranges)? {
                     for (&i, b) in chunk.iter().zip(parts) {

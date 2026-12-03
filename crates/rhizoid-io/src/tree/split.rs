@@ -47,6 +47,9 @@ const VECTOR_VERSION: i16 = 6;
 /// The bits ROOT does not store in a split `fBits` (`kIsOnHeap`,
 /// `kNotDeleted`).
 const HEAP_BITS: u32 = 0x0300_0000;
+/// `kIsReferenced`: ROOT follows `fBits` with the object's process ID when
+/// it is set. No process ID is written, so neither is the bit.
+const IS_REFERENCED: u32 = 0x10;
 
 /// How to get from an entry's object to the object owning a member.
 #[derive(Clone, Debug)]
@@ -188,7 +191,7 @@ fn branch_type(el: &StreamerElement) -> i32 {
 fn member_bits(el: &StreamerElement) -> u32 {
     fn holds(ty: &str) -> bool {
         let ty = ty.trim().trim_start_matches("std::");
-        match streamer::split_template(ty) {
+        match streamer::split_template(ty).map(|(c, args)| streamer::sequence_of(c, args)) {
             Some(("vector" | "set" | "unordered_set", item)) => holds(item),
             _ => ty != "string" && streamer::Scalar::from_type_name(ty).is_none(),
         }
@@ -725,7 +728,7 @@ enum Starts {
 const HEADER: usize = 6;
 
 /// The entries of a member, each as it is streamed in its object; `fBits`
-/// without the bits ROOT does not store.
+/// without the bits ROOT does not store, nor `kIsReferenced`.
 fn streamed(
     el: &StreamerElement,
     owner: &Column,
@@ -735,7 +738,10 @@ fn streamed(
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
         (_, Column::Values(Scalars::U32(bits))) if el.type_code() == 15 => {
-            let stored = bits.iter().map(|b| b & !HEAP_BITS).collect();
+            let stored = bits
+                .iter()
+                .map(|b| b & !(HEAP_BITS | IS_REFERENCED))
+                .collect();
             Ok((be_bytes(&Scalars::U32(stored)), Starts::Every(4)))
         }
         (ElementKind::Scalar(scalar), Column::Values(values)) if values.scalar() == *scalar => {
