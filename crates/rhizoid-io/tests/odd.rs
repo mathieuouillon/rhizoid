@@ -327,9 +327,11 @@ fn objects_under_keys() {
         })
         .collect();
     assert_eq!(names, ["a", "b", "a"]);
+    let first = object(&items[0]).id();
+    assert!(first.is_some());
     assert_eq!(
-        items[2].as_ref_to().map(rhizoid_io::ObjectRef::id),
-        object(&items[0]).id()
+        items[2].as_object_ref().map(rhizoid_io::ObjectRef::id),
+        first
     );
     let options = list
         .get("fOptions")

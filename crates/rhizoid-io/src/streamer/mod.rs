@@ -12,8 +12,10 @@ mod encode;
 mod frame;
 pub(crate) mod info;
 pub(crate) mod refs;
+mod stack;
 pub(crate) mod value;
 
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
@@ -27,33 +29,11 @@ pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};
 pub(crate) use info::{
     Scalar, StreamerSet, append_to_list, decode_list, decode_rules, encode_list,
 };
+pub(crate) use stack::deeper;
 
 pub(crate) use value::{DynObject, Scalars, Value};
 
 use crate::core::error::Result;
-
-/// Stack left below which recursion moves to a new stack segment.
-#[cfg(not(target_arch = "wasm32"))]
-const RED_ZONE: usize = 128 << 10;
-/// The size of each new segment.
-#[cfg(not(target_arch = "wasm32"))]
-const SEGMENT: usize = 2 << 20;
-
-/// Runs `f` with room on the stack to recurse in: objects nest hundreds
-/// deep (a geometry's volumes, nodes, volumes, …), deeper than the 2 MiB
-/// stack of a thread can hold. The stack grows on the heap (`stacker`) on
-/// native targets; on `wasm32`, the depth limit is lower instead.
-#[inline]
-pub(crate) fn deeper<R>(f: impl FnOnce() -> R) -> R {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        stacker::maybe_grow(RED_ZONE, SEGMENT, f)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        f()
-    }
-}
 
 /// A Rust type that models a ROOT class.
 pub trait RootClass {
@@ -82,7 +62,9 @@ pub trait FromDyn: Sized {
     /// As [`from_dyn`](Self::from_dyn); `TypeMismatch` for a collection
     /// where an object is expected, and the reverse.
     ///
-    /// References to objects read before are copies of them here.
+    /// References to objects read before are copies of them here
+    /// ([`Value::expanded`]), but for `Value`, `DynObject` and collections
+    /// of `Value`, which keep them.
     fn from_stored(value: &Value) -> Result<Self> {
         match &*value.expanded()? {
             Value::Object(object) => Self::from_dyn(object),
@@ -114,7 +96,11 @@ macro_rules! stored_collections {
                 ))
             }
             fn from_stored(value: &Value) -> Result<Self> {
-                match &*value.expanded()? {
+                let keeps = crate::element::keeps_references(
+                    &<Self as crate::Element>::field_type(),
+                );
+                let value = if keeps { Cow::Borrowed(value) } else { value.expanded()? };
+                match &*value {
                     Value::Object(object) => Self::from_dyn(object),
                     value => <Self as crate::Element>::from_value(value),
                 }
@@ -625,22 +611,39 @@ mod tests {
             Ok(w.into_inner())
         }
 
-        /// Lists in lists, `levels` deep, the innermost holding a pointer
-        /// to the outermost (the key's object) and one to its parent.
-        fn nested_lists(levels: usize) -> DynObject {
+        /// Lists in lists, `levels` deep, of ids from `first`, the
+        /// innermost holding `innermost`.
+        fn chain(levels: u32, first: u32, innermost: Vec<Value>) -> DynObject {
             let list = |items: Vec<Value>, id: u32| {
                 DynObject::new("TList")
                     .with_id(id)
                     .with("fName", format!("l{id}"))
                     .with("fObjects", Value::List(items))
             };
-            let up = |id: u32| Value::Ref(ObjectRef::new(id, "TList"));
-            let n = u32::try_from(levels).expect("levels");
-            let mut inner = list(vec![up(0), up(n - 2)], n - 1);
-            for id in (0..n - 1).rev() {
+            let mut inner = list(innermost, first + levels - 1);
+            for id in (first..first + levels - 1).rev() {
                 inner = list(vec![Value::from(inner)], id);
             }
             inner
+        }
+
+        fn up(id: u32) -> Value {
+            Value::Ref(ObjectRef::new(id, "TList"))
+        }
+
+        /// Lists in lists, `levels` deep, the innermost holding a pointer
+        /// to the outermost (the key's object) and one to its parent.
+        fn nested_lists(levels: usize) -> DynObject {
+            let n = u32::try_from(levels).expect("levels");
+            chain(n, 0, vec![up(0), up(n - 2)])
+        }
+
+        /// Two lists of lists, `levels` deep, the innermost of the second
+        /// holding a pointer to the first: copied, as deep again.
+        fn twice_as_deep(levels: u32) -> DynObject {
+            let first = chain(levels, 1, Vec::new());
+            let second = chain(levels, 1000, vec![up(1)]);
+            DynObject::new("TList").with("fObjects", Value::List(vec![first.into(), second.into()]))
         }
 
         fn read_key(bytes: &[u8]) -> Result<Value> {
@@ -649,20 +652,35 @@ mod tests {
             d.key(&mut RBuffer::new(bytes, 100), "TList")
         }
 
+        /// Runs `f` on a thread of a stack of 256 KiB.
+        fn small<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+            std::thread::Builder::new()
+                .stack_size(256 << 10)
+                .spawn(f)
+                .expect("spawn")
+                .join()
+                .expect("no overflow")
+        }
+
         /// Geometries nest a hundred objects deep and more, past what a
-        /// test thread's stack holds as it is: read, written, compared,
-        /// printed and dropped as deep as the limit, here. Pointers back
-        /// to the objects around are read and written as references.
+        /// small thread's stack holds as it is: read, written and copied
+        /// as deep as the limit on a thread of 256 KiB; compared, printed
+        /// and dropped on a test thread. Pointers back to the objects
+        /// around are read and written as references.
         #[test]
         fn objects_nest_as_deep_as_the_limit() {
             let levels = usize::try_from(decode::MAX_DEPTH).expect("small") - 1;
             let deep = nested_lists(levels);
-            let bytes = encode(&deep).expect("encode");
-            let back = read_key(&bytes).expect("as deep as the limit");
-            let Value::Object(back) = back else {
-                unreachable!("an object")
-            };
-            assert_eq!(encode(&back).expect("again"), bytes);
+            let (bytes, back, again) = small(move || {
+                let bytes = encode(&deep).expect("encode");
+                let back = read_key(&bytes).expect("as deep as the limit");
+                let Value::Object(back) = back else {
+                    unreachable!("an object")
+                };
+                let again = encode(&back).expect("again");
+                (bytes, back, again)
+            });
+            assert_eq!(again, bytes);
             assert!(format!("{back:?}").contains("l7"));
             let copy = back.clone();
             assert_eq!(copy, back);
@@ -673,13 +691,21 @@ mod tests {
             let refs = last
                 .and_then(|l| l.get("fObjects"))
                 .and_then(Value::as_list);
-            let up =
-                |id: usize| Value::Ref(ObjectRef::new(u32::try_from(id).expect("small"), "TList"));
-            assert_eq!(refs, Some(&[up(0), up(levels - 2)][..]));
+            let n = u32::try_from(levels).expect("small");
+            assert_eq!(refs, Some(&[up(0), up(n - 2)][..]));
             let e = copy.expanded().expect_err("a cycle");
             assert_eq!(e.kind(), crate::ErrorKind::Unsupported, "{e}");
-            let deeper = encode(&nested_lists(levels + 2)).expect("encode");
-            let e = read_key(&deeper).expect_err("deeper than the limit");
+            // Copies as deep, made on the small thread too.
+            let half = u32::try_from(levels / 2).expect("small") - 1;
+            let shared = twice_as_deep(half);
+            let copies = small(move || shared.expanded().map(Cow::into_owned));
+            let copies = copies.expect("as deep as the limit");
+            let items = copies.get("fObjects").and_then(Value::as_list);
+            assert_eq!(items.map(<[Value]>::len), Some(2));
+            // Deeper than the limit: refused, written and copied.
+            let e = encode(&nested_lists(levels + 2)).expect_err("too deep");
+            assert_eq!(e.kind(), crate::ErrorKind::LimitExceeded, "{e}");
+            let e = twice_as_deep(half + 2).expanded().expect_err("too deep");
             assert_eq!(e.kind(), crate::ErrorKind::LimitExceeded, "{e}");
         }
 

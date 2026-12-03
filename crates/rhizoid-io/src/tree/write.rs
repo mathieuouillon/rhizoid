@@ -370,6 +370,9 @@ pub(crate) struct Entries<'a> {
     pub(crate) data: &'a [u8],
     /// Where each entry starts in `data`, when entries vary in size.
     pub(crate) starts: Option<&'a [usize]>,
+    /// Tags in `data` naming a place in their entry, in order, and where
+    /// that entry starts.
+    pub(crate) map_refs: &'a [(usize, usize)],
     /// The first entry's number in the tree.
     pub(crate) first: i64,
     pub(crate) count: usize,
@@ -381,10 +384,13 @@ pub(crate) struct Entries<'a> {
 /// variable size: in the whole entries', with the first of them, which
 /// they are counted from in the basket), its `fNevBuf` and `fNevBufSize`,
 /// and its first entry.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Cut<'a> {
     data: &'a [u8],
     starts: Option<(&'a [usize], usize)>,
+    /// Its tags naming a place in their entry, and where that entry
+    /// starts, in `data`.
+    map_refs: Vec<(usize, usize)>,
     nev: (i32, i32),
     first: i64,
 }
@@ -455,16 +461,30 @@ impl<'a> Entries<'a> {
                 }
                 None => self.size,
             };
+            let begin = data.as_ptr() as usize - self.data.as_ptr() as usize;
+            let map_refs = self
+                .map_refs
+                .iter()
+                .filter(|(at, _)| (begin..begin + data.len()).contains(at))
+                .map(|(at, entry)| (at - begin, entry - begin))
+                .collect();
             cuts.push(Cut {
                 data,
                 starts,
+                map_refs,
                 nev: (nev, size),
                 first,
             });
             lo = hi;
         }
-        let prepare =
-            |cut: &Cut<'a>| PreparedBasket::new((branch, tree), cut.data, cut.starts, compression);
+        let prepare = |cut: &Cut<'a>| {
+            PreparedBasket::new(
+                (branch, tree),
+                (cut.data, &cut.map_refs),
+                cut.starts,
+                compression,
+            )
+        };
         // Uncompressed, an object is a copy: one at a time.
         let window = if compression.algorithm().is_some() {
             crate::par_window()
@@ -829,6 +849,9 @@ impl TreeState {
                 "tree `{name}` cannot be extended with these rows: {what}"
             ))
         };
+        // A leaf may be read first in another's `fLeafCount`, and be a
+        // reference in its branch's `fLeaves`.
+        let index = old.index();
         let branches: Vec<&DynObject> = objects(old, "fBranches").collect();
         for branch in &branches {
             check_all_whole(branch, int(old, "fEntries"))?;
@@ -862,7 +885,7 @@ impl TreeState {
                     (self.branch_title(b), b.leaf().0)
                 }
             };
-            let leaf = objects(o, "fLeaves").next();
+            let leaf = crate::tree::stored::resolved(o, "fLeaves", &index).next();
             let found = (
                 text(o, "fName"),
                 text(o, "fTitle"),
@@ -1077,6 +1100,7 @@ impl TreeState {
             let entries = Entries {
                 data: &data,
                 starts: starts.as_deref(),
+                map_refs: &[],
                 first,
                 count,
                 size,
@@ -1830,6 +1854,7 @@ mod tests {
             Entries {
                 data: &vec![0; data],
                 starts,
+                map_refs: &[],
                 first: 0,
                 count,
                 size,

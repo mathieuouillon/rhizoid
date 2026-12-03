@@ -274,3 +274,57 @@ fn strings_of_root_5_formulas_are_read() {
     assert_eq!(strings(f, "fNames").len(), 6);
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
 }
+
+/// Ids are those of one read: the pie and the loops, read from two keys,
+/// both have id 0, and the pie's slices refer to 0. In one list, the
+/// reference names either: following it, copying it and writing it are
+/// refused, until the objects have ids of their own.
+#[test]
+fn ids_of_different_reads_are_not_mixed() {
+    let file = open_pointer_loops();
+    let pie = file.get_dyn("pie").expect("pie");
+    let loops = file.get_dyn("loops").expect("loops");
+    assert_eq!((pie.id(), loops.id()), (Some(0), Some(0)));
+    let both = DynObject::new("TList").with(
+        "fObjects",
+        Value::List(vec![loops.clone().into(), pie.clone().into()]),
+    );
+    let index = both.index();
+    assert!(index.get(0).is_none());
+    let slice = objects(&pie, "fPieSlices")[0];
+    let e = index.follow(slice, "fPie").expect_err("either");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
+    assert!(e.to_string().contains("different reads"), "{e}");
+    let e = both.expanded().expect_err("either");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
+    // Written: an object of id 0 of another read, in the pie (id 0) whose
+    // slices refer to 0.
+    let mut mixed = pie.clone();
+    let mut slices = mixed
+        .get("fPieSlices")
+        .and_then(Value::as_list)
+        .expect("slices")
+        .to_vec();
+    slices[0] = DynObject::new("TNamed")
+        .with_id(0)
+        .with("fName", "other")
+        .into();
+    mixed.set("fPieSlices", Value::List(slices));
+    let path = std::env::temp_dir().join(format!("rhizoid-mixed-{}.root", std::process::id()));
+    let e = rhizoid_io::create(&path, |f| f.put("mixed", &mixed)).expect_err("either");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
+    assert!(e.to_string().contains("different reads"), "{e}");
+    // The loops with no id: the reference names the pie.
+    let mut loops = loops;
+    loops.set_id(None);
+    let both = DynObject::new("TList").with(
+        "fObjects",
+        Value::List(vec![loops.into(), pie.clone().into()]),
+    );
+    let index = both.index();
+    assert_eq!(
+        index.follow(slice, "fPie").expect("the pie").class(),
+        "TPie"
+    );
+    std::fs::remove_file(&path).ok();
+}

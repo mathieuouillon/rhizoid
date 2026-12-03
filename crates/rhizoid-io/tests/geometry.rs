@@ -84,7 +84,7 @@ fn a_geometry_is_read() {
     assert_eq!(
         facts(&geometry),
         Facts {
-            lists: [4, 4, 7, 2, 2],
+            lists: [4, 4, 7, 3, 3],
             top: "World".to_owned(),
             placed: 5,
             first: vec![
@@ -108,10 +108,21 @@ fn a_geometry_is_read() {
     let (first, second) = (tube(0), tube(1));
     assert!(matches!(second, Value::Ref(r) if r.class() == "TGeoVolume"));
     assert_eq!(index.resolve(first), index.resolve(second));
+    assert!(world.id().is_some());
     for n in nodes {
         let node = index.resolve(n).expect("a node");
         assert_eq!(object(&index, node.get("fMother")).id(), world.id());
     }
+    // Air, a mixture by weight, has no numbers of atoms: a null pointer.
+    let air = index
+        .items(&geometry, "fMaterials")
+        .expect("materials")
+        .into_iter()
+        .find(|m| m.str("fName").ok() == Some("Air"))
+        .expect("air");
+    assert_eq!(air.class(), "TGeoMixture");
+    assert_eq!(air.get("fNatoms"), Some(&Value::Null));
+    assert!(matches!(air.get("fWeights"), Some(Value::Array(w)) if w.len() == 2));
     // Typed models hold copies, and so no node in the volume holding it.
     let e = geometry.expanded().expect_err("a cycle");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
@@ -119,30 +130,109 @@ fn a_geometry_is_read() {
 }
 
 /// Written back as ROOT wrote it, byte for byte: each object once, the
-/// pointers to it references.
+/// pointers to it references. A volume renamed is written so, and ROOT
+/// reads both as it read the fixture, the name changed.
 #[test]
 fn a_geometry_is_written_back() {
     let file = open();
     let path = std::env::temp_dir().join(format!("rhizoid-geometry-{}.root", std::process::id()));
-    rhizoid_io::create(&path, |f| f.put("geometry", &file.get_dyn("geometry")?)).expect("write");
+    let mut renamed = file.get_dyn("geometry").expect("geometry");
+    assert!(rename(&mut renamed, "Ball", "Marble"));
+    rhizoid_io::create(&path, |f| {
+        f.put("geometry", &file.get_dyn("geometry")?)?;
+        f.put("renamed", &renamed)
+    })
+    .expect("write");
     let back = File::open(&path).expect("open");
     let raw = |f: &File| f.root().read_raw("geometry").expect("raw");
     assert_eq!(raw(&back), raw(&file));
+    let read = back.get_dyn("renamed").expect("renamed");
+    assert_eq!(facts(&read).first[2].0, "Marble");
     if let Ok(root) = std::env::var("RHIZOID_ROOT") {
         let run = std::process::Command::new(root)
             .args(["-b", "-q", "-l", "-e"])
             .arg(format!(
-                "TFile f(\"{}\"); auto g = f.Get<TGeoManager>(\"geometry\"); \
-                 printf(\"%d %s %d;\", g->GetListOfVolumes()->GetEntries(), \
-                 g->GetMasterVolume()->GetName(), g->GetMasterVolume()->GetNdaughters());",
+                "TFile f(\"{}\"); for (auto k : {{\"geometry\", \"renamed\"}}) {{ \
+                 auto g = (TGeoManager*)f.Get(k); auto v = g->GetListOfVolumes(); \
+                 printf(\"%d %d %d %d %s %s %s %d;\", v->GetEntries(), \
+                 g->GetListOfShapes()->GetEntries(), g->GetListOfMaterials()->GetEntries(), \
+                 g->GetListOfMedia()->GetEntries(), g->GetMasterVolume()->GetName(), \
+                 v->At(2)->GetName(), ((TGeoVolume*)v->At(1))->GetShape()->ClassName(), \
+                 g->GetMasterVolume()->GetNdaughters()); }}",
                 path.display()
             ))
             .output()
             .expect("run root");
         let out = String::from_utf8_lossy(&run.stdout);
-        assert!(out.contains("4 World 3;"), "{out}");
+        assert!(out.contains("4 4 3 3 World Ball TGeoTube 3;"), "{out}");
+        assert!(out.contains("4 4 3 3 World Marble TGeoTube 3;"), "{out}");
     }
     std::fs::remove_file(&path).ok();
+}
+
+/// The names of an object's members, those of its bases too, which `set`
+/// replaces where they are.
+fn names(o: &DynObject, out: &mut Vec<String>) {
+    o.bases().iter().for_each(|b| names(b, out));
+    out.extend(o.members().map(|(n, _)| n.to_owned()));
+}
+
+/// Renames the volume `from` of a geometry, where it is read first:
+/// wherever it is.
+fn rename(o: &mut DynObject, from: &str, to: &str) -> bool {
+    if o.class() == "TGeoVolume" && o.str("fName").ok() == Some(from) {
+        o.set("fName", to);
+        return true;
+    }
+    let mut all = Vec::new();
+    names(o, &mut all);
+    for name in all {
+        let Some(mut v) = o.get(&name).cloned() else {
+            continue;
+        };
+        if rename_in(&mut v, from, to) {
+            o.set(name, v);
+            return true;
+        }
+    }
+    false
+}
+
+fn rename_in(v: &mut Value, from: &str, to: &str) -> bool {
+    match v {
+        Value::Object(o) => rename(o, from, to),
+        Value::List(items) => items.iter_mut().any(|i| rename_in(i, from, to)),
+        _ => false,
+    }
+}
+
+/// ROOT maps an entry's object first: a pie's slices, in an entry of a
+/// branch of pies, point to it as a key's do.
+#[test]
+fn entries_refer_to_their_own_object() {
+    let file = open();
+    let tree = file.tree("pies").expect("tree");
+    let rhizoid_io::columnar::Column::Objects(entries) = tree.read("pie", ..).expect("read") else {
+        unreachable!("objects")
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        let pie = entry.as_object().expect("a pie");
+        assert_eq!(pie.id(), Some(0));
+        let index = pie.index();
+        let slices = index.items(pie, "fPieSlices").expect("slices");
+        assert_eq!(slices.len(), 3);
+        assert_eq!(
+            slices[0].f64("fValue").expect("a value"),
+            f64::from(u8::try_from(i).expect("small") + 1)
+        );
+        for slice in slices {
+            assert!(std::ptr::eq(
+                index.follow(slice, "fPie").expect("its pie"),
+                pie
+            ));
+        }
+    }
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
 }
 
 fn corpus(name: &str) -> Option<File> {
@@ -162,7 +252,11 @@ fn nexo_geometries_are_read() {
         let geometry = file.get_dyn("nEXOGeometry").expect("geometry");
         let facts = facts(&geometry);
         assert_eq!(facts.lists, [47, 154, 842, 28, 28], "{name}");
-        assert_eq!((facts.top.as_str(), facts.placed), ("/nEXO", 142_869));
+        assert_eq!(
+            (facts.top.as_str(), facts.placed),
+            ("/nEXO", 142_869),
+            "{name}"
+        );
         assert_eq!(
             facts.first[2],
             (
@@ -172,7 +266,11 @@ fn nexo_geometries_are_read() {
                 1
             )
         );
-        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+        assert!(
+            file.diagnostics().is_empty(),
+            "{name}: {:?}",
+            file.diagnostics()
+        );
         let path = std::env::temp_dir().join(format!("rhizoid-nexo-{}.root", std::process::id()));
         rhizoid_io::create(&path, |f| f.put("nEXOGeometry", &geometry)).expect("write");
         let back = File::open(&path).expect("open");
@@ -182,7 +280,8 @@ fn nexo_geometries_are_read() {
     }
 }
 
-/// The geometry of `EDepSim` (`uproot-issue510b.root`): 8.5 MB, 88 objects deep,
+/// The geometry of `EDepSim` (`uproot-issue510b.root`, 13 MB): an object of
+/// 8.5 MB, 88 objects deep,
 /// read as ROOT reads it, and written back as ROOT wrote it.
 #[test]
 fn an_edepsim_geometry_is_read() {

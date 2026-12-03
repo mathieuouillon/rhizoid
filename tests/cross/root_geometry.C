@@ -2,8 +2,10 @@
 // box, the tube holding a sphere. Volumes, nodes, shapes, matrices and
 // media point to one another (a node to its volume and to the volume it is
 // in): ROOT writes the second pointer to an object as a reference to the
-// first. And a tree of lists, unsplit, each entry holding an object twice:
-// ROOT maps objects entry by entry.
+// first. Air is a mixture by weight, of no numbers of atoms (a null counted
+// array). And a tree of lists, unsplit, each entry holding an object twice,
+// and one of pies, whose slices point to their pie: ROOT maps objects entry
+// by entry, the entry's own object first.
 // Writes crates/rhizoid-io/tests/data/root_geometry.root:
 //
 //   root -l -b -q 'tests/cross/root_geometry.C("crates/rhizoid-io/tests/data/root_geometry.root")'
@@ -16,6 +18,7 @@
 #include <TGeoVolume.h>
 #include <TList.h>
 #include <TNamed.h>
+#include <TPie.h>
 #include <TTree.h>
 
 void root_geometry(const char *path)
@@ -27,7 +30,11 @@ void root_geometry(const char *path)
    geo->SetTopVolume(world);
    auto tube = geo->MakeTube("Tube", iron, 0, 10, 20);
    auto ball = geo->MakeSphere("Ball", vacuum, 0, 5);
-   auto box = geo->MakeBox("Box", iron, 5, 5, 5);
+   auto mixture = new TGeoMixture("Air", 2, 1.29e-3);
+   mixture->AddElement(14.01, 7, 0.7);
+   mixture->AddElement(16.00, 8, 0.3);
+   auto air = new TGeoMedium("Air", 3, mixture);
+   auto box = geo->MakeBox("Box", air, 5, 5, 5);
    tube->AddNode(ball, 1, new TGeoTranslation(0, 0, 10));
    world->AddNode(tube, 1, new TGeoTranslation(-30, 0, 0));
    world->AddNode(tube, 2, new TGeoCombiTrans(30, 0, 0, new TGeoRotation("r", 90, 0, 0)));
@@ -48,5 +55,14 @@ void root_geometry(const char *path)
       t.Fill();
    }
    t.Write();
+   TTree pies("pies", "pies whose slices point to them");
+   Double_t values[] = {1, 2.5, 4};
+   auto pie = new TPie("pie", "a pie", 3, values);
+   pies.Branch("pie", &pie, 32000, 0);
+   for (int i = 0; i < 2; ++i) {
+      pie->SetEntryVal(0, i + 1);
+      pies.Fill();
+   }
+   pies.Write();
    f.Close();
 }

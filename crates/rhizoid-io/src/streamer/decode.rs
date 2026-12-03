@@ -16,12 +16,13 @@ use super::value::{DynObject, Scalars, Value};
 
 /// Objects and collections nested deeper than this are refused (untrusted
 /// input). Geometries nest a level of volumes in four (a volume, its list
-/// of nodes, a node, the node's volume): hundreds deep, which the stack
-/// holds as it grows ([`deeper`](super::deeper)); not on `wasm32`.
+/// of nodes, a node, the node's volume): nEXO's 72 deep, `EDepSim`'s 88,
+/// which recursion holds as it goes on on threads of its own
+/// ([`deeper`](super::deeper)); not on `wasm32`.
 pub(super) const MAX_DEPTH: u32 = if cfg!(target_arch = "wasm32") {
     64
 } else {
-    512
+    256
 };
 /// The bytes an object may decode to: this, and as much for each byte of
 /// it.
@@ -44,37 +45,55 @@ pub(crate) struct Weight {
 }
 
 pub(crate) fn weight(v: &Value) -> Weight {
-    let bytes = match v {
-        Value::Object(o) => object_weight(o).bytes,
-        Value::List(items) => items
-            .iter()
-            .fold(0usize, |n, i| n.saturating_add(weight(i).bytes)),
-        // Eight bytes a value, the widest.
-        Value::Array(a) => 8 * a.len(),
-        Value::String(s) => s.len(),
-        Value::Ref(r) => r.class().len(),
-        Value::Opaque { class, bytes } => class.len() + bytes.len(),
-        _ => 0,
-    };
-    Weight {
-        bytes: bytes.saturating_add(size_of::<Value>()),
+    let mut bytes = 0usize;
+    let mut values = vec![v];
+    // Iteratively: objects nest hundreds deep.
+    while let Some(v) = values.pop() {
+        bytes = bytes.saturating_add(size_of::<Value>());
+        let own = match v {
+            Value::Object(o) => object_parts(o, &mut values),
+            Value::List(items) => {
+                values.extend(items);
+                0
+            }
+            // Eight bytes a value, the widest.
+            Value::Array(a) => 8 * a.len(),
+            Value::String(s) => s.len(),
+            Value::Ref(r) => r.class().len(),
+            Value::Opaque { class, bytes } => class.len() + bytes.len(),
+            _ => 0,
+        };
+        bytes = bytes.saturating_add(own);
     }
+    Weight { bytes }
+}
+
+/// Adds an object's bases and members to `values`; what it takes itself,
+/// but for them.
+fn object_parts<'v>(o: &'v DynObject, values: &mut Vec<&'v Value>) -> usize {
+    let mut objects = vec![o];
+    let mut bytes = 0usize;
+    while let Some(o) = objects.pop() {
+        bytes = bytes.saturating_add(size_of::<DynObject>() + o.class().len());
+        objects.extend(o.bases());
+        for (name, v) in o.own_members() {
+            bytes = bytes.saturating_add(name.len() + size_of::<String>());
+            values.push(v);
+        }
+    }
+    bytes
 }
 
 /// What an object takes in memory, about.
 pub(crate) fn object_weight(o: &DynObject) -> Weight {
-    super::deeper(|| {
-        let mut bytes = size_of::<DynObject>() + o.class().len();
-        for b in o.bases() {
-            bytes = bytes.saturating_add(object_weight(b).bytes);
-        }
-        for (name, v) in o.own_members() {
-            bytes = bytes
-                .saturating_add(weight(v).bytes)
-                .saturating_add(name.len() + size_of::<String>());
-        }
-        Weight { bytes }
-    })
+    let mut values = Vec::new();
+    let own = object_parts(o, &mut values);
+    let members = values
+        .into_iter()
+        .fold(0usize, |n, v| n.saturating_add(weight(v).bytes));
+    Weight {
+        bytes: own.saturating_add(members),
+    }
 }
 
 /// Classes whose hand-written streamers this version does not implement.
@@ -171,8 +190,22 @@ pub(crate) struct Decoder<'s> {
     /// `fSeekPdir`'s top bits): a merged file's keys keep apart those of
     /// the files merged.
     pid_offset: u16,
-    /// The class of the key's object, when the decoder reads one.
-    key_class: Option<String>,
+    /// The object ROOT maps first, at 1: the key's (or a tree entry's)
+    /// object, which pointers back to it refer to.
+    own: Own,
+}
+
+/// What a pointer to the object ROOT maps first, at 1, refers to.
+#[derive(Clone, Debug, Default)]
+enum Own {
+    /// None: a key of a collection, an entry of no object.
+    #[default]
+    None,
+    /// The object read first, of id 0, not behind a pointer.
+    Object(ObjectRef),
+    /// The first object read behind a pointer (an entry of a pointer):
+    /// once it is.
+    FirstPointed(Option<ObjectRef>),
 }
 
 /// An object read behind a pointer, as a later pointer to it reads.
@@ -213,7 +246,7 @@ impl<'s> Decoder<'s> {
             watch: None,
             watched: Vec::new(),
             pid_offset: 0,
-            key_class: None,
+            own: Own::None,
         }
     }
 
@@ -223,6 +256,7 @@ impl<'s> Decoder<'s> {
         self.classes = ClassMap::default();
         self.mapped.clear();
         self.next_id = 1;
+        self.own = Own::None;
     }
 
     /// The same decoder, of objects of a key whose process-ID indices are
@@ -437,6 +471,17 @@ impl<'s> Decoder<'s> {
         Ok(obj)
     }
 
+    /// Forgets the objects read behind pointers since `start` (a position
+    /// in `r`): what holds them is kept as its bytes, so a pointer to one
+    /// of them names no object read.
+    fn forget_since(&mut self, r: &RBuffer<'_>, start: usize) {
+        let Ok(to) = r.key_position() else { return };
+        let from = to.saturating_sub(u32::try_from(r.position() - start).unwrap_or(u32::MAX));
+        if self.mapped.keys().any(|at| (from..=to).contains(at)) {
+            self.mapped.retain(|at, _| !(from..=to).contains(at));
+        }
+    }
+
     /// [`object`](Self::object) as a value, falling back to
     /// [`Value::Opaque`] for undecodable objects that carry a byte count.
     fn object_value(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
@@ -452,6 +497,7 @@ impl<'s> Decoder<'s> {
                     return Err(e);
                 };
                 r.seek(end)?;
+                self.forget_since(r, start);
                 self.spend(r, class.len())?;
                 self.note(r, format!("kept an object of class {class} undecoded: {e}"));
                 Ok(Value::Opaque {
@@ -577,6 +623,7 @@ impl<'s> Decoder<'s> {
                 Ok(v) => objects.push(v),
                 Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
                     r.seek(h.end.unwrap_or(start))?;
+                    self.forget_since(r, start);
                     self.spend(r, class.len())?;
                     let name = el.name();
                     self.note(r, format!("kept member {name} undecoded: {e}"));
@@ -609,9 +656,9 @@ impl<'s> Decoder<'s> {
                 // The key's own object, which ROOT maps first: a pointer
                 // back to it (`TPieSlice::fPie`).
                 if at == KEY_OBJECT_TAG
-                    && let Some(class) = &self.key_class
+                    && let Own::Object(own) | Own::FirstPointed(Some(own)) = &self.own
                 {
-                    return Ok(Value::Ref(ObjectRef::new(0, class.as_str())));
+                    return Ok(Value::Ref(own.clone()));
                 }
                 self.note(
                     r,
@@ -636,6 +683,9 @@ impl<'s> Decoder<'s> {
                 let id = self.next_id;
                 self.next_id = id.saturating_add(1);
                 let to = ObjectRef::new(id, class.as_str());
+                if let Own::FirstPointed(own @ None) = &mut self.own {
+                    *own = Some(to.clone());
+                }
                 self.mapped.insert(position, Mapped::Object(to));
                 let decoded = self.object(r, &class);
                 let v = match (decoded, end) {
@@ -647,6 +697,7 @@ impl<'s> Decoder<'s> {
                     // streamers (TBasket) write no header of their own.
                     (Err(e), Some(end)) if e.kind() == ErrorKind::Unsupported => {
                         r.seek(end)?;
+                        self.forget_since(r, start);
                         // A tree decodes its baskets and its index itself.
                         if !matches!(class.as_str(), "TBasket" | "TTreeIndex") {
                             let kept = format!("kept an object of class {class} undecoded: {e}");
@@ -824,17 +875,42 @@ impl<'s> Decoder<'s> {
     /// The object of a key, or the collection: `TFile::WriteObject` writes
     /// any class, STL collections without a header.
     pub(crate) fn key(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
-        self.key_class = Some(class.to_owned());
         let t = CppType::parse(class);
         match t {
+            // ROOT maps a collection too, which no pointer of it refers to.
             CppType::Template(_) if t.is_collection() => self.value_of(r, &t, false),
             CppType::Text(true) => self.value_of(r, &t, false),
-            _ => {
-                let mut obj = self.object(r, class)?;
-                obj.set_id(Some(0));
-                Ok(Value::Object(Box::new(obj)))
-            }
+            _ => Ok(Value::Object(Box::new(self.own_object(r, class)?))),
         }
+    }
+
+    /// The object ROOT maps first, at 1, not behind a pointer: a key's, or
+    /// an entry's of an object branch. It has id 0.
+    pub(crate) fn own_object(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
+        self.own = Own::Object(ObjectRef::new(0, class));
+        let mut obj = self.object(r, class)?;
+        obj.set_id(Some(0));
+        Ok(obj)
+    }
+
+    /// The same, of the members of an object, without its header (an
+    /// entry of a whole object in a tree, `object_members`).
+    pub(crate) fn own_members(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+        version: i16,
+    ) -> Result<DynObject> {
+        self.own = Own::Object(ObjectRef::new(0, class));
+        let mut obj = self.object_members(r, class, version)?;
+        obj.set_id(Some(0));
+        Ok(obj)
+    }
+
+    /// The first object read behind a pointer is the one ROOT maps first
+    /// (an entry of a branch of a pointer).
+    pub(crate) fn own_first_pointed(&mut self) {
+        self.own = Own::FirstPointed(None);
     }
 
     /// A `std::pair`, an object of two members: as its description says,
@@ -1190,6 +1266,7 @@ impl<'s> Decoder<'s> {
             Err(e) if e.kind() == ErrorKind::Unsupported => {
                 let Some(end) = end else { return Err(e) };
                 r.seek(end)?;
+                self.forget_since(r, start);
                 self.spend(r, container.len() + args.len())?;
                 let class = format!("{container}<{args}>");
                 self.note(r, format!("kept a {class} undecoded: {e}"));
@@ -2680,13 +2757,56 @@ mod tests {
         );
         assert_eq!(read(13).expect("a string"), Value::from("s"));
         assert_eq!(read(1).expect("no key object"), Value::Null);
-        d.key_class = Some("TPie".to_owned());
+        d.own = Own::Object(ObjectRef::new(0, "TPie"));
         let to_key = d.object_any(&mut RBuffer::new(&1_u32.to_be_bytes(), 0));
         assert_eq!(
             to_key.expect("the key's"),
             Value::Ref(ObjectRef::new(0, "TPie"))
         );
         assert_eq!(d.into_diagnostics().len(), 1);
+    }
+
+    /// The objects read behind pointers inside what is kept as bytes are
+    /// forgotten: a pointer to one of them names no object (null, and
+    /// said), not an id no object of the value has.
+    #[test]
+    fn objects_inside_bytes_kept_are_forgotten() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        for at in [10, 20, 30] {
+            d.mapped
+                .insert(at, Mapped::Object(ObjectRef::new(at, "TNamed")));
+        }
+        // Kept from 15 to 25, counted from the key, at origin 0.
+        let bytes = [0; 40];
+        let mut r = RBuffer::new(&bytes, 0);
+        r.seek(25).expect("seek");
+        d.forget_since(&r, 15);
+        let mut keys: Vec<u32> = d.mapped.keys().copied().collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [10, 30]);
+        let to = d.object_any(&mut RBuffer::new(&20_u32.to_be_bytes(), 0));
+        assert_eq!(to.expect("null"), Value::Null);
+        assert_eq!(d.into_diagnostics().len(), 1);
+    }
+
+    /// One decoder, two buffers, its map forgotten in between: a tag of
+    /// the first names nothing in the second.
+    #[test]
+    fn maps_are_reset_between_buffers() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        d.mapped
+            .insert(9, Mapped::Object(ObjectRef::new(1, "TNamed")));
+        d.own = Own::Object(ObjectRef::new(0, "TList"));
+        d.next_id = 5;
+        d.reset_map();
+        assert!(d.mapped.is_empty());
+        assert_eq!(d.next_id, 1);
+        let to = d.object_any(&mut RBuffer::new(&9_u32.to_be_bytes(), 0));
+        assert_eq!(to.expect("null"), Value::Null);
+        let to = d.object_any(&mut RBuffer::new(&1_u32.to_be_bytes(), 0));
+        assert_eq!(to.expect("null"), Value::Null);
     }
 
     /// Irregularities are recorded up to a number: the first say enough.

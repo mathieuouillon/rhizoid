@@ -2529,8 +2529,7 @@ fn decode_entry(
     cx: &mut DecodeCx,
 ) -> Result<Value> {
     let bytes = basket.entry(e)?;
-    let origin = u32::try_from(basket.key_len + basket.entry_start(e)?)
-        .map_err(|_| Error::malformed("basket too large"))?;
+    let origin = basket.entry_origin(e)?;
     let mut reader = RBuffer::new(bytes, origin);
     let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch).within(cx.left);
     // Some writers store nothing for a member (an empty entry).
@@ -2543,7 +2542,9 @@ fn decode_entry(
         return Ok(Value::Null);
     }
     let value = match codec {
-        Codec::Object(class) => Value::Object(Box::new(decoder.object(&mut reader, class)?)),
+        // The entry's object is mapped first, as a key's is: pointers back
+        // to it refer to it.
+        Codec::Object(class) => Value::Object(Box::new(decoder.own_object(&mut reader, class)?)),
         Codec::Streamed { class, named } => {
             let class = if *named {
                 let n = usize::from(reader.read_u8()?);
@@ -2557,10 +2558,13 @@ fn decode_entry(
             } else {
                 Cow::Borrowed(class.as_str())
             };
-            Value::Object(Box::new(decoder.object(&mut reader, &class)?))
+            Value::Object(Box::new(decoder.own_object(&mut reader, &class)?))
         }
         Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
-        Codec::Pointer => decoder.object_any(&mut reader)?,
+        Codec::Pointer => {
+            decoder.own_first_pointed();
+            decoder.object_any(&mut reader)?
+        }
         // A collection of a class the file does not describe says so in its
         // header; other objects are their members.
         Codec::Members { class, version } => {
@@ -2571,7 +2575,7 @@ fn decode_entry(
                 None if !decoder.describes(class) && streamer::split_template(class).is_some() => {
                     decoder.value_of(&mut reader, &streamer::CppType::parse(class), true)?
                 }
-                None => Value::Object(Box::new(decoder.object_members(
+                None => Value::Object(Box::new(decoder.own_members(
                     &mut reader,
                     class,
                     *version,
@@ -3077,6 +3081,7 @@ mod tests {
             entry_size: 0,
             uncompressed: 10,
             key_len: 0,
+            displacements: None,
         };
         let mut cx = DecodeCx {
             set: Arc::default(),
@@ -3116,6 +3121,7 @@ mod tests {
                 entry_size: 0,
                 uncompressed: 3 * size,
                 key_len: 0,
+                displacements: None,
             };
             let (mut offsets, mut values) = (vec![0], None);
             push_jagged(&basket, 0..3, 0, scalar, 1, &mut offsets, &mut values).expect("decode");
@@ -3169,6 +3175,7 @@ mod tests {
                 entry_size: 0,
                 uncompressed: data.len(),
                 key_len: 0,
+                displacements: None,
             };
             let codec = Codec::Members {
                 class: class.to_owned(),

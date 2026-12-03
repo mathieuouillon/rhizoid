@@ -165,6 +165,7 @@ jobs:
           export RHIZOID_RNTUPLE_REPORT="$PWD/rntuple-report.md"
           cargo test -p rhizoid-io --test corpus
           cargo test -p rhizoid-io --test loops
+          cargo test -p rhizoid-io --test geometry
           cargo test -p rhizoid-io --test rntuple
           cargo test -p rhizoid-io --features http --test sources corpus
           cargo test --release -p rhizoid-io --features async,http --test asynchronous

@@ -13,7 +13,9 @@ use std::sync::Arc;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Context, Error, Result};
 
-use super::decode::{LoopItems, is_not_writable, split_args, split_template, tarray_scalar};
+use super::decode::{
+    LoopItems, MAX_DEPTH, is_not_writable, split_args, split_template, tarray_scalar,
+};
 use super::frame::{
     ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
     write_tagged, write_tobject,
@@ -75,8 +77,12 @@ pub(crate) struct Encoder<'s> {
     /// it starts (references to it may come from inside it).
     positions: HashMap<(String, String), u32>,
     /// Where the objects with an id start, from the moment they start
-    /// (references to them may come from inside them).
-    ids: HashMap<u32, u32>,
+    /// (references to them may come from inside them), and which object it
+    /// is (its address): two objects of one id, from two reads, make a
+    /// reference to it ambiguous (`None`).
+    ids: HashMap<u32, Option<(u32, usize)>>,
+    /// How deep the objects being written nest.
+    depth: u32,
 }
 
 impl HasClassTags for Encoder<'_> {
@@ -97,6 +103,7 @@ impl<'s> Encoder<'s> {
             shared: HashMap::new(),
             positions: HashMap::new(),
             ids: HashMap::new(),
+            depth: 0,
         }
     }
 
@@ -120,11 +127,30 @@ impl<'s> Encoder<'s> {
     /// built in code was written.
     pub(crate) fn top(&mut self, w: &mut WBuffer, obj: &DynObject) -> Result<()> {
         self.source = obj.source().cloned();
-        if let Some(id) = obj.id() {
-            self.ids.insert(id, KEY_OBJECT_TAG);
-        }
+        self.map_self(obj);
         self.object(w, obj, &[])?;
         self.check_consumed(obj)
+    }
+
+    /// Notes `obj`, the key's object (or a tree entry's), where ROOT maps
+    /// it: at 1.
+    pub(crate) fn map_self(&mut self, obj: &DynObject) {
+        if let Some(id) = obj.id() {
+            self.note_id(id, KEY_OBJECT_TAG, obj);
+        }
+    }
+
+    /// Notes that the object `obj` of id `id` starts at `at`.
+    fn note_id(&mut self, id: u32, at: u32, obj: &DynObject) {
+        let address = ptr::from_ref(obj) as usize;
+        self.ids
+            .entry(id)
+            .and_modify(|seen| {
+                if seen.is_some_and(|(_, a)| a != address) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some((at, address)));
     }
 
     /// Marks every member of `obj` written.
@@ -266,7 +292,14 @@ impl<'s> Encoder<'s> {
         let mut chain = Vec::with_capacity(loose.len() + 1);
         chain.push(obj);
         chain.extend_from_slice(loose);
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::limit_exceeded(format!(
+                "objects nested more than {MAX_DEPTH} deep"
+            )));
+        }
+        self.depth += 1;
         let out = super::deeper(|| self.object_inner(w, obj, &chain));
+        self.depth -= 1;
         out.map_err(|e| {
             if e.context()
                 .any(|c| matches!(c, Context::Class(_) | Context::Member(..)))
@@ -826,7 +859,7 @@ impl<'s> Encoder<'s> {
                     .get(&id)
                     .and_then(|v| v.iter().find(|(_, s)| s == &**o))
                 {
-                    w.write_u32(*at);
+                    w.write_map_ref(*at);
                     // Its members were written the first time.
                     self.mark_consumed(o);
                     return Ok(());
@@ -838,15 +871,33 @@ impl<'s> Encoder<'s> {
                 Ok(())
             }
             Some(Value::Ref(to)) => {
-                let at = self.ids.get(&to.id()).copied().ok_or_else(|| {
-                    Error::invalid_input(format!(
-                        "a reference to {} #{}, which is not written before it, nor around \
-                         it: references are to objects of what is written",
-                        to.class(),
-                        to.id()
-                    ))
-                })?;
-                w.write_u32(at);
+                let at = match self.ids.get(&to.id()) {
+                    Some(Some((at, _))) => *at,
+                    Some(None) => {
+                        return Err(Error::invalid_input(format!(
+                            "objects of id {id} from different reads: a reference to {} \
+                             #{id} names either; `expanded()` them, or give them ids of \
+                             their own (`set_id`)",
+                            to.class(),
+                            id = to.id()
+                        )));
+                    }
+                    None => {
+                        return Err(Error::invalid_input(format!(
+                            "a reference to {} #{}, which is not written before it, nor \
+                             around it: references are to objects written earlier in what \
+                             is written",
+                            to.class(),
+                            to.id()
+                        )));
+                    }
+                };
+                // The key's object is at 1 wherever the buffer is.
+                if at == KEY_OBJECT_TAG {
+                    w.write_u32(at);
+                } else {
+                    w.write_map_ref(at);
+                }
                 Ok(())
             }
             Some(Value::Opaque { class, bytes }) if class.starts_with(REFERENCE) => {
@@ -860,13 +911,13 @@ impl<'s> Encoder<'s> {
                         id.0, id.1
                     ))
                 })?;
-                w.write_u32(at);
+                w.write_map_ref(at);
                 Ok(())
             }
             Some(Value::Object(o)) => {
                 let at = w.key_position()? + MAP_OFFSET;
                 if let Some(id) = o.id() {
-                    self.ids.entry(id).or_insert(at);
+                    self.note_id(id, at, o);
                 }
                 if is_shared(o.class()) {
                     // A tree's own branches, which new ones count by name.

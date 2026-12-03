@@ -666,12 +666,14 @@ impl File {
     }
 
     /// Reads an object by path (`"dir/sub/name"`, optionally `";cycle"`)
-    /// into its typed model.
+    /// into its typed model. Pointers to objects read before are copies of
+    /// them ([`Value::expanded`]); `Value`, `DynObject` and collections of
+    /// `Value` keep them as [`Value::Ref`]s.
     ///
     /// # Errors
     ///
     /// As [`File::get_dyn`], plus `ClassMismatch` if the object is not of
-    /// the model's class.
+    /// the model's class, and those of [`Value::expanded`].
     pub fn get<T: FromDyn>(&self, path: &str) -> Result<T> {
         self.root().get(path)
     }

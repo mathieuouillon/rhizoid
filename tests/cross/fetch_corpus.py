@@ -1,9 +1,9 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, about 44 MB, capped at 50 MB.
+TTree and RNTuple files, and geometries, about 66 MB, capped at 75 MB.
 Usage: python fetch_corpus.py DIR
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
-(and --test rntuple).
+(and --test rntuple, --test geometry).
 """
 
 import os
@@ -12,7 +12,7 @@ import sys
 import skhep_testdata
 
 out = sys.argv[1]
-cap = 50 * 1024 * 1024
+cap = 75 * 1024 * 1024
 names = [
     "uproot-HZZ.root",
     "uproot-Zmumu.root",
@@ -40,8 +40,11 @@ names = [
     "uproot-Event.root",
     # ROOT 5's TFormula: TString* loops (loops.rs)
     "uproot-issue-181.root",
-    # nEXO's TGeoManager: objects referring to one another (geometry.rs)
+    # TGeoManager, objects referring to one another (geometry.rs): nEXO's,
+    # twice, and EDepSim's
     "uproot-issue475.root",
+    "uproot-issue475b.root",
+    "uproot-issue510b.root",
     # RNTuple, written by ROOT (format 1.0.0.0 to 1.0.1.0)
     "Run2012BC_DoubleMuParked_Muons_1000evts_rntuple_v1-0-0-0.root",
     "cmsopendata2015_ttbar_19980_NANOAOD_RNTupleImporter_rntuple_v1-0-0-1.root",

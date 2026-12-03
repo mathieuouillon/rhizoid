@@ -247,6 +247,9 @@ pub(crate) fn push_chunks<T: Copy, const S: usize>(
 pub(crate) struct WBuffer {
     data: Vec<u8>,
     origin: u32,
+    /// Where tags naming a place in the buffer were written (an object's,
+    /// a class's): what moves with the buffer, in a basket.
+    map_refs: Vec<usize>,
 }
 
 impl WBuffer {
@@ -259,7 +262,20 @@ impl WBuffer {
         Self {
             data: Vec::new(),
             origin,
+            map_refs: Vec::new(),
         }
+    }
+
+    /// Writes a tag that names a place in the buffer, counted from its
+    /// origin: an object's, or a class's (with its mask bit).
+    pub(crate) fn write_map_ref(&mut self, tag: u32) {
+        self.map_refs.push(self.data.len());
+        self.write_u32(tag);
+    }
+
+    /// Where such tags were written, in the buffer.
+    pub(crate) fn map_refs(&self) -> &[usize] {
+        &self.map_refs
     }
 
     /// Current position counted from the start of the key.

@@ -201,21 +201,40 @@ use rhizoid_io::File;
 let file = File::open("geometry.root")?;
 let geometry = file.get_dyn("Geometry")?;
 let index = geometry.index();
-let top = index.resolve(geometry.member("fMasterVolume")?).expect("a volume");
-println!("top volume: {}", top.str("fName")?);
+let top = index.follow(&geometry, "fMasterVolume")?;
+for node in index.items(top, "fNodes")? {
+    println!("{}", index.follow(node, "fVolume")?.str("fName")?);
+}
 # Ok::<(), rhizoid_io::Error>(())
 ```
 
+`Value::Ref` is a pointer within one key, by id. A `TRef` is something
+else: a reference across keys, by the object's `fUniqueID`, which
+[`File::references`](#references) follows.
+
 `expanded()` gives the value with each reference replaced by a copy of the
-object it names, as a typed model holds it, and is what `File::get` and the
-typed columns of trees do. A reference to an object that contains it cannot
-be copied (the copy would contain itself): it is an error. Copies are
-bounded ([Safety](../internals/safety.md) has the numbers). In a tree, ROOT
-maps objects entry by entry: references are to objects of the same entry.
+object it names, as a typed model holds it. `File::get` does so for a typed
+model, and so do the typed columns of trees; `Value`, `DynObject` and
+collections of `Value` keep the references, at any depth. A reference to an
+object that contains it cannot be copied (the copy would contain itself):
+it is an error. Copies are bounded ([Safety](../internals/safety.md) has the
+numbers). In a tree, ROOT maps objects entry by entry, the entry's object
+first: references are to objects of the same entry.
+
+Two objects are equal when their ids are, as well as the rest: two values
+read from the same objects are equal; one built in code, without ids, is
+not equal to one read.
+
+Ids are those of one read. Objects of two reads put in one value may have
+the same id, and a reference to it names either: following it, copying it
+and writing it are refused. `expanded()` them, or give them ids of their
+own (`set_id`).
 
 Written back, a reference is written as ROOT wrote it, to the object
-written with that id, before it or around it in the same key; a reference
-to an object not written there is refused.
+written with that id before it, or around it, in the same key. A reference
+to an object written after it, or not at all, is refused: write the object
+first (where it was read, it is).
 
 Objects can nest hundreds deep: a geometry's levels of volumes take four
-objects each. rhizoid reads up to 512 (64 on `wasm32`).
+objects each. rhizoid reads up to 256 (64 on `wasm32`, where a thread's
+stack is smaller).

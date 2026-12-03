@@ -3,6 +3,7 @@
 use super::refs::ObjectRef;
 use super::{Scalar, StreamerSet};
 use core::fmt;
+use core::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::core::error::{Context, Error, Result};
@@ -14,6 +15,11 @@ use crate::core::error::{Context, Error, Result};
 /// [`with`](DynObject::with): members not set are written as zero or empty,
 /// and members are matched to the class description by name, whichever
 /// base they belong to.
+///
+/// Two objects are equal when their classes, versions, bases, members and
+/// [ids](DynObject::id) are: a [`Value::Ref`] is equal to another naming the
+/// same id, so two values read from the same objects are equal, and one
+/// built in code (without ids) is not equal to one read.
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
     class: String,
@@ -24,13 +30,18 @@ pub struct DynObject {
     id: Id,
 }
 
-/// The id [`Value::Ref`]s name an object by. Not part of the object's value.
-#[derive(Clone, Copy, Default)]
-struct Id(Option<u32>);
+/// The id [`Value::Ref`]s name an object by, plus one, to fit in a
+/// `DynObject`'s padding.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Id(Option<NonZeroU32>);
 
-impl PartialEq for Id {
-    fn eq(&self, _: &Self) -> bool {
-        true
+impl Id {
+    fn new(id: Option<u32>) -> Self {
+        Self(id.and_then(|id| NonZeroU32::new(id.wrapping_add(1))))
+    }
+
+    fn get(self) -> Option<u32> {
+        self.0.map(|id| id.get() - 1)
     }
 }
 
@@ -60,7 +71,7 @@ impl PartialEq for Source {
 impl fmt::Debug for DynObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("DynObject");
-        if let Some(id) = self.id.0 {
+        if let Some(id) = self.id.get() {
             d.field("id", &id);
         }
         d.field("class", &self.class)
@@ -89,19 +100,20 @@ impl DynObject {
     /// pointer have one, numbered in the order they were read (the key's
     /// own object is 0).
     pub fn id(&self) -> Option<u32> {
-        self.id.0
+        self.id.get()
     }
 
-    /// Sets the id [`Value::Ref`]s name this object by when it is written.
+    /// Sets the id [`Value::Ref`]s name this object by when it is written
+    /// (up to `u32::MAX - 1`; `u32::MAX` is none).
     pub fn set_id(&mut self, id: Option<u32>) -> &mut Self {
-        self.id = Id(id);
+        self.id = Id::new(id);
         self
     }
 
     /// [`set_id`](Self::set_id), by value, for building.
     #[must_use]
     pub fn with_id(mut self, id: u32) -> Self {
-        self.id = Id(Some(id));
+        self.id = Id::new(Some(id));
         self
     }
 
@@ -571,7 +583,8 @@ impl Value {
         }
     }
 
-    /// An object.
+    /// An object; `None` for a [`Ref`](Self::Ref) to one, which an
+    /// [`ObjectIndex`](crate::ObjectIndex) (`obj.index()`) resolves.
     pub fn as_object(&self) -> Option<&DynObject> {
         match self {
             Self::Object(o) => Some(o),
@@ -580,7 +593,7 @@ impl Value {
     }
 
     /// A reference to another object.
-    pub fn as_ref_to(&self) -> Option<&ObjectRef> {
+    pub fn as_object_ref(&self) -> Option<&ObjectRef> {
         match self {
             Self::Ref(r) => Some(r),
             _ => None,

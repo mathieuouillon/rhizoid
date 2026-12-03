@@ -22,7 +22,7 @@ file's size does not justify.
 | What | Limit | Where |
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
-| Nested objects and collections | 512 deep (64 on `wasm32`); the stack grows on the heap past a thread's | object decoder, encoder |
+| Nested objects and collections | 256 deep (64 on `wasm32`); past 96 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own | object decoder, encoder, `expanded` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |

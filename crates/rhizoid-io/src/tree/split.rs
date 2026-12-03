@@ -115,6 +115,10 @@ pub(crate) struct Node {
     /// Entries buffered: bytes, and where each starts (variable sizes).
     data: Vec<u8>,
     starts: Vec<usize>,
+    /// Tags in `data` naming a place in their entry, and where that entry
+    /// starts: they are made to count from the basket's key when the
+    /// entry's place in it is known.
+    map_refs: Vec<(usize, usize)>,
     baskets: Vec<StoredBasket>,
     tot_bytes: i64,
     zip_bytes: i64,
@@ -249,6 +253,7 @@ impl Node {
             fill: Fill::None,
             data: Vec::new(),
             starts: Vec::new(),
+            map_refs: Vec::new(),
             baskets: Vec::new(),
             tot_bytes: 0,
             zip_bytes: 0,
@@ -369,8 +374,11 @@ impl Node {
     pub(crate) fn fill(&mut self, column: &Column, set: &Arc<StreamerSet>) -> Result<()> {
         if let Fill::Whole(element) = &self.fill {
             let before = self.data.len();
-            let (bytes, starts) = streamed(element, column, column, set)?;
+            let mut refs = Vec::new();
+            let (bytes, starts) = streamed(element, column, column, set, (true, &mut refs))?;
             self.data.extend_from_slice(&bytes);
+            self.map_refs
+                .extend(refs.iter().map(|(at, entry)| (before + at, before + entry)));
             if let Starts::At(starts) = starts {
                 self.starts.extend(starts.iter().map(|at| before + at));
             }
@@ -411,13 +419,16 @@ impl Node {
                     self.maximum = self.maximum.max(usize::try_from(most).unwrap_or(0));
                 }
                 let before = self.data.len();
+                let mut refs = Vec::new();
                 let (bytes, starts) = match offsets {
                     Some(offsets) if !is_simple(element) => {
-                        streamed_items(element, member, offsets, set)?
+                        streamed_items(element, member, offsets, set, &mut refs)?
                     }
-                    _ => streamed(element, owner, member, set)?,
+                    _ => streamed(element, owner, member, set, (false, &mut refs))?,
                 };
                 self.data.extend_from_slice(&bytes);
+                self.map_refs
+                    .extend(refs.iter().map(|(at, entry)| (before + at, before + entry)));
                 if self.entry_offset_len > 0 {
                     match (starts, offsets) {
                         (Starts::At(starts), _) => {
@@ -465,6 +476,7 @@ impl Node {
             let entries = Entries {
                 data: &self.data,
                 starts,
+                map_refs: &self.map_refs,
                 first,
                 count,
                 size,
@@ -480,6 +492,7 @@ impl Node {
             cut = self.baskets.len() > before + 1;
             self.data.clear();
             self.starts.clear();
+            self.map_refs.clear();
         }
         for c in &mut self.children {
             cut |= c.flush(file, (dir, tree), first, count, how)?;
@@ -724,13 +737,24 @@ enum Starts {
 /// The header of an STL member: a byte count and a version.
 const HEADER: usize = 6;
 
+/// Notes the tags `w` wrote that name a place in it, an entry starting at
+/// `entry` of `data`, which `w`'s bytes are put at the end of.
+fn note_map_refs(w: &WBuffer, data: &[u8], refs: &mut Vec<(usize, usize)>) {
+    let entry = data.len();
+    refs.extend(w.map_refs().iter().map(|at| (entry + at, entry)));
+}
+
 /// The entries of a member, each as it is streamed in its object; `fBits`
-/// without the bits ROOT does not store.
+/// without the bits ROOT does not store. Each entry is a buffer of its
+/// own, as ROOT writes it: of its own classes and objects (`whole`: the
+/// entry's object itself mapped first, at 1); `refs` takes the tags that
+/// name a place in it, and where its entry starts.
 fn streamed(
     el: &StreamerElement,
     owner: &Column,
     column: &Column,
     set: &Arc<StreamerSet>,
+    (whole, refs): (bool, &mut Vec<(usize, usize)>),
 ) -> Result<(Vec<u8>, Starts)> {
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
@@ -806,12 +830,16 @@ fn streamed(
             let mut starts = Vec::with_capacity(column.len());
             for start in (0..column.len()).step_by(VALUES_AT_A_TIME) {
                 let end = column.len().min(start + VALUES_AT_A_TIME);
-                let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
                 for value in column.slice(start..end).values() {
+                    let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
+                    if let (true, Value::Object(o)) = (whole, &value) {
+                        encoder.map_self(o);
+                    }
                     let object = DynObject::new("").with(el.name(), value);
                     let mut w = WBuffer::new();
                     encoder.member(&mut w, el, &[&object])?;
                     starts.push(data.len());
+                    note_map_refs(&w, &data, refs);
                     data.extend_from_slice(&w.into_inner());
                 }
             }
@@ -836,10 +864,10 @@ fn streamed_items(
     column: &Column,
     offsets: &[usize],
     set: &Arc<StreamerSet>,
+    refs: &mut Vec<(usize, usize)>,
 ) -> Result<(Vec<u8>, Starts)> {
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     let headed = *el.kind() != ElementKind::TString;
-    let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
     let mut data = Vec::new();
     let mut starts = Vec::with_capacity(offsets.len());
     for entry in offsets.windows(2) {
@@ -847,8 +875,11 @@ fn streamed_items(
         let start = data.len();
         starts.push(start);
         if !is_whole(column) {
+            // A buffer of its own, of its own classes and objects.
+            let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
             let mut w = WBuffer::new();
             encoder.member_of_items(&mut w, el, &column.slice(own).values())?;
+            note_map_refs(&w, &data, refs);
             data.extend_from_slice(&w.into_inner());
             continue;
         }
@@ -1097,8 +1128,93 @@ fn items(
 
 #[cfg(test)]
 mod tests {
-    use super::Node;
-    use crate::streamer::DynObject;
+    use std::sync::Arc;
+
+    use super::{Node, Starts, streamed};
+    use crate::columnar::Column;
+    use crate::core::buffer::RBuffer;
+    use crate::streamer::{self, Decoder, DynObject, OnMismatch, StreamerElement, Value};
+    use crate::write::PreparedBasket;
+    use crate::{Compression, ObjectRef};
+
+    /// Entries of whole objects with pointers inside, each a buffer of its
+    /// own (classes and objects named again in each), its tags counted
+    /// from the basket's key as ROOT reads them: read back as they were,
+    /// wherever the entries are in the basket.
+    #[test]
+    fn entries_of_objects_name_their_own_objects() {
+        let entry = |i: u32| {
+            let named = DynObject::new("TNamed")
+                .with_id(1)
+                .with("fName", format!("a{i}"))
+                .with("fTitle", "twice");
+            let other = DynObject::new("TNamed")
+                .with_id(2)
+                .with("fName", format!("b{i}"))
+                .with("fTitle", "once");
+            let list = DynObject::new("TList").with_id(0).with(
+                "fObjects",
+                Value::List(vec![
+                    named.into(),
+                    other.into(),
+                    ObjectRef::new(1, "TNamed").into(),
+                    ObjectRef::new(0, "TList").into(),
+                ]),
+            );
+            Value::from(list)
+        };
+        let column = Column::Objects((0..3).map(entry).collect());
+        let el = StreamerElement::new_object("list", "TList", 8, true);
+        let set = Arc::new(streamer::StreamerSet::default());
+        let mut refs = Vec::new();
+        let (data, starts) =
+            streamed(&el, &column, &column, &set, (true, &mut refs)).expect("streamed");
+        let Starts::At(starts) = starts else {
+            unreachable!("entries of their own sizes")
+        };
+        // The second entry names its classes again: each has its own tags.
+        assert!(refs.iter().any(|&(_, entry)| entry == starts[1]));
+        let basket = PreparedBasket::new(
+            ("b", "t"),
+            (&data, &refs),
+            Some((&starts, 0)),
+            Compression::NONE,
+        )
+        .expect("basket");
+        let (key_len, object) = basket.laid_out();
+        let mut ends = starts.clone();
+        ends.push(data.len());
+        for (i, w) in ends.windows(2).enumerate() {
+            let origin = u32::try_from(usize::from(key_len) + w[0]).expect("small");
+            let mut decoder = Decoder::new(&set, streamer::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(&object[w[0]..w[1]], origin);
+            let back = decoder.own_object(&mut r, "TList").expect("an entry");
+            // Each item, as its id and name, or the id it refers to.
+            let items = |list: &DynObject| -> Vec<(Option<u32>, String)> {
+                let items = list
+                    .get("fObjects")
+                    .and_then(Value::as_list)
+                    .expect("items");
+                items
+                    .iter()
+                    .map(|v| match v {
+                        Value::Object(o) => (o.id(), o.str("fName").expect("a name").to_owned()),
+                        Value::Ref(r) => (Some(r.id()), format!("→ {}", r.class())),
+                        other => unreachable!("{other:?}"),
+                    })
+                    .collect()
+            };
+            let i32 = u32::try_from(i).expect("small");
+            let wanted = entry(i32);
+            assert_eq!(back.id(), Some(0));
+            assert_eq!(
+                items(&back),
+                items(wanted.as_object().expect("a list")),
+                "{i}"
+            );
+            assert_eq!(decoder.into_diagnostics().len(), 0);
+        }
+    }
 
     /// What the file holds of a branch.
     fn old(name: &str, class: &str, version: i32, kind: i32, id: i32) -> DynObject {

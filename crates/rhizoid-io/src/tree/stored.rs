@@ -41,7 +41,9 @@ pub(crate) fn items<'o>(o: &'o DynObject, member: &str) -> &'o [Value] {
         .unwrap_or_default()
 }
 
-/// The objects among them, where they are first.
+/// The objects among them, where they are first: a tree's and a branch's
+/// `fBranches` hold their branches so (a branch is referred to from inside
+/// it only, by `fBranchCount`).
 pub(crate) fn objects<'o>(
     o: &'o DynObject,
     member: &str,

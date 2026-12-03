@@ -43,6 +43,9 @@ All notable changes, per release.
 - The `Value::Opaque` of class `@reference:…` that stood for a pointer to
   the key's own object, or to a branch of the same tree, is gone: those
   are `Value::Ref`s.
+- `DynObject`'s ids are part of its equality, and its `Debug` shows them.
+- A null array counted by a member that is not 0 is `Value::Null`, where it
+  was an empty array.
 
 ### Performance
 
@@ -65,8 +68,9 @@ Reading:
   deeper, as expanding too far: each pointer to a volume read before was a
   copy of it, nodes and all. They read, at the size of their bytes
   (nEXO's in 9 MB, EDepSim's 8.5 MB object in 160 MB), as ROOT reads them.
-  Objects nest up to 512 deep (64 on `wasm32`): the stack grows on the
-  heap past a thread's (the `stacker` crate, which uses `unsafe` inside).
+  Objects nest up to 256 deep (64 on `wasm32`): past 96 KiB of a
+  thread's stack, decoding, encoding and copying go on on a thread of
+  their own.
 - What an object decoded to kept a copy of every object behind a pointer,
   each counted in the budget again at every level it was in.
 - The decoder of an `RNTuple` streamer field kept the objects of one element
@@ -74,6 +78,9 @@ Reading:
 - A null array counted by a member that is not 0 (a `TGeoMixture`'s
   `fNatoms`) read as empty, and could not be written back. It is
   `Value::Null`, written as the null pointer it was.
+- A tree entry's tags were read as counted from the entry's place in its
+  basket, also where ROOT moved it (`fDisplacement`). They count from
+  where it was written.
 - Arrays counted by a member of pointers (`T** fX //[fN]`, as
   `TPie::fPieSlices`) and of strings (`TString* fX //[fN]`, as ROOT 5's
   `TFormula::fNames`) were read as objects in place. They read, and are
@@ -91,6 +98,10 @@ Reading:
 
 Writing:
 
+- Entries of whole objects in a tree were written with one map of
+  classes for all, and their tags counted from the entry, not from the
+  basket's key: a class or an object named twice was named wrong. Each
+  entry has its own map, and its tags count as ROOT reads them.
 - Two equal leaves of a tree read from a file (a leaf `v` in each of two
   branches) were written as one object, the second a reference to the
   first. Each is written once, itself.
