@@ -758,6 +758,11 @@ impl Branch {
         }
         let fix = |s: Scalar| self.signedness(s);
         Ok(match (el.kind(), in_collection) {
+            // TObject::fBits: a u32, plus a process ID when the object is
+            // referenced, in a split object as in a collection.
+            (ElementKind::Scalar(_), false) if el.type_code() == 15 => {
+                (Interpretation::Primitive(Scalar::U32), Codec::Bits)
+            }
             (ElementKind::Scalar(s), false) => (Interpretation::Primitive(fix(*s)), plain(0)),
             // TObject::fBits in a collection: a u32, plus a process ID when
             // the object is referenced.
@@ -2104,6 +2109,7 @@ impl Builder {
             Kind::Jagged {
                 offsets, values, ..
             } if self.bits => push_bits(basket, lo..hi, offsets, values),
+            Kind::Values { values, .. } if self.bits => push_bit_values(basket, lo..hi, values),
             Kind::Values {
                 scalar,
                 len,
@@ -2345,6 +2351,45 @@ fn push_bits(
             total += 1;
         }
         offsets.push(total);
+    }
+    Builder::append(values, Scalars::U32(out))
+}
+
+/// `TObject::fBits` of an object, an entry each: `u32`, then a `u16`
+/// process ID when `kIsReferenced` is set. Without entry offsets, entries
+/// are 4 or 6 bytes: they are walked from the basket's first.
+fn push_bit_values(
+    basket: &basket::Basket,
+    entries: Range<usize>,
+    values: &mut Option<Scalars>,
+) -> Result<()> {
+    let read = |r: &mut RBuffer<'_>| -> Result<u32> {
+        let bits = r.read_u32()?;
+        if bits & 0x10 != 0 {
+            r.skip(2)?;
+        }
+        Ok(bits)
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    if basket.offsets.is_some() {
+        for e in entries {
+            let mut r = RBuffer::new(basket.entry(e)?, 0);
+            out.push(read(&mut r)?);
+            if r.remaining() != 0 {
+                return Err(Error::malformed(format!(
+                    "{} bytes left after the fBits of entry {e}",
+                    r.remaining()
+                )));
+            }
+        }
+    } else {
+        let mut r = RBuffer::new(&basket.data, 0);
+        for e in 0..entries.end {
+            let bits = read(&mut r)?;
+            if e >= entries.start {
+                out.push(bits);
+            }
+        }
     }
     Builder::append(values, Scalars::U32(out))
 }
