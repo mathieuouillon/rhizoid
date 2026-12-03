@@ -17,7 +17,7 @@ pub(crate) mod value;
 
 use std::sync::{Arc, OnceLock};
 
-pub use custom::{ObjectHeader, ObjectReader, ReadFn, Streamers};
+pub use custom::{Decoders, ObjectHeader, ObjectReader};
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{

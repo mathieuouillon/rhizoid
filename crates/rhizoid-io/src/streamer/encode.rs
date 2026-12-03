@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Context, Error, Result};
 
+use super::custom::Decoders;
 use super::decode::{is_not_writable, split_args, split_template, tarray_scalar};
 use super::frame::{
     ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
@@ -100,6 +101,25 @@ impl<'s> Encoder<'s> {
             classes: self.used,
             infos: self.infos,
             source: self.source,
+        }
+    }
+
+    /// Notes the classes of `obj` and of the objects in it as used.
+    fn note_all(&mut self, obj: &DynObject) {
+        self.note_used(obj.class());
+        for b in obj.bases() {
+            self.note_all(b);
+        }
+        for (_, value) in obj.own_members() {
+            match value {
+                Value::Object(o) => self.note_all(o),
+                Value::List(items) => {
+                    for o in items.iter().filter_map(Value::as_object) {
+                        self.note_all(o);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -275,10 +295,27 @@ impl<'s> Encoder<'s> {
         chain: &[&DynObject],
     ) -> Result<()> {
         let class = obj.class();
+        // What a decoder read, as it was read.
+        match obj.raw() {
+            Ok(Some(bytes)) => {
+                w.write_bytes(bytes);
+                self.mark_consumed(obj);
+                // The descriptions of the classes in it, for the file.
+                self.note_all(obj);
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(()) => {
+                return Err(Error::unsupported(format!(
+                    "an object of {class} that a decoder read cannot be written: it was \
+                     changed since, or its bytes refer to others by where they are"
+                )));
+            }
+        }
         if self.hand_written(w, class, chain)? {
             return Ok(());
         }
-        if is_not_writable(class) {
+        if is_not_writable(class) || Decoders::builtin().covers(class, obj.version()) {
             return Err(Error::unsupported(format!(
                 "writing class {class} is not supported yet"
             )));
@@ -854,6 +891,8 @@ impl<'s> Encoder<'s> {
                 write_tobject(w, unique_id, bits);
                 Ok(true)
             }
+            // `TQObject::Streamer` writes nothing.
+            "TQObject" => Ok(true),
             "TList" | "THashList" | "TObjArray" => {
                 self.note_used(class);
                 self.collection(w, class, chain)?;

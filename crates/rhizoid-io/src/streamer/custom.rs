@@ -1,5 +1,5 @@
 //! Decoders of classes whose hand-written streamers write what the file's
-//! class descriptions do not say: [`Streamers`], and the [`ObjectReader`]
+//! class descriptions do not say: [`Decoders`], and the [`ObjectReader`]
 //! they read with.
 
 use core::fmt;
@@ -16,60 +16,85 @@ use super::value::{DynObject, Value};
 
 /// What reads an object of a class: the bytes its `Streamer` wrote, from
 /// their first, to a value.
-pub type ReadFn = dyn Fn(&mut ObjectReader<'_>) -> Result<Value> + Send + Sync;
+pub(crate) type ReadFn = dyn Fn(&mut ObjectReader<'_>) -> Result<Value> + Send + Sync;
 
 /// Decoders of classes, by name: for classes whose hand-written `Streamer`
 /// writes bytes their description in the file does not describe.
 ///
 /// A decoder reads what the class's `Streamer` wrote, from its first byte:
-/// its header too, if it writes one. It is used wherever an object of the
-/// class is: the object of a key, a member or a base of another, an item of
-/// a collection, a branch of a tree, split or not. Decoders given to
-/// [`ReadOptions::streamers`](crate::ReadOptions::streamers) come before
-/// the built-in ones ([`Streamers::builtin`]), which come before the
+/// its header too, if it writes one. It reads objects of the class wherever
+/// their streamer wrote them: the object of a key, a member or a base of
+/// another, an item of a collection, an object behind a pointer, a branch
+/// of a tree that holds the class whole, a streamer field of an `RNTuple`.
+/// (Branches that hold an object's members one by one, split or not, are
+/// read as the file describes the class: so ROOT wrote them.) Decoders
+/// given to [`ReadOptions::decoders`](crate::ReadOptions::decoders) come
+/// before the built-in ones ([`Decoders::builtin`]), which come before the
 /// file's descriptions.
 ///
 /// ```
-/// use rhizoid_io::streamer::Streamers;
+/// use rhizoid_io::streamer::Decoders;
 /// use rhizoid_io::{DynObject, ReadOptions, Value};
 ///
 /// // `Point::Streamer` writes `x` and `y`, without a header.
-/// let streamers = Streamers::new().register("Point", |r| {
+/// let decoders = Decoders::new().register("Point", |r| {
 ///     let x = r.read_f32()?;
 ///     let y = r.read_f32()?;
 ///     Ok(Value::Object(Box::new(
 ///         DynObject::new("Point").with("x", x).with("y", y),
 ///     )))
 /// });
-/// let options = ReadOptions::new().streamers(streamers);
+/// let options = ReadOptions::new().decoders(decoders);
 /// # let _ = options;
 /// ```
 ///
-/// A decoder that cannot read an object returns an `Unsupported` error: the
-/// object is then kept undecoded, as [`Value::Opaque`], when its byte count
-/// says where it ends, and a diagnostic says so.
+/// A decoder declines an object by returning an `Unsupported` error
+/// (`Error::new(ErrorKind::Unsupported, …)`) before reading any of its
+/// bytes: the next decoder of the class reads it, else the file's
+/// description. An `Unsupported` error after reading keeps the object
+/// undecoded, as [`Value::Opaque`] with a diagnostic, where its end is
+/// known: a member or an item with a byte count, an object behind a
+/// pointer, a member of a streamer of its own (kStreamer). Elsewhere (the
+/// object of a key, a base, a branch), and for any other error, the read
+/// fails.
+///
+/// An object a decoder read keeps the bytes it was read from, and is
+/// written back as them. Changed, it cannot be written; nor can one whose
+/// bytes hold pointers (class tags and references count where they are
+/// in their key).
 #[derive(Clone, Default)]
-pub struct Streamers {
+pub struct Decoders {
     by_class: HashMap<String, Vec<Entry>>,
 }
 
 #[derive(Clone)]
-struct Entry {
+pub(crate) struct Entry {
     versions: (Bound<i16>, Bound<i16>),
-    read: Arc<ReadFn>,
+    pub(crate) read: Arc<ReadFn>,
 }
 
-impl fmt::Debug for Streamers {
+impl Entry {
+    /// Whether it reads every version: the version need not be read ahead.
+    pub(crate) fn any_version(&self) -> bool {
+        self.versions == (Bound::Unbounded, Bound::Unbounded)
+    }
+
+    pub(crate) fn reads(&self, version: i16) -> bool {
+        self.versions.contains(&version)
+    }
+}
+
+impl fmt::Debug for Decoders {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut classes: Vec<&str> = self.classes().collect();
         classes.sort_unstable();
-        f.debug_struct("Streamers")
+        f.debug_struct("Decoders")
             .field("classes", &classes)
             .finish()
     }
 }
 
-impl Streamers {
+impl Decoders {
     /// No decoders.
     #[must_use]
     pub fn new() -> Self {
@@ -90,7 +115,9 @@ impl Streamers {
     /// Decodes objects of `class` at `versions` with `read`; the others as
     /// before. The version is read ahead from the object's header (a byte
     /// count and a version, or a version alone), as the `ReadVersion` that
-    /// starts most streamers reads it.
+    /// starts most streamers reads it: a class whose streamer writes no
+    /// version first (as `KM3NeT`'s DAQ classes) is registered with
+    /// [`register`](Self::register).
     #[must_use]
     pub fn register_versions(
         mut self,
@@ -115,16 +142,15 @@ impl Streamers {
     /// Adds the decoders of `other`, which come first.
     #[must_use]
     pub fn merge(mut self, other: Self) -> Self {
-        for (class, entries) in other.by_class {
+        for (class, mut entries) in other.by_class {
             let mine = self.by_class.entry(class).or_default();
-            let mut all = entries;
-            all.append(mine);
-            *mine = all;
+            entries.append(mine);
+            *mine = entries;
         }
         self
     }
 
-    /// Whether a decoder of `class` is registered.
+    /// Whether a decoder of `class` is registered, at some version.
     pub fn contains(&self, class: &str) -> bool {
         self.by_class.contains_key(class)
     }
@@ -138,37 +164,40 @@ impl Streamers {
     /// describe as they are written, and of experiments' classes whose
     /// layouts their own readers document. Every file is read with them.
     pub fn builtin() -> &'static Self {
-        static SET: OnceLock<Streamers> = OnceLock::new();
-        SET.get_or_init(super::known::streamers)
+        static SET: OnceLock<Decoders> = OnceLock::new();
+        SET.get_or_init(super::known::decoders)
     }
 
-    /// The decoder of an object of `class` at the start of `r`, if one is
-    /// registered for its version.
-    pub(crate) fn find(&self, class: &str, r: &RBuffer<'_>) -> Option<Arc<ReadFn>> {
-        let entries = self.by_class.get(class)?;
-        let mut version = None;
-        entries
+    /// The decoders of `class`, the first first.
+    pub(crate) fn entries(&self, class: &str) -> &[Entry] {
+        if self.by_class.is_empty() {
+            return &[];
+        }
+        self.by_class.get(class).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a decoder reads objects of `class` at `version`.
+    pub(crate) fn covers(&self, class: &str, version: i16) -> bool {
+        self.entries(class)
             .iter()
-            .find(|e| {
-                if e.versions == (Bound::Unbounded, Bound::Unbounded) {
-                    return true;
-                }
-                let v = *version.get_or_insert_with(|| {
-                    frame::read_header(&mut r.clone()).map(|h| h.version).ok()
-                });
-                v.is_some_and(|v| e.versions.contains(&v))
-            })
-            .map(|e| Arc::clone(&e.read))
+            .any(|e| e.any_version() || e.reads(version))
     }
 }
 
 /// What a decoder reads with: the bytes of one object, and the rest of
 /// the decoder, for the objects inside it. Numbers are big-endian, as ROOT
-/// writes them.
+/// writes them. When the object's end is known (by the byte count of its
+/// member or of the pointer to it), the reader ends there.
 pub struct ObjectReader<'a> {
     pub(crate) r: RBuffer<'a>,
     pub(crate) d: &'a mut dyn Nested,
     pub(crate) class: &'a str,
+    /// Where the object starts.
+    pub(crate) start: usize,
+    /// The end, by its byte count, of the header the object starts with.
+    pub(crate) first: Option<usize>,
+    /// Whether the decoder checked that header's byte count.
+    pub(crate) closed: bool,
 }
 
 impl fmt::Debug for ObjectReader<'_> {
@@ -186,6 +215,7 @@ pub struct ObjectHeader {
     /// The class version.
     pub version: i16,
     end: Option<usize>,
+    at: usize,
 }
 
 impl ObjectHeader {
@@ -198,6 +228,7 @@ impl ObjectHeader {
 /// What a decoder asks of the decoder it runs in.
 pub(crate) trait Nested {
     fn object(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject>;
+    fn whole(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value>;
     fn pointer(&mut self, r: &mut RBuffer<'_>) -> Result<Value>;
     fn value(&mut self, r: &mut RBuffer<'_>, type_name: &str) -> Result<Value>;
     fn finish(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, class: &str) -> Result<()>;
@@ -223,7 +254,8 @@ impl ObjectReader<'_> {
         self.class
     }
 
-    /// The bytes left in the buffer (of the entry, or of the key).
+    /// The bytes left: of the object when its end is known, else of the
+    /// entry or the key.
     pub fn remaining(&self) -> usize {
         self.r.remaining()
     }
@@ -280,16 +312,22 @@ impl ObjectReader<'_> {
 
     /// Reads a header, as `TBuffer::ReadVersion` does: a byte count and a
     /// version, or a version alone. [`finish`](Self::finish) checks the
-    /// byte count once the object is read.
+    /// byte count once the object is read; that of a header the object
+    /// starts with is checked anyway when the decoder returns.
     ///
     /// # Errors
     ///
     /// `Malformed` if the byte count runs past the end.
     pub fn read_header(&mut self) -> Result<ObjectHeader> {
+        let at = self.r.position();
         let h = frame::read_header(&mut self.r)?;
+        if at == self.start {
+            self.first = h.end;
+        }
         Ok(ObjectHeader {
             version: h.version,
             end: h.end,
+            at,
         })
     }
 
@@ -302,6 +340,7 @@ impl ObjectReader<'_> {
     ///
     /// `Strict` on a mismatch, with strict reading.
     pub fn finish(&mut self, header: ObjectHeader) -> Result<()> {
+        self.close(header);
         self.d.finish(&mut self.r, header.end, self.class)
     }
 
@@ -315,7 +354,14 @@ impl ObjectReader<'_> {
         let end = header.end.ok_or_else(|| {
             Error::unsupported(format!("an object of {} without a byte count", self.class))
         })?;
+        self.close(header);
         self.r.seek(end)
+    }
+
+    fn close(&mut self, header: ObjectHeader) {
+        if header.at == self.start {
+            self.closed = true;
+        }
     }
 
     /// An object of `class` inside this one, streamed by its class's
@@ -324,9 +370,20 @@ impl ObjectReader<'_> {
     ///
     /// # Errors
     ///
-    /// As the object's decoding.
+    /// As the object's decoding; `TypeMismatch` if a decoder of `class`
+    /// reads something else than an object.
     pub fn read_object(&mut self, class: &str) -> Result<DynObject> {
         self.d.object(&mut self.r, class)
+    }
+
+    /// [`read_object`](Self::read_object), as a value: what a decoder of
+    /// `class` reads, which may be any value.
+    ///
+    /// # Errors
+    ///
+    /// As the object's decoding.
+    pub fn read_whole(&mut self, class: &str) -> Result<Value> {
+        self.d.whole(&mut self.r, class)
     }
 
     /// An object behind a pointer (`TBuffer::ReadObjectAny`): a class tag,
@@ -376,16 +433,25 @@ impl ObjectReader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::error::ErrorKind;
-    use crate::streamer::{Decoder, OnMismatch, StreamerSet, builtin};
+    use crate::core::error::{Context, ErrorKind};
+    use crate::streamer::{
+        Decoder, OnMismatch, Scalars, StreamerElement, StreamerInfo, StreamerSet, builtin,
+    };
 
-    /// `bytes` behind a byte count.
-    fn framed(body: &[u8]) -> Vec<u8> {
+    /// `body` behind a byte count.
+    fn counted(body: &[u8]) -> Vec<u8> {
         let mut out = (0x4000_0000_u32 | u32::try_from(body.len()).expect("small"))
             .to_be_bytes()
             .to_vec();
         out.extend_from_slice(body);
         out
+    }
+
+    /// `body` behind a byte count and `version`.
+    fn framed(version: i16, body: &[u8]) -> Vec<u8> {
+        let mut all = version.to_be_bytes().to_vec();
+        all.extend_from_slice(body);
+        counted(&all)
     }
 
     fn point(r: &mut ObjectReader<'_>) -> Result<Value> {
@@ -398,78 +464,208 @@ mod tests {
     }
 
     fn point_bytes(version: i16, x: f32, y: f32) -> Vec<u8> {
-        let mut body = version.to_be_bytes().to_vec();
-        body.extend_from_slice(&x.to_be_bytes());
+        let mut body = x.to_be_bytes().to_vec();
         body.extend_from_slice(&y.to_be_bytes());
-        framed(&body)
+        framed(version, &body)
+    }
+
+    fn none() -> StreamerSet {
+        StreamerSet::default()
+    }
+
+    /// Reads `bytes` as an object of `class` with `decoders`; and how many
+    /// bytes are left, and the diagnostics.
+    fn read(
+        decoders: &Decoders,
+        set: &StreamerSet,
+        on_mismatch: OnMismatch,
+        bytes: &[u8],
+        class: &str,
+    ) -> (Result<Value>, usize, usize) {
+        let mut d = Decoder::new(set, builtin(), on_mismatch).decoders(decoders);
+        let mut r = RBuffer::new(bytes, 0);
+        let v = d.whole(&mut r, class);
+        (v, r.remaining(), d.into_diagnostics().len())
     }
 
     #[test]
     fn registered_classes_are_read_by_their_decoders() {
-        let none = StreamerSet::default();
-        let s = Streamers::new().register("Point", point);
-        let bytes = point_bytes(1, 1.5, -2.0);
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).streamers(&s);
-        let mut r = RBuffer::new(&bytes, 0);
-        let o = d.object(&mut r, "Point").expect("a point");
-        assert_eq!(o.f64("x").expect("x"), 1.5);
-        assert_eq!(o.f64("y").expect("y"), -2.0);
-        assert_eq!(r.remaining(), 0);
+        let s = Decoders::new().register("Point", point);
+        let (v, left, _) = read(
+            &s,
+            &none(),
+            OnMismatch::Fail,
+            &point_bytes(1, 1.5, -2.0),
+            "Point",
+        );
+        let v = v.expect("a point");
+        let o = v.as_object().expect("an object");
+        assert_eq!(
+            (o.f64("x").expect("x"), o.f64("y").expect("y")),
+            (1.5, -2.0)
+        );
+        assert_eq!(left, 0);
         // Without the decoder, nothing describes it.
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail);
-        assert!(d.object(&mut RBuffer::new(&bytes, 0), "Point").is_err());
+        let (v, ..) = read(
+            &Decoders::new(),
+            &none(),
+            OnMismatch::Fail,
+            &point_bytes(1, 0.0, 0.0),
+            "Point",
+        );
+        assert!(v.is_err());
     }
 
     #[test]
     fn items_of_collections_are_read_by_their_decoders() {
-        let none = StreamerSet::default();
-        let s = Streamers::new().register("Point", point);
-        let mut body = 9_i16.to_be_bytes().to_vec();
-        body.extend_from_slice(&2_i32.to_be_bytes());
+        let s = Decoders::new().register("Point", point);
+        let mut body = 2_i32.to_be_bytes().to_vec();
         body.extend(point_bytes(1, 1.0, 2.0));
         body.extend(point_bytes(1, 3.0, 4.0));
-        let bytes = framed(&body);
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).streamers(&s);
+        let bytes = framed(9, &body);
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let mut r = RBuffer::new(&bytes, 0);
         let v = d
-            .value_of_type(&mut RBuffer::new(&bytes, 0), "vector<Point>", true)
+            .value_of_type(&mut r, "vector<Point>", true)
             .expect("points");
         let items = v.as_list().expect("a list");
         assert_eq!(items.len(), 2);
-        let second = items[1].as_object().expect("a point");
-        assert_eq!(second.f64("y").expect("y"), 4.0);
+        assert_eq!(
+            items[1].as_object().expect("a point").f64("y").expect("y"),
+            4.0
+        );
+        assert_eq!(r.remaining(), 0);
+    }
+
+    /// Which versions a range takes, read ahead from the header.
+    #[test]
+    fn version_ranges_choose_the_decoder() {
+        fn tag(r: &mut ObjectReader<'_>, what: &str) -> Result<Value> {
+            let h = r.read_header()?;
+            r.skip_to_end(h)?;
+            Ok(Value::String(what.into()))
+        }
+        let s = Decoders::new()
+            .register_versions("Point", ..=2, |r| tag(r, "to 2"))
+            .register_versions("Point", ..2, |r| tag(r, "below 2"))
+            .register_versions("Point", 7..7, |r| tag(r, "none"));
+        let got = |version| {
+            let (v, left, _) = read(
+                &s,
+                &none(),
+                OnMismatch::Fail,
+                &point_bytes(version, 0.0, 0.0),
+                "Point",
+            );
+            assert_eq!(left == 0, v.is_ok(), "{version}");
+            v.ok().and_then(|v| v.as_str().map(str::to_owned))
+        };
+        assert_eq!(got(1).as_deref(), Some("below 2"));
+        assert_eq!(got(2).as_deref(), Some("to 2"));
+        // Of no decoder's version, and not described.
+        assert_eq!(got(3), None);
+        assert_eq!(got(7), None);
+    }
+
+    /// The decoders of `other` come first; one that declines (an
+    /// `Unsupported` error before reading a byte) leaves the object to the
+    /// next.
+    #[test]
+    fn merged_decoders_come_first_and_may_decline() {
+        let first = Decoders::new().register("Point", |_| Ok(Value::I32(1)));
+        let second = Decoders::new().register("Point", |_| Ok(Value::I32(2)));
+        let merged = first.clone().merge(second);
+        assert!(merged.contains("Point") && !merged.contains("Line"));
+        assert_eq!(merged.classes().collect::<Vec<_>>(), ["Point"]);
+        let (v, ..) = read(&merged, &none(), OnMismatch::Fail, &[], "Point");
+        assert_eq!(v.expect("read"), Value::I32(2));
+        let declining = first.register("Point", |_| Err(Error::unsupported("declined")));
+        let (v, ..) = read(&declining, &none(), OnMismatch::Fail, &[], "Point");
+        assert_eq!(v.expect("read"), Value::I32(1));
+    }
+
+    /// What a decoder leaves of an object whose header it read is checked
+    /// when it returns: a diagnostic, the rest skipped; an error when
+    /// strict.
+    #[test]
+    fn short_reads_are_caught() {
+        let s = Decoders::new().register("Point", |r| {
+            let h = r.read_header()?;
+            let _ = h.has_byte_count();
+            Ok(Value::F32(r.read_f32()?))
+        });
+        let bytes = point_bytes(1, 1.0, 2.0);
+        let (v, left, diagnostics) = read(&s, &none(), OnMismatch::Reposition, &bytes, "Point");
+        assert_eq!(
+            (v.expect("read"), left, diagnostics),
+            (Value::F32(1.0), 0, 1)
+        );
+        let (v, ..) = read(&s, &none(), OnMismatch::Fail, &bytes, "Point");
+        assert_eq!(v.expect_err("strict").kind(), ErrorKind::Strict);
     }
 
     #[test]
-    fn version_ranges_choose_the_decoder() {
-        let none = StreamerSet::default();
-        let s = Streamers::new()
-            .register("Point", point)
-            .register_versions("Point", 2.., |r| {
-                let h = r.read_header()?;
-                r.skip_to_end(h)?;
-                Ok(Value::String("new".into()))
-            });
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).streamers(&s);
-        let old = d
-            .whole(&mut RBuffer::new(&point_bytes(1, 0.0, 0.0), 0), "Point")
-            .expect("old");
-        assert!(old.as_object().is_some());
-        let new = d
-            .whole(&mut RBuffer::new(&point_bytes(2, 0.0, 0.0), 0), "Point")
-            .expect("new");
-        assert_eq!(new.as_str(), Some("new"));
+    fn reading_past_the_end_is_an_error_of_the_class() {
+        let s = Decoders::new().register("Point", |r| {
+            r.skip(4)?;
+            Ok(Value::Bool(r.read_bool()?))
+        });
+        let (v, ..) = read(&s, &none(), OnMismatch::Fail, &[0, 0, 0], "Point");
+        let e = v.expect_err("past the end");
+        assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+        assert!(
+            e.context()
+                .any(|c| matches!(c, Context::Class(c) if c == "Point"))
+        );
+    }
+
+    /// A member of a streamer of its own (kStreamer): the decoder reads
+    /// within the member's byte count; what it leaves is skipped; one that
+    /// cannot read it leaves it kept.
+    #[test]
+    fn members_of_a_streamer_of_their_own() {
+        let el = StreamerElement::new_streamed("p", "Point");
+        let member = |s: &Decoders, body: &[u8], on_mismatch| {
+            let bytes = framed(1, body);
+            let set = none();
+            let mut d = Decoder::new(&set, builtin(), on_mismatch).decoders(s);
+            let mut r = RBuffer::new(&bytes, 0);
+            let v = d.member(&mut r, &el);
+            (v, r.remaining(), d.into_diagnostics().len())
+        };
+        let short = Decoders::new().register("Point", |r| {
+            assert_eq!(r.remaining(), 8, "the member's bytes only");
+            Ok(Value::F32(r.read_f32()?))
+        });
+        let mut body = 1.0_f32.to_be_bytes().to_vec();
+        body.extend_from_slice(&2.0_f32.to_be_bytes());
+        let (v, left, diagnostics) = member(&short, &body, OnMismatch::Reposition);
+        assert_eq!(
+            (v.expect("read"), left, diagnostics),
+            (Value::F32(1.0), 0, 1)
+        );
+        let failing = Decoders::new().register("Point", |r| {
+            r.skip(2)?;
+            Err(Error::unsupported("no"))
+        });
+        let (v, left, diagnostics) = member(&failing, &body, OnMismatch::Fail);
+        assert!(matches!(v.expect("kept"), Value::Opaque { .. }));
+        assert_eq!((left, diagnostics), (0, 2));
     }
 
     /// A decoder that cannot read a member leaves it undecoded, by its
     /// byte count, with a diagnostic.
     #[test]
     fn unsupported_objects_are_kept() {
-        let s = Streamers::new().register("Point", |_| Err(Error::unsupported("no")));
-        let mut holder = DynObject::new("");
-        let el = crate::streamer::StreamerElement::new_object("p", "Point", 0, false);
+        let s = Decoders::new().register("Point", |r| {
+            r.skip(1)?;
+            Err(Error::unsupported("no"))
+        });
+        let el = StreamerElement::new_object("p", "Point", 0, false);
         let bytes = point_bytes(1, 1.0, 2.0);
-        let none = StreamerSet::default();
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).streamers(&s);
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
         let mut r = RBuffer::new(&bytes, 0);
         let v = d.member(&mut r, &el).expect("kept");
         assert!(
@@ -478,64 +674,285 @@ mod tests {
         );
         assert_eq!(r.remaining(), 0);
         assert_eq!(d.into_diagnostics().len(), 1);
-        holder.set("p", v);
     }
 
     #[test]
     fn decoders_of_non_objects_are_refused_where_objects_are() {
-        let none = StreamerSet::default();
-        let s = Streamers::new().register("Point", |r| Ok(Value::I32(r.read_i32()?)));
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).streamers(&s);
+        let s = Decoders::new().register("Point", |r| Ok(Value::I32(r.read_i32()?)));
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
         let e = d
             .object(&mut RBuffer::new(&[0, 0, 0, 1], 0), "Point")
             .expect_err("not an object");
         assert_eq!(e.kind(), ErrorKind::TypeMismatch);
     }
 
+    /// Pointers inside an object: null, a new object, a reference to it.
     #[test]
-    fn km3net_hits_are_read_as_km3io_reads_them() {
+    fn pointers_inside() {
+        let s = Decoders::new().register("Holder", |r| {
+            let mut o = DynObject::new("Holder");
+            for name in ["null", "first", "again"] {
+                o.set(name, r.read_pointer()?);
+            }
+            let _ = r.read_whole("TObject")?;
+            o.set("bytes", r.read_bytes(2)?.to_vec());
+            o.set("array", r.read_array("short", 1)?);
+            o.set("text", r.read_string()?);
+            o.set("value", r.read_value("int")?);
+            r.diagnostic("noted");
+            Ok(Value::Object(Box::new(o)))
+        });
+        let mut bytes = vec![0, 0, 0, 0];
+        let mut object = 0xFFFF_FFFF_u32.to_be_bytes().to_vec();
+        object.extend_from_slice(b"TObject\0");
+        object.extend_from_slice(&[0, 1, 0, 0, 0, 7, 3, 0, 0, 0]);
+        // The first object's byte count is at 4: it is referred to as 6.
+        bytes.extend(counted(&object));
+        bytes.extend_from_slice(&6_u32.to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0]);
+        bytes.extend_from_slice(&[9, 8, 0, 5, 2, b'h', b'i', 0, 0, 0, 3]);
+        let (v, left, diagnostics) = read(&s, &none(), OnMismatch::Fail, &bytes, "Holder");
+        let v = v.expect("a holder");
+        let o = v.as_object().expect("an object");
+        assert!(o.get("null").is_some_and(Value::is_null));
+        let first = o.get("first").and_then(Value::as_object).expect("first");
+        assert_eq!(first.get("fUniqueID").and_then(Value::as_i64), Some(7));
+        assert_eq!(o.get("again"), o.get("first"));
+        assert_eq!(o.get("bytes"), Some(&Value::Array(Scalars::U8(vec![9, 8]))));
+        assert_eq!(o.get("array"), Some(&Value::Array(Scalars::I16(vec![5]))));
+        assert_eq!(o.get("text").and_then(Value::as_str), Some("hi"));
+        assert_eq!(o.get("value"), Some(&Value::I32(3)));
+        assert_eq!((left, diagnostics), (0, 1));
+    }
+
+    // ---- The built-in decoders, from their documented layouts ------------
+
+    /// Classes described as of no members, at `version`: what the built-in
+    /// decoders read as full objects.
+    fn empties(classes: &[(&str, i32)]) -> StreamerSet {
+        StreamerSet::new(
+            classes
+                .iter()
+                .map(|(c, v)| StreamerInfo::new_class(9, c, *v, Vec::new(), |_, _| None))
+                .collect(),
+        )
+    }
+
+    fn builtin_read(set: &StreamerSet, bytes: &[u8], class: &str) -> DynObject {
+        let (v, left, _) = read(&Decoders::new(), set, OnMismatch::Fail, bytes, class);
+        assert_eq!(left, 0, "{class}");
+        match v {
+            Ok(Value::Object(o)) => *o,
+            other => unreachable!("{class}: {other:?}"),
+        }
+    }
+
+    fn be(values: &[&[u8]]) -> Vec<u8> {
+        values.concat()
+    }
+
+    #[test]
+    fn km3net_classes_are_read_as_km3io_reads_them() {
+        let set = none();
         // dom_id, channel, tdc (little-endian), tot; then a trigger mask.
-        let mut bytes = vec![0x30, 0x11, 0x79, 0x74, 0x0a, 0x5e, 0xf6, 0xd4, 0x01, 0x1a];
-        bytes.extend(framed(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 0x10]));
-        let none = StreamerSet::default();
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail);
-        let mut r = RBuffer::new(&bytes, 0);
-        let hit = d.object(&mut r, "JDAQTriggeredHit").expect("a hit");
-        assert_eq!(r.remaining(), 0);
-        assert_eq!(hit.get("id").and_then(Value::as_i64), Some(0x3011_7974));
-        assert_eq!(hit.get("pmt").and_then(Value::as_i64), Some(10));
-        assert_eq!(hit.get("tdc").and_then(Value::as_i64), Some(0x01d4_f65e));
-        assert_eq!(hit.get("tot").and_then(Value::as_i64), Some(26));
+        let key_hit = [0x30, 0x11, 0x79, 0x74, 0x0a, 0x5e, 0xf6, 0xd4, 0x01, 0x1a];
+        let mut triggered = key_hit.to_vec();
+        triggered.extend(framed(1, &16_u64.to_be_bytes()));
+        for (class, bytes) in [
+            ("JDAQSnapshotHit", key_hit.to_vec()),
+            ("KM3NETDAQ::JDAQKeyHit", key_hit.to_vec()),
+            ("JDAQTriggeredHit", triggered.clone()),
+        ] {
+            let hit = builtin_read(&set, &bytes, class);
+            assert_eq!(hit.get("id").and_then(Value::as_i64), Some(0x3011_7974));
+            assert_eq!(hit.get("pmt").and_then(Value::as_i64), Some(10));
+            assert_eq!(hit.get("tdc").and_then(Value::as_i64), Some(0x01d4_f65e));
+            assert_eq!(hit.get("tot").and_then(Value::as_i64), Some(26));
+        }
+        let hit = builtin_read(&set, &triggered, "KM3NETDAQ::JDAQTriggeredHit");
         assert_eq!(hit.get("trigger_mask").and_then(Value::as_i64), Some(16));
+        let preamble = builtin_read(
+            &set,
+            &be(&[&1340_i32.to_be_bytes(), &10001_i32.to_be_bytes()]),
+            "JDAQPreamble",
+        );
+        assert_eq!(preamble.get("length").and_then(Value::as_i64), Some(1340));
+        assert_eq!(preamble.get("type").and_then(Value::as_i64), Some(10001));
+        let hit = builtin_read(&set, &[3, 1, 0, 0, 0, 9], "KM3NETDAQ::JDAQHit");
+        assert_eq!(hit.get("tdc").and_then(Value::as_i64), Some(1));
+        let mut frame = Vec::new();
+        for v in [7_i32, 1, 2, 3, 4, 5] {
+            frame.extend_from_slice(&v.to_be_bytes());
+        }
+        let rates: Vec<u8> = (0..31).collect();
+        frame.extend_from_slice(&rates);
+        let f = builtin_read(&set, &frame, "JDAQSummaryFrame");
+        assert_eq!(f.get("id").and_then(Value::as_i64), Some(7));
+        assert_eq!(f.get("status_4").and_then(Value::as_i64), Some(5));
+        assert_eq!(f.get("rates"), Some(&Value::Array(Scalars::U8(rates))));
     }
 
     #[test]
     fn root_classes_without_descriptions_are_read() {
-        let none = StreamerSet::default();
-        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail);
-        let mut body = 2_i16.to_be_bytes().to_vec();
-        body.extend_from_slice(&1234_i64.to_be_bytes());
-        let t = d
-            .object(&mut RBuffer::new(&framed(&body), 0), "TTime")
-            .expect("a TTime");
+        let set = none();
+        let t = builtin_read(&set, &framed(2, &1234_i64.to_be_bytes()), "TTime");
         assert_eq!(t.get("fMilliSec").and_then(Value::as_i64), Some(1234));
-        // A `TQObject` takes no bytes.
-        let mut r = RBuffer::new(&[], 0);
-        assert_eq!(
-            d.object(&mut r, "TQObject").expect("TQObject").class(),
-            "TQObject"
+        // Of a version the decoder does not know: not read.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &framed(3, &[0; 8]),
+            "TTime",
         );
+        assert!(v.is_err());
+        // A `TQObject` takes no bytes.
+        assert_eq!(builtin_read(&set, &[], "TQObject").class(), "TQObject");
         // A version alone, a `TObject`, two points, an option.
         let mut bytes = vec![0, 1, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 2];
         for x in [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
             bytes.extend_from_slice(&x.to_be_bytes());
         }
         bytes.extend_from_slice(&[1, b'P']);
-        let mut r = RBuffer::new(&bytes, 0);
-        let p = d.object(&mut r, "TPointsArray3D").expect("points");
-        assert_eq!(r.remaining(), 0);
+        let p = builtin_read(&set, &bytes, "TPointsArray3D");
         let xyz = p.get("fP").and_then(Value::as_array).expect("fP");
         assert_eq!(xyz.to_f64_vec(), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         assert_eq!(p.get("fOption").and_then(Value::as_str), Some("P"));
+    }
+
+    /// `TCanvas` at versions 8, 3, 2 and 1: what each reads after the
+    /// window's place.
+    #[test]
+    fn canvases_of_each_version() {
+        let set = empties(&[("TPad", 13), ("TAttCanvas", 1)]);
+        let canvas = |version: i16| {
+            let mut body = framed(13, &[]); // the TPad
+            body.extend_from_slice(&[0]); // fDISPLAY
+            body.extend_from_slice(&1_i32.to_be_bytes());
+            body.push(1); // fRetained
+            for s in [1.0_f32, 2.0, 3.0, 4.0] {
+                body.extend_from_slice(&s.to_be_bytes());
+            }
+            body.extend_from_slice(&be(&[&5_i32.to_be_bytes(), &6_i32.to_be_bytes()]));
+            if version > 2 {
+                body.extend_from_slice(&be(&[&7_u32.to_be_bytes(), &8_u32.to_be_bytes()]));
+            }
+            body.extend_from_slice(&be(&[&296_u32.to_be_bytes(), &172_u32.to_be_bytes()]));
+            body.extend(framed(1, &[])); // fCatt
+            body.extend_from_slice(&[0, 1, 0, 2, 0]); // two flags, the colour, fBatch
+            if version >= 2 {
+                body.push(1); // kShowEventStatus
+                if version > 3 {
+                    body.push(0); // kAutoExec
+                }
+                body.push(1); // kMenuBar
+            }
+            builtin_read(&set, &framed(version, &body), "TCanvas")
+        };
+        for version in [8, 3, 2, 1] {
+            let c = canvas(version);
+            assert_eq!(c.get("fCh").and_then(Value::as_i64), Some(172), "{version}");
+            assert_eq!(c.get("fHighLightColor").and_then(Value::as_i64), Some(2));
+            assert_eq!(c.get("fWindowWidth").is_some(), version > 2);
+            assert_eq!(c.get("kAutoExec").is_some(), version > 3);
+            assert_eq!(c.get("kMenuBar").is_some(), version >= 2);
+        }
+    }
+
+    /// `RooRealVar` at versions 1, 3 and 4.
+    #[test]
+    fn real_vars_of_each_version() {
+        let set = empties(&[("RooAbsRealLValue", 1), ("RooRealVarSharedProperties", 2)]);
+        let var = |version: i16| {
+            let mut body = framed(1, &[]); // the RooAbsRealLValue
+            if version == 1 {
+                body.extend(be(&[
+                    &0.0_f64.to_be_bytes(),
+                    &10.0_f64.to_be_bytes(),
+                    &5_i32.to_be_bytes(),
+                ]));
+            }
+            for e in [0.25_f64, -0.5, 0.75] {
+                body.extend_from_slice(&e.to_be_bytes());
+            }
+            if version >= 2 {
+                body.extend_from_slice(&[0; 4]); // a null binning
+            }
+            if version == 3 {
+                body.extend_from_slice(&[0; 4]); // null properties
+            } else if version >= 4 {
+                body.extend(framed(2, &[]));
+            }
+            builtin_read(&set, &framed(version, &body), "RooRealVar")
+        };
+        for version in [1, 3, 4] {
+            let v = var(version);
+            assert_eq!(v.f64("_error").expect("_error"), 0.25);
+            assert_eq!(v.f64("_asymErrHi").expect("hi"), 0.75);
+            assert_eq!(v.get("fitBins").is_some(), version == 1);
+            assert_eq!(v.get("_binning").is_some(), version >= 2);
+            assert_eq!(v.get("_sharedProp").is_some(), version >= 3);
+        }
+    }
+
+    /// `RooLinkedList` at versions 1 and 3: a version without a byte count.
+    #[test]
+    fn linked_lists_of_each_version() {
+        let set = none();
+        for version in [1_i16, 3] {
+            let mut bytes = version.to_be_bytes().to_vec();
+            bytes.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0]); // TObject
+            bytes.extend_from_slice(&2_i32.to_be_bytes());
+            bytes.extend_from_slice(&[0; 8]); // two null pointers
+            if version > 1 {
+                bytes.extend_from_slice(&[1, b'n']);
+            }
+            let l = builtin_read(&set, &bytes, "RooLinkedList");
+            assert_eq!(
+                l.get("_list").and_then(Value::as_list).map(<[_]>::len),
+                Some(2)
+            );
+            assert_eq!(l.get("_name").is_some(), version > 1);
+        }
+    }
+
+    #[test]
+    fn code_repositories_and_ref_arrays() {
+        let set = none();
+        let mut body = 1_i32.to_be_bytes().to_vec();
+        body.extend_from_slice(&[1, b'A', 1, b'h', 1, b'f', 1, b'c']);
+        body.extend_from_slice(&0_i32.to_be_bytes());
+        body.extend_from_slice(&1_i32.to_be_bytes());
+        body.extend_from_slice(&[1, b'E', 1, b'n', 1, b'f']);
+        let repo = builtin_read(&set, &framed(2, &body), "RooWorkspace::CodeRepo");
+        assert_eq!(
+            repo.get("_fmap").and_then(Value::as_list).map(<[_]>::len),
+            Some(1)
+        );
+        assert_eq!(
+            repo.get("_ehmap").and_then(Value::as_list).map(<[_]>::len),
+            Some(1)
+        );
+        // A `TRefArray` of no objects, inside.
+        let mut refs = 1_i16.to_be_bytes().to_vec();
+        refs.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0]);
+        refs.extend_from_slice(&be(&[
+            &0_i32.to_be_bytes(),
+            &0_i32.to_be_bytes(),
+            &0_u16.to_be_bytes(),
+        ]));
+        let array = builtin_read(&set, &framed(1, &counted(&refs)), "RooRefArray");
+        assert_eq!(array.bases()[0].class(), "TRefArray");
+    }
+
+    /// An object a decoder read keeps its bytes until it is changed.
+    #[test]
+    fn decoded_objects_keep_their_bytes_until_changed() {
+        let bytes = framed(2, &1234_i64.to_be_bytes());
+        let mut t = builtin_read(&none(), &bytes, "TTime");
+        assert_eq!(t.raw(), Ok(Some(&bytes[..])));
+        t.set("fMilliSec", 1_i64);
+        assert_eq!(t.raw(), Err(()));
     }
 }

@@ -20,6 +20,24 @@ pub struct DynObject {
     bases: Vec<DynObject>,
     members: Vec<(String, Value)>,
     source: Source,
+    stream: Stream,
+}
+
+/// The bytes a decoder read an object from, which it is written back as;
+/// or that it cannot be written: changed since, or read from bytes that
+/// refer to others by where they are. Not part of the object's value.
+#[derive(Clone, Default)]
+enum Stream {
+    #[default]
+    None,
+    Read(Arc<[u8]>),
+    Changed,
+}
+
+impl PartialEq for Stream {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The class descriptions of the file an object was read from: writing it
@@ -66,6 +84,35 @@ impl DynObject {
             bases: Vec::new(),
             members: Vec::new(),
             source: Source::default(),
+            stream: Stream::None,
+        }
+    }
+
+    /// Records the bytes a decoder read the object from.
+    pub(crate) fn set_raw(&mut self, bytes: &[u8]) {
+        self.stream = Stream::Read(bytes.into());
+    }
+
+    /// Notes that a decoder read the object from bytes that cannot be
+    /// written elsewhere.
+    pub(crate) fn set_unwritable(&mut self) {
+        self.stream = Stream::Changed;
+    }
+
+    /// The bytes a decoder read the object from, if it was not changed
+    /// since: `Err` if it was.
+    pub(crate) fn raw(&self) -> core::result::Result<Option<&[u8]>, ()> {
+        match &self.stream {
+            Stream::None => Ok(None),
+            Stream::Read(bytes) => Ok(Some(bytes)),
+            Stream::Changed => Err(()),
+        }
+    }
+
+    /// Notes that the object is no longer what a decoder read.
+    fn changed(&mut self) {
+        if matches!(self.stream, Stream::Read(_)) {
+            self.stream = Stream::Changed;
         }
     }
 
@@ -162,6 +209,7 @@ impl DynObject {
     /// Sets a member: replaces it where it is (in this class or a base), or
     /// adds it to this class.
     pub fn set(&mut self, name: impl Into<String>, value: impl Into<Value>) -> &mut Self {
+        self.changed();
         let name = name.into();
         let value = value.into();
         match self.get_mut(&name) {
@@ -181,6 +229,7 @@ impl DynObject {
     /// Adds a base-class part, for building.
     #[must_use]
     pub fn with_base(mut self, base: DynObject) -> Self {
+        self.changed();
         self.bases.push(base);
         self
     }

@@ -402,7 +402,17 @@ fn build(
     let mut bases = 0;
     for el in info.elements() {
         if let ElementKind::Base { .. } = el.kind() {
-            if let Some(base) = set.latest(el.name()) {
+            // A base not split (of a streamer of its own): a branch of its
+            // own, its objects whole.
+            let key = (
+                within.to_owned(),
+                info.class_name().to_owned(),
+                el.name().to_owned(),
+            );
+            if let Some(column) = members.remove(&key) {
+                fields.push((format!(":_{bases}"), column));
+                bases += 1;
+            } else if let Some(base) = set.latest(el.name()) {
                 let part = build(base, set, members, within, len, depth + 1, parts)?;
                 fields.push((format!(":_{bases}"), part));
                 bases += 1;

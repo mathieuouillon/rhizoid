@@ -167,6 +167,7 @@ jobs:
           cargo test -p rhizoid-io --test rntuple
           cargo test -p rhizoid-io --features http --test sources corpus
           cargo test --release -p rhizoid-io --features async,http --test asynchronous
+          RHIZOID_CORPUS_REQUIRED=1 cargo test -p rhizoid-io --features async --test custom_streamers
       - uses: actions/upload-artifact@v7
         if: always()
         with:

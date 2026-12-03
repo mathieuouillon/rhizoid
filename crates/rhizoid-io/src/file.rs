@@ -19,7 +19,7 @@ use crate::core::names::instead;
 use crate::core::walk::{Step, walk};
 use crate::ntuple::RNTuple;
 use crate::streamer::{
-    self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Streamers, Value,
+    self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
 };
 use crate::tree::Tree;
 
@@ -109,7 +109,7 @@ pub fn split_target(target: &str) -> (&str, &str) {
 pub struct ReadOptions {
     strictness: Strictness,
     limits: ReadLimits,
-    streamers: Arc<Streamers>,
+    decoders: Arc<streamer::Decoders>,
 }
 
 impl ReadOptions {
@@ -258,13 +258,14 @@ impl ReadOptions {
         self
     }
 
-    /// Decodes the objects of the classes `streamers` names with them,
+    /// Decodes the objects of the classes `decoders` names with them,
     /// before the built-in decoders and the file's class descriptions: for
-    /// classes whose hand-written streamers the file does not describe.
-    /// Files opened next to this one (a tree's friends) take them too.
+    /// classes whose hand-written streamers the file does not describe (see
+    /// [`Decoders`](crate::streamer::Decoders)). The files a tree's
+    /// baskets are in are read with them too.
     #[must_use]
-    pub fn streamers(mut self, streamers: Streamers) -> Self {
-        self.streamers = Arc::new(streamers);
+    pub fn decoders(mut self, decoders: impl Into<Arc<streamer::Decoders>>) -> Self {
+        self.decoders = decoders.into();
         self
     }
 }
@@ -755,8 +756,8 @@ impl File {
     }
 
     /// The decoders the reader registered.
-    pub(crate) fn streamers(&self) -> Arc<Streamers> {
-        Arc::clone(&self.inner.options.streamers)
+    pub(crate) fn decoders(&self) -> Arc<streamer::Decoders> {
+        Arc::clone(&self.inner.options.decoders)
     }
 
     pub(crate) fn on_mismatch(&self) -> OnMismatch {
@@ -1241,9 +1242,9 @@ impl Directory {
         let file = &dir.file;
         let data = file.read_object(key, &full)?;
         let set = file.streamer_set()?;
-        let streamers = file.streamers();
+        let decoders = file.decoders();
         let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
-            .streamers(&streamers)
+            .decoders(&decoders)
             .within(file.read_budget())
             .pid_offset(key.pid_offset);
         let mut r = RBuffer::new(&data, u32::from(key.key_len));

@@ -1,43 +1,50 @@
-//! The built-in decoders ([`Streamers::builtin`]): classes whose
+//! The built-in decoders ([`Decoders::builtin`]): classes whose
 //! hand-written streamers write what the file's descriptions do not say,
-//! or that files do not describe, each as its own source documents it.
+//! or that files do not describe, each as its own source documents it, at
+//! the versions it documents.
 
 use crate::core::error::{Error, Result};
 
-use super::custom::{ObjectReader, Streamers};
+use super::custom::{Decoders, ObjectReader};
 use super::value::{DynObject, Value};
 
+/// The most items room is made for at once, before they are read.
+const ROOM: usize = 4096;
+
 /// Every built-in decoder.
-pub(super) fn streamers() -> Streamers {
-    let mut s = Streamers::new()
+pub(super) fn decoders() -> Decoders {
+    let mut d = Decoders::new()
         // `TQObject::Streamer` (core/base/src/TQObject.cxx) reads and writes
         // nothing: as a base (of `TCanvas`), it takes no bytes.
         .register("TQObject", |r| Ok(object(named(r, 1))))
-        .register("TTime", ttime)
-        .register("TChainElement", tchain_element)
-        .register("TBtree", tbtree)
-        .register("TCanvas", tcanvas)
-        .register("TPointsArray3D", tpoints_array_3d)
-        .register("RooLinkedList", roo_linked_list)
-        .register("RooRealVar", roo_real_var)
-        .register("RooRefArray", roo_ref_array)
-        .register("RooWorkspace::CodeRepo", roo_code_repo)
-        .register("KM3NETDAQ::JDAQPreamble", jdaq_preamble)
-        .register("KM3NETDAQ::JDAQHit", jdaq_hit)
-        .register("KM3NETDAQ::JDAQSummaryFrame", jdaq_summary_frame);
-    // Hits are named with their namespace, and without it (older files).
-    for class in [
-        "KM3NETDAQ::JDAQKeyHit",
-        "KM3NETDAQ::JDAQSnapshotHit",
-        "JDAQKeyHit",
-        "JDAQSnapshotHit",
+        .register_versions("TTime", 2..=2, ttime)
+        .register_versions("TChainElement", 2..=2, tchain_element)
+        .register_versions("TBtree", 0..=0, tbtree)
+        .register_versions("TCanvas", 1..=8, tcanvas)
+        .register_versions("TPointsArray3D", 1..=1, tpoints_array_3d)
+        .register_versions("RooLinkedList", 1..=3, roo_linked_list)
+        .register_versions("RooRealVar", 1..=10, roo_real_var)
+        .register_versions("RooAbsBinning", 1..=2, roo_abs_binning)
+        .register_versions("RooRefArray", 1..=1, roo_ref_array)
+        .register_versions("RooWorkspace::CodeRepo", 1..=2, roo_code_repo);
+    // KM3NeT's classes are named with their namespace, and without it
+    // (older files). Their streamers write no version.
+    for (class, read) in [
+        (
+            "JDAQPreamble",
+            jdaq_preamble as fn(&mut ObjectReader<'_>) -> Result<Value>,
+        ),
+        ("JDAQHit", jdaq_hit),
+        ("JDAQSummaryFrame", jdaq_summary_frame),
+        ("JDAQKeyHit", jdaq_key_hit),
+        ("JDAQSnapshotHit", jdaq_key_hit),
+        ("JDAQTriggeredHit", jdaq_triggered_hit),
     ] {
-        s = s.register(class, jdaq_key_hit);
+        d = d
+            .register(format!("KM3NETDAQ::{class}"), read)
+            .register(class, read);
     }
-    for class in ["KM3NETDAQ::JDAQTriggeredHit", "JDAQTriggeredHit"] {
-        s = s.register(class, jdaq_triggered_hit);
-    }
-    s
+    d
 }
 
 fn object(o: DynObject) -> Value {
@@ -79,14 +86,22 @@ fn tchain_element(r: &mut ObjectReader<'_>) -> Result<Value> {
     Ok(object(o))
 }
 
-/// `TBtree::Streamer` (core/cont/src/TBtree.cxx): a header, six `Int_t`
-/// (`fOrder`, `fOrder2`, `fInnerLowWaterMark`, `fLeafLowWaterMark`,
-/// `fInnerMaxIndex`, `fLeafMaxIndex`), then the collection as
-/// `TCollection::Streamer` writes it (`TSeqCollection`, of version 0,
-/// streams as its base does, as `THashList` streams as a `TList`).
+/// `TBtree::Streamer` (core/cont/src/TBtree.cxx): a byte count and the
+/// version, 0 (`ClassDef(TBtree,0)`), without the checksum other classes of
+/// version 0 write; six `Int_t` (`fOrder`, `fOrder2`, `fInnerLowWaterMark`,
+/// `fLeafLowWaterMark`, `fInnerMaxIndex`, `fLeafMaxIndex`); then the
+/// collection as `TCollection::Streamer` writes it (`TSeqCollection`, of
+/// version 0, streams as its base does, as `THashList` streams as a
+/// `TList`). Seen so in a file ROOT 6.42 wrote
+/// (`tests/cross/root_custom_streamers.C`).
 fn tbtree(r: &mut ObjectReader<'_>) -> Result<Value> {
-    let h = r.read_header()?;
-    let mut o = named(r, h.version);
+    let left = r.remaining();
+    let count = r.read_u32()?;
+    let version = r.read_i16()?;
+    if count & 0x4000_0000 == 0 {
+        return Err(Error::unsupported("a TBtree without a byte count"));
+    }
+    let mut o = named(r, version);
     for name in [
         "fOrder",
         "fOrder2",
@@ -104,7 +119,13 @@ fn tbtree(r: &mut ObjectReader<'_>) -> Result<Value> {
     for base in collection.bases() {
         o = o.with_base(base.clone());
     }
-    r.finish(h)?;
+    let read = left - r.remaining();
+    if u64::try_from(read).ok() != Some(u64::from(count & !0x4000_0000) + 4) {
+        return Err(Error::malformed(format!(
+            "a TBtree of {} bytes, read in {read}",
+            (count & !0x4000_0000) + 4
+        )));
+    }
     Ok(object(o))
 }
 
@@ -184,7 +205,7 @@ fn roo_linked_list(r: &mut ObjectReader<'_>) -> Result<Value> {
     let n = r.read_i32()?;
     let n = usize::try_from(n)
         .map_err(|_| Error::malformed(format!("a RooLinkedList of {n} items")))?;
-    let mut items = Vec::with_capacity(n.min(r.remaining() / 4));
+    let mut items = Vec::with_capacity(n.min(r.remaining() / 4).min(ROOM));
     for _ in 0..n {
         items.push(r.read_pointer()?);
     }
@@ -229,6 +250,19 @@ fn roo_real_var(r: &mut ObjectReader<'_>) -> Result<Value> {
     Ok(object(o))
 }
 
+/// `RooAbsBinning::Streamer` (roofit/roofitcore/src/RooAbsBinning.cxx),
+/// which writes no description: a header; at version 1 a `TObject`, from
+/// version 2 a `TNamed`; then the `RooPrintable`, a full object.
+fn roo_abs_binning(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let first = r.read_object(if h.version == 1 { "TObject" } else { "TNamed" })?;
+    let printable = r.read_object("RooPrintable")?;
+    r.finish(h)?;
+    Ok(object(
+        named(r, h.version).with_base(first).with_base(printable),
+    ))
+}
+
 /// `RooRefArray::Streamer` (roofit/roofitcore/src/RooAbsArg.cxx): a header,
 /// then a `TRefArray` of the same objects.
 fn roo_ref_array(r: &mut ObjectReader<'_>) -> Result<Value> {
@@ -248,7 +282,7 @@ fn roo_code_repo(r: &mut ObjectReader<'_>) -> Result<Value> {
         let n = r.read_i32()?;
         let n = usize::try_from(n)
             .map_err(|_| Error::malformed(format!("a CodeRepo map of {n} entries")))?;
-        let mut items = Vec::with_capacity(n.min(r.remaining()));
+        let mut items = Vec::with_capacity(n.min(r.remaining() / 4).min(ROOM));
         for _ in 0..n {
             let mut o = DynObject::new(class).with("name", r.read_string()?);
             for m in members {

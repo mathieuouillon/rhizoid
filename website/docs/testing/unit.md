@@ -10,6 +10,7 @@ provoke.
 
 | Module | Tests | Mostly about |
 |---|---:|---|
+| `streamer::custom` | 17 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
 | `compress` | 14 | each codec, block limits, damaged blocks, stored sizes |
 | `ntuple::format` | 13 | envelopes, frames, schema extensions, what is refused |
 | `io::xrootd_proto` | 11 | parsing every answer, URLs, limits |

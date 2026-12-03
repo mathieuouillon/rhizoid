@@ -167,42 +167,65 @@ the next member. Written back, the bytes are unchanged. A
 ## Classes with hand-written streamers
 
 A decoder reads such a class: what its `Streamer` wrote, from its first byte,
-to a `Value`. Register it with the options the file is opened with; it is used
-wherever an object of the class is, in keys, members, collections and tree
-branches, split or not, and in async reads.
+to a `Value`. Register it with the options the file is opened with. It reads the
+objects of its class wherever their streamer wrote them: the object of a key, a
+member or a base of another, an item of a collection, an object behind a pointer,
+a tree branch that holds the class whole, a streamer field of an `RNTuple`; in
+sync and async reads alike. Branches that hold an object's members one by one,
+split or not, are read as the file describes the class, as ROOT wrote them.
 
 ```rust,no_run
-use rhizoid_io::streamer::Streamers;
-use rhizoid_io::{DynObject, ReadOptions, Value};
+use rhizoid_io::streamer::Decoders;
+use rhizoid_io::{DynObject, Error, ErrorKind, ReadOptions, Value};
 
 // `Point::Streamer` writes a header, then `x` and `y`.
-let streamers = Streamers::new().register("Point", |r| {
+let decoders = Decoders::new().register("Point", |r| {
     let header = r.read_header()?;
+    if header.version > 2 {
+        // Declined: the next decoder, or the file's description, reads it.
+        return Err(Error::new(ErrorKind::Unsupported, "a newer Point"));
+    }
     let point = DynObject::new("Point")
         .with("x", r.read_f32()?)
         .with("y", r.read_f32()?);
     r.finish(header)?;
     Ok(Value::Object(Box::new(point)))
 });
-let file = ReadOptions::new().streamers(streamers).open("points.root")?;
+let file = ReadOptions::new().decoders(decoders).open("points.root")?;
 let point = file.get_dyn("point")?;
 # let _ = point;
 # Ok::<(), rhizoid_io::Error>(())
 ```
 
-`register_versions` limits a decoder to some versions of its class, read ahead
-from the object's header. The reader has the numbers ROOT writes (big-endian),
-strings, headers (`read_header`, then `finish` to check the byte count), and
-objects inside the object (`read_object`, `read_pointer`, `read_value`), read
-as their own decoders or descriptions say. A decoder that cannot read an
-object returns an `Unsupported` error: the object is then kept as `Opaque`.
+The reader has the numbers ROOT writes (big-endian), strings, headers
+(`read_header`, then `finish` to check the byte count; that of a header the object
+starts with is checked anyway), and the objects inside (`read_object`,
+`read_whole`, `read_pointer`, `read_value`), read as their own decoders or
+descriptions say. Where the object's end is known, the reader ends there.
 
-Built in (`Streamers::builtin`) are decoders of ROOT classes that files do not
+`register_versions` limits a decoder to some versions of its class, read ahead
+from the object's header: a streamer that writes no version first is registered
+with `register`. A decoder that returns an `Unsupported` error before reading a
+byte declines the object, as above. After reading, the error keeps the object
+as `Opaque` where its end is known (a member or an item with a byte count, an
+object behind a pointer, a member of a streamer of its own), and fails the read
+elsewhere (the object of a key, a base, a branch), as any other error does.
+
+Built in (`Decoders::builtin`) are decoders of ROOT classes that files do not
 describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
-`TPointsArray3D`, `RooLinkedList`, `RooRealVar`, `RooRefArray`,
-`RooWorkspace::CodeRepo`) and of KM3NeT's DAQ classes (`JDAQPreamble`,
-`JDAQHit`, `JDAQKeyHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`). Objects of
-these classes are read, not written.
+`TQObject`, `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
+`RooRefArray`, `RooWorkspace::CodeRepo`), each at the versions its source
+documents, and of KM3NeT's DAQ classes, with and without their namespace
+(`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
+`JDAQSummaryFrame`). `THashTable`, `TOrdCollection` and `TSortedList` read as
+the collections they stream as.
+
+An object a decoder read keeps the bytes it was read from, and is written back as
+them, alone or as a member of another. It cannot be written when it was changed,
+or when its bytes hold pointers (a `TCanvas`'s pads, a `RooLinkedList`'s items),
+whose class tags and references count where they are in their key; nor can an
+object of a built-in decoder's class built anew, whose bytes rhizoid does not
+know how to write.
 
 ## References
 

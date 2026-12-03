@@ -6,20 +6,29 @@ All notable changes, per release.
 
 ### Added
 
-- `streamer::Streamers`, `ReadOptions::streamers` and `ObjectReader`:
+- `streamer::Decoders`, `ReadOptions::decoders` and `ObjectReader`:
   decoders of classes whose hand-written streamers write what the file's
   descriptions do not say, by class name and version range. They read such
-  objects wherever they are: keys, members, collections, tree branches split
-  or not, async reads.
-- Built-in decoders (`Streamers::builtin`) of `TCanvas`, `TChainElement`,
-  `TTime`, `TBtree`, `TPointsArray3D`, `RooLinkedList`, `RooRealVar`,
-  `RooRefArray`, `RooWorkspace::CodeRepo`, and of KM3NeT's DAQ classes
-  (`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`/`JDAQSnapshotHit`,
-  `JDAQTriggeredHit`, `JDAQSummaryFrame`). `THashTable`, `TOrdCollection`,
-  `TSortedList` read as the collections they stream as.
+  objects wherever their streamer wrote them: keys, members (kStreamer ones
+  too), bases, items of collections, objects behind pointers, tree branches
+  that hold the class whole, `RNTuple` streamer fields, sync and async. One
+  declines an object by an `Unsupported` error before reading it; after,
+  the error keeps the object as `Opaque` where its byte count gives its end.
+  An object a decoder read is written back as the bytes it was read from;
+  changed, or of bytes with pointers in them, it cannot be written.
+- Built-in decoders (`Decoders::builtin`), at the versions their sources
+  document: `TCanvas`, `TChainElement`, `TTime`, `TBtree`, `TQObject`,
+  `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
+  `RooRefArray`, `RooWorkspace::CodeRepo`; and KM3NeT's DAQ classes, with
+  and without their namespace (`JDAQPreamble`, `JDAQHit`,
+  `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`).
+  `THashTable`, `TOrdCollection` and `TSortedList` read as the collections
+  they stream as (`TCollection`'s and `TList`'s streamers); `TQObject` is
+  written as the nothing its streamer writes.
 - Collections of classes of templates with hand-written streamers
   (`vector<TMatrixTSym<double>>`), and bases of the elements of split
-  collections (branches of type 41).
+  collections (branches of type 41), also when a split collection is read
+  whole.
 - Loop members (`T* a; //[n]`) of split collections (branches of type 41),
   and of collections streamed member by member, which share one header.
 - `File::open_url` and the CLI open `file://` and WebDAV URLs (`dav://`,

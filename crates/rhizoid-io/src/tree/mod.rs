@@ -52,7 +52,7 @@ use crate::file::File;
 use crate::read::EntrySelection;
 use crate::streamer::{
     self, Decoder, DynObject, ElementKind, OnMismatch, Packing, Scalar, Scalars, StreamerInfo,
-    StreamerSet, Streamers, Value,
+    StreamerSet, Value,
 };
 
 /// A `TTree`: its branches, basket tables and clusters.
@@ -1504,7 +1504,7 @@ impl Tree {
                 } else {
                     self.file.streamer_set()?
                 },
-                streamers: self.file.streamers(),
+                decoders: self.file.decoders(),
                 on_mismatch: self.file.on_mismatch(),
                 diagnostics: Vec::new(),
                 counts: VecDeque::new(),
@@ -1656,8 +1656,6 @@ impl Tree {
         }))
     }
 
-    /// The per-element counts of a split collection, entry by entry, from
-    /// the branch `name` (a jagged column of integers).
     /// How many elements the split collection of branch `name` has in
     /// each entry over `runs`, each alone.
     fn entry_counts(&self, name: &str, runs: &[Range<u64>]) -> Result<VecDeque<Vec<usize>>> {
@@ -1679,6 +1677,8 @@ impl Tree {
             .collect()
     }
 
+    /// The per-element counts of a split collection, entry by entry, from
+    /// the branch `name` (a jagged column of integers).
     fn element_counts(&self, name: &str, runs: &[Range<u64>]) -> Result<VecDeque<Vec<usize>>> {
         let branch = self
             .find_branch(name)
@@ -1936,7 +1936,7 @@ impl Tree {
 struct DecodeCx {
     set: Arc<StreamerSet>,
     /// The decoders the reader registered.
-    streamers: Arc<Streamers>,
+    decoders: Arc<streamer::Decoders>,
     on_mismatch: OnMismatch,
     diagnostics: Vec<Diagnostic>,
     /// Per-element counts for `Codec::NestedVar`, one entry at a time.
@@ -2611,7 +2611,7 @@ fn decode_entry(
         .map_err(|_| Error::malformed("basket too large"))?;
     let mut reader = RBuffer::new(bytes, origin);
     let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch)
-        .streamers(&cx.streamers)
+        .decoders(&cx.decoders)
         .within(cx.left);
     // Some writers store nothing for a member (an empty entry).
     if bytes.is_empty()
@@ -2706,18 +2706,16 @@ fn decode_entry(
     Ok(value)
 }
 
-/// An object of `class` stored as its members (`Codec::Members`): as its
-/// registered decoder reads it; the items of a collection its header says
-/// it is; or its members.
+/// An object of `class` stored as its members (`Codec::Members`), without
+/// a header: the file says its class is streamed as described, so decoders
+/// are not asked. The items of a collection its header says it is, or its
+/// members.
 fn members(
     decoder: &mut Decoder<'_>,
     reader: &mut RBuffer<'_>,
     class: &str,
     version: i16,
 ) -> Result<Value> {
-    if let Some(v) = decoder.registered(reader, class)? {
-        return Ok(v);
-    }
     Ok(match decoder.undescribed_collection(reader, class)? {
         Some(items) => items,
         // A class of a template that is not described: kept undecoded,
@@ -2758,6 +2756,12 @@ fn nested_objects(
         // is written, not even the header.
         Codec::NestedLoop { element, .. } => {
             if reader.remaining() == 0 {
+                if counts.iter().any(|&n| n > 0) {
+                    return Err(Error::malformed(format!(
+                        "no bytes for the objects of {}, which its counts say there are",
+                        element.name()
+                    )));
+                }
                 return Ok(Value::List(vec![Value::List(Vec::new()); counts.len()]));
             }
             let h = streamer::read_header(reader)?;
@@ -3220,7 +3224,7 @@ mod tests {
         };
         let mut cx = DecodeCx {
             set: Arc::default(),
-            streamers: Arc::default(),
+            decoders: Arc::default(),
             on_mismatch: OnMismatch::Fail,
             diagnostics: Vec::new(),
             counts: VecDeque::new(),
@@ -3296,7 +3300,7 @@ mod tests {
         );
         let mut cx = DecodeCx {
             set: Arc::new(StreamerSet::new(vec![pair])),
-            streamers: Arc::default(),
+            decoders: Arc::default(),
             on_mismatch: OnMismatch::Fail,
             diagnostics: Vec::new(),
             counts: VecDeque::new(),

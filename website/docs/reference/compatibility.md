@@ -21,7 +21,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 |---|---|
 | Any class with a description | yes |
 | ROOT's common classes in a file without their descriptions (`TLorentzVector`, `TVector3`, `TMatrixT`, `TParameter`, …) | yes, by descriptions rhizoid has |
-| Classes with hand-written streamers | ROOT's common ones (`TDatime`, `TBits`, `TMatrixTSym` among them); others kept as opaque bytes |
+| Classes with hand-written streamers | ROOT's common ones (`TDatime`, `TBits`, `TMatrixTSym`, `TCanvas`, RooFit's among them) and KM3NeT's built in; others with a [decoder you register](../guides/dynamic-objects.md#classes-with-hand-written-streamers), else kept as opaque bytes |
 | Fixed arrays of objects, strings and collections (`TNamed fX[2]`, `std::array<std::string, 2>`) | yes |
 | `std::forward_list`, collections of pointers, `std::unique_ptr` | yes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
