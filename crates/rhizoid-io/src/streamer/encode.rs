@@ -76,6 +76,8 @@ pub(crate) struct Encoder<'s> {
     /// Where each shared object starts, by class and name, from the moment
     /// it starts (references to it may come from inside it).
     positions: std::collections::HashMap<(String, String), u32>,
+    /// The class of the key's object, once [`top`](Self::top) writes it.
+    key_class: Option<String>,
 }
 
 impl HasClassTags for Encoder<'_> {
@@ -95,6 +97,7 @@ impl<'s> Encoder<'s> {
             consumed: HashSet::new(),
             shared: std::collections::HashMap::new(),
             positions: std::collections::HashMap::new(),
+            key_class: None,
         }
     }
 
@@ -118,6 +121,7 @@ impl<'s> Encoder<'s> {
     /// built in code was written.
     pub(crate) fn top(&mut self, w: &mut WBuffer, obj: &DynObject) -> Result<()> {
         self.source = obj.source().cloned();
+        self.key_class = Some(obj.class().to_owned());
         self.object(w, obj, &[])?;
         self.check_consumed(obj)
     }
@@ -510,6 +514,11 @@ impl<'s> Encoder<'s> {
                 let items = LoopItems::of(el);
                 for object in objects {
                     match (items, object) {
+                        // A `TString**`'s strings, each behind a tag.
+                        (LoopItems::Pointers, Value::String(s)) => {
+                            write_tagged(w, self, "TString", |w, _| w.write_string(s))?;
+                            continue;
+                        }
                         (LoopItems::Pointers, v) => {
                             self.pointer(w, Some(v))?;
                             continue;
@@ -824,8 +833,19 @@ impl<'s> Encoder<'s> {
             Some(Value::Opaque { class, bytes })
                 if class.starts_with(REFERENCE) && bytes == KEY_OBJECT =>
             {
-                w.write_u32(KEY_OBJECT_TAG);
-                Ok(())
+                // Only the key's object is at 1: a reference to the key's
+                // object of another key is to no object of this one.
+                let to = &class[REFERENCE.len()..];
+                match &self.key_class {
+                    Some(k) if k == to => {
+                        w.write_u32(KEY_OBJECT_TAG);
+                        Ok(())
+                    }
+                    k => Err(Error::invalid_input(format!(
+                        "a reference to the key's {to}, written under a key of class {}",
+                        k.as_deref().unwrap_or("none")
+                    ))),
+                }
             }
             Some(Value::Opaque { class, bytes }) if class.starts_with(REFERENCE) => {
                 let id = (

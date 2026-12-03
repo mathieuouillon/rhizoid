@@ -628,6 +628,13 @@ impl<'s> Decoder<'s> {
                 position,
                 end,
             } => {
+                // A `TString` behind a tag (a `TString**` loop) is
+                // streamed by `TString::Streamer`: the string alone.
+                if class == "TString" {
+                    let s = r.read_string()?;
+                    frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
+                    return Ok(Value::String(s));
+                }
                 let start = r.position();
                 self.pending.insert(position, class.clone());
                 let decoded = self.object(r, &class);

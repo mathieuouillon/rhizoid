@@ -38,6 +38,8 @@ names = [
     "uproot-issue21.root",
     "uproot-mc10events.root",
     "uproot-Event.root",
+    # ROOT 5's TFormula: TString* loops (loops.rs)
+    "uproot-issue-181.root",
     # RNTuple, written by ROOT (format 1.0.0.0 to 1.0.1.0)
     "Run2012BC_DoubleMuParked_Muons_1000evts_rntuple_v1-0-0-0.root",
     "cmsopendata2015_ttbar_19980_NANOAOD_RNTupleImporter_rntuple_v1-0-0-1.root",
