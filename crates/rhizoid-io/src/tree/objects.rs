@@ -175,13 +175,21 @@ impl Tree {
         runs: &[Range<u64>],
     ) -> Result<Column> {
         let b = self.objects_branch(name)?;
-        let set = self.file.streamer_set()?;
-        let column = match &b.element {
-            Some(e) if matches!(e.kind, 3 | 4) => self.collection(b, runs, &set)?,
-            Some(_) if b.is_group() => self.assemble(b, runs, &set)?,
+        let column = self.file.streamer_set().and_then(|set| match &b.element {
+            Some(e) if matches!(e.kind, 3 | 4) => self.collection(b, runs, &set),
+            Some(_) if b.is_group() => self.assemble(b, runs, &set),
             // Any other branch as it reads (as values, within the file's
             // limits as the others).
-            _ => self.read_runs(b, runs)?,
+            _ => self.read_runs(b, runs),
+        });
+        // Nothing to decode, of an object none of whose branches has an
+        // entry: whatever its classes, or their descriptions, it reads as
+        // empty.
+        let column = match column {
+            Err(_) if b.holds_no_entries() && runs.iter().all(Range::is_empty) => {
+                Column::Objects(Vec::new())
+            }
+            column => column?,
         };
         if values {
             let budget = budget_of(self.file.read_budget());

@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 mod support;
 
 use std::path::{Path, PathBuf};
-use support::leaves::{Leaf, column_leaves, tolerance};
+use support::leaves::{Leaf, column_leaves, object_leaves_with_tobject, tolerance};
 
 use rhizoid_io::tree::Branch;
 use rhizoid_io::{Directory, File, Tree};
@@ -315,8 +315,18 @@ fn compare_branch(
             .iter()
             .map(|v| v.as_list().map_or(0, <[rhizoid_io::Value]>::len))
             .collect();
-        let col = rhizoid_io::columnar::Column::Objects(items);
-        let Some(ours) = column_leaves(&col) else {
+        // Split, items whose class has a `TObject` part have its members as
+        // branches of their own, which uproot lists with the others.
+        let tobject = b
+            .branches()
+            .iter()
+            .any(|s| s.name() == format!("{}.fUniqueID", b.name()));
+        let ours = if tobject {
+            object_leaves_with_tobject(&items)
+        } else {
+            column_leaves(&rhizoid_io::columnar::Column::Objects(items))
+        };
+        let Some(ours) = ours else {
             return Outcome::Unsupported("kept undecoded".to_owned());
         };
         let compare = |tol| {

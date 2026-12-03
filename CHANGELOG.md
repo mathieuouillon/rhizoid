@@ -103,6 +103,9 @@ Reading:
 - An `RNTuple` page or envelope larger than a key, which ROOT writes in
   several keys, was refused, or, a page without a checksum, read wrong. It
   reads.
+- A branch of no entries of a type rhizoid cannot read (KM3NeT's
+  `JDAQSuperFrame.buffer`), or an object of such branches, was refused.
+  `Tree::read` gives it as empty: there is nothing to decode.
 - A branch that holds none of its tree's entries (switched off when the tree
   was copied, or added after it was filled) made a split object or
   collection that has it as a member fail to read. Such members are left out

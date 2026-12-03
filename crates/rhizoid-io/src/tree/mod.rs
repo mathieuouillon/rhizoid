@@ -1566,6 +1566,15 @@ impl Tree {
         if self.holds_none_of(branch) && runs.iter().any(|r| r.start < r.end) {
             return Err(self.none_held(branch));
         }
+        // Nothing to decode: a branch of no entries reads as empty, whether
+        // or not its type can be read (as uproot reads KM3NeT's empty
+        // `JDAQSuperFrame.buffer`, of a class with a hand-written streamer).
+        if branch.holds_no_entries()
+            && runs.iter().all(Range::is_empty)
+            && branch.interpretation.is_err()
+        {
+            return Ok(Column::Objects(Vec::new()));
+        }
         if branch.class == "TBranchSTL" {
             return self.read_stl(branch, runs);
         }
@@ -3413,6 +3422,26 @@ mod tests {
             },
             entries: 0..1,
         }
+    }
+
+    /// A branch holds nothing when neither it nor any in it has an entry
+    /// or a basket: its type need not be read.
+    #[test]
+    fn branches_of_no_entries_hold_nothing() {
+        let empty = |name: &str| {
+            let mut b = bare(name, "TBranchElement");
+            b.entries = 0;
+            b
+        };
+        let mut parent = empty("p");
+        parent.branches.push(empty("p.a"));
+        assert!(parent.holds_no_entries());
+        parent.branches.push(bare("p.b", "TBranchElement"));
+        assert!(!parent.holds_no_entries());
+        assert!(parent.holds_none());
+        let mut kept = empty("k");
+        kept.baskets.push(basket());
+        assert!(!kept.holds_no_entries());
     }
 
     /// A `TBranchObject` reads its objects whole, but split it is a group
