@@ -2370,7 +2370,8 @@ fn push_bit_values(
         }
         Ok(bits)
     };
-    let mut out = Vec::with_capacity(entries.len());
+    // Each entry takes four bytes at least.
+    let mut out = Vec::with_capacity(entries.len().min(basket.data.len() / 4));
     if basket.offsets.is_some() {
         for e in entries {
             let mut r = RBuffer::new(basket.entry(e)?, 0);
@@ -3058,6 +3059,46 @@ mod tests {
         // No more counts than entries.
         let mut none = HashMap::from([("n".to_owned(), VecDeque::new())]);
         assert!(decode_leaf_list(&mut RBuffer::new(&bytes, 0), &fields, &mut none).is_err());
+    }
+
+    /// The `fBits` of a referenced object take six bytes: entries read in
+    /// a basket without entry offsets are walked to from its first.
+    #[test]
+    fn bits_of_referenced_objects_are_walked_to() {
+        let mut data = Vec::new();
+        for bits in [0x18_u32, 0, 0x18, 0x10] {
+            data.extend_from_slice(&bits.to_be_bytes());
+            if bits & 0x10 != 0 {
+                data.extend_from_slice(&1_u16.to_be_bytes());
+            }
+        }
+        let offsets = vec![0, 6, 10, 16, 22];
+        let mut basket = basket::Basket {
+            data: data.clone().into(),
+            offsets: None,
+            entries: 4,
+            entry_size: 4,
+            uncompressed: data.len(),
+            key_len: 0,
+        };
+        for with_offsets in [false, true] {
+            if with_offsets {
+                basket.offsets = Some(offsets.clone());
+            }
+            let mut values = None;
+            push_bit_values(&basket, 1..4, &mut values).expect("bits");
+            assert_eq!(
+                values,
+                Some(Scalars::U32(vec![0, 0x18, 0x10])),
+                "{with_offsets}"
+            );
+            let mut values = None;
+            push_bit_values(&basket, 3..4, &mut values).expect("bits");
+            assert_eq!(values, Some(Scalars::U32(vec![0x10])), "{with_offsets}");
+        }
+        // Past the end: an error, not a panic.
+        basket.offsets = None;
+        assert!(push_bit_values(&basket, 4..5, &mut None).is_err());
     }
 
     /// The entries of the baskets a branch lists.

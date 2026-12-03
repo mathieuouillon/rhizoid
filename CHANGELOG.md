@@ -49,6 +49,9 @@ Reading:
 - The split `fBits` of an object a `TRef` refers to, which ROOT follows
   with the object's process ID, was refused (`24 bytes for 4 values`). It
   reads, in split objects as it did in split collections.
+- Such an object written again split kept `kIsReferenced` in its `fBits`
+  without the process ID it announces: rhizoid and ROOT misread it. The
+  bit is cleared.
 - `TRefArray` and `TExMap` objects were kept undecoded or refused. They
   read. A `TRef` to an object of a UUID read its UUID as a number.
 - An `RNTuple` that ROOT 6.42 merged from parts whose collections' items
