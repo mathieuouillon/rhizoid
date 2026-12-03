@@ -351,7 +351,11 @@ fn async_reads_use_the_decoders() {
 
 /// The `Unsupported` error writing `o` meets.
 fn refused(name: &str, o: &DynObject) {
-    let e = rhizoid_io::create(temp("refused.root"), |w| w.put(name, o)).expect_err(name);
+    // A file of each: tests run at once.
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let e =
+        rhizoid_io::create(temp(&format!("refused{n}.root")), |w| w.put(name, o)).expect_err(name);
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{name}: {e}");
 }
 
@@ -362,7 +366,8 @@ fn decoded_objects_are_copied_not_written() {
     let file = File::open(fixture()).expect("open");
     for key in ["time", "chain", "canvas", "btree", "list", "x"] {
         let o = file.get_dyn(key).expect(key);
-        let e = rhizoid_io::create(temp("refused.root"), |w| w.put(key, &o)).expect_err(key);
+        let e = rhizoid_io::create(temp(&format!("refused-{key}.root")), |w| w.put(key, &o))
+            .expect_err(key);
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{key}");
         assert!(e.to_string().contains("copy_from"), "{key}: {e}");
     }
