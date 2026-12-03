@@ -130,6 +130,21 @@ fn every_source_reads_like_a_local_file() {
         );
         server.behaviour.multipart.store(true, Ordering::Relaxed);
 
+        server
+            .behaviour
+            .multirange_501
+            .store(true, Ordering::Relaxed);
+        check(
+            "HttpSource, several ranges answered 501",
+            open(Coalesce::new(
+                HttpSource::with(&url, pool.clone(), fast().retries(0)).expect("http"),
+            )),
+        );
+        server
+            .behaviour
+            .multirange_501
+            .store(false, Ordering::Relaxed);
+
         server.behaviour.no_head.store(true, Ordering::Relaxed);
         check(
             "HttpSource, HEAD refused",

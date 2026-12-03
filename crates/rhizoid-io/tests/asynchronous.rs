@@ -778,6 +778,16 @@ mod http {
                     .expect("open");
                 assert_eq!(fingerprint_async(&file).await, expected, "single ranges");
                 b.multipart.store(true, Ordering::Relaxed);
+                b.multirange_501.store(true, Ordering::Relaxed);
+                let file = File::open_async(source(&url, fast().retries(0)).await)
+                    .await
+                    .expect("open");
+                assert_eq!(
+                    fingerprint_async(&file).await,
+                    expected,
+                    "several ranges answered 501"
+                );
+                b.multirange_501.store(false, Ordering::Relaxed);
                 b.no_head.store(true, Ordering::Relaxed);
                 let file = File::open_async(source(&url, fast()).await)
                     .await

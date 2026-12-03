@@ -20,6 +20,9 @@ pub(crate) type Put = (Vec<u8>, Option<String>);
 pub(crate) struct Behaviour {
     /// Answer multi-range requests with `multipart/byteranges` (else `200`).
     pub(crate) multipart: AtomicBool,
+    /// Answer multi-range requests with `501`, as raw.githubusercontent.com
+    /// does.
+    pub(crate) multirange_501: AtomicBool,
     /// Ignore every `Range` header (answer `200` with the whole file).
     pub(crate) ignore_ranges: AtomicBool,
     /// Answer `HEAD` with `405`.
@@ -232,6 +235,10 @@ fn serve(
         let slice = |(a, e): (u64, u64)| {
             &data[usize::try_from(a).expect("small")..=usize::try_from(e).expect("small")]
         };
+        if ranges.len() > 1 && b.multirange_501.load(Ordering::Relaxed) {
+            respond(&mut out, "501 Not Implemented", &[], b"")?;
+            continue;
+        }
         if ranges.len() > 1 && !b.multipart.load(Ordering::Relaxed) {
             respond(&mut out, "200 OK", &[], data)?;
             continue;

@@ -258,6 +258,12 @@ impl AsyncHttpSource {
                 .send()
                 .await
                 .map_err(|e| transport(&e))?;
+            // A server that does not serve several ranges at once may say
+            // so with a 501 (raw.githubusercontent.com does): single
+            // ranges, as for a 200.
+            if resp.status() == StatusCode::NOT_IMPLEMENTED {
+                return Ok(None);
+            }
             check_status(resp.status(), resp.headers())?;
             if resp.status() != StatusCode::PARTIAL_CONTENT {
                 return Ok(None); // a 200: dropped unread
