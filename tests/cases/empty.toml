@@ -35,3 +35,32 @@ tree = "empty"
 branch = "x"
 count = 0
 sum = 0
+
+# Branches of no entries, of KM3NeT trees with none (uproot-issue431, in
+# `RHIZOID_CORPUS`, else skipped): read as empty, whatever their type. The
+# `buffer` of `JDAQHit`s, of a class with a hand-written streamer, cannot
+# be read; nor can their objects, of classes the file does not describe.
+
+[[case]]
+name = "an-empty-branch-of-a-type-not-read"
+file = "uproot-issue431.root"
+tree = "KM3NET_TIMESLICE_L2"
+branch = "vector<KM3NETDAQ::JDAQSuperFrame>.buffer"
+count = 0
+sum = 0
+
+[[case]]
+name = "an-empty-branch-of-a-type-not-read-again"
+file = "uproot-issue431.root"
+tree = "KM3NET_TIMESLICE_SN"
+branch = "vector<KM3NETDAQ::JDAQSuperFrame>.buffer"
+count = 0
+sum = 0
+
+[[case]]
+name = "an-empty-object-of-classes-not-read"
+file = "uproot-issue431.root"
+tree = "KM3NET_TIMESLICE_L2"
+branch = "km3net_timeslice_L2"
+count = 0
+sum = 0

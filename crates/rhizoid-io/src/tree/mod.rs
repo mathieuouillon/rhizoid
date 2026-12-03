@@ -1045,6 +1045,13 @@ impl Branch {
         out
     }
 
+    /// Whether neither it nor any branch in it has an entry or a basket.
+    fn holds_nothing(&self) -> bool {
+        self.entries == 0
+            && self.baskets.is_empty()
+            && self.branches.iter().all(Self::holds_nothing)
+    }
+
     fn with_leaf(&self, leaf: &str) -> Option<&Branch> {
         if self.leaves.iter().any(|l| l.name == leaf) {
             return Some(self);
@@ -1370,6 +1377,15 @@ impl Tree {
     /// Reads the entries of `runs` (sorted, disjoint, within the branch):
     /// only the baskets some run touches are fetched.
     pub(crate) fn read_runs(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        // Nothing to decode: a branch of no entries reads as empty, whether
+        // or not its type can be read (as uproot reads KM3NeT's empty
+        // `JDAQSuperFrame.buffer`, of a class with a hand-written streamer).
+        if branch.holds_nothing()
+            && runs.iter().all(Range::is_empty)
+            && branch.interpretation.is_err()
+        {
+            return Ok(Column::Objects(Vec::new()));
+        }
         if branch.class == "TBranchSTL" {
             return self.read_stl(branch, runs);
         }
@@ -2888,6 +2904,25 @@ mod tests {
             },
             entries: 0..1,
         }
+    }
+
+    /// A branch holds nothing when neither it nor any in it has an entry
+    /// or a basket: its type need not be read.
+    #[test]
+    fn branches_of_no_entries_hold_nothing() {
+        let empty = |name: &str| {
+            let mut b = bare(name, "TBranchElement");
+            b.entries = 0;
+            b
+        };
+        let mut parent = empty("p");
+        parent.branches.push(empty("p.a"));
+        assert!(parent.holds_nothing());
+        parent.branches.push(bare("p.b", "TBranchElement"));
+        assert!(!parent.holds_nothing());
+        let mut kept = empty("k");
+        kept.baskets.push(basket());
+        assert!(!kept.holds_nothing());
     }
 
     /// A `TBranchObject` reads its objects whole, but split it is a group
