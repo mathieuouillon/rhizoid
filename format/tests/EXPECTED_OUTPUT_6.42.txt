@@ -1,0 +1,623 @@
+================================================================ python3 -u verify_binary_layout.py
+== Step 1: write the test file in a child process
+wrote format/tests/build/layout_test.root (11122 bytes)
+
+== Step 2: parse with struct only (ROOT not imported in this process yet)
+[PASS] ROOT is not imported before parsing
+header bytes 0..63: 72 6f 6f 74 00 00 fa c8 00 00 00 64 00 00 2b 72 00 00 2a f6 00 00 00 7c 00 00 00 01 00 00 00 c4 04 00 00 00 65 00 00 0f ce 00 00 19 a1 00 01 26 8b a4 70 5c 0c 46 c3 93 2e 1e 14 dc 6c 95 91 00
+  magic         = b'root'
+  version       = 64200
+  begin         = 100
+  end           = 11122
+  seek_free     = 10998
+  nbytes_free   = 124
+  nfree         = 1
+  nbytes_name   = 196
+  units         = 4
+  compress      = 101
+  seek_info     = 4046
+  nbytes_info   = 6561
+  uuid_version  = 1
+[PASS] magic == b'root'  (b'root')
+[PASS] fBEGIN == 100 (kBEGIN)  (100)
+[PASS] small layout: fVersion < 1000000  (64200)
+[PASS] small layout: fUnits == 4  (4)
+[PASS] fEND == file size  (11122 vs 11122)
+[PASS] reserved bytes 96..99 are zero  (00000000)
+[PASS] fCompress == 101 (TFile default ZLIB-1)  (101)
+[PASS] big-endian: fBEGIN raw bytes are 00 00 00 64  (00000064)
+[PASS] synthetic large header: fVersion >= 1000000 selects 8-byte layout  (end=3000000123 seek_info=2500000000 units=8)
+
+== Step 2b: the TFile key and top directory record at fBEGIN
+  key@100: nbytes=256 version=4 objlen=142 keylen=114 cycle=1 seekkey=100 seekpdir=0 class='TFile' name='format/tests/build/layout_test.root' datime=2026-12-03 13:50:16
+[PASS] first key is class TFile  (TFile)
+[PASS] first key SeekKey == fBEGIN  (100)
+  dir@296: DirectoryRecord(version=5, datime_c=2131156112, datime_m=2131156112, nbytes_keys=277, nbytes_name=196, seek_dir=100, seek_parent=0, seek_keys=10607, uuid_version=1)
+[PASS] top directory fSeekDir == fBEGIN  (100)
+[PASS] top directory fSeekParent == 0  (0)
+[PASS] top directory fNbytesName == header fNbytesName
+[PASS] TDirectoryFile record version is 5 (small)  (5)
+
+== Step 2c: linear walk of every record from fBEGIN to fEND
+  @100    N=256    v=4    keylen=114 objlen=142    cycle=1 TFile            format/tests/build/layout_test.root blocks=[]
+  @356    N=328    v=4    keylen=46  objlen=625    cycle=1 TH1F             h1             blocks=['ZL\x08']
+  @684    N=1917   v=1004 keylen=70  objlen=2000   cycle=0 TBasket          x              blocks=['ZL\x08']
+  @2601   N=815    v=1004 keylen=70  objlen=2000   cycle=0 TBasket          n              blocks=['ZL\x08']
+  @3416   N=432    v=4    keylen=53  objlen=1272   cycle=1 TTree            events         blocks=['ZL\x08']
+  @3848   N=120    v=4    keylen=60  objlen=60     cycle=1 TDirectory       subdir         blocks=[]
+  @3968   N=78     v=4    keylen=50  objlen=28     cycle=1 TParameter<double> par            blocks=[]
+  @4046   N=6561   v=4    keylen=64  objlen=21428  cycle=1 TList            StreamerInfo   blocks=['ZL\x08']
+  @10607  N=277    v=4    keylen=114 objlen=163    cycle=1 TFile            format/tests/build/layout_test.root blocks=[]
+  @10884  N=114    v=4    keylen=60  objlen=54     cycle=1 TDirectory       subdir         blocks=[]
+  @10998  N=124    v=4    keylen=114 objlen=10     cycle=1 TFile            format/tests/build/layout_test.root blocks=[]
+[PASS] walk ends exactly at fEND
+[PASS] every key's SeekKey equals its own offset
+[PASS] non-basket key versions are 4 (TKey::Class_Version, small file)
+[PASS] TBasket key versions are 1004 (always the 8-byte form)
+[PASS] record at fSeekInfo is the StreamerInfo TList
+[PASS] record at fSeekFree is the free-segments record
+[PASS] record at fSeekInfo has Nbytes == fNbytesInfo
+[PASS] file holds TH1F, TTree, TBasket, TDirectory and TParameter<double> keys  (TBasket, TDirectory, TFile, TH1F, TList, TParameter<double>, TTree)
+[PASS] compressed payloads start with the ZLIB block magic 'ZL\x08'  (5 compressed keys)
+
+== Step 3: import ROOT and cross-check
+[PASS] TFile::GetVersion() == parsed  (64200 vs 64200)
+[PASS] TFile::GetBEGIN() == parsed  (100 vs 100)
+[PASS] TFile::GetEND() == parsed  (11122 vs 11122)
+[PASS] TFile::GetSeekFree() == parsed  (10998 vs 10998)
+[PASS] TFile::GetNbytesFree() == parsed  (124 vs 124)
+[PASS] TFile::GetSeekInfo() == parsed  (4046 vs 4046)
+[PASS] TFile::GetNbytesInfo() == parsed  (6561 vs 6561)
+[PASS] TFile::GetCompressionSettings() == parsed  (101 vs 101)
+[PASS] TFile::GetSeekKeys() == parsed  (10607 vs 10607)
+[PASS] TFile::GetSeekDir() == parsed  (100 vs 100)
+[PASS] TFile::GetUUID() == parsed fUUID  (268ba4705c0c46c3932e1e14dc6c9591)
+[PASS] TKey h1;1 matches the raw record at 356  (raw class 'TH1F', TKey::GetClassName() 'TH1F')
+[PASS] TKey events;1 matches the raw record at 3416  (raw class 'TTree', TKey::GetClassName() 'TTree')
+[PASS] TKey subdir;1 matches the raw record at 3848  (raw class 'TDirectory', TKey::GetClassName() 'TDirectoryFile')
+[PASS] TKey par;1 matches the raw record at 3968  (raw class 'TParameter<double>', TKey::GetClassName() 'TParameter<double>')
+[PASS] subdir key's SeekPdir points to the subdir record  (3848 vs 3848)
+TFile::Map():
+   20261203/135016  At:100     N=256       TFile                     
+   20261203/135016  At:356     N=328       TH1F           CX =  2.05 
+   20261203/135016  At:684     N=1917      TBasket        CX =  1.08 
+   20261203/135016  At:2601    N=815       TBasket        CX =  2.54 
+   20261203/135016  At:3416    N=432       TTree          CX =  3.07 
+   20261203/135016  At:3848    N=120       TDirectory                
+   20261203/135016  At:3968    N=78        TParameter<double>            
+   20261203/135016  At:4046    N=6561      StreamerInfo   CX =  3.28 
+   20261203/135016  At:10607   N=277       KeysList                  
+   20261203/135016  At:10884   N=114       TDirectory                
+   20261203/135016  At:10998   N=124       FreeSegments              
+   20261203/135016  At:11122   N=1         END           
+[PASS] TFile::Map() lists exactly the records found by the raw walk  (11 records)
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ root -l -b -q verify_types_roundtrip.C+
+Processing verify_types_roundtrip.C+...
+ROOT 6.42.00, writing ./format/tests/build/types_roundtrip.root
+[PASS] RTEvent has a compiled dictionary
+Error in <TFile::WriteObject>: Unknown type for nodict, it can not be written.
+[PASS] class without dictionary: TFile::WriteObject returns 0 (nothing written)  (returned 0)
+Warning in <TStreamerInfo::Build>: __optional_storage_base<double,false>: base class __optional_destruct_base<double,true> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: __optional_copy_base<double,true>: base class __optional_storage_base<double,false> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: __optional_move_base<double,true>: base class __optional_copy_base<double,true> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: __optional_copy_assign_base<double,true>: base class __optional_move_base<double,true> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: __optional_move_assign_base<double,true>: base class __optional_copy_assign_base<double,true> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: optional<double>: base class __optional_move_assign_base<double,true> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: optional<double>: base class __sfinae_ctor_base<true,true> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: optional<double>: base class __sfinae_assign_base<true,true> has no streamer or dictionary it will not be saved
+Warning in <TStreamerInfo::Build>: optional<double>: base class __optional_iterator<double,void> has no streamer or dictionary it will not be saved
+[INFO] classic I/O WriteObjectAny(std::optional<double>) returned 154 bytes (no error raised)
+[PASS] RTEvent read back from its key
+[PASS] key: Int_t exact  (-123456)
+[PASS] key: Long64_t exact  (1234567890123)
+[PASS] key: Double_t bit-exact  (3.1415926535897931)
+[PASS] key: Double32_t (no range) == (double)(float)x  (3.1415927410125732)
+[PASS] key: Double32_t [0,100,10] within range/2^10, not exact  (42.08984375, |err|=0.0336 <= 0.0977)
+[PASS] key: Double32_t [0,0,10] relative error <= 2^-10, not exact  (3.140625)
+[PASS] key: Float16_t (default 12-bit mantissa) relative error <= 2^-12, not exact  (3.14160156)
+[PASS] key: Float16_t [-1,1,8] within 2/2^8  (0.3359375)
+[PASS] key: fixed array Int_t[3]
+[PASS] key: variable array //[fN]  (fN=4)
+[PASS] key: transient //! member not restored  (0)
+[PASS] key: std::vector<double>
+[PASS] key: std::map<std::string,int>
+[PASS] key: ROOT::VecOps::RVec<float>
+[PASS] RTEvent branch is split into sub-branches  (17 leaves)
+[PASS] tree: Int_t exact  (-123456)
+[PASS] tree: Long64_t exact  (1234567890123)
+[PASS] tree: Double_t bit-exact  (3.1415926535897931)
+[PASS] tree: Double32_t (no range) == (double)(float)x  (3.1415927410125732)
+[PASS] tree: Double32_t [0,100,10] within range/2^10, not exact  (42.08984375, |err|=0.0336 <= 0.0977)
+[PASS] tree: Double32_t [0,0,10] relative error <= 2^-10, not exact  (3.140625)
+[PASS] tree: Float16_t (default 12-bit mantissa) relative error <= 2^-12, not exact  (3.14160156)
+[PASS] tree: Float16_t [-1,1,8] within 2/2^8  (0.3359375)
+[PASS] tree: fixed array Int_t[3]
+[PASS] tree: variable array //[fN]  (fN=4)
+[PASS] tree: transient //! member not restored  (0)
+[PASS] tree: std::vector<double>
+[PASS] tree: std::map<std::string,int>
+[PASS] tree: ROOT::VecOps::RVec<float>
+[PASS] TStreamerElement fD32Range: type kDouble32 (9), range [0,100] with a factor  (type=9 xmin=0 xmax=100 factor=10.24)
+[PASS] TStreamerElement fF16: type kFloat16 (19)  (type=19)
+[PASS] TH1D: entries and all bins (incl. under/overflow) identical
+[PASS] TH2F: integral 500 (1000 x weight 0.5)  (500)
+[PASS] TGraphErrors: 3 points, y[2]=4, ey[2]=0.4
+[PASS] TF1 (gaus): Eval(0.7) identical after read  (1.9724142334878325)
+[PASS] TCanvas: list of primitives contains the drawn TH1D
+[PASS] TClonesArray of TObjString: 3 entries, [2]=='clone2'
+[PASS] TObjArray: 2 entries, [1]=='b'
+[PASS] TParameter<int> == 17
+[PASS] TMacro: one source line restored
+[PASS] TObjString payload
+[PASS] class without dictionary: no key was created
+[PASS] std::optional<double> via classic I/O does NOT round-trip (documented as unsupported)  (has_value=1 value=0)
+[PASS] RNTuple: std::optional<double> and RVec<float> round-trip (engaged and empty values)
+
+0 failure(s)
+(int) 0
+---------------------------------------------------------------- exit status 0
+================================================================ root -l -b -q verify_schema_evolution.C
+Processing verify_schema_evolution.C...
+== root -l -b -q 'format/tests/schema_stage_a.C+("format/tests/build/schema_test.root")'
+Processing format/tests/schema_stage_a.C+("format/tests/build/schema_test.root")...
+[PASS] A: file holds a TStreamerInfo for SchemaEvent
+   StreamerInfo SchemaEvent classversion=1 checksum=0x0818b10d
+     element id       type=int    code=3  offset=0
+     element energy   type=float  code=5  offset=0
+[PASS] A: on-file class version is 1
+[PASS] A: on-file elements are exactly: int id, float energy
+[PASS] A: on-file checksum == TClass::GetCheckSum() of the writing process
+(int) 0
+== schema_stage_a exit status 0
+== root -l -b -q 'format/tests/schema_stage_b.C+("format/tests/build/schema_test.root")'
+Processing format/tests/schema_stage_b.C+("format/tests/build/schema_test.root")...
+[PASS] B: in-memory class version is 2
+   I/O rules registered for SchemaEvent: 2
+[PASS] B: both #pragma read rules are in the dictionary
+   on-file v1 checksum=0x0818b10d, in-memory v2 checksum=0x187c5b1e
+[PASS] B: on-file checksum equals the one recorded by stage A
+[PASS] B: layout change is visible: v1 and v2 checksums differ
+[PASS] B: in-memory v2 StreamerInfo has 4 elements
+[PASS] B: key 'single' reads as v2
+[PASS] B: rule renamed id -> eventId  (7 vs 7)
+[PASS] B: float energy -> double energy (exact widening)  (2.5 vs 2.5)
+[PASS] B: new member pt keeps its default -1.0  (-1 vs -1)
+[PASS] B: rule computed energyMeV = 1000*energy  (2500 vs 2500)
+[PASS] B: split TTree branch: all 5 entries evolved (rename, widen, default, derived)
+(int) 0
+== schema_stage_b exit status 0
+
+0 failure(s)
+(int) 0
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_ntuple_and_versions.py 200000
+== 1. Version and compression defaults
+ROOT 6.42.00 (GetVersionInt 64200); RNTuple API namespace: ROOT::
+[PASS] kUseCompiledDefault == 101
+[PASS] kUseGeneralPurpose == 505
+[PASS] RNTupleWriteOptions default compression == 505
+[PASS] ROOT::RNTuple anchor class has a dictionary (ROOT:: since 6.34)
+[PASS] ROOT::Experimental::RNTupleReader no longer exists (moved, no alias)
+RSnapshotOptions(): fCompressionAlgorithm=6 fCompressionLevel=0
+[PASS] Snapshot -> TTree with default options writes compression 101  (file 101, branch 101)
+[PASS] Snapshot -> RNTuple with default options writes compression 505  (505)
+
+== 2. TTree vs RNTuple on 200000 identical nested events
+[PASS] TTree ZLIB-1 (101): data written with compression 101  (101)
+[PASS] TTree LZ4-4  (404): data written with compression 404  (404)
+[PASS] TTree ZSTD-5 (505): data written with compression 505  (505)
+[PASS] RNTuple file: the only listed key is the ROOT::RNTuple anchor  ([('Events', 'ROOT::RNTuple')])
+[PASS] RNTuple pages/envelopes live in RBlob records absent from GetListOfKeys()  (4 RBlob records on disk)
+[PASS] anchor key payload is stored uncompressed (Nbytes - KeyLen == ObjLen)  (objlen 78, key version 1004)
+[INFO] RNTupleWriter::Recreate container: key versions [1004], header fCompress=505, UUID=00000000000000000000000000000000
+[INFO] RBlob record sizes (bytes): [6201820, 274, 261, 128]
+[PASS] RNTuple ZSTD-5 (505): data written with compression 505  (505)
+
+output                  file bytes  B/event  payload zip  ratio   keys  write s  read s    MB/s  kevt/s
+TTree ZLIB-1 (101)         9982005    49.91      9970849   1.65  593 T    0.394   0.058   171.7  3440.8
+TTree LZ4-4  (404)        11376192    56.88     11363285   1.45  593 T    0.333   0.045   251.5  4422.1
+TTree ZSTD-5 (505)         9528721    47.64      9519398   1.73  593 T    0.445   0.050   189.3  3972.8
+RNTuple ZSTD-5 (505)       6203421    31.02      6365042   2.01    4 R    0.471   0.023   275.7  8888.4
+(keys: T = TBasket records, R = RBlob records; ratio = uncompressed / compressed payload)
+
+reference sums: sum(pt)=18028353.86597395 sum(eta)=-23.66132062044926 sum(nMuon)=601151 entries=200000
+[PASS] TTree LZ4-4  (404): RDataFrame sums identical to TTree ZLIB
+[PASS] TTree ZSTD-5 (505): RDataFrame sums identical to TTree ZLIB
+[PASS] RNTuple ZSTD-5 (505): RDataFrame sums identical to TTree ZLIB
+[PASS] entry count equals N
+[PASS] ZSTD-5 TTree is smaller than ZLIB-1 TTree on this data
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_merge_and_recovery.py
+== 1. Cycles, kOverwrite and Purge
+[PASS] three Write() calls give cycles 1, 2, 3  ([1, 2, 3])
+[PASS] Get('h') returns the highest cycle (3 entries)
+[PASS] Get('h;1') returns cycle 1 (1 entry)
+[PASS] Write(kOverwrite) keeps a single key for 'g'  (cycles [1])
+[PASS] Purge() keeps only the highest cycle  ([('g', 1), ('h', 3)])
+[PASS] deleted keys become GAP records (negative Nbytes) in the raw file  (1 gap(s): [177])
+
+== 2. Unclosed files and TFile::Recover
+   AutoSave('SaveSelf') then crash: size 42689, header fEND=21407
+   RESULT 0 0 10000
+[PASS] AutoSave('SaveSelf') rewrote keys list + header: file opens with no recovery, 10000 entries  (zombie=0 recovered=0 entries=10000)
+   AutoSave() then crash: size 42516, header fEND=362, fSeekFree=0
+   RESULT 0 1 10000
+   Info in <TFile::Recover>: format/tests/build/unclosed_plain.root, recovered key TTree:t at address 12699
+[PASS] ROOT warns that the file was not closed and tries to recover
+[PASS] recovered file is not a zombie and has TFile::kRecovered set  (zombie=0 recovered=1)
+[PASS] the TTree is recovered at its last AutoSave (10000 of 20000 entries)  (10000)
+[PASS] with TFile.Recover = 0 the same file opens as a zombie  (zombie=1)
+
+== 3. hadd and TFileMerger
+[PASS] hadd (no compression flag) succeeds
+[PASS] default hadd output: 101, 100000 entries  ((372243, 101, 100000))
+[PASS] same compression in and out: baskets fast-copied (zipped bytes == sum of inputs)  (372243 vs 372243)
+[PASS] hadd -f505 succeeds
+[PASS] hadd -f505: baskets recompressed to 505 (sizes differ from the inputs)  ((370915, 505, 100000))
+[PASS] histograms are added (h1 entries 200)  (200.0)
+[PASS] TFileMerger kOnlyListed with AddObjectNames('h1') writes only h1  (['h1'])
+[PASS] hadd on RNTuple inputs written with 207: output uses the RNTuple default 505 (DefaultCompression, 6.36+)  (compression 505, entries 2000)
+[PASS] hadd -ff on RNTuple inputs keeps the first source's 207 (FirstSrcCompression)  (compression 207)
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_spec_conformance.py
+== A. Reading a ROOT-written file with the reference reader (no ROOT in this process)
+[PASS] A1 keys list record (Int nkeys + key headers) == TFile::GetListOfKeys()  (5 keys: str;1, named;1, par;1, list;1, t;1)
+   free segments (version, first, last): [(1, 7941, 2000000000)]
+[PASS] A2 last free segment is [fEND, 2000000000] (TFile starts with one TFree up to kStartBigFile)  ((1, 7941, 2000000000))
+[PASS] A3 StreamerInfo record decodes as one TList and consumes the whole buffer  (17276 of 17276 bytes, 23 records)
+[PASS] A3 every TStreamerInfo (name, checksum, class version, elements) matches ROOT  (22 classes)
+[PASS] A3 the record also holds the 'listOfRules' TList (I/O rules)  ([('TList', 'listOfRules')])
+   TObjString v1 checksum=0x9c8e4800: Base:TObject(66,BASE), String:fString(65,TString)
+   TParameter<double> v2 checksum=0x755b05d8: Base:TObject(66,BASE), String:fName(65,TString), BasicType:fVal(8,double)
+   TBranchElement v10 checksum=0xe74f5e63: Base:TBranch(0,BASE), String:fClassName(65,TString), String:fParentName(65,TString), String:fClonesName(65,TString), BasicType:fCheckSum(13,unsigned int), BasicType:fClassVersion(2,short), BasicType:fID(3,int), BasicType:fType(3,int), BasicType:fStreamerType(3,int), BasicType:fMaximum(3,int), ObjectPointer:fBranchCount(64,TBranchElement*), ObjectPointer:fBranchCount2(64,TBranchElement*)
+[PASS] A4 TObjString = [count|0x40000000][v1][TObject: v1, fUniqueID, fBits][TString]  (hello spec)
+[PASS] A4 TNamed = [count][v1][TObject][TString name][TString title]
+[PASS] A4 TParameter<double> decoded generically from its own TStreamerInfo  ({"_class": "TParameter<double>", "_version": 2, "fName": "par", "fVal": 3.25})
+[PASS] A4 TList: 3 items, options ['opt1','',''] and item 2 is a back-reference to item 1  (same object: True)
+[PASS] A5 flat x/F basket: no entry offsets (buffer ends at fLast), 4-byte big-endian floats from KeyLen  (flag=0 fNevBuf=50 fNevBufSize=4 fLast=265)
+   v basket header {'version': 3, 'fBufferSize': 32000, 'fNevBufSize': 1000, 'fNevBuf': 50, 'fLast': 857, 'flag': 0}, 51 offsets, first five [65, 75, 89, 107, 129]
+[PASS] A5 the on-disk basket flag byte is 0 for both baskets (header written header-only by WriteBuffer)  (x 0, v 0)
+[PASS] A5 variable-size branch: fNevBufSize holds fEntryOffsetLen (1000), offsets array has fNevBuf+1 ints  (51 offsets)
+[PASS] A5 std::vector<float> basket: entry i = [count|0x40000000][version][Int n][n floats] at offsets[i]  (entries 0..4 = [[], [1.0], [2.0, 2.0999999046325684], [3.0, 3.0999999046325684, 3.200000047683716], []]; version field(s) [10])
+[PASS] A5 entry offsets are absolute positions in (key header + payload): offsets[0] == KeyLen  (offsets[0]=65, KeyLen=65)
+
+== B. Writing a file from scratch with the reference writer, then reading it with ROOT
+[PASS] B ROOT opens the reference-written file (compression 0) cleanly and reads both objects  (753 bytes, ROOT says ['0', '0', 'str|named', 'written without ROOT written without ROOT written without ROOT ', 'title from the reference writer'])
+[PASS] B reference reader re-reads its own file (compression 0)
+[PASS] B ROOT opens the reference-written file (compression 101) cleanly and reads both objects  (723 bytes, ROOT says ['0', '0', 'str|named', 'written without ROOT written without ROOT written without ROOT ', 'title from the reference writer'])
+[PASS] B reference reader re-reads its own file (compression 1)
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u gen_object_catalog.py
+[PASS] StreamerInfo record of the catalogue file decodes completely  (188 classes)
+[PASS] generic decode of 'hsparse' (THnSparseT<TArrayD>)  (131581 bytes)
+[PASS] generic decode of 'stack' (THStack)  (693 bytes)
+[PASS] generic decode of 'eff' (TEfficiency)  (1386 bytes; skipped via byte count: [('TEfficiency', 'fBeta_bin_params', 'member-wise collection vector<pair<double,double> >')])
+[PASS] generic decode of 'graph' (TGraph)  (180 bytes)
+[PASS] generic decode of 'graph_errors' (TGraphErrors)  (236 bytes)
+[PASS] generic decode of 'graph_asymm' (TGraphAsymmErrors)  (238 bytes)
+[PASS] generic decode of 'graph2d' (TGraph2D)  (233 bytes)
+[PASS] generic decode of 'graph2d_errors' (TGraph2DErrors)  (273 bytes)
+[PASS] generic decode of 'multigraph' (TMultiGraph)  (294 bytes)
+[PASS] generic decode of 'f1' (TF1)  (465 bytes)
+[PASS] generic decode of 'f2' (TF2)  (306 bytes)
+[PASS] generic decode of 'formula' (TFormula)  (122 bytes)
+[PASS] generic decode of 'canvas' (TCanvas)  (50431 bytes; skipped via byte count: [('TCanvas', '*', 'custom Streamer without TStreamerInfo: whole object skipped')])
+[PASS] generic decode of 'pavetext' (TPaveText)  (329 bytes)
+[PASS] generic decode of 'list' (TList)  (99 bytes)
+[PASS] generic decode of 'hashlist' (THashList)  (59 bytes)
+[PASS] generic decode of 'objarray' (TObjArray)  (62 bytes)
+[PASS] generic decode of 'clonesarray' (TClonesArray)  (73 bytes)
+[PASS] generic decode of 'map' (TMap)  (90 bytes)
+[PASS] generic decode of 'objstring' (TObjString)  (23 bytes)
+[PASS] generic decode of 'named' (TNamed)  (28 bytes)
+[PASS] generic decode of 'param_int' (TParameter<int>)  (30 bytes)
+[PASS] generic decode of 'param_double' (TParameter<double>)  (37 bytes)
+[PASS] generic decode of 'param_long64' (TParameter<Long64_t>)  (37 bytes)
+[PASS] generic decode of 'macro' (TMacro)  (122 bytes)
+[PASS] generic decode of 'datime' (TDatime)  (4 bytes)
+[PASS] generic decode of 'array_d' (TArrayD)  (28 bytes)
+[PASS] generic decode of 'array_i' (TArrayI)  (12 bytes)
+[PASS] generic decode of 'bits' (TBits)  (27 bytes)
+[PASS] generic decode of 'vector_d' (TVectorT<double>)  (49 bytes)
+[PASS] generic decode of 'matrix_d' (TMatrixT<double>)  (87 bytes)
+[PASS] generic decode of 'tree' (TTree)  (6776 bytes)
+[PASS] generic decode of 'ntuple' (TNtuple)  (1265 bytes)
+[PASS] generic decode of 'ntupled' (TNtupleD)  (1287 bytes)
+[PASS] generic decode of 'h2poly' (TH2Poly)  (17382 bytes; skipped via byte count: [('TH2Poly', 'fCells', 'custom streamer member (TList*)'), ('TH2Poly', '*', 'layout does not match TStreamerInfo (KeyError); object skipped by byte count')])
+[PASS] generic decode of 'prof2poly' (TProfile2Poly)  (19803 bytes; skipped via byte count: [('TH2Poly', 'fCells', 'custom streamer member (TList*)'), ('TH2Poly', '*', 'layout does not match TStreamerInfo (KeyError); object skipped by byte count')])
+[PASS] generic decode of 'thnd' (THnT<double>)  (717 bytes)
+[PASS] generic decode of 'graph_multierrors' (TGraphMultiErrors)  (380 bytes; skipped via byte count: [('TGraphMultiErrors', 'fAttFill', 'member-wise collection vector<TAttFill>'), ('TGraphMultiErrors', 'fAttLine', 'member-wise collection vector<TAttLine>')])
+[PASS] generic decode of 'graph_bent' (TGraphBentErrors)  (226 bytes)
+[PASS] generic decode of 'graph_polar' (TGraphPolar)  (249 bytes)
+[PASS] generic decode of 'scatter' (TScatter)  (337 bytes)
+[PASS] generic decode of 'kde' (TKDE)  (1086 bytes)
+[PASS] generic decode of 'f3' (TF3)  (338 bytes)
+[PASS] generic decode of 'f12' (TF12)  (611 bytes)
+[PASS] generic decode of 'Spline3' (TSpline3)  (461 bytes; skipped via byte count: [('TSpline3', 'fPoly', 'custom streamer member (TSplinePoly3*)')])
+[PASS] generic decode of 'Spline5' (TSpline5)  (517 bytes; skipped via byte count: [('TSpline5', 'fPoly', 'custom streamer member (TSplinePoly5*)')])
+[PASS] generic decode of 'fitresult' (TFitResult)  (470 bytes; skipped via byte count: [('ROOT::Fit::FitResult', 'fParamBounds', 'member-wise collection vector<pair<double,double> >'), ('ROOT::Fit::FitResult', 'fMinosErrors', 'member-wise collection map<unsigned int,pair<double,double> >'), ('ROOT::Fit::FitResult', '*', 'layout does not match TStreamerInfo (error); object skipped by byte count')])
+[PASS] generic decode of 'cutg' (TCutG)  (203 bytes)
+[PASS] generic decode of 'polyline' (TPolyLine)  (113 bytes)
+[PASS] generic decode of 'polymarker' (TPolyMarker)  (105 bytes)
+[PASS] generic decode of 'ellipse' (TEllipse)  (100 bytes)
+[PASS] generic decode of 'arrow' (TArrow)  (92 bytes)
+[PASS] generic decode of 'line' (TLine)  (66 bytes)
+[PASS] generic decode of 'box' (TBox)  (76 bytes)
+[PASS] generic decode of 'marker' (TMarker)  (52 bytes)
+[PASS] generic decode of 'text' (TText)  (70 bytes)
+[PASS] generic decode of 'pie' (TPie)  (400 bytes; skipped via byte count: [('TPie', 'fPieSlices', 'custom streamer member (TPieSlice**)')])
+[PASS] generic decode of 'mystyle' (TStyle)  (782 bytes)
+[PASS] generic decode of 'color' (TColor)  (72 bytes)
+[PASS] generic decode of 'entrylist' (TEntryList)  (8167 bytes)
+[PASS] generic decode of 'eventlist' (TEventList)  (65 bytes)
+[PASS] generic decode of 'vector2' (TVector2)  (32 bytes)
+[PASS] generic decode of 'vector3' (TVector3)  (40 bytes)
+[PASS] generic decode of 'lorentz' (TLorentzVector)  (64 bytes)
+[PASS] generic decode of 'rotation' (TRotation)  (88 bytes)
+[PASS] generic decode of 'math_lorentz' (ROOT::Math::LorentzVector<ROOT::Math::PxPyPzE4D<double> >)  (52 bytes)
+[PASS] generic decode of 'std_vector' (vector<double>)  (20 bytes)
+[PASS] generic decode of 'std_map' (map<string,int>)  (16 bytes)
+[PASS] generic decode of 'ref_target' (TObjString)  (27 bytes)
+[PASS] generic decode of 'tref' (TRef)  (12 bytes)
+[PASS] generic decode of 'ProcessID0' (TProcessID)  (70 bytes)
+[PASS] generic decode of 'trefarray' (TRefArray)  (31 bytes)
+[PASS] generic decode of 'exec' (TExec)  (42 bytes)
+[PASS] generic decode of 'geometry' (TGeoManager)  (6256 bytes; skipped via byte count: [('TGeoManager', 'fProperties', 'member-wise collection map<string,double>')])
+[PASS] generic decode of 'roo_dataset' (RooDataSet)  (2616 bytes; skipped via byte count: [('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooAbsData', '_ownedComponents', 'member-wise collection map<string,RooAbsData*>')])
+[PASS] generic decode of 'roo_datahist' (RooDataHist)  (4177 bytes; skipped via byte count: [('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooAbsData', '_ownedComponents', 'member-wise collection map<string,RooAbsData*>')])
+[PASS] generic decode of 'roo_fitresult' (RooFitResult)  (2397 bytes; skipped via byte count: [('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('TMatrixTSym<double>', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooFitResult', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count')])
+[PASS] generic decode of 'workspace' (RooWorkspace)  (2370 bytes; skipped via byte count: [('RooWorkspace::CodeRepo', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRefArray', '*', 'custom Streamer without TStreamerInfo: whole object skipped'), ('RooAbsArg', '_stringAttrib', 'member-wise collection map<string,string>'), ('RooRealVar', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooLinkedList', '*', 'layout does not match TStreamerInfo (ValueError); object skipped by byte count'), ('RooWorkspace', '*', 'layout does not match TStreamerInfo (error); object skipped by byte count')])
+[PASS] generic decode of 'h1c' (TH1C)  (543 bytes)
+[PASS] generic decode of 'h1s' (TH1S)  (555 bytes)
+[PASS] generic decode of 'h1i' (TH1I)  (579 bytes)
+[PASS] generic decode of 'h1f' (TH1F)  (579 bytes)
+[PASS] generic decode of 'h1d' (TH1D)  (627 bytes)
+[PASS] generic decode of 'h1v' (TH1D)  (617 bytes)
+[PASS] generic decode of 'h2f' (TH2F)  (765 bytes)
+[PASS] generic decode of 'h2d' (TH2D)  (961 bytes)
+[PASS] generic decode of 'h3f' (TH3F)  (1099 bytes)
+[PASS] generic decode of 'h3d' (TH3D)  (1599 bytes)
+[PASS] generic decode of 'prof' (TProfile)  (754 bytes)
+[PASS] generic decode of 'prof2' (TProfile2D)  (1227 bytes)
+[PASS] generic decode of 'prof3' (TProfile3D)  (2193 bytes)
+[PASS] generic decode of 'h1f_in_stack' (TH1F)  (588 bytes)
+[PASS] generic decode of 'subdir/insub' (TObjString)  (26 bytes)
+[PASS] ROOT::RNTuple anchor decodes: version fields + 7 uint64 + 8-byte checksum  (class v2, format 1.1.0.2)
+wrote format/tests/build/object_catalog.md: 188 classes, 93 objects
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_generic_codec.py
+== 1. Byte-identical round trip through the value model
+[PASS] StreamerInfo record (TList of TStreamerInfo + listOfRules) re-encodes byte-identically  (188 classes, 184128 bytes)
+[PASS] round trip 'hsparse;1' (THnSparseT<TArrayD>)  (131581 bytes)
+[PASS] round trip 'stack;1' (THStack)  (693 bytes)
+[PASS] round trip 'eff;2' (TEfficiency)  (1386 bytes)
+[PASS] round trip 'eff;1' (TEfficiency)  (1386 bytes)
+[PASS] round trip 'graph;1' (TGraph)  (180 bytes)
+[PASS] round trip 'graph_errors;1' (TGraphErrors)  (236 bytes)
+[PASS] round trip 'graph_asymm;1' (TGraphAsymmErrors)  (238 bytes)
+[PASS] round trip 'graph2d;2' (TGraph2D)  (233 bytes)
+[PASS] round trip 'graph2d;1' (TGraph2D)  (233 bytes)
+[PASS] round trip 'graph2d_errors;2' (TGraph2DErrors)  (273 bytes)
+[PASS] round trip 'graph2d_errors;1' (TGraph2DErrors)  (273 bytes)
+[PASS] round trip 'multigraph;1' (TMultiGraph)  (294 bytes)
+[PASS] round trip 'f1;1' (TF1)  (465 bytes)
+[PASS] round trip 'f2;1' (TF2)  (306 bytes)
+[PASS] round trip 'formula;1' (TFormula)  (122 bytes)
+[PASS] round trip 'canvas;1' (TCanvas)  (opaque parts: TCanvas: kept opaque (LookupError: no TStreamerInfo and no hand-written codec for TCanvas))
+[PASS] round trip 'pavetext;1' (TPaveText)  (329 bytes)
+[PASS] round trip 'list;1' (TList)  (99 bytes)
+[PASS] round trip 'hashlist;1' (THashList)  (59 bytes)
+[PASS] round trip 'objarray;1' (TObjArray)  (62 bytes)
+[PASS] round trip 'clonesarray;1' (TClonesArray)  (73 bytes)
+[PASS] round trip 'map;1' (TMap)  (90 bytes)
+[PASS] round trip 'objstring;1' (TObjString)  (23 bytes)
+[PASS] round trip 'named;1' (TNamed)  (28 bytes)
+[PASS] round trip 'param_int;1' (TParameter<int>)  (30 bytes)
+[PASS] round trip 'param_double;1' (TParameter<double>)  (37 bytes)
+[PASS] round trip 'param_long64;1' (TParameter<Long64_t>)  (37 bytes)
+[PASS] round trip 'macro;1' (TMacro)  (122 bytes)
+[PASS] round trip 'datime;1' (TDatime)  (4 bytes)
+[PASS] round trip 'array_d;1' (TArrayD)  (28 bytes)
+[PASS] round trip 'array_i;1' (TArrayI)  (12 bytes)
+[PASS] round trip 'bits;1' (TBits)  (27 bytes)
+[PASS] round trip 'vector_d;1' (TVectorT<double>)  (49 bytes)
+[PASS] round trip 'matrix_d;1' (TMatrixT<double>)  (87 bytes)
+[PASS] round trip 'tree;2' (TTree)  (6776 bytes)
+[PASS] round trip 'tree;1' (TTree)  (6776 bytes)
+[PASS] round trip 'ntuple;2' (TNtuple)  (1265 bytes)
+[PASS] round trip 'ntuple;1' (TNtuple)  (1265 bytes)
+[PASS] round trip 'ntupled;2' (TNtupleD)  (1287 bytes)
+[PASS] round trip 'ntupled;1' (TNtupleD)  (1287 bytes)
+[PASS] round trip 'h2poly;1' (TH2Poly)  (opaque parts: TH2Poly.fCells: custom-streamed member kept opaque; TH2Poly: kept opaque (KeyError: 948))
+[PASS] round trip 'prof2poly;1' (TProfile2Poly)  (opaque parts: TH2Poly.fCells: custom-streamed member kept opaque; TH2Poly: kept opaque (KeyError: 990))
+[PASS] round trip 'thnd;1' (THnT<double>)  (717 bytes)
+[PASS] round trip 'graph_multierrors;1' (TGraphMultiErrors)  (380 bytes)
+[PASS] round trip 'graph_bent;1' (TGraphBentErrors)  (226 bytes)
+[PASS] round trip 'graph_polar;1' (TGraphPolar)  (249 bytes)
+[PASS] round trip 'scatter;1' (TScatter)  (337 bytes)
+[PASS] round trip 'kde;1' (TKDE)  (1086 bytes)
+[PASS] round trip 'f3;1' (TF3)  (338 bytes)
+[PASS] round trip 'f12;1' (TF12)  (611 bytes)
+[PASS] round trip 'Spline3;1' (TSpline3)  (opaque parts: TSpline3.fPoly: custom-streamed member kept opaque)
+[PASS] round trip 'Spline5;1' (TSpline5)  (opaque parts: TSpline5.fPoly: custom-streamed member kept opaque)
+[PASS] round trip 'fitresult;1' (TFitResult)  (470 bytes)
+[PASS] round trip 'cutg;1' (TCutG)  (203 bytes)
+[PASS] round trip 'polyline;1' (TPolyLine)  (113 bytes)
+[PASS] round trip 'polymarker;1' (TPolyMarker)  (105 bytes)
+[PASS] round trip 'ellipse;1' (TEllipse)  (100 bytes)
+[PASS] round trip 'arrow;1' (TArrow)  (92 bytes)
+[PASS] round trip 'line;1' (TLine)  (66 bytes)
+[PASS] round trip 'box;1' (TBox)  (76 bytes)
+[PASS] round trip 'marker;1' (TMarker)  (52 bytes)
+[PASS] round trip 'text;1' (TText)  (70 bytes)
+[PASS] round trip 'pie;1' (TPie)  (opaque parts: TPie.fPieSlices: custom-streamed member kept opaque)
+[PASS] round trip 'mystyle;1' (TStyle)  (782 bytes)
+[PASS] round trip 'color;1' (TColor)  (72 bytes)
+[PASS] round trip 'entrylist;1' (TEntryList)  (8167 bytes)
+[PASS] round trip 'eventlist;1' (TEventList)  (65 bytes)
+[PASS] round trip 'vector2;1' (TVector2)  (32 bytes)
+[PASS] round trip 'vector3;1' (TVector3)  (40 bytes)
+[PASS] round trip 'lorentz;1' (TLorentzVector)  (64 bytes)
+[PASS] round trip 'rotation;1' (TRotation)  (88 bytes)
+[PASS] round trip 'math_lorentz;1' (ROOT::Math::LorentzVector<ROOT::Math::PxPyPzE4D<double> >)  (52 bytes)
+[PASS] round trip 'std_vector;1' (vector<double>)  (20 bytes)
+[PASS] round trip 'std_map;1' (map<string,int>)  (16 bytes)
+[PASS] round trip 'ref_target;1' (TObjString)  (27 bytes)
+[PASS] round trip 'tref;1' (TRef)  (12 bytes)
+[PASS] round trip 'ProcessID0;1' (TProcessID)  (70 bytes)
+[PASS] round trip 'trefarray;1' (TRefArray)  (31 bytes)
+[PASS] round trip 'exec;1' (TExec)  (42 bytes)
+[PASS] round trip 'geometry;1' (TGeoManager)  (6256 bytes)
+[PASS] round trip 'roo_dataset;1' (RooDataSet)  (opaque parts: RooRealVar: kept opaque (ValueError: byte count says 645, decoder at 585); RooRefArray: kept opaque (LookupError: no TStreamerInfo and no hand-written codec for)
+[PASS] round trip 'roo_datahist;1' (RooDataHist)  (opaque parts: RooRealVar: kept opaque (ValueError: byte count says 620, decoder at 560); RooRefArray: kept opaque (LookupError: no TStreamerInfo and no hand-written codec for)
+[PASS] round trip 'roo_fitresult;1' (RooFitResult)  (opaque parts: RooFitResult: kept opaque (ValueError: tagged TMatrixTSym<double>: byte count says 2304, decoder at 2280); RooRealVar: kept opaque (ValueError: byte count says )
+[PASS] round trip 'subdir/insub;1' (TObjString)  (26 bytes)
+[PASS] round trip 'workspace;1' (RooWorkspace)  (opaque parts: RooLinkedList: kept opaque (ValueError: read past end of buffer); RooRealVar: kept opaque (ValueError: byte count says 1398, decoder at 1338); RooRealVar: kept )
+[PASS] round trip 'rntuple;1' (ROOT::RNTuple)  (78 bytes)
+[PASS] round trip 'h1c;2' (TH1C)  (543 bytes)
+[PASS] round trip 'h1c;1' (TH1C)  (543 bytes)
+[PASS] round trip 'h1s;2' (TH1S)  (555 bytes)
+[PASS] round trip 'h1s;1' (TH1S)  (555 bytes)
+[PASS] round trip 'h1i;2' (TH1I)  (579 bytes)
+[PASS] round trip 'h1i;1' (TH1I)  (579 bytes)
+[PASS] round trip 'h1f;2' (TH1F)  (579 bytes)
+[PASS] round trip 'h1f;1' (TH1F)  (579 bytes)
+[PASS] round trip 'h1d;2' (TH1D)  (627 bytes)
+[PASS] round trip 'h1d;1' (TH1D)  (627 bytes)
+[PASS] round trip 'h1v;2' (TH1D)  (617 bytes)
+[PASS] round trip 'h1v;1' (TH1D)  (617 bytes)
+[PASS] round trip 'h2f;2' (TH2F)  (765 bytes)
+[PASS] round trip 'h2f;1' (TH2F)  (765 bytes)
+[PASS] round trip 'h2d;2' (TH2D)  (961 bytes)
+[PASS] round trip 'h2d;1' (TH2D)  (961 bytes)
+[PASS] round trip 'h3f;2' (TH3F)  (1099 bytes)
+[PASS] round trip 'h3f;1' (TH3F)  (1099 bytes)
+[PASS] round trip 'h3d;2' (TH3D)  (1599 bytes)
+[PASS] round trip 'h3d;1' (TH3D)  (1599 bytes)
+[PASS] round trip 'prof;2' (TProfile)  (754 bytes)
+[PASS] round trip 'prof;1' (TProfile)  (754 bytes)
+[PASS] round trip 'prof2;2' (TProfile2D)  (1227 bytes)
+[PASS] round trip 'prof2;1' (TProfile2D)  (1227 bytes)
+[PASS] round trip 'prof3;2' (TProfile3D)  (2193 bytes)
+[PASS] round trip 'prof3;1' (TProfile3D)  (2193 bytes)
+[PASS] round trip 'h1f_in_stack;1' (TH1F)  (588 bytes)
+   113/113 keys byte-identical; 103 fully decoded, 10 with opaque parts
+
+== 2. Rewrite into a new file; ROOT compares every object with the original
+[PASS] every rewritten key's uncompressed payload equals the original's  (73/73)
+[PASS] ROOT opens the rewritten file without warnings or recovery
+[PASS] ROOT's re-serialization of every rewritten object equals the original's  (71/71 same (TCanvas, TGeoManager excluded, see NONDETERMINISTIC_IN_ROOT); different: )
+
+== 3. Creating and modifying objects from schemas
+[PASS] ROOT reads the TH1D created from its schema: 4 bins, contents 1 2.5 4, entries 8, xmax 4  (CHECK 4 1 2.5 4 8 4 made_by_codec|renamed_h1f 42 1 )
+[PASS] ROOT reads the modified TH1F: new name and bin 3 = 42  (CHECK 4 1 2.5 4 8 4 made_by_codec|renamed_h1f 42 1)
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_memberwise.py
+== 1. Decoding member-wise collections
+[PASS] all six collections are stored member-wise (version has 0x4000)  (hits:Hit v3, empty:Hit v3, byId:pair<int,Hit> v0+checksum 0x0b5fb752, tags:pair<int,string> v0+checksum 0x24ed66ba, hitList:Hit v3, pair2:Hit v3)
+[PASS] pair<int,Hit> has no TStreamerInfo in the file: version 0 + checksum, layout synthesised
+[PASS] decoded with no opaque parts
+   ROOT : DIGEST hits=3 [10 100 0 0 0 hit0] [11 101 1.5 0.507812 1 hit1] [12 102 3 1.01562 2 hit2] empty=0 byId=2 {2:102 hit2} {7:107 hit7} tags=2 (1 one) (2 two) list=1 <104> arr=1/2 #105 #106 #108
+   codec: DIGEST hits=3 [10 100 0 0 0 hit0] [11 101 1.5 0.507812 1 hit1] [12 102 3 1.01562 2 hit2] empty=0 byId=2 {2:102 hit2} {7:107 hit7} tags=2 (1 one) (2 two) list=1 <104> arr=1/2 #105 #106 #108
+[PASS] codec values equal ROOT's own view of the object
+
+== 2. Byte-identical re-encode
+[PASS] member-wise MwEvent re-encodes byte-identically  (713 bytes)
+
+== 3. Switch every collection to object-wise storage
+[PASS] object-wise encoding differs from member-wise (different byte layout)  (839 vs 713 bytes)
+[PASS] ROOT reads the object-wise rewrite as the same object
+[PASS] codec's object-wise encoding is byte-identical to ROOT's own (SetStreamMemberWise(kFALSE))  (839 vs 839 bytes)
+[PASS] codec reads its object-wise rewrite back: no member-wise flags, same values
+
+== 4. Edit and write member-wise
+   ROOT : DIGEST hits=4 [10 100 0 0 0 hit0] [11 101 1.5 0.507812 1 hit1] [12 102 3 1.01562 2 hit2] [20 999 9.5 2.5 3 new] empty=0 byId=3 {2:102 hit2} {7:107 hit7} {9:999 new} tags=3 (1 one) (2 two) (3 three) list=1 <104> arr=1/2 #105 #106 #108
+[PASS] ROOT reads the edited member-wise object: 4 hits, new map entry 9, tag 'three'
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_collections.py
+== 1. Decoding
+[PASS] decoded with no opaque parts
+   ROOT : DIGEST vb=1011 bits=10000000000000000001 si=1,3,5, ms=a,b,b, us=10,20, um=x:1,y:2, dq=1d1,2d2, vvl=[3v3,][][4v4,5v5,] mvl=7:[6m6,] arr3=7,8,9 sm=300 up=10up ptr=11ptr inl=12inl larr=13l0,14l1 tsa=t0,,t2 d32a=0.25,0.75 l64=-1234567890123 uuid=01234567-89ab-cdef-0123-456789abcdef
+   codec: DIGEST vb=1011 bits=10000000000000000001 si=1,3,5, ms=a,b,b, us=10,20, um=x:1,y:2, dq=1d1,2d2, vvl=[3v3,][][4v4,5v5,] mvl=7:[6m6,] arr3=7,8,9 sm=300 up=10up ptr=11ptr inl=12inl larr=13l0,14l1 tsa=t0,,t2 d32a=0.25,0.75 l64=-1234567890123 uuid=01234567-89ab-cdef-0123-456789abcdef
+[PASS] codec values equal ROOT's own view
+[PASS] std::array<int,3> is stored like int[3] (type 23, length 3); enum class : short as a 32-bit int
+[PASS] bitset<20>: Int32 N then N bytes, one per bit, bit 0 first
+[PASS] map<int,vector<Leaf>>: member-wise, and its vector<Leaf> values are nested member-wise
+
+== 2. Byte-identical re-encode
+[PASS] CollEvent re-encodes byte-identically  (491 bytes)
+
+== 3. Member-wise -> object-wise
+[PASS] object-wise conversion is byte-identical to ROOT's own object-wise output  (487 vs 487 bytes)
+[PASS] ROOT reads the object-wise rewrite as the same object
+
+== 4. Edits
+   ROOT : DIGEST vb=1011 bits=10000000000000100001 si=1,3,5,42, ms=a,b,b, us=10,20, um=x:1,y:2,z:3, dq=1d1,2d2,99new, vvl=[3v3,][][4v4,5v5,] mvl=7:[6m6,] arr3=7,-8,9 sm=2 up=null ptr=11ptr inl=12inl larr=13l0,14l1 tsa=t0,,t2 d32a=0.25,0.75 l64=-1234567890123 uuid=01234567-89ab-cdef-0123-456789abcdef
+[PASS] ROOT reads the edits (new deque Leaf, bit 5, set 42, map z:3, enum 2, null unique_ptr, arr3[1] = -8)
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_codecs.py
+== 1. XXH64 / XXH3-64 against xxhsum
+[PASS] XXH3-64 and XXH64 equal xxhsum for every tested length (all code paths: 0-16, 17-128, 129-240, long)  (267 lengths x 2 algorithms; mismatches [])
+
+== 2. RNTuple checksums (XXH3-64) in a ROOT-written file
+[PASS] anchor checksum = XXH3-64 of the 64 serialized field bytes (after [count][version]), big-endian  (0xf8bb95c883caf4a3)
+[PASS] header envelope checksum = XXH3-64 of the uncompressed envelope bytes before it, little-endian  (325 bytes)
+[PASS] footer envelope checksum  (160 bytes)
+[PASS] footer carries the header envelope's checksum
+[PASS] page-list envelope checksum  (204 bytes, 1 group(s))
+
+== 3. Class checksums recomputed from TStreamerInfo alone (spec §5.5)
+   plain: 185; std::unique_ptr members respelled: ['TF1', 'RooAbsData', 'RooAbsReal', 'RooRealVar']; unexplained: [('THashList', 0), ('TSeqCollection', 0), ('pair<string,vector<int> >', 1)]
+[PASS] every class checksum is reproduced, except pair<> and version-0 (non-persistent) classes  (189 reproduced)
+[PASS] std::unique_ptr<T> members are hashed as 'unique_ptr<T,default_delete<T> >' although the TStreamerInfo says 'T*'  (TF1, RooAbsData, RooAbsReal, RooRealVar)
+
+== 4. Reading ROOT files written with every algorithm
+[PASS] setting 101: every compressed record decodes to ObjLen with magic b'ZL\x08'  (8 records, header fCompress 101, magics [b'ZL\x08'])
+[PASS] setting 207: every compressed record decodes to ObjLen with magic b'XZ\x00'  (8 records, header fCompress 207, magics [b'XZ\x00'])
+[PASS] setting 301: every compressed record decodes to ObjLen with magic b'CS\x08'  (8 records, header fCompress 301, magics [b'CS\x08'])
+[PASS] setting 404: every compressed record decodes to ObjLen with magic b'L4'  (4 records, header fCompress 404, magics [b'L4'], L4 third byte (LZ4 major version) = 1)
+[PASS] setting 505: every compressed record decodes to ObjLen with magic b'ZS\x01'  (8 records, header fCompress 505, magics [b'ZS\x01'])
+[PASS] the TH1F decompresses to identical bytes under all five algorithms  (5 files)
+
+== 5. Writing with every algorithm; ROOT reads the files
+[PASS] setting 101: ROOT reads both objects from the reference-written file  (736 bytes, magics [b'ZL']; ['RESULT 0 0 True True'] [])
+[PASS] setting 109: ROOT reads both objects from the reference-written file  (733 bytes, magics [b'ZL']; ['RESULT 0 0 True True'] [])
+[PASS] setting 207: ROOT reads both objects from the reference-written file  (845 bytes, magics [b'XZ']; ['RESULT 0 0 True True'] [])
+[PASS] setting 404: ROOT reads both objects from the reference-written file  (755 bytes, magics [b'L4']; ['RESULT 0 0 True True'] [])
+[PASS] setting 505: ROOT reads both objects from the reference-written file  (743 bytes, magics [b'ZS']; ['RESULT 0 0 True True'] [])
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ python3 -u verify_ttree.py
+== A. Reading every entry without ROOT
+[PASS] 'tree' (baskets on disk): all 25 entries equal ROOT's dump; TTree object decodes and re-encodes byte-identically
+   ENTRY 2 n=2 arr=2,2.5, d=3 cstr=c2 flag=0 vf=2 sstr=s2 one=-1/2/1/0.507812/2/t2 unsplit=102/t102 tracks=20:5:2:t20,21:5.23438:0:t21, clones=o2_0,o2_1,
+[PASS] 'memtree' (baskets embedded in the TTree object): all 7 entries equal ROOT's dump; TTree object decodes and re-encodes byte-identically
+[PASS] 'manybaskets' (4 baskets per branch): all 35 entries equal ROOT's dump; TTree object decodes and re-encodes byte-identically
+
+== B. Writing a TTree from schemas
+   classes serialized through schemas: ['ROOT::TIOFeatures', 'TAttFill', 'TAttLine', 'TAttMarker', 'TBranch', 'TBranchElement', 'TLeaf', 'TLeafC', 'TLeafD', 'TLeafElement', 'TLeafF', 'TLeafI', 'TLeafO', 'TTree']
+[PASS] ROOT opens the written file without warnings and sees 12 entries
+[PASS] ROOT reads every value of every branch as written  (12 rows)
+[PASS] the reader reads the written tree back
+
+0 failure(s)
+---------------------------------------------------------------- exit status 0
+================================================================ total failed checks: 0
