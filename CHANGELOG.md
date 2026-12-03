@@ -46,6 +46,11 @@ All notable changes, per release.
 
 Reading:
 
+- The object of a key of a class the file does not describe (`MGTRun`,
+  `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
+  rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as
+  its bytes (`Value::Opaque`), with a diagnostic, as a member of one is;
+  `get_dyn` and typed models still refuse it, saying why.
 - A recovered file (unclosed, or truncated) listed its `StreamerInfo`
   record as a key and left its class descriptions unread. As ROOT does, it
   takes them from the last such record, which is no longer a key.

@@ -421,8 +421,8 @@ pub enum Value {
     List(Vec<Value>),
     /// An object.
     Object(Box<DynObject>),
-    /// A member this version cannot decode, kept as its bytes so that it can
-    /// be written back unchanged.
+    /// A member, or the object of a key, this version cannot decode, kept
+    /// as its bytes so that it can be written back unchanged.
     Opaque {
         /// The member's class or type name.
         class: String,

@@ -41,6 +41,8 @@ names = [
     "uproot-issue-172.root",
     "uproot-mc10events.root",
     "uproot-Event.root",
+    # Keys of classes the file does not describe (objects.rs)
+    "uproot-issue-861.root",
     # Written by Geant4's g4tools: a TList v4 of descriptions, trees of
     # ROOT 3's layout (tests/cases/g4tools.toml, update.rs)
     "uproot-from-geant4.root",

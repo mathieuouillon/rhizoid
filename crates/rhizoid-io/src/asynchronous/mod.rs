@@ -617,7 +617,7 @@ impl<S: AsyncSource> AsyncDirectory<S> {
     ///
     /// As [`Directory::get`].
     pub async fn get<T: FromDyn>(&self, path: &str) -> Result<T> {
-        T::from_dyn(&self.get_dyn(path).await?)
+        self.run(|d| d.get::<T>(path)).await
     }
 
     /// Reads an object from its class description; see

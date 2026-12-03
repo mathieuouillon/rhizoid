@@ -459,3 +459,108 @@ mod corrupted {
         }
     }
 }
+
+/// The object of a key of a class the file does not describe is kept as
+/// its bytes, with a diagnostic, as a member of one is: walking a file
+/// does not fail on it. Asked for as an object, it is refused, and says
+/// why.
+#[test]
+fn objects_of_classes_not_described_are_kept_undecoded() {
+    let dir = TempDir::new("undescribed");
+    let path = dir.path("u.root");
+    rhizoid_io::create(&path, |f| f.put("s", &StringObject::new("kept"))).expect("write");
+    // The class renamed where the key names it (its descriptions are
+    // compressed): a class neither the file nor rhizoid describes.
+    let mut bytes = std::fs::read(&path).expect("read");
+    let mut renamed = 0;
+    for i in 0..bytes.len().saturating_sub(10) {
+        if &bytes[i..i + 10] == b"TObjString" {
+            bytes[i] = b'X';
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0);
+    std::fs::write(&path, &bytes).expect("write");
+    let file = File::open(&path).expect("open");
+    let raw = file.root().read_raw("s").expect("raw");
+    match file.get::<Value>("s").expect("kept") {
+        Value::Opaque { class, bytes } => {
+            assert_eq!(class, "XObjString");
+            assert_eq!(bytes, raw);
+        }
+        other => unreachable!("kept as bytes, not {other:?}"),
+    }
+    assert!(
+        file.diagnostics()
+            .iter()
+            .any(|d| d.message().contains("no description of class XObjString")),
+        "{:?}",
+        file.diagnostics()
+    );
+    for e in [
+        file.get_dyn("s").expect_err("not an object"),
+        file.get::<StringObject>("s").expect_err("not a model"),
+    ] {
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert!(
+            e.to_string().contains("no description of class XObjString"),
+            "{e}"
+        );
+    }
+    // Refused, it is not reported as kept.
+    let refused = File::open(&path).expect("open");
+    refused.get_dyn("s").expect_err("not an object");
+    assert!(
+        refused.diagnostics().is_empty(),
+        "{:?}",
+        refused.diagnostics()
+    );
+}
+
+/// A damaged object is refused, not kept as its bytes: only an object
+/// this version cannot decode is.
+#[test]
+fn damaged_objects_of_keys_are_not_kept() {
+    let dir = TempDir::new("damaged");
+    let path = dir.path("d.root");
+    WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create")
+        .scope(|f| f.put("s", &StringObject::new("a string long enough")))
+        .expect("write");
+    // The object's byte count, past the end of its record.
+    let mut bytes = std::fs::read(&path).expect("read");
+    let at = bytes
+        .windows(20)
+        .position(|w| w == b"a string long enough")
+        .expect("the string");
+    // TObjString: byte count (4), version (2), TObject (10), length (1).
+    let count = at - 17;
+    bytes[count..count + 4].copy_from_slice(&0x4000_ffff_u32.to_be_bytes());
+    std::fs::write(&path, &bytes).expect("write");
+    let file = File::open(&path).expect("open");
+    let e = file.get::<Value>("s").expect_err("damaged");
+    assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
+}
+
+/// A class scikit-hep-testdata's `uproot-issue-861.root` (in
+/// `RHIZOID_CORPUS`, else skipped) does not describe,
+/// `CalibrationCoefficient`, is kept as its bytes.
+#[test]
+fn keys_of_undescribed_classes_in_a_real_file_are_kept() {
+    let Some(path) = std::env::var_os("RHIZOID_CORPUS")
+        .map(|d| Path::new(&d).join("uproot-issue-861.root"))
+        .filter(|p| p.exists())
+    else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    match file.get::<Value>("Energy/Calibration_0").expect("kept") {
+        Value::Opaque { class, bytes } => {
+            assert_eq!(class, "CalibrationCoefficient");
+            assert_ne!(bytes, []);
+        }
+        other => unreachable!("kept as bytes, not {other:?}"),
+    }
+}
