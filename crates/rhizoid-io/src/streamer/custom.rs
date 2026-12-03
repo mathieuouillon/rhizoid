@@ -5,6 +5,7 @@
 use core::fmt;
 use core::ops::{Bound, RangeBounds};
 use std::collections::HashMap;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::{Arc, OnceLock};
 
 use crate::core::buffer::RBuffer;
@@ -16,7 +17,8 @@ use super::value::{DynObject, Value};
 
 /// What reads an object of a class: the bytes its `Streamer` wrote, from
 /// their first, to a value.
-pub(crate) type ReadFn = dyn Fn(&mut ObjectReader<'_>) -> Result<Value> + Send + Sync;
+pub(crate) type ReadFn =
+    dyn Fn(&mut ObjectReader<'_>) -> Result<Value> + Send + Sync + RefUnwindSafe + UnwindSafe;
 
 /// Decoders of classes, by name: for classes whose hand-written `Streamer`
 /// writes bytes their description in the file does not describe.
@@ -115,7 +117,12 @@ impl Decoders {
     pub fn register(
         self,
         class: impl Into<String>,
-        read: impl Fn(&mut ObjectReader<'_>) -> Result<Value> + Send + Sync + 'static,
+        read: impl Fn(&mut ObjectReader<'_>) -> Result<Value>
+        + Send
+        + Sync
+        + RefUnwindSafe
+        + UnwindSafe
+        + 'static,
     ) -> Self {
         self.register_versions(class, .., read)
     }
@@ -131,7 +138,12 @@ impl Decoders {
         mut self,
         class: impl Into<String>,
         versions: impl RangeBounds<i16>,
-        read: impl Fn(&mut ObjectReader<'_>) -> Result<Value> + Send + Sync + 'static,
+        read: impl Fn(&mut ObjectReader<'_>) -> Result<Value>
+        + Send
+        + Sync
+        + RefUnwindSafe
+        + UnwindSafe
+        + 'static,
     ) -> Self {
         let entry = Entry {
             versions: (

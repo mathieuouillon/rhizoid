@@ -117,6 +117,15 @@ fn temp(name: &str) -> PathBuf {
     dir.join(name)
 }
 
+/// Options with decoders stay what options were: shared across threads
+/// and safe to unwind through.
+#[test]
+fn options_with_decoders_are_send_sync_and_unwind_safe() {
+    fn check<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    check::<ReadOptions>();
+    check::<Decoders>();
+}
+
 // ---- ROOT's classes, written by ROOT ------------------------------------
 
 #[test]
