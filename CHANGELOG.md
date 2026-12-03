@@ -46,6 +46,9 @@ All notable changes, per release.
 
 Reading:
 
+- A fixed array of objects in the elements of a split `TClonesArray`
+  (Delphes's `Jet.TrimmedP4[5]`, `TLorentzVector[5]`; `TNamed fX[2]`) was
+  refused. It reads, a list of arrays per entry.
 - `ROOT::VecOps::RVec<T>` branches and members, and vectors with an
   allocator of their own (`vector<float,ROOT::Detail::VecOps::RAdoptAllocator<float>>`),
   were kept undecoded. They read as `vector<T>`.

@@ -656,6 +656,67 @@ impl<'s> Decoder<'s> {
         Ok(obj.get(el.name()).cloned().unwrap_or(Value::Null))
     }
 
+    /// A member of each element of a split collection, one after another
+    /// (`TStreamerInfo::ReadBufferClones`). An array of strings, `TObject`s
+    /// or `TNamed`s has one header around those of all the elements
+    /// (`kOffsetL + kTNamed`): an entry of no element has it too.
+    pub(crate) fn member_of_each(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        el: &StreamerElement,
+    ) -> Result<Value> {
+        let (header, member_wise) = match el.kind() {
+            ElementKind::Array {
+                framed: true, item, ..
+            } => {
+                let h = read_header(r)?;
+                // Collections of a class (`std::vector<Hit> fX[2]`),
+                // member by member: their class's version once, then each
+                // collection's size and members (`ReadBufferClones`, kSTL).
+                let items = self.member_wise_items(r, h.version, item)?;
+                (Some(h), items)
+            }
+            _ => (None, None),
+        };
+        // The elements end where the header says, or with the entry.
+        let end = header.as_ref().and_then(|h| h.end);
+        let more = |r: &RBuffer<'_>| end.map_or(r.remaining() > 0, |end| r.position() < end);
+        let mut items = Vec::new();
+        while more(r) {
+            let before = r.remaining();
+            self.spend(r, size_of::<Value>())?;
+            items.push(match (el.kind(), &member_wise) {
+                (ElementKind::Array { len, .. }, Some(class)) => {
+                    let len =
+                        usize::try_from(*len).map_err(|_| Error::malformed("array too long"))?;
+                    let mut slots = Vec::with_capacity(len.min(r.remaining()).min(ROOM));
+                    for _ in 0..len {
+                        self.spend(r, size_of::<Value>())?;
+                        slots.push(self.items(r, class)?);
+                    }
+                    Value::List(slots)
+                }
+                (ElementKind::Array { len, item, .. }, None) => {
+                    self.array(r, el, *len, item, false)?
+                }
+                _ => self.member(r, el)?,
+            });
+            if r.remaining() == before {
+                return Err(Error::malformed("an item of no bytes"));
+            }
+        }
+        if let Some(h) = header {
+            frame::finish(
+                r,
+                h.end,
+                el.type_name(),
+                self.on_mismatch,
+                &mut self.diagnostics,
+            )?;
+        }
+        Ok(Value::List(items))
+    }
+
     fn element(
         &mut self,
         r: &mut RBuffer<'_>,
@@ -1333,6 +1394,31 @@ impl<'s> Decoder<'s> {
         };
         // Process-ID indices, offset by the key's, as ROOT's streamers do.
         Ok(Some(self.offset_pid(obj)))
+    }
+
+    /// What an array of collections holds, when the one header of the
+    /// array says they are streamed member by member: the class of their
+    /// items, whose version follows the header once
+    /// (`TStreamerInfo::ReadBuffer`, kSTL).
+    fn member_wise_items<'t>(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        version: i16,
+        item: &'t ElementKind,
+    ) -> Result<Option<(CppType<'t>, ItemClass)>> {
+        let ElementKind::Stl {
+            container,
+            value_type,
+        } = item
+        else {
+            return Ok(None);
+        };
+        if version & MEMBER_WISE == 0 {
+            return Ok(None);
+        }
+        self.spend(r, value_type.len())?;
+        let t = Template::parse(container, value_type, 0);
+        self.items_class(r, &t, version).map(Some)
     }
 
     /// An array member (`ElementKind::Array`): its items, behind one header

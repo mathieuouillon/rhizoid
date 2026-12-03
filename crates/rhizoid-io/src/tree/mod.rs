@@ -451,6 +451,9 @@ enum Codec {
     /// A member a split object does not split, as the object holds it (an
     /// array of objects, strings or collections).
     Member(Box<streamer::StreamerElement>),
+    /// Such a member of each element of a split collection, one after
+    /// another (Delphes's `Jet::TrimmedP4[5]`, `TLorentzVector[5]`).
+    MemberOfEach(Box<streamer::StreamerElement>),
 }
 
 /// A leaf of a branch: the type of its values.
@@ -2017,6 +2020,7 @@ impl Builder {
                 | Codec::NestedVar { .. }
                 | Codec::Elements { .. }
                 | Codec::Member(_)
+                | Codec::MemberOfEach(_)
                 | Codec::StlIndices,
             )
             | (Interpretation::Objects { .. }, _) => Kind::Objects {
@@ -2364,6 +2368,14 @@ fn unsplit_member(
             },
             Codec::Member(Box::new(el.clone())),
         )),
+        // `TStreamerInfo::ReadBufferClones` streams the member of each
+        // element in turn: the array, each object with its header.
+        (ElementKind::Array { len, .. }, true) => Some((
+            Interpretation::Objects {
+                class: format!("{}[{len}] of each item", el.type_name()),
+            },
+            Codec::MemberOfEach(Box::new(el.clone())),
+        )),
         (ElementKind::Object | ElementKind::ObjectAny, true) => Some((
             Interpretation::Objects {
                 class: format!("{} of each item", el.class_name()),
@@ -2594,6 +2606,7 @@ fn decode_entry(
         }
         Codec::Elements { .. } => Value::List(decoder.rest(&mut reader, item_type(parsed)?)?),
         Codec::Member(el) => decoder.member(&mut reader, el)?,
+        Codec::MemberOfEach(el) => decoder.member_of_each(&mut reader, el)?,
         Codec::StlIndices => {
             let h = streamer::read_header(&mut reader)?;
             let n = reader.read_count("pointers")?;
