@@ -48,7 +48,7 @@ use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
 use crate::ntuple::RNTuple;
-use crate::tree::Tree;
+use crate::tree::{Branch, Tree};
 
 /// Which entries to read: sorted, disjoint runs, built from ranges or entry
 /// lists and combined with [`union`](Self::union),
@@ -673,7 +673,25 @@ impl Readable for Tree {
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         let b = self.branch_or_err(name)?;
-        let expanded = if b.is_group() { b.readable() } else { vec![b] };
+        // A group's members that hold none of the tree's entries are left
+        // out, as from the tree's columns; a branch named that holds none,
+        // or a group all of whose members do, is refused now, not when read.
+        let expanded = if b.is_group() {
+            let all = b.readable();
+            let held: Vec<&Branch> = all
+                .iter()
+                .copied()
+                .filter(|m| !self.holds_none_of(m))
+                .collect();
+            if held.is_empty() && !all.is_empty() {
+                return Err(self.none_held(b));
+            }
+            held
+        } else if self.holds_none_of(b) {
+            return Err(self.none_held(b));
+        } else {
+            vec![b]
+        };
         expanded
             .into_iter()
             .map(|b| {
@@ -1254,7 +1272,9 @@ impl<H: SyncReadable, R: Row> Iterator for Rows<H, R> {
 impl<H: SyncReadable, R: Row> FusedIterator for Rows<H, R> {}
 
 impl Tree {
-    /// A typed reader of a branch; the type is checked here, once.
+    /// A typed reader of a branch; the type is checked here, once. `name`
+    /// is a branch's name, its [`unique_name`](crate::tree::Branch::unique_name)
+    /// or its [`path`](crate::tree::Branch::path) (see [`Tree::find_branch`]).
     ///
     /// # Errors
     ///

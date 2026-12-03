@@ -1,0 +1,34 @@
+# Files written by Geant4's g4tools (scikit-hep-testdata, in
+# `RHIZOID_CORPUS`, else skipped): its own `StreamerInfo` list (a `TList`
+# of version 4) and trees of ROOT 3's layout (`TTree` version 5, counts as
+# doubles). Expected values: uproot's.
+
+[[case]]
+name = "g4tools-histogram"
+file = "uproot-from-geant4.root"
+object = "edep_inner"
+class = "TH1D"
+
+[[case]]
+name = "g4tools-tree-ints"
+file = "uproot-from-geant4.root"
+tree = "HitStrips"
+branch = "Laystrip"
+count = 4808
+sum = 10104476
+
+[[case]]
+name = "g4tools-tree-counters"
+file = "uproot-from-geant4.root"
+tree = "GeneratedTracks"
+branch = "raynum"
+count = 1000
+sum = 500500
+
+[[case]]
+name = "g4tools-tree-doubles"
+file = "uproot-issue-250.root"
+tree = "B4"
+branch = "Eabs"
+count = 1000
+sum = 45619.54913196496

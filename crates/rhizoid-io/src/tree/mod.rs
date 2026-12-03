@@ -77,7 +77,7 @@ struct Inner {
     index: Option<TreeIndex>,
     stats: Stats,
     /// Where each branch is, by name: a path of indices.
-    names: OnceLock<HashMap<String, Vec<usize>>>,
+    names: OnceLock<Names>,
     /// The other files branches keep their baskets in, opened.
     beside: Mutex<HashMap<String, File>>,
 }
@@ -284,9 +284,19 @@ pub struct Branch {
     /// Whether its entries before its first basket hold nothing: of the
     /// branch of a class of a `TBranchSTL`, made at its first object.
     empty_before: bool,
-    /// The name that reads it, when its own is an earlier branch's: the
-    /// member `fBits` of a split item, after its `TObject`'s `fBits`.
+    /// The name that reads it, when its own is an earlier branch's: its
+    /// path, or, when an earlier branch has that too, its class-qualified
+    /// name (the member `fBits` of a split item, after its `TObject`'s).
     unique: Option<String>,
+    /// Its path from the tree: its parents' names and its own, joined by
+    /// `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
+    path: String,
+    /// The indices down to it from the tree.
+    index: Vec<usize>,
+    /// Its id in the tree's key, and that of the branch its `fBranchCount2`
+    /// refers to: the counts of an array of a split collection's items.
+    at: Seen,
+    count2_at: Seen,
 }
 
 impl fmt::Debug for Branch {
@@ -442,6 +452,21 @@ enum Codec {
     /// A `//[fN]` array in each element of a split collection: per element,
     /// a 1-byte flag and the values; the counts are in a sibling branch.
     NestedVar { scalar: Scalar, counts: String },
+    /// A `T* a; //[n]` member of each element of a split collection: one
+    /// header, then each element's objects; the counts are in a sibling
+    /// branch.
+    NestedLoop {
+        element: Box<streamer::StreamerElement>,
+        counts: String,
+    },
+    /// A base of the elements of a split collection: its members, those of
+    /// all the elements of an entry one after the other (member by
+    /// member); how many elements, its collection's branch says.
+    NestedBase {
+        class: String,
+        version: i16,
+        counts: String,
+    },
     /// A collection or a string, a member of each element of a split
     /// collection: a header, but for `TString`s, then those of the elements
     /// back to back.
@@ -452,10 +477,13 @@ enum Codec {
     /// A member a split object does not split, as the object holds it (an
     /// array of objects, strings or collections).
     Member(Box<streamer::StreamerElement>),
+    /// Such a member of each element of a split collection, one after
+    /// another (Delphes's `Jet::TrimmedP4[5]`, `TLorentzVector[5]`).
+    MemberOfEach(Box<streamer::StreamerElement>),
 }
 
 /// A leaf of a branch: the type of its values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Leaf {
     name: String,
     title: String,
@@ -466,13 +494,67 @@ pub struct Leaf {
     /// Objects behind the names of their classes (`fVirtual`).
     named: bool,
     count: Option<String>,
+    refs: LeafRefs,
 }
+
+/// Where a leaf and its count leaf were read in the tree's key, what
+/// `fLeafCount` refers to, which names may not tell; and the branch of the
+/// count leaf so found. Bookkeeping, not part of a leaf's value.
+#[derive(Clone, Default)]
+struct LeafRefs {
+    at: Option<u32>,
+    count_at: Option<u32>,
+    /// The indices down to the branch of the count leaf.
+    count_branch: Option<Vec<usize>>,
+}
+
+impl PartialEq for LeafRefs {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for LeafRefs {}
+
+// The derived output, without `refs`, which is not part of the value.
+#[allow(
+    clippy::missing_fields_in_debug,
+    reason = "`refs` is bookkeeping, not part of the leaf"
+)]
+impl fmt::Debug for Leaf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Leaf")
+            .field("name", &self.name)
+            .field("title", &self.title)
+            .field("class", &self.class)
+            .field("len", &self.len)
+            .field("unsigned", &self.unsigned)
+            .field("is_counter", &self.is_counter)
+            .field("named", &self.named)
+            .field("count", &self.count)
+            .finish()
+    }
+}
+
+/// An object's id in the tree's key, as a reference names it there;
+/// bookkeeping, not part of a leaf's value.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen(Option<u32>);
+
+impl PartialEq for Seen {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Seen {}
 
 impl Leaf {
     fn from_dyn(obj: &DynObject, index: &ObjectIndex<'_>) -> Result<Self> {
-        let count = match obj.get("fLeafCount").and_then(|c| index.resolve(c)) {
-            Some(c) => Some(c.str("fName")?.to_owned()),
-            None => None,
+        // `fLeafCount` is a reference to the counting leaf, read before.
+        let (count, count_at) = match obj.get("fLeafCount").and_then(|c| index.resolve(c)) {
+            Some(c) => (Some(c.str("fName")?.to_owned()), c.id()),
+            None => (None, None),
         };
         Ok(Self {
             name: obj.str("fName")?.to_owned(),
@@ -489,6 +571,11 @@ impl Leaf {
                 .get("fVirtual")
                 .is_some_and(|v| bool::try_from(v).unwrap_or(false)),
             count,
+            refs: LeafRefs {
+                at: obj.id(),
+                count_at,
+                count_branch: None,
+            },
         })
     }
 
@@ -559,7 +646,7 @@ fn i64_array(obj: &DynObject, name: &str) -> Result<Vec<i64>> {
 /// A count that must be there, and not negative.
 fn count(obj: &DynObject, name: &str) -> Result<u64> {
     let v = obj.member(name)?;
-    let i = i64::try_from(v)?;
+    let i = stored::whole(v).ok_or_else(|| v.mismatch("an integer"))?;
     u64::try_from(i).map_err(|_| Error::malformed(format!("negative {name} ({i})")))
 }
 
@@ -617,6 +704,15 @@ impl Branch {
                 codec: Codec::Plain { header: 0 },
                 empty_before: false,
                 unique: None,
+                path: String::new(),
+                index: Vec::new(),
+                at: Seen(obj.id()),
+                // A reference to the branch, read before.
+                count2_at: Seen(
+                    obj.get("fBranchCount2")
+                        .and_then(|c| index.resolve(c))
+                        .and_then(DynObject::id),
+                ),
             })
         };
         build().map_err(|e| e.with_context(Context::Column(name.clone())))
@@ -748,6 +844,7 @@ impl Branch {
 
     /// A member branch (`fID` ≥ 0): one member per entry (`fType` 0, 1, 2),
     /// or the member of every element of a split collection (31, 41).
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of member")]
     fn interpret_member(
         &self,
         e: &ElementInfo,
@@ -760,6 +857,11 @@ impl Branch {
         }
         let fix = |s: Scalar| self.signedness(s);
         Ok(match (el.kind(), in_collection) {
+            // TObject::fBits: a u32, plus a process ID when the object is
+            // referenced, in a split object as in a collection.
+            (ElementKind::Scalar(_), false) if el.type_code() == 15 => {
+                (Interpretation::Primitive(Scalar::U32), Codec::Bits)
+            }
             (ElementKind::Scalar(s), false) => (Interpretation::Primitive(fix(*s)), plain(0)),
             // TObject::fBits in a collection: a u32, plus a process ID when
             // the object is referenced.
@@ -836,6 +938,9 @@ impl Branch {
                     },
                 )
             }
+            (ElementKind::Base { .. } | ElementKind::Loop { .. }, true) => {
+                self.nested_objects(el)?
+            }
             // A collection of enums reads as one of their numbers.
             (ElementKind::Stl { .. } | ElementKind::StdString | ElementKind::TString, true) => (
                 Interpretation::Objects {
@@ -851,6 +956,40 @@ impl Branch {
                     e.kind
                 ));
             }
+        })
+    }
+
+    /// A base, or a loop member (`T* a; //[n]`), of the elements of a
+    /// split collection: their counts are in their collection's branch, or
+    /// in a sibling.
+    fn nested_objects(
+        &self,
+        el: &streamer::StreamerElement,
+    ) -> core::result::Result<(Interpretation, Codec), String> {
+        let parent = self.name.rsplit_once('.').map(|(parent, _)| parent);
+        Ok(match el.kind() {
+            ElementKind::Base { version } => (
+                Interpretation::Objects {
+                    class: format!("{} of each item", el.name()),
+                },
+                Codec::NestedBase {
+                    class: el.name().to_owned(),
+                    version: i16::try_from(*version).unwrap_or(0),
+                    counts: parent
+                        .ok_or_else(|| format!("a base `{}` of no collection", self.name))?
+                        .to_owned(),
+                },
+            ),
+            ElementKind::Loop { count } => (
+                Interpretation::Objects {
+                    class: format!("{}[{count}] of each item", el.type_name()),
+                },
+                Codec::NestedLoop {
+                    element: Box::new(el.clone()),
+                    counts: parent.map_or_else(|| count.clone(), |p| format!("{p}.{count}")),
+                },
+            ),
+            kind => return Err(format!("members of kind {kind:?} of each item")),
         })
     }
 
@@ -949,18 +1088,30 @@ impl Branch {
         })
     }
 
-    /// The branch's name.
+    /// The branch's name, as ROOT stored it: two branches may have it (see
+    /// [`unique_name`](Branch::unique_name)).
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The name that reads it: its own, or, when an earlier branch of the
-    /// tree has that name and it is a member of a class, its parent's, its
-    /// class and its own (`hits.BitsHit::fBits`, after `TObject`'s
-    /// `hits.fBits`). Another branch of an earlier one's name reads as that
-    /// one.
+    /// tree has that name, its [path](Branch::path) (`BLM1/TObject`, after
+    /// `BLM0`'s `TObject`), or, when a sibling has that path too, its
+    /// parent's, its class and its own (`hits.BitsHit::fBits` after
+    /// `TObject`'s `hits.fBits`; `p/C::x` for a member `x` of class `C`
+    /// under `p`), numbered (`b/fX#2`) if that is taken too. A name with
+    /// `/` that is another branch's path gives way to that one. No
+    /// two branches share it; it is what listings, reader columns and
+    /// `Tree`'s `Display` show.
     pub fn unique_name(&self) -> &str {
         self.unique.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Its path from the tree: its parents' names and its own, joined by
+    /// `/`, as uproot names it (`ChannelSet/BLM1/TObject`). A path reads
+    /// it too, when no sibling has its name.
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// The branch's title (its leaf list, `x[n]/F`).
@@ -1035,6 +1186,22 @@ impl Branch {
             .map_err(|why| Error::unsupported(why.clone()))
     }
 
+    /// Whether it holds no entry and no basket (`fEntries` 0, none listed).
+    /// In a tree that has entries, that is a branch switched off
+    /// (`kDoNotProcess`) when the tree was copied, or one added after it was
+    /// filled: ROOT reads nothing of it.
+    pub(crate) fn holds_none(&self) -> bool {
+        self.entries == 0 && self.baskets.is_empty()
+    }
+
+    /// Whether neither it nor any branch in it holds an entry or a basket
+    /// (no entries and no basket, at every level): there is nothing of it
+    /// to read. In a tree that has entries, it was switched off when the
+    /// tree was copied, or added after the tree was filled.
+    pub fn holds_no_entries(&self) -> bool {
+        self.holds_none() && self.branches.iter().all(Self::holds_no_entries)
+    }
+
     pub(crate) fn readable(&self) -> Vec<&Branch> {
         let mut out: Vec<&Branch> = if self.interpretation.is_ok() {
             vec![self]
@@ -1047,11 +1214,8 @@ impl Branch {
         out
     }
 
-    fn with_leaf(&self, leaf: &str) -> Option<&Branch> {
-        if self.leaves.iter().any(|l| l.name == leaf) {
-            return Some(self);
-        }
-        self.branches.iter().find_map(|b| b.with_leaf(leaf))
+    fn has_leaf(&self, leaf: &str) -> bool {
+        self.leaves.iter().any(|l| l.name == leaf)
     }
 }
 
@@ -1084,7 +1248,7 @@ impl Tree {
             b.resolve(&infos);
         }
         let mut said = Vec::new();
-        name_twins(&mut branches, &mut HashSet::new(), &mut said);
+        name_branches(&mut branches, &mut said);
         file.add_diagnostics(said);
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
@@ -1209,14 +1373,16 @@ impl Tree {
             }
         };
         add(branch);
-        if let Codec::NestedVar { counts, .. } = &branch.codec
+        if let Codec::NestedVar { counts, .. }
+        | Codec::NestedLoop { counts, .. }
+        | Codec::NestedBase { counts, .. } = &branch.codec
             && let Some(c) = self.find_branch(counts)
         {
             add(c);
         }
         if matches!(branch.codec, Codec::Plain { header: 0 })
             && let Some(count) = branch.leaves.first().and_then(|l| l.count.as_deref())
-            && let Some(c) = self.inner.branches.iter().find_map(|b| b.with_leaf(count))
+            && let Some(c) = self.counter(branch, count, |b| b.has_leaf(count))
         {
             add(c);
         }
@@ -1248,38 +1414,69 @@ impl Tree {
         &self.inner.branches
     }
 
-    /// Every branch that can be read, at every level, in tree order.
+    /// Every branch that can be read, at every level, in tree order. Of a
+    /// tree that has entries, those that hold none of them
+    /// ([`Tree::holds_none_of`]: switched off when the tree was copied,
+    /// or added after it was filled) are left out: read alone, such a
+    /// branch reads only an empty selection.
     pub fn readable_branches(&self) -> Vec<&Branch> {
         self.inner
             .branches
             .iter()
             .flat_map(Branch::readable)
+            .filter(|b| !self.holds_none_of(b))
             .collect()
     }
 
-    /// A branch by name, searched at every level. Of branches of one name,
-    /// as of a split item's `fBits` and its `TObject`'s, this is the first,
-    /// as in ROOT; [`Branch::unique_name`] names the others that are
-    /// members of a class, and a diagnostic says so.
+    /// A branch by name, searched at every level, or by path, as uproot
+    /// finds it.
+    ///
+    /// - A name without `/` is the first branch of the name found looking
+    ///   among a branch's sub-branches before theirs, top level first (as
+    ///   uproot does, and ROOT's `TTree::GetBranch` of the top level); or
+    ///   the branch whose [`unique_name`](Branch::unique_name) it is
+    ///   (`hits.BitsHit::fBits`).
+    /// - A name with `/` is first a [path](Branch::path), the names from the
+    ///   tree down joined by `/` (`ChannelSet/BLM1/TObject`); then a unique
+    ///   name (`p/C::x`, `b/fX#2`); then, as uproot reads it, names each
+    ///   found within the one before at any depth (`BLM1/TObject`).
+    /// - After a leading `/`, the first name is of the top level alone.
+    ///
+    /// Each branch's unique name finds it, and so does its path, unless two
+    /// siblings share it.
     pub fn find_branch(&self, name: &str) -> Option<&Branch> {
-        // Depth first: the first branch of a name is the one it stands for.
-        fn list(branches: &[Branch], at: &mut Vec<usize>, out: &mut HashMap<String, Vec<usize>>) {
-            for (i, branch) in branches.iter().enumerate() {
-                at.push(i);
-                out.entry(branch.unique_name().to_owned())
-                    .or_insert_with(|| at.clone());
-                list(&branch.branches, at, out);
-                at.pop();
-            }
+        let top = self.inner.branches.as_slice();
+        let names = self.inner.names.get_or_init(|| Names::of(top));
+        let (top_only, name) = match name.strip_prefix('/') {
+            Some(rest) => (true, rest),
+            None => (false, name),
+        };
+        let at = if name.contains('/') {
+            names.paths.get(name).or_else(|| names.unique.get(name))
+        } else if top_only {
+            return top.iter().find(|b| b.name == name);
+        } else {
+            names.unique.get(name)
+        };
+        if let Some(at) = at {
+            return branch_at(top, at);
         }
-        let names = self.inner.names.get_or_init(|| {
-            let mut out = HashMap::new();
-            list(&self.inner.branches, &mut Vec::new(), &mut out);
-            out
-        });
-        let (first, rest) = names.get(name)?.split_first()?;
-        let top = self.inner.branches.get(*first)?;
-        rest.iter().try_fold(top, |b, &i| b.branches.get(i))
+        // As uproot: each name within the one before, at any depth.
+        let mut scope = top;
+        let mut found = None;
+        for (i, piece) in name.split('/').filter(|p| !p.is_empty()).enumerate() {
+            let b = if i == 0 && top_only {
+                scope.iter().find(|b| b.name == piece)?
+            } else {
+                lookup_order(scope)
+                    .iter()
+                    .filter_map(|at| branch_at(scope, at))
+                    .find(|b| b.name == piece)?
+            };
+            scope = &b.branches;
+            found = Some(b);
+        }
+        found
     }
 
     /// The entry ranges of the clusters: reading whole clusters reads whole
@@ -1297,6 +1494,17 @@ impl Tree {
             bytes_read: s.bytes_read.load(Ordering::Relaxed),
             bytes_decompressed: s.bytes_decompressed.load(Ordering::Relaxed),
         }
+    }
+
+    /// The branch of the leaf `count` that counts `reading`'s leaves (see
+    /// [`counter_of`]).
+    pub(crate) fn counter(
+        &self,
+        reading: &Branch,
+        count: &str,
+        holds: impl Fn(&Branch) -> bool,
+    ) -> Option<&Branch> {
+        counter_of(&self.inner.branches, reading, count, &holds)
     }
 
     pub(crate) fn branch_or_err(&self, name: &str) -> Result<&Branch> {
@@ -1321,12 +1529,18 @@ impl Tree {
     }
 
     /// Reads a branch over a selection of entries (`..`, `0..1000`, an
-    /// [`EntrySelection`]), without naming its type.
+    /// [`EntrySelection`]), without naming its type. `name` is a branch's
+    /// name, its [`unique_name`](Branch::unique_name) or its
+    /// [`path`](Branch::path) (see [`Tree::find_branch`]).
     ///
     /// # Errors
     ///
     /// As [`Tree::column`], plus `InvalidInput` for a selection outside the
-    /// branch, and read, decompression and format errors.
+    /// branch, and read, decompression and format errors. A branch that
+    /// holds none of its tree's entries ([`Tree::holds_none_of`]:
+    /// switched off when the tree was copied, or added after it was filled)
+    /// reads only an empty selection; in a split object or collection read
+    /// whole, its member is left out of the objects, with a diagnostic.
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let branch = self.branch_or_err(name)?;
         let runs = self.runs(branch, &selection.into())?;
@@ -1353,10 +1567,46 @@ impl Tree {
         branch: &Branch,
         selection: &EntrySelection,
     ) -> Result<Vec<Range<u64>>> {
-        selection.resolve(branch.entries).map_err(|e| {
-            e.with_context(Context::Column(branch.name.clone()))
+        let context = |e: Error| {
+            e.with_context(Context::Column(branch.unique_name().to_owned()))
                 .with_context(Context::Key(self.inner.path.clone()))
-        })
+        };
+        let resolved = selection.resolve(branch.entries);
+        if resolved.is_ok() || !self.holds_none_of(branch) {
+            return resolved.map_err(context);
+        }
+        // Of the tree's entries, which the branch does not have (`..` of it
+        // is none): only an empty selection (`5..` of 5) reads, and any
+        // other says why not.
+        let runs = selection.resolve(self.len()).map_err(context)?;
+        if runs.iter().any(|r| r.start < r.end) {
+            return Err(self.none_held(branch));
+        }
+        Ok(Vec::new())
+    }
+
+    /// Whether a branch holds none of the tree's entries, of which it has
+    /// some: no entry and no basket ([`Branch::holds_no_entries`]), as a
+    /// branch switched off (`kDoNotProcess`) when the tree was copied, or
+    /// one added after the tree was filled. ROOT reads nothing of it.
+    /// [`Tree::readable_branches`] and readers leave such branches out;
+    /// [`Tree::read`] reads only an empty selection of one, and leaves it
+    /// out of the objects it is a member of. Of a tree of no entries, no
+    /// branch is such.
+    pub fn holds_none_of(&self, branch: &Branch) -> bool {
+        branch.holds_none() && !self.is_empty()
+    }
+
+    /// The error for entries of a branch that holds none of the tree's: one
+    /// for every way of reading it.
+    pub(crate) fn none_held(&self, branch: &Branch) -> Error {
+        Error::invalid_input(format!(
+            "the branch holds none of the tree's {} entries (switched off when the tree \
+             was copied, or added after it was filled); only an empty selection can be read",
+            self.len()
+        ))
+        .with_context(Context::Column(branch.unique_name().to_owned()))
+        .with_context(Context::Key(self.inner.path.clone()))
     }
 
     /// Empty entries before a branch's first basket: nothing read bears
@@ -1375,6 +1625,18 @@ impl Tree {
     /// Reads the entries of `runs` (sorted, disjoint, within the branch):
     /// only the baskets some run touches are fetched.
     pub(crate) fn read_runs(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        if self.holds_none_of(branch) && runs.iter().any(|r| r.start < r.end) {
+            return Err(self.none_held(branch));
+        }
+        // Nothing to decode: a branch of no entries reads as empty, whether
+        // or not its type can be read (as uproot reads KM3NeT's empty
+        // `JDAQSuperFrame.buffer`, of a class with a hand-written streamer).
+        if branch.holds_no_entries()
+            && runs.iter().all(Range::is_empty)
+            && branch.interpretation.is_err()
+        {
+            return Ok(Column::Objects(Vec::new()));
+        }
         if branch.class == "TBranchSTL" {
             return self.read_stl(branch, runs);
         }
@@ -1412,7 +1674,6 @@ impl Tree {
         runs: &[Range<u64>],
         lists: Option<Lists>,
     ) -> Result<Column> {
-        let total = branch.entries;
         let interp = branch.interpretation()?.clone();
         let read = || -> Result<Column> {
             let wanted = runs.iter().fold(0_usize, |n, r| {
@@ -1429,7 +1690,7 @@ impl Tree {
                 let missing = if first.start < held.start {
                     Some(first.start..held.start)
                 } else if last.end > held.end {
-                    Some(held.end..total)
+                    Some(held.end..last.end)
                 } else {
                     None
                 };
@@ -1455,11 +1716,13 @@ impl Tree {
                 } else {
                     self.file.streamer_set()?
                 },
+                decoders: self.file.decoders(),
                 on_mismatch: self.file.on_mismatch(),
                 diagnostics: Vec::new(),
                 counts: VecDeque::new(),
                 outside: HashMap::new(),
                 left: self.file.read_budget(),
+                names: HashSet::new(),
             };
             self.counts_for(branch, runs, &mut cx)?;
             let mut out = Builder::new(&interp, &branch.codec, cx);
@@ -1508,7 +1771,7 @@ impl Tree {
             Ok(column)
         };
         read().map_err(|e| {
-            e.with_context(Context::Column(branch.name.clone()))
+            e.with_context(Context::Column(branch.unique_name().to_owned()))
                 .with_context(Context::Key(self.inner.path.clone()))
         })
     }
@@ -1516,7 +1779,10 @@ impl Tree {
     /// What counts a branch's values that other branches hold, over `runs`.
     fn counts_for(&self, branch: &Branch, runs: &[Range<u64>], cx: &mut DecodeCx) -> Result<()> {
         match &branch.codec {
-            Codec::NestedVar { counts, .. } => cx.counts = self.element_counts(counts, runs)?,
+            Codec::NestedVar { counts, .. } | Codec::NestedLoop { counts, .. } => {
+                cx.counts = self.element_counts(counts, runs)?;
+            }
+            Codec::NestedBase { counts, .. } => cx.counts = self.entry_counts(counts, runs)?,
             Codec::LeafList(fields) => {
                 for f in fields {
                     if let LeafField::Outside { counter, .. } = f
@@ -1556,32 +1822,25 @@ impl Tree {
         Ok(())
     }
 
-    /// What leaf `name` holds over `runs`, as counts: the first leaf of the
-    /// name in the tree, as ROOT finds it, of a branch other than `reading`
-    /// whose own leaves are not counted from outside. `None` if there is
-    /// none.
+    /// What leaf `name` holds over `runs`, as counts: the leaf that counts
+    /// `reading`'s (see [`Tree::counter`]), of a branch other than
+    /// `reading` whose own leaves are not counted from outside. `None` if
+    /// there is none.
     fn leaf_counts(
         &self,
         reading: &Branch,
         name: &str,
         runs: &[Range<u64>],
     ) -> Result<Option<VecDeque<usize>>> {
-        fn find<'b>(branches: &'b [Branch], reading: &Branch, name: &str) -> Option<&'b Branch> {
-            branches.iter().find_map(|b| {
-                let counted_outside = matches!(&b.codec, Codec::LeafList(fields)
-                    if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })));
-                let holds = !core::ptr::eq(b, reading)
-                    && !counted_outside
-                    && b.leaves.iter().any(|l| l.name == name);
-                if holds {
-                    Some(b)
-                } else {
-                    find(&b.branches, reading, name)
-                }
-            })
-        }
+        let holds = |b: &Branch| {
+            let counted_outside = matches!(&b.codec, Codec::LeafList(fields)
+                if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })));
+            !core::ptr::eq(b, reading)
+                && !counted_outside
+                && b.leaves.iter().any(|l| l.name == name)
+        };
         let bad = || Error::malformed(format!("bad count in `{name}`"));
-        let Some(owner) = find(self.branches(), reading, name) else {
+        let Some(owner) = self.counter(reading, name, holds) else {
             return Ok(None);
         };
         let count = |v: Option<i64>| v.and_then(|n| usize::try_from(n).ok()).ok_or_else(bad);
@@ -1601,6 +1860,27 @@ impl Tree {
                 .collect::<Result<_>>()?,
             _ => return Err(bad()),
         }))
+    }
+
+    /// How many elements the split collection of branch `name` has in
+    /// each entry over `runs`, each alone.
+    fn entry_counts(&self, name: &str, runs: &[Range<u64>]) -> Result<VecDeque<Vec<usize>>> {
+        let branch = self
+            .find_branch(name)
+            .ok_or_else(|| Error::malformed(format!("no count branch `{name}`")))?;
+        let Column::Values(values) = self.read_runs(branch, runs)? else {
+            return Err(Error::malformed(format!("`{name}` holds no counts")));
+        };
+        (0..values.len())
+            .map(|i| {
+                values
+                    .get(i)
+                    .and_then(|v| v.as_i64())
+                    .and_then(|n| usize::try_from(n).ok())
+                    .map(|n| vec![n])
+                    .ok_or_else(|| Error::malformed(format!("bad count in `{name}`")))
+            })
+            .collect()
     }
 
     /// The per-element counts of a split collection, entry by entry, from
@@ -1640,7 +1920,7 @@ impl Tree {
         match &branch.file_name {
             Some(name) => self
                 .beside(name)
-                .context(Context::Column(branch.name.clone())),
+                .context(Context::Column(branch.unique_name().to_owned())),
             None => Ok(self.file.clone()),
         }
     }
@@ -1799,11 +2079,10 @@ impl Tree {
             return Ok(());
         };
         let counter = self
-            .inner
-            .branches
-            .iter()
-            .find_map(|b| b.with_leaf(count))
-            .ok_or_else(|| Error::malformed(format!("no branch holds the counter leaf {count}")))?;
+            .counter(branch, count, |b| b.has_leaf(count))
+            .ok_or_else(|| {
+                Error::malformed(format!("no branch holds the counter leaf `{count}`"))
+            })?;
         let Column::Values(counts) = self.read_runs(counter, core::slice::from_ref(entries))?
         else {
             return Err(Error::malformed(format!(
@@ -1861,6 +2140,8 @@ impl Tree {
 /// What a branch read needs to decode objects.
 struct DecodeCx {
     set: Arc<StreamerSet>,
+    /// The decoders the reader registered.
+    decoders: Arc<streamer::Decoders>,
     on_mismatch: OnMismatch,
     diagnostics: Vec<Diagnostic>,
     /// Per-element counts for `Codec::NestedVar`, one entry at a time.
@@ -1870,6 +2151,9 @@ struct DecodeCx {
     outside: HashMap<String, VecDeque<usize>>,
     /// The bytes the read may still decode to.
     left: u64,
+    /// The names of classes and members, shared by the objects of all the
+    /// entries.
+    names: HashSet<Arc<str>>,
 }
 
 impl DecodeCx {
@@ -1897,7 +2181,7 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
         "vector" | "list" | "forward_list" | "deque" | "set" | "multiset" | "unordered_set"
         | "unordered_multiset",
         item,
-    )) = streamer::split_template(t)
+    )) = streamer::split_template(t).map(|(c, args)| streamer::sequence_of(c, args))
         && let Some(scalar) = Scalar::from_type_name(item)
     {
         return (
@@ -2020,8 +2304,11 @@ impl Builder {
                 | Codec::Members { .. }
                 | Codec::LeafList(_)
                 | Codec::NestedVar { .. }
+                | Codec::NestedLoop { .. }
+                | Codec::NestedBase { .. }
                 | Codec::Elements { .. }
                 | Codec::Member(_)
+                | Codec::MemberOfEach(_)
                 | Codec::StlIndices,
             )
             | (Interpretation::Objects { .. }, _) => Kind::Objects {
@@ -2109,6 +2396,7 @@ impl Builder {
             Kind::Jagged {
                 offsets, values, ..
             } if self.bits => push_bits(basket, lo..hi, offsets, values),
+            Kind::Values { values, .. } if self.bits => push_bit_values(basket, lo..hi, values),
             Kind::Values {
                 scalar,
                 len,
@@ -2354,6 +2642,46 @@ fn push_bits(
     Builder::append(values, Scalars::U32(out))
 }
 
+/// `TObject::fBits` of an object, an entry each: `u32`, then a `u16`
+/// process ID when `kIsReferenced` is set. Without entry offsets, entries
+/// are 4 or 6 bytes: they are walked from the basket's first.
+fn push_bit_values(
+    basket: &basket::Basket,
+    entries: Range<usize>,
+    values: &mut Option<Scalars>,
+) -> Result<()> {
+    let read = |r: &mut RBuffer<'_>| -> Result<u32> {
+        let bits = r.read_u32()?;
+        if bits & 0x10 != 0 {
+            r.skip(2)?;
+        }
+        Ok(bits)
+    };
+    // Each entry takes four bytes at least.
+    let mut out = Vec::with_capacity(entries.len().min(basket.data.len() / 4));
+    if basket.offsets.is_some() {
+        for e in entries {
+            let mut r = RBuffer::new(basket.entry(e)?, 0);
+            out.push(read(&mut r)?);
+            if r.remaining() != 0 {
+                return Err(Error::malformed(format!(
+                    "{} bytes left after the fBits of entry {e}",
+                    r.remaining()
+                )));
+            }
+        }
+    } else {
+        let mut r = RBuffer::new(&basket.data, 0);
+        for e in 0..entries.end {
+            let bits = read(&mut r)?;
+            if e >= entries.start {
+                out.push(bits);
+            }
+        }
+    }
+    Builder::append(values, Scalars::U32(out))
+}
+
 /// How a member that ROOT does not split reads: in each element of a split
 /// collection, an object, each with its header, or a pointer, each behind a
 /// class tag (null ones too); in a split object, an array of objects,
@@ -2368,6 +2696,14 @@ fn unsplit_member(
                 class: el.type_name().to_owned(),
             },
             Codec::Member(Box::new(el.clone())),
+        )),
+        // `TStreamerInfo::ReadBufferClones` streams the member of each
+        // element in turn: the array, each object with its header.
+        (ElementKind::Array { len, .. }, true) => Some((
+            Interpretation::Objects {
+                class: format!("{}[{len}] of each item", el.type_name()),
+            },
+            Codec::MemberOfEach(Box::new(el.clone())),
         )),
         (ElementKind::Object | ElementKind::ObjectAny, true) => Some((
             Interpretation::Objects {
@@ -2531,7 +2867,10 @@ fn decode_entry(
     let bytes = basket.entry(e)?;
     let origin = basket.entry_origin(e)?;
     let mut reader = RBuffer::new(bytes, origin);
-    let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch).within(cx.left);
+    let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch)
+        .decoders(&cx.decoders)
+        .within(cx.left)
+        .sharing_names(&mut cx.names);
     // Some writers store nothing for a member (an empty entry).
     if bytes.is_empty()
         && matches!(
@@ -2544,7 +2883,7 @@ fn decode_entry(
     let value = match codec {
         // The entry's object is mapped first, as a key's is: pointers back
         // to it refer to it.
-        Codec::Object(class) => Value::Object(Box::new(decoder.own_object(&mut reader, class)?)),
+        Codec::Object(class) => decoder.own_whole(&mut reader, class)?,
         Codec::Streamed { class, named } => {
             let class = if *named {
                 let n = usize::from(reader.read_u8()?);
@@ -2558,7 +2897,7 @@ fn decode_entry(
             } else {
                 Cow::Borrowed(class.as_str())
             };
-            Value::Object(Box::new(decoder.own_object(&mut reader, &class)?))
+            decoder.own_whole(&mut reader, &class)?
         }
         Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
         Codec::Pointer => {
@@ -2567,21 +2906,7 @@ fn decode_entry(
         }
         // A collection of a class the file does not describe says so in its
         // header; other objects are their members.
-        Codec::Members { class, version } => {
-            match decoder.undescribed_collection(&mut reader, class)? {
-                Some(items) => items,
-                // A class of a template that is not described: kept
-                // undecoded, behind its first header, as a collection is.
-                None if !decoder.describes(class) && streamer::split_template(class).is_some() => {
-                    decoder.value_of(&mut reader, &streamer::CppType::parse(class), true)?
-                }
-                None => Value::Object(Box::new(decoder.own_members(
-                    &mut reader,
-                    class,
-                    *version,
-                )?)),
-            }
-        }
+        Codec::Members { class, version } => members(&mut decoder, &mut reader, class, *version)?,
         Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields, &mut cx.outside)?,
         Codec::NestedVar { scalar, .. } => {
             let counts = cx
@@ -2601,8 +2926,17 @@ fn decode_entry(
             }
             Value::List(arrays)
         }
+        Codec::NestedBase { .. } | Codec::NestedLoop { .. } => nested_objects(
+            codec,
+            &mut reader,
+            &mut decoder,
+            &mut cx.counts,
+            cx.on_mismatch,
+            &mut cx.diagnostics,
+        )?,
         Codec::Elements { .. } => Value::List(decoder.rest(&mut reader, item_type(parsed)?)?),
         Codec::Member(el) => decoder.member(&mut reader, el)?,
+        Codec::MemberOfEach(el) => decoder.member_of_each(&mut reader, el)?,
         Codec::StlIndices => {
             let h = streamer::read_header(&mut reader)?;
             let n = reader.read_count("pointers")?;
@@ -2634,6 +2968,77 @@ fn decode_entry(
     cx.diagnostics
         .extend(decoder.into_diagnostics().into_iter().take(room));
     Ok(value)
+}
+
+/// An object of `class` stored as its members (`Codec::Members`), without
+/// a header: the file says its class is streamed as described, so decoders
+/// are not asked. The items of a collection its header says it is, or its
+/// members.
+fn members(
+    decoder: &mut Decoder<'_>,
+    reader: &mut RBuffer<'_>,
+    class: &str,
+    version: i16,
+) -> Result<Value> {
+    Ok(match decoder.undescribed_collection(reader, class)? {
+        Some(items) => items,
+        // A class of a template that is not described: kept undecoded,
+        // behind its first header, as a collection is.
+        None if !decoder.describes(class) && streamer::split_template(class).is_some() => {
+            decoder.value_of(reader, &streamer::CppType::parse(class), true)?
+        }
+        // The entry's object is mapped first.
+        None => Value::Object(Box::new(decoder.own_members(reader, class, version)?)),
+    })
+}
+
+/// The bases, or the loop members, of the elements of a split collection in
+/// one entry (`Codec::NestedBase`, `Codec::NestedLoop`).
+fn nested_objects(
+    codec: &Codec,
+    reader: &mut RBuffer<'_>,
+    decoder: &mut Decoder<'_>,
+    counts: &mut VecDeque<Vec<usize>>,
+    on_mismatch: OnMismatch,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Value> {
+    let counts = counts
+        .pop_front()
+        .ok_or_else(|| Error::malformed("fewer count entries than entries"))?;
+    match codec {
+        // All their members, member by member.
+        Codec::NestedBase { class, version, .. } => {
+            let n = counts.first().copied().unwrap_or(0);
+            let objects = decoder.member_wise_objects(reader, class, *version, n)?;
+            Ok(Value::List(
+                objects
+                    .into_iter()
+                    .map(|o| Value::Object(Box::new(o)))
+                    .collect(),
+            ))
+        }
+        // One header, then each element's objects; of no elements, nothing
+        // is written, not even the header.
+        Codec::NestedLoop { element, .. } => {
+            if reader.remaining() == 0 {
+                if counts.iter().any(|&n| n > 0) {
+                    return Err(Error::malformed(format!(
+                        "no bytes for the objects of {}, which its counts say there are",
+                        element.name()
+                    )));
+                }
+                return Ok(Value::List(vec![Value::List(Vec::new()); counts.len()]));
+            }
+            let h = streamer::read_header(reader)?;
+            let mut lists = Vec::with_capacity(counts.len());
+            for n in counts {
+                lists.push(Value::List(decoder.loop_items(reader, element, n)?));
+            }
+            streamer::finish(reader, h.end, element.name(), on_mismatch, diagnostics)?;
+            Ok(Value::List(lists))
+        }
+        _ => Err(Error::malformed("objects of each item of another codec")),
+    }
 }
 
 /// A column with `n` entries of nothing before its own: no values, an
@@ -2675,12 +3080,29 @@ fn empty_first(column: Column, n: usize) -> Result<Column> {
 /// The baskets of a branch of so many entries: those on disk, then those
 /// the tree object holds.
 fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
-    let written = usize::try_from(count(obj, "fWriteBasket")?).unwrap_or(usize::MAX);
     let (bytes, starts, seeks) = (
         i64_array(obj, "fBasketBytes")?,
         i64_array(obj, "fBasketEntry")?,
         i64_array(obj, "fBasketSeek")?,
     );
+    let start_of = |i: usize| starts.get(i).and_then(|&x| u64::try_from(x).ok());
+    // Those on disk are the first `fWriteBasket`, up to the first with no
+    // position: a tree kept in memory and saved whole has its baskets, all
+    // of them, in the tree object (uproot's `_num_normal_baskets`).
+    let written = usize::try_from(count(obj, "fWriteBasket")?)
+        .unwrap_or(usize::MAX)
+        .min(seeks.iter().position(|&s| s == 0).unwrap_or(usize::MAX));
+    // The tree object's baskets, by basket number, empty slots included:
+    // `TBranch::GetBasket` takes `fBaskets.UncheckedAt(n)`, the n-th slot
+    // whatever the array's lower bound.
+    let kept: Vec<(usize, &[u8])> = stored::items(obj, "fBaskets")
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, item)| match item {
+            Value::Opaque { class, bytes } if class == "TBasket" => Some((slot, bytes.as_slice())),
+            _ => None,
+        })
+        .collect();
     let mut baskets = Vec::with_capacity(written.min(bytes.len()));
     for i in 0..written {
         let field = |v: &[i64], what: &str| -> Result<u64> {
@@ -2690,17 +3112,14 @@ fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
         };
         let first = field(&starts, "first entry")?;
         let end = if i + 1 < written {
-            starts
-                .get(i + 1)
-                .and_then(|&x| u64::try_from(x).ok())
-                .ok_or_else(|| Error::malformed("basket entry table is too short"))?
+            start_of(i + 1).ok_or_else(|| Error::malformed("basket entry table is too short"))?
         } else {
-            // Where the next one starts, which the tree object holds
-            // if the tree was saved before it was written.
-            starts
-                .get(written)
-                .and_then(|&x| u64::try_from(x).ok())
-                .filter(|&next| next > first && next <= entries)
+            // Where the next one starts, which the tree object holds if the
+            // tree was saved before it was written: where this one does, if
+            // it holds no entry (a key alone) and the next is there.
+            let next_kept = kept.iter().any(|&(slot, _)| slot == written);
+            start_of(written)
+                .filter(|&next| (next > first || (next == first && next_kept)) && next <= entries)
                 .unwrap_or(entries)
         };
         if end < first || end > entries {
@@ -2717,22 +3136,38 @@ fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
             entries: first..end,
         });
     }
-    // Baskets not yet written when the tree was saved live in the
-    // tree object; they hold the entries after the written ones.
+    // Those of the tree object after the ones on disk, each from where
+    // `fBasketEntry` says it starts (or where the one before ends, if it
+    // says nothing of it, or less). One that starts at or past the last
+    // entry is not decoded: some writers leave baskets there that do not
+    // (uproot-issue413), and it holds none of them. One that starts after
+    // the one before ends would leave entries in no basket.
     let mut covered = baskets.last().map_or(0, |b| b.entries.end);
-    for item in stored::items(obj, "fBaskets") {
-        if let Value::Opaque { class, bytes } = item
-            && class == "TBasket"
-        {
-            let b = basket::decode_embedded(bytes)?;
-            let n = u64::try_from(b.entries).unwrap_or(0);
-            if n > 0 {
-                baskets.push(BasketRef {
-                    loc: Loc::Embedded(Arc::new(b)),
-                    entries: covered..covered + n,
-                });
-                covered += n;
+    for &(slot, bytes) in kept.iter().filter(|&&(slot, _)| slot >= written) {
+        let first = start_of(slot).filter(|&s| s >= covered).unwrap_or(covered);
+        if first >= entries {
+            continue;
+        }
+        if first > covered {
+            return Err(Error::malformed(format!(
+                "basket {slot}, kept in the tree object, starts at entry {first}: entries \
+                 {covered}..{first} are in no basket"
+            )));
+        }
+        let b = basket::decode_embedded(bytes)?;
+        let n = u64::try_from(b.entries).unwrap_or(0);
+        if n > 0 {
+            let end = first.saturating_add(n);
+            if end > entries {
+                return Err(Error::malformed(format!(
+                    "basket {slot} holds entries {first}..{end} of {entries}"
+                )));
             }
+            baskets.push(BasketRef {
+                loc: Loc::Embedded(Arc::new(b)),
+                entries: first..end,
+            });
+            covered = end;
         }
     }
     Ok(baskets)
@@ -2827,29 +3262,276 @@ pub(crate) fn fuzz_basket(data: &[u8]) {
     let _ = basket::decode_embedded(data);
 }
 
-/// Gives a name of its own to each branch whose name an earlier one has,
-/// depth first: its parent's, the class that declares it and its own. Says
-/// so, of each, in `said`.
-fn name_twins(branches: &mut [Branch], seen: &mut HashSet<String>, said: &mut Vec<Diagnostic>) {
-    for b in branches {
-        if !seen.insert(b.name.clone())
-            && let Some(e) = &b.element
-            && !e.class_name.is_empty()
-            && let Some((parent, member)) = b.name.rsplit_once('.')
-        {
-            let unique = format!("{parent}.{}::{member}", e.class_name);
+/// Where each branch is (the indices down to it), in the order a name is
+/// looked up in: a branch's sub-branches, then theirs, each in turn, as
+/// uproot's `_get_recursive` does; of the top level first, as ROOT's
+/// `TTree::GetBranch` does.
+fn lookup_order(branches: &[Branch]) -> Vec<Vec<usize>> {
+    fn visit(branches: &[Branch], at: &[usize], out: &mut Vec<Vec<usize>>) {
+        let here = |i: usize| [at, &[i]].concat();
+        out.extend((0..branches.len()).map(here));
+        for (i, b) in branches.iter().enumerate() {
+            visit(&b.branches, &here(i), out);
+        }
+    }
+    let mut out = Vec::new();
+    visit(branches, &[], &mut out);
+    out
+}
+
+/// The branch at `at`.
+fn branch_at<'b>(branches: &'b [Branch], at: &[usize]) -> Option<&'b Branch> {
+    let (first, rest) = at.split_first()?;
+    rest.iter()
+        .try_fold(branches.get(*first)?, |b, &i| b.branches.get(i))
+}
+
+/// How many numbered names to try: one of as many as there are names, and
+/// two more, is free.
+fn numbers(paths: usize, taken: usize) -> usize {
+    paths + taken + 2
+}
+
+/// Where each branch is, by its unique name and by its path: of a path two
+/// siblings share, the first; a branch named as another's path (`b/fX`)
+/// gives way to it.
+#[derive(Debug, Default)]
+struct Names {
+    unique: HashMap<String, Vec<usize>>,
+    paths: HashMap<String, Vec<usize>>,
+}
+
+impl Names {
+    fn of(branches: &[Branch]) -> Self {
+        let order = lookup_order(branches);
+        let mut out = Self::default();
+        for at in &order {
+            if let Some(b) = branch_at(branches, at) {
+                out.unique
+                    .entry(b.unique_name().to_owned())
+                    .or_insert_with(|| at.clone());
+            }
+        }
+        // Paths of names with `/` last: those of names without come first.
+        for slash in [false, true] {
+            for at in &order {
+                if let Some(b) = branch_at(branches, at)
+                    && slashed(branches, at) == slash
+                {
+                    out.paths
+                        .entry(b.path.clone())
+                        .or_insert_with(|| at.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether the branch at `at`, or one above it, has a name with `/`.
+fn slashed(branches: &[Branch], at: &[usize]) -> bool {
+    (1..=at.len()).any(|n| branch_at(branches, &at[..n]).is_some_and(|b| b.name.contains('/')))
+}
+
+/// The branch at `at`, to change.
+fn branch_at_mut<'b>(branches: &'b mut [Branch], at: &[usize]) -> Option<&'b mut Branch> {
+    let (first, rest) = at.split_first()?;
+    rest.iter()
+        .try_fold(branches.get_mut(*first)?, |b, &i| b.branches.get_mut(i))
+}
+
+/// Gives each branch its path, then a name of its own to each whose name
+/// an earlier one has, in lookup order: its path, as uproot names it, or,
+/// when another branch has that path too (siblings of one name), its
+/// parent's, the class that declares it and its own. Says so, of the
+/// latter, in `said`. Points the counts of each array of a split item at
+/// its sibling.
+fn name_branches(branches: &mut [Branch], said: &mut Vec<Diagnostic>) {
+    fn paths(branches: &mut [Branch], parent: &str, out: &mut HashMap<String, usize>) {
+        for b in branches {
+            b.path = if parent.is_empty() {
+                b.name.clone()
+            } else {
+                format!("{parent}/{}", b.name)
+            };
+            *out.entry(b.path.clone()).or_default() += 1;
+            let path = b.path.clone();
+            paths(&mut b.branches, &path, out);
+        }
+    }
+    let mut all = HashMap::new();
+    paths(branches, "", &mut all);
+    let mut seen = HashSet::new();
+    for at in lookup_order(branches) {
+        let Some(b) = branch_at_mut(branches, &at) else {
+            continue;
+        };
+        // A name with a `/` that is another branch's path is that one's
+        // (`b/fX` under `x`, or at the top level beside `b`'s `fX`).
+        let others = all.get(&b.name).copied().unwrap_or(0) - usize::from(b.path == b.name);
+        if !(b.name.contains('/') && others > 0) && seen.insert(b.name.clone()) {
+            continue;
+        }
+        // A path is free unless a sibling has it too, or a branch has it as
+        // its name.
+        let unique = if all.get(&b.path) == Some(&1) && !seen.contains(&b.path) {
+            b.path.clone()
+        } else {
+            let class = b.element.as_ref().map_or("", |e| e.class_name.as_str());
+            let parent = b.path.rsplit_once('/').map_or("", |(p, _)| p);
+            let base = match b.name.rsplit_once('.') {
+                Some((within, member)) if !class.is_empty() => {
+                    format!("{within}.{class}::{member}")
+                }
+                _ if !class.is_empty() && !parent.is_empty() => {
+                    format!("{parent}/{class}::{}", b.name)
+                }
+                _ => b.path.clone(),
+            };
+            let free = |n: &String| !seen.contains(n) && !all.contains_key(n);
+            // Else numbered, `#2` on.
+            let unique = core::iter::once(base.clone())
+                .chain((2..=numbers(all.len(), seen.len())).map(|i| format!("{base}#{i}")))
+                .find(free)
+                .unwrap_or(base);
+            let of = if parent.is_empty() {
+                "the tree".to_owned()
+            } else {
+                format!("`{parent}`")
+            };
             said.push(Diagnostic::new(
                 DiagnosticKind::Irregular,
                 format!(
-                    "two branches are named `{}`: the second reads by `{unique}`",
+                    "branches of {of} share the name `{}`: a later one reads by `{unique}`",
                     b.name
                 ),
                 None,
             ));
-            b.unique = Some(unique);
-        }
-        name_twins(&mut b.branches, seen, said);
+            unique
+        };
+        seen.insert(unique.clone());
+        b.unique = Some(unique);
     }
+    resolve_counts(branches);
+}
+
+/// Where a branch is, where the count leaf of each of its leaves is, and
+/// the counts of its array: what [`resolve_counts`] finds.
+type Counts = (Vec<usize>, Vec<Option<Vec<usize>>>, Option<String>);
+
+/// Points each counted leaf of a `TBranch` at the branch of its count
+/// leaf, and the counts of each array of a split item at their branch, by
+/// what ROOT refers to (`TLeaf::fLeafCount`, `TBranchElement::fBranchCount2`):
+/// names repeat. ROOT reads a `TBranch`'s leaves by `fLeafCount`, and a
+/// split collection's arrays by `fBranchCount2`; a split object's member
+/// it reads by the object's own count, and the `fLeafCount` of its leaf is
+/// the first leaf of the name in the tree, as `TTree::GetLeaf` finds it
+/// (a second object's `Float_t* fV //[fN]` refers to the first's `fN`),
+/// so is not used. Without a reference, an array's counts are its
+/// sibling's of the name, or the nearest's. Notes where each branch is.
+fn resolve_counts(branches: &mut [Branch]) {
+    fn index(branches: &mut [Branch], above: &[usize]) {
+        for (i, b) in branches.iter_mut().enumerate() {
+            b.index = [above, &[i]].concat();
+            let here = b.index.clone();
+            index(&mut b.branches, &here);
+        }
+    }
+    index(branches, &[]);
+    let order = lookup_order(branches);
+    let mut leaves: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut places: HashMap<u32, &Branch> = HashMap::new();
+    for b in order.iter().filter_map(|at| branch_at(branches, at)) {
+        for p in b.leaves.iter().filter_map(|l| l.refs.at) {
+            leaves.entry(p).or_insert_with(|| b.index.clone());
+        }
+        if let Some(p) = b.at.0 {
+            places.entry(p).or_insert(b);
+        }
+    }
+    // What each branch's counts are, found while nothing changes.
+    let mut found: Vec<Counts> = Vec::new();
+    for b in order.iter().filter_map(|at| branch_at(branches, at)) {
+        let counted = b
+            .leaves
+            .iter()
+            .map(|l| {
+                let at = l.refs.count_at.filter(|_| b.element.is_none())?;
+                leaves.get(&at).cloned()
+            })
+            .collect();
+        let array = match &b.codec {
+            Codec::NestedVar { counts, .. } => {
+                let parent = &b.index[..b.index.len() - 1];
+                let siblings = match parent {
+                    [] => &branches[..],
+                    above => branch_at(branches, above).map_or(&[][..], |p| &p.branches),
+                };
+                b.count2_at
+                    .0
+                    .and_then(|p| places.get(&p).copied())
+                    .or_else(|| siblings.iter().find(|s| s.name == *counts))
+                    .or_else(|| nearest(branches, &b.index, &|c| c.name == *counts))
+                    .map(|c| c.unique_name().to_owned())
+            }
+            _ => None,
+        };
+        found.push((b.index.clone(), counted, array));
+    }
+    for (at, counted, array) in found {
+        let Some(b) = branch_at_mut(branches, &at) else {
+            continue;
+        };
+        for (l, c) in b.leaves.iter_mut().zip(counted) {
+            l.refs.count_branch = c;
+        }
+        if let (Some(c), Codec::NestedVar { counts, .. }) = (array, &mut b.codec) {
+            *counts = c;
+        }
+    }
+}
+
+/// The branch of the leaf `count` that counts `reading`'s leaves: the one
+/// ROOT refers to (see [`resolve_counts`]), if it `holds`, else none; or,
+/// without a reference, the nearest that `holds`.
+fn counter_of<'b>(
+    branches: &'b [Branch],
+    reading: &Branch,
+    count: &str,
+    holds: &dyn Fn(&Branch) -> bool,
+) -> Option<&'b Branch> {
+    let referred = reading
+        .leaves
+        .iter()
+        .filter(|l| l.count.as_deref() == Some(count))
+        .find_map(|l| l.refs.count_branch.as_deref());
+    match referred {
+        Some(at) => branch_at(branches, at).filter(|b| holds(b)),
+        None => nearest(branches, &reading.index, holds),
+    }
+}
+
+/// The first branch that `holds` under the parent of the branch at `from`,
+/// in lookup order (children before grandchildren), then under its
+/// grandparent, and so on to the whole tree (the whole tree alone when
+/// `from` is empty): a count named by a leaf without a reference to it, of
+/// which two parents may have one (each split object's `fN`); the nearest
+/// is its own.
+fn nearest<'b>(
+    branches: &'b [Branch],
+    from: &[usize],
+    holds: &dyn Fn(&Branch) -> bool,
+) -> Option<&'b Branch> {
+    (0..from.len().max(1)).rev().find_map(|depth| {
+        let scope = match from.get(..depth).unwrap_or_default() {
+            [] => branches,
+            above => &branch_at(branches, above)?.branches,
+        };
+        lookup_order(scope)
+            .iter()
+            .filter_map(|at| branch_at(scope, at))
+            .find(|b| holds(b))
+    })
 }
 
 #[cfg(test)]
@@ -2875,6 +3557,10 @@ mod tests {
             codec: Codec::Plain { header: 0 },
             empty_before: false,
             unique: None,
+            path: name.to_owned(),
+            index: Vec::new(),
+            at: Seen::default(),
+            count2_at: Seen::default(),
         }
     }
 
@@ -2899,6 +3585,26 @@ mod tests {
         }
     }
 
+    /// A branch holds nothing when neither it nor any in it has an entry
+    /// or a basket: its type need not be read.
+    #[test]
+    fn branches_of_no_entries_hold_nothing() {
+        let empty = |name: &str| {
+            let mut b = bare(name, "TBranchElement");
+            b.entries = 0;
+            b
+        };
+        let mut parent = empty("p");
+        parent.branches.push(empty("p.a"));
+        assert!(parent.holds_no_entries());
+        parent.branches.push(bare("p.b", "TBranchElement"));
+        assert!(!parent.holds_no_entries());
+        assert!(parent.holds_none());
+        let mut kept = empty("k");
+        kept.baskets.push(basket());
+        assert!(!kept.holds_no_entries());
+    }
+
     /// A `TBranchObject` reads its objects whole, but split it is a group
     /// of its members: one without sub-branches, or with baskets of its
     /// own, is not split.
@@ -2916,6 +3622,7 @@ mod tests {
                 is_counter: false,
                 named: true,
                 count: None,
+                refs: LeafRefs::default(),
             });
             if subs {
                 b.branches.push(bare("o.fName", "TBranch"));
@@ -3024,21 +3731,89 @@ mod tests {
         assert!(decode_leaf_list(&mut RBuffer::new(&bytes, 0), &fields, &mut none).is_err());
     }
 
-    /// The entries of the baskets a branch lists.
-    fn refs(entries: u64, starts: &[i64], written: i32, kept: usize) -> Result<Vec<Range<u64>>> {
-        let n = starts.len();
-        let basket = Value::Opaque {
-            class: "TBasket".to_owned(),
-            bytes: basket::tests::embedded(4, &[0; 12], None),
+    /// The `fBits` of a referenced object take six bytes: entries read in
+    /// a basket without entry offsets are walked to from its first.
+    #[test]
+    fn bits_of_referenced_objects_are_walked_to() {
+        let mut data = Vec::new();
+        for bits in [0x18_u32, 0, 0x18, 0x10] {
+            data.extend_from_slice(&bits.to_be_bytes());
+            if bits & 0x10 != 0 {
+                data.extend_from_slice(&1_u16.to_be_bytes());
+            }
+        }
+        let offsets = vec![0, 6, 10, 16, 22];
+        let mut basket = basket::Basket {
+            data: data.clone().into(),
+            offsets: None,
+            entries: 4,
+            entry_size: 4,
+            uncompressed: data.len(),
+            key_len: 0,
+            displacements: None,
         };
+        for with_offsets in [false, true] {
+            if with_offsets {
+                basket.offsets = Some(offsets.clone());
+            }
+            let mut values = None;
+            push_bit_values(&basket, 1..4, &mut values).expect("bits");
+            assert_eq!(
+                values,
+                Some(Scalars::U32(vec![0, 0x18, 0x10])),
+                "{with_offsets}"
+            );
+            let mut values = None;
+            push_bit_values(&basket, 3..4, &mut values).expect("bits");
+            assert_eq!(values, Some(Scalars::U32(vec![0x10])), "{with_offsets}");
+        }
+        // Past the end: an error, not a panic.
+        basket.offsets = None;
+        assert!(push_bit_values(&basket, 4..5, &mut None).is_err());
+    }
+
+    /// The entries of the baskets a branch lists, `kept` of them in the
+    /// tree object after those written, as ROOT keeps them.
+    fn refs(entries: u64, starts: &[i64], written: i32, kept: usize) -> Result<Vec<Range<u64>>> {
+        let embedded = basket::tests::embedded(4, &[0; 12], None);
+        let from = usize::try_from(written).unwrap_or(0);
+        let slots: Vec<usize> = (from..from + kept).collect();
+        let seeks = vec![1000; starts.len()];
+        refs_at(entries, starts, &seeks, written, &slots, &embedded)
+    }
+
+    /// As [`refs`], with the baskets' positions, and the slots of the tree
+    /// object's baskets (by basket number, the others empty), each `embedded`.
+    fn refs_at(
+        entries: u64,
+        starts: &[i64],
+        seeks: &[i64],
+        written: i32,
+        slots: &[usize],
+        embedded: &[u8],
+    ) -> Result<Vec<Range<u64>>> {
+        let n = starts.len();
+        let last = slots.iter().max().map_or(0, |&s| s + 1);
+        let kept = (0..last)
+            .map(|slot| {
+                if slots.contains(&slot) {
+                    Value::Opaque {
+                        class: "TBasket".to_owned(),
+                        bytes: embedded.to_vec(),
+                    }
+                } else {
+                    Value::Null
+                }
+            })
+            .collect();
         let branch = DynObject::new("TBranch")
             .with("fWriteBasket", written)
             .with("fBasketBytes", Scalars::I32(vec![100; n]))
             .with("fBasketEntry", Scalars::I64(starts.to_vec()))
-            .with("fBasketSeek", Scalars::I64(vec![1000; n]))
+            .with("fBasketSeek", Scalars::I64(seeks.to_vec()))
             .with(
                 "fBaskets",
-                Value::Object(Box::new(stored::obj_array(0, vec![basket; kept]))),
+                Value::Object(Box::new(stored::obj_array(0, kept))),
             );
         let refs = basket_refs(&branch, entries)?;
         Ok(refs.into_iter().map(|b| b.entries).collect())
@@ -3068,6 +3843,69 @@ mod tests {
         }
     }
 
+    /// A tree kept in memory, then saved: `fWriteBasket` counts baskets
+    /// that have no position, all in the tree object (uproot-issue187,
+    /// issue232, issue60).
+    #[test]
+    fn baskets_of_no_position_are_in_the_tree_object() {
+        let embedded = basket::tests::embedded(4, &[0; 12], None);
+        let ok = |seeks: &[i64], written, slots: &[usize]| {
+            refs_at(9, &[0, 3, 6], seeks, written, slots, &embedded).expect("baskets")
+        };
+        assert_eq!(ok(&[0, 0, 0], 2, &[0, 1, 2]), [0..3, 3..6, 6..9]);
+        assert_eq!(ok(&[1000, 0, 0], 2, &[1, 2]), [0..3, 3..6, 6..9]);
+        assert_eq!(ok(&[1000, 2000, 0], 2, &[2]), [0..3, 3..6, 6..9]);
+    }
+
+    /// The tree object's baskets are by basket number: one in the slot of a
+    /// basket on disk is not read again, an empty slot is skipped, and each
+    /// starts where `fBasketEntry` says.
+    #[test]
+    fn baskets_kept_are_by_basket_number() {
+        let bad = [0xff; 7];
+        let got = refs_at(9, &[0, 4, 9], &[1000, 1000, 0], 2, &[0, 1], &bad).expect("baskets");
+        assert_eq!(got, [0..4, 4..9]);
+        let embedded = basket::tests::embedded(4, &[0; 12], None);
+        let starts = [0, 3, 6, 6];
+        let got = refs_at(9, &starts, &[1000, 0, 0, 0], 1, &[1, 3], &embedded).expect("baskets");
+        assert_eq!(got, [0..3, 3..6, 6..9]);
+        // One that starts past the entries is not read, not put after the
+        // one before.
+        let seeks = [1000, 0, 0];
+        let got = refs_at(9, &[0, 3, 12], &seeks, 1, &[1, 2], &embedded).expect("baskets");
+        assert_eq!(got, [0..3, 3..6]);
+        // One that starts after the one before ends leaves a gap.
+        let e = refs_at(9, &[0, 3, 7], &seeks, 1, &[1, 2], &embedded).expect_err("a gap");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert!(
+            e.to_string().contains("entries 6..7 are in no basket"),
+            "{e}"
+        );
+    }
+
+    /// The last basket on disk, a key alone, holds no entry when the next,
+    /// in the tree object, starts where it does; else it holds the rest.
+    #[test]
+    fn an_empty_last_basket_on_disk_is_followed_by_those_kept() {
+        let embedded = basket::tests::embedded(4, &[0; 12], None);
+        let seeks = [1000, 1000, 0];
+        let got = refs_at(7, &[0, 4, 4], &seeks, 2, &[2], &embedded).expect("baskets");
+        assert_eq!(got, [0..4, 4..4, 4..7]);
+        let got = refs_at(7, &[0, 4, 4], &seeks, 2, &[], &embedded).expect("baskets");
+        assert_eq!(got, [0..4, 4..7]);
+    }
+
+    /// Baskets on disk that hold every entry: what the tree object holds
+    /// after them starts past the last entry and is not decoded
+    /// (uproot-issue413 has baskets there that do not).
+    #[test]
+    fn baskets_kept_besides_all_entries_are_not_read() {
+        let bad = [0xff; 7];
+        let got = refs_at(9, &[0, 9], &[1000, 0], 1, &[1], &bad).expect("baskets");
+        assert_eq!(got, [Range { start: 0, end: 9 }]);
+        assert!(refs_at(12, &[0, 9], &[1000, 0], 1, &[1], &bad).is_err());
+    }
+
     /// A collection stored element by element: none in an empty entry, which
     /// has no header either.
     #[test]
@@ -3085,11 +3923,13 @@ mod tests {
         };
         let mut cx = DecodeCx {
             set: Arc::default(),
+            decoders: Arc::default(),
             on_mismatch: OnMismatch::Fail,
             diagnostics: Vec::new(),
             counts: VecDeque::new(),
             outside: HashMap::new(),
             left: 1000,
+            names: HashSet::new(),
         };
         let codec = Codec::Elements {
             item: "string".to_owned(),
@@ -3161,11 +4001,13 @@ mod tests {
         );
         let mut cx = DecodeCx {
             set: Arc::new(StreamerSet::new(vec![pair])),
+            decoders: Arc::default(),
             on_mismatch: OnMismatch::Fail,
             diagnostics: Vec::new(),
             counts: VecDeque::new(),
             outside: HashMap::new(),
             left: 1000,
+            names: HashSet::new(),
         };
         let mut entry = |class: &str, data: &[u8]| {
             let basket = basket::Basket {
@@ -3194,5 +4036,298 @@ mod tests {
             .and_then(Value::as_i64);
         assert_eq!(second, Some(2));
         assert!(entry("Thing", &[0x40, 0, 0, 6, 0, 1, 0, 0, 0, 7]).is_err());
+    }
+
+    /// Twins read by their paths; siblings of one name, whose paths are
+    /// alike, by their class; the counts of an array are its sibling's.
+    #[test]
+    fn twins_have_names_of_their_own() {
+        let member = |name: &str, class: &str| {
+            let mut b = bare(name, "TBranchElement");
+            b.element = Some(ElementInfo {
+                kind: 0,
+                id: 0,
+                streamer_type: 0,
+                class_name: class.to_owned(),
+                class_version: 1,
+                clones_name: String::new(),
+            });
+            b
+        };
+        let parent = |name: &str| {
+            let mut p = bare(name, "TBranchElement");
+            p.branches.push(member("fN", "Inner"));
+            let mut v = member("fV", "Inner");
+            v.codec = Codec::NestedVar {
+                scalar: Scalar::F32,
+                counts: "fN".to_owned(),
+            };
+            p.branches.push(v);
+            p
+        };
+        let mut hits = bare("hits", "TBranchElement");
+        hits.branches.push(member("hits.fBits", "TObject"));
+        hits.branches.push(member("hits.fBits", "BitsHit"));
+        let mut branches = vec![parent("a"), parent("b"), hits];
+        let mut said = Vec::new();
+        name_branches(&mut branches, &mut said);
+        let names = |b: &Branch| -> Vec<String> {
+            b.branches
+                .iter()
+                .map(|b| b.unique_name().to_owned())
+                .collect()
+        };
+        assert_eq!(names(&branches[0]), ["fN", "fV"]);
+        assert_eq!(names(&branches[1]), ["b/fN", "b/fV"]);
+        assert_eq!(names(&branches[2]), ["hits.fBits", "hits.BitsHit::fBits"]);
+        assert_eq!(branches[1].branches[1].path(), "b/fV");
+        let Codec::NestedVar { counts, .. } = &branches[1].branches[1].codec else {
+            unreachable!("not an array")
+        };
+        assert_eq!(counts, "b/fN");
+        // Only the siblings' is said: a path is as uproot names it.
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(branches[1].branches[1].index, [1, 1]);
+    }
+
+    /// A branch of `name` holding `subs`.
+    fn holding(name: &str, subs: Vec<Branch>) -> Branch {
+        let mut b = bare(name, "TBranchElement");
+        b.branches = subs;
+        b
+    }
+
+    /// Every branch's unique name, in lookup order, after naming them.
+    fn unique_names(branches: &mut [Branch]) -> Vec<String> {
+        name_branches(branches, &mut Vec::new());
+        lookup_order(branches)
+            .iter()
+            .filter_map(|at| branch_at(branches, at))
+            .map(|b| b.unique_name().to_owned())
+            .collect()
+    }
+
+    /// A branch named as another's path gives the name way to it: no two
+    /// share one, and the path finds the branch it is the path of.
+    #[test]
+    fn a_name_that_is_a_path_gives_way() {
+        let mut branches = vec![
+            holding("a", vec![bare("fX", "TBranch"), bare("b", "TBranch")]),
+            holding("x", vec![bare("b/fX", "TBranch")]),
+            holding("b", vec![bare("fX", "TBranch")]),
+            bare("a/b", "TBranch"),
+        ];
+        let names = unique_names(&mut branches);
+        let distinct: HashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+        assert_eq!(branches[1].branches[0].unique_name(), "x/b/fX");
+        assert_eq!(branches[2].branches[0].unique_name(), "b/fX");
+        // `a/b` and `a`'s `b`, whose name the top level's `b` has, share a
+        // path: each is numbered, and the path finds `a`'s.
+        assert_eq!(branches[3].unique_name(), "a/b#2");
+        assert_eq!(branches[0].branches[1].unique_name(), "a/b#3");
+        let names = Names::of(&branches);
+        assert_eq!(names.paths["b/fX"], [2, 0]);
+        assert_eq!(names.paths["a/b"], [0, 1]);
+        assert_eq!(names.unique["a/b#2"], [3]);
+    }
+
+    /// A name is the first among a branch's sub-branches before theirs, as
+    /// uproot finds it: `p/n`, not `p/q/n`, though `q` comes first.
+    #[test]
+    fn names_are_looked_up_level_by_level() {
+        let mut branches = vec![holding(
+            "p",
+            vec![
+                holding("q", vec![bare("n", "TBranch")]),
+                bare("n", "TBranch"),
+            ],
+        )];
+        unique_names(&mut branches);
+        assert_eq!(branches[0].branches[1].unique_name(), "n");
+        assert_eq!(branches[0].branches[0].branches[0].unique_name(), "p/q/n");
+    }
+
+    /// Siblings of one name: by their class, or numbered.
+    #[test]
+    fn siblings_of_one_name_have_names_of_their_own() {
+        let member = |name: &str| {
+            let mut b = bare(name, "TBranchElement");
+            b.element = Some(ElementInfo {
+                kind: 0,
+                id: 0,
+                streamer_type: 0,
+                class_name: "C".to_owned(),
+                class_version: 1,
+                clones_name: String::new(),
+            });
+            b
+        };
+        let mut branches = vec![
+            holding("p", vec![member("x"), member("x")]),
+            holding("p2", vec![bare("y", "TBranch"), bare("y", "TBranch")]),
+            bare("z", "TBranch"),
+            bare("z", "TBranch"),
+        ];
+        let mut said = Vec::new();
+        name_branches(&mut branches, &mut said);
+        assert_eq!(branches[0].branches[1].unique_name(), "p/C::x");
+        assert_eq!(branches[1].branches[1].unique_name(), "p2/y#2");
+        assert_eq!(branches[3].unique_name(), "z#2");
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(
+            said.iter().any(|d| d
+                .to_string()
+                .contains("branches of `p` share the name `x`: a later one reads by `p/C::x`")),
+            "{said:?}"
+        );
+    }
+
+    /// A count found by name is the nearest: a sibling before a nephew, a
+    /// twin's own before its twin's, a grandparent's when its parent has
+    /// none.
+    #[test]
+    fn counts_by_name_are_the_nearest() {
+        let leaf = |name: &str| {
+            let mut b = bare(name, "TBranch");
+            b.leaves.push(Leaf {
+                name: name.to_owned(),
+                title: name.to_owned(),
+                class: "TLeafI".to_owned(),
+                len: 1,
+                unsigned: false,
+                is_counter: true,
+                named: false,
+                count: None,
+                refs: LeafRefs::default(),
+            });
+            b
+        };
+        let mut branches = vec![
+            holding("a", vec![leaf("n"), bare("x", "TBranch")]),
+            holding("b", vec![leaf("n"), bare("x", "TBranch")]),
+            holding(
+                "g",
+                vec![holding("p", vec![bare("x", "TBranch")]), leaf("n")],
+            ),
+            holding(
+                "s",
+                vec![
+                    holding("q", vec![leaf("n")]),
+                    bare("x", "TBranch"),
+                    leaf("n"),
+                ],
+            ),
+        ];
+        name_branches(&mut branches, &mut Vec::new());
+        let holds = |b: &Branch| b.has_leaf("n");
+        let count =
+            |from: &Branch| nearest(&branches, &from.index, &holds).map(|b| b.path().to_owned());
+        assert_eq!(count(&branches[1].branches[1]).as_deref(), Some("b/n"));
+        assert_eq!(count(&branches[0].branches[1]).as_deref(), Some("a/n"));
+        assert_eq!(
+            count(&branches[2].branches[0].branches[0]).as_deref(),
+            Some("g/n")
+        );
+        assert_eq!(count(&branches[3].branches[1]).as_deref(), Some("s/n"));
+        // Of a top-level branch, the first in lookup order.
+        assert_eq!(count(&branches[0]).as_deref(), Some("a/n"));
+    }
+
+    /// A branch with one leaf `name`, read at `at`, counted by the leaf
+    /// read at `count_at` if any.
+    fn with_leaf(name: &str, at: u32, count_at: Option<u32>) -> Branch {
+        let mut b = bare(name, "TBranch");
+        b.leaves.push(Leaf {
+            name: name.to_owned(),
+            title: name.to_owned(),
+            class: "TLeafI".to_owned(),
+            len: 1,
+            unsigned: false,
+            is_counter: count_at.is_none(),
+            named: false,
+            count: count_at.map(|_| "n".to_owned()),
+            refs: LeafRefs {
+                at: Some(at),
+                count_at,
+                count_branch: None,
+            },
+        });
+        b
+    }
+
+    /// A leaf's count is the leaf ROOT refers to, though another of its
+    /// name is nearer; one the reader refuses is none, not a guess by name.
+    #[test]
+    fn counted_leaves_follow_their_references() {
+        let mut branches = vec![
+            holding(
+                "a",
+                vec![with_leaf("n", 1, None), with_leaf("x", 2, Some(7))],
+            ),
+            holding("b", vec![with_leaf("n", 7, None)]),
+        ];
+        name_branches(&mut branches, &mut Vec::new());
+        let x = &branches[0].branches[1];
+        let any = |c: &Branch| c.has_leaf("n");
+        let found = counter_of(&branches, x, "n", &any).map(Branch::path);
+        assert_eq!(found, Some("b/n"));
+        let not_b = |c: &Branch| c.path() != "b/n";
+        assert!(counter_of(&branches, x, "n", &not_b).is_none());
+        // A split object's leaf refers to the first of the name (as
+        // `TTree::GetLeaf` finds it): not followed, the nearest is.
+        let mut x = with_leaf("x", 2, Some(7));
+        x.element = Some(ElementInfo {
+            kind: 0,
+            id: 0,
+            streamer_type: 0,
+            class_name: "C".to_owned(),
+            class_version: 1,
+            clones_name: String::new(),
+        });
+        branches[0].branches[1] = x;
+        name_branches(&mut branches, &mut Vec::new());
+        let x = &branches[0].branches[1];
+        let found = counter_of(&branches, x, "n", &any).map(Branch::path);
+        assert_eq!(found, Some("a/n"));
+        // Without where it is, the whole tree.
+        let found = nearest(&branches, &[], &any).map(Branch::path);
+        assert_eq!(found, Some("a/n"));
+    }
+
+    /// An array's counts are the branch `fBranchCount2` refers to, though a
+    /// sibling has its name; without one, the sibling's, or the nearest's.
+    #[test]
+    fn array_counts_follow_their_references() {
+        let array = |count2_at: Option<u32>| {
+            let mut v = bare("fV", "TBranchElement");
+            v.codec = Codec::NestedVar {
+                scalar: Scalar::F32,
+                counts: "fN".to_owned(),
+            };
+            v.count2_at = Seen(count2_at);
+            v
+        };
+        let at = |mut b: Branch, p: u32| {
+            b.at = Seen(Some(p));
+            b
+        };
+        let mut branches = vec![
+            holding("z", vec![bare("fN", "TBranch")]),
+            holding("p", vec![at(bare("fN", "TBranch"), 8), array(Some(9))]),
+            holding("q", vec![at(bare("fN", "TBranch"), 9), array(None)]),
+            holding(
+                "r",
+                vec![holding("s", vec![array(None)]), bare("fN", "TBranch")],
+            ),
+        ];
+        name_branches(&mut branches, &mut Vec::new());
+        let counts = |b: &Branch| match &b.codec {
+            Codec::NestedVar { counts, .. } => counts.clone(),
+            _ => unreachable!("not an array"),
+        };
+        assert_eq!(counts(&branches[1].branches[1]), "q/fN");
+        assert_eq!(counts(&branches[2].branches[1]), "q/fN");
+        assert_eq!(counts(&branches[3].branches[0].branches[0]), "r/fN");
     }
 }

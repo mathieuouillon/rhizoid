@@ -7,10 +7,12 @@
 //! descriptions embedded in this crate (captured from ROOT-written files)
 //! and stores the ones it used in the file, as ROOT does.
 
+mod custom;
 mod decode;
 mod encode;
 mod frame;
 pub(crate) mod info;
+mod known;
 pub(crate) mod refs;
 mod stack;
 pub(crate) mod value;
@@ -18,11 +20,12 @@ pub(crate) mod value;
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
+pub use custom::{Decoders, ObjectHeader, ObjectReader};
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{
     CppType, Decoder, MAX_DIAGNOSTICS, names_collection, pair_value, read_array, read_array_into,
-    split_template, weight,
+    sequence_of, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};

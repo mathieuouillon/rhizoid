@@ -1,9 +1,12 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, and geometries, about 66 MB, capped at 75 MB.
+TTree and RNTuple files, and geometries, about 70 MB, capped at 80 MB; and,
+in DIR/streamers, the files of classes with hand-written streamers that
+`tests/custom_streamers.rs` reads (KM3NeT, RooFit, TTime, TMatrixTSym; about
+2 MB), which uproot does not read whole.
 Usage: python fetch_corpus.py DIR
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
-(and --test rntuple, --test geometry).
+(and --test rntuple, --test custom_streamers, --test geometry).
 """
 
 import os
@@ -12,7 +15,7 @@ import sys
 import skhep_testdata
 
 out = sys.argv[1]
-cap = 75 * 1024 * 1024
+cap = 80 * 1024 * 1024
 names = [
     "uproot-HZZ.root",
     "uproot-Zmumu.root",
@@ -36,10 +39,29 @@ names = [
     "uproot-foriter.root",
     "uproot-nesteddirs.root",
     "uproot-issue21.root",
+    # ROOT::VecOps::RVec<T>, and a vector with RVec's allocator
+    "uproot-issue-589.root",
+    "uproot-issue-172.root",
     "uproot-mc10events.root",
     "uproot-Event.root",
+    # Baskets in the tree object, or a key alone (tests/cases/corpus_trees.toml)
+    "uproot-issue187.root",
+    "uproot-issue232.root",
+    "uproot-issue60.root",
+    "uproot-issue-750.root",
+    "uproot-issue413.root",
     # ROOT 5's TFormula: TString* loops (loops.rs)
     "uproot-issue-181.root",
+    # Keys of classes the file does not describe (objects.rs)
+    "uproot-issue-861.root",
+    # Written by Geant4's g4tools: a TList v4 of descriptions, trees of
+    # ROOT 3's layout (tests/cases/g4tools.toml, update.rs)
+    "uproot-from-geant4.root",
+    "uproot-issue-250.root",
+    # Branches switched off when the tree was copied (tests/cases/corpus_switched_off.toml)
+    "uproot-issue327.root",
+    # Empty branches of a type not read (tests/cases/empty.toml)
+    "uproot-issue431.root",
     # TGeoManager, objects referring to one another (geometry.rs): nEXO's,
     # twice, and EDepSim's
     "uproot-issue475.root",
@@ -91,3 +113,20 @@ for name in names:
         total -= size
         print("removed (over cap)", name)
 print("total", total)
+
+streamers = os.path.join(out, "streamers")
+os.makedirs(streamers, exist_ok=True)
+for name in [
+    "uproot-issue407.root",
+    "uproot-issue433-splitlevel2.root",
+    "uproot-issue49.root",
+    "uproot-issue-861.root",
+    "uproot-issue-350.root",
+    "uproot-issue-1610.root",
+]:
+    try:
+        path = skhep_testdata.data_path(name, cache_dir=streamers)
+    except Exception as e:  # noqa: BLE001
+        print("failed", name, e)
+        continue
+    print(f"{os.path.getsize(path):>10}  streamers/{name}")

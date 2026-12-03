@@ -61,6 +61,14 @@ impl<'a> RBuffer<'a> {
         Ok(())
     }
 
+    /// The same cursor, ending at `end` (at most its length): what an object
+    /// of a known extent is read from.
+    pub(crate) fn until(&self, end: usize) -> Self {
+        let mut c = self.clone();
+        c.data = self.data.get(..end).unwrap_or(self.data);
+        c
+    }
+
     /// The bytes from `start` to the current position.
     pub(crate) fn since(&self, start: usize) -> &'a [u8] {
         self.data.get(start..self.pos).unwrap_or_default()

@@ -14,7 +14,23 @@ const MIN_MAX_BASKETS: usize = 10;
 
 /// An integer member.
 pub(crate) fn int(o: &DynObject, member: &str) -> i64 {
-    o.get(member).and_then(Value::as_i64).unwrap_or(0)
+    o.get(member).and_then(whole).unwrap_or(0)
+}
+
+/// An integer: or a whole `double`, as counts were (`Stat_t`) in the trees
+/// and branches of ROOT 3 and of Geant4's g4tools (`TTree` version 5,
+/// `TBranch` version 8: `fEntries`, `fTotBytes`, `fZipBytes`).
+pub(crate) fn whole(v: &Value) -> Option<i64> {
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    v.as_i64().or_else(|| match *v {
+        // Exactly: whole, and within `i64`'s range, [-2^63, 2^63).
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "checked whole and in range"
+        )]
+        Value::F64(x) if x.fract() == 0.0 && (-TWO_63..TWO_63).contains(&x) => Some(x as i64),
+        _ => None,
+    })
 }
 
 /// A string member.
@@ -169,7 +185,7 @@ pub(crate) fn check_whole(branch: &DynObject, entries: i64) -> Result<Vec<Stored
     let baskets = stored_baskets(branch)?;
     // A branch that only holds others may say what it will of entries.
     let holds = objects(branch, "fBranches").next().is_some();
-    let counted = branch.get("fEntries").and_then(Value::as_i64);
+    let counted = branch.get("fEntries").and_then(whole);
     if (!baskets.is_empty() || !holds) && counted != Some(entries) {
         return Err(Error::unsupported(format!(
             "branch `{name}` has {} entries of the tree's {entries}",
@@ -225,8 +241,19 @@ pub(crate) fn cluster_ranges(tree: &DynObject) -> Result<Vec<(i64, i64)>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_whole, cluster_ranges, obj_array, stored_ranges};
+    use super::{check_whole, cluster_ranges, obj_array, stored_ranges, whole};
     use crate::streamer::{DynObject, Scalars, Value};
+
+    /// Counts stored as doubles (ROOT 3, g4tools) are integers when whole.
+    #[test]
+    fn whole_doubles_are_counts() {
+        assert_eq!(whole(&Value::I32(7)), Some(7));
+        assert_eq!(whole(&Value::F64(4808.0)), Some(4808));
+        assert_eq!(whole(&Value::F64(-2.0)), Some(-2));
+        for v in [0.5, f64::NAN, f64::INFINITY, 1e19] {
+            assert_eq!(whole(&Value::F64(v)), None, "{v}");
+        }
+    }
 
     /// A branch of `entries`, with one basket or none, and a branch in it
     /// or none.

@@ -1,0 +1,28 @@
+# Collections spelled other than `vector<T>`: `ROOT::VecOps::RVec<T>`
+# (RDataFrame's snapshots) and vectors with an allocator of their own. The
+# expected values are uproot 5's. Corpus files' cases are skipped where
+# RHIZOID_CORPUS is absent.
+
+[[case]]
+name = "an-rvec-of-floats"
+file = "uproot-issue-589.root"
+tree = "events"
+branch = "MC_px"
+count = 17603
+sum = 282.234531349021
+
+[[case]]
+name = "an-rvec-of-floats-holding-integers"
+file = "uproot-issue-589.root"
+tree = "events"
+branch = "MC_pdg"
+count = 17603
+sum = 705342.0
+
+[[case]]
+name = "a-vector-with-the-rvec-allocator"
+file = "uproot-issue-172.root"
+tree = "events"
+branch = "rec_part_px_VecOps"
+count = 355
+sum = -3.256640144973062

@@ -47,6 +47,9 @@ const VECTOR_VERSION: i16 = 6;
 /// The bits ROOT does not store in a split `fBits` (`kIsOnHeap`,
 /// `kNotDeleted`).
 const HEAP_BITS: u32 = 0x0300_0000;
+/// `kIsReferenced`: ROOT follows `fBits` with the object's process ID when
+/// it is set. No process ID is written, so neither is the bit.
+const IS_REFERENCED: u32 = 0x10;
 
 /// How to get from an entry's object to the object owning a member.
 #[derive(Clone, Debug)]
@@ -192,7 +195,7 @@ fn branch_type(el: &StreamerElement) -> i32 {
 fn member_bits(el: &StreamerElement) -> u32 {
     fn holds(ty: &str) -> bool {
         let ty = ty.trim().trim_start_matches("std::");
-        match streamer::split_template(ty) {
+        match streamer::split_template(ty).map(|(c, args)| streamer::sequence_of(c, args)) {
             Some(("vector" | "set" | "unordered_set", item)) => holds(item),
             _ => ty != "string" && streamer::Scalar::from_type_name(ty).is_none(),
         }
@@ -745,10 +748,10 @@ fn note_map_refs(w: &WBuffer, data: &[u8], refs: &mut Vec<(usize, usize)>) {
 }
 
 /// The entries of a member, each as it is streamed in its object; `fBits`
-/// without the bits ROOT does not store. Each entry is a buffer of its
-/// own, as ROOT writes it: of its own classes and objects (`whole`: the
-/// entry's object itself mapped first, at 1); `refs` takes the tags that
-/// name a place in it, and where its entry starts.
+/// without the bits ROOT does not store, nor `kIsReferenced`. Each entry is
+/// a buffer of its own, as ROOT writes it: of its own classes and objects
+/// (`whole`: the entry's object itself mapped first, at 1); `refs` takes the
+/// tags that name a place in it, and where its entry starts.
 fn streamed(
     el: &StreamerElement,
     owner: &Column,
@@ -759,7 +762,10 @@ fn streamed(
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
         (_, Column::Values(Scalars::U32(bits))) if el.type_code() == 15 => {
-            let stored = bits.iter().map(|b| b & !HEAP_BITS).collect();
+            let stored = bits
+                .iter()
+                .map(|b| b & !(HEAP_BITS | IS_REFERENCED))
+                .collect();
             Ok((be_bytes(&Scalars::U32(stored)), Starts::Every(4)))
         }
         (ElementKind::Scalar(scalar), Column::Values(values)) if values.scalar() == *scalar => {
@@ -1188,7 +1194,8 @@ mod tests {
             let origin = u32::try_from(usize::from(key_len) + w[0]).expect("small");
             let mut decoder = Decoder::new(&set, streamer::builtin(), OnMismatch::Fail);
             let mut r = RBuffer::new(&object[w[0]..w[1]], origin);
-            let back = decoder.own_object(&mut r, "TList").expect("an entry");
+            let back = decoder.own_whole(&mut r, "TList").expect("an entry");
+            let back = back.as_object().expect("a list");
             // Each item, as its id and name, or the id it refers to.
             let items = |list: &DynObject| -> Vec<(Option<u32>, String)> {
                 let items = list
@@ -1208,7 +1215,7 @@ mod tests {
             let wanted = entry(i32);
             assert_eq!(back.id(), Some(0));
             assert_eq!(
-                items(&back),
+                items(back),
                 items(wanted.as_object().expect("a list")),
                 "{i}"
             );

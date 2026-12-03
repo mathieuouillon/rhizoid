@@ -13,8 +13,9 @@ use std::sync::Arc;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Context, Error, Result};
 
+use super::custom::Decoders;
 use super::decode::{
-    LoopItems, MAX_DEPTH, is_not_writable, split_args, split_template, tarray_scalar,
+    LoopItems, MAX_DEPTH, is_not_writable, sequence_of, split_args, split_template, tarray_scalar,
 };
 use super::frame::{
     ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
@@ -254,7 +255,7 @@ impl<'s> Encoder<'s> {
     /// it was built from, and marks it written.
     fn lookup<'o>(&mut self, name: &str, chain: &[&'o DynObject]) -> Option<&'o Value> {
         chain.iter().find_map(|o| {
-            let i = o.own_members().iter().position(|(n, _)| n == name)?;
+            let i = o.own_members().iter().position(|(n, _)| &**n == name)?;
             self.consumed.insert((ptr::from_ref(*o).addr(), i));
             o.own_members().get(i).map(|(_, v)| v)
         })
@@ -318,8 +319,20 @@ impl<'s> Encoder<'s> {
         chain: &[&DynObject],
     ) -> Result<()> {
         let class = obj.class();
+        if obj.is_decoded() {
+            return Err(Error::unsupported(format!(
+                "an object of {class} was read by a decoder of a hand-written streamer and \
+                 cannot be written; copy its key with `copy_from`, `compact` or `merge`"
+            )));
+        }
         if self.hand_written(w, class, chain)? {
             return Ok(());
+        }
+        if Decoders::builtin().contains(class) {
+            return Err(Error::unsupported(format!(
+                "objects of {class} are written by a hand-written streamer rhizoid has no \
+                 encoder for"
+            )));
         }
         if is_not_writable(class) {
             return Err(Error::unsupported(format!(
@@ -652,6 +665,8 @@ impl<'s> Encoder<'s> {
             w.write_bytes(bytes);
             return Ok(());
         }
+        // An `RVec`, a vector with an allocator, as a `vector`.
+        let (container, args) = sequence_of(container, args);
         let parts = split_args(args);
         if let (true, Some(Value::List(pairs))) = (header, v)
             && let Some((types, checksum)) = self.pair_types(container, args)?
@@ -966,6 +981,8 @@ impl<'s> Encoder<'s> {
                 write_tobject(w, unique_id, bits);
                 Ok(true)
             }
+            // `TQObject::Streamer` writes nothing.
+            "TQObject" => Ok(true),
             "TList" | "THashList" | "TObjArray" => {
                 self.note_used(class);
                 self.collection(w, class, chain)?;

@@ -31,7 +31,9 @@ pub enum Strictness {
     /// [`Diagnostic`]. The default.
     #[default]
     Lenient,
-    /// Turn every tolerated irregularity into an error.
+    /// Turn every tolerated irregularity into an error. An object this
+    /// version cannot decode is kept as its bytes in either mode: it is
+    /// not irregular.
     Strict,
 }
 
@@ -109,6 +111,7 @@ pub fn split_target(target: &str) -> (&str, &str) {
 pub struct ReadOptions {
     strictness: Strictness,
     limits: ReadLimits,
+    decoders: Arc<streamer::Decoders>,
 }
 
 impl ReadOptions {
@@ -254,6 +257,17 @@ impl ReadOptions {
     #[must_use]
     pub fn limits(mut self, l: ReadLimits) -> Self {
         self.limits = l;
+        self
+    }
+
+    /// Decodes the objects of the classes `decoders` names with them,
+    /// before the built-in decoders and the file's class descriptions: for
+    /// classes whose hand-written streamers the file does not describe (see
+    /// [`Decoders`](crate::streamer::Decoders)). The files a tree's
+    /// baskets are in are read with them too.
+    #[must_use]
+    pub fn decoders(mut self, decoders: impl Into<Arc<streamer::Decoders>>) -> Self {
+        self.decoders = decoders.into();
         self
     }
 }
@@ -422,7 +436,7 @@ impl File {
         let len = source.len()?;
         let probe =
             source.read_at(FileOffset::new(0)..FileOffset::new(len.min(FileHeader::PROBE_LEN)))?;
-        let header = FileHeader::decode(&probe)?;
+        let mut header = FileHeader::decode(&probe)?;
 
         // The TFile key at fBEGIN: key header, then TNamed (name, title), then
         // the root directory record.
@@ -458,7 +472,11 @@ impl File {
                         format!("the key list is unreadable and recovery is disabled: {e}"),
                     ));
                 }
-                let keys = recover(&*source, &header, &root_dir, len);
+                let (keys, info) = recover(&*source, &header, &root_dir, len);
+                if let Some(info) = info {
+                    header.seek_info = info.seek_key;
+                    header.nbytes_info = info.nbytes;
+                }
                 diagnostics.push(Diagnostic::new(
                     DiagnosticKind::Recovered,
                     format!("file was not closed or is truncated ({e}); recovered {} keys by walking the records", keys.len()),
@@ -670,10 +688,20 @@ impl File {
     /// them ([`Value::expanded`]); `Value`, `DynObject` and collections of
     /// `Value` keep them as [`Value::Ref`]s.
     ///
+    /// Read as a [`Value`], an object this version cannot decode (of a
+    /// class the file does not describe, or of a hand-written streamer
+    /// rhizoid has no decoder for) is [`Value::Opaque`], its bytes, with a
+    /// diagnostic, in either [`Strictness`]: it is not irregular. Its bytes
+    /// are laid out for its key (the positions of the objects inside count
+    /// from its start): [`DirWriter::copy_from`](crate::DirWriter::copy_from),
+    /// `compact` and `merge` copy such a key byte for byte.
+    ///
     /// # Errors
     ///
     /// As [`File::get_dyn`], plus `ClassMismatch` if the object is not of
-    /// the model's class, and those of [`Value::expanded`].
+    /// the model's class, and those of [`Value::expanded`]. A typed model of
+    /// an object this version cannot decode refuses it with `Unsupported`,
+    /// saying why.
     pub fn get<T: FromDyn>(&self, path: &str) -> Result<T> {
         self.root().get(path)
     }
@@ -684,9 +712,17 @@ impl File {
     ///
     /// `NotFound`, `InvalidPath`; `ClassMismatch` for a path through what is
     /// not a directory; `Unsupported` for classes this version
-    /// cannot decode; read, decompression and format errors.
+    /// cannot decode, saying why (read as a [`Value`] with
+    /// [`get`](Self::get), such an object is kept as its bytes); read,
+    /// decompression and format errors.
     pub fn get_dyn(&self, path: &str) -> Result<DynObject> {
         self.root().get_dyn(path)
+    }
+
+    /// [`get_dyn`](Self::get_dyn) without decoders of hand-written
+    /// streamers; see [`Directory::get_dyn_undecoded`].
+    pub(crate) fn get_dyn_undecoded(&self, path: &str) -> Result<DynObject> {
+        self.root().get_dyn_undecoded(path)
     }
 
     /// The class descriptions stored in the file.
@@ -743,6 +779,11 @@ impl File {
         Ok(Arc::clone(
             self.inner.streamers.get_or_init(|| Arc::new(set)),
         ))
+    }
+
+    /// The decoders the reader registered.
+    pub(crate) fn decoders(&self) -> Arc<streamer::Decoders> {
+        Arc::clone(&self.inner.options.decoders)
     }
 
     pub(crate) fn on_mismatch(&self) -> OnMismatch {
@@ -980,15 +1021,19 @@ fn read_keys(
 
 /// Rebuilds the root directory's keys by walking the records, as ROOT's
 /// `TFile::Recover` does: every record whose parent is the root directory,
-/// except bookkeeping records.
+/// except bookkeeping records (the key list and the free segments, of class
+/// `TFile`, baskets, blobs). A `TList` named `StreamerInfo` is not a key
+/// but the class descriptions: the last one found is returned apart, to
+/// read them from, whatever the header said.
 fn recover(
     source: &dyn ReadAt,
     header: &FileHeader,
     root: &DirectoryRecord,
     len: u64,
-) -> Vec<KeyHeader> {
+) -> (Vec<KeyHeader>, Option<KeyHeader>) {
     // The free list of an unclosed file is not trustworthy: walk without it.
     let mut keys = Vec::new();
+    let mut info = None;
     walk(
         source,
         header.begin(),
@@ -998,16 +1043,27 @@ fn recover(
             if let Step::Record(k) = s
                 && k.seek_pdir == root.seek_dir
                 && k.seek_key != root.seek_keys
-                && k.seek_key != header.seek_info
                 && k.seek_key != header.seek_free
+                && !k.class_name.contains("TFile")
                 && k.class_name != "TBasket"
                 && k.class_name != "RBlob"
             {
-                keys.push(k);
+                if k.name == "StreamerInfo" && k.class_name == "TList" {
+                    info = Some(k);
+                } else {
+                    keys.push(k);
+                }
             }
         },
     );
-    keys
+    (keys, info)
+}
+
+/// Why the object of a key was kept as its bytes, and what to report when
+/// it is taken so.
+struct Kept {
+    error: Error,
+    diagnostics: Vec<Diagnostic>,
 }
 
 /// A record's key length and decompressed object.
@@ -1192,8 +1248,18 @@ impl Directory {
     ///
     /// As [`File::get`].
     pub fn get<T: FromDyn>(&self, path: &str) -> Result<T> {
-        let value = self.value(path)?;
-        T::from_stored(&value).context(Context::Key(self.full_path(path)))
+        let (value, kept) = self.value(path)?;
+        match (T::from_stored(&value), kept) {
+            // Kept as bytes, and taken so: say so.
+            (Ok(t), Some(kept)) => {
+                self.file.add_diagnostics(kept.diagnostics);
+                Ok(t)
+            }
+            (Ok(t), None) => Ok(t),
+            (Err(e), kept) => {
+                Err(kept.map_or(e, |k| k.error)).context(Context::Key(self.full_path(path)))
+            }
+        }
     }
 
     /// Reads an object by path relative to this directory, decoded from its
@@ -1205,13 +1271,36 @@ impl Directory {
     pub fn get_dyn(&self, path: &str) -> Result<DynObject> {
         match self.value(path)? {
             // As it is, not a copy of it.
-            Value::Object(object) => Ok(*object),
-            other => DynObject::from_stored(&other).context(Context::Key(self.full_path(path))),
+            (Value::Object(object), _) => Ok(*object),
+            (other, kept) => DynObject::from_stored(&other)
+                .map_err(|e| kept.map_or(e, |k| k.error))
+                .context(Context::Key(self.full_path(path))),
         }
     }
 
-    /// What a key holds: an object, or an STL collection.
-    fn value(&self, path: &str) -> Result<Value> {
+    /// What a key holds: an object, or an STL collection. An object this
+    /// version cannot decode (of a class the file does not describe, or
+    /// of a hand-written streamer) is kept as its bytes, as a member is,
+    /// with why: the error for a caller that wants more than bytes, the
+    /// diagnostics for one that takes them. A damaged object is refused.
+    fn value(&self, path: &str) -> Result<(Value, Option<Kept>)> {
+        self.value_with(path, true)
+    }
+
+    /// An object as [`get_dyn`](Self::get_dyn) reads it, but without
+    /// decoders of hand-written streamers: what they would read is kept
+    /// undecoded where its byte count allows, and is written back as it
+    /// was. How a tree object is read to be written again.
+    pub(crate) fn get_dyn_undecoded(&self, path: &str) -> Result<DynObject> {
+        match self.value_with(path, false)? {
+            (Value::Object(object), _) => Ok(*object),
+            (other, kept) => DynObject::from_stored(&other)
+                .map_err(|e| kept.map_or(e, |k| k.error))
+                .context(Context::Key(self.full_path(path))),
+        }
+    }
+
+    fn value_with(&self, path: &str, decoders: bool) -> Result<(Value, Option<Kept>)> {
         let (dir, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (self.subdir(dir)?, name),
             None => (self.clone(), path),
@@ -1227,7 +1316,10 @@ impl Directory {
         let file = &dir.file;
         let data = file.read_object(key, &full)?;
         let set = file.streamer_set()?;
+        let registered = file.decoders();
         let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
+            .decoders(&registered)
+            .using_decoders(decoders)
             .within(file.read_budget())
             .pid_offset(key.pid_offset);
         let mut r = RBuffer::new(&data, u32::from(key.key_len));
@@ -1236,14 +1328,32 @@ impl Directory {
         {
             r = r.at(at);
         }
-        let mut value = decoder
-            .key(&mut r, &key.class_name)
-            .context(Context::Key(full))?;
+        let mut value = match decoder.key(&mut r, &key.class_name) {
+            Ok(value) => value,
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                let error = e.with_context(Context::Key(full));
+                let mut diagnostics = decoder.into_diagnostics();
+                diagnostics.push(Diagnostic::new(
+                    DiagnosticKind::Irregular,
+                    format!(
+                        "kept an object of class {} undecoded: {error}",
+                        key.class_name
+                    ),
+                    Some(key.seek_key),
+                ));
+                let value = Value::Opaque {
+                    class: key.class_name.clone(),
+                    bytes: data,
+                };
+                return Ok((value, Some(Kept { error, diagnostics })));
+            }
+            Err(e) => return Err(e).context(Context::Key(full)),
+        };
         file.add_diagnostics(decoder.into_diagnostics());
         if let Value::Object(object) = &mut value {
             object.set_source(set);
         }
-        Ok(value)
+        Ok((value, None))
     }
 
     /// Opens an `RNTuple` by path relative to this directory; see

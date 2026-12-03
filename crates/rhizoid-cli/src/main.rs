@@ -343,8 +343,11 @@ fn dump_object(out: &mut impl Write, target: &str, full: bool) -> Result<()> {
     let (path, object) = split_target(target);
     anyhow::ensure!(!object.is_empty(), "give the object as FILE:path");
     let file = open_file(&path)?;
-    let obj = file.get_dyn(&object)?;
-    dump(out, &obj, full, 0)?;
+    match file.get::<Value>(&object)? {
+        Value::Object(obj) => dump(out, &obj, full, 0)?,
+        // An object rhizoid cannot decode, a collection, a string.
+        other => writeln!(out, "{other}")?,
+    }
     for d in file.diagnostics() {
         writeln!(std::io::stderr().lock(), "warning: {d}")?;
     }
@@ -445,9 +448,12 @@ fn scan(
     } else {
         let tree = file.tree(&name)?;
         let names = if branches.is_empty() {
+            // As the tree's columns: not those that hold none of its
+            // entries (switched off when it was copied).
             tree.branches()
                 .iter()
                 .filter(|b| b.field_type().is_ok())
+                .filter(|b| !tree.holds_none_of(b))
                 .map(|b| b.unique_name().to_owned())
                 .collect()
         } else {

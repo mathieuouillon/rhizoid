@@ -162,7 +162,84 @@ For a class you own, a struct with
 Some classes have streamers written by hand in C++, whose bytes their
 description does not cover. ROOT records how many bytes such a member has, so
 rhizoid keeps them, unread, as `Value::Opaque { class, bytes }`, and goes on with
-the next member. Written back, the bytes are unchanged.
+the next member. Written back, the bytes are unchanged. A
+[decoder](#classes-with-hand-written-streamers) reads them.
+
+So is the object of a key of a class the file does not describe, or of a
+hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`
+gives `Value::Opaque`, with a diagnostic, and walking the file does not stop
+there. `get_dyn` and typed models refuse it, saying why. Its bytes are laid
+out for its key: `copy_from`, `compact` and `merge` copy the key as it is.
+
+## Classes with hand-written streamers
+
+A decoder reads such a class: what its `Streamer` wrote, from its first byte,
+to a `Value`. Register it with the options the file is opened with. It reads the
+objects of its class wherever their streamer wrote them: the object of a key, a
+member or a base of another, an item of a collection, an object behind a pointer,
+a tree branch that holds the class whole, a streamer field of an `RNTuple`; in
+sync and async reads alike. Branches that hold an object's members one by one,
+split or not, are read as the file describes the class, as ROOT wrote them.
+
+```rust,no_run
+use rhizoid_io::streamer::Decoders;
+use rhizoid_io::{DynObject, ReadOptions, Value};
+
+// `Point::Streamer` writes a header, then `x` and `y`; versions 1 and 2.
+let decoders = Decoders::new().register_versions("Point", 1..=2, |r| {
+    let header = r.read_header()?;
+    let point = DynObject::new("Point")
+        .with("x", r.read_f32()?)
+        .with("y", r.read_f32()?);
+    r.finish(header)?;
+    Ok(Value::Object(Box::new(point)))
+});
+let file = ReadOptions::new().decoders(decoders).open("points.root")?;
+let point = file.get_dyn("point")?;
+# let _ = point;
+# Ok::<(), rhizoid_io::Error>(())
+```
+
+The reader has the numbers ROOT writes (big-endian), strings, headers
+(`read_header`, then `finish` to check the byte count; that of a header the object
+starts with is checked anyway), and the objects inside (`read_object`,
+`read_whole`, `read_pointer`, `read_value`), read as their own decoders or
+descriptions say. Where the object's end is known, the reader ends there. Where
+an object is expected (a base, an `RNTuple` field, `read_object`), a decoder must
+return `Value::Object`. An `Arc<Decoders>` can be shared by several options.
+
+`register_versions` limits a decoder to some versions of its class, read ahead
+from the object's header: a class whose streamer writes no version first is
+registered with `register`. A decoder declines an object by returning an
+`Unsupported` error before reading any of its bytes (having looked at
+`r.class()` or `r.remaining()`, say): the next decoder of the class reads it,
+else the file's description where there is one (a member of a streamer of its
+own is then kept as `Opaque`). After reading, the error keeps the object as
+`Opaque` where its end is known (a member or an item with a byte count, an
+object behind a pointer, a member of a streamer of its own). In a base, a tree
+branch or an `RNTuple` field it fails the read, as any other error does; the
+object of a key is treated as any key whose class cannot be decoded.
+
+Built in (`Decoders::builtin`) are decoders of ROOT classes that files do not
+describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
+`TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
+`RooRefArray`, `RooWorkspace::CodeRepo`), each at the versions its source
+documents, and of KM3NeT's DAQ classes, with and without their namespace
+(`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
+`JDAQSummaryFrame`). `THashTable`, `TOrdCollection` and `TSortedList` read as
+the collections they stream as.
+
+Objects a decoder read cannot be written, nor objects that hold one: what
+rhizoid would write is the file's description of their class, which is not what
+their streamer reads. Writing one is an `Unsupported` error; copy its key whole
+instead, with `copy_from`, `compact` or `merge`. Nor can an object built anew of
+a class a built-in decoder reads be written. `TQObject` streams as nothing and no
+decoder reads it, so a `TPad` (or a canvas's `TPad` part, taken out of it) is
+written as its description says, edited or not. An object you build of a class
+you registered a decoder for is written by the file's description of the class
+when it sits in an object read from that file (refused otherwise, for want of a
+description). That is not what its streamer reads, so neither ROOT nor your
+decoder reads it back.
 
 ## References
 

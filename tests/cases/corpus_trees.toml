@@ -1,0 +1,66 @@
+# Trees of scikit-hep-testdata files (in `RHIZOID_CORPUS`, else skipped)
+# that rhizoid once could not read. Expected values: uproot 5's.
+
+# Baskets kept in the tree object: a tree filled in memory, then saved
+# (all of them; `fBasketSeek` 0), or one more after those on disk.
+
+[[case]]
+name = "baskets-in-the-tree-object"
+file = "uproot-issue187.root"
+tree = "fTreeV0"
+branch = "fXvtx"
+count = 12230
+sum = 936.268310546875
+
+[[case]]
+name = "baskets-in-the-tree-object-ints"
+file = "uproot-issue187.root"
+tree = "fTreeV0"
+branch = "fMultiplicity"
+count = 12230
+sum = -12230
+
+[[case]]
+name = "baskets-in-the-tree-object-again"
+file = "uproot-issue232.root"
+tree = "fTreeV0"
+branch = "fZvtx"
+count = 11269
+sum = 9297.8662109375
+
+[[case]]
+name = "three-baskets-in-the-tree-object"
+file = "uproot-issue60.root"
+tree = "nllscan"
+branch = "nll"
+count = 11535
+sum = -10208171851.634127
+
+# A basket of no entries among the others: its key alone.
+
+[[case]]
+name = "a-basket-of-its-key-alone"
+file = "uproot-issue-750.root"
+tree = "tout"
+branch = "Muon_pt"
+count = 312
+sum = 20212.70074081421
+
+[[case]]
+name = "a-basket-of-its-key-alone-ints"
+file = "uproot-issue-750.root"
+tree = "tout"
+branch = "N_jet_tight"
+count = 312
+sum = 354
+
+# Baskets on disk hold every entry; those the tree object holds are not
+# read (they do not decode).
+
+[[case]]
+name = "baskets-besides-those-on-disk"
+file = "uproot-issue413.root"
+tree = "mytree"
+branch = "I32"
+count = 5
+sum = 10

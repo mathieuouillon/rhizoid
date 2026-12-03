@@ -1458,11 +1458,11 @@ pub mod __private {
     ) -> Result<T, Error> {
         let found = names
             .iter()
-            .find_map(|n| object.own_members().iter().find(|(m, _)| m == n));
+            .find_map(|n| object.own_members().iter().find(|(m, _)| &**m == *n));
         match found {
             None => Ok(missing()),
             Some((name, value)) => T::from_value(value)
-                .map_err(|e| e.with_context(Context::member(name, object.class()))),
+                .map_err(|e| e.with_context(Context::member(&**name, object.class()))),
         }
     }
 
