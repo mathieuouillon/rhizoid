@@ -114,6 +114,10 @@ struct Tally {
     uproot_failed: Vec<String>,
     /// Branches uproot misreads, not compared, by why.
     uproot_misreads: BTreeMap<&'static str, usize>,
+    /// Remote files not compared: the network failed, for us or uproot.
+    skipped: Vec<String>,
+    /// Files with `RNTuple`s, which this test does not compare.
+    rntuples: Vec<String>,
 }
 
 fn trees(dir: &Directory, prefix: &str, out: &mut Vec<String>) {
@@ -386,22 +390,63 @@ fn compare_leaves(
 }
 
 /// Compares every branch of every tree of one file; returns the report row.
+/// A file to compare, opened; `None`, noted, when the network fails. Its
+/// `RNTuple`s are noted: tests/rntuple.rs compares them.
+fn open_noted(path: &str, fname: &str, total: &mut Tally) -> Option<File> {
+    let file = match open(path) {
+        Ok(file) => file,
+        // The server's failure, not ours: in the report, and on.
+        Err(e) if e.kind() == rhizoid_io::ErrorKind::Io && path.contains("://") => {
+            total.skipped.push(format!("{fname}: {e}"));
+            return None;
+        }
+        Err(e) => unreachable!("{path}: {e}"),
+    };
+    let ntuples = file
+        .keys()
+        .filter(|k| k.class_name() == "ROOT::RNTuple")
+        .map(|k| k.name().to_owned())
+        .collect::<HashSet<_>>()
+        .len();
+    if ntuples > 0 {
+        total.rntuples.push(format!(
+            "{fname}: {ntuples} RNTuples (tests/rntuple.rs compares them)"
+        ));
+    }
+    Some(file)
+}
+
+/// What uproot reads of `names`; `None`, noted, when it cannot: on the
+/// network (skipped), or at all (uproot's failure, not ours).
+fn uproot_noted(
+    python: &str,
+    path: &str,
+    fname: &str,
+    names: &[String],
+    total: &mut Tally,
+) -> Option<Readings> {
+    match uproot(python, path, names) {
+        Ok(theirs) => Some(theirs),
+        Err(why) if path.contains("://") && uproot_network(&why) => {
+            total.skipped.push(format!("{fname}: uproot: {why}"));
+            None
+        }
+        Err(why) => {
+            total.uproot_failed.push(format!("{fname}: {why}"));
+            None
+        }
+    }
+}
+
 fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
-    let file = open(path);
+    let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let file = open_noted(path, &fname, total)?;
     let mut names = Vec::new();
     trees(&file.root(), "", &mut names);
     if names.is_empty() {
         return None;
     }
-    let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
-    let theirs = match uproot(python, path, &names) {
-        Ok(theirs) => theirs,
-        // Uproot's failure, not ours: in the report, and on with the others.
-        Err(why) => {
-            total.uproot_failed.push(format!("{fname}: {why}"));
-            return None;
-        }
-    };
+    let theirs = uproot_noted(python, path, &fname, &names, total)?;
     let mut t = Tally::default();
     let mut branches = 0;
     for tname in &names {
@@ -510,6 +555,18 @@ fn render(rows: &[String], total: &Tally) -> String {
         total.unverified,
         total.loose
     );
+    for (heading, files) in [
+        ("Files not compared: the network failed", &total.skipped),
+        ("RNTuples, not compared here", &total.rntuples),
+    ] {
+        if !files.is_empty() {
+            let _ = writeln!(report, "## {heading}\n");
+            for f in files {
+                let _ = writeln!(report, "- {f}");
+            }
+            let _ = writeln!(report);
+        }
+    }
     if !total.uproot_failed.is_empty() {
         let _ = writeln!(report, "## Files uproot cannot read, not compared\n");
         for f in &total.uproot_failed {
@@ -560,14 +617,27 @@ fn render(rows: &[String], total: &Tally) -> String {
 }
 
 /// A file of the corpus: on disk, or where a URL says.
-fn open(path: &str) -> File {
+fn open(path: &str) -> rhizoid_io::Result<File> {
     #[cfg(all(feature = "http", feature = "xrootd"))]
     if path.contains("://") {
-        return rhizoid_io::ReadOptions::new()
-            .open_url(path)
-            .unwrap_or_else(|e| unreachable!("{path}: {e}"));
+        return rhizoid_io::ReadOptions::new().open_url(path);
     }
-    File::open(path).unwrap_or_else(|e| unreachable!("{path}: {e}"))
+    File::open(path)
+}
+
+/// Whether what uproot printed on failing is the network's doing.
+fn uproot_network(why: &str) -> bool {
+    [
+        "OSError",
+        "XRootD",
+        "timed out",
+        "Timeout",
+        "Connection",
+        "ServerError",
+        "HTTP",
+    ]
+    .iter()
+    .any(|w| why.contains(w))
 }
 
 /// The files to compare: the `.root` files of `RHIZOID_CORPUS`, or the
