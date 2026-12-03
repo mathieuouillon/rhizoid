@@ -19,7 +19,7 @@ use crate::core::names::instead;
 use crate::core::walk::{Step, walk};
 use crate::ntuple::RNTuple;
 use crate::streamer::{
-    self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
+    self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Streamers, Value,
 };
 use crate::tree::Tree;
 
@@ -109,6 +109,7 @@ pub fn split_target(target: &str) -> (&str, &str) {
 pub struct ReadOptions {
     strictness: Strictness,
     limits: ReadLimits,
+    streamers: Arc<Streamers>,
 }
 
 impl ReadOptions {
@@ -254,6 +255,16 @@ impl ReadOptions {
     #[must_use]
     pub fn limits(mut self, l: ReadLimits) -> Self {
         self.limits = l;
+        self
+    }
+
+    /// Decodes the objects of the classes `streamers` names with them,
+    /// before the built-in decoders and the file's class descriptions: for
+    /// classes whose hand-written streamers the file does not describe.
+    /// Files opened next to this one (a tree's friends) take them too.
+    #[must_use]
+    pub fn streamers(mut self, streamers: Streamers) -> Self {
+        self.streamers = Arc::new(streamers);
         self
     }
 }
@@ -743,6 +754,11 @@ impl File {
         ))
     }
 
+    /// The decoders the reader registered.
+    pub(crate) fn streamers(&self) -> Arc<Streamers> {
+        Arc::clone(&self.inner.options.streamers)
+    }
+
     pub(crate) fn on_mismatch(&self) -> OnMismatch {
         match self.inner.options.strictness {
             Strictness::Lenient => OnMismatch::Reposition,
@@ -1225,7 +1241,9 @@ impl Directory {
         let file = &dir.file;
         let data = file.read_object(key, &full)?;
         let set = file.streamer_set()?;
+        let streamers = file.streamers();
         let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
+            .streamers(&streamers)
             .within(file.read_budget())
             .pid_offset(key.pid_offset);
         let mut r = RBuffer::new(&data, u32::from(key.key_len));

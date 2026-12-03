@@ -1910,8 +1910,10 @@ impl Reading<'_> {
             size_of::<Value>(),
         )?;
         let set = self.file.streamer_set()?;
+        let streamers = self.file.streamers();
         let mut decoder =
             streamer::Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
+                .streamers(&streamers)
                 .within(self.left.get());
         let mut out = Vec::with_capacity(ends.len().min(1 << 16));
         let mut prev = start;

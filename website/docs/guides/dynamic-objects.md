@@ -161,7 +161,48 @@ For a class you own, a struct with
 Some classes have streamers written by hand in C++, whose bytes their
 description does not cover. ROOT records how many bytes such a member has, so
 rhizoid keeps them, unread, as `Value::Opaque { class, bytes }`, and goes on with
-the next member. Written back, the bytes are unchanged.
+the next member. Written back, the bytes are unchanged. A
+[decoder](#classes-with-hand-written-streamers) reads them.
+
+## Classes with hand-written streamers
+
+A decoder reads such a class: what its `Streamer` wrote, from its first byte,
+to a `Value`. Register it with the options the file is opened with; it is used
+wherever an object of the class is, in keys, members, collections and tree
+branches, split or not, and in async reads.
+
+```rust,no_run
+use rhizoid_io::streamer::Streamers;
+use rhizoid_io::{DynObject, ReadOptions, Value};
+
+// `Point::Streamer` writes a header, then `x` and `y`.
+let streamers = Streamers::new().register("Point", |r| {
+    let header = r.read_header()?;
+    let point = DynObject::new("Point")
+        .with("x", r.read_f32()?)
+        .with("y", r.read_f32()?);
+    r.finish(header)?;
+    Ok(Value::Object(Box::new(point)))
+});
+let file = ReadOptions::new().streamers(streamers).open("points.root")?;
+let point = file.get_dyn("point")?;
+# let _ = point;
+# Ok::<(), rhizoid_io::Error>(())
+```
+
+`register_versions` limits a decoder to some versions of its class, read ahead
+from the object's header. The reader has the numbers ROOT writes (big-endian),
+strings, headers (`read_header`, then `finish` to check the byte count), and
+objects inside the object (`read_object`, `read_pointer`, `read_value`), read
+as their own decoders or descriptions say. A decoder that cannot read an
+object returns an `Unsupported` error: the object is then kept as `Opaque`.
+
+Built in (`Streamers::builtin`) are decoders of ROOT classes that files do not
+describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
+`TPointsArray3D`, `RooLinkedList`, `RooRealVar`, `RooRefArray`,
+`RooWorkspace::CodeRepo`) and of KM3NeT's DAQ classes (`JDAQPreamble`,
+`JDAQHit`, `JDAQKeyHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`). Objects of
+these classes are read, not written.
 
 ## References
 
