@@ -165,11 +165,17 @@ impl ReadOptions {
     #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
     pub fn open_url(self, url: &str) -> Result<File> {
         // A local path, as ROOT takes `file:`: `file:/p`, `file:///p`,
-        // `file://localhost/p`, percent-encoded.
+        // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
+        // and `file://C:/p`.
         if let Some(rest) = url.strip_prefix("file:") {
+            let drive = |p: &str| {
+                let b = p.as_bytes();
+                b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+            };
             let path = match rest.strip_prefix("//") {
                 None => rest,
                 Some(r) if r.starts_with('/') => r,
+                Some(r) if drive(r) => r,
                 Some(r) => r
                     .strip_prefix("localhost")
                     .filter(|p| p.starts_with('/'))
@@ -177,6 +183,8 @@ impl ReadOptions {
                         Error::unsupported(format!("{url:?}: a file of another host"))
                     })?,
             };
+            // `/C:/p` is `C:/p`.
+            let path = path.strip_prefix('/').filter(|p| drive(p)).unwrap_or(path);
             return self.open(percent_decoded(path));
         }
         let scheme = url

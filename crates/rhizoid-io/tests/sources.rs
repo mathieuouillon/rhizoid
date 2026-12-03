@@ -388,8 +388,13 @@ fn a_put_that_is_refused_is_an_error() {
 #[test]
 fn other_schemes_open_or_say_what_to_use() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_references.root");
-    let local = File::open_url(&format!("file://{}", path.display())).expect("file://");
+    // `file:///C:/…` on Windows, `file:///…` elsewhere.
+    let slashed = path.display().to_string().replace('\\', "/");
+    let url = format!("file:///{}", slashed.trim_start_matches('/'));
+    let local = File::open_url(&url).expect("file://");
     assert!(local.get_dyn("a").is_ok());
+    let host = File::open_url("file://elsewhere.example.org/run.root").expect_err("a host");
+    assert_eq!(host.kind(), rhizoid_io::ErrorKind::Unsupported);
     let server = Server::start(vec![(
         "refs.root".to_owned(),
         std::fs::read(&path).expect("read"),
