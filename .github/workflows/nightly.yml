@@ -275,6 +275,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p rhizoid-io --features http,xrootd --example survey
       - name: Read every branch of the files the list names
+        # Left time for the comparison and the summary, past an outage.
+        timeout-minutes: 75
         shell: bash
         run: |
           cargo run --release -p rhizoid-io --features http,xrootd --example survey -- \
@@ -283,9 +285,10 @@ jobs:
         if: always()
         with:
           python-version: "3.12"
-      # uproot reads the same files over XRootD, and over HTTPS with requests
-      # and aiohttp; psutil lets the script abandon a branch that takes
-      # uproot past its memory.
+      # uproot reads the same files over XRootD; requests and aiohttp let it
+      # read a file over HTTPS (Belle II's, listed commented out for now);
+      # psutil lets the script abandon a branch that takes uproot past its
+      # memory.
       - run: python -m pip install uproot==5.7.8 awkward==2.15.1 numpy lz4 zstandard xxhash fsspec-xrootd xrootd psutil requests aiohttp
         if: always()
       - name: Compare their values with uproot's
@@ -296,7 +299,8 @@ jobs:
           export RHIZOID_CORPUS_LIST="$PWD/tools/real-files.txt" RHIZOID_ORACLE_MEMORY_MB=3000
           export RHIZOID_CORPUS_ENTRIES=20
           export RHIZOID_CORPUS_REPORT="$PWD/real-files-report.md"
-          cargo test --release -p rhizoid-io --features http,xrootd --test corpus
+          export RHIZOID_RNTUPLE_REPORT="$PWD/real-rntuples-report.txt"
+          cargo test --release -p rhizoid-io --features http,xrootd --test corpus --test rntuple
       - name: Summary
         if: always()
         shell: bash
@@ -306,6 +310,9 @@ jobs:
               >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ -f real-files-report.md ]; then cat real-files-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f real-rntuples-report.txt ]; then
+            { echo '```'; cat real-rntuples-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   timings:
     runs-on: ubuntu-latest

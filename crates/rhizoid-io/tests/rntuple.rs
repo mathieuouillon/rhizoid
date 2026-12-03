@@ -1,5 +1,8 @@
 //! `RNTuple` reading: uproot's fixture with known values, and (optionally)
-//! every field of every `RNTuple` in the corpus against uproot.
+//! every field of every `RNTuple` in the corpus against uproot: the files
+//! of `RHIZOID_CORPUS`, or, with the features `http` and `xrootd`, the
+//! URLs of the list `RHIZOID_CORPUS_LIST` names (as tests/corpus.rs reads
+//! it), over their first `RHIZOID_CORPUS_ENTRIES` entries (300).
 
 mod support;
 
@@ -106,23 +109,29 @@ fn uproot_order(v: Value) -> Value {
 
 type Oracle = HashMap<(String, String), (String, Vec<String>)>;
 
-/// `(ntuple, field) → (counts, leaves)` from uproot.
-fn uproot(python: &str, file: &Path, names: &[String]) -> Oracle {
+/// How many entries of each field are compared.
+fn entry_stop() -> u64 {
+    std::env::var("RHIZOID_CORPUS_ENTRIES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(300)
+}
+
+/// `(ntuple, field) → (counts, leaves)` from uproot; `Err` if it cannot
+/// read the file at all.
+fn uproot(python: &str, file: &str, names: &[String]) -> Result<Oracle, String> {
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/uproot_leaves_rntuple.py");
     let out = std::process::Command::new(python)
         .arg(script)
         .arg(file)
-        .arg("300")
+        .arg(entry_stop().to_string())
         .args(names)
         .output()
         .expect("run");
-    assert!(
-        out.status.success(),
-        "{}: {}",
-        file.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    if !out.status.success() {
+        return Err(format!("{file}: {}", String::from_utf8_lossy(&out.stderr)));
+    }
     let mut map = Oracle::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut it = line.split('\t');
@@ -147,7 +156,7 @@ fn uproot(python: &str, file: &Path, names: &[String]) -> Oracle {
             }
         }
     }
-    map
+    Ok(map)
 }
 
 #[derive(Default)]
@@ -157,10 +166,44 @@ struct Tally {
     unverified: usize,
     unsupported: Vec<String>,
     differs: Vec<String>,
+    /// Remote files not compared: the network failed, for us or uproot.
+    skipped: Vec<String>,
 }
 
-fn compare_file(python: &str, path: &Path, t: &mut Tally) {
-    let file = File::open(path).expect("open");
+/// Whether what uproot printed on failing is the network's doing.
+fn uproot_network(why: &str) -> bool {
+    [
+        "OSError",
+        "XRootD",
+        "timed out",
+        "Timeout",
+        "Connection",
+        "ServerError",
+        "HTTP",
+    ]
+    .iter()
+    .any(|w| why.contains(w))
+}
+
+/// A file of the corpus: on disk, or where a URL says; `Err` for a
+/// network failure.
+fn open(path: &str) -> Result<File, rhizoid_io::Error> {
+    #[cfg(all(feature = "http", feature = "xrootd"))]
+    if path.contains("://") {
+        return rhizoid_io::ReadOptions::new().open_url(path);
+    }
+    File::open(path)
+}
+
+fn compare_file(python: &str, path: &str, t: &mut Tally) {
+    let file = match open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::Io && path.contains("://") => {
+            t.skipped.push(format!("{path}: {e}"));
+            return;
+        }
+        Err(e) => unreachable!("{path}: {e}"),
+    };
     let mut names: Vec<String> = file
         .keys()
         .filter(|k| k.class_name() == "ROOT::RNTuple")
@@ -170,11 +213,18 @@ fn compare_file(python: &str, path: &Path, t: &mut Tally) {
     if names.is_empty() {
         return;
     }
-    let theirs = uproot(python, path, &names);
-    let fname = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let theirs = match uproot(python, path, &names) {
+        Ok(theirs) => theirs,
+        Err(why) if path.contains("://") && uproot_network(&why) => {
+            t.skipped.push(why);
+            return;
+        }
+        Err(why) => {
+            t.differs.push(format!("uproot cannot read it: {why}"));
+            return;
+        }
+    };
+    let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
     for name in &names {
         t.ntuples += 1;
         let nt = match file.rntuple(name) {
@@ -194,7 +244,7 @@ fn compare_file(python: &str, path: &Path, t: &mut Tally) {
                 t.unsupported.push(format!("{label}: {e}"));
                 continue;
             }
-            let col = match nt.read(field.name(), 0..nt.len().min(300)) {
+            let col = match nt.read(field.name(), 0..nt.len().min(entry_stop())) {
                 Ok(c) => c,
                 Err(e) => {
                     t.differs.push(format!("{label}: read failed: {e}"));
@@ -252,12 +302,22 @@ fn rntuples_match_uproot() {
     let Ok(python) = std::env::var("RHIZOID_ORACLE_PYTHON") else {
         return;
     };
-    let mut files = vec![fixture()];
-    if let Ok(dir) = std::env::var("RHIZOID_CORPUS") {
-        let mut more: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut files = vec![fixture().to_string_lossy().into_owned()];
+    if let Ok(list) = std::env::var("RHIZOID_CORPUS_LIST") {
+        // The URL last on each line; `#` starts a comment.
+        let text = std::fs::read_to_string(&list).expect("corpus list");
+        files.extend(
+            text.lines()
+                .map(|l| l.split('#').next().unwrap_or_default().trim())
+                .filter_map(|l| l.split_whitespace().last())
+                .map(str::to_owned),
+        );
+    } else if let Ok(dir) = std::env::var("RHIZOID_CORPUS") {
+        let mut more: Vec<String> = std::fs::read_dir(dir)
             .expect("dir")
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|x| x == "root"))
+            .map(|p| p.to_string_lossy().into_owned())
             .collect();
         more.sort();
         files.extend(more);
@@ -279,6 +339,9 @@ fn rntuples_match_uproot() {
     }
     for d in &t.differs {
         let _ = writeln!(report, "DIFFERS: {d}");
+    }
+    for f in &t.skipped {
+        let _ = writeln!(report, "not compared (network): {f}");
     }
     if let Ok(out) = std::env::var("RHIZOID_RNTUPLE_REPORT") {
         std::fs::write(out, &report).expect("report");
