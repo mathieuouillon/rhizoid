@@ -98,5 +98,9 @@ for name in [
     "uproot-issue-350.root",
     "uproot-issue-1610.root",
 ]:
-    path = skhep_testdata.data_path(name, cache_dir=streamers)
+    try:
+        path = skhep_testdata.data_path(name, cache_dir=streamers)
+    except Exception as e:  # noqa: BLE001
+        print("failed", name, e)
+        continue
     print(f"{os.path.getsize(path):>10}  streamers/{name}")

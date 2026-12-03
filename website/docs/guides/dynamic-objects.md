@@ -176,15 +176,11 @@ split or not, are read as the file describes the class, as ROOT wrote them.
 
 ```rust,no_run
 use rhizoid_io::streamer::Decoders;
-use rhizoid_io::{DynObject, Error, ErrorKind, ReadOptions, Value};
+use rhizoid_io::{DynObject, ReadOptions, Value};
 
-// `Point::Streamer` writes a header, then `x` and `y`.
-let decoders = Decoders::new().register("Point", |r| {
+// `Point::Streamer` writes a header, then `x` and `y`; versions 1 and 2.
+let decoders = Decoders::new().register_versions("Point", 1..=2, |r| {
     let header = r.read_header()?;
-    if header.version > 2 {
-        // Declined: the next decoder, or the file's description, reads it.
-        return Err(Error::new(ErrorKind::Unsupported, "a newer Point"));
-    }
     let point = DynObject::new("Point")
         .with("x", r.read_f32()?)
         .with("y", r.read_f32()?);
@@ -201,15 +197,21 @@ The reader has the numbers ROOT writes (big-endian), strings, headers
 (`read_header`, then `finish` to check the byte count; that of a header the object
 starts with is checked anyway), and the objects inside (`read_object`,
 `read_whole`, `read_pointer`, `read_value`), read as their own decoders or
-descriptions say. Where the object's end is known, the reader ends there.
+descriptions say. Where the object's end is known, the reader ends there. Where
+an object is expected (a base, an `RNTuple` field, `read_object`), a decoder must
+return `Value::Object`. An `Arc<Decoders>` can be shared by several options.
 
 `register_versions` limits a decoder to some versions of its class, read ahead
-from the object's header: a streamer that writes no version first is registered
-with `register`. A decoder that returns an `Unsupported` error before reading a
-byte declines the object, as above. After reading, the error keeps the object
-as `Opaque` where its end is known (a member or an item with a byte count, an
-object behind a pointer, a member of a streamer of its own), and fails the read
-elsewhere (the object of a key, a base, a branch), as any other error does.
+from the object's header: a class whose streamer writes no version first is
+registered with `register`. A decoder declines an object by returning an
+`Unsupported` error before reading any of its bytes (having looked at
+`r.class()` or `r.remaining()`, say): the next decoder of the class reads it,
+else the file's description where there is one (a member of a streamer of its
+own is then kept as `Opaque`). After reading, the error keeps the object as
+`Opaque` where its end is known (a member or an item with a byte count, an
+object behind a pointer, a member of a streamer of its own). In a base, a tree
+branch or an `RNTuple` field it fails the read, as any other error does; the
+object of a key is treated as any key whose class cannot be decoded.
 
 Built in (`Decoders::builtin`) are decoders of ROOT classes that files do not
 describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
@@ -220,12 +222,15 @@ documents, and of KM3NeT's DAQ classes, with and without their namespace
 `JDAQSummaryFrame`). `THashTable`, `TOrdCollection` and `TSortedList` read as
 the collections they stream as.
 
-An object a decoder read keeps the bytes it was read from, and is written back as
-them, alone or as a member of another. It cannot be written when it was changed,
-or when its bytes hold pointers (a `TCanvas`'s pads, a `RooLinkedList`'s items),
-whose class tags and references count where they are in their key; nor can an
-object of a built-in decoder's class built anew, whose bytes rhizoid does not
-know how to write.
+An object a decoder read from a key keeps the bytes it was read from, and is
+written back as them, alone or as a member of another. It cannot be written
+when it was changed (a member of it, or of one of its bases, set), when it was
+read from a tree or an `RNTuple` (its bytes are not kept, to spare memory), or
+when its bytes hold pointers or references (a `TCanvas`'s pads, a
+`RooLinkedList`'s items, a `TRef`), which count where they are in their key.
+Nor can an object built anew of a class a built-in decoder reads (`TQObject`
+aside, written as the nothing its streamer writes); one of a class you
+registered a decoder for is written as the file describes it.
 
 ## References
 

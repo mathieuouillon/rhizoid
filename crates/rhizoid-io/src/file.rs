@@ -1245,6 +1245,7 @@ impl Directory {
         let decoders = file.decoders();
         let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
             .decoders(&decoders)
+            .keeping_bytes()
             .within(file.read_budget())
             .pid_offset(key.pid_offset);
         let mut r = RBuffer::new(&data, u32::from(key.key_len));

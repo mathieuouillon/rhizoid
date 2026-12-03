@@ -14,8 +14,10 @@ All notable changes, per release.
   that hold the class whole, `RNTuple` streamer fields, sync and async. One
   declines an object by an `Unsupported` error before reading it; after,
   the error keeps the object as `Opaque` where its byte count gives its end.
-  An object a decoder read is written back as the bytes it was read from;
-  changed, or of bytes with pointers in them, it cannot be written.
+  An object a decoder read from a key is written back as the bytes it was
+  read from; changed, read from a tree or an `RNTuple`, or of bytes with
+  pointers or references in them, it cannot be written, nor can one built
+  anew of a class a built-in decoder reads.
 - Built-in decoders (`Decoders::builtin`), at the versions their sources
   document: `TCanvas`, `TChainElement`, `TTime`, `TBtree`, `TQObject`,
   `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,

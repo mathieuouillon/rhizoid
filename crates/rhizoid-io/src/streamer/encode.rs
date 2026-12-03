@@ -104,25 +104,6 @@ impl<'s> Encoder<'s> {
         }
     }
 
-    /// Notes the classes of `obj` and of the objects in it as used.
-    fn note_all(&mut self, obj: &DynObject) {
-        self.note_used(obj.class());
-        for b in obj.bases() {
-            self.note_all(b);
-        }
-        for (_, value) in obj.own_members() {
-            match value {
-                Value::Object(o) => self.note_all(o),
-                Value::List(items) => {
-                    for o in items.iter().filter_map(Value::as_object) {
-                        self.note_all(o);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
     fn note_used(&mut self, class: &str) {
         if !self.used.iter().any(|c| c == class) {
             self.used.push(class.to_owned());
@@ -297,25 +278,33 @@ impl<'s> Encoder<'s> {
         let class = obj.class();
         // What a decoder read, as it was read.
         match obj.raw() {
-            Ok(Some(bytes)) => {
+            Ok(Some((bytes, infos))) => {
                 w.write_bytes(bytes);
                 self.mark_consumed(obj);
-                // The descriptions of the classes in it, for the file.
-                self.note_all(obj);
+                // The descriptions the objects in it were read with.
+                for info in infos {
+                    if !self.infos.iter().any(|i| {
+                        i.class_name() == info.class_name()
+                            && i.class_version() == info.class_version()
+                    }) {
+                        self.infos.push(Arc::clone(info));
+                    }
+                }
                 return Ok(());
             }
             Ok(None) => {}
             Err(()) => {
                 return Err(Error::unsupported(format!(
                     "an object of {class} that a decoder read cannot be written: it was \
-                     changed since, or its bytes refer to others by where they are"
+                     changed since, read from a tree or an RNTuple, or its bytes refer \
+                     to others by where they are"
                 )));
             }
         }
         if self.hand_written(w, class, chain)? {
             return Ok(());
         }
-        if is_not_writable(class) || Decoders::builtin().covers(class, obj.version()) {
+        if is_not_writable(class) || Decoders::builtin().contains(class) {
             return Err(Error::unsupported(format!(
                 "writing class {class} is not supported yet"
             )));

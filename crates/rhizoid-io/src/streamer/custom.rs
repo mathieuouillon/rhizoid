@@ -51,17 +51,24 @@ pub(crate) type ReadFn = dyn Fn(&mut ObjectReader<'_>) -> Result<Value> + Send +
 /// A decoder declines an object by returning an `Unsupported` error
 /// (`Error::new(ErrorKind::Unsupported, …)`) before reading any of its
 /// bytes: the next decoder of the class reads it, else the file's
-/// description. An `Unsupported` error after reading keeps the object
-/// undecoded, as [`Value::Opaque`] with a diagnostic, where its end is
-/// known: a member or an item with a byte count, an object behind a
-/// pointer, a member of a streamer of its own (kStreamer). Elsewhere (the
-/// object of a key, a base, a branch), and for any other error, the read
-/// fails.
+/// description where there is one (a member of a streamer of its own is
+/// then kept as [`Value::Opaque`]). After reading, the error keeps the
+/// object as `Opaque`, with a diagnostic, where its end is known: a member
+/// or an item with a byte count, an object behind a pointer, a member of a
+/// streamer of its own (kStreamer). In a base, a tree branch or an
+/// `RNTuple` field it fails the read, as any other error does; the object
+/// of a key is treated as any key whose class cannot be decoded. Where an
+/// object is expected (a base, an `RNTuple` field,
+/// [`read_object`](ObjectReader::read_object)), a decoder must return
+/// [`Value::Object`].
 ///
-/// An object a decoder read keeps the bytes it was read from, and is
-/// written back as them. Changed, it cannot be written; nor can one whose
-/// bytes hold pointers (class tags and references count where they are
-/// in their key).
+/// An object a decoder read from a key keeps the bytes it was read from,
+/// and is written back as them. It cannot be written when changed, when
+/// read from a tree or an `RNTuple` (its bytes are not kept), or when its
+/// bytes hold pointers or references (they count where they are in their
+/// key). An object built anew of a class a built-in decoder reads cannot be
+/// written either; one of a class registered here is written as the file
+/// describes it. An `Arc<Decoders>` can be shared by several options.
 #[derive(Clone, Default)]
 pub struct Decoders {
     by_class: HashMap<String, Vec<Entry>>,
@@ -174,13 +181,6 @@ impl Decoders {
             return &[];
         }
         self.by_class.get(class).map_or(&[], Vec::as_slice)
-    }
-
-    /// Whether a decoder reads objects of `class` at `version`.
-    pub(crate) fn covers(&self, class: &str, version: i16) -> bool {
-        self.entries(class)
-            .iter()
-            .any(|e| e.any_version() || e.reads(version))
     }
 }
 
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn unsupported_objects_are_kept() {
         let s = Decoders::new().register("Point", |r| {
-            r.skip(1)?;
+            r.read_header()?;
             Err(Error::unsupported("no"))
         });
         let el = StreamerElement::new_object("p", "Point", 0, false);
@@ -780,7 +780,8 @@ mod tests {
         assert_eq!(preamble.get("length").and_then(Value::as_i64), Some(1340));
         assert_eq!(preamble.get("type").and_then(Value::as_i64), Some(10001));
         let hit = builtin_read(&set, &[3, 1, 0, 0, 0, 9], "KM3NETDAQ::JDAQHit");
-        assert_eq!(hit.get("tdc").and_then(Value::as_i64), Some(1));
+        let got = ["pmt", "tdc", "tot"].map(|m| hit.get(m).and_then(Value::as_i64));
+        assert_eq!(got, [Some(3), Some(1), Some(9)]);
         let mut frame = Vec::new();
         for v in [7_i32, 1, 2, 3, 4, 5] {
             frame.extend_from_slice(&v.to_be_bytes());
@@ -789,7 +790,9 @@ mod tests {
         frame.extend_from_slice(&rates);
         let f = builtin_read(&set, &frame, "JDAQSummaryFrame");
         assert_eq!(f.get("id").and_then(Value::as_i64), Some(7));
-        assert_eq!(f.get("status_4").and_then(Value::as_i64), Some(5));
+        let got = ["daq", "status", "fifo", "status_3", "status_4"]
+            .map(|m| f.get(m).and_then(Value::as_i64));
+        assert_eq!(got, [1, 2, 3, 4, 5].map(Some));
         assert_eq!(f.get("rates"), Some(&Value::Array(Scalars::U8(rates))));
     }
 
@@ -819,6 +822,21 @@ mod tests {
         let xyz = p.get("fP").and_then(Value::as_array).expect("fP");
         assert_eq!(xyz.to_f64_vec(), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         assert_eq!(p.get("fOption").and_then(Value::as_str), Some("P"));
+        assert_eq!(p.get("fN").and_then(Value::as_i64), Some(2));
+        // So many points that their bytes cannot be there.
+        let mut bytes = vec![0, 1, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0];
+        bytes.extend_from_slice(&i32::MAX.to_be_bytes());
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &bytes,
+            "TPointsArray3D",
+        );
+        assert_eq!(v.expect_err("too many").kind(), ErrorKind::Malformed);
+        // A `TBtree` without a byte count is not read.
+        let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &[0; 12], "TBtree");
+        assert_eq!(v.expect_err("no byte count").kind(), ErrorKind::Unsupported);
     }
 
     /// `TCanvas` at versions 8, 3, 2 and 1: what each reads after the
@@ -852,9 +870,25 @@ mod tests {
         };
         for version in [8, 3, 2, 1] {
             let c = canvas(version);
-            assert_eq!(c.get("fCh").and_then(Value::as_i64), Some(172), "{version}");
-            assert_eq!(c.get("fHighLightColor").and_then(Value::as_i64), Some(2));
-            assert_eq!(c.get("fWindowWidth").is_some(), version > 2);
+            let get = |m: &str| c.get(m).and_then(Value::as_i64);
+            assert_eq!(
+                (get("fCw"), get("fCh")),
+                (Some(296), Some(172)),
+                "{version}"
+            );
+            assert_eq!(get("fDoubleBuffer"), Some(1));
+            assert_eq!(c.f64("fYsizeReal").expect("size"), 4.0);
+            assert_eq!(get("fWindowTopY"), Some(6));
+            assert_eq!(get("fHighLightColor"), Some(2));
+            let window = (get("fWindowWidth"), get("fWindowHeight"));
+            assert_eq!(
+                window,
+                if version > 2 {
+                    (Some(7), Some(8))
+                } else {
+                    (None, None)
+                }
+            );
             assert_eq!(c.get("kAutoExec").is_some(), version > 3);
             assert_eq!(c.get("kMenuBar").is_some(), version >= 2);
         }
@@ -886,11 +920,16 @@ mod tests {
             }
             builtin_read(&set, &framed(version, &body), "RooRealVar")
         };
-        for version in [1, 3, 4] {
+        for version in [1, 2, 3, 4] {
             let v = var(version);
-            assert_eq!(v.f64("_error").expect("_error"), 0.25);
-            assert_eq!(v.f64("_asymErrHi").expect("hi"), 0.75);
-            assert_eq!(v.get("fitBins").is_some(), version == 1);
+            let errors = ["_error", "_asymErrLo", "_asymErrHi"].map(|m| v.f64(m).expect(m));
+            assert_eq!(errors, [0.25, -0.5, 0.75], "{version}");
+            if version == 1 {
+                let range = ["fitMin", "fitMax", "fitBins"].map(|m| v.f64(m).expect(m));
+                assert_eq!(range, [0.0, 10.0, 5.0]);
+            } else {
+                assert!(v.get("fitBins").is_none());
+            }
             assert_eq!(v.get("_binning").is_some(), version >= 2);
             assert_eq!(v.get("_sharedProp").is_some(), version >= 3);
         }
@@ -913,7 +952,8 @@ mod tests {
                 l.get("_list").and_then(Value::as_list).map(<[_]>::len),
                 Some(2)
             );
-            assert_eq!(l.get("_name").is_some(), version > 1);
+            let name = l.get("_name").and_then(Value::as_str);
+            assert_eq!(name, (version > 1).then_some("n"));
         }
     }
 
@@ -926,14 +966,20 @@ mod tests {
         body.extend_from_slice(&1_i32.to_be_bytes());
         body.extend_from_slice(&[1, b'E', 1, b'n', 1, b'f']);
         let repo = builtin_read(&set, &framed(2, &body), "RooWorkspace::CodeRepo");
-        assert_eq!(
-            repo.get("_fmap").and_then(Value::as_list).map(<[_]>::len),
-            Some(1)
-        );
-        assert_eq!(
-            repo.get("_ehmap").and_then(Value::as_list).map(<[_]>::len),
-            Some(1)
-        );
+        let first = |m: &str| {
+            let items = repo.get(m).and_then(Value::as_list).expect(m);
+            assert_eq!(items.len(), 1, "{m}");
+            items[0].as_object().expect(m).clone()
+        };
+        let text = |o: &DynObject, m: &str| o.get(m).and_then(Value::as_str).map(str::to_owned);
+        let files = first("_fmap");
+        let got = ["name", "_hext", "_hfile", "_cxxfile"].map(|m| text(&files, m));
+        assert_eq!(got, ["A", "h", "f", "c"].map(|t| Some(t.to_owned())));
+        let extra = first("_ehmap");
+        let got = ["name", "_hname", "_hfile"].map(|m| text(&extra, m));
+        assert_eq!(got, ["E", "n", "f"].map(|t| Some(t.to_owned())));
+        let relations = repo.get("_c2fmap").and_then(Value::as_list);
+        assert_eq!(relations.map(<[_]>::len), Some(0));
         // A `TRefArray` of no objects, inside.
         let mut refs = 1_i16.to_be_bytes().to_vec();
         refs.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0]);
@@ -946,13 +992,92 @@ mod tests {
         assert_eq!(array.bases()[0].class(), "TRefArray");
     }
 
-    /// An object a decoder read keeps its bytes until it is changed.
+    /// An object a decoder read keeps its bytes until it, or a base of
+    /// it, is changed; those of objects read from trees are not kept.
     #[test]
     fn decoded_objects_keep_their_bytes_until_changed() {
         let bytes = framed(2, &1234_i64.to_be_bytes());
-        let mut t = builtin_read(&none(), &bytes, "TTime");
-        assert_eq!(t.raw(), Ok(Some(&bytes[..])));
+        let set = none();
+        let keeping = |bytes: &[u8]| {
+            let none = Decoders::new();
+            let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail)
+                .decoders(&none)
+                .keeping_bytes();
+            d.object(&mut RBuffer::new(bytes, 0), "TTime")
+                .expect("TTime")
+        };
+        let mut t = keeping(&bytes);
+        assert_eq!(
+            t.raw().map(|r| r.map(|(b, _)| b.to_vec())),
+            Ok(Some(bytes.clone()))
+        );
         t.set("fMilliSec", 1_i64);
-        assert_eq!(t.raw(), Err(()));
+        assert_eq!(t.raw().map(|_| ()), Err(()));
+        // Not kept.
+        assert_eq!(
+            builtin_read(&set, &bytes, "TTime").raw().map(|_| ()),
+            Err(())
+        );
+
+        // A described class whose base a decoder read: setting a member of
+        // the base through it changes the base, which is then not written
+        // as it was read.
+        let holder = StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![StreamerElement::new_base("TTime", 2, "")],
+            |_, _| None,
+        );
+        let set = Arc::new(StreamerSet::new(vec![holder]));
+        let write = |o: &DynObject| {
+            let mut w = crate::core::buffer::WBuffer::new();
+            crate::streamer::Encoder::new(builtin())
+                .described_by(&set)
+                .top(&mut w, o)
+                .map(|()| w.into_inner())
+        };
+        let mut holder = DynObject::new("Holder").with_base(keeping(&bytes));
+        holder = DynObject::with_version("Holder", 1).with_base(holder.bases()[0].clone());
+        holder.set_source(Arc::clone(&set));
+        let written = write(&holder).expect("as read");
+        assert!(written.ends_with(&bytes));
+        holder.set("fMilliSec", 5_i64);
+        let e = write(&holder).expect_err("changed");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
+    /// A decoder of a class without a header that fails after reading: the
+    /// object's end is not known, so it is not kept.
+    #[test]
+    fn failures_without_a_header_are_errors() {
+        let s = Decoders::new().register("Point", |r| {
+            r.skip(2)?;
+            Err(Error::unsupported("no"))
+        });
+        let el = StreamerElement::new_object("p", "Point", 0, false);
+        // Bytes that look like a byte count.
+        let bytes = [0x40, 0, 0, 4, 0, 1, 0, 0];
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let e = d
+            .member(&mut RBuffer::new(&bytes, 0), &el)
+            .expect_err("not kept");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
+    /// A header whose byte count runs past the end of the member the
+    /// object is in.
+    #[test]
+    fn headers_past_their_member_are_malformed() {
+        let s = Decoders::new().register("Point", point);
+        let el = StreamerElement::new_streamed("p", "Point");
+        let bytes = framed(1, &[0x40, 0, 0, 0x20, 0, 1, 0, 0]);
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let e = d
+            .member(&mut RBuffer::new(&bytes, 0), &el)
+            .expect_err("past the member");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
     }
 }

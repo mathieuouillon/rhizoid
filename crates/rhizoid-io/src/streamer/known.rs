@@ -13,6 +13,7 @@ const ROOM: usize = 4096;
 
 /// Every built-in decoder.
 pub(super) fn decoders() -> Decoders {
+    // The highest versions are the `ClassDef`s of ROOT 6.32's headers.
     let mut d = Decoders::new()
         // `TQObject::Streamer` (core/base/src/TQObject.cxx) reads and writes
         // nothing: as a base (of `TCanvas`), it takes no bytes.
@@ -93,7 +94,9 @@ fn tchain_element(r: &mut ObjectReader<'_>) -> Result<Value> {
 /// collection as `TCollection::Streamer` writes it (`TSeqCollection`, of
 /// version 0, streams as its base does, as `THashList` streams as a
 /// `TList`). Seen so in a file ROOT 6.42 wrote
-/// (`tests/cross/root_custom_streamers.C`).
+/// (`tests/cross/root_custom_streamers.C`). Its header is read here, not by
+/// `read_header`, which takes a version 0 to be followed by a checksum: a
+/// byte count it does not bear out is `Malformed`, not repositioned.
 fn tbtree(r: &mut ObjectReader<'_>) -> Result<Value> {
     let left = r.remaining();
     let count = r.read_u32()?;

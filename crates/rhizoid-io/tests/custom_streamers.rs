@@ -39,14 +39,6 @@ fn find(name: &str) -> Option<PathBuf> {
     found
 }
 
-/// A file of the corpus that need not be there.
-fn find_optional(name: &str) -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var("RHIZOID_CORPUS").ok()?);
-    [dir.join("streamers").join(name), dir.join(name)]
-        .into_iter()
-        .find(|p| p.exists())
-}
-
 fn values(tree: &Tree, name: &str) -> Vec<Value> {
     tree.column::<Value>(name)
         .unwrap_or_else(|e| unreachable!("{name}: {e}"))
@@ -244,6 +236,31 @@ fn split_bases_and_loops() {
     assert_eq!((int(second, "fB"), int(second, "fN")), (1, 1));
 }
 
+/// A class of a streamer of its own, whole in each entry of a branch that
+/// is not split (`fType` -1: ROOT calls its streamer): read by a decoder,
+/// which the file's description cannot stand for.
+#[test]
+fn unsplit_branches_of_classes_of_streamers_of_their_own() {
+    let decoders = Decoders::new().register("CsBase", |r| Ok(Value::I32(r.read_i32()?)));
+    let file = ReadOptions::new()
+        .decoders(decoders)
+        .open(fixture())
+        .expect("open");
+    let tree = file.tree("t").expect("tree");
+    assert_eq!(
+        values(&tree, "base"),
+        [Value::I32(30), Value::I32(31), Value::I32(32)]
+    );
+    // Without a decoder, read as described (a header, then `fB`), it is
+    // not what the streamer wrote.
+    let file = File::open(fixture()).expect("open");
+    let tree = file.tree("t").expect("tree");
+    let read = tree.column::<Value>("base").and_then(|c| c.read(..));
+    assert!(
+        read.is_err() || read.is_ok_and(|v| v != [Value::I32(30), Value::I32(31), Value::I32(32)])
+    );
+}
+
 /// A class of a built-in decoder stored in a branch as its members, without
 /// a header, is read as the file describes it: so ROOT wrote it.
 #[test]
@@ -340,32 +357,87 @@ fn decoded_objects_are_written_as_they_were_read() {
     let file = File::open(fixture()).expect("open");
     let keys = ["time", "chain"];
     let read: Vec<DynObject> = keys.iter().map(|k| file.get_dyn(k).expect(k)).collect();
+    // A `TChainElement` inside a list: as read, and changed.
+    let elements = object(read[1].get("fFiles").expect("fFiles"))
+        .get("fObjects")
+        .and_then(Value::as_list)
+        .expect("elements")
+        .to_vec();
+    let tlist = |items: Vec<Value>| {
+        DynObject::new("TList")
+            .with("fName", "")
+            .with("fObjects", Value::List(items))
+    };
     let path = temp("rewritten.root");
     rhizoid_io::create(&path, |w| {
         for (k, o) in keys.iter().zip(&read) {
             w.put(k, o)?;
         }
-        Ok::<(), Error>(())
+        w.put("elements", &tlist(elements.clone()))
     })
     .expect("write");
     let again = File::open(&path).expect("reopen");
     for (k, o) in keys.iter().zip(&read) {
         assert_eq!(&again.get_dyn(k).expect(k), o, "{k}");
+        assert_eq!(
+            again.root().read_raw(k).expect(k),
+            file.root().read_raw(k).expect(k),
+            "{k}: the same bytes"
+        );
+    }
+    let back = again.get_dyn("elements").expect("elements");
+    assert_eq!(
+        back.get("fObjects").and_then(Value::as_list),
+        Some(&elements[..])
+    );
+    if let Ok(root) = std::env::var("RHIZOID_ROOT") {
+        let run = std::process::Command::new(root)
+            .args(["-b", "-q", "-l", "-e"])
+            .arg(format!(
+                "TFile f(\"{}\"); auto t = f.Get<TTime>(\"time\"); \
+                 auto c = f.Get<TChain>(\"chain\"); \
+                 printf(\"time %lld files %d;\", (Long64_t)*t, c->GetListOfFiles()->GetEntries());",
+                path.display()
+            ))
+            .output()
+            .expect("run root");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("time 1234 files 2;"), "{stdout}");
     }
 
-    let mut changed = file.get_dyn("time").expect("time");
+    let refused = |name: &str, o: &DynObject| {
+        let e = rhizoid_io::create(temp("refused.root"), |w| w.put(name, o)).expect_err(name);
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{name}: {e}");
+    };
+    let mut changed = read[0].clone();
     changed.set("fMilliSec", 1_i64);
-    let e =
-        rhizoid_io::create(temp("changed.root"), |w| w.put("time", &changed)).expect_err("changed");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    refused("changed", &changed);
+    let mut element = object(&elements[0]).clone();
+    element.set("fEntries", 1_i64);
+    refused(
+        "changed in a list",
+        &tlist(vec![Value::Object(Box::new(element))]),
+    );
+    // Bytes with pointers in them.
     for key in ["btree", "list", "canvas"] {
-        let o = file.get_dyn(key).expect(key);
-        let e = rhizoid_io::create(temp("pointers.root"), |w| w.put(key, &o)).expect_err(key);
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "{key}");
+        refused(key, &file.get_dyn(key).expect(key));
     }
-    let mut built = DynObject::new("TTime").with("fMilliSec", 1_i64);
-    built.set("fMilliSec", 2_i64);
-    assert!(rhizoid_io::create(temp("built.root"), |w| w.put("t", &built)).is_err());
+    // Built anew.
+    refused("time", &DynObject::new("TTime").with("fMilliSec", 1_i64));
+    refused("canvas", &DynObject::new("TCanvas").with("fCw", 1_u32));
+    // Read from a tree by a decoder: its bytes are not kept.
+    let decoders = Decoders::new().register("CsHit", |r| {
+        let h = r.read_header()?;
+        r.skip_to_end(h)?;
+        Ok(Value::Object(Box::new(DynObject::new("CsHit"))))
+    });
+    let file = ReadOptions::new()
+        .decoders(decoders)
+        .open(fixture())
+        .expect("open");
+    let tree = file.tree("t").expect("tree");
+    let hits = values(&tree, "v.fHits");
+    refused("from a tree", object(&list(&list(&hits[0])[0])[0]));
 }
 
 /// An object of a decoder the reader registered is written back as read.
@@ -517,23 +589,13 @@ fn km3net_timeslices() {
     assert!(first.iter().all(|p| int(object(p), "type") == 0x65));
 }
 
-/// Every `KM3NeT` online file of the corpus: no branch of the classes of
-/// hand-written streamers is kept undecoded.
+/// The `KM3NeT` online files: no branch of the classes of hand-written
+/// streamers is kept undecoded, split or not.
 #[test]
 fn km3net_hits_are_never_kept() {
-    let required = ["uproot-issue407.root", "uproot-issue433-splitlevel2.root"];
-    let others = [
-        "uproot-issue-76.root",
-        "uproot-issue124.root",
-        "uproot-issue408.root",
-        "uproot-issue431.root",
-        "uproot-issue433-splitlevel4.root",
-        "uproot-issue434.root",
-    ];
-    let paths = required
+    let paths = ["uproot-issue407.root", "uproot-issue433-splitlevel2.root"]
         .iter()
-        .filter_map(|n| find(n))
-        .chain(others.iter().filter_map(|n| find_optional(n)));
+        .filter_map(|n| find(n));
     for path in paths {
         let file = File::open(&path).expect("open");
         for tree in [

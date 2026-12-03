@@ -129,7 +129,11 @@ void root_custom_streamers(const char *path)
    TTree t("t", "split loops");
    std::vector<CsElem> v;
    TTime tt;
+   // A class of a streamer of its own, whole in each entry: its
+   // streamer's bytes, `30 + e`.
+   CsBase base;
    t.Branch("v", &v, 32000, 99);
+   t.Branch("base", &base, 32000, 0);
    t.Branch("time", &tt, 32000, 99);
    t.Branch("time0", &tt, 32000, 0);
    for (int e = 0; e < 3; ++e) {
@@ -141,6 +145,7 @@ void root_custom_streamers(const char *path)
          v.push_back(elem(e, 0, 0, 2));
       }
       tt = TTime(1000 + e);
+      base.fB = 30 + e;
       t.Fill();
    }
    t.Write();

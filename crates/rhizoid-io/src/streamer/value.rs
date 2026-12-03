@@ -1,6 +1,6 @@
 //! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
-use super::{Scalar, StreamerSet};
+use super::{Scalar, StreamerInfo, StreamerSet};
 use core::fmt;
 use std::sync::Arc;
 
@@ -13,6 +13,9 @@ use crate::core::error::{Context, Error, Result};
 /// [`with`](DynObject::with): members not set are written as zero or empty,
 /// and members are matched to the class description by name, whichever
 /// base they belong to.
+///
+/// Equality compares values only: an object a decoder read and then changed
+/// equals its unchanged twin, but cannot be written.
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
     class: String,
@@ -20,24 +23,35 @@ pub struct DynObject {
     bases: Vec<DynObject>,
     members: Vec<(String, Value)>,
     source: Source,
-    stream: Stream,
+    /// Of an object a decoder read: boxed, as most objects have none.
+    stream: StreamOf,
 }
 
-/// The bytes a decoder read an object from, which it is written back as;
-/// or that it cannot be written: changed since, or read from bytes that
-/// refer to others by where they are. Not part of the object's value.
+/// The bytes a decoder read an object from, and the descriptions of the
+/// classes in them.
+pub(crate) type Kept<'a> = (&'a [u8], &'a [Arc<StreamerInfo>]);
+
+/// What [`Stream`] an object has, if any: not part of its value.
 #[derive(Clone, Default)]
-enum Stream {
-    #[default]
-    None,
-    Read(Arc<[u8]>),
-    Changed,
-}
+struct StreamOf(Option<Box<Stream>>);
 
-impl PartialEq for Stream {
+impl PartialEq for StreamOf {
     fn eq(&self, _: &Self) -> bool {
         true
     }
+}
+
+/// The bytes a decoder read an object from, which it is written back as,
+/// and the descriptions of the classes in them; or that it cannot be
+/// written: changed since, or read from bytes that refer to others by where
+/// they are. Not part of the object's value.
+#[derive(Clone)]
+enum Stream {
+    Read {
+        bytes: Vec<u8>,
+        infos: Vec<Arc<StreamerInfo>>,
+    },
+    Unwritable,
 }
 
 /// The class descriptions of the file an object was read from: writing it
@@ -61,7 +75,7 @@ impl PartialEq for Source {
 // The derived output, without `source`, which is not part of the value.
 #[allow(
     clippy::missing_fields_in_debug,
-    reason = "`source` is bookkeeping, not part of the object"
+    reason = "`source` and `stream` are bookkeeping, not part of the object"
 )]
 impl fmt::Debug for DynObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -84,35 +98,44 @@ impl DynObject {
             bases: Vec::new(),
             members: Vec::new(),
             source: Source::default(),
-            stream: Stream::None,
+            stream: StreamOf::default(),
         }
     }
 
-    /// Records the bytes a decoder read the object from.
-    pub(crate) fn set_raw(&mut self, bytes: &[u8]) {
-        self.stream = Stream::Read(bytes.into());
+    /// Records the bytes a decoder read the object from, and the
+    /// descriptions of the classes in them.
+    pub(crate) fn set_raw(&mut self, bytes: &[u8], infos: Vec<Arc<StreamerInfo>>) {
+        self.stream.0 = Some(Box::new(Stream::Read {
+            bytes: bytes.to_vec(),
+            infos,
+        }));
     }
 
-    /// Notes that a decoder read the object from bytes that cannot be
-    /// written elsewhere.
+    /// Notes that a decoder read the object, and that it cannot be written:
+    /// its bytes are not kept, or depend on where they were.
     pub(crate) fn set_unwritable(&mut self) {
-        self.stream = Stream::Changed;
+        self.stream.0 = Some(Box::new(Stream::Unwritable));
     }
 
-    /// The bytes a decoder read the object from, if it was not changed
-    /// since: `Err` if it was.
-    pub(crate) fn raw(&self) -> core::result::Result<Option<&[u8]>, ()> {
-        match &self.stream {
-            Stream::None => Ok(None),
-            Stream::Read(bytes) => Ok(Some(bytes)),
-            Stream::Changed => Err(()),
+    /// The bytes a decoder read the object from, and the descriptions of
+    /// the classes in them, if it was not changed since: `Err` if it was,
+    /// or cannot be written.
+    pub(crate) fn raw(&self) -> core::result::Result<Option<Kept<'_>>, ()> {
+        match self.stream.0.as_deref() {
+            None => Ok(None),
+            Some(Stream::Read { bytes, infos }) => Ok(Some((bytes, infos))),
+            Some(Stream::Unwritable) => Err(()),
         }
     }
 
-    /// Notes that the object is no longer what a decoder read.
+    /// Notes that the object, and its bases, whose members a change may
+    /// reach, are no longer what a decoder read.
     fn changed(&mut self) {
-        if matches!(self.stream, Stream::Read(_)) {
-            self.stream = Stream::Changed;
+        if matches!(self.stream.0.as_deref(), Some(Stream::Read { .. })) {
+            self.stream.0 = Some(Box::new(Stream::Unwritable));
+        }
+        for base in &mut self.bases {
+            base.changed();
         }
     }
 
@@ -248,10 +271,12 @@ impl DynObject {
     }
 
     pub(crate) fn members_mut(&mut self) -> &mut [(String, Value)] {
+        self.changed();
         &mut self.members
     }
 
     pub(crate) fn bases_mut(&mut self) -> &mut [DynObject] {
+        self.changed();
         &mut self.bases
     }
 

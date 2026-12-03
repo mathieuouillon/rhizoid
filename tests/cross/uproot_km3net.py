@@ -5,7 +5,8 @@ read by uproot with the layouts of KM3NeT's own readers (km3io's
     python uproot_km3net.py DIR
 
 with DIR holding `uproot-issue407.root` and
-`uproot-issue433-splitlevel2.root` (scikit-hep-testdata).
+`uproot-issue433-splitlevel2.root` (scikit-hep-testdata). What it prints is
+`uproot_km3net.expected`, which CI compares it with.
 """
 
 import os
@@ -112,8 +113,19 @@ for e, data in enumerate(entries(f["KM3NET_TIMESLICE"]["vector<KM3NETDAQ::JDAQSu
 buffers = f["KM3NET_TIMESLICE_L1"]["vector<KM3NETDAQ::JDAQSuperFrame>.buffer"]
 for e, data in enumerate(entries(buffers)):
     hits = data[6:]
+    assert len(hits) % 6 == 0, "whole hits"
     tdc = sum(struct.unpack("<I", hits[i + 1 : i + 5])[0] for i in range(0, len(hits), 6))
     print(f"L1 timeslice {e}: hits {len(hits) // 6} tdc {tdc}")
+
+# A base of the frames, split: its members, frame after frame.
+for e, data in enumerate(
+    entries(f["KM3NET_TIMESLICE_L1"]["vector<KM3NETDAQ::JDAQSuperFrame>.KM3NETDAQ::JDAQPreamble"])
+):
+    n = len(data) // 18  # length, type, and a TObject of 10 bytes
+    lengths = struct.unpack(f">{n}i", data[: 4 * n])
+    types = struct.unpack(f">{n}i", data[4 * n : 8 * n])
+    print(f"L1 preambles {e}: frames {n} first lengths {list(lengths[:2])} types {set(types)}")
+    break
 
 g = uproot.open(os.path.join(DIR, "uproot-issue433-splitlevel2.root"))
 for e, data in enumerate(entries(g["KM3NET_TIMESLICE_L0"]["vector<KM3NETDAQ::JDAQSuperFrame>"])):

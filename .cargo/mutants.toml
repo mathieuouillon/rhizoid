@@ -38,8 +38,6 @@ exclude_re = [
     # Capacity hints: they change allocations, not results.
     "replace (/ with (%|\\*)|\\.min\\(ROOM\\)) in (roo_code_repo|roo_linked_list)",
     "replace / with (%|\\*) in roo_code_repo::map",
-    # The classes decoders are registered for: listed for `Debug`.
-    "replace Decoders::classes -> ",
     "replace / with (%|\\*) in decode_key_list",
     "replace / with (%|\\*) in Decoder<'s>::map",
     "replace Le<'a>::remaining -> usize with (0|1)",
