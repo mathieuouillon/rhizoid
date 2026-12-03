@@ -106,6 +106,7 @@ struct Tally {
     unverified: usize,
     /// Matched as sets of leaves, uproot's order not ours.
     loose: usize,
+    close: usize,
     groups: usize,
     unsupported: usize,
     differs: Vec<String>,
@@ -200,6 +201,9 @@ enum Outcome {
     Match,
     /// Matched as a set of leaves, not in uproot's order: nested items.
     Loose,
+    /// Items of objects matched to 1e-6 relative, not exactly (packed
+    /// floats in them).
+    Close,
     Unverified,
     Group,
     Unsupported(String),
@@ -263,20 +267,26 @@ fn compare_branch(
         let Some(ours) = column_leaves(&col) else {
             return Outcome::Unsupported("kept undecoded".to_owned());
         };
-        // The items are objects, which may hold packed floats: their
-        // tolerance, not the counts'.
-        let why = match compare_leaves(
-            &ours,
-            &their_counts,
-            values,
-            tol.max(1e-6),
-            over_read,
-            Some(&per_entry),
-        ) {
+        let compare = |tol| {
+            compare_leaves(
+                &ours,
+                &their_counts,
+                values,
+                tol,
+                over_read,
+                Some(&per_entry),
+            )
+        };
+        let why = match compare(tol) {
             Ok(true) => return Outcome::Match,
             Ok(false) => return Outcome::Loose,
             Err(why) => why,
         };
+        // The items are objects, which may hold packed floats, read by
+        // ROOT's formulas where uproot approximates them: close, reported.
+        if compare(tol.max(1e-6)).is_ok() {
+            return Outcome::Close;
+        }
         let counts_match = tree
             .read(b.name(), entries)
             .ok()
@@ -460,6 +470,10 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
                     t.matched += 1;
                     t.loose += 1;
                 }
+                Outcome::Close => {
+                    t.matched += 1;
+                    t.close += 1;
+                }
                 Outcome::Unverified => t.unverified += 1,
                 Outcome::Group => t.groups += 1,
                 Outcome::Unsupported(why) => {
@@ -478,21 +492,28 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         t.unsupported,
         t.differs.len()
     );
-    total.matched += t.matched;
-    total.unverified += t.unverified;
-    total.loose += t.loose;
-    total.groups += t.groups;
-    total.unsupported += t.unsupported;
-    total
-        .differs
-        .extend(t.differs.into_iter().map(|d| format!("{fname}: {d}")));
-    for (k, v) in t.unsupported_why {
-        *total.unsupported_why.entry(k).or_default() += v;
-    }
-    for (k, v) in t.uproot_misreads {
-        *total.uproot_misreads.entry(k).or_default() += v;
-    }
+    total.add(t, &fname);
     Some(row)
+}
+
+impl Tally {
+    /// Adds a file's tally to the total.
+    fn add(&mut self, t: Self, fname: &str) {
+        self.matched += t.matched;
+        self.unverified += t.unverified;
+        self.loose += t.loose;
+        self.close += t.close;
+        self.groups += t.groups;
+        self.unsupported += t.unsupported;
+        self.differs
+            .extend(t.differs.into_iter().map(|d| format!("{fname}: {d}")));
+        for (k, v) in t.unsupported_why {
+            *self.unsupported_why.entry(k).or_default() += v;
+        }
+        for (k, v) in t.uproot_misreads {
+            *self.uproot_misreads.entry(k).or_default() += v;
+        }
+    }
 }
 
 fn render(rows: &[String], total: &Tally) -> String {
@@ -504,13 +525,14 @@ fn render(rows: &[String], total: &Tally) -> String {
     }
     let _ = writeln!(
         report,
-        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them, or gives only their counts; {} of the matches are collections of nested items, matched as sets of leaves, as uproot orders them otherwise).\n",
+        "\n**{} branches match uproot, {} not supported yet, {} differ** ({} groups of sub-branches hold no values of their own; {} more are read without error where uproot cannot read them, or gives only their counts; {} of the matches are collections of nested items, matched as sets of leaves, as uproot orders them otherwise; {} are items of objects matched to 1e-6 relative only, as packed floats).\n",
         total.matched,
         total.unsupported,
         total.differs.len(),
         total.groups,
         total.unverified,
-        total.loose
+        total.loose,
+        total.close
     );
     if !total.uproot_failed.is_empty() {
         let _ = writeln!(report, "## Files uproot cannot read, not compared\n");
