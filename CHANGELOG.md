@@ -2,7 +2,13 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.6.0 — 2026-12-03
+
+More of what experiments wrote reads, and an `RNTuple` writes in about two
+thirds of the time. Every branch of the fourteen CERN Open Data files the
+nightly surveys reads, from CMS RAW and AOD of 2010 to ATLAS PHYSLITE; most
+of what was found refused is in Fixes. Errors say which file, column and
+member they are of, and some are of other kinds (see Changed).
 
 ### Added
 
