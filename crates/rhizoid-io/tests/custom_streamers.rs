@@ -349,47 +349,53 @@ fn async_reads_use_the_decoders() {
 
 // ---- Writing ----------------------------------------------------------------
 
-/// Objects decoders read are written back as the bytes they were read
-/// from, alone or inside others; changed, or of bytes with pointers in
-/// them, they are refused, as objects of their classes built anew are.
+/// The `Unsupported` error writing `o` meets.
+fn refused(name: &str, o: &DynObject) {
+    let e = rhizoid_io::create(temp("refused.root"), |w| w.put(name, o)).expect_err(name);
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{name}: {e}");
+}
+
+/// Objects decoders read, and those holding them, are not written; their
+/// keys are copied whole.
 #[test]
-fn decoded_objects_are_written_as_they_were_read() {
+fn decoded_objects_are_copied_not_written() {
     let file = File::open(fixture()).expect("open");
-    let keys = ["time", "chain"];
-    let read: Vec<DynObject> = keys.iter().map(|k| file.get_dyn(k).expect(k)).collect();
-    // A `TChainElement` inside a list: as read, and changed.
-    let elements = object(read[1].get("fFiles").expect("fFiles"))
+    for key in ["time", "chain", "canvas", "btree", "list", "x"] {
+        let o = file.get_dyn(key).expect(key);
+        let e = rhizoid_io::create(temp("refused.root"), |w| w.put(key, &o)).expect_err(key);
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{key}");
+        assert!(e.to_string().contains("copy_from"), "{key}: {e}");
+    }
+    // A `TChainElement` inside a list.
+    let chain = file.get_dyn("chain").expect("chain");
+    let elements = object(chain.get("fFiles").expect("fFiles"))
         .get("fObjects")
         .and_then(Value::as_list)
         .expect("elements")
         .to_vec();
-    let tlist = |items: Vec<Value>| {
-        DynObject::new("TList")
-            .with("fName", "")
-            .with("fObjects", Value::List(items))
-    };
-    let path = temp("rewritten.root");
+    let list = DynObject::new("TList")
+        .with("fName", "")
+        .with("fObjects", Value::List(elements));
+    refused("elements", &list);
+    // Built anew, of a class a built-in decoder reads.
+    refused("time", &DynObject::new("TTime").with("fMilliSec", 1_i64));
+    refused("canvas", &DynObject::new("TCanvas").with("fCw", 1_u32));
+
+    // Copied, they read the same.
+    let path = temp("copied.root");
+    let keys = ["time", "chain", "canvas", "btree", "x"];
     rhizoid_io::create(&path, |w| {
-        for (k, o) in keys.iter().zip(&read) {
-            w.put(k, o)?;
-        }
-        w.put("elements", &tlist(elements.clone()))
+        keys.iter().try_for_each(|k| w.copy_from(&file, k))
     })
-    .expect("write");
+    .expect("copy");
     let again = File::open(&path).expect("reopen");
-    for (k, o) in keys.iter().zip(&read) {
-        assert_eq!(&again.get_dyn(k).expect(k), o, "{k}");
+    for key in keys {
         assert_eq!(
-            again.root().read_raw(k).expect(k),
-            file.root().read_raw(k).expect(k),
-            "{k}: the same bytes"
+            again.get_dyn(key).expect(key),
+            file.get_dyn(key).expect(key),
+            "{key}"
         );
     }
-    let back = again.get_dyn("elements").expect("elements");
-    assert_eq!(
-        back.get("fObjects").and_then(Value::as_list),
-        Some(&elements[..])
-    );
     if let Ok(root) = std::env::var("RHIZOID_ROOT") {
         let run = std::process::Command::new(root)
             .args(["-b", "-q", "-l", "-e"])
@@ -404,28 +410,39 @@ fn decoded_objects_are_written_as_they_were_read() {
         let stdout = String::from_utf8_lossy(&run.stdout);
         assert!(stdout.contains("time 1234 files 2;"), "{stdout}");
     }
+}
 
-    let refused = |name: &str, o: &DynObject| {
-        let e = rhizoid_io::create(temp("refused.root"), |w| w.put(name, o)).expect_err(name);
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "{name}: {e}");
-    };
-    let mut changed = read[0].clone();
-    changed.set("fMilliSec", 1_i64);
-    refused("changed", &changed);
-    let mut element = object(&elements[0]).clone();
-    element.set("fEntries", 1_i64);
-    refused(
-        "changed in a list",
-        &tlist(vec![Value::Object(Box::new(element))]),
-    );
-    // Bytes with pointers in them.
-    for key in ["btree", "list", "canvas"] {
-        refused(key, &file.get_dyn(key).expect(key));
-    }
-    // Built anew.
-    refused("time", &DynObject::new("TTime").with("fMilliSec", 1_i64));
-    refused("canvas", &DynObject::new("TCanvas").with("fCw", 1_u32));
-    // Read from a tree by a decoder: its bytes are not kept.
+/// A pad, described, with a `TQObject` base of no bytes that no decoder
+/// reads: written, edited or not.
+#[test]
+fn pads_are_written_edited() {
+    let file = File::open(fixture()).expect("open");
+    let mut pad = file.get_dyn("pad").expect("pad");
+    assert!(pad.base("TQObject").is_some());
+    pad.set("fTitle", "an edited pad");
+    let path = temp("pad.root");
+    rhizoid_io::create(&path, |w| w.put("pad", &pad)).expect("write");
+    let again = File::open(&path).expect("reopen");
+    let back = again.get_dyn("pad").expect("pad");
+    assert_eq!(text(&back, "fTitle"), "an edited pad");
+    assert_eq!(back, pad);
+}
+
+/// An object a decoder the reader registered read is not written either.
+#[test]
+fn objects_of_registered_decoders_are_not_written() {
+    let decoders = Decoders::new().register("TTime", |r| {
+        let h = r.read_header()?;
+        let o = DynObject::new("TTime").with("ms", r.read_i64()?);
+        r.finish(h)?;
+        Ok(Value::Object(Box::new(o)))
+    });
+    let file = ReadOptions::new()
+        .decoders(decoders)
+        .open(fixture())
+        .expect("open");
+    refused("time", &file.get_dyn("time").expect("time"));
+    // Read from a tree too.
     let decoders = Decoders::new().register("CsHit", |r| {
         let h = r.read_header()?;
         r.skip_to_end(h)?;
@@ -438,29 +455,6 @@ fn decoded_objects_are_written_as_they_were_read() {
     let tree = file.tree("t").expect("tree");
     let hits = values(&tree, "v.fHits");
     refused("from a tree", object(&list(&list(&hits[0])[0])[0]));
-}
-
-/// An object of a decoder the reader registered is written back as read.
-#[test]
-fn objects_of_registered_decoders_are_written_as_read() {
-    let decoders = Decoders::new().register("TTime", |r| {
-        let h = r.read_header()?;
-        let o = DynObject::new("TTime").with("ms", r.read_i64()?);
-        r.finish(h)?;
-        Ok(Value::Object(Box::new(o)))
-    });
-    let file = ReadOptions::new()
-        .decoders(decoders.clone())
-        .open(fixture())
-        .expect("open");
-    let time = file.get_dyn("time").expect("time");
-    let path = temp("registered.root");
-    rhizoid_io::create(&path, |w| w.put("time", &time)).expect("write");
-    let again = ReadOptions::new()
-        .decoders(decoders)
-        .open(&path)
-        .expect("reopen");
-    assert_eq!(int(&again.get_dyn("time").expect("time"), "ms"), 1234);
 }
 
 // ---- KM3NeT -------------------------------------------------------------------

@@ -215,22 +215,22 @@ object of a key is treated as any key whose class cannot be decoded.
 
 Built in (`Decoders::builtin`) are decoders of ROOT classes that files do not
 describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
-`TQObject`, `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
+`TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
 `RooRefArray`, `RooWorkspace::CodeRepo`), each at the versions its source
 documents, and of KM3NeT's DAQ classes, with and without their namespace
 (`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
 `JDAQSummaryFrame`). `THashTable`, `TOrdCollection` and `TSortedList` read as
 the collections they stream as.
 
-An object a decoder read from a key keeps the bytes it was read from, and is
-written back as them, alone or as a member of another. It cannot be written
-when it was changed (a member of it, or of one of its bases, set), when it was
-read from a tree or an `RNTuple` (its bytes are not kept, to spare memory), or
-when its bytes hold pointers or references (a `TCanvas`'s pads, a
-`RooLinkedList`'s items, a `TRef`), which count where they are in their key.
-Nor can an object built anew of a class a built-in decoder reads (`TQObject`
-aside, written as the nothing its streamer writes); one of a class you
-registered a decoder for is written as the file describes it.
+Objects a decoder read cannot be written, nor objects that hold one: what
+rhizoid would write is the file's description of their class, which is not what
+their streamer reads. Writing one is an `Unsupported` error; copy its key whole
+instead, with `copy_from`, `compact` or `merge`. Nor can an object built anew of
+a class a built-in decoder reads be written. `TQObject`, which streams as
+nothing, is no decoder's: the pads and canvases' parts that have it as a base
+are written, edited or not, as their descriptions say. Objects of a class you
+registered a decoder for that you build yourself are written as the file
+describes the class: not what its own streamer reads.
 
 ## References
 

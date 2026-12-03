@@ -276,30 +276,11 @@ impl<'s> Encoder<'s> {
         chain: &[&DynObject],
     ) -> Result<()> {
         let class = obj.class();
-        // What a decoder read, as it was read.
-        match obj.raw() {
-            Ok(Some((bytes, infos))) => {
-                w.write_bytes(bytes);
-                self.mark_consumed(obj);
-                // The descriptions the objects in it were read with.
-                for info in infos {
-                    if !self.infos.iter().any(|i| {
-                        i.class_name() == info.class_name()
-                            && i.class_version() == info.class_version()
-                    }) {
-                        self.infos.push(Arc::clone(info));
-                    }
-                }
-                return Ok(());
-            }
-            Ok(None) => {}
-            Err(()) => {
-                return Err(Error::unsupported(format!(
-                    "an object of {class} that a decoder read cannot be written: it was \
-                     changed since, read from a tree or an RNTuple, or its bytes refer \
-                     to others by where they are"
-                )));
-            }
+        if obj.is_decoded() {
+            return Err(Error::unsupported(format!(
+                "an object of {class} was read by a decoder of a hand-written streamer and \
+                 cannot be written; copy its key with `copy_from`, `compact` or `merge`"
+            )));
         }
         if self.hand_written(w, class, chain)? {
             return Ok(());

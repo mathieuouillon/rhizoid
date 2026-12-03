@@ -62,13 +62,14 @@ pub(crate) type ReadFn = dyn Fn(&mut ObjectReader<'_>) -> Result<Value> + Send +
 /// [`read_object`](ObjectReader::read_object)), a decoder must return
 /// [`Value::Object`].
 ///
-/// An object a decoder read from a key keeps the bytes it was read from,
-/// and is written back as them. It cannot be written when changed, when
-/// read from a tree or an `RNTuple` (its bytes are not kept), or when its
-/// bytes hold pointers or references (they count where they are in their
-/// key). An object built anew of a class a built-in decoder reads cannot be
-/// written either; one of a class registered here is written as the file
-/// describes it. An `Arc<Decoders>` can be shared by several options.
+/// An object a decoder read cannot be written, nor one holding it: writing
+/// one is an `Unsupported` error; its key is copied whole with
+/// [`DirWriter::copy_from`](crate::DirWriter::copy_from),
+/// [`compact`](crate::compact) or [`merge`](crate::merge). An object built
+/// anew of a class a built-in decoder reads cannot be written either; one
+/// of a class registered here is written as the file describes the class,
+/// which is not what its own streamer reads. An `Arc<Decoders>` can be
+/// shared by several options.
 #[derive(Clone, Default)]
 pub struct Decoders {
     by_class: HashMap<String, Vec<Entry>>,
@@ -992,44 +993,31 @@ mod tests {
         assert_eq!(array.bases()[0].class(), "TRefArray");
     }
 
-    /// An object a decoder read keeps its bytes until it, or a base of
-    /// it, is changed; those of objects read from trees are not kept.
+    /// An object a decoder read cannot be written, nor one holding it; one
+    /// with a `TQObject` base, which no decoder reads, can.
     #[test]
-    fn decoded_objects_keep_their_bytes_until_changed() {
-        let bytes = framed(2, &1234_i64.to_be_bytes());
+    fn decoded_objects_are_not_written() {
         let set = none();
-        let keeping = |bytes: &[u8]| {
-            let none = Decoders::new();
-            let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail)
-                .decoders(&none)
-                .keeping_bytes();
-            d.object(&mut RBuffer::new(bytes, 0), "TTime")
-                .expect("TTime")
-        };
-        let mut t = keeping(&bytes);
-        assert_eq!(
-            t.raw().map(|r| r.map(|(b, _)| b.to_vec())),
-            Ok(Some(bytes.clone()))
-        );
-        t.set("fMilliSec", 1_i64);
-        assert_eq!(t.raw().map(|_| ()), Err(()));
-        // Not kept.
-        assert_eq!(
-            builtin_read(&set, &bytes, "TTime").raw().map(|_| ()),
-            Err(())
-        );
-
-        // A described class whose base a decoder read: setting a member of
-        // the base through it changes the base, which is then not written
-        // as it was read.
-        let holder = StreamerInfo::new_class(
+        let time = builtin_read(&set, &framed(2, &1234_i64.to_be_bytes()), "TTime");
+        assert!(time.is_decoded());
+        let holder_info = StreamerInfo::new_class(
             9,
             "Holder",
             1,
             vec![StreamerElement::new_base("TTime", 2, "")],
             |_, _| None,
         );
-        let set = Arc::new(StreamerSet::new(vec![holder]));
+        let quiet_info = StreamerInfo::new_class(
+            9,
+            "Quiet",
+            1,
+            vec![
+                StreamerElement::new_base("TQObject", 1, ""),
+                StreamerElement::new_scalar("fN", crate::streamer::Scalar::I32),
+            ],
+            |_, _| None,
+        );
+        let set = Arc::new(StreamerSet::new(vec![holder_info, quiet_info]));
         let write = |o: &DynObject| {
             let mut w = crate::core::buffer::WBuffer::new();
             crate::streamer::Encoder::new(builtin())
@@ -1037,14 +1025,32 @@ mod tests {
                 .top(&mut w, o)
                 .map(|()| w.into_inner())
         };
-        let mut holder = DynObject::new("Holder").with_base(keeping(&bytes));
-        holder = DynObject::with_version("Holder", 1).with_base(holder.bases()[0].clone());
+        let mut holder = DynObject::with_version("Holder", 1).with_base(time.clone());
         holder.set_source(Arc::clone(&set));
-        let written = write(&holder).expect("as read");
-        assert!(written.ends_with(&bytes));
-        holder.set("fMilliSec", 5_i64);
-        let e = write(&holder).expect_err("changed");
-        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        for o in [&time, &holder] {
+            let e = write(o).expect_err("read by a decoder");
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            assert!(e.to_string().contains("copy_from"), "{e}");
+        }
+        // A `TQObject` base: no bytes, read and written.
+        let quiet_bytes = framed(1, &7_i32.to_be_bytes());
+        let (v, left, _) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &quiet_bytes,
+            "Quiet",
+        );
+        let mut quiet = match v {
+            Ok(Value::Object(o)) => *o,
+            other => unreachable!("{other:?}"),
+        };
+        assert_eq!(left, 0);
+        assert!(!quiet.is_decoded() && !quiet.bases()[0].is_decoded());
+        quiet.set("fN", 8_i32);
+        quiet.set_source(Arc::clone(&set));
+        let written = write(&quiet).expect("written");
+        assert!(written.ends_with(&8_i32.to_be_bytes()));
     }
 
     /// A decoder of a class without a header that fails after reading: the

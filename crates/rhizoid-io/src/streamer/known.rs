@@ -15,9 +15,6 @@ const ROOM: usize = 4096;
 pub(super) fn decoders() -> Decoders {
     // The highest versions are the `ClassDef`s of ROOT 6.32's headers.
     let mut d = Decoders::new()
-        // `TQObject::Streamer` (core/base/src/TQObject.cxx) reads and writes
-        // nothing: as a base (of `TCanvas`), it takes no bytes.
-        .register("TQObject", |r| Ok(object(named(r, 1))))
         .register_versions("TTime", 2..=2, ttime)
         .register_versions("TChainElement", 2..=2, tchain_element)
         .register_versions("TBtree", 0..=0, tbtree)
@@ -95,14 +92,20 @@ fn tchain_element(r: &mut ObjectReader<'_>) -> Result<Value> {
 /// version 0, streams as its base does, as `THashList` streams as a
 /// `TList`). Seen so in a file ROOT 6.42 wrote
 /// (`tests/cross/root_custom_streamers.C`). Its header is read here, not by
-/// `read_header`, which takes a version 0 to be followed by a checksum: a
-/// byte count it does not bear out is `Malformed`, not repositioned.
+/// `read_header`, which takes a version 0 to be followed by a checksum; its
+/// byte count is checked when the decoder returns, as `read_header`'s is.
 fn tbtree(r: &mut ObjectReader<'_>) -> Result<Value> {
-    let left = r.remaining();
+    let at = r.r.position();
     let count = r.read_u32()?;
     let version = r.read_i16()?;
     if count & 0x4000_0000 == 0 {
         return Err(Error::unsupported("a TBtree without a byte count"));
+    }
+    // Its end, as `read_header` notes it: a failure past here keeps the
+    // object, as far as that.
+    let len = usize::try_from(count & !0x4000_0000).unwrap_or(usize::MAX);
+    if at == r.start {
+        r.first = at.checked_add(4).and_then(|a| a.checked_add(len));
     }
     let mut o = named(r, version);
     for name in [
@@ -121,13 +124,6 @@ fn tbtree(r: &mut ObjectReader<'_>) -> Result<Value> {
     }
     for base in collection.bases() {
         o = o.with_base(base.clone());
-    }
-    let read = left - r.remaining();
-    if u64::try_from(read).ok() != Some(u64::from(count & !0x4000_0000) + 4) {
-        return Err(Error::malformed(format!(
-            "a TBtree of {} bytes, read in {read}",
-            (count & !0x4000_0000) + 4
-        )));
     }
     Ok(object(o))
 }

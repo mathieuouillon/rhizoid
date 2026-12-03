@@ -17,6 +17,7 @@
 #include <TNamed.h>
 #include <TObject.h>
 #include <TOrdCollection.h>
+#include <TPad.h>
 #include <TSortedList.h>
 #include <TTime.h>
 #include <TTree.h>
@@ -90,6 +91,9 @@ void root_custom_streamers(const char *path)
 
    TCanvas c("canvas", "a canvas", 300, 200);
    c.Write();
+   // A pad alone: described, with a `TQObject` base of no bytes.
+   TPad pad("pad", "a pad", 0.1, 0.2, 0.9, 0.8);
+   pad.Write();
 
    TChain chain("t");
    chain.AddFile("first.root", 5, "t");

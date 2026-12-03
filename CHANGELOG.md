@@ -14,19 +14,18 @@ All notable changes, per release.
   that hold the class whole, `RNTuple` streamer fields, sync and async. One
   declines an object by an `Unsupported` error before reading it; after,
   the error keeps the object as `Opaque` where its byte count gives its end.
-  An object a decoder read from a key is written back as the bytes it was
-  read from; changed, read from a tree or an `RNTuple`, or of bytes with
-  pointers or references in them, it cannot be written, nor can one built
+  Objects a decoder read, and those holding them, cannot be written (copy
+  their keys with `copy_from`, `compact` or `merge`), nor can objects built
   anew of a class a built-in decoder reads.
 - Built-in decoders (`Decoders::builtin`), at the versions their sources
-  document: `TCanvas`, `TChainElement`, `TTime`, `TBtree`, `TQObject`,
+  document: `TCanvas`, `TChainElement`, `TTime`, `TBtree`,
   `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
   `RooRefArray`, `RooWorkspace::CodeRepo`; and KM3NeT's DAQ classes, with
   and without their namespace (`JDAQPreamble`, `JDAQHit`,
   `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`).
   `THashTable`, `TOrdCollection` and `TSortedList` read as the collections
   they stream as (`TCollection`'s and `TList`'s streamers); `TQObject` is
-  written as the nothing its streamer writes.
+  read and written as the nothing its streamer writes, so pads are written.
 - Collections of classes of templates with hand-written streamers
   (`vector<TMatrixTSym<double>>`), and bases of the elements of split
   collections (branches of type 41), also when a split collection is read

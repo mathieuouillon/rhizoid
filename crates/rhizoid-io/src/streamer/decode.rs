@@ -177,19 +177,6 @@ pub(crate) struct Decoder<'s> {
     /// places.
     watch: Option<&'static str>,
     watched: Vec<Watched>,
-    /// The class tags and references read: bytes read with some depend on
-    /// where they are in their key.
-    tags: u64,
-    /// The `TRef`s and `TRefArray`s read: their process-ID indices are
-    /// offset by the key's.
-    refs: u64,
-    /// Whether objects decoders read keep their bytes, to be written back:
-    /// those of keys.
-    keep_bytes: bool,
-    /// While a decoder reads (how many deep), the descriptions the objects
-    /// inside it were read with.
-    recording: u32,
-    seen: Vec<Arc<StreamerInfo>>,
     /// Of the last decoder that failed after reading: the end of the header
     /// its object starts with, if it has one.
     failed: Option<usize>,
@@ -231,27 +218,7 @@ impl<'s> Decoder<'s> {
             watch: None,
             watched: Vec::new(),
             pid_offset: 0,
-            tags: 0,
-            refs: 0,
-            keep_bytes: false,
-            recording: 0,
-            seen: Vec::new(),
             failed: None,
-        }
-    }
-
-    /// The same decoder, keeping the bytes objects decoders read are read
-    /// from, so that they can be written back: of the objects of keys.
-    pub(crate) fn keeping_bytes(mut self) -> Self {
-        self.keep_bytes = true;
-        self
-    }
-
-    /// Notes the description an object inside one a decoder reads is read
-    /// with.
-    fn saw(&mut self, info: &Arc<StreamerInfo>) {
-        if self.recording > 0 {
-            self.seen.push(Arc::clone(info));
         }
     }
 
@@ -443,11 +410,8 @@ impl<'s> Decoder<'s> {
         if mine.is_empty() && builtin.is_empty() {
             return Ok(None);
         }
-        if self.depth >= MAX_DEPTH {
-            return Err(too_deep("objects"));
-        }
-        self.spend_object(r, class)?;
         let mut version = None;
+        let mut unknown = false;
         for entry in mine.iter().chain(builtin) {
             if !entry.any_version() {
                 let v = *version
@@ -455,13 +419,8 @@ impl<'s> Decoder<'s> {
                 match v {
                     Some(v) if entry.reads(v) => {}
                     Some(_) => continue,
-                    // Noted only if nothing else reads it.
-                    None if self.describes(class) => continue,
                     None => {
-                        self.note(
-                            r,
-                            format!("the version of an object of {class} could not be read ahead"),
-                        );
+                        unknown = true;
                         continue;
                     }
                 }
@@ -470,11 +429,19 @@ impl<'s> Decoder<'s> {
                 return Ok(Some(v));
             }
         }
+        // Noted once, if nothing else reads it.
+        if unknown && !self.describes(class) {
+            self.note(
+                r,
+                format!("the version of an object of {class} could not be read ahead"),
+            );
+        }
         Ok(None)
     }
 
     /// An object read by a registered decoder; `None`, nothing read, if it
-    /// declines it (an `Unsupported` error before reading a byte).
+    /// declines it (an `Unsupported` error before reading a byte). An object
+    /// it reads cannot be written.
     fn run_custom(
         &mut self,
         r: &mut RBuffer<'_>,
@@ -482,10 +449,11 @@ impl<'s> Decoder<'s> {
         read: &ReadFn,
         end: Option<usize>,
     ) -> Result<Option<Value>> {
-        let (start, spent, tags, refs) = (r.position(), self.spent, self.tags, self.refs);
-        let seen = self.seen.len();
+        if self.depth >= MAX_DEPTH {
+            return Err(too_deep("objects"));
+        }
+        let (start, spent) = (r.position(), self.spent);
         self.depth += 1;
-        self.recording += 1;
         let mut reader = ObjectReader {
             r: end.map_or_else(|| r.clone(), |end| r.until(end)),
             d: self,
@@ -505,11 +473,12 @@ impl<'s> Decoder<'s> {
         }
         let (at, first) = (reader.r.position(), reader.first);
         self.depth -= 1;
-        self.recording -= 1;
-        let infos = self.seen.split_off(seen);
         let mut v = match out {
             Ok(v) => v,
-            Err(e) if e.kind() == ErrorKind::Unsupported && at == start => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::Unsupported && at == start => {
+                self.failed = None;
+                return Ok(None);
+            }
             Err(e) => {
                 // Where its header says it ends, if it starts with one.
                 self.failed = first;
@@ -520,21 +489,12 @@ impl<'s> Decoder<'s> {
             }
         };
         r.seek(at)?;
-        let bytes = r.since(start);
-        let mut kept = 0;
         if let Value::Object(o) = &mut v {
-            // Bytes with class tags, references or process-ID indices in
-            // them depend on where they were in their key: they cannot be
-            // written elsewhere. Those of tree entries are not kept.
-            if self.keep_bytes && self.tags == tags && self.refs == refs {
-                o.set_raw(bytes, dedup(infos));
-                kept = bytes.len();
-            } else {
-                o.set_unwritable();
-            }
+            o.set_decoded();
         }
-        // What the objects inside it took is counted already.
-        let w = weight(&v).bytes.saturating_add(kept);
+        // The object, and what it holds beyond what the objects inside it
+        // took, counted already.
+        let w = (size_of::<DynObject>() + class.len()).saturating_add(weight(&v).bytes);
         self.spend(r, w.saturating_sub(self.spent.saturating_sub(spent)))?;
         Ok(Some(v))
     }
@@ -599,7 +559,6 @@ impl<'s> Decoder<'s> {
                 h.version
             )));
         };
-        self.saw(&info);
         // Named as described: a member may name it otherwise.
         let mut obj = DynObject::with_version(info.class_name(), h.version);
         obj.reserve_members(info.elements().len());
@@ -627,7 +586,6 @@ impl<'s> Decoder<'s> {
                 Error::unsupported(format!("no description of class {class} version {version}"))
             })?;
         self.spend_object(r, class)?;
-        self.saw(&info);
         let mut obj = DynObject::with_version(info.class_name(), version);
         for el in info.elements() {
             self.element(r, el, &mut obj)
@@ -866,11 +824,7 @@ impl<'s> Decoder<'s> {
 
     /// A pointed-to object, behind a class tag (`ReadObjectAny`).
     pub(crate) fn object_any(&mut self, r: &mut RBuffer<'_>) -> Result<Value> {
-        let tag = read_tag(r, &mut self.classes)?;
-        if !matches!(tag, Tag::Null) {
-            self.tags += 1;
-        }
-        match tag {
+        match read_tag(r, &mut self.classes)? {
             Tag::Null => Ok(Value::Null),
             Tag::Ref(at) => {
                 if let Some((v, w)) = self.objects.get(&at) {
@@ -1228,7 +1182,6 @@ impl<'s> Decoder<'s> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deep("objects"));
         }
-        self.saw(info);
         let class = info.class_name();
         self.spend(
             r,
@@ -1619,10 +1572,12 @@ impl<'s> Decoder<'s> {
         }
         let obj = match class {
             "TObject" => tobject_base(r)?,
+            // `TQObject::Streamer` (core/base/src/TQObject.cxx) reads and
+            // writes nothing: as a base (of `TPad`), it takes no bytes.
+            "TQObject" => DynObject::with_version(class, 1),
             // TRef: TObject (fUniqueID is the referenced object's id), then
             // the process-ID index, or, of an object of a UUID, the UUID.
             "TRef" => {
-                self.refs += 1;
                 let base = tobject_base(r)?;
                 let bits = base.get("fBits").and_then(Value::as_i64).unwrap_or(0);
                 let r#ref = DynObject::with_version(class, 1).with_base(base);
@@ -1632,10 +1587,7 @@ impl<'s> Decoder<'s> {
                     r#ref.with("fPID", r.read_u16()?)
                 }
             }
-            "TRefArray" => {
-                self.refs += 1;
-                self.ref_array(r)?
-            }
+            "TRefArray" => self.ref_array(r)?,
             "TExMap" => self.ex_map(r)?,
             "TList" | "THashList" | "TObjArray" => self.collection(r, class)?,
             // `TCollection::Streamer`, which `THashTable` and
@@ -1893,13 +1845,6 @@ impl<'s> Decoder<'s> {
         }
         Ok(obj)
     }
-}
-
-/// Descriptions, each once.
-fn dedup(mut infos: Vec<Arc<StreamerInfo>>) -> Vec<Arc<StreamerInfo>> {
-    let mut seen = HashSet::new();
-    infos.retain(|i| seen.insert(Arc::as_ptr(i)));
-    infos
 }
 
 /// What a decoder registered for `class` read, where an object is needed.

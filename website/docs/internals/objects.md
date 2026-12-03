@@ -37,8 +37,8 @@ relatives, `TRef`, and STL collections; and the decoders of
 `streamer::Decoders` (`streamer/custom.rs`), for classes whose hand-written
 streamers the file does not describe: built in (`streamer/known.rs`: `TCanvas`,
 RooFit's, KM3NeT's, …), or registered by the reader. Those come first, wherever
-an object of their class is streamed by its streamer; an object one reads keeps
-the bytes it was read from, which the encoder writes back.
+an object of their class is streamed by its streamer; the encoder refuses the
+objects they read, whose keys are copied whole instead.
 
 After each class part the cursor must be where the byte count says. If it is not,
 lenient mode moves there and records a diagnostic, as ROOT does, and strict mode
