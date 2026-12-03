@@ -673,7 +673,14 @@ impl Readable for Tree {
     }
     fn expand(&self, name: &str) -> Result<Vec<String>> {
         let b = self.branch_or_err(name)?;
-        let expanded = if b.is_group() { b.readable() } else { vec![b] };
+        // A group's members that hold none of the tree's entries are left
+        // out, as from the tree's columns.
+        let expanded = if b.is_group() {
+            let all = b.readable().into_iter();
+            all.filter(|m| self.is_empty() || !m.holds_none()).collect()
+        } else {
+            vec![b]
+        };
         expanded
             .into_iter()
             .map(|b| {

@@ -42,6 +42,32 @@ fn holds_nothing(column: &Column) -> bool {
     }
 }
 
+/// Whether a member's branch holds none of the entries read: no entry and
+/// no basket, of a tree that has some. A branch switched off
+/// (`kDoNotProcess`) when its tree was copied is so (uproot-issue327), or
+/// one made after the tree was filled. ROOT reads nothing into such a member
+/// and it keeps what the class's constructor gave it; it is left out of the
+/// objects.
+fn holds_no_entries(b: &Branch, runs: &[Range<u64>]) -> bool {
+    b.holds_none() && runs.iter().any(|r| r.start < r.end)
+}
+
+impl Tree {
+    /// Says that a member is left out of the objects, its branch holding
+    /// none of their entries.
+    fn left_out_empty(&self, b: &Branch) {
+        self.file.add_diagnostics(vec![Diagnostic::new(
+            DiagnosticKind::Irregular,
+            format!(
+                "`{}`: no entries, of the tree's {}; left out of its objects",
+                b.name,
+                self.len()
+            ),
+            None,
+        )]);
+    }
+}
+
 /// Whether a member of a split collection is left out of its items: a
 /// `std::bitset` of which no item has a value. ROOT 6.08 writes no byte of
 /// one, whatever the items hold; any other member without values is an
@@ -182,6 +208,10 @@ impl Tree {
         let mut fields = Vec::with_capacity(b.branches.len());
         let mut bases = 0;
         for c in &b.branches {
+            if holds_no_entries(c, runs) {
+                self.left_out_empty(c);
+                continue;
+            }
             let (name, code) = Self::member(c, set)?;
             // A split collection in the object: its elements, not their count.
             if c.element.as_ref().is_some_and(|e| matches!(e.kind, 3 | 4)) {
@@ -258,6 +288,10 @@ impl Tree {
                 .element
                 .as_ref()
                 .ok_or_else(|| Error::unsupported("not a split branch"))?;
+            if holds_no_entries(c, runs) {
+                self.left_out_empty(c);
+                continue;
+            }
             let (name, code) = Self::member(c, set)?;
             let owner = info(set, &ce.class_name, ce.class_version)?;
             let kind = owner

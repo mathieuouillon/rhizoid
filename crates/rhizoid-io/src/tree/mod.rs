@@ -1033,6 +1033,13 @@ impl Branch {
             .map_err(|why| Error::unsupported(why.clone()))
     }
 
+    /// Whether it holds no entry and no basket: of a tree that has entries,
+    /// a branch switched off (`kDoNotProcess`) when the tree was copied, or
+    /// made after it was filled. ROOT reads nothing of it.
+    pub(crate) fn holds_none(&self) -> bool {
+        self.entries == 0 && self.baskets.is_empty()
+    }
+
     pub(crate) fn readable(&self) -> Vec<&Branch> {
         let mut out: Vec<&Branch> = if self.interpretation.is_ok() {
             vec![self]
@@ -1243,12 +1250,15 @@ impl Tree {
         &self.inner.branches
     }
 
-    /// Every branch that can be read, at every level, in tree order.
+    /// Every branch that can be read, at every level, in tree order. Of a
+    /// tree that has entries, those that hold none are not (see
+    /// [`Tree::read`]).
     pub fn readable_branches(&self) -> Vec<&Branch> {
         self.inner
             .branches
             .iter()
             .flat_map(Branch::readable)
+            .filter(|b| self.is_empty() || !b.holds_none())
             .collect()
     }
 
@@ -1321,7 +1331,10 @@ impl Tree {
     /// # Errors
     ///
     /// As [`Tree::column`], plus `InvalidInput` for a selection outside the
-    /// branch, and read, decompression and format errors.
+    /// branch, and read, decompression and format errors. A branch that
+    /// holds none of its tree's entries (switched off when the tree was
+    /// copied) reads only an empty selection; in a split object read
+    /// whole, its member is left out of the objects, with a diagnostic.
     pub fn read(&self, name: &str, selection: impl Into<EntrySelection>) -> Result<Column> {
         let branch = self.branch_or_err(name)?;
         let runs = self.runs(branch, &selection.into())?;
@@ -1349,6 +1362,17 @@ impl Tree {
         selection: &EntrySelection,
     ) -> Result<Vec<Range<u64>>> {
         selection.resolve(branch.entries).map_err(|e| {
+            // Entries of the tree that the branch does not have: say why.
+            let e = if branch.holds_none() && !self.is_empty() {
+                Error::invalid_input(format!(
+                    "the branch holds none of the tree's {} entries (it was switched \
+                     off when the tree was copied, or made after it was filled): \
+                     only an empty selection reads",
+                    self.len()
+                ))
+            } else {
+                e
+            };
             e.with_context(Context::Column(branch.name.clone()))
                 .with_context(Context::Key(self.inner.path.clone()))
         })

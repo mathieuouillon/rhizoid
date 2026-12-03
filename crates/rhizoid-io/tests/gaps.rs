@@ -82,7 +82,23 @@ fn entries_in_no_basket_are_refused() {
     let path = dir.file("gaps.root", GAPS);
     let tree = File::open(&path).expect("file").tree("gap").expect("tree");
     assert_eq!(tree.read("x", ..).expect("x").len(), 100);
-    assert!(tree.read("late", ..).map_or(true, |c| c.is_empty()));
+    // It holds none of the tree's entries: an empty selection reads; any
+    // other says why it does not, and the tree's columns leave it out.
+    assert!(tree.read("late", ..).expect("late").is_empty());
+    let e = tree.read("late", 0..5).expect_err("entries it has not");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert!(
+        e.to_string().contains("none of the tree's 100 entries"),
+        "{e}"
+    );
+    let names: Vec<&str> = tree.readable_branches().iter().map(|b| b.name()).collect();
+    assert_eq!(names, ["x"]);
+    let mut read = 0;
+    for batch in tree.reader().build().expect("reader") {
+        let batch = batch.expect("batch");
+        read += batch.len();
+    }
+    assert_eq!(read, 100);
     let rows = tree
         .rows::<Late>()
         .and_then(Iterator::collect::<Result<Vec<_>, _>>);
