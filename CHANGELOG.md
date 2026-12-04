@@ -143,6 +143,11 @@ All notable changes, per release.
 
 Reading:
 
+- A damaged tree whose list of branches refers to a branch that contains
+  it overflowed the stack and aborted the process. Each branch is built
+  once, at most 64 deep: such a list is `Malformed`, naming the branch,
+  and a deeper branch `LimitExceeded`. Past 64 KiB of a thread's stack,
+  branches are built on a thread of their own.
 - Of branches of one name (the `TObject`, `fUniqueID` and `fBits` of each
   split object in a branch named without a trailing dot, ATLAS metadata's
   `m_folderName`), only the first read. Each now reads: the first by its
@@ -156,7 +161,7 @@ Reading:
   deeper, as expanding too far: each pointer to a volume read before was a
   copy of it, nodes and all. They read, at the size of their bytes
   (nEXO's in 9 MB, EDepSim's 8.5 MB object in 160 MB), as ROOT reads them.
-  Objects nest up to 256 deep (64 on `wasm32`): past 96 KiB of a
+  Objects nest up to 256 deep (64 on `wasm32`): past 64 KiB of a
   thread's stack, decoding, encoding and copying go on on a thread of
   their own.
 - What an object decoded to kept a copy of every object behind a pointer,

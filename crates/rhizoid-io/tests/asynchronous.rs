@@ -658,7 +658,11 @@ fn rows_match_the_sync_ones() {
     assert!(next(&mut stream).is_none());
 }
 
+#[path = "support/small_stack.rs"]
+mod small_stack;
+
 mod broken {
+    use super::small_stack::on_small_stack;
     use super::*;
     use proptest::prelude::*;
 
@@ -677,17 +681,21 @@ mod broken {
         #[test]
         fn broken_files_fail_alike(cut in 0usize..30_000, flips in proptest::collection::vec((0usize..30_000, any::<u8>()), 0..4)) {
             let mut bytes = std::fs::read(data("uproot_hists.root")).expect("read");
-            for (at, v) in flips {
+            for &(at, v) in &flips {
                 if let Some(b) = bytes.get_mut(at) {
                     *b ^= v;
                 }
             }
             bytes.truncate(bytes.len().saturating_sub(cut));
-            let sync = File::from_source(bytes.clone())
-                .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
-            let r#async = block_on(File::open_async(bytes))
-                .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
-            prop_assert_eq!(summary(r#async), summary(sync));
+            let name = format!("broken file, cut {cut}, flips {flips:x?}");
+            let (r#async, sync) = on_small_stack(name, move || {
+                let sync = File::from_source(bytes.clone())
+                    .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
+                let r#async = block_on(File::open_async(bytes))
+                    .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
+                (summary(r#async), summary(sync))
+            });
+            prop_assert_eq!(r#async, sync);
         }
     }
 }

@@ -349,33 +349,39 @@ fn rntuples_match_uproot() {
     assert!(t.differs.is_empty(), "{report}");
 }
 
+#[path = "support/small_stack.rs"]
+mod small_stack;
+
 mod corrupted {
+    use super::small_stack::on_small_stack;
     use super::*;
     use proptest::prelude::*;
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(200))]
 
-        /// Flipped bytes in pages and metadata give errors, never panics or
-        /// runaway allocations.
+        /// Flipped bytes in pages and metadata give errors, never panics,
+        /// overflows or runaway allocations.
         #[test]
         fn reading_corrupted_rntuples_never_panics(
             flips in proptest::collection::vec((0x100_usize..12_400, any::<u8>()), 1..8),
         ) {
             let mut bytes = std::fs::read(fixture()).expect("fixture");
-            for (at, v) in flips {
+            for &(at, v) in &flips {
                 if let Some(b) = bytes.get_mut(at) {
                     *b ^= v | 1;
                 }
             }
-            let Ok(file) = File::from_source(bytes) else {
-                return Ok(());
-            };
-            let Ok(nt) = file.rntuple("events") else { return Ok(()) };
-            let names: Vec<String> = nt.fields().iter().map(|f| f.name().to_owned()).collect();
-            for name in names {
-                let _ = nt.read(&name, ..);
-            }
+            on_small_stack(format!("corrupted rntuple, flips {flips:x?}"), move || {
+                let Ok(file) = File::from_source(bytes) else {
+                    return;
+                };
+                let Ok(nt) = file.rntuple("events") else { return };
+                let names: Vec<String> = nt.fields().iter().map(|f| f.name().to_owned()).collect();
+                for name in names {
+                    let _ = nt.read(&name, ..);
+                }
+            });
         }
     }
 }

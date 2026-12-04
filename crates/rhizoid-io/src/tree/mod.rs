@@ -53,7 +53,7 @@ use crate::file::File;
 use crate::read::EntrySelection;
 use crate::streamer::{
     self, Decoder, DynObject, ElementKind, OnMismatch, Packing, Scalar, Scalars, StreamerInfo,
-    StreamerSet, Value,
+    StreamerSet, Value, deeper,
 };
 
 /// A `TTree`: its branches, basket tables and clusters.
@@ -366,6 +366,13 @@ pub(crate) fn write_table(
 /// The deepest branch or field printed.
 pub(crate) const PRINTED_DEPTH: usize = 64;
 
+/// How deep branches nest: far deeper than the members of any class ROOT
+/// splits, and shallow enough that the walks over a tree's branches
+/// (resolving, naming, dropping them) fit in a small thread's stack.
+/// Building them takes more (8 KiB a level in a debug build): past a small
+/// stack, it goes on on a thread of its own.
+pub(crate) const MAX_BRANCH_DEPTH: usize = 64;
+
 /// The tree's branches and the types to ask for to read them.
 impl fmt::Display for Tree {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -656,15 +663,43 @@ fn count(obj: &DynObject, name: &str) -> Result<u64> {
 }
 
 impl Branch {
-    /// The branch `obj`; `index` finds the objects of its tree it refers to.
-    fn from_dyn<'o>(obj: &'o DynObject, index: &ObjectIndex<'o>) -> Result<Self> {
+    /// The branch `obj`, `depth` branches deep; `index` finds the objects of
+    /// its tree it refers to, and `seen` holds the ids of the branches built
+    /// so far.
+    ///
+    /// A list of sub-branches may refer to a branch read before (one that
+    /// another branch's `fBranchCount2` points to); a damaged one may refer
+    /// to a branch that contains it, or to one already listed, which would
+    /// recurse forever, or build a branch many times over. Each branch is
+    /// built once, and no deeper than [`MAX_BRANCH_DEPTH`]; past a small
+    /// stack, on a thread of its own ([`deeper`]).
+    fn from_dyn<'o>(
+        obj: &'o DynObject,
+        index: &ObjectIndex<'o>,
+        seen: &mut HashSet<u32>,
+        depth: usize,
+    ) -> Result<Self> {
         let name = obj.str("fName")?.to_owned();
-        let build = || -> Result<Self> {
+        if let Some(id) = obj.id()
+            && !seen.insert(id)
+        {
+            return Err(Error::malformed(format!(
+                "branch `{name}` is listed twice, or inside itself, among the \
+                 tree's branches: the file is damaged"
+            )));
+        }
+        if depth >= MAX_BRANCH_DEPTH {
+            return Err(Error::limit_exceeded(format!(
+                "branch `{name}` is more than {MAX_BRANCH_DEPTH} branches deep: the \
+                 file is damaged"
+            )));
+        }
+        let mut build = || -> Result<Self> {
             let leaves = stored::resolved(obj, "fLeaves", index)
                 .map(|l| Leaf::from_dyn(l, index))
                 .collect::<Result<Vec<_>>>()?;
             let branches = stored::resolved(obj, "fBranches", index)
-                .map(|b| Branch::from_dyn(b, index))
+                .map(|b| deeper(|| Branch::from_dyn(b, index, seen, depth + 1)))
                 .collect::<Result<Vec<_>>>()?;
             // A branch made after its tree was filled starts at its first
             // entry, and ends where the tree does.
@@ -1237,8 +1272,9 @@ impl Tree {
         // Branches and leaves refer to one another (a leaf to the one that
         // counts it, a branch to its tree's leaves).
         let index = obj.index();
+        let mut seen = HashSet::new();
         let mut branches = stored::resolved(tree, "fBranches", &index)
-            .map(|b| Branch::from_dyn(b, &index))
+            .map(|b| Branch::from_dyn(b, &index, &mut seen, 0))
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
@@ -4346,5 +4382,78 @@ mod tests {
         assert_eq!(counts(&branches[1].branches[1]), "q/fN");
         assert_eq!(counts(&branches[2].branches[1]), "q/fN");
         assert_eq!(counts(&branches[3].branches[0].branches[0]), "r/fN");
+    }
+
+    /// A `TBranch` named `b`, of no entries, holding `subs`.
+    fn stored_branch(subs: Vec<Value>) -> DynObject {
+        DynObject::new("TBranch")
+            .with("fName", "b")
+            .with("fTitle", "")
+            .with("fEntries", 0i64)
+            .with("fWriteBasket", 0i32)
+            .with("fBranches", stored::obj_array(0, subs))
+    }
+
+    /// Branches `levels` deep, each inside the one before; with an id each
+    /// (as objects read behind a pointer have), or none.
+    fn nested_branches(levels: u32, ids: bool) -> DynObject {
+        let mut branch = None;
+        for level in 1..=levels {
+            let next = stored_branch(branch.map(Value::from).into_iter().collect());
+            branch = Some(if ids { next.with_id(level) } else { next });
+        }
+        branch.expect("a level at least")
+    }
+
+    fn build(obj: &DynObject) -> Result<Branch> {
+        Branch::from_dyn(obj, &obj.index(), &mut HashSet::new(), 0)
+    }
+
+    /// Branches as deep as the limit are built (past a small stack, on a
+    /// thread of their own), resolved, named and dropped on a small thread's
+    /// stack; one level deeper is refused, whether the branches have ids or
+    /// not.
+    #[test]
+    fn branches_nest_as_deep_as_the_limit() {
+        let limit = u32::try_from(MAX_BRANCH_DEPTH).expect("small");
+        let names = streamer::on_small_stack(move || {
+            let deep = nested_branches(limit, true);
+            let mut branches = vec![build(&deep).expect("as deep as the limit")];
+            for b in &mut branches {
+                b.resolve(&|_, _| None);
+            }
+            name_branches(&mut branches, &mut Vec::new());
+            let mut deepest = &branches[0];
+            let mut levels = 1;
+            while let Some(b) = deepest.branches.first() {
+                deepest = b;
+                levels += 1;
+            }
+            (levels, deepest.path.len())
+        });
+        assert_eq!(names, (MAX_BRANCH_DEPTH, 2 * MAX_BRANCH_DEPTH - 1));
+        for ids in [true, false] {
+            let e = build(&nested_branches(limit + 1, ids)).expect_err("too deep");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+            assert_eq!(
+                e.to_string(),
+                "branch `b` is more than 64 branches deep: the file is damaged \
+                 (in column `b`)"
+            );
+        }
+    }
+
+    /// A list of branches that holds one twice is refused, naming it.
+    #[test]
+    fn a_branch_listed_twice_is_an_error() {
+        let twice = stored_branch(Vec::new()).with_id(7);
+        let tree = stored_branch(vec![twice.clone().into(), twice.into()]);
+        let e = build(&tree).expect_err("listed twice");
+        assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
+        assert_eq!(
+            e.to_string(),
+            "branch `b` is listed twice, or inside itself, among the tree's branches: \
+             the file is damaged (in column `b`)"
+        );
     }
 }

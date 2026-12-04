@@ -33,6 +33,8 @@ pub(crate) use info::{
     Scalar, StreamerSet, append_to_list, decode_list, decode_rules, encode_list,
 };
 pub(crate) use stack::deeper;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use stack::on_small_stack;
 
 pub(crate) use value::{DynObject, Scalars, Value};
 
@@ -650,25 +652,10 @@ mod tests {
             DynObject::new("TList").with("fObjects", Value::List(vec![first.into(), second.into()]))
         }
 
-        /// The stack of a small thread.
-        const SMALL_STACK: usize = 256 << 10;
-
         fn read_key(bytes: &[u8]) -> Result<Value> {
             let set = StreamerSet::default();
             let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail);
             d.key(&mut RBuffer::new(bytes, 100), "TList")
-        }
-
-        /// Runs `f` on a thread of a stack of 256 KiB (what's left of it,
-        /// past what deep recursion takes, is for the caller's frames).
-        fn small<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
-            std::thread::Builder::new()
-                .name("rhizoid-test-small-stack".to_owned())
-                .stack_size(SMALL_STACK)
-                .spawn(f)
-                .expect("spawn")
-                .join()
-                .expect("no overflow")
         }
 
         /// Geometries nest a hundred objects deep and more, past what a
@@ -680,7 +667,7 @@ mod tests {
         fn objects_nest_as_deep_as_the_limit() {
             let levels = usize::try_from(decode::MAX_DEPTH).expect("small") - 1;
             let deep = nested_lists(levels);
-            let (bytes, back, again) = small(move || {
+            let (bytes, back, again) = on_small_stack(move || {
                 let bytes = encode(&deep).expect("encode");
                 let back = read_key(&bytes).expect("as deep as the limit");
                 let Value::Object(back) = back else {
@@ -707,7 +694,7 @@ mod tests {
             // Copies as deep, made on the small thread too.
             let half = u32::try_from(levels / 2).expect("small") - 1;
             let shared = twice_as_deep(half);
-            let copies = small(move || shared.expanded().map(Cow::into_owned));
+            let copies = on_small_stack(move || shared.expanded().map(Cow::into_owned));
             let copies = copies.expect("as deep as the limit");
             let items = copies.get("fObjects").and_then(Value::as_list);
             assert_eq!(items.map(<[Value]>::len), Some(2));

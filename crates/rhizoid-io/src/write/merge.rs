@@ -16,7 +16,7 @@ use crate::core::key::KeyHeader;
 use crate::core::names;
 use crate::file::{Directory, File, split_cycle};
 use crate::ntuple::format;
-use crate::streamer::{DynObject, Scalars, Value};
+use crate::streamer::{DynObject, Scalars, Value, deeper};
 use crate::tree::stored::{
     StoredBasket, basket_tables, check_whole, cluster_ranges, int, ints, stored_baskets,
     stored_ranges, text,
@@ -556,23 +556,29 @@ const HOLDERS: [&str; 6] = [
 
 /// Calls `f` with every branch (the part of it that has baskets) in an
 /// object, where it is read first: references to it are left as they are.
-fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()>) -> Result<()> {
+/// Objects nest as deep as the decoder reads them (a damaged tree's
+/// branches, hundreds deep): past a small stack, the walk goes on on a
+/// thread of its own.
+fn each_branch(
+    o: &mut DynObject,
+    f: &mut (dyn FnMut(&mut DynObject) -> Result<()> + Send),
+) -> Result<()> {
     if has(o, "fBasketSeek") {
         f(o)?;
     }
     for base in o.bases_mut() {
-        each_branch(base, f)?;
+        deeper(|| each_branch(base, f))?;
     }
     for (name, value) in o.members_mut() {
         if !HOLDERS.contains(&&**name) {
             continue;
         }
         match value {
-            Value::Object(o) => each_branch(o, f)?,
+            Value::Object(o) => deeper(|| each_branch(o, f))?,
             Value::List(items) => {
                 for item in items {
                     if let Value::Object(o) = item {
-                        each_branch(o, f)?;
+                        deeper(|| each_branch(o, f))?;
                     }
                 }
             }
@@ -592,7 +598,8 @@ fn join_trees(a: &mut DynObject, b: &DynObject) -> Result<()> {
 }
 
 /// Adds, in every branch and leaf of `b`, what it has to that of `a`, whose
-/// entries are so many.
+/// entries are so many. The walk follows `a`, as deep as its objects nest
+/// (past a small stack, on a thread of its own, as [`each_branch`]).
 fn join(a: &mut DynObject, b: &DynObject, (entries, index): (i64, &ObjectIndex<'_>)) -> Result<()> {
     let named = |o: &DynObject| format!("`{}` ({})", text(o, "fName"), o.class());
     let (kind, other) = (a.class().to_owned(), b.class().to_owned());
@@ -659,7 +666,7 @@ fn join_parts(
     let mut bases = b.bases().iter();
     for base in a.bases_mut() {
         if let Some(other) = bases.next() {
-            join_parts(base, other, (entries, index), class)?;
+            deeper(|| join_parts(base, other, (entries, index), class))?;
         }
     }
     let mismatch = |a: usize, b: usize| {
@@ -675,7 +682,7 @@ fn join_parts(
         // An object of `a` is joined where it is; a reference of `a`, where
         // its object is.
         let both = |a: &mut Value, b: &Value| match (a, index.resolve(b)) {
-            (Value::Object(a), Some(b)) => join(a, b, (entries, index)),
+            (Value::Object(a), Some(b)) => deeper(|| join(a, b, (entries, index))),
             _ => Ok(()),
         };
         match (value, other.map(|(_, v)| v)) {
@@ -813,6 +820,39 @@ pub(crate) fn twice(
 mod tests {
     use super::*;
     use crate::tree::stored::items;
+
+    /// Lists `levels` deep, each inside the one before, the innermost,
+    /// with `baskets`, a branch's part with baskets (of none).
+    fn nested_lists(levels: usize, baskets: bool) -> DynObject {
+        let mut o = DynObject::new("TObjArray");
+        if baskets {
+            o = o.with("fBasketSeek", Scalars::I64(Vec::new()));
+        }
+        for _ in 1..levels {
+            o = DynObject::new("TObjArray").with("fObjects", Value::List(vec![o.into()]));
+        }
+        o
+    }
+
+    /// Objects nested far deeper than a small thread's stack holds walked
+    /// as it is (a damaged tree's, as deep as the decoder reads) are walked
+    /// and joined there: past it, on threads of their own.
+    #[test]
+    fn deep_objects_are_walked_and_joined_on_a_small_stack() {
+        let found = crate::streamer::on_small_stack(|| {
+            let mut found = 0;
+            each_branch(&mut nested_lists(4000, true), &mut |_| {
+                found += 1;
+                Ok(())
+            })
+            .expect("walked");
+            let (mut a, b) = (nested_lists(4000, false), nested_lists(4000, false));
+            let index = b.index();
+            join(&mut a, &b, (0, &index)).expect("joined");
+            found
+        });
+        assert_eq!(found, 1);
+    }
 
     /// A branch joined with another holds the baskets of both, the second
     /// ones' entries after the first's, and their table ends at all the
