@@ -366,6 +366,12 @@ pub(crate) fn write_table(
 /// The deepest branch or field printed.
 pub(crate) const PRINTED_DEPTH: usize = 64;
 
+/// How deep branches nest: far deeper than the members of any class ROOT
+/// splits, and shallow enough that every walk over a tree's branches
+/// (building, resolving, naming, dropping them) fits in a small thread's
+/// stack, with no hop to a thread of its own.
+pub(crate) const MAX_BRANCH_DEPTH: usize = 64;
+
 /// The tree's branches and the types to ask for to read them.
 impl fmt::Display for Tree {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -656,15 +662,41 @@ fn count(obj: &DynObject, name: &str) -> Result<u64> {
 }
 
 impl Branch {
-    /// The branch `obj`; `index` finds the objects of its tree it refers to.
-    fn from_dyn<'o>(obj: &'o DynObject, index: &ObjectIndex<'o>) -> Result<Self> {
+    /// The branch `obj`, `depth` branches deep; `index` finds the objects of
+    /// its tree it refers to, and `seen` holds the ids of the branches built
+    /// so far.
+    ///
+    /// A list of sub-branches may refer to a branch read before (one that
+    /// another branch's `fBranchCount2` points to); a damaged one may refer
+    /// to a branch that contains it, or to one already listed, which would
+    /// recurse forever, or build a branch many times over. Each branch is
+    /// built once, and no deeper than [`MAX_BRANCH_DEPTH`].
+    fn from_dyn<'o>(
+        obj: &'o DynObject,
+        index: &ObjectIndex<'o>,
+        seen: &mut HashSet<u32>,
+        depth: usize,
+    ) -> Result<Self> {
         let name = obj.str("fName")?.to_owned();
-        let build = || -> Result<Self> {
+        if let Some(id) = obj.id()
+            && !seen.insert(id)
+        {
+            return Err(Error::malformed(format!(
+                "branch `{name}` is listed twice, or inside itself, among the \
+                 tree's branches"
+            )));
+        }
+        if depth >= MAX_BRANCH_DEPTH {
+            return Err(Error::limit_exceeded(format!(
+                "branch `{name}` is more than {MAX_BRANCH_DEPTH} branches deep"
+            )));
+        }
+        let mut build = || -> Result<Self> {
             let leaves = stored::resolved(obj, "fLeaves", index)
                 .map(|l| Leaf::from_dyn(l, index))
                 .collect::<Result<Vec<_>>>()?;
             let branches = stored::resolved(obj, "fBranches", index)
-                .map(|b| Branch::from_dyn(b, index))
+                .map(|b| Branch::from_dyn(b, index, seen, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
             // A branch made after its tree was filled starts at its first
             // entry, and ends where the tree does.
@@ -1237,8 +1269,9 @@ impl Tree {
         // Branches and leaves refer to one another (a leaf to the one that
         // counts it, a branch to its tree's leaves).
         let index = obj.index();
+        let mut seen = HashSet::new();
         let mut branches = stored::resolved(tree, "fBranches", &index)
-            .map(|b| Branch::from_dyn(b, &index))
+            .map(|b| Branch::from_dyn(b, &index, &mut seen, 0))
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;

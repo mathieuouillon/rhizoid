@@ -22,7 +22,7 @@ file's size does not justify.
 | What | Limit | Where |
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
-| Nested objects and collections | 256 deep (64 on `wasm32`); past 96 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, `expanded` |
+| Nested objects and collections | 256 deep (64 on `wasm32`); past 64 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, `expanded` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
@@ -33,6 +33,7 @@ file's size does not justify.
 | RNTuple fields | 256 deep | schema |
 | RNTuple types (nested templates) | 64 deep | schema |
 | Bases of a class, when assembling split objects | 64 deep, 4096 parts | split reader |
+| Branches of a tree | 64 deep, each built once (a list that refers to a branch already built, or to one that contains it, is `Malformed`) | tree reader |
 | Objects of a split collection | as many as its members have values | split reader |
 | Records of an RNTuple without members | counted as values | RNTuple reader |
 | Room reserved for a column | 16 × the stored bytes (it grows if needed) | tree reader |
@@ -57,7 +58,7 @@ any object is made.
 
 ## Deep recursion
 
-Objects nest deeper than a small thread's stack holds. Past 96 KiB of the
+Objects nest deeper than a small thread's stack holds. Past 64 KiB of the
 stack of the thread a recursion starts on, it goes on on a scoped thread of
 16 MiB, named `rhizoid-deep`, and on another past 12 MiB of that one. If no
 thread can be started (the process is out of threads or memory), it goes
@@ -68,9 +69,10 @@ thread-locals.
 ## Cycles
 
 Structures can point to themselves: a class that is its own base, a directory whose
-child is itself, a field that is its own parent. Each is followed only to the depth
-in the table. An object referring to one that contains it is a reference, which is
-not followed; copying it for a typed model is refused.
+child is itself, a field that is its own parent, a branch listed inside itself. Each
+is followed only to the depth in the table, or only once. An object referring to one
+that contains it is a reference, which is not followed; copying it for a typed model
+is refused.
 
 ## What was found
 
@@ -93,6 +95,7 @@ All of these were real, in this code, and each has a test:
 | review | `rhizoid ls -r` on a directory inside itself | 1.2.2 |
 | review | a tree of 15 KB that claims 2^40 clusters, one range made for each | 1.5.0 |
 | review | an update over records past the end a damaged header gives, or of a file damaged where nothing is read | 1.5.0 |
+| proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 
