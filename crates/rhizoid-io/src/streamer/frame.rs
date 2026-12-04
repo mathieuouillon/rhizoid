@@ -51,17 +51,20 @@ pub(crate) fn read_header(r: &mut RBuffer<'_>) -> Result<Header> {
         r.skip(4)?;
         let count = usize::try_from(word & !BYTE_COUNT_MASK)
             .map_err(|_| Error::malformed("byte count too large"))?;
-        let end = start + 4 + count;
-        if count < 2 || end > r.len() {
+        let end = start
+            .checked_add(4)
+            .and_then(|at| at.checked_add(count))
+            .filter(|&end| count >= 2 && end <= r.len());
+        let Some(end) = end else {
             return Err(Error::malformed(format!(
                 "byte count {count} runs past the end of the object"
             )));
-        }
+        };
         Some(end)
     };
     let version = r.read_i16()?;
     // Foreign classes (no ClassDef) write version 0 + a checksum.
-    if version <= 0 && end.is_some_and(|e| e - start >= 10) {
+    if version <= 0 && end.is_some_and(|e| e.checked_sub(start).is_some_and(|n| n >= 10)) {
         r.skip(4)?;
     }
     Ok(Header { version, end })
@@ -138,22 +141,29 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
         let tag_key = r.key_position()?;
         let count = usize::try_from(word & !BYTE_COUNT_MASK)
             .map_err(|_| Error::malformed("byte count too large"))?;
-        let end = beg + 4 + count;
-        if end > r.len() {
-            return Err(Error::malformed(format!(
-                "byte count {count} runs past the end of the buffer"
-            )));
-        }
+        let end = beg
+            .checked_add(4)
+            .and_then(|at| at.checked_add(count))
+            .filter(|&end| end <= r.len())
+            .ok_or_else(|| {
+                Error::malformed(format!(
+                    "byte count {count} runs past the end of the buffer"
+                ))
+            })?;
         (r.read_u32()?, Some(tag_key), Some(end))
     };
-    let position = beg_key + MAP_OFFSET;
+    let mapped = |at: u32| {
+        at.checked_add(MAP_OFFSET)
+            .ok_or_else(|| Error::limit_exceeded("buffer position exceeds 32 bits"))
+    };
+    let position = mapped(beg_key)?;
     if tag & CLASS_MASK == 0 {
         return Ok(if tag == 0 { Tag::Null } else { Tag::Ref(tag) });
     }
     let class = if tag == NEW_CLASS_TAG {
         let name = r.read_cstring(MAX_CLASS_NAME)?;
         if let Some(at) = tag_key {
-            classes.0.insert(at + MAP_OFFSET, name.clone());
+            classes.0.insert(mapped(at)?, name.clone());
         }
         name
     } else {
@@ -164,6 +174,15 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
             .cloned()
             .ok_or_else(|| Error::malformed(format!("reference to unknown class tag {at}")))?
     };
+    // The byte count covers the tag and the class name: one that ends
+    // before them would put the object's end behind its start.
+    let at = r.position();
+    if let Some(end) = end.filter(|&end| end < at) {
+        return Err(Error::malformed(format!(
+            "the byte count of an object of class {class} ends at {end}, \
+             inside its class tag, which ends at {at}"
+        )));
+    }
     Ok(Tag::Object {
         class,
         position,
@@ -346,5 +365,31 @@ mod tests {
         let bytes = [0x40, 0, 1, 0, 0, 1];
         let e = read_header(&mut RBuffer::new(&bytes, 0)).expect_err("too long");
         assert_eq!(e.kind(), ErrorKind::Malformed);
+    }
+
+    /// A tag's byte count covers its class name: one that ends inside it
+    /// would end the object before it starts.
+    #[test]
+    fn tag_byte_counts_ending_inside_the_class_name_are_malformed() {
+        let tag = |count: u32| {
+            let mut b = (count | BYTE_COUNT_MASK).to_be_bytes().to_vec();
+            b.extend_from_slice(&NEW_CLASS_TAG.to_be_bytes());
+            b.extend_from_slice(b"TFoo\0");
+            b.extend_from_slice(&[0; 8]);
+            b
+        };
+        let read = |bytes: &[u8]| read_tag(&mut RBuffer::new(bytes, 0), &mut ClassMap::default());
+        // The tag and the name are 9 bytes after the count.
+        for count in [0, 4, 8] {
+            let e = read(&tag(count)).expect_err("inside the tag");
+            assert_eq!(e.kind(), ErrorKind::Malformed, "{count}: {e}");
+            assert!(e.to_string().contains("class TFoo"), "{e}");
+        }
+        for count in [9, 17] {
+            let Ok(Tag::Object { end, .. }) = read(&tag(count)) else {
+                unreachable!("an object of byte count {count}");
+            };
+            assert_eq!(end, Some(4 + usize::try_from(count).expect("small")));
+        }
     }
 }

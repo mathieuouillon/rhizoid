@@ -14,6 +14,9 @@
 //!
 //! To add one: copy the artifact `cargo fuzz` wrote
 //! (`fuzz/artifacts/<target>/crash-…`) here under a name saying what it hit.
+//! An input of a target that decodes bytes other than a whole file is named
+//! after its target, `<target>-<what it hit>.bin`, and, with the `_fuzz`
+//! feature, is also given to that target's entry point (`rhizoid_io::__fuzz`).
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -83,6 +86,22 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
     }
 }
 
+/// An input of a target of bytes other than a whole file, given to it as
+/// the target does, by the prefix of its name.
+#[cfg(feature = "_fuzz")]
+fn replay_target(path: &Path, data: &[u8]) {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if name.starts_with("streamer_infos-") {
+        rhizoid_io::__fuzz::streamer_infos(data);
+    }
+}
+
+#[cfg(not(feature = "_fuzz"))]
+fn replay_target(_: &Path, _: &[u8]) {}
+
 #[test]
 fn every_fuzz_finding_reads_without_crashing() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fuzz");
@@ -90,6 +109,7 @@ fn every_fuzz_finding_reads_without_crashing() {
     for entry in std::fs::read_dir(&dir).expect("tests/data/fuzz") {
         let path = entry.expect("entry").path();
         let data = std::fs::read(&path).expect("read");
+        replay_target(&path, &data);
         read_everything(data);
         n += 1;
     }
