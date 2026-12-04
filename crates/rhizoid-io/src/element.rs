@@ -117,9 +117,11 @@ pub trait TupleRow: Row {
 ///
 /// [`FileWriter::put`](crate::FileWriter::put) writes one with the class's
 /// description, and [`File::get`](crate::File::get) reads it back from any
-/// version of the class: members are matched by name, those missing from
-/// the file are zero or empty, those the struct does not have are skipped,
-/// and numbers convert between types.
+/// version of the class: members are matched by name, in the class, then
+/// in each base in turn, its own members before its bases; the first found
+/// is read (a derived class's member hides a base's, as in C++). Those
+/// missing from the file are zero or empty, those the struct does not have
+/// are skipped, and numbers convert between types.
 pub trait Root: Row + RootClass + FromDyn + ToDyn {
     /// The class's description, with its checksum.
     ///
@@ -922,6 +924,8 @@ pub struct Fields {
     class: String,
     len: usize,
     columns: Vec<(String, Column)>,
+    /// The base fields still to take.
+    bases_left: usize,
 }
 
 /// A column of records of `class`, or of the objects read for them.
@@ -952,6 +956,7 @@ pub fn records(column: Column, class: &str) -> Result<Records> {
             class: class.to_owned(),
             len,
             columns: fields,
+            bases_left: 0,
         })),
         other => Err(other_kind(&other, &format!("records of {class}"))),
     }
@@ -970,6 +975,12 @@ impl Fields {
         self.len == 0
     }
 
+    /// Says how many base fields will be taken, after the others: until
+    /// the last, what is read in a base is copied, not taken.
+    pub fn bases(&mut self, n: usize) {
+        self.bases_left = n;
+    }
+
     /// The values of the field of the first of `names` found, or missing
     /// ones: the file's version of the record may not have it.
     ///
@@ -980,7 +991,10 @@ impl Fields {
         self.take_or(names, T::missing)
     }
 
-    /// The same, with other missing values.
+    /// The same, with other missing values. A member is looked for in the
+    /// record, then in each base (`:_N`) in turn, its own members before its
+    /// bases. A base field (`:_N`) is found by its class, at any depth, or,
+    /// a record of no class, by its place.
     ///
     /// # Errors
     ///
@@ -990,18 +1004,232 @@ impl Fields {
         names: &[&str],
         missing: impl Fn() -> T,
     ) -> Result<std::vec::IntoIter<T>> {
-        let found = names
-            .iter()
-            .find_map(|name| self.columns.iter().position(|(field, _)| field == name));
-        let Some(at) = found else {
-            let missing: Vec<T> = (0..self.len).map(|_| missing()).collect();
-            return Ok(missing.into_iter());
+        let base = !names.is_empty() && names.iter().all(|n| n.starts_with(":_"));
+        if base {
+            self.bases_left = self.bases_left.saturating_sub(1);
+        }
+        let class = match T::field_type() {
+            FieldType::Record(record) if base => Some(record.name().to_owned()),
+            _ => None,
         };
-        let (name, column) = self.columns.swap_remove(at);
-        let values = T::from_column(column)
-            .map_err(|e| e.with_context(Context::member(name, self.class.as_str())))?;
+        let want = match &class {
+            Some(class) => Want::Base(class),
+            None => Want::Member(names),
+        };
+        let mut found = locate(&self.columns, &want);
+        // A record of no class (a row's) or a base of any type, by its place.
+        if found.is_none() && base {
+            let unnamed = |c: &Column| class.is_none() || class_of(c).is_none();
+            found = names
+                .iter()
+                .find_map(|n| self.columns.iter().position(|(f, c)| f == n && unnamed(c)))
+                .map(|at| Found::Column(vec![at]));
+        }
+        let values = match found {
+            None => (0..self.len).map(|_| missing()).collect(),
+            Some(Found::Objects(path)) => {
+                let Column::Objects(values) = column_at(&self.columns, &path) else {
+                    unreachable!("a path to objects")
+                };
+                per_object(values, &want, &self.class, &missing)?
+            }
+            Some(Found::Column(path)) => {
+                let owner = owner_at(&self.columns, &path)
+                    .unwrap_or(&self.class)
+                    .to_owned();
+                // A base field still to take may need what is in a base.
+                let (name, column) = if self.bases_left > 0 && (base || path.len() > 1) {
+                    let (name, column) = entry_at(&self.columns, &path);
+                    (name.to_owned(), column.clone())
+                } else {
+                    remove_at(&mut self.columns, &path)
+                };
+                let name = class.as_deref().unwrap_or(&name);
+                T::from_column(column).map_err(|e| {
+                    let e = e.with_context(Context::member(name, owner.as_str()));
+                    if path.len() > 1 && !base {
+                        in_a_base(e, name, &owner, &self.class)
+                    } else {
+                        e
+                    }
+                })?
+            }
+        };
         Ok(values.into_iter())
     }
+}
+
+/// What a field reads in a record.
+enum Want<'a> {
+    /// The first of these members.
+    Member(&'a [&'a str]),
+    /// The base of this class.
+    Base(&'a str),
+}
+
+/// Where a field's values are: the indices of the column through the
+/// bases, or of a base of objects read whole, to look into one by one.
+enum Found {
+    Column(Vec<usize>),
+    Objects(Vec<usize>),
+}
+
+impl Found {
+    fn path_mut(&mut self) -> &mut Vec<usize> {
+        match self {
+            Self::Column(path) | Self::Objects(path) => path,
+        }
+    }
+}
+
+/// The class of a column of records or of objects.
+fn class_of(column: &Column) -> Option<&str> {
+    match column {
+        Column::Struct { name, .. } if !name.is_empty() => Some(name),
+        Column::Objects(values) => values
+            .iter()
+            .find_map(Value::as_object)
+            .map(DynObject::class),
+        _ => None,
+    }
+}
+
+/// Where a field is among `columns`: a member in the record, then in each
+/// base in turn, its own members before its bases; a base, the bases in
+/// turn, each before its own bases (as [`DynObject::base`]).
+fn locate(columns: &[(String, Column)], want: &Want<'_>) -> Option<Found> {
+    if let Want::Member(names) = want {
+        let own = names
+            .iter()
+            .find_map(|n| columns.iter().position(|(f, _)| f == n));
+        if let Some(at) = own {
+            return Some(Found::Column(vec![at]));
+        }
+    }
+    columns
+        .iter()
+        .enumerate()
+        .find_map(|(at, (field, column))| {
+            if !field.starts_with(":_") {
+                return None;
+            }
+            let mut found = match (want, column) {
+                (Want::Base(class), c) if class_of(c) == Some(class) => Found::Column(Vec::new()),
+                (_, Column::Struct { fields, .. }) => locate(fields, want)?,
+                (_, Column::Objects(values)) => {
+                    let has = |o: &DynObject| match want {
+                        Want::Member(names) => find_member(o, names).is_some(),
+                        Want::Base(class) => o.base(class).is_some(),
+                    };
+                    values
+                        .iter()
+                        .filter_map(Value::as_object)
+                        .any(has)
+                        .then(|| Found::Objects(Vec::new()))?
+                }
+                _ => return None,
+            };
+            found.path_mut().insert(0, at);
+            Some(found)
+        })
+}
+
+/// The name and the column at `path`.
+fn entry_at<'c>(columns: &'c [(String, Column)], path: &[usize]) -> (&'c str, &'c Column) {
+    let mut columns = columns;
+    let mut entry = None;
+    for &at in path {
+        let (name, column) = &columns[at];
+        entry = Some((name.as_str(), column));
+        if let Column::Struct { fields, .. } = column {
+            columns = fields;
+        }
+    }
+    entry.expect("a path")
+}
+
+fn column_at<'c>(columns: &'c [(String, Column)], path: &[usize]) -> &'c Column {
+    entry_at(columns, path).1
+}
+
+/// The class of the record that holds the column at `path`, if a base's.
+fn owner_at<'c>(columns: &'c [(String, Column)], path: &[usize]) -> Option<&'c str> {
+    let (_, parent) = path.split_last()?;
+    if parent.is_empty() {
+        return None;
+    }
+    class_of(column_at(columns, parent))
+}
+
+/// Takes the column at `path`, the others keeping their places.
+fn remove_at(columns: &mut Vec<(String, Column)>, path: &[usize]) -> (String, Column) {
+    match path {
+        [at] => columns.remove(*at),
+        [at, rest @ ..] => match &mut columns[*at].1 {
+            Column::Struct { fields, .. } => remove_at(fields, rest),
+            _ => unreachable!("a path through records"),
+        },
+        [] => unreachable!("a path"),
+    }
+}
+
+/// A field's values in a base of objects read whole, looked up in each.
+fn per_object<T: Element>(
+    values: &[Value],
+    want: &Want<'_>,
+    class: &str,
+    missing: &impl Fn() -> T,
+) -> Result<Vec<T>> {
+    values
+        .iter()
+        .map(|value| {
+            let Some(o) = value.as_object() else {
+                return Ok(missing());
+            };
+            match want {
+                Want::Member(names) => match find_member(o, names) {
+                    None => Ok(missing()),
+                    Some((owner, name, v)) => T::from_value(v).map_err(|e| {
+                        let e = e.with_context(Context::member(name, owner.class()));
+                        in_a_base(e, name, owner.class(), class)
+                    }),
+                },
+                Want::Base(base) => match o.base(base) {
+                    None => Ok(missing()),
+                    Some(part) => T::from_value(&Value::Object(Box::new(part.clone()))),
+                },
+            }
+        })
+        .collect()
+}
+
+/// The first of `names` among an object's own members, then in each base
+/// in turn, its own members before its bases, with the part that holds it.
+pub(crate) fn find_member<'a>(
+    object: &'a DynObject,
+    names: &[&str],
+) -> Option<(&'a DynObject, &'a str, &'a Value)> {
+    let own = names.iter().find_map(|n| {
+        object
+            .own_members()
+            .iter()
+            .find(|(m, _)| &**m == *n)
+            .map(|(m, v)| (object, &**m, v))
+    });
+    own.or_else(|| object.bases().iter().find_map(|b| find_member(b, names)))
+}
+
+/// An error of reading a field from a member of a base, which may share
+/// its name by chance.
+#[cold]
+fn in_a_base(e: Error, member: &str, base: &str, class: &str) -> Error {
+    if base == class {
+        return e;
+    }
+    e.hinting(format!(
+        "{member} is a member of {base}, a base of {class}: \
+         `#[root(rename = \"…\")]` the field to read another member"
+    ))
 }
 
 /// Tuples: a builder for each member, the members named `_0`, `_1`, … as
@@ -1406,6 +1634,12 @@ pub mod __private {
         DynObject::with_version(class, version)
     }
 
+    /// Adds a member to an object, of its own class: a base's member of
+    /// the same name is another.
+    pub fn push_member(object: &mut DynObject, name: &str, value: impl Into<Value>) {
+        object.push_member(name, value.into());
+    }
+
     /// Adds a base part to an object.
     pub fn push_base(object: &mut DynObject, base: Value) {
         if let Value::Object(base) = base {
@@ -1437,8 +1671,9 @@ pub mod __private {
         }
     }
 
-    /// A member read by name (the first of `names` found), or its missing
-    /// value when the file's version of the class does not have it.
+    /// A member read by name (the first of `names` found, in the class or
+    /// its bases), or its missing value when the file's version of the
+    /// class does not have it.
     ///
     /// # Errors
     ///
@@ -1457,13 +1692,12 @@ pub mod __private {
         names: &[&str],
         missing: impl Fn() -> T,
     ) -> Result<T, Error> {
-        let found = names
-            .iter()
-            .find_map(|n| object.own_members().iter().find(|(m, _)| &**m == *n));
-        match found {
+        match super::find_member(object, names) {
             None => Ok(missing()),
-            Some((name, value)) => T::from_value(value)
-                .map_err(|e| e.with_context(Context::member(&**name, object.class()))),
+            Some((owner, name, value)) => T::from_value(value).map_err(|e| {
+                let e = e.with_context(Context::member(name, owner.class()));
+                super::in_a_base(e, name, owner.class(), object.class())
+            }),
         }
     }
 
@@ -1476,7 +1710,7 @@ pub mod __private {
         let FieldType::Record(record) = T::field_type() else {
             return Ok(T::missing());
         };
-        match object.bases().iter().find(|b| b.class() == record.name()) {
+        match object.base(record.name()) {
             Some(part) => T::from_value(&Value::Object(Box::new(part.clone()))),
             None => Ok(T::missing()),
         }

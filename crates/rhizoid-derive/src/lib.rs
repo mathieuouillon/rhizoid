@@ -154,12 +154,18 @@ struct Container {
 ///
 /// Of a field, `#[root(…)]`: `rename = "fX"`; `alias = "fOld"` (read also
 /// from that name; repeatable); `base` (a base class: `Object`, `Named`,
-/// or another struct that derives `Root`); `count = n` (a `Vec` counted by
+/// or another struct that derives `Root`; read from any depth of the
+/// bases); `count = n` (a `Vec` counted by
 /// the `i32` field `n`, or in a tree by a branch of that name: fields that
 /// name the same one share it, and must have as many values); `std_string`
 /// (in a class, a `std::string` rather than a `TString`); `default`
 /// (`Default` when what is read does not have it: a branch, a field or a
 /// member of other versions); `skip` (not stored; `Default` when read).
+///
+/// A field is read from the member of its name in the class, then in each
+/// base in turn, its own members before its bases; the first found is read
+/// (a derived class's member hides a base's, as in C++). It is written as a
+/// member of the class.
 #[proc_macro_derive(Root, attributes(root))]
 pub fn derive_root(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -396,6 +402,8 @@ fn structure(
     let (mut to_dyn, mut from_dyn, mut missing) = (vec![], vec![], vec![]);
     // Columns read: an iterator a field, and a record of their items.
     let (mut reads, mut items) = (vec![], vec![]);
+    // The bases' columns last: a member's field may read from them first.
+    let mut base_reads = vec![];
     for (i, f) in fields.iter().enumerate() {
         let (fi, ty, name) = (&f.ident, &f.ty, &f.name);
         let slot = format_ident!("f{i}");
@@ -459,7 +467,7 @@ fn structure(
             to_dyn.push(quote!(_p::push_base(&mut o, #value);));
             from_dyn.push(quote!(#fi: _p::base::<#ty>(object)?,));
         } else {
-            to_dyn.push(quote!(o.set(#name, #value);));
+            to_dyn.push(quote!(_p::push_member(&mut o, #name, #value);));
             from_dyn.push(if f.default {
                 quote_spanned!(ty.span()=> #fi: _p::member_or::<#ty>(
                     object, &[#(#stored_as),*], ::core::default::Default::default,
@@ -468,16 +476,19 @@ fn structure(
                 quote!(#fi: _p::member::<#ty>(object, &[#(#stored_as),*])?,)
             });
         }
-        if f.default {
+        let read = if f.default {
             missing.push(quote!(#fi: ::core::default::Default::default(),));
-            reads.push(
-                quote_spanned!(ty.span()=> let mut #slot = fields.take_or::<#ty>(
+            quote_spanned!(ty.span()=> let mut #slot = fields.take_or::<#ty>(
                 &[#(#stored_as),*], ::core::default::Default::default,
-            )?;),
-            );
+            )?;)
         } else {
             missing.push(quote!(#fi: #element::missing(),));
-            reads.push(quote!(let mut #slot = fields.take::<#ty>(&[#(#stored_as),*])?;));
+            quote!(let mut #slot = fields.take::<#ty>(&[#(#stored_as),*])?;)
+        };
+        if f.role == Role::Base {
+            base_reads.push(read);
+        } else {
+            reads.push(read);
         }
         items.push(quote!(#fi: match _p::Iterator::next(&mut #slot) {
             _p::Some(v) => v,
@@ -485,6 +496,7 @@ fn structure(
         },));
     }
     let len = &lens[0];
+    let bases = base_reads.len();
     let bounds = bounds(
         fields
             .iter()
@@ -542,7 +554,9 @@ fn structure(
                     };
                     let len = fields.len();
                     let mut out = _p::Vec::with_capacity(len);
+                    fields.bases(#bases);
                     #(#reads)*
+                    #(#base_reads)*
                     while out.len() < len {
                         out.push(Self { #(#items)* });
                     }

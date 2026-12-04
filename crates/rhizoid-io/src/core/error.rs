@@ -235,6 +235,13 @@ impl Error {
         self
     }
 
+    /// The error with a hint after its message.
+    #[must_use]
+    pub(crate) fn hinting(mut self, hint: impl fmt::Display) -> Self {
+        self.0.message = format!("{}; {hint}", self.0.message);
+        self
+    }
+
     /// The error with what the message names.
     #[must_use]
     pub(crate) fn naming(mut self, context: Context) -> Self {

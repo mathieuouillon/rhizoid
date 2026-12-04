@@ -209,9 +209,23 @@ Reading:
   multi-range requests, each answered with the whole file by a server that
   answers `200`; they go as single ranges. A `501` to one range is no
   longer retried.
+- A typed model's field whose member is in a base class read as zero or
+  empty: a field the class lacks but a base has (`fName`, `fBits`…) now
+  reads the base's value. It is looked for in the class, then in each base
+  in turn, its own members before its bases, as `DynObject::get` and
+  uproot do: in an object, and in the columns of a split branch or of an
+  `RNTuple`. A field of a type the base's member does not convert to now
+  fails, as one of the class's own members does, the message naming the
+  base. Written, such a field is still a member of the struct's own class.
+  A `base` field also finds its class below other bases (`TNamed` in a
+  `TGeoNodeMatrix`); in columns, by its class first, then by its place.
 
 Writing:
 
+- A typed object whose own member has the name of a member of its base
+  (`fId` in a class and in its base) was written with the base's member
+  set to the class's value, and the class's own missing. Each is written
+  where it is.
 - Entries of whole objects in a tree were written with one map of
   classes for all, and their tags counted from the entry, not from the
   basket's key: a class or an object named twice was named wrong. Each
