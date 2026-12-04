@@ -399,7 +399,7 @@ mod corrupted {
         assert_eq!(
             e.to_string(),
             "branch `b` is listed twice, or inside itself, among the tree's branches: \
-             the file is damaged (in column `events`, in key `events`)"
+             the file is damaged (in column `events/b`, in key `events`)"
         );
     }
 

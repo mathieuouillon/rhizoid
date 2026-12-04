@@ -148,6 +148,9 @@ Reading:
   once, at most 64 deep: such a list is `Malformed`, naming the branch,
   and a deeper branch `LimitExceeded`. Past 64 KiB of a thread's stack,
   branches are built on a thread of their own.
+- An error in a branch inside other branches said "in column" once for
+  each of them, the innermost first. It names the column once, by its path
+  (`in column \`events/b\``).
 - Of branches of one name (the `TObject`, `fUniqueID` and `fBits` of each
   split object in a branch named without a trailing dot, ATLAS metadata's
   `m_folderName`), only the first read. Each now reads: the first by its

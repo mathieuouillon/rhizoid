@@ -678,28 +678,38 @@ impl Branch {
         index: &ObjectIndex<'o>,
         seen: &mut HashSet<u32>,
         depth: usize,
+        parent: &str,
     ) -> Result<Self> {
         let name = obj.str("fName")?.to_owned();
+        // The branch's path, as `Branch::path` gives it: an error names the
+        // branch that failed once, with the branches it is in.
+        let path = if parent.is_empty() {
+            name.clone()
+        } else {
+            format!("{parent}/{name}")
+        };
         if let Some(id) = obj.id()
             && !seen.insert(id)
         {
             return Err(Error::malformed(format!(
                 "branch `{name}` is listed twice, or inside itself, among the \
                  tree's branches: the file is damaged"
-            )));
+            ))
+            .with_context(Context::Column(path)));
         }
         if depth >= MAX_BRANCH_DEPTH {
             return Err(Error::limit_exceeded(format!(
                 "branch `{name}` is more than {MAX_BRANCH_DEPTH} branches deep: the \
                  file is damaged"
-            )));
+            ))
+            .with_context(Context::Column(path)));
         }
         let mut build = || -> Result<Self> {
             let leaves = stored::resolved(obj, "fLeaves", index)
                 .map(|l| Leaf::from_dyn(l, index))
                 .collect::<Result<Vec<_>>>()?;
             let branches = stored::resolved(obj, "fBranches", index)
-                .map(|b| deeper(|| Branch::from_dyn(b, index, seen, depth + 1)))
+                .map(|b| deeper(|| Branch::from_dyn(b, index, seen, depth + 1, &path)))
                 .collect::<Result<Vec<_>>>()?;
             // A branch made after its tree was filled starts at its first
             // entry, and ends where the tree does.
@@ -755,7 +765,7 @@ impl Branch {
                 ),
             })
         };
-        build().map_err(|e| e.with_context(Context::Column(name.clone())))
+        build().map_err(|e| e.with_context(Context::Column(path.clone())))
     }
 
     /// Works out how to read this branch and its sub-branches.
@@ -1274,7 +1284,7 @@ impl Tree {
         let index = obj.index();
         let mut seen = HashSet::new();
         let mut branches = stored::resolved(tree, "fBranches", &index)
-            .map(|b| Branch::from_dyn(b, &index, &mut seen, 0))
+            .map(|b| Branch::from_dyn(b, &index, &mut seen, 0, ""))
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
@@ -4406,7 +4416,7 @@ mod tests {
     }
 
     fn build(obj: &DynObject) -> Result<Branch> {
-        Branch::from_dyn(obj, &obj.index(), &mut HashSet::new(), 0)
+        Branch::from_dyn(obj, &obj.index(), &mut HashSet::new(), 0, "")
     }
 
     /// Branches as deep as the limit are built (past a small stack, on a
@@ -4435,25 +4445,30 @@ mod tests {
         for ids in [true, false] {
             let e = build(&nested_branches(limit + 1, ids)).expect_err("too deep");
             assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+            // Named once, by its path: the branches it is in, then itself.
+            let path = vec!["b"; MAX_BRANCH_DEPTH + 1].join("/");
             assert_eq!(
                 e.to_string(),
-                "branch `b` is more than 64 branches deep: the file is damaged \
-                 (in column `b`)"
+                format!(
+                    "branch `b` is more than 64 branches deep: the file is damaged \
+                     (in column `{path}`)"
+                )
             );
         }
     }
 
-    /// A list of branches that holds one twice is refused, naming it.
+    /// A list of branches that holds one twice is refused, naming it by its
+    /// path, once.
     #[test]
     fn a_branch_listed_twice_is_an_error() {
-        let twice = stored_branch(Vec::new()).with_id(7);
-        let tree = stored_branch(vec![twice.clone().into(), twice.into()]);
+        let twice = stored_branch(Vec::new()).with("fName", "inner").with_id(7);
+        let tree = stored_branch(vec![twice.clone().into(), twice.into()]).with("fName", "outer");
         let e = build(&tree).expect_err("listed twice");
         assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
         assert_eq!(
             e.to_string(),
-            "branch `b` is listed twice, or inside itself, among the tree's branches: \
-             the file is damaged (in column `b`)"
+            "branch `inner` is listed twice, or inside itself, among the tree's branches: \
+             the file is damaged (in column `outer/inner`)"
         );
     }
 }
