@@ -1920,6 +1920,11 @@ impl Reading<'_> {
         for e in ends {
             let (a, b) = (to_usize(prev - start)?, to_usize(e.saturating_sub(start))?);
             let object = data.get(a..b).unwrap_or_default();
+            // Each element is a buffer of its own, with its own map. No
+            // object is taken as mapped at 1 in it (`RStreamerField`
+            // streams the element with its class's streamer, no key's
+            // `MapObject` before it): a tag 1 reads as null, said so.
+            decoder.reset_map();
             let mut value =
                 decoder.object(&mut crate::core::buffer::RBuffer::new(object, 0), class)?;
             value.set_source(Arc::clone(&set));

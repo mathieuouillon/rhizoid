@@ -1,15 +1,17 @@
 """Fetch the corpus: ROOT-written test files from scikit-hep-testdata.
 
-TTree and RNTuple files, about 48 MB, capped at 56 MB; and, in DIR/streamers,
-the files of classes with hand-written streamers that
-`tests/custom_streamers.rs` reads (KM3NeT, RooFit, TTime, TMatrixTSym; about
-2 MB), which uproot does not read whole.
+TTree and RNTuple files, about 48 MB, capped at 56 MB; in DIR/streamers, the
+files of classes with hand-written streamers that `tests/custom_streamers.rs`
+reads (KM3NeT, RooFit, TTime, TMatrixTSym; about 2 MB), which uproot does not
+read whole; and, in DIR/geometries, the geometries (`TGeoManager`) that
+`tests/geometry.rs` reads (nEXO's twice, EDepSim's; about 22 MB), whose trees
+hold classes the files do not describe.
 Usage: python fetch_corpus.py DIR [--all]
 With --all, every .root file it knows (some 225, about 330 MB), uncapped and
-all in DIR (no DIR/streamers): the nightly `measure` job reads all of them
-(examples/measure.rs).
+all in DIR (no DIR/streamers, no DIR/geometries: the tests find them in DIR
+too): the nightly `measure` job reads all of them (examples/measure.rs).
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
-(and --test rntuple, --test custom_streamers).
+(and --test rntuple, --test custom_streamers, --test geometry).
 """
 
 import os
@@ -120,7 +122,8 @@ for name in names:
         total -= size
         print("removed (over cap)", name)
 print("total", total)
-# Every file is in DIR already: none again in DIR/streamers.
+# Every file is in DIR already: none again in DIR/streamers or
+# DIR/geometries.
 if every:
     sys.exit(0)
 
@@ -140,3 +143,13 @@ for name in [
         print("failed", name, e)
         continue
     print(f"{os.path.getsize(path):>10}  streamers/{name}")
+
+geometries = os.path.join(out, "geometries")
+os.makedirs(geometries, exist_ok=True)
+for name in ["uproot-issue475.root", "uproot-issue475b.root", "uproot-issue510b.root"]:
+    try:
+        path = skhep_testdata.data_path(name, cache_dir=geometries)
+    except Exception as e:  # noqa: BLE001
+        print("failed", name, e)
+        continue
+    print(f"{os.path.getsize(path):>10}  geometries/{name}")

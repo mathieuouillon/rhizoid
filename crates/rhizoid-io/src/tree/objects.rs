@@ -346,6 +346,17 @@ impl Tree {
                 )]);
                 continue;
             }
+            // References are within an entry: its items, apart, hold
+            // copies of what they refer to.
+            let column = match column {
+                Column::Objects(entries) => Column::Objects(
+                    entries
+                        .into_iter()
+                        .map(crate::streamer::refs::into_typed)
+                        .collect::<Result<_>>()?,
+                ),
+                column => column,
+            };
             let column = per_item(column, &offsets, kind).ok_or_else(|| {
                 Error::malformed(format!("`{}`: not a value for each object", c.name))
             })?;

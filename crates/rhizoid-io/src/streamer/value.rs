@@ -1,8 +1,9 @@
 //! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
-use super::encode::{KEY_OBJECT, REFERENCE};
+use super::refs::ObjectRef;
 use super::{Scalar, StreamerSet};
 use core::fmt;
+use core::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::core::error::{Context, Error, Result};
@@ -17,7 +18,14 @@ use crate::core::error::{Context, Error, Result};
 ///
 /// An object read by a decoder of a hand-written streamer
 /// ([`Decoders`](crate::streamer::Decoders)), or one holding such an
-/// object, cannot be written. Equality compares values only.
+/// object, cannot be written.
+///
+/// Two objects are equal when their classes, versions, bases, members and
+/// [ids](DynObject::id) are: a [`Value::Ref`] is equal to another naming the
+/// same id, so two values read from the same objects are equal, and one
+/// built in code (without ids) is not equal to one read. Ids count the
+/// objects read before: to compare objects read from different places,
+/// compare their [`with_canonical_ids`](DynObject::with_canonical_ids).
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
     /// Shared with the class description and the other objects of the
@@ -27,6 +35,22 @@ pub struct DynObject {
     bases: Vec<DynObject>,
     members: Vec<(Arc<str>, Value)>,
     source: Bookkeeping,
+    id: Id,
+}
+
+/// The id [`Value::Ref`]s name an object by, plus one, to fit in a
+/// `DynObject`'s padding.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Id(Option<NonZeroU32>);
+
+impl Id {
+    fn new(id: Option<u32>) -> Self {
+        Self(id.and_then(|id| NonZeroU32::new(id.wrapping_add(1))))
+    }
+
+    fn get(self) -> Option<u32> {
+        self.0.map(|id| id.get() - 1)
+    }
 }
 
 /// The class descriptions of the file an object was read from: writing it
@@ -40,8 +64,8 @@ enum Source {
     Undescribed(Arc<str>),
 }
 
-/// What an object keeps beside its value (its source, where it was read,
-/// whether a decoder read it), boxed: most objects (those inside others)
+/// What an object keeps beside its value (its source, whether a decoder
+/// read it), boxed: most objects (those inside others)
 /// have none, and decoded objects are many.
 #[derive(Clone, Default)]
 struct Bookkeeping(Option<Box<Kept>>);
@@ -50,10 +74,6 @@ struct Bookkeeping(Option<Box<Kept>>);
 #[derive(Clone)]
 struct Kept {
     source: Source,
-    /// Where in its key's buffer the object was read, which a reference to
-    /// it names: copies made of references keep it, so that what refers to
-    /// what can be told (a leaf's `fLeafCount`).
-    at: Option<u32>,
     /// Whether a decoder of a hand-written streamer read it.
     decoded: bool,
 }
@@ -73,10 +93,39 @@ impl Bookkeeping {
         self.0.get_or_insert_with(|| {
             Box::new(Kept {
                 source: Source::None,
-                at: None,
                 decoded: false,
             })
         })
+    }
+}
+
+/// Dropped iteratively: objects nest hundreds deep (a geometry), deeper
+/// than a small thread's stack holds of the recursive drop.
+impl Drop for DynObject {
+    fn drop(&mut self) {
+        let leaf = |v: &Value| !matches!(v, Value::Object(_) | Value::List(_));
+        if self.bases.is_empty() && self.members.iter().all(|(_, v)| leaf(v)) {
+            return;
+        }
+        let mut values: Vec<Value> = Vec::new();
+        let take = |o: &mut DynObject, values: &mut Vec<Value>| {
+            values.extend(o.bases.drain(..).map(|b| Value::Object(Box::new(b))));
+            values.extend(
+                o.members
+                    .iter_mut()
+                    .filter(|(_, v)| !leaf(v))
+                    .map(|(_, v)| core::mem::replace(v, Value::Null)),
+            );
+        };
+        take(self, &mut values);
+        while let Some(v) = values.pop() {
+            match v {
+                // Emptied first, then dropped: no deeper than here.
+                Value::Object(mut o) => take(&mut o, &mut values),
+                Value::List(items) => values.extend(items),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -87,8 +136,11 @@ impl Bookkeeping {
 )]
 impl fmt::Debug for DynObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DynObject")
-            .field("class", &self.class)
+        let mut d = f.debug_struct("DynObject");
+        if let Some(id) = self.id.get() {
+            d.field("id", &id);
+        }
+        d.field("class", &self.class)
             .field("version", &self.version)
             .field("bases", &self.bases)
             .field("members", &self.members)
@@ -110,7 +162,29 @@ impl DynObject {
             bases: Vec::new(),
             members: Vec::new(),
             source: Bookkeeping::default(),
+            id: Id::default(),
         }
+    }
+
+    /// The id references to this object name it by: objects read behind a
+    /// pointer have one, numbered in the order they were read (the key's
+    /// own object is 0).
+    pub fn id(&self) -> Option<u32> {
+        self.id.get()
+    }
+
+    /// Sets the id [`Value::Ref`]s name this object by when it is written
+    /// (up to `u32::MAX - 1`; `u32::MAX` is none).
+    pub fn set_id(&mut self, id: Option<u32>) -> &mut Self {
+        self.id = Id::new(id);
+        self
+    }
+
+    /// [`set_id`](Self::set_id), by value, for building.
+    #[must_use]
+    pub fn with_id(mut self, id: u32) -> Self {
+        self.id = Id::new(Some(id));
+        self
     }
 
     /// Notes that a decoder of a hand-written streamer read the object.
@@ -149,11 +223,22 @@ impl DynObject {
         self.source.get().source = Source::Set(set);
     }
 
-    pub(crate) fn with_version(class: impl Into<Arc<str>>, version: i16) -> Self {
+    /// The object without its bases and members.
+    pub(crate) fn clone_shallow(&self) -> Self {
         Self {
-            version,
-            ..Self::empty(class.into())
+            class: self.class.clone(),
+            version: self.version,
+            bases: Vec::new(),
+            members: Vec::new(),
+            source: self.source.clone(),
+            id: self.id,
         }
+    }
+
+    pub(crate) fn with_version(class: impl Into<Arc<str>>, version: i16) -> Self {
+        let mut o = Self::empty(class.into());
+        o.version = version;
+        o
     }
 
     /// The class name.
@@ -258,16 +343,6 @@ impl DynObject {
     #[cfg(test)]
     pub(crate) fn capacities(&self) -> (usize, usize) {
         (self.bases.capacity(), self.members.capacity())
-    }
-
-    /// Where in its key's buffer it was read, as a reference to it names
-    /// it; `None` if it was not read from one.
-    pub(crate) fn position(&self) -> Option<u32> {
-        self.source.0.as_ref().and_then(|b| b.at)
-    }
-
-    pub(crate) fn set_position(&mut self, at: u32) {
-        self.source.get().at = Some(at);
     }
 
     pub(crate) fn push_member(&mut self, name: impl Into<Arc<str>>, value: Value) {
@@ -497,11 +572,12 @@ pub enum Value {
     List(Vec<Value>),
     /// An object.
     Object(Box<DynObject>),
+    /// A pointer to an object read before it in the same key (or tree
+    /// entry), or to one that contains it: the object is where it was read
+    /// first, and [`ObjectIndex`](crate::ObjectIndex) finds it.
+    Ref(ObjectRef),
     /// A member, or the object of a key, this version cannot decode, kept
-    /// as its bytes so that it can be written back unchanged. Also a
-    /// reference to an object of the same key, written as such: its `class`
-    /// is `@reference:` then the class referred to, and its bytes name the
-    /// object (`\0key` for the key's own object, as a `TPieSlice`'s `fPie`).
+    /// as its bytes so that it can be written back unchanged.
     Opaque {
         /// The member's class or type name.
         class: String,
@@ -530,6 +606,7 @@ impl Value {
             Self::Array(_) => "array",
             Self::List(_) => "list",
             Self::Object(_) => "object",
+            Self::Ref(_) => "reference",
             Self::Opaque { .. } => "opaque",
         }
     }
@@ -597,10 +674,19 @@ impl Value {
         }
     }
 
-    /// An object.
+    /// An object; `None` for a [`Ref`](Self::Ref) to one, which an
+    /// [`ObjectIndex`](crate::ObjectIndex) (`obj.index()`) resolves.
     pub fn as_object(&self) -> Option<&DynObject> {
         match self {
             Self::Object(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// A reference to another object.
+    pub fn as_object_ref(&self) -> Option<&ObjectRef> {
+        match self {
+            Self::Ref(r) => Some(r),
             _ => None,
         }
     }
@@ -612,7 +698,13 @@ impl Value {
 
     #[cold]
     pub(crate) fn mismatch(&self, expected: &str) -> Error {
-        Error::type_mismatch(format!("expected {expected}, found {}", self.type_name()))
+        match self {
+            Self::Ref(r) => Error::type_mismatch(format!(
+                "expected {expected}, found a reference ({r}): `expanded()` copies the \
+                 objects referred to in place"
+            )),
+            _ => Error::type_mismatch(format!("expected {expected}, found {}", self.type_name())),
+        }
     }
 }
 
@@ -653,6 +745,12 @@ impl From<Scalars> for Value {
 impl From<DynObject> for Value {
     fn from(v: DynObject) -> Self {
         Self::Object(Box::new(v))
+    }
+}
+
+impl From<ObjectRef> for Value {
+    fn from(v: ObjectRef) -> Self {
+        Self::Ref(v)
     }
 }
 
@@ -761,11 +859,10 @@ impl fmt::Display for Value {
             }
             Self::List(l) => write!(f, "list of {}", l.len()),
             Self::Object(o) => write!(f, "{}", o.class()),
-            Self::Opaque { class, bytes } => match class.strip_prefix(REFERENCE) {
-                Some(to) if bytes == KEY_OBJECT => write!(f, "→ {to} (the key's object)"),
-                Some(to) => write!(f, "→ {to} `{}`", String::from_utf8_lossy(bytes)),
-                None => write!(f, "<{class}: {} undecoded bytes>", bytes.len()),
-            },
+            Self::Ref(r) => write!(f, "{r}"),
+            Self::Opaque { class, bytes } => {
+                write!(f, "<{class}: {} undecoded bytes>", bytes.len())
+            }
         }
     }
 }

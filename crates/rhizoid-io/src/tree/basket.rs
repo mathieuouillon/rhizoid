@@ -23,9 +23,41 @@ pub(crate) struct Basket {
     pub(crate) uncompressed: usize,
     /// The key length: where `data` starts within the basket's buffer.
     pub(crate) key_len: usize,
+    /// `fDisplacement`: where each entry was in the buffer it was written
+    /// in, counted from its key's start, when ROOT moved it since. Tags in
+    /// the entry count from there.
+    pub(crate) displacements: Option<Vec<u32>>,
+}
+
+/// Reads the displacements after the entry offsets, if any: a count, then
+/// as many positions.
+fn displacements(r: &mut RBuffer<'_>, entries: usize) -> Result<Option<Vec<u32>>> {
+    if r.remaining() < 4 || entries == 0 {
+        return Ok(None);
+    }
+    let n = r.read_count("displacement count")?;
+    if n < entries || n.saturating_mul(4) > r.remaining() {
+        return Err(Error::malformed(format!(
+            "basket of {entries} entries has {n} displacements"
+        )));
+    }
+    (0..entries)
+        .map(|_| r.read_u32())
+        .collect::<Result<_>>()
+        .map(Some)
 }
 
 impl Basket {
+    /// Where entry `i` counts its tags from: where it was written, from its
+    /// key's start (`SetBufferDisplacement`).
+    pub(crate) fn entry_origin(&self, i: usize) -> Result<u32> {
+        if let Some(d) = &self.displacements {
+            return d.get(i).copied().ok_or_else(out_of_range);
+        }
+        u32::try_from(self.key_len + self.entry_start(i)?)
+            .map_err(|_| Error::malformed("basket too large"))
+    }
+
     /// Where entry `i` starts, when all are of one size.
     fn fixed(&self, i: usize) -> Result<usize> {
         i.checked_mul(self.entry_size).ok_or_else(out_of_range)
@@ -76,7 +108,9 @@ const NO_OFFSETS: u8 = 2;
 /// Added to the flag when the offsets are to be made from counts.
 const OFFSETS_NOT_STORED: u8 = 80;
 
-/// With more than this in the flag, displacements follow the offsets.
+/// With more than this in the flag of a basket embedded in its tree's
+/// object, displacements follow the offsets. On disk, ROOT writes them
+/// with a flag of 0: there, they are those that fill what follows.
 const DISPLACED: u8 = 40;
 
 /// What `TBasket::Streamer` adds to a key header.
@@ -171,6 +205,7 @@ pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
             entry_size: fields.entry_size,
             uncompressed: 0,
             key_len,
+            displacements: None,
         });
     }
     if nbytes <= key_len {
@@ -198,18 +233,26 @@ pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
     let tail = raw
         .get(border..)
         .ok_or_else(|| Error::malformed(format!("fLast {} outside the basket", fields.last)))?;
-    let offsets = if tail.is_empty() {
-        None
+    let (offsets, displaced) = if tail.is_empty() {
+        (None, None)
     } else {
         let steps = fields.io_bits & GENERATED_OFFSETS != 0;
         let mut tail = RBuffer::new(tail, 0);
-        Some(entry_offsets(
-            &mut tail,
-            fields.entries,
-            border,
-            key_len,
-            steps,
-        )?)
+        let offsets = entry_offsets(&mut tail, fields.entries, border, key_len, steps)?;
+        // ROOT writes displacements after the offsets (`fNevBuf + 1` of
+        // them), its flag saying nothing of them (0): those that fill what
+        // is left exactly.
+        let fits = tail
+            .peek_u32()
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .is_some_and(|n| n >= fields.entries && n.checked_mul(4) == Some(tail.remaining() - 4));
+        let displaced = if fits {
+            displacements(&mut tail, fields.entries)?
+        } else {
+            None
+        };
+        (Some(offsets), displaced)
     };
     let uncompressed = raw.len();
     raw.truncate(border);
@@ -220,6 +263,7 @@ pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
         entry_size: fields.entry_size,
         uncompressed,
         key_len,
+        displacements: displaced,
     })
 }
 
@@ -302,12 +346,12 @@ pub(crate) fn decode_embedded(bytes: &[u8]) -> Result<Basket> {
     } else {
         None
     };
-    // How far entries are moved in the buffer, of objects that others refer
-    // to: not needed here.
-    if stored && fields.flag > DISPLACED && fields.entries > 0 {
-        let n = cursor.read_count("displacement count")?;
-        cursor.skip(n.saturating_mul(4))?;
-    }
+    // Where entries were written, of objects that others refer to.
+    let displaced = if stored && fields.flag > DISPLACED {
+        displacements(&mut cursor, fields.entries)?
+    } else {
+        None
+    };
     cursor.skip(key_len)?; // the buffer starts with a copy of the key
     let data = Bytes::copy_from_slice(cursor.take(border)?);
     Ok(Basket {
@@ -317,6 +361,7 @@ pub(crate) fn decode_embedded(bytes: &[u8]) -> Result<Basket> {
         entries: fields.entries,
         entry_size: fields.entry_size,
         key_len,
+        displacements: displaced,
     })
 }
 
@@ -563,11 +608,26 @@ pub(super) mod tests {
         assert_eq!((&b.offsets, &b.data[..]), (&None, &payload[..]));
 
         let mut tail = offsets(key_len(0), 3, &[0, 3, 3]);
-        // Two displacements.
-        tail.extend_from_slice(&2_u32.to_be_bytes());
-        tail.extend_from_slice(&[0xEE; 8]);
+        // Three displacements.
+        tail.extend_from_slice(&3_u32.to_be_bytes());
+        tail.extend_from_slice(&[0, 0, 0, 0xEE, 0, 0, 1, 0, 0, 0, 1, 1]);
         let b = decode_embedded(&embedded_flagged(0, PAYLOAD, 41, &tail)).expect("displaced");
         check_varying(&b);
+        // Tags of a moved entry count from where it was written.
+        assert_eq!(b.entry_origin(0).expect("first"), 0xEE);
+        assert_eq!(b.entry_origin(1).expect("second"), 0x100);
+        assert!(b.entry_origin(3).is_err());
+        let b = decode_embedded(&embedded_flagged(
+            0,
+            PAYLOAD,
+            1,
+            &offsets(key_len(0), 3, &[0, 3, 3]),
+        ));
+        let b = b.expect("in place");
+        assert_eq!(
+            b.entry_origin(1).expect("second"),
+            u32::try_from(b.key_len + 3).expect("small")
+        );
     }
 
     /// Offsets kept as steps from the entry before.

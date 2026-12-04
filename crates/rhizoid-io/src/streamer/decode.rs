@@ -7,18 +7,26 @@ use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 
 use super::custom::{Decoders, Nested, ObjectReader, ReadFn};
-use super::encode::{KEY_OBJECT, KEY_OBJECT_TAG, REFERENCE, is_shared};
+use super::encode::KEY_OBJECT_TAG;
 use super::frame::{
     self, ClassMap, Header, MEMBER_WISE, OnMismatch, Tag, read_header, read_tag, read_tobject,
 };
 use super::info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet};
+use super::refs::ObjectRef;
 use super::value::{DynObject, Scalars, Value};
 
 /// Objects and collections nested deeper than this are refused (untrusted
-/// input).
-const MAX_DEPTH: u32 = 64;
-/// The bytes an object may decode to, copies of the objects referred to
-/// included: this, and as much for each byte of it.
+/// input). Geometries nest a level of volumes in four (a volume, its list
+/// of nodes, a node, the node's volume): nEXO's 72 deep, `EDepSim`'s 88,
+/// which recursion holds as it goes on on threads of its own
+/// ([`deeper`](super::deeper)); not on `wasm32`.
+pub(super) const MAX_DEPTH: u32 = if cfg!(target_arch = "wasm32") {
+    64
+} else {
+    256
+};
+/// The bytes an object may decode to: this, and as much for each byte of
+/// it.
 const DECODED: usize = 64 << 20;
 const DECODED_PER_BYTE: usize = 64;
 /// The most values room is made for at once, before they are read.
@@ -31,53 +39,62 @@ fn too_deep(what: &str) -> Error {
     Error::limit_exceeded(format!("{what} nested more than {MAX_DEPTH} deep"))
 }
 
-/// What a copy of a value takes: about how many bytes, and how deep its
-/// objects nest.
+/// What a value takes in memory, about.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Weight {
     pub(crate) bytes: usize,
-    height: u32,
 }
 
 pub(crate) fn weight(v: &Value) -> Weight {
-    fn add(into: &mut Weight, w: Weight, deeper: u32) {
-        into.bytes = into.bytes.saturating_add(w.bytes);
-        into.height = into.height.max(w.height + deeper);
-    }
-    fn object(o: &DynObject) -> Weight {
-        let mut w = Weight {
-            bytes: size_of::<DynObject>() + o.class().len(),
-            height: 1,
-        };
-        for b in o.bases() {
-            add(&mut w, object(b), 1);
-        }
-        for (name, v) in o.own_members() {
-            add(&mut w, weight(v), 1);
-            w.bytes = w.bytes.saturating_add(name.len() + size_of::<Arc<str>>());
-        }
-        w
-    }
-    let mut w = Weight {
-        bytes: size_of::<Value>(),
-        height: 0,
-    };
-    match v {
-        Value::Object(o) => add(&mut w, object(o), 0),
-        Value::List(items) => {
-            for i in items {
-                add(&mut w, weight(i), u32::from(matches!(i, Value::List(_))));
+    let mut bytes = 0usize;
+    let mut values = vec![v];
+    // Iteratively: objects nest hundreds deep.
+    while let Some(v) = values.pop() {
+        bytes = bytes.saturating_add(size_of::<Value>());
+        let own = match v {
+            Value::Object(o) => object_parts(o, &mut values),
+            Value::List(items) => {
+                values.extend(items);
+                0
             }
-        }
-        // Eight bytes a value, the widest.
-        Value::Array(a) => w.bytes = w.bytes.saturating_add(8 * a.len()),
-        Value::String(s) => w.bytes = w.bytes.saturating_add(s.len()),
-        Value::Opaque { class, bytes } => {
-            w.bytes = w.bytes.saturating_add(class.len() + bytes.len());
-        }
-        _ => {}
+            // Eight bytes a value, the widest.
+            Value::Array(a) => 8 * a.len(),
+            Value::String(s) => s.len(),
+            Value::Ref(r) => r.class().len(),
+            Value::Opaque { class, bytes } => class.len() + bytes.len(),
+            _ => 0,
+        };
+        bytes = bytes.saturating_add(own);
     }
-    w
+    Weight { bytes }
+}
+
+/// Adds an object's bases and members to `values`; what it takes itself,
+/// but for them.
+fn object_parts<'v>(o: &'v DynObject, values: &mut Vec<&'v Value>) -> usize {
+    let mut objects = vec![o];
+    let mut bytes = 0usize;
+    while let Some(o) = objects.pop() {
+        bytes = bytes.saturating_add(size_of::<DynObject>() + o.class().len());
+        objects.extend(o.bases());
+        for (name, v) in o.own_members() {
+            bytes = bytes.saturating_add(name.len() + size_of::<Arc<str>>());
+            values.push(v);
+        }
+    }
+    bytes
+}
+
+/// What an object takes in memory, about.
+pub(crate) fn object_weight(o: &DynObject) -> Weight {
+    let mut values = Vec::new();
+    let own = object_parts(o, &mut values);
+    let members = values
+        .into_iter()
+        .fold(0usize, |n, v| n.saturating_add(weight(v).bytes));
+    Weight {
+        bytes: own.saturating_add(members),
+    }
 }
 
 /// Classes whose hand-written streamers this version does not implement.
@@ -161,15 +178,14 @@ pub(crate) struct Decoder<'s> {
     /// The decoders the reader registered.
     decoders: &'s Decoders,
     classes: ClassMap,
-    /// The objects decoded, by position, for references to them.
-    objects: HashMap<u32, (Value, Weight)>,
-    /// The bytes decoded to, copies included, and the most allowed.
+    /// The objects read behind a pointer (being read, or read), by
+    /// position, for references to them.
+    mapped: HashMap<u32, Mapped>,
+    /// The id of the next object read behind a pointer.
+    next_id: u32,
+    /// The bytes decoded to, and the most allowed.
     spent: usize,
     budget: usize,
-    /// Objects being decoded, by position: their class.
-    pending: HashMap<u32, String>,
-    /// Those of them referred to from inside themselves.
-    referenced: HashSet<u32>,
     on_mismatch: OnMismatch,
     diagnostics: Vec<Diagnostic>,
     depth: u32,
@@ -187,11 +203,88 @@ pub(crate) struct Decoder<'s> {
     /// `fSeekPdir`'s top bits): a merged file's keys keep apart those of
     /// the files merged.
     pid_offset: u16,
-    /// The class of the key's object, when the decoder reads one.
-    key_class: Option<String>,
+    /// The object ROOT maps first, at 1: the key's (or a tree entry's)
+    /// object, which pointers back to it refer to.
+    own: Own,
     /// The names of the classes and members decoded, each held once: the
     /// objects of a class share them.
     names: Names<'s>,
+}
+
+/// What a pointer to the object ROOT maps first, at 1, refers to.
+#[derive(Clone, Debug, Default)]
+enum Own {
+    /// None: a key of a collection, an entry of no object.
+    #[default]
+    None,
+    /// The object read first, of id 0, not behind a pointer.
+    Object(ObjectRef),
+    /// The object holding the member an entry holds (a member of a split
+    /// object, a pointer): not in the entry's value.
+    Holder,
+}
+
+/// An object read behind a pointer, as a later pointer to it reads.
+enum Mapped {
+    /// An object, referred to by its id.
+    Object(ObjectRef),
+    /// A string, an object kept undecoded, or what a decoder of a
+    /// hand-written streamer read in place of an object (holding no object
+    /// with an id): copied, with how deep its objects nest.
+    Copy(Value, u32),
+}
+
+/// How deep the objects and collections of a value nest.
+fn height(v: &Value) -> u32 {
+    let mut most = 0;
+    let mut values = vec![(v, 0_u32)];
+    while let Some((v, at)) = values.pop() {
+        match v {
+            Value::Object(o) => {
+                let mut objects = vec![(&**o, at + 1)];
+                while let Some((o, at)) = objects.pop() {
+                    most = most.max(at);
+                    objects.extend(o.bases().iter().map(|b| (b, at + 1)));
+                    values.extend(o.own_members().iter().map(|(_, v)| (v, at)));
+                }
+            }
+            // A collection read in place is a level too.
+            Value::List(items) if !items.is_empty() => {
+                most = most.max(at + 1);
+                values.extend(items.iter().map(|i| (i, at + 1)));
+            }
+            _ => {}
+        }
+    }
+    most
+}
+
+/// Whether a value holds an object with an id.
+fn holds_ids(v: &Value) -> bool {
+    !v.index().is_empty()
+}
+
+/// Makes the references to `id` in `v` null; how many there were.
+fn null_references(v: &mut Value, id: u32) -> usize {
+    fn object(o: &mut DynObject, id: u32) -> usize {
+        let mut n = 0;
+        for b in o.bases_mut() {
+            n += object(b, id);
+        }
+        for (_, v) in o.members_mut() {
+            n += null_references(v, id);
+        }
+        n
+    }
+    match v {
+        Value::Ref(r) if r.id() == id => {
+            *v = Value::Null;
+            1
+        }
+        Value::Object(o) => object(o, id),
+        Value::List(items) => items.iter_mut().map(|i| null_references(i, id)).sum(),
+        _ => 0,
+    }
 }
 
 /// The names a decoder shares among its objects: its own, or those of a
@@ -222,18 +315,17 @@ impl<'s> Decoder<'s> {
             builtin,
             decoders: no_decoders(),
             classes: ClassMap::default(),
-            objects: HashMap::new(),
+            mapped: HashMap::new(),
+            next_id: 1,
             spent: 0,
             budget: usize::MAX,
-            pending: HashMap::new(),
-            referenced: HashSet::new(),
             on_mismatch,
             diagnostics: Vec::new(),
             depth: 0,
             watch: None,
             watched: Vec::new(),
             pid_offset: 0,
-            key_class: None,
+            own: Own::None,
             names: Names::Own(HashSet::new()),
             failed: None,
             use_decoders: true,
@@ -271,6 +363,15 @@ impl<'s> Decoder<'s> {
     pub(crate) fn decoders(mut self, decoders: &'s Decoders) -> Self {
         self.decoders = decoders;
         self
+    }
+
+    /// Forgets the classes and objects read: the next object is read from
+    /// a buffer of its own (an element of an `RNTuple`'s streamer field).
+    pub(crate) fn reset_map(&mut self) {
+        self.classes = ClassMap::default();
+        self.mapped.clear();
+        self.next_id = 1;
+        self.own = Own::None;
     }
 
     /// The same decoder, of objects of a key whose process-ID indices are
@@ -364,9 +465,7 @@ impl<'s> Decoder<'s> {
 
     /// Counts what is decoded, about `bytes` of it: a value of one byte
     /// takes tens in memory, with a class and member names as long as the
-    /// file makes them; and references resolve to copies, so that a list
-    /// that refers many times to one that does too would expand without
-    /// bound.
+    /// file makes them.
     fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()> {
         self.spent = self.spent.saturating_add(bytes);
         let most = DECODED.saturating_add(r.len().saturating_mul(DECODED_PER_BYTE));
@@ -503,7 +602,7 @@ impl<'s> Decoder<'s> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deep("objects"));
         }
-        let (start, spent) = (r.position(), self.spent);
+        let (start, spent, first_id) = (r.position(), self.spent, self.next_id);
         self.depth += 1;
         let mut reader = ObjectReader {
             r: end.map_or_else(|| r.clone(), |end| r.until(end)),
@@ -540,6 +639,7 @@ impl<'s> Decoder<'s> {
             }
         };
         r.seek(at)?;
+        self.dropped(r, first_id, &mut v);
         if let Value::Object(o) = &mut v {
             o.set_decoded();
         }
@@ -554,6 +654,38 @@ impl<'s> Decoder<'s> {
         Ok(Some(v))
     }
 
+    /// The objects a decoder read behind pointers (ids from `first`) and
+    /// left out of `v`, its value: forgotten, and pointers to them in `v`
+    /// null, said so.
+    fn dropped(&mut self, r: &RBuffer<'_>, first: u32, v: &mut Value) {
+        if first == self.next_id {
+            return;
+        }
+        let kept: HashSet<u32> = {
+            let index = v.index();
+            (first..self.next_id)
+                .filter(|&id| index.get(id).is_some())
+                .collect()
+        };
+        let gone = |id: u32| id >= first && !kept.contains(&id);
+        let before = self.mapped.len();
+        self.mapped
+            .retain(|_, m| !matches!(m, Mapped::Object(to) if gone(to.id())));
+        if self.mapped.len() == before {
+            return;
+        }
+        let n: usize = (first..self.next_id)
+            .filter(|&id| gone(id))
+            .map(|id| null_references(v, id))
+            .sum();
+        if n > 0 {
+            self.note(
+                r,
+                format!("{n} pointers to objects a decoder read and left out, read as null"),
+            );
+        }
+    }
+
     /// An object streamed by its class's streamer, of the built-in
     /// hand-written ones or as its class is described.
     fn described(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
@@ -562,7 +694,7 @@ impl<'s> Decoder<'s> {
         }
         self.spend_object(r, class)?;
         self.depth += 1;
-        let out = self.object_inner(r, class);
+        let out = super::deeper(|| self.object_inner(r, class));
         self.depth -= 1;
         out.map_err(|e| {
             if e.context().any(|c| matches!(c, Context::Class(_))) {
@@ -655,6 +787,17 @@ impl<'s> Decoder<'s> {
         Ok(obj)
     }
 
+    /// Forgets the objects read behind pointers since `start` (a position
+    /// in `r`): what holds them is kept as its bytes, so a pointer to one
+    /// of them names no object read.
+    fn forget_since(&mut self, r: &RBuffer<'_>, start: usize) {
+        let Ok(to) = r.key_position() else { return };
+        let from = to.saturating_sub(u32::try_from(r.position() - start).unwrap_or(u32::MAX));
+        if self.mapped.keys().any(|at| (from..=to).contains(at)) {
+            self.mapped.retain(|at, _| !(from..=to).contains(at));
+        }
+    }
+
     /// [`object`](Self::object) as a value, falling back to
     /// [`Value::Opaque`] for undecodable objects that carry a byte count.
     fn object_value(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
@@ -685,6 +828,7 @@ impl<'s> Decoder<'s> {
                     return Err(e);
                 };
                 r.seek(end)?;
+                self.forget_since(r, start);
                 self.spend(r, class.len())?;
                 self.note(r, format!("kept an object of class {class} undecoded: {e}"));
                 Ok(Value::Opaque {
@@ -735,6 +879,7 @@ impl<'s> Decoder<'s> {
             )));
         };
         r.seek(end)?;
+        self.forget_since(r, start);
         self.spend(r, el.type_name().len())?;
         self.note(
             r,
@@ -835,6 +980,7 @@ impl<'s> Decoder<'s> {
                 Ok(v) => objects.push(v),
                 Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
                     r.seek(h.end.unwrap_or(start))?;
+                    self.forget_since(r, start);
                     self.spend(r, class.len())?;
                     let name = el.name();
                     self.note(r, format!("kept member {name} undecoded: {e}"));
@@ -899,35 +1045,31 @@ impl<'s> Decoder<'s> {
         match read_tag(r, &mut self.classes)? {
             Tag::Null => Ok(Value::Null),
             Tag::Ref(at) => {
-                if let Some((v, w)) = self.objects.get(&at) {
-                    let w = *w;
-                    if self.depth + w.height > MAX_DEPTH {
-                        return Err(too_deep("objects"));
+                match self.mapped.get(&at) {
+                    Some(Mapped::Object(to)) => return Ok(Value::Ref(to.clone())),
+                    Some(Mapped::Copy(v, height)) => {
+                        if self.depth + height > MAX_DEPTH {
+                            return Err(too_deep("objects"));
+                        }
+                        let v = v.clone();
+                        self.spend(r, weight(&v).bytes)?;
+                        return Ok(v);
                     }
-                    let v = v.clone();
-                    self.spend(r, w.bytes)?;
-                    return Ok(v);
+                    None => {}
                 }
-                // An object referring to one it is part of (a split
-                // collection's member to the collection, by
-                // `fBranchCount`): a reference by name, as written, once
-                // that object's name is known.
-                // The key's own object, which ROOT maps first: a back
-                // pointer to it (`TPieSlice::fPie`), named as such.
-                if at == KEY_OBJECT_TAG
-                    && let Some(class) = &self.key_class
-                {
-                    return Ok(Value::Opaque {
-                        class: format!("{REFERENCE}{class}"),
-                        bytes: KEY_OBJECT.to_vec(),
-                    });
-                }
-                if let Some(class) = self.pending.get(&at).filter(|c| is_shared(c)) {
-                    self.referenced.insert(at);
-                    return Ok(Value::Opaque {
-                        class: format!("{REFERENCE}{class}"),
-                        bytes: placeholder(at),
-                    });
+                // The key's own object, which ROOT maps first: a pointer
+                // back to it (`TPieSlice::fPie`).
+                if at == KEY_OBJECT_TAG {
+                    match &self.own {
+                        Own::Object(own) => return Ok(Value::Ref(own.clone())),
+                        Own::Holder => {
+                            let said = "a pointer to the object holding the member, which \
+                                        the entry does not hold, read as null";
+                            self.note(r, said.to_owned());
+                            return Ok(Value::Null);
+                        }
+                        Own::None => {}
+                    }
                 }
                 self.note(
                     r,
@@ -943,18 +1085,33 @@ impl<'s> Decoder<'s> {
                 // A `TString` behind a tag (a `TString**` loop) is
                 // streamed by `TString::Streamer`: the string alone.
                 if class == "TString" {
-                    let s = r.read_string()?;
+                    let s = Value::String(r.read_string()?);
                     frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
-                    return Ok(Value::String(s));
+                    self.mapped.insert(position, Mapped::Copy(s.clone(), 0));
+                    return Ok(s);
                 }
                 let start = r.position();
-                self.pending.insert(position, class.clone());
+                let id = self.next_id;
+                self.next_id = id.saturating_add(1);
+                let to = ObjectRef::new(id, class.as_str());
+                self.mapped.insert(position, Mapped::Object(to));
                 let decoded = self.whole_within(r, &class, end);
-                self.pending.remove(&position);
                 let v = match (decoded, end) {
+                    (Ok(Value::Object(mut o)), _) => {
+                        o.set_id(Some(id));
+                        Value::Object(o)
+                    }
+                    // A decoder of a hand-written streamer may read it as
+                    // another value: a pointer to it is a copy of it, but
+                    // for one holding objects with ids, which a copy would
+                    // have twice; nothing refers to it from inside.
                     (Ok(mut v), _) => {
-                        if let Value::Object(o) = &mut v {
-                            o.set_position(position);
+                        self.not_an_object(r, &mut v, id);
+                        if holds_ids(&v) {
+                            self.mapped.remove(&position);
+                        } else {
+                            let h = height(&v);
+                            self.mapped.insert(position, Mapped::Copy(v.clone(), h));
                         }
                         v
                     }
@@ -962,30 +1119,22 @@ impl<'s> Decoder<'s> {
                     // streamers (TBasket) write no header of their own.
                     (Err(e), Some(end)) if e.kind() == ErrorKind::Unsupported => {
                         r.seek(end)?;
+                        self.forget_since(r, start);
                         // A tree decodes its baskets and its index itself.
                         if !matches!(class.as_str(), "TBasket" | "TTreeIndex") {
                             let kept = format!("kept an object of class {class} undecoded: {e}");
                             self.note(r, kept);
                         }
-                        Value::Opaque {
+                        let v = Value::Opaque {
                             class: class.clone(),
                             bytes: r.since(start).to_vec(),
-                        }
+                        };
+                        self.mapped.insert(position, Mapped::Copy(v.clone(), 0));
+                        v
                     }
                     (Err(e), _) => return Err(e),
                 };
                 frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
-                let mut v = v;
-                if self.referenced.remove(&position)
-                    && let Value::Object(o) = &mut v
-                {
-                    let name = o.get("fName").and_then(Value::as_str).unwrap_or_default();
-                    let name = name.as_bytes().to_vec();
-                    name_references(o, &placeholder(position), &name);
-                }
-                let w = weight(&v);
-                self.spend(r, w.bytes)?;
-                self.objects.insert(position, (v.clone(), w));
                 Ok(v)
             }
         }
@@ -1081,7 +1230,14 @@ impl<'s> Decoder<'s> {
             }
             ElementKind::VarArray { scalar, count } => {
                 if r.read_u8()? == 0 {
-                    Value::Array(read_array(r, *scalar, 0)?)
+                    // A null pointer: of values its count says there are
+                    // (a `TGeoMixture`'s `fNatoms`), null, to be written so.
+                    let counted = obj.get(count).and_then(Value::as_i64);
+                    if counted.is_some_and(|n| n != 0) {
+                        Value::Null
+                    } else {
+                        Value::Array(read_array(r, *scalar, 0)?)
+                    }
                 } else {
                     let n = obj.get(count).and_then(Value::as_i64).ok_or_else(|| {
                         Error::malformed(format!("count member {count} of {name} not read"))
@@ -1202,13 +1358,87 @@ impl<'s> Decoder<'s> {
     /// The object of a key, or the collection: `TFile::WriteObject` writes
     /// any class, STL collections without a header.
     pub(crate) fn key(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
-        self.key_class = Some(class.to_owned());
         let t = CppType::parse(class);
         match t {
+            // ROOT maps a collection too, which no pointer of it refers to.
             CppType::Template(_) if t.is_collection() => self.value_of(r, &t, false),
             CppType::Text(true) => self.value_of(r, &t, false),
-            _ => self.whole(r, class),
+            _ => self.own_whole(r, class),
         }
+    }
+
+    /// The object ROOT maps first, at 1, not behind a pointer: a key's, or
+    /// an entry's of an object branch. It has id 0. A decoder of a
+    /// hand-written streamer may read it as another value, which nothing
+    /// refers to.
+    pub(crate) fn own_whole(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        self.own = Own::Object(ObjectRef::new(0, class));
+        let mut v = self.whole(r, class)?;
+        match &mut v {
+            Value::Object(o) => {
+                o.set_id(Some(0));
+            }
+            v => self.not_an_object(r, v, 0),
+        }
+        Ok(v)
+    }
+
+    /// The object of id `id` was read as another value (by a decoder of a
+    /// hand-written streamer), or kept undecoded: the pointers to it from
+    /// inside it are null, said so, and it is no longer the one at 1.
+    fn not_an_object(&mut self, r: &RBuffer<'_>, v: &mut Value, id: u32) {
+        let n = null_references(v, id);
+        if n > 0 {
+            self.note(
+                r,
+                format!("{n} pointers to an object read as no object, read as null"),
+            );
+        }
+        self.forget_own(id);
+    }
+
+    /// The object of id `id` is no object: a pointer to the one at 1 that
+    /// it was is null.
+    fn forget_own(&mut self, id: u32) {
+        match &self.own {
+            Own::Object(own) if own.id() == id => {
+                self.own = Own::None;
+            }
+            _ => {}
+        }
+    }
+
+    /// The same, of the members of an object, without its header (an
+    /// entry of a whole object in a tree, `object_members`).
+    pub(crate) fn own_members(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+        version: i16,
+    ) -> Result<DynObject> {
+        self.own = Own::Object(ObjectRef::new(0, class));
+        let mut obj = self.object_members(r, class, version)?;
+        obj.set_id(Some(0));
+        Ok(obj)
+    }
+
+    /// An object a member of a split object is, its branch's entry: ROOT
+    /// maps the object holding it first, at 1, which the entry does not
+    /// hold. It has id 0.
+    pub(crate) fn member_whole(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        self.own = Own::Holder;
+        let mut v = self.whole(r, class)?;
+        if let Value::Object(o) = &mut v {
+            o.set_id(Some(0));
+        }
+        Ok(v)
+    }
+
+    /// What ROOT maps first, at 1, is the object holding the member the
+    /// entry holds (`TBranchElement::fObject` of a member's branch), which
+    /// is not in the entry.
+    pub(crate) fn own_holder(&mut self) {
+        self.own = Own::Holder;
     }
 
     /// A `std::pair`, an object of two members: as its description says,
@@ -1226,19 +1456,23 @@ impl<'s> Decoder<'s> {
             return Err(too_deep("collections"));
         }
         self.depth += 1;
-        let h = read_header(r)?;
-        let mut pair = DynObject::with_version(class.as_str(), h.version);
-        for (name, t) in [("first", first), ("second", second)] {
-            // A string has no header here.
-            let values = match t {
-                CppType::Text(_) => self.values(r, t, 1)?,
-                t => self.column(r, t, 1)?,
-            };
-            if let Some(value) = values.into_iter().next() {
-                pair.push_member(name, value);
+        let read = super::deeper(|| -> Result<_> {
+            let h = read_header(r)?;
+            let mut pair = DynObject::with_version(class.as_str(), h.version);
+            for (name, t) in [("first", first), ("second", second)] {
+                // A string has no header here.
+                let values = match t {
+                    CppType::Text(_) => self.values(r, t, 1)?,
+                    t => self.column(r, t, 1)?,
+                };
+                if let Some(value) = values.into_iter().next() {
+                    pair.push_member(name, value);
+                }
             }
-        }
+            Ok((h, pair))
+        });
         self.depth -= 1;
+        let (h, pair) = read?;
         frame::finish(r, h.end, &class, self.on_mismatch, &mut self.diagnostics)?;
         Ok(Value::Object(Box::new(pair)))
     }
@@ -1365,10 +1599,11 @@ impl<'s> Decoder<'s> {
             })
             .collect();
         self.depth += 1;
-        let read = info
-            .elements()
-            .iter()
-            .try_for_each(|el| self.member_of_all(r, el, &mut objects));
+        let read = super::deeper(|| {
+            info.elements()
+                .iter()
+                .try_for_each(|el| self.member_of_all(r, el, &mut objects))
+        });
         self.depth -= 1;
         read.map_err(|e| e.with_context(Context::Class(class.to_owned())))?;
         Ok(objects)
@@ -1584,7 +1819,7 @@ impl<'s> Decoder<'s> {
             (None, 0)
         };
         self.depth += 1;
-        let body = self.stl_body(r, t, version);
+        let body = super::deeper(|| self.stl_body(r, t, version));
         self.depth -= 1;
         match body {
             Ok(v) => {
@@ -1594,6 +1829,7 @@ impl<'s> Decoder<'s> {
             Err(e) if e.kind() == ErrorKind::Unsupported => {
                 let Some(end) = end else { return Err(e) };
                 r.seek(end)?;
+                self.forget_since(r, start);
                 self.spend(r, container.len() + args.len())?;
                 let class = format!("{container}<{args}>");
                 self.note(r, format!("kept a {class} undecoded: {e}"));
@@ -2565,36 +2801,6 @@ pub(crate) fn split_args(args: &str) -> Vec<&str> {
     out
 }
 
-/// What stands for an object's name in a reference to it until its name is
-/// known: bytes no name holds.
-fn placeholder(position: u32) -> Vec<u8> {
-    let mut p = b"\0pending:".to_vec();
-    p.extend_from_slice(&position.to_be_bytes());
-    p
-}
-
-/// Names the references to an object decoded inside it.
-fn name_references(obj: &mut DynObject, placeholder: &[u8], name: &[u8]) {
-    fn value(v: &mut Value, placeholder: &[u8], name: &[u8]) {
-        match v {
-            Value::Opaque { class, bytes }
-                if class.starts_with(REFERENCE) && bytes.as_slice() == placeholder =>
-            {
-                *bytes = name.to_vec();
-            }
-            Value::Object(o) => name_references(o, placeholder, name),
-            Value::List(items) => items.iter_mut().for_each(|i| value(i, placeholder, name)),
-            _ => {}
-        }
-    }
-    for (_, v) in obj.members_mut() {
-        value(v, placeholder, name);
-    }
-    for b in obj.bases_mut() {
-        name_references(b, placeholder, name);
-    }
-}
-
 /// How many elements the upper triangle of an `n` by `n` matrix has.
 fn triangle(n: usize) -> usize {
     n * (n + 1) / 2
@@ -2784,49 +2990,6 @@ mod tests {
         assert!(e.to_string().contains("100 bits in 1 bytes"), "{e}");
     }
 
-    /// Only the references holding this object's placeholder are named:
-    /// not those to other objects, nor opaque bytes that look the same.
-    #[test]
-    fn references_are_named_by_their_placeholder() {
-        let reference = |position| Value::Opaque {
-            class: format!("{REFERENCE}TBranchElement"),
-            bytes: placeholder(position),
-        };
-        let mut obj = DynObject::new("Holder")
-            .with("mine", reference(7))
-            .with("other", reference(8))
-            .with(
-                "lookalike",
-                Value::Opaque {
-                    class: "TBits".to_owned(),
-                    bytes: placeholder(7),
-                },
-            )
-            .with(
-                "nested",
-                Value::List(vec![Value::Object(Box::new(
-                    DynObject::new("Inner").with("mine", reference(7)),
-                ))]),
-            )
-            .with_base(DynObject::new("Base").with("mine", reference(7)));
-        name_references(&mut obj, &placeholder(7), b"branch");
-        let bytes = |v: Option<&Value>| match v {
-            Some(Value::Opaque { bytes, .. }) => bytes.clone(),
-            other => unreachable!("{other:?}"),
-        };
-        assert_eq!(bytes(obj.get("mine")), b"branch");
-        assert_eq!(bytes(obj.get("other")), placeholder(8));
-        assert_eq!(bytes(obj.get("lookalike")), placeholder(7));
-        let nested = obj.get("nested").and_then(Value::as_list).expect("list");
-        let inner = nested.first().and_then(Value::as_object).expect("object");
-        assert_eq!(bytes(inner.get("mine")), b"branch");
-        assert_eq!(
-            bytes(obj.base("Base").and_then(|b| b.get("mine"))),
-            b"branch"
-        );
-        assert_ne!(placeholder(7), placeholder(8));
-    }
-
     /// A `TNamed` with a byte count whose name runs past its end.
     fn broken_tnamed() -> Vec<u8> {
         let mut b = 0x4000_000F_u32.to_be_bytes().to_vec();
@@ -3003,15 +3166,6 @@ mod tests {
         assert_eq!(bytes(&boxed(o.clone())), value + one);
         let derived = DynObject::new("Dd").with_base(o);
         assert_eq!(bytes(&boxed(derived.clone())), value + object + 2 + one);
-        // How deep the objects, and the lists in lists, nest.
-        let height = |v: &Value| weight(v).height;
-        assert_eq!(height(&Value::Null), 0);
-        assert_eq!(height(&boxed(DynObject::new("A"))), 1);
-        assert_eq!(height(&boxed(derived.clone())), 2);
-        let holder = DynObject::new("H").with("d", derived);
-        assert_eq!(height(&boxed(holder)), 3);
-        assert_eq!(height(&list), 0);
-        assert_eq!(height(&Value::List(vec![list])), 1);
     }
 
     /// The objects of a collection share their class's name and their
@@ -3469,25 +3623,125 @@ mod tests {
         assert_eq!(d.spent, object + 4 + pair_cost(TMAP_PAIR));
     }
 
-    /// An object referred to nests where it is: no deeper than any other.
+    /// A pointer to an object read before is a reference to its id; to a
+    /// string, a copy of it; to the key's object (1), a reference to 0.
     #[test]
-    fn references_nest_where_they_are() {
+    fn pointers_read_before_are_references() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        d.mapped
+            .insert(9, Mapped::Object(ObjectRef::new(4, "TGeoVolume")));
+        d.mapped.insert(13, Mapped::Copy(Value::from("s"), 0));
+        let mut read = |at: u32| d.object_any(&mut RBuffer::new(&at.to_be_bytes(), 0));
+        assert_eq!(
+            read(9).expect("a reference"),
+            Value::Ref(ObjectRef::new(4, "TGeoVolume"))
+        );
+        assert_eq!(read(13).expect("a string"), Value::from("s"));
+        assert_eq!(read(1).expect("no key object"), Value::Null);
+        d.own = Own::Object(ObjectRef::new(0, "TPie"));
+        let to_key = d.object_any(&mut RBuffer::new(&1_u32.to_be_bytes(), 0));
+        assert_eq!(
+            to_key.expect("the key's"),
+            Value::Ref(ObjectRef::new(0, "TPie"))
+        );
+        assert_eq!(d.into_diagnostics().len(), 1);
+    }
+
+    /// A copy, of what a decoder read in place of an object, nests where it
+    /// is: no deeper than any other value.
+    #[test]
+    fn copies_nest_where_they_are() {
         let none = StreamerSet::default();
         let refer = |depth: u32, height: u32| {
             let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
             d.depth = depth;
-            d.objects
-                .insert(9, (Value::I8(1), Weight { bytes: 3, height }));
-            let v = d.object_any(&mut RBuffer::new(&[0, 0, 0, 9], 0));
-            v.map(|v| (v, d.spent))
+            d.mapped.insert(9, Mapped::Copy(Value::I8(1), height));
+            d.object_any(&mut RBuffer::new(&[0, 0, 0, 9], 0))
         };
-        for (depth, height) in [(60, 4), (4, 60), (0, MAX_DEPTH), (MAX_DEPTH, 0)] {
-            assert_eq!(refer(depth, height).expect("as deep"), (Value::I8(1), 3));
+        for (depth, h) in [(60, 4), (4, 60), (0, MAX_DEPTH), (MAX_DEPTH, 0)] {
+            assert_eq!(refer(depth, h).expect("as deep"), Value::I8(1));
         }
-        for (depth, height) in [(60, 5), (61, 4), (0, MAX_DEPTH + 1)] {
-            let e = refer(depth, height).expect_err("deeper");
+        for (depth, h) in [(60, MAX_DEPTH - 59), (0, MAX_DEPTH + 1)] {
+            let e = refer(depth, h).expect_err("deeper");
             assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
         }
+        let nested = Value::List(vec![
+            DynObject::new("A")
+                .with_base(DynObject::new("B"))
+                .with("c", DynObject::new("C"))
+                .into(),
+        ]);
+        // The list a level, the object one, its base and member one more.
+        assert_eq!(height(&nested), 3);
+        assert_eq!(height(&Value::List(Vec::new())), 0);
+        assert_eq!(height(&Value::Null), 0);
+    }
+
+    /// What a level of lists in lists costs of the depth limit, as wasm32
+    /// reads them (64): lists 63 deep read within 64 levels, 65 do not
+    /// (`tests/cross/root_deep_lists.C`; wasm.rs reads them on wasm32).
+    #[test]
+    fn lists_63_deep_take_64_levels() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/root_deep_lists.root");
+        let file = crate::File::open(path).expect("open");
+        let set = file.streamer_set().expect("descriptions");
+        let read = |name: &str| {
+            let dir = file.root();
+            let key_len = dir.key(name, None).expect(name).header().key_len;
+            let bytes = dir.read_raw(name).expect("bytes");
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            d.depth = MAX_DEPTH - 64;
+            d.key(&mut RBuffer::new(&bytes, u32::from(key_len)), "TList")
+        };
+        assert!(read("deep63").is_ok());
+        let e = read("deep65").expect_err("deeper");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+    }
+
+    /// The objects read behind pointers inside what is kept as bytes are
+    /// forgotten: a pointer to one of them names no object (null, and
+    /// said), not an id no object of the value has. No ROOT file of the
+    /// tests has such a pointer: this is the only test of it.
+    #[test]
+    fn objects_inside_bytes_kept_are_forgotten() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        for at in [10, 20, 30] {
+            d.mapped
+                .insert(at, Mapped::Object(ObjectRef::new(at, "TNamed")));
+        }
+        // Kept from 15 to 25, counted from the key, at origin 0.
+        let bytes = [0; 40];
+        let mut r = RBuffer::new(&bytes, 0);
+        r.seek(25).expect("seek");
+        d.forget_since(&r, 15);
+        let mut keys: Vec<u32> = d.mapped.keys().copied().collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [10, 30]);
+        let to = d.object_any(&mut RBuffer::new(&20_u32.to_be_bytes(), 0));
+        assert_eq!(to.expect("null"), Value::Null);
+        assert_eq!(d.into_diagnostics().len(), 1);
+    }
+
+    /// One decoder, two buffers, its map forgotten in between: a tag of
+    /// the first names nothing in the second.
+    #[test]
+    fn maps_are_reset_between_buffers() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        d.mapped
+            .insert(9, Mapped::Object(ObjectRef::new(1, "TNamed")));
+        d.own = Own::Object(ObjectRef::new(0, "TList"));
+        d.next_id = 5;
+        d.reset_map();
+        assert!(d.mapped.is_empty());
+        assert_eq!(d.next_id, 1);
+        let to = d.object_any(&mut RBuffer::new(&9_u32.to_be_bytes(), 0));
+        assert_eq!(to.expect("null"), Value::Null);
+        let to = d.object_any(&mut RBuffer::new(&1_u32.to_be_bytes(), 0));
+        assert_eq!(to.expect("null"), Value::Null);
     }
 
     /// Irregularities are recorded up to a number: the first say enough.
@@ -3510,17 +3764,20 @@ mod tests {
         // In a thread, waited for 20 s at most: 40 GB of names otherwise,
         // which would take minutes to fail.
         let (sent, read) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let none = StreamerSet::default();
-            let long = "int,".repeat(50_000);
-            let t = format!("vector<vector<map<{long}int>>>");
-            let n = 200_000_u32;
-            let mut bytes = n.to_be_bytes().to_vec();
-            bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
-            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
-            let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
-            let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
-        });
+        let spawned = std::thread::Builder::new().name("rhizoid-test-long-types".to_owned());
+        let _reader = spawned
+            .spawn(move || {
+                let none = StreamerSet::default();
+                let long = "int,".repeat(50_000);
+                let t = format!("vector<vector<map<{long}int>>>");
+                let n = 200_000_u32;
+                let mut bytes = n.to_be_bytes().to_vec();
+                bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
+                let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+                let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
+                let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
+            })
+            .expect("spawn");
         // A thread left parsing would take the memory of the tests after it.
         let v = read.recv_timeout(std::time::Duration::from_secs(20));
         if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = v {
@@ -3666,17 +3923,32 @@ mod tests {
         d.object(&mut RBuffer::new(bytes, 0), "TList")
     }
 
-    /// References resolve to copies: few of them read, and neither chains
-    /// nor fans of them exceed what is decoded by much.
+    /// References read as references, whatever they refer to; the copies
+    /// typed models take of them are bounded.
     #[test]
     fn references_do_not_expand_without_bound() {
         let o = read_lists(&referring_lists(3, 2)).expect("a few");
         let lists = o.get("fObjects").and_then(Value::as_list).expect("lists");
+        let second = lists[1].as_object().expect("the second");
         let last = lists[2].as_object().expect("the last");
         let refs = last.get("fObjects").and_then(Value::as_list).expect("refs");
-        assert_eq!(refs, [lists[1].clone(), lists[1].clone()]);
+        let to = Value::Ref(ObjectRef::new(second.id().expect("an id"), "TList"));
+        assert_eq!(refs, [to.clone(), to]);
+        assert_eq!(o.index().resolve(&refs[0]), Some(second));
+        let expanded = o.expanded().expect("copies");
+        let lists = expanded
+            .get("fObjects")
+            .and_then(Value::as_list)
+            .expect("lists");
+        let last = lists[2].as_object().expect("the last");
+        let copied = last
+            .get("fObjects")
+            .and_then(Value::as_list)
+            .expect("copies");
+        assert_eq!(copied, [lists[1].clone(), lists[1].clone()]);
         for (levels, fan) in [(12, 10), (5_000, 1)] {
-            let e = read_lists(&referring_lists(levels, fan)).expect_err("too much");
+            let o = read_lists(&referring_lists(levels, fan)).expect("references");
+            let e = o.expanded().expect_err("too much");
             assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{levels} {fan}: {e}");
         }
     }

@@ -57,6 +57,11 @@ All notable changes, per release.
 - `Branch::path`: a branch's path from the tree, its parents' names and its
   own joined by `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
   `Tree::find_branch`, `column` and `read` take a path too.
+- Objects referred to more than once: `Value::Ref` and `ObjectRef`;
+  `ObjectIndex` (`get`, `resolve`, `follow`, `items`, `expand`, …);
+  `DynObject::{id, set_id, with_id, index, expanded, with_canonical_ids}`;
+  `Value::{index, expanded, as_object_ref, with_canonical_ids}`; `From<ObjectRef>`
+  for `Value`.
 
 ### Changed
 
@@ -65,6 +70,29 @@ All notable changes, per release.
   written back with `put`: copy their keys with `copy_from`, `compact` or
   `merge`. Trees holding such objects are merged and have branches added
   as before.
+
+### Breaking
+
+- **Objects referred to more than once:** a pointer to an object already
+  read in the same key (or tree entry), or to one that contains it, reads
+  as `Value::Ref`, a reference to the object's id (`DynObject::id`), where
+  it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
+  object a reference names; `expanded()` copies them in place, and refuses
+  a reference to an object that contains it. Typed models take the copies
+  (`File::get`, typed columns), and a reference to an object around them
+  (a slice's pie, a node's mother volume), or any other that would copy
+  itself, as null. Written back, a reference is the
+  reference ROOT wrote: `TPie`, `TH2Poly` and geometries are written byte
+  for byte. `as_object()` is `None` for a reference: code that took such
+  members with it resolves them through an index.
+- The `Value::Opaque` of class `@reference:…` that stood for a pointer to
+  the key's own object, or to a branch of the same tree, is gone: those
+  are `Value::Ref`s.
+- `DynObject`'s ids are part of its equality. Every key's object, and each
+  tree entry's whole object, has id 0, which `Debug` and `rhizoid dump`
+  (`#0`) show.
+- A null array counted by a member that is not 0 is `Value::Null`, where it
+  was an empty array.
 
 ### Performance
 
@@ -97,12 +125,30 @@ Reading:
   it. An array's counts, and a counted leaf's, are the branches ROOT refers
   to (`fBranchCount2`, a `TBranch` leaf's `fLeafCount`), or the nearest of
   their name, not the first.
+- Geometries (`TGeoManager`) were refused as nested more than 64 deep, or,
+  deeper, as expanding too far: each pointer to a volume read before was a
+  copy of it, nodes and all. They read, at the size of their bytes
+  (nEXO's in 9 MB, EDepSim's 8.5 MB object in 160 MB), as ROOT reads them.
+  Objects nest up to 256 deep (64 on `wasm32`): past 96 KiB of a
+  thread's stack, decoding, encoding and copying go on on a thread of
+  their own.
+- What an object decoded to kept a copy of every object behind a pointer,
+  each counted in the budget again at every level it was in.
+- The decoder of an `RNTuple` streamer field kept the objects of one element
+  for the next: a tag of one could name an object of another.
+- A null array counted by a member that is not 0 (a `TGeoMixture`'s
+  `fNatoms`) read as empty, and could not be written back. It is
+  `Value::Null`, written as the null pointer it was.
+- A tree entry's tags were read as counted from the entry's place in its
+  basket, also where ROOT moved it (`fDisplacement`). They count from
+  where it was written.
 - Arrays counted by a member of pointers (`T** fX //[fN]`, as
   `TPie::fPieSlices`) and of strings (`TString* fX //[fN]`, as ROOT 5's
   `TFormula::fNames`) were read as objects in place. They read, and are
   written, as ROOT streams them: `TPie` and ROOT 5's `TF1` read. A pointer
   back to the key's own object (a slice's `fPie`), read as null, is a
-  reference to it.
+  reference to it (`Value::Ref`); null, said so, where a decoder of a
+  hand-written streamer reads the key's object as another value.
 - The object of a key of a class the file does not describe (`MGTRun`,
   `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
   rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as
@@ -162,6 +208,13 @@ Reading:
 
 Writing:
 
+- Entries of whole objects in a tree were written with one map of
+  classes for all, and their tags counted from the entry, not from the
+  basket's key: a class or an object named twice was named wrong. Each
+  entry has its own map, and its tags count as ROOT reads them.
+- Two equal leaves of a tree read from a file (a leaf `v` in each of two
+  branches) were written as one object, the second a reference to the
+  first. Each is written once, itself.
 - Extending an `RNTuple` with attribute sets dropped them, and an update
   could write over their blobs. An update keeps them, and refuses to extend
   it; `merge` and `compact` refuse it, as they did.

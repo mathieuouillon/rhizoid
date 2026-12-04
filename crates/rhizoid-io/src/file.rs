@@ -684,7 +684,10 @@ impl File {
     }
 
     /// Reads an object by path (`"dir/sub/name"`, optionally `";cycle"`)
-    /// into its typed model.
+    /// into its typed model. Pointers to objects read before are copies of
+    /// them ([`Value::expanded`]), a pointer to an object around it (a
+    /// slice's pie, a node's mother volume) null; `Value`, `DynObject` and
+    /// collections of `Value` keep them as [`Value::Ref`]s.
     ///
     /// Read as a [`Value`], an object this version cannot decode (of a
     /// class the file does not describe, or of a hand-written streamer
@@ -697,8 +700,9 @@ impl File {
     /// # Errors
     ///
     /// As [`File::get_dyn`], plus `ClassMismatch` if the object is not of
-    /// the model's class. A typed model of an object this version cannot
-    /// decode refuses it with `Unsupported`, saying why.
+    /// the model's class, and those of copying references. A typed model of
+    /// an object this version cannot decode refuses it with `Unsupported`,
+    /// saying why.
     pub fn get<T: FromDyn>(&self, path: &str) -> Result<T> {
         self.root().get(path)
     }
@@ -1501,6 +1505,12 @@ pub(crate) fn split_cycle(part: &str) -> Result<(&str, Option<u16>)> {
 pub struct KeyInfo<'a>(&'a KeyHeader);
 
 impl KeyInfo<'_> {
+    /// The key's header.
+    #[cfg(test)]
+    pub(crate) fn header(&self) -> &KeyHeader {
+        self.0
+    }
+
     /// The object's name.
     pub fn name(&self) -> &str {
         &self.0.name

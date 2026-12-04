@@ -86,7 +86,7 @@ x          double                     f64
 
 ```text
 $ rhizoid dump root_hists.root:h1d | head -8
-TH1D (version 3)
+TH1D #0 (version 3)
   [TH1 v8]
     [TNamed v1]
       [TObject v1]

@@ -6,7 +6,7 @@
 //! `DynObject::new("TH1D").with("fEntries", 3.0)` puts `fEntries` in `TH1`.
 //! Members not set are written as zero, empty or null.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ptr;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use crate::core::error::{Context, Error, Result};
 
 use super::custom::Decoders;
 use super::decode::{
-    LoopItems, is_not_writable, sequence_of, split_args, split_template, tarray_scalar,
+    LoopItems, MAX_DEPTH, is_not_writable, sequence_of, split_args, split_template, tarray_scalar,
 };
 use super::frame::{
     ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
@@ -44,15 +44,13 @@ pub(crate) fn is_shared(class: &str) -> bool {
     class.starts_with("TLeaf") || class == "TBranchElement"
 }
 
-/// The class of a [`Value::Opaque`] standing for a reference to a shared
-/// object of the same key written (or being written) earlier, named by
-/// its bytes: a branch of a split collection refers to its counter, its
-/// parent, through `fBranchCount`.
+/// The class of a [`Value::Opaque`] the tree writer builds for a reference
+/// to a shared object of the same key written (or being written) earlier,
+/// named by its bytes: a branch of a split collection refers to its
+/// counter, its parent, through `fBranchCount`. Reads give [`Value::Ref`]s.
 pub(crate) const REFERENCE: &str = "@reference:";
-/// The bytes of a [`REFERENCE`] to the key's own object, which ROOT maps
-/// first, at 1 (`TKey`'s `MapObject`): a slice of a `TPie` to its pie.
-pub(crate) const KEY_OBJECT: &[u8] = b"\0key";
-/// Where the key's object is in the map of its buffer.
+/// Where the key's object is in the map of its buffer, which ROOT maps
+/// first (`TKey`'s `MapObject`): a slice of a `TPie` refers to its pie so.
 pub(crate) const KEY_OBJECT_TAG: u32 = 1;
 
 /// Encodes the objects of one key.
@@ -75,12 +73,17 @@ pub(crate) struct Encoder<'s> {
     consumed: HashSet<(usize, usize)>,
     /// Shared objects written so far, by class and name, with their map
     /// positions.
-    shared: std::collections::HashMap<(String, String), Vec<(u32, DynObject)>>,
+    shared: HashMap<(String, String), Vec<(u32, DynObject)>>,
     /// Where each shared object starts, by class and name, from the moment
     /// it starts (references to it may come from inside it).
-    positions: std::collections::HashMap<(String, String), u32>,
-    /// The class of the key's object, once [`top`](Self::top) writes it.
-    key_class: Option<String>,
+    positions: HashMap<(String, String), u32>,
+    /// Where the objects with an id start, from the moment they start
+    /// (references to them may come from inside them), and which object it
+    /// is (its address): two objects of one id, from two reads, make a
+    /// reference to it ambiguous (`None`).
+    ids: HashMap<u32, Option<(u32, usize)>>,
+    /// How deep the objects being written nest.
+    depth: u32,
 }
 
 impl HasClassTags for Encoder<'_> {
@@ -98,9 +101,10 @@ impl<'s> Encoder<'s> {
             tags: ClassTags::default(),
             used: Vec::new(),
             consumed: HashSet::new(),
-            shared: std::collections::HashMap::new(),
-            positions: std::collections::HashMap::new(),
-            key_class: None,
+            shared: HashMap::new(),
+            positions: HashMap::new(),
+            ids: HashMap::new(),
+            depth: 0,
         }
     }
 
@@ -124,9 +128,30 @@ impl<'s> Encoder<'s> {
     /// built in code was written.
     pub(crate) fn top(&mut self, w: &mut WBuffer, obj: &DynObject) -> Result<()> {
         self.source = obj.source().cloned();
-        self.key_class = Some(obj.class().to_owned());
+        self.map_self(obj);
         self.object(w, obj, &[])?;
         self.check_consumed(obj)
+    }
+
+    /// Notes `obj`, the key's object (or a tree entry's), where ROOT maps
+    /// it: at 1.
+    pub(crate) fn map_self(&mut self, obj: &DynObject) {
+        if let Some(id) = obj.id() {
+            self.note_id(id, KEY_OBJECT_TAG, obj);
+        }
+    }
+
+    /// Notes that the object `obj` of id `id` starts at `at`.
+    fn note_id(&mut self, id: u32, at: u32, obj: &DynObject) {
+        let address = ptr::from_ref(obj) as usize;
+        self.ids
+            .entry(id)
+            .and_modify(|seen| {
+                if seen.is_some_and(|(_, a)| a != address) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some((at, address)));
     }
 
     /// Marks every member of `obj` written.
@@ -268,7 +293,14 @@ impl<'s> Encoder<'s> {
         let mut chain = Vec::with_capacity(loose.len() + 1);
         chain.push(obj);
         chain.extend_from_slice(loose);
-        let out = self.object_inner(w, obj, &chain);
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::limit_exceeded(format!(
+                "objects nested more than {MAX_DEPTH} deep"
+            )));
+        }
+        self.depth += 1;
+        let out = super::deeper(|| self.object_inner(w, obj, &chain));
+        self.depth -= 1;
         out.map_err(|e| {
             if e.context()
                 .any(|c| matches!(c, Context::Class(_) | Context::Member(..)))
@@ -380,6 +412,11 @@ impl<'s> Encoder<'s> {
             }
             ElementKind::VarArray { scalar, count } => {
                 let v = self.lookup(name, chain);
+                // A null pointer, whatever the count.
+                if matches!(v, Some(Value::Null)) {
+                    w.write_u8(0);
+                    return Ok(());
+                }
                 let n = array_len(v)?;
                 // The count may sit in a base of an object read from a file
                 // (`fNpoints` of `TGraph`, for `TGraphErrors::fEX`).
@@ -768,14 +805,28 @@ impl<'s> Encoder<'s> {
                 "writing a {class} in an object is not supported"
             )));
         }
-        let [first, second] = two(value)?.map(Clone::clone);
-        let object = DynObject::new(class)
-            .with("first", first)
-            .with("second", second);
-        if let Some(value) = value.as_object() {
-            self.mark_consumed(value);
+        let pair = value.as_object().ok_or_else(|| {
+            Error::invalid_input(format!("a {class} is an object of two members"))
+        })?;
+        let mut names: Vec<&str> = pair.own_members().iter().map(|(n, _)| &**n).collect();
+        names.sort_unstable();
+        self.mark_consumed(pair);
+        // Its members where they are, not copies (objects are known by
+        // their addresses: references, ids), by name.
+        if names == ["first", "second"] {
+            return self.object(w, &DynObject::new(class), &[pair]);
         }
-        self.object(w, &object, &[])
+        // A Rust tuple's, by position: values built in code, of no ids.
+        if names == ["_0", "_1"] {
+            let [first, second] = two(value)?;
+            let object = DynObject::new(class)
+                .with("first", first.clone())
+                .with("second", second.clone());
+            return self.object(w, &object, &[]);
+        }
+        Err(Error::invalid_input(format!(
+            "a {class} is an object of two members, `first` and `second`"
+        )))
     }
 
     /// One element of an STL collection, as the decoder reads it.
@@ -823,7 +874,8 @@ impl<'s> Encoder<'s> {
                 w.write_u32(0);
                 Ok(())
             }
-            Some(Value::Object(o)) if is_shared(o.class()) => {
+            // Built in code, without ids: the same object twice is one.
+            Some(Value::Object(o)) if is_shared(o.class()) && o.id().is_none() => {
                 let id = (
                     o.class().to_owned(),
                     o.get("fName")
@@ -836,7 +888,7 @@ impl<'s> Encoder<'s> {
                     .get(&id)
                     .and_then(|v| v.iter().find(|(_, s)| s == &**o))
                 {
-                    w.write_u32(*at);
+                    w.write_map_ref(*at);
                     // Its members were written the first time.
                     self.mark_consumed(o);
                     return Ok(());
@@ -847,22 +899,35 @@ impl<'s> Encoder<'s> {
                 self.shared.entry(id).or_default().push((at, (**o).clone()));
                 Ok(())
             }
-            Some(Value::Opaque { class, bytes })
-                if class.starts_with(REFERENCE) && bytes == KEY_OBJECT =>
-            {
-                // Only the key's object is at 1: a reference to the key's
-                // object of another key is to no object of this one.
-                let to = &class[REFERENCE.len()..];
-                match &self.key_class {
-                    Some(k) if k == to => {
-                        w.write_u32(KEY_OBJECT_TAG);
-                        Ok(())
+            Some(Value::Ref(to)) => {
+                let at = match self.ids.get(&to.id()) {
+                    Some(Some((at, _))) => *at,
+                    Some(None) => {
+                        return Err(Error::invalid_input(format!(
+                            "objects of id {id} from different reads: a reference to {} \
+                             #{id} names either; `expanded()` them, or give them ids of \
+                             their own (`set_id`)",
+                            to.class(),
+                            id = to.id()
+                        )));
                     }
-                    k => Err(Error::invalid_input(format!(
-                        "a reference to the key's {to}, written under a key of class {}",
-                        k.as_deref().unwrap_or("none")
-                    ))),
+                    None => {
+                        return Err(Error::invalid_input(format!(
+                            "a reference to {} #{}, which is not written before it, nor \
+                             around it: references are to objects written earlier in what \
+                             is written",
+                            to.class(),
+                            to.id()
+                        )));
+                    }
+                };
+                // The key's object is at 1 wherever the buffer is.
+                if at == KEY_OBJECT_TAG {
+                    w.write_u32(at);
+                } else {
+                    w.write_map_ref(at);
                 }
+                Ok(())
             }
             Some(Value::Opaque { class, bytes }) if class.starts_with(REFERENCE) => {
                 let id = (
@@ -875,10 +940,20 @@ impl<'s> Encoder<'s> {
                         id.0, id.1
                     ))
                 })?;
-                w.write_u32(at);
+                w.write_map_ref(at);
                 Ok(())
             }
             Some(Value::Object(o)) => {
+                let at = w.key_position()? + MAP_OFFSET;
+                if let Some(id) = o.id() {
+                    self.note_id(id, at, o);
+                }
+                if is_shared(o.class()) {
+                    // A tree's own branches, which new ones count by name.
+                    let name = o.get("fName").and_then(Value::as_str).unwrap_or_default();
+                    let key = (o.class().to_owned(), name.to_owned());
+                    self.positions.entry(key).or_insert(at);
+                }
                 write_tagged(w, self, o.class(), |w, me| me.object(w, o, &[]))
             }
             Some(Value::Opaque { class, bytes }) => write_tagged(w, self, class, |w, _| {
@@ -1164,6 +1239,57 @@ mod tests {
         let stl = size(StreamerElement::new_std_string("s"));
         let plain = size(StreamerElement::new_pair_string("s"));
         assert_eq!(stl, plain + 6);
+    }
+
+    /// A pair member is written by its members' names, in either order:
+    /// those in place, not copies; one of other members is refused.
+    #[test]
+    fn pairs_are_written_by_name() {
+        use crate::core::buffer::RBuffer;
+        use crate::core::error::ErrorKind;
+        use crate::streamer::frame::OnMismatch;
+        use crate::streamer::{Decoder, StreamerInfo, StreamerSet};
+        let pair = StreamerInfo::new_class(
+            9,
+            "pair<int,double>",
+            0,
+            vec![
+                StreamerElement::new_scalar("first", Scalar::I32),
+                StreamerElement::new_scalar("second", Scalar::F64),
+            ],
+            |_, _| None,
+        );
+        let holder = StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![StreamerElement::new_object(
+                "p",
+                "pair<int,double>",
+                16,
+                false,
+            )],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![pair, holder]);
+        let write = |p: DynObject| {
+            let mut w = WBuffer::with_origin(100);
+            Encoder::new(&set)
+                .top(&mut w, &DynObject::new("Holder").with("p", p))
+                .map(|()| w.into_inner())
+        };
+        let reversed = DynObject::new("").with("second", 2.5).with("first", 1_i32);
+        let bytes = write(reversed).expect("written");
+        let mut d = Decoder::new(&set, crate::streamer::builtin(), OnMismatch::Fail);
+        let back = d
+            .object(&mut RBuffer::new(&bytes, 100), "Holder")
+            .expect("read");
+        let p = back.get("p").and_then(Value::as_object).expect("a pair");
+        assert_eq!(p.get("first").and_then(Value::as_i64), Some(1));
+        assert_eq!(p.get("second").and_then(Value::as_f64), Some(2.5));
+        let other = DynObject::new("").with("a", 1_i32).with("b", 2.5);
+        let e = write(other).expect_err("no first, no second");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     }
 
     /// An array member takes as many items as it has, or none (written

@@ -76,10 +76,6 @@ const MAX_DIAG_LINES: usize = 50;
 /// What a misread object's diagnostic says (`streamer/frame.rs`).
 const MISREAD: &str = "byte count mismatch";
 
-/// What marks a reference to an object of the same key, kept as its
-/// bytes: decoded, not undecoded.
-const REFERENCE: &str = "@reference:";
-
 fn env_u64(name: &str, default: u64) -> u64 {
     std::env::var(name)
         .ok()
@@ -145,7 +141,8 @@ fn refusal(e: &rhizoid_io::Error) -> Outcome {
 /// The classes of the objects kept undecoded in a value.
 fn opaque(v: &Value, out: &mut BTreeSet<String>) {
     match v {
-        Value::Opaque { class, .. } if !class.starts_with(REFERENCE) => {
+        // A reference to an object of the same key is a `Value::Ref`.
+        Value::Opaque { class, .. } => {
             out.insert(class.clone());
         }
         Value::List(items) => items.iter().for_each(|x| opaque(x, out)),

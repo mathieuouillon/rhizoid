@@ -187,6 +187,7 @@ pub use crate::file::{
 pub use crate::ntuple::RNTuple;
 pub use crate::read::chain::{Chain, RNTupleChain};
 pub use crate::references::References;
+pub use crate::streamer::refs::{ObjectIndex, ObjectRef};
 pub use crate::streamer::value::{DynObject, Value};
 pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 pub use crate::tree::Tree;

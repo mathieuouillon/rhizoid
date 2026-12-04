@@ -27,7 +27,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | `TTree`: flat, split, unsplit, leaf lists | yes |
 | Unsplit objects of ROOT's classes (`TBranchObject`), `TClonesArray` | yes |
 | Trees saved with baskets still in memory (`AutoSave`) | yes; `merge` and extending refuse them |
-| Arrays counted by a member, of objects, pointers or strings (`TH2Poly`, `TSpline3`, `TPie`, ROOT 5's `TFormula`) | yes. Objects that several refer to (a `TH2Poly`'s bins, a pointer repeated) are written back as copies; `compact` keeps them |
+| Arrays counted by a member, of objects, pointers or strings (`TH2Poly`, `TSpline3`, `TPie`, ROOT 5's `TFormula`) | yes |
+| Objects that several pointers refer to, or that refer to an object around them (a `TH2Poly`'s bins, a pointer repeated, a geometry's volumes and nodes, `TGeoManager`) | yes, as `Value::Ref`; written back as ROOT wrote them. Nested up to 256 deep, 64 on `wasm32`, where nEXO's geometry (72 deep) and EDepSim's (88) do not read |
 | Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
 | Strings and collections in split collections | yes |
 | Objects and pointers in split collections (`std::vector<Track>` with a `TLorentzVector` or a `Hit*` member) | yes |

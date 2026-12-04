@@ -74,11 +74,21 @@ member has room for just its parts.
 
 ## References
 
-An object seen before is stored as a reference. rhizoid's values are trees, so a
-reference is resolved by copying the object it names. Doing that blindly is how a
-file of a few kilobytes becomes gigabytes: *a* refers to *b* twice, *b* to *c* twice,
-and so on. The decoder therefore keeps a **weight** for each object read and charges
-every copy against a budget. [Safety](safety.md) has the numbers.
+An object seen before is stored as a reference, the position of the object
+in the buffer. rhizoid keeps that shape: the object where it was read first,
+with an id (its rank among the objects read behind a pointer), and
+`Value::Ref` elsewhere. A value is then still a tree, as large as its bytes,
+and code that walks it (comparing, printing, writing) walks each object
+once, however often it is referred to. Copying the object instead is how a
+file of a few kilobytes becomes gigabytes (*a* refers to *b* twice, *b* to
+*c* twice, and so on), and how a geometry, whose nodes refer to the volumes
+they are in, cannot be read at all.
+
+Ids are ranks, not positions, so the same objects written otherwise read
+back equal. The encoder notes where it starts each object with an id, and
+writes a reference as the tag of that position. Typed models take copies
+(`expanded`), charged against a budget of their own; a reference to an
+object around it is refused there.
 
 ## Writing
 

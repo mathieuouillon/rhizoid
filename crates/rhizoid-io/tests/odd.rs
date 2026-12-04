@@ -314,11 +314,25 @@ fn objects_under_keys() {
         .get("fObjects")
         .and_then(Value::as_list)
         .expect("items");
+    // The same object twice: the second, a reference to the first.
+    let index = list.index();
     let names: Vec<&str> = items
         .iter()
-        .map(|i| object(i).str("fName").expect("name"))
+        .map(|i| {
+            index
+                .resolve(i)
+                .expect("an object")
+                .str("fName")
+                .expect("name")
+        })
         .collect();
     assert_eq!(names, ["a", "b", "a"]);
+    let first = object(&items[0]).id();
+    assert!(first.is_some());
+    assert_eq!(
+        items[2].as_object_ref().map(rhizoid_io::ObjectRef::id),
+        first
+    );
     let options = list
         .get("fOptions")
         .and_then(Value::as_list)

@@ -82,6 +82,7 @@ On the command line, `rhizoid dump hists.root:g` does this.
 | `Array` | an array of a basic type, fixed or counted, and `std::vector` of one |
 | `List` | `TList`, `TObjArray`, `std::vector`, `std::set`, `std::map` … of other things |
 | `Object` | an object, or a pointer to one |
+| `Ref` | a pointer to an object [read before it, or around it](#objects-referred-to-more-than-once) |
 | `Opaque` | [bytes only the class's own code understands](#opaque-members) |
 
 Conversions that cannot fail silently: `as_f64`, `as_i64`, `as_str`, `as_array`,
@@ -261,20 +262,71 @@ if let Some(object) = refs.get(&r#ref) {
 # Ok::<(), rhizoid_io::Error>(())
 ```
 
-## Limits
+## Objects referred to more than once
 
-Objects can point to each other, and even to themselves. rhizoid follows a
-pointer to an object that was already read by copying its value, up to a limit
-on depth and on the total size of such copies, so that no file can make this
-expand without end. [Safety](../internals/safety.md) has the numbers.
+ROOT writes an object behind a pointer once in a key; another pointer to it
+is a reference to the first. rhizoid reads the object where it was first,
+with an id (`DynObject::id`: the key's object is 0, then each object behind
+a pointer in the order read), and the other pointers as `Value::Ref`, which
+names that id. A pointer may name an object that contains it: a geometry's
+node points to the volume it is in, a `TPieSlice` to its `TPie`. An
+`ObjectIndex` finds the object a reference names:
 
-Two pointers are not copies: a pointer back to the key's own object (a
-`TPieSlice`'s `fPie`, to its `TPie`), and one of a tree's branches or leaves
-to another. Each is a `Value::Opaque` whose `class` is `@reference:` and the
-class referred to, and whose bytes name the object (`\0key` for the key's
-own); it prints as `→ TPie (the key's object)`, and is written back as the
-reference it was. A reference to the key's object is written only under a
-key of that class.
+```rust,no_run
+use rhizoid_io::File;
 
-A pointer repeated in an array of pointers is read as a copy, and written
-as one: the objects are equal, no longer the same object.
+let file = File::open("geometry.root")?;
+let geometry = file.get_dyn("Geometry")?;
+let index = geometry.index();
+let top = index.follow(&geometry, "fMasterVolume")?;
+for node in index.items(top, "fNodes")? {
+    println!("{}", index.follow(node, "fVolume")?.str("fName")?);
+}
+# Ok::<(), rhizoid_io::Error>(())
+```
+
+`Value::Ref` is a pointer within one key, by id. A `TRef` is something
+else: a reference across keys, by the object's `fUniqueID`, which
+[`File::references`](#references) follows.
+
+`expanded()` gives the value with each reference replaced by a copy of the
+object it names. `File::get` does so for a typed model, and so do the typed
+columns of trees. A reference to an object around it (a slice's pie, a
+node's mother volume), which a model cannot hold, is null there, as is any
+reference whose copy would hold itself (*a* to *b* to *a*), without a
+note; so are the items of split collections read as `Value`s, which are
+taken out of their entries. `Value`, `DynObject` and collections of
+`Value` keep the references, at any depth. A reference to an
+object that contains it cannot be copied (the copy would contain itself):
+it is an error. Copies are bounded ([Safety](../internals/safety.md) has the
+numbers). In a tree, ROOT maps objects entry by entry, the entry's object
+first: references are to objects of the same entry.
+
+`as_object` is `None` for a `Value::Ref`: resolve it with an `ObjectIndex`
+(`obj.index().resolve(v)`), or take it with `as_object_ref`. A reference
+prints as `→ TPie #0`.
+
+Two objects are equal when their ids are, as well as the rest: two values
+read from the same objects are equal; one built in code, without ids, is
+not equal to one read. Ids count the objects read before, in the same key
+or entry: the same object read from another place (an item of a list,
+rather than a key's object; a tree's user information after a branch is
+added, or a merge) has another id, and is not equal. A key's object is id
+0: compare one built in code with `.with_id(0)`. `with_canonical_ids()`
+gives the ids of a canonical read: the objects references name numbered
+0, 1, … in the order they come, the references with them, the others
+without ids; two reads that differ only in their ids are equal so.
+
+Ids are those of one read. Objects of two reads put in one value may have
+the same id, and a reference to it names either: following it, copying it
+and writing it are refused. `expanded()` them, or give them ids of their
+own (`set_id`).
+
+Written back, a reference is written as ROOT wrote it, to the object
+written with that id before it, or around it, in the same key. A reference
+to an object written after it, or not at all, is refused: write the object
+first (where it was read, it is).
+
+Objects can nest hundreds deep: a geometry's levels of volumes take four
+objects each. rhizoid reads up to 256 (64 on `wasm32`, where a thread's
+stack is smaller).

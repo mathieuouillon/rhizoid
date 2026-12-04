@@ -643,7 +643,7 @@ mod tests {
             } else {
                 zlib_decode(&stream, 0, &mut out).expect("empty");
             }
-            assert_eq!(out, []);
+            assert_eq!(out, [0_u8; 0]);
         }
     }
 

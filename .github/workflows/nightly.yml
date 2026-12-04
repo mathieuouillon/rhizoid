@@ -80,9 +80,11 @@ jobs:
             # std::bitset of root_members.root, nor the classes of an RNTuple, nor
             # those of some collections (root_unread.root's pointers and maps of
             # classes crash these versions; 6.42 reads them), nor classes with
-            # hand-written streamers or member-wise arrays compiled by ACLiC.
+            # hand-written streamers or member-wise arrays compiled by ACLiC;
+            # nor root_holders.root, whose emulated objects point to
+            # themselves: ROOT reads it, then crashes deleting them.
             case "$f" in
-              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root | *root_holders.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"

@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use self::lists::Lists;
+use crate::ObjectIndex;
 use crate::columnar::{Column, FieldType, Interpretation, Strings, extend_array, reserve_array};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{
@@ -292,9 +293,8 @@ pub struct Branch {
     path: String,
     /// The indices down to it from the tree.
     index: Vec<usize>,
-    /// Where it was read in the tree's key, and where the branch its
-    /// `fBranchCount2` refers to was: the counts of an array of a split
-    /// collection's items.
+    /// Its id in the tree's key, and that of the branch its `fBranchCount2`
+    /// refers to: the counts of an array of a split collection's items.
     at: Seen,
     count2_at: Seen,
 }
@@ -433,8 +433,13 @@ enum Codec {
     /// The values the interpretation says, after `header` bytes per entry
     /// (10 for `vector<T>`, 6 for `std::string`, 1 for `//[fN]` arrays).
     Plain { header: usize },
-    /// An object with its header, by the class's description.
+    /// An object with its header, by the class's description: a top-level
+    /// branch's, which ROOT maps first, at 1.
     Object(String),
+    /// The same, a member of a split object (its own branch, unsplit):
+    /// ROOT maps the object holding it first, which the entry does not
+    /// hold.
+    Embedded(String),
     /// An object with its header, behind the name of its class if it says it
     /// (`TLeafObject::fVirtual`): a length byte, the name and a zero.
     Streamed { class: String, named: bool },
@@ -536,7 +541,7 @@ impl fmt::Debug for Leaf {
     }
 }
 
-/// A position in the tree's key, as a reference names an object there;
+/// An object's id in the tree's key, as a reference names it there;
 /// bookkeeping, not part of a leaf's value.
 #[derive(Clone, Copy, Debug, Default)]
 struct Seen(Option<u32>);
@@ -550,10 +555,11 @@ impl PartialEq for Seen {
 impl Eq for Seen {}
 
 impl Leaf {
-    fn from_dyn(obj: &DynObject) -> Result<Self> {
-        let (count, count_at) = match obj.get("fLeafCount") {
-            Some(Value::Object(c)) => (Some(c.str("fName")?.to_owned()), c.position()),
-            _ => (None, None),
+    fn from_dyn(obj: &DynObject, index: &ObjectIndex<'_>) -> Result<Self> {
+        // `fLeafCount` is a reference to the counting leaf, read before.
+        let (count, count_at) = match obj.get("fLeafCount").and_then(|c| index.resolve(c)) {
+            Some(c) => (Some(c.str("fName")?.to_owned()), c.id()),
+            None => (None, None),
         };
         Ok(Self {
             name: obj.str("fName")?.to_owned(),
@@ -571,7 +577,7 @@ impl Leaf {
                 .is_some_and(|v| bool::try_from(v).unwrap_or(false)),
             count,
             refs: LeafRefs {
-                at: obj.position(),
+                at: obj.id(),
                 count_at,
                 count_branch: None,
             },
@@ -650,14 +656,15 @@ fn count(obj: &DynObject, name: &str) -> Result<u64> {
 }
 
 impl Branch {
-    fn from_dyn(obj: &DynObject) -> Result<Self> {
+    /// The branch `obj`; `index` finds the objects of its tree it refers to.
+    fn from_dyn<'o>(obj: &'o DynObject, index: &ObjectIndex<'o>) -> Result<Self> {
         let name = obj.str("fName")?.to_owned();
         let build = || -> Result<Self> {
-            let leaves = stored::objects(obj, "fLeaves")
-                .map(Leaf::from_dyn)
+            let leaves = stored::resolved(obj, "fLeaves", index)
+                .map(|l| Leaf::from_dyn(l, index))
                 .collect::<Result<Vec<_>>>()?;
-            let branches = stored::objects(obj, "fBranches")
-                .map(Branch::from_dyn)
+            let branches = stored::resolved(obj, "fBranches", index)
+                .map(|b| Branch::from_dyn(b, index))
                 .collect::<Result<Vec<_>>>()?;
             // A branch made after its tree was filled starts at its first
             // entry, and ends where the tree does.
@@ -704,11 +711,13 @@ impl Branch {
                 unique: None,
                 path: String::new(),
                 index: Vec::new(),
-                at: Seen(obj.position()),
-                count2_at: Seen(match obj.get("fBranchCount2") {
-                    Some(Value::Object(c)) => c.position(),
-                    _ => None,
-                }),
+                at: Seen(obj.id()),
+                // A reference to the branch, read before.
+                count2_at: Seen(
+                    obj.get("fBranchCount2")
+                        .and_then(|c| index.resolve(c))
+                        .and_then(DynObject::id),
+                ),
             })
         };
         build().map_err(|e| e.with_context(Context::Column(name.clone())))
@@ -911,7 +920,7 @@ impl Branch {
                     Interpretation::Objects {
                         class: class.to_owned(),
                     },
-                    Codec::Object(class.to_owned()),
+                    Codec::Embedded(class.to_owned()),
                 )
             }
             (ElementKind::ObjectPointer, false) => {
@@ -1225,8 +1234,11 @@ impl Tree {
             })?
         };
         let entries = count(tree, "fEntries")?;
-        let mut branches = stored::objects(tree, "fBranches")
-            .map(Branch::from_dyn)
+        // Branches and leaves refer to one another (a leaf to the one that
+        // counts it, a branch to its tree's leaves).
+        let index = obj.index();
+        let mut branches = stored::resolved(tree, "fBranches", &index)
+            .map(|b| Branch::from_dyn(b, &index))
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
@@ -1245,7 +1257,7 @@ impl Tree {
         file.add_diagnostics(said);
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
-        let aliases = stored::objects(tree, "fAliases")
+        let aliases = stored::resolved(tree, "fAliases", &index)
             .filter_map(|o| {
                 Some((
                     o.str("fName").ok()?.to_owned(),
@@ -1253,7 +1265,7 @@ impl Tree {
                 ))
             })
             .collect();
-        let friends = stored::objects(tree, "fFriends")
+        let friends = stored::resolved(tree, "fFriends", &index)
             .filter_map(|o| {
                 let base = named(o);
                 let file = base.str("fTitle").ok().filter(|f| !f.is_empty());
@@ -2292,6 +2304,7 @@ impl Builder {
             (
                 _,
                 Codec::Object(_)
+                | Codec::Embedded(_)
                 | Codec::Typed(_)
                 | Codec::Pointer
                 | Codec::Members { .. }
@@ -2847,6 +2860,21 @@ fn decode_leaf_list(
     Ok(Value::Object(Box::new(obj)))
 }
 
+impl Codec {
+    /// Whether it reads an object, or a value behind its header: what an
+    /// empty entry is null of.
+    fn of_objects(&self) -> bool {
+        matches!(
+            self,
+            Self::Typed(_)
+                | Self::Object(_)
+                | Self::Embedded(_)
+                | Self::Streamed { .. }
+                | Self::Pointer
+        )
+    }
+}
+
 /// Decodes entry `e` as one value, with a fresh class-tag map: class tags
 /// count from the start of the basket buffer, and ROOT resets the map for
 /// every entry.
@@ -2858,24 +2886,21 @@ fn decode_entry(
     cx: &mut DecodeCx,
 ) -> Result<Value> {
     let bytes = basket.entry(e)?;
-    let origin = u32::try_from(basket.key_len + basket.entry_start(e)?)
-        .map_err(|_| Error::malformed("basket too large"))?;
+    let origin = basket.entry_origin(e)?;
     let mut reader = RBuffer::new(bytes, origin);
     let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch)
         .decoders(&cx.decoders)
         .within(cx.left)
         .sharing_names(&mut cx.names);
     // Some writers store nothing for a member (an empty entry).
-    if bytes.is_empty()
-        && matches!(
-            codec,
-            Codec::Typed(_) | Codec::Object(_) | Codec::Streamed { .. } | Codec::Pointer
-        )
-    {
+    if bytes.is_empty() && codec.of_objects() {
         return Ok(Value::Null);
     }
     let value = match codec {
-        Codec::Object(class) => decoder.whole(&mut reader, class)?,
+        // The entry's object is mapped first, as a key's is: pointers back
+        // to it refer to it.
+        Codec::Object(class) => decoder.own_whole(&mut reader, class)?,
+        Codec::Embedded(class) => decoder.member_whole(&mut reader, class)?,
         Codec::Streamed { class, named } => {
             let class = if *named {
                 let n = usize::from(reader.read_u8()?);
@@ -2889,10 +2914,13 @@ fn decode_entry(
             } else {
                 Cow::Borrowed(class.as_str())
             };
-            decoder.whole(&mut reader, &class)?
+            decoder.own_whole(&mut reader, &class)?
         }
         Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
-        Codec::Pointer => decoder.object_any(&mut reader)?,
+        Codec::Pointer => {
+            decoder.own_holder();
+            decoder.object_any(&mut reader)?
+        }
         // A collection of a class the file does not describe says so in its
         // header; other objects are their members.
         Codec::Members { class, version } => members(&mut decoder, &mut reader, class, *version)?,
@@ -2976,7 +3004,8 @@ fn members(
         None if !decoder.describes(class) && streamer::split_template(class).is_some() => {
             decoder.value_of(reader, &streamer::CppType::parse(class), true)?
         }
-        None => Value::Object(Box::new(decoder.object_members(reader, class, version)?)),
+        // The entry's object is mapped first.
+        None => Value::Object(Box::new(decoder.own_members(reader, class, version)?)),
     })
 }
 
@@ -3738,6 +3767,7 @@ mod tests {
             entry_size: 4,
             uncompressed: data.len(),
             key_len: 0,
+            displacements: None,
         };
         for with_offsets in [false, true] {
             if with_offsets {
@@ -3906,6 +3936,7 @@ mod tests {
             entry_size: 0,
             uncompressed: 10,
             key_len: 0,
+            displacements: None,
         };
         let mut cx = DecodeCx {
             set: Arc::default(),
@@ -3947,6 +3978,7 @@ mod tests {
                 entry_size: 0,
                 uncompressed: 3 * size,
                 key_len: 0,
+                displacements: None,
             };
             let (mut offsets, mut values) = (vec![0], None);
             push_jagged(&basket, 0..3, 0, scalar, 1, &mut offsets, &mut values).expect("decode");
@@ -4002,6 +4034,7 @@ mod tests {
                 entry_size: 0,
                 uncompressed: data.len(),
                 key_len: 0,
+                displacements: None,
             };
             let codec = Codec::Members {
                 class: class.to_owned(),

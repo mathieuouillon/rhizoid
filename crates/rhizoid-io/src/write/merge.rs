@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use super::compact::{Mover, rewrite_anchor};
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
+use crate::ObjectIndex;
 use crate::compress::Compression;
 use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
@@ -554,7 +555,7 @@ const HOLDERS: [&str; 6] = [
 ];
 
 /// Calls `f` with every branch (the part of it that has baskets) in an
-/// object, however often it is in it.
+/// object, where it is read first: references to it are left as they are.
 fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()>) -> Result<()> {
     if has(o, "fBasketSeek") {
         f(o)?;
@@ -584,12 +585,15 @@ fn each_branch(o: &mut DynObject, f: &mut dyn FnMut(&mut DynObject) -> Result<()
 /// Adds the entries of the tree `b` after those of `a`.
 fn join_trees(a: &mut DynObject, b: &DynObject) -> Result<()> {
     let entries = int(a, "fEntries");
-    join(a, b, entries)
+    // A branch or a leaf of `b` may be read first elsewhere than in `a`: a
+    // reference here, the object there.
+    let index = b.index();
+    join(a, b, (entries, &index))
 }
 
 /// Adds, in every branch and leaf of `b`, what it has to that of `a`, whose
 /// entries are so many.
-fn join(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
+fn join(a: &mut DynObject, b: &DynObject, (entries, index): (i64, &ObjectIndex<'_>)) -> Result<()> {
     let named = |o: &DynObject| format!("`{}` ({})", text(o, "fName"), o.class());
     let (kind, other) = (a.class().to_owned(), b.class().to_owned());
     let is_branch = kind.starts_with("TBranch");
@@ -614,11 +618,16 @@ fn join(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
             )));
         }
     }
-    join_parts(a, b, entries, &kind)
+    join_parts(a, b, (entries, index), &kind)
 }
 
 /// The same, of a part of an object of a class.
-fn join_parts(a: &mut DynObject, b: &DynObject, entries: i64, class: &str) -> Result<()> {
+fn join_parts(
+    a: &mut DynObject,
+    b: &DynObject,
+    (entries, index): (i64, &ObjectIndex<'_>),
+    class: &str,
+) -> Result<()> {
     if has(a, "fBasketSeek") {
         join_baskets(a, b, entries)?;
     }
@@ -650,7 +659,7 @@ fn join_parts(a: &mut DynObject, b: &DynObject, entries: i64, class: &str) -> Re
     let mut bases = b.bases().iter();
     for base in a.bases_mut() {
         if let Some(other) = bases.next() {
-            join_parts(base, other, entries, class)?;
+            join_parts(base, other, (entries, index), class)?;
         }
     }
     let mismatch = |a: usize, b: usize| {
@@ -663,18 +672,22 @@ fn join_parts(a: &mut DynObject, b: &DynObject, entries: i64, class: &str) -> Re
             continue;
         }
         let other = b.own_members().iter().find(|(n, _)| n == name);
+        // An object of `a` is joined where it is; a reference of `a`, where
+        // its object is.
+        let both = |a: &mut Value, b: &Value| match (a, index.resolve(b)) {
+            (Value::Object(a), Some(b)) => join(a, b, (entries, index)),
+            _ => Ok(()),
+        };
         match (value, other.map(|(_, v)| v)) {
-            (Value::Object(a), Some(Value::Object(b))) => join(a, b, entries)?,
             (Value::List(a), Some(Value::List(b))) => {
                 if a.len() != b.len() {
                     return Err(mismatch(a.len(), b.len()));
                 }
                 for (a, b) in a.iter_mut().zip(b) {
-                    if let (Value::Object(a), Value::Object(b)) = (a, b) {
-                        join(a, b, entries)?;
-                    }
+                    both(a, b)?;
                 }
             }
+            (a, Some(b)) => both(a, b)?,
             _ => {}
         }
     }

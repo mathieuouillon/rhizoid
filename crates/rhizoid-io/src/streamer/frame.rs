@@ -198,7 +198,7 @@ pub(crate) fn write_tagged<C: HasClassTags>(
     w.write_u32(0);
     let known = cx.class_tags().0.get(class).copied();
     if let Some(at) = known {
-        w.write_u32(at | CLASS_MASK);
+        w.write_map_ref(at | CLASS_MASK);
     } else {
         let at = w.key_position()? + MAP_OFFSET;
         w.write_u32(NEW_CLASS_TAG);

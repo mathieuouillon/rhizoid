@@ -446,6 +446,14 @@ fn decoded_objects_are_copied_not_written() {
     }
 }
 
+/// Values with canonical ids: ids count the objects read before them, and
+/// a tree with a branch added, or merged, has more. Values holding
+/// references compare equal so too, the references renumbered with the
+/// objects they name.
+fn without_ids(values: &[Value]) -> Vec<Value> {
+    values.iter().map(Value::with_canonical_ids).collect()
+}
+
 /// A tree whose user information holds an object of a built-in decoder's
 /// class (a `TChainElement`) is merged, and branches are added to it: its
 /// object is read to be written again without decoders, that object kept
@@ -471,7 +479,7 @@ fn trees_holding_decoded_objects_are_merged_and_added_to() {
     let merged = temp("merged.root");
     rhizoid_io::merge([fixture(), fixture()], &merged).expect("merge");
     let (entries, again) = info(&File::open(&merged).expect("merged"));
-    assert_eq!((entries, again), (6.0, items.clone()));
+    assert_eq!((entries, without_ids(&again)), (6.0, without_ids(&items)));
 
     let added = temp("added.root");
     std::fs::copy(fixture(), &added).expect("copy");
@@ -487,7 +495,7 @@ fn trees_holding_decoded_objects_are_merged_and_added_to() {
     .expect("add a branch");
     let file = File::open(&added).expect("added");
     let (entries, again) = info(&file);
-    assert_eq!((entries, again), (3.0, items));
+    assert_eq!((entries, without_ids(&again)), (3.0, without_ids(&items)));
     let m = file
         .tree("info")
         .expect("info")

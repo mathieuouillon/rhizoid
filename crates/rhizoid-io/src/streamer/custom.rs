@@ -72,6 +72,10 @@ pub(crate) type ReadFn =
 /// of a class registered here is written as the file describes the class,
 /// which is not what its own streamer reads. An `Arc<Decoders>` can be
 /// shared by several options.
+///
+/// A decoder may run on another thread than the read's: objects nested
+/// deep go on on a thread of their own. It should keep no state in
+/// thread-locals.
 #[derive(Clone, Default)]
 pub struct Decoders {
     by_class: HashMap<String, Vec<Entry>>,
@@ -400,7 +404,8 @@ impl ObjectReader<'_> {
     }
 
     /// An object behind a pointer (`TBuffer::ReadObjectAny`): a class tag,
-    /// then the object; or a reference to one read before; or null.
+    /// then the object; or, of an object read before in the same key (or
+    /// one that contains it), a [`Value::Ref`] to its id; or null.
     ///
     /// # Errors
     ///
@@ -731,12 +736,93 @@ mod tests {
         assert!(o.get("null").is_some_and(Value::is_null));
         let first = o.get("first").and_then(Value::as_object).expect("first");
         assert_eq!(first.get("fUniqueID").and_then(Value::as_i64), Some(7));
-        assert_eq!(o.get("again"), o.get("first"));
+        // The second pointer to it: a reference to its id.
+        let again = o
+            .get("again")
+            .and_then(Value::as_object_ref)
+            .expect("a reference");
+        assert_eq!(Some(again.id()), first.id());
         assert_eq!(o.get("bytes"), Some(&Value::Array(Scalars::U8(vec![9, 8]))));
         assert_eq!(o.get("array"), Some(&Value::Array(Scalars::I16(vec![5]))));
         assert_eq!(o.get("text").and_then(Value::as_str), Some("hi"));
         assert_eq!(o.get("value"), Some(&Value::I32(3)));
         assert_eq!((left, diagnostics), (0, 1));
+    }
+
+    /// An object a decoder reads as another value (a list) is no object to
+    /// point to: a pointer to it from inside it, or to the key's object
+    /// read so, is null and said, not a reference to no object.
+    #[test]
+    fn pointers_to_objects_read_as_other_values_are_null() {
+        let s = Decoders::new().register("Holder", |r| Ok(Value::List(vec![r.read_pointer()?])));
+        // Behind a pointer: the holder's tag is at 0, its map position 2.
+        let mut object = 0xFFFF_FFFF_u32.to_be_bytes().to_vec();
+        object.extend_from_slice(b"Holder\0");
+        object.extend_from_slice(&2_u32.to_be_bytes());
+        let bytes = counted(&object);
+        let none = none();
+        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).decoders(&s);
+        let v = d.object_any(&mut RBuffer::new(&bytes, 0)).expect("read");
+        assert_eq!(v, Value::List(vec![Value::Null]));
+        assert_eq!(d.into_diagnostics().len(), 1);
+        // The key's object, at 1.
+        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).decoders(&s);
+        let v = d
+            .own_whole(&mut RBuffer::new(&1_u32.to_be_bytes(), 0), "Holder")
+            .expect("read");
+        assert_eq!(v, Value::List(vec![Value::Null]));
+        assert_eq!(d.into_diagnostics().len(), 1);
+    }
+
+    /// A `TNamed` named `a`, behind a new class tag, of a byte count at 0.
+    fn tagged_named() -> Vec<u8> {
+        let mut object = 0xFFFF_FFFF_u32.to_be_bytes().to_vec();
+        object.extend_from_slice(b"TNamed\0");
+        let mut body = vec![0, 1]; // TNamed version
+        body.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 0]); // TObject
+        body.extend_from_slice(&[1, b'a', 0]); // fName, fTitle
+        object.extend(counted(&body));
+        counted(&object)
+    }
+
+    /// An object a decoder reads behind a pointer and leaves out of what
+    /// it returns names nothing: a pointer to it, its second, is null and
+    /// said, not a reference to no object.
+    #[test]
+    fn objects_a_decoder_leaves_out_are_forgotten() {
+        let s = Decoders::new().register("Holder", |r| {
+            let _first = r.read_pointer()?;
+            Ok(Value::List(vec![r.read_pointer()?]))
+        });
+        // The `TNamed`'s byte count at 0: it is referred to as 2.
+        let mut bytes = tagged_named();
+        bytes.extend_from_slice(&2_u32.to_be_bytes());
+        let (v, left, diagnostics) = read(&s, &none(), OnMismatch::Fail, &bytes, "Holder");
+        assert_eq!(v.expect("read"), Value::List(vec![Value::Null]));
+        assert_eq!((left, diagnostics), (0, 1));
+    }
+
+    /// A member a decoder fails to read, after it read an object behind a
+    /// pointer, is kept as its bytes: the object is forgotten, and a later
+    /// pointer to it is null, said so.
+    #[test]
+    fn objects_inside_members_kept_are_forgotten() {
+        let el = StreamerElement::new_streamed("p", "Holder");
+        let s = Decoders::new().register("Holder", |r| {
+            r.read_pointer()?;
+            Err(Error::unsupported("no"))
+        });
+        // The member's header, then the `TNamed`: its byte count at 6,
+        // referred to as 8.
+        let mut bytes = framed(1, &tagged_named());
+        bytes.extend_from_slice(&8_u32.to_be_bytes());
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let mut r = RBuffer::new(&bytes, 0);
+        let kept = d.member(&mut r, &el).expect("kept");
+        assert!(matches!(kept, Value::Opaque { .. }), "{kept:?}");
+        assert_eq!(d.object_any(&mut r).expect("null"), Value::Null);
+        assert_eq!(r.remaining(), 0);
     }
 
     // ---- The built-in decoders, from their documented layouts ------------

@@ -4,6 +4,7 @@
 //! rewrite such objects: extension, merging. Reading checks each member
 //! (`Branch::from_dyn`).
 
+use crate::ObjectIndex;
 use crate::core::error::{Error, Result};
 use crate::streamer::{DynObject, Value};
 use crate::write::BasketRecord;
@@ -56,12 +57,24 @@ pub(crate) fn items<'o>(o: &'o DynObject, member: &str) -> &'o [Value] {
         .unwrap_or_default()
 }
 
-/// The objects among them.
+/// The objects among them, where they are first: a tree's and a branch's
+/// `fBranches` hold their branches so (a branch is referred to from inside
+/// it only, by `fBranchCount`).
 pub(crate) fn objects<'o>(
     o: &'o DynObject,
     member: &str,
 ) -> impl Iterator<Item = &'o DynObject> + use<'o> {
     items(o, member).iter().filter_map(Value::as_object)
+}
+
+/// The objects among them, those referred to included (a leaf counting
+/// another's length, read first in that leaf's `fLeafCount`).
+pub(crate) fn resolved<'o>(
+    o: &'o DynObject,
+    member: &str,
+    index: &ObjectIndex<'o>,
+) -> impl Iterator<Item = &'o DynObject> {
+    items(o, member).iter().filter_map(|v| index.resolve(v))
 }
 
 /// A `TObjArray`.
