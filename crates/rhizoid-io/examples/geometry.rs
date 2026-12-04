@@ -10,7 +10,10 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::objects::Named;
-use rhizoid_io::{DynObject, File, ObjectIndex, Root};
+use rhizoid_io::{DynObject, File, ObjectIndex, Result, Root};
+
+/// Written by ROOT (`tests/cross/root_geometry.C`).
+const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_geometry.root");
 
 /// A typed model of the geometry: its top volume, its nodes, and the
 /// volume each is in.
@@ -41,7 +44,7 @@ struct Nodes {
 #[root(class = "TGeoNodeMatrix")]
 struct Node {
     #[root(base)]
-    node: GeoNode,
+    base: GeoNode,
 }
 
 #[derive(Root, Debug)]
@@ -53,6 +56,8 @@ struct GeoNode {
     mother: Option<Mother>,
 }
 
+/// The volume a node is in: `TGeoVolume` again, by its name alone, so that
+/// `Volume` does not hold itself.
 #[derive(Root, Debug)]
 #[root(class = "TGeoVolume")]
 struct Mother {
@@ -61,26 +66,25 @@ struct Mother {
 }
 
 /// Prints the nodes in `volume`, and theirs, each with its volume.
-fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> rhizoid_io::Result<()> {
+fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()> {
     for node in index.items(volume, "fNodes")? {
         let placed = index.follow(node, "fVolume")?;
         let mother = index.follow(node, "fMother")?;
         println!(
-            "{:depth$}{} in {}: volume {} #{}",
+            "{:depth$}{} in {}: volume {}{}",
             "",
             node.str("fName")?,
             mother.str("fName")?,
             placed.str("fName")?,
-            placed.id().unwrap_or_default()
+            placed.id().map_or_else(String::new, |id| format!(" #{id}"))
         );
         walk(index, placed, depth + 4)?;
     }
     Ok(())
 }
 
-fn main() -> rhizoid_io::Result<()> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_geometry.root");
-    let file = File::open(path)?;
+fn main() -> Result<()> {
+    let file = File::open(PATH)?;
     let geometry = file.get_dyn("geometry")?;
     let index = geometry.index();
 
@@ -89,21 +93,22 @@ fn main() -> rhizoid_io::Result<()> {
         println!("{}: {}", volume.str("fName")?, shape.class());
     }
 
-    // The tube is placed twice: both nodes name one object, by its id.
+    // Tube_1 and Tube_2 print the same id: one object.
     let top = index.follow(&geometry, "fMasterVolume")?;
     println!("{}:", top.str("fName")?);
     walk(&index, top, 4)?;
 
     // A node points to the volume around it: a copy would hold itself.
-    match geometry.expanded() {
-        Ok(_) => println!("expanded"),
-        Err(e) => println!("expanded: {e}"),
-    }
+    let e = geometry.expanded().expect_err("a cycle");
+    println!("expanded() refuses it: {e}");
     // A typed model holds copies, and such a pointer as null.
     let typed: Geometry = file.get("geometry")?;
     for node in &typed.top.nodes.items {
-        let mother = node.node.mother.as_ref().map(|m| m.named.name());
-        println!("typed: {} in {mother:?}", node.node.named.name());
+        let mother = node.base.mother.as_ref().map(|m| m.named.name());
+        println!(
+            "typed: {} in {mother:?} (null: the world holds the node)",
+            node.base.named.name()
+        );
     }
     Ok(())
 }

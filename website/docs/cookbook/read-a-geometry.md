@@ -49,6 +49,7 @@ assert!(geometry.expanded().is_err());
 ```
 
 `expanded()` refuses the cycle; a typed model read with `File::get` holds such
-a pointer as null. Written back with `put`, the geometry is the bytes ROOT
-wrote. `crates/rhizoid-io/examples/geometry.rs` does the same, and reads a typed
-model of it too.
+a pointer as null. The `DynObject`, written back with `put`, is the bytes ROOT
+wrote.
+[`examples/geometry.rs`](https://github.com/mathieuouillon/rhizoid/blob/main/crates/rhizoid-io/examples/geometry.rs)
+does the same, and reads a typed model of it too.

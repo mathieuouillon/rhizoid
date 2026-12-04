@@ -33,15 +33,20 @@ fn main() -> rhizoid_io::Result<()> {
     let x = file.get_dyn("x")?;
     println!("RooRealVar x = {} ± {}", x.f64("_value")?, x.f64("_error")?);
 
-    // `CsBase::Streamer` writes `fB` alone: no header, no version. The
-    // file describes a header, then `fB`, so read so it is not right.
+    // `CsBase::Streamer` writes `fB` alone: no header, no version. The file
+    // describes a header, then `fB`: read that way, the bytes are an error
+    // or wrong values.
     let tree = file.tree("t")?;
     match tree.column::<Value>("base").and_then(|c| c.read(..)) {
-        Ok(values) => println!("as described: {values:?}"),
+        Ok(values) => {
+            let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+            println!("as described: {}", values.join(", "));
+        }
         Err(e) => println!("as described: {e}"),
     }
 
-    // A decoder reads what the streamer wrote.
+    // A decoder reads what the streamer wrote. Decoders are given when the
+    // file is opened; the built-in ones stay.
     let decoders = Decoders::new().register("CsBase", |r| {
         let base = DynObject::new("CsBase").with("fB", r.read_i32()?);
         Ok(Value::Object(Box::new(base)))
@@ -49,12 +54,13 @@ fn main() -> rhizoid_io::Result<()> {
     let file = ReadOptions::new().decoders(decoders).open(PATH)?;
     let tree = file.tree("t")?;
     for (entry, value) in tree.column::<Value>("base")?.read(..)?.iter().enumerate() {
-        if let Some(base) = value.as_object() {
-            println!(
+        match value.as_object() {
+            Some(base) => println!(
                 "entry {entry}: {} fB = {}",
                 base.class(),
                 base.member("fB")?
-            );
+            ),
+            None => println!("entry {entry}: {value}"),
         }
     }
     Ok(())

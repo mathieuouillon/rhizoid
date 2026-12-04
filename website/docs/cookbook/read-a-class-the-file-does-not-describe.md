@@ -38,4 +38,6 @@ println!("{} {}", canvas.class(), canvas.str("fTitle")?);
 ```
 
 Without the decoder, the branch reads as the description says (a header, then
-`fB`), and fails. `crates/rhizoid-io/examples/decoder.rs` shows both.
+`fB`), and does not read what the streamer wrote (an error, or wrong numbers).
+[`examples/decoder.rs`](https://github.com/mathieuouillon/rhizoid/blob/main/crates/rhizoid-io/examples/decoder.rs)
+shows both.
