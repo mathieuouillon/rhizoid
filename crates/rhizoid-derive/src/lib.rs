@@ -162,8 +162,10 @@ struct Container {
 /// (`Default` when what is read does not have it: a branch, a field or a
 /// member of other versions); `skip` (not stored; `Default` when read).
 ///
-/// A field is read from the member of its name in the class, or else in
-/// its bases, at any depth; it is written as a member of the class.
+/// A field is read from the member of its name in the class, then in each
+/// base in turn, its own members before its bases; the first found is read
+/// (a derived class's member hides a base's, as in C++). It is written as a
+/// member of the class.
 #[proc_macro_derive(Root, attributes(root))]
 pub fn derive_root(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -465,7 +467,7 @@ fn structure(
             to_dyn.push(quote!(_p::push_base(&mut o, #value);));
             from_dyn.push(quote!(#fi: _p::base::<#ty>(object)?,));
         } else {
-            to_dyn.push(quote!(o.set(#name, #value);));
+            to_dyn.push(quote!(_p::push_member(&mut o, #name, #value);));
             from_dyn.push(if f.default {
                 quote_spanned!(ty.span()=> #fi: _p::member_or::<#ty>(
                     object, &[#(#stored_as),*], ::core::default::Default::default,
@@ -494,6 +496,7 @@ fn structure(
         },));
     }
     let len = &lens[0];
+    let bases = base_reads.len();
     let bounds = bounds(
         fields
             .iter()
@@ -551,6 +554,7 @@ fn structure(
                     };
                     let len = fields.len();
                     let mut out = _p::Vec::with_capacity(len);
+                    fields.bases(#bases);
                     #(#reads)*
                     #(#base_reads)*
                     while out.len() < len {
