@@ -98,6 +98,10 @@ name = "user_class"
 required-features = ["derive"]
 
 [[example]]
+name = "geometry"
+required-features = ["derive"]
+
+[[example]]
 name = "update"
 required-features = ["derive"]
 
