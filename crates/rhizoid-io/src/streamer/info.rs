@@ -1628,6 +1628,20 @@ impl StreamerSet {
         })
     }
 
+    /// The versions `class` is described at, in order.
+    pub(crate) fn versions(&self, class: &str) -> Vec<i32> {
+        let mut out: Vec<i32> = self
+            .indices(class)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| self.infos.get(i))
+            .map(|info| info.class_version())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Whether `name` is an enum, as the descriptions use it, and not a
     /// class they describe.
     pub(crate) fn is_enum(&self, name: &str) -> bool {

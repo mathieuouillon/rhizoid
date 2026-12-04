@@ -28,6 +28,8 @@ benchmarks.
 - **ROOT:** set `RHIZOID_ROOT=root` with ROOT 6.26 or later on the `PATH`.
 - **The corpus:** `python tests/cross/fetch_corpus.py corpus` (~44 MB), then
   `RHIZOID_CORPUS=corpus`.
+  With `--all`, every scikit-hep-testdata file (~330 MB), for
+  `examples/measure.rs` (see `website/docs/testing/running.md`).
 
 On Windows, `tools/wsl-setup.sh` installs everything (ROOT included) in
 WSL, and `tools/wsl-check.sh` runs every check there, the corpus tests

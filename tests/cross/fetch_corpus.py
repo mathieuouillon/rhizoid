@@ -4,18 +4,23 @@ TTree and RNTuple files, about 48 MB, capped at 56 MB; and, in DIR/streamers,
 the files of classes with hand-written streamers that
 `tests/custom_streamers.rs` reads (KM3NeT, RooFit, TTime, TMatrixTSym; about
 2 MB), which uproot does not read whole.
-Usage: python fetch_corpus.py DIR
+Usage: python fetch_corpus.py DIR [--all]
+With --all, every .root file it knows (some 225, about 330 MB), uncapped and
+all in DIR (no DIR/streamers): the nightly `measure` job reads all of them
+(examples/measure.rs).
 Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
 (and --test rntuple, --test custom_streamers).
 """
 
 import os
+import shutil
 import sys
 
 import skhep_testdata
 
 out = sys.argv[1]
 cap = 56 * 1024 * 1024
+every = "--all" in sys.argv[2:]
 names = [
     "uproot-HZZ.root",
     "uproot-Zmumu.root",
@@ -89,6 +94,9 @@ names = [
     "test_stl_containers_rntuple_v1-0-0-0.root",
     "uproot-physlite-rntuple_v1-0-0-0.root",
 ]
+if every:
+    names = sorted(n for n in skhep_testdata.known_files if n.endswith(".root"))
+    cap = float("inf")
 os.makedirs(out, exist_ok=True)
 total = 0
 for name in names:
@@ -100,6 +108,10 @@ for name in names:
     except Exception as e:  # noqa: BLE001
         print("failed", name, e)
         continue
+    # A file the package ships is not in the cache: copied there.
+    if os.path.dirname(os.path.abspath(path)) != os.path.abspath(out):
+        shutil.copyfile(path, os.path.join(out, name))
+        path = os.path.join(out, name)
     size = os.path.getsize(path)
     total += size
     print(f"{size:>10}  {name}")
@@ -108,6 +120,9 @@ for name in names:
         total -= size
         print("removed (over cap)", name)
 print("total", total)
+# Every file is in DIR already: none again in DIR/streamers.
+if every:
+    sys.exit(0)
 
 streamers = os.path.join(out, "streamers")
 os.makedirs(streamers, exist_ok=True)
