@@ -222,8 +222,10 @@ impl Error {
     pub(crate) fn with_context(mut self, context: Context) -> Self {
         // Nothing is named twice: a path says the directories it is in.
         let says = |c: &Context| match (c, &context) {
-            // What another one was read into, or written from.
-            (Context::File(_), Context::File(_)) => true,
+            // One file: what another one was read into, or written from.
+            // One column: the innermost, which is the one that failed, and
+            // names the branches it is in.
+            (Context::File(_), Context::File(_)) | (Context::Column(_), Context::Column(_)) => true,
             (Context::Key(path), Context::Key(dir)) => path
                 .strip_prefix(dir.as_str())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
@@ -445,6 +447,20 @@ mod tests {
             "expected a number, found a string (in member fN of Hit, in column `hits`)"
         );
         assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    }
+
+    /// A column is named once: the innermost, which names the branches it is
+    /// in, is kept, and the ones around it add nothing.
+    #[test]
+    fn a_column_is_named_once() {
+        let e = Error::malformed("bad basket")
+            .with_context(Context::Column("jets/pt".into()))
+            .with_context(Context::Column("jets".into()))
+            .with_context(Context::Key("events".into()));
+        assert_eq!(
+            e.to_string(),
+            "bad basket (in column `jets/pt`, in key `events`)"
+        );
     }
 
     /// A second error is said after the first, which keeps its kind, its
