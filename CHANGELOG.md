@@ -62,6 +62,10 @@ All notable changes, per release.
   `DynObject::{id, set_id, with_id, index, expanded, with_canonical_ids}`;
   `Value::{index, expanded, as_object_ref, with_canonical_ids}`; `From<ObjectRef>`
   for `Value`.
+- Example programs `decoder` (a decoder of your own, and the built-in
+  ones) and `geometry` (a `TGeoManager`'s volumes and nodes, through
+  references), and the cookbook pages "Read a geometry" and "Read a class
+  the file does not describe".
 
 ### Changed
 

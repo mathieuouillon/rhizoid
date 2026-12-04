@@ -40,7 +40,7 @@ jobs:
       - run: cp -r target/doc website/build/api
       - name: Run the example programs
         run: |
-          for e in events histogram user_class update inspect parallel stream; do
+          for e in events histogram user_class update inspect parallel stream decoder geometry; do
             echo "== $e"
             cargo run -q -p rhizoid-io --all-features --example "$e"
           done

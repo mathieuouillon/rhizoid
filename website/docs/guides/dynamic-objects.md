@@ -227,7 +227,8 @@ describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
 documents, and of KM3NeT's DAQ classes, with and without their namespace
 (`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
 `JDAQSummaryFrame`). `THashTable`, `TOrdCollection` and `TSortedList` read as
-the collections they stream as.
+the collections they stream as. `TDatime`, `TBits` and `TMatrixTSym` are read
+by rhizoid's own decoding, not by `Decoders`: no decoder is needed for them.
 
 Objects a decoder read cannot be written, nor objects that hold one: what
 rhizoid would write is the file's description of their class, which is not what
@@ -276,7 +277,7 @@ node points to the volume it is in, a `TPieSlice` to its `TPie`. An
 use rhizoid_io::File;
 
 let file = File::open("geometry.root")?;
-let geometry = file.get_dyn("Geometry")?;
+let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;
 for node in index.items(top, "fNodes")? {
