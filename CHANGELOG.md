@@ -4,6 +4,23 @@ All notable changes, per release.
 
 ## Unreleased
 
+### Breaking
+
+- **A writer dropped before `finish` writes nothing.** A `TreeWriter`,
+  `RNTupleWriter` or `ColumnWriter` dropped unfinished was finished when the
+  file closed, out of sight. Now the file's `finish` fails (`InvalidInput`),
+  naming each such writer: "the writer of `events` was dropped before
+  `finish` …". An update is then not committed; a new file is completed
+  without them, so that the rest reads. Their names stay taken, and the error
+  for one says so. Call `finish` on every writer. The writers are
+  `#[must_use]`.
+- **`FileWriter::abort`** ends an update without committing it, and returns
+  the error when it cannot be undone (the copy of a `copy_on_write` update
+  not removed, or the file not truncated). Dropping an uncommitted update
+  still undoes it, as a last resort that cannot report an error. `update`
+  and `scope` call `abort` when their closure fails, and so does a commit
+  that fails.
+
 ### Added
 
 - `streamer::Decoders`, `ReadOptions::decoders` and `ObjectReader`:
@@ -275,7 +292,7 @@ member they are of, and some are of other kinds (see Changed).
   one tree, and a struct with other members than ROOT wrote a class with. An
   `RNTuple` describes its fields itself, and may have them.
 - A name is taken from when its writer is opened to when it is finished, or
-  when the file closes if it is dropped: `put`, `mkdir`, `remove` and another
+  for good if the writer is dropped: `put`, `mkdir`, `remove` and another
   writer are refused. Removing a tree or an `RNTuple` that a writer was
   extending destroyed it, and a second writer of a tree lost the entries of
   one of them.

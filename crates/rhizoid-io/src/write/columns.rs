@@ -21,6 +21,11 @@ use crate::tree::write::{Target, TreeOptions, TreeState};
 /// lists, records and variants of anything, where the file has a field or
 /// a branch for them.
 ///
+/// The tree or `RNTuple` is complete once [`finish`](Self::finish)
+/// returns. A writer dropped before `finish` writes nothing more: it is not
+/// in the file, its name stays taken, and finishing the file fails with an
+/// error naming it.
+///
 /// ```
 /// use rhizoid_io::columnar::{Batch, Column, FieldType};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-columns-{}", std::process::id()));
@@ -45,6 +50,7 @@ use crate::tree::write::{Target, TreeOptions, TreeState};
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
+#[must_use = "a writer must be finished with `finish()`: dropped before, it writes nothing, and finishing the file fails"]
 pub struct ColumnWriter<'a> {
     state: Option<State>,
     target: Target<'a>,
@@ -349,18 +355,15 @@ impl<'a> ColumnWriter<'a> {
 
 impl Drop for ColumnWriter<'_> {
     fn drop(&mut self) {
-        // No I/O here: the file finishes it when it closes, with the
-        // entries still buffered.
-        let Some(mut state) = self.state.take() else {
-            return;
-        };
-        state.keep(core::mem::take(&mut self.buffered));
-        let _ = self.target.with(|f| {
-            match state {
-                State::Tree(s) => f.defer_tree(s),
-                State::NTuple(s) => f.defer_ntuple(s),
-            }
-            Ok(())
-        });
+        // No I/O, and nothing it buffered is written: the file only notes
+        // the name, so that it refuses to close. A writer cannot outlive
+        // its file, so `with` finds it open.
+        if let Some(state) = self.state.take() {
+            let (dir, name) = state.place();
+            let _ = self.target.with(|f| {
+                f.writer_dropped(dir, name);
+                Ok(())
+            });
+        }
     }
 }

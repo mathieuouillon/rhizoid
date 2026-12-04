@@ -172,7 +172,7 @@ fn clusters_and_pages_split_by_size() {
 }
 
 #[test]
-fn tuples_name_their_fields_and_dropped_writers_finish() {
+fn tuples_name_their_fields() {
     let path = out("tuples.root");
     let f = FileWriter::create(&path).expect("create");
     {
@@ -184,7 +184,7 @@ fn tuples_name_their_fields_and_dropped_writers_finish() {
             .expect("rntuple");
         w.fill(&(1, vec![0.5], "a".to_owned())).expect("fill");
         w.fill(&(2, vec![], "bb".to_owned())).expect("fill");
-        // Dropped unfinished: finished when the file closes.
+        w.finish().expect("finish");
     }
     f.finish().expect("close");
     let ntuple = File::open(&path)
@@ -1164,4 +1164,30 @@ void root_precision(const char *p, const char *theirs) {
         .map(Result::unwrap)
         .collect();
     assert_eq!(root_wrote, ours, "ROOT's encoding differs from ours");
+}
+
+/// An `RNTuple` writer dropped before `finish` writes nothing, and the
+/// file's `finish` says so.
+#[test]
+fn dropped_writers_write_nothing() {
+    let path = out("dropped.root");
+    let f = FileWriter::create(&path).expect("create");
+    let mut w = f.rntuple::<Every>("n").expect("rntuple");
+    w.fill(row(1)).expect("fill");
+    drop(w);
+    let e = f.rntuple::<Every>("n").map(drop).expect_err("taken");
+    assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+    assert!(
+        e.to_string()
+            .starts_with("the writer of `n` was dropped before `finish`"),
+        "{e}"
+    );
+    let e = f.finish().expect_err("writer dropped");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert_eq!(
+        e.to_string(),
+        "the writer of `n` was dropped before `finish`, so what was written there is not in \
+         the file; call `finish` on it before finishing the file"
+    );
+    assert!(!File::open(&path).expect("open").contains("n"));
 }

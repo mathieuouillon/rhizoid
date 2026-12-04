@@ -699,8 +699,8 @@ pub(crate) struct TreeState {
     branches: Vec<BranchState>,
     /// Fields whose counter is shared; their lengths must agree.
     groups: Vec<Vec<usize>>,
-    /// A last cluster handed over by a writer that was dropped, written
-    /// when the file finishes the tree.
+    /// A last cluster handed over by the writer's `finish`, written with
+    /// the tree.
     kept: Option<Vec<Column>>,
     entries: u64,
     /// The cluster size, once set or reached.
@@ -999,8 +999,8 @@ impl TreeState {
         first_reaching(n, self.options.cluster_bytes, bytes)
     }
 
-    /// Keeps a last cluster to write when the tree is finished: what a
-    /// writer that is dropped hands over, where no I/O is done.
+    /// Keeps a last cluster to write when the tree is finished: what its
+    /// writer has buffered.
     pub(crate) fn keep(&mut self, columns: Vec<Column>) {
         // A column writer that was given nothing has no columns at all.
         self.kept = (!columns.is_empty()).then_some(columns);
@@ -1030,11 +1030,6 @@ impl TreeState {
     /// Its directory and its name.
     pub(crate) fn place(&self) -> (usize, &str) {
         (self.dir, &self.name)
-    }
-
-    /// Whether it is the tree of a name, in a directory.
-    pub(crate) fn is(&self, dir: usize, name: &str) -> bool {
-        self.dir == dir && self.name == name
     }
 
     /// Refuses to go on after a cluster that was not written.
@@ -1568,8 +1563,9 @@ fn existing_tree(
 /// [`DirWriter::tree`](crate::DirWriter::tree).
 ///
 /// Rows are buffered and written a cluster at a time. The tree is complete
-/// once [`finish`](Self::finish) returns; a writer dropped unfinished is
-/// finished when its file closes (where errors are reported).
+/// once [`finish`](Self::finish) returns. A writer dropped before `finish`
+/// writes nothing more: the tree is not in the file, its name stays taken,
+/// and finishing the file fails with an error naming it.
 ///
 /// A `String` field is written whole, as a `TLeafC`. ROOT reads a `TLeafC`
 /// as a C string, so it stops at a string's first NUL byte; rhizoid and
@@ -1597,6 +1593,7 @@ fn existing_tree(
 /// assert_eq!(tree.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
+#[must_use = "a writer must be finished with `finish()`: dropped before, it writes nothing, and finishing the file fails"]
 pub struct TreeWriter<'a, R: Row> {
     state: Option<TreeState>,
     target: Target<'a>,
@@ -1791,12 +1788,13 @@ impl<'a, R: Row> TreeWriter<'a, R> {
 
 impl<R: Row> Drop for TreeWriter<'_, R> {
     fn drop(&mut self) {
-        if let Some(mut state) = self.state.take() {
-            // No I/O here: the file finishes it when it closes, with the
-            // rows still buffered.
-            state.keep(field_columns(self.rows.take()));
+        // No I/O, and nothing it buffered is written: the file only notes
+        // the name, so that it refuses to close. A writer cannot outlive
+        // its file, so `with` finds it open.
+        if let Some(state) = self.state.take() {
+            let (dir, name) = state.place();
             let _ = self.target.with(|f| {
-                f.defer_tree(state);
+                f.writer_dropped(dir, name);
                 Ok(())
             });
         }

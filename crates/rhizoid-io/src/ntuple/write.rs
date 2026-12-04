@@ -558,8 +558,8 @@ pub(crate) struct NTupleState {
     columns: Vec<ColumnSpec>,
     /// The tree of each top-level field: what fills its columns.
     nodes: Vec<schema::Node>,
-    /// A last cluster handed over by a writer that was dropped, written
-    /// when the file finishes the `RNTuple`.
+    /// A last cluster handed over by the writer's `finish`, written with
+    /// the `RNTuple`.
     kept: Option<Vec<Column>>,
     entries: u64,
     cluster_start: u64,
@@ -754,7 +754,7 @@ impl NTupleState {
     }
 
     /// Keeps a last cluster to write when the `RNTuple` is finished: what
-    /// a writer that is dropped hands over, where no I/O is done.
+    /// its writer has buffered.
     pub(crate) fn keep(&mut self, columns: Vec<Column>) {
         // A column writer that was given nothing has no columns at all.
         self.kept = (!columns.is_empty()).then_some(columns);
@@ -897,11 +897,6 @@ impl NTupleState {
     /// Its directory and its name.
     pub(crate) fn place(&self) -> (usize, &str) {
         (self.dir, &self.name)
-    }
-
-    /// Whether it is the `RNTuple` of a name, in a directory.
-    pub(crate) fn is(&self, dir: usize, name: &str) -> bool {
-        self.dir == dir && self.name == name
     }
 
     /// Refuses to go on after a cluster that was not written.
@@ -1204,8 +1199,9 @@ fn anchor(header: Written, footer: Written, max_key_size: u64) -> Vec<u8> {
 ///
 /// Entries are buffered and written a cluster at a time; with the `rayon`
 /// feature, a cluster's pages are compressed in parallel. The `RNTuple` is
-/// complete once [`finish`](Self::finish) returns; a writer dropped
-/// unfinished is finished when its file closes.
+/// complete once [`finish`](Self::finish) returns. A writer dropped before
+/// `finish` writes nothing more: the `RNTuple` is not in the file, its name
+/// stays taken, and finishing the file fails with an error naming it.
 ///
 /// ```
 /// #[derive(rhizoid_io::Root)]
@@ -1229,6 +1225,7 @@ fn anchor(header: Written, footer: Written, max_key_size: u64) -> Vec<u8> {
 /// assert_eq!(ntuple.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
+#[must_use = "a writer must be finished with `finish()`: dropped before, it writes nothing, and finishing the file fails"]
 pub struct RNTupleWriter<'a, R: Row> {
     state: Option<NTupleState>,
     target: Target<'a>,
@@ -1331,12 +1328,13 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
 
 impl<R: Row> Drop for RNTupleWriter<'_, R> {
     fn drop(&mut self) {
-        if let Some(mut state) = self.state.take() {
-            // No I/O here: the file finishes it when it closes, with the
-            // entries still buffered.
-            state.keep(field_columns(self.rows.take()));
+        // No I/O, and nothing it buffered is written: the file only notes
+        // the name, so that it refuses to close. A writer cannot outlive
+        // its file, so `with` finds it open.
+        if let Some(state) = self.state.take() {
+            let (dir, name) = state.place();
             let _ = self.target.with(|f| {
-                f.defer_ntuple(state);
+                f.writer_dropped(dir, name);
                 Ok(())
             });
         }

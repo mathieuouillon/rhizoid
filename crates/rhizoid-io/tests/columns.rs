@@ -451,3 +451,30 @@ fn types_nested_too_deep_are_refused() {
     assert!(matches!(read, Column::Jagged { values: Scalars::I32(v), .. } if v == [7, 8]));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A column writer dropped before `finish` writes nothing: neither its tree
+/// nor its `RNTuple` is in the file, and the file's `finish` names both.
+#[test]
+fn dropped_column_writers_write_nothing() {
+    let dir = dir("dropped");
+    let path = dir.join("f.root");
+    let fields = [("x", FieldType::of::<i32>())];
+    let e = rhizoid_io::create(&path, |f| {
+        for mut w in [
+            f.tree_columns("t", &fields)?,
+            f.rntuple_columns("n", &fields)?,
+        ] {
+            w.write_columns(&[&Column::from(vec![1, 2, 3])])?;
+        }
+        f.tree_columns("kept", &fields)?.finish()
+    })
+    .expect_err("writers dropped");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert_eq!(
+        e.to_string(),
+        "the writers of `t`, `n` were dropped before `finish`, so what was written there is \
+         not in the file; call `finish` on them before finishing the file"
+    );
+    let file = File::open(&path).expect("open");
+    assert!(!file.contains("t") && !file.contains("n") && file.contains("kept"));
+}

@@ -181,11 +181,57 @@ fn a_failed_update_changes_nothing() {
     let after = std::fs::read(&path).expect("read");
     assert_eq!(after, original);
     assert_eq!(dump(&path), before);
-    // Dropping an uncommitted FileWriter does the same.
+    // `abort` does the same, and says if it cannot.
+    let w = FileWriter::update(&path).expect("open");
+    w.put("y", &Named::new("y", "aborted")).expect("put");
+    w.abort().expect("abort");
+    assert_eq!(std::fs::read(&path).expect("read"), original);
+    // Dropping an uncommitted FileWriter does too, as a last resort.
     let w = FileWriter::update(&path).expect("open");
     w.put("y", &Named::new("y", "dropped")).expect("put");
     drop(w);
     assert_eq!(dump(&path), before);
+}
+
+/// `abort` removes the copy of a `copy_on_write` update, and reports it
+/// when that fails, naming the copy.
+#[test]
+fn abort_removes_the_copy_and_says_when_it_cannot() {
+    let path = copy_of("root_dirs.root", "abort_cow.root");
+    let copy = path.with_file_name(".abort_cow.root.rhizoid-update");
+    let before = dump(&path);
+    let options = UpdateOptions::default().copy_on_write(true);
+    let w = options.update(&path).expect("open");
+    w.put("x", &Named::new("x", "aborted")).expect("put");
+    assert!(copy.exists());
+    w.abort().expect("abort");
+    assert!(!copy.exists());
+    assert_eq!(dump(&path), before);
+
+    let w = options.update(&path).expect("open");
+    std::fs::remove_file(&copy).expect("remove the copy");
+    let e = w.abort().expect_err("no copy to remove");
+    assert_eq!(e.kind(), ErrorKind::Io);
+    assert!(
+        e.to_string().starts_with(&format!(
+            "cannot remove the update's copy `{}`: ",
+            copy.display()
+        )),
+        "{e}"
+    );
+    assert_eq!(dump(&path), before);
+}
+
+/// `abort` of a new file leaves it as written, unfinished.
+#[test]
+fn abort_leaves_a_new_file_unfinished() {
+    let path = out("abort_new.root");
+    let w = FileWriter::create(&path).expect("create");
+    w.put("x", &Named::new("x", "t")).expect("put");
+    w.abort().expect("abort");
+    let file = File::open(&path).expect("open");
+    assert!(!file.diagnostics().is_empty(), "not closed, recovered");
+    assert!(file.contains("x"));
 }
 
 #[test]

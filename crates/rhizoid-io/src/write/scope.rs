@@ -25,11 +25,14 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// side by side; their writers borrow the file, so none outlives it.
 /// [`finish`](Self::finish) completes the file: it writes what describes
 /// the rest (key lists, class descriptions, the header) and, for an update,
-/// commits it. Trees and `RNTuple`s not finished are finished then.
+/// commits it. Every tree and `RNTuple` writer must be finished first: one
+/// dropped before its `finish` makes the file's `finish` fail.
+/// [`abort`](Self::abort) ends an update without committing it.
 ///
-/// Dropping a `FileWriter` performs no I/O. A new file dropped unfinished
-/// reads as "not closed", which readers (ROOT, and this crate) recover; an
-/// update dropped uncommitted leaves the file as it was.
+/// A new file dropped unfinished performs no I/O, and reads as "not
+/// closed", which readers (ROOT, and this crate) recover. An update dropped
+/// uncommitted is undone as `abort` does, as a last resort: an error doing
+/// so is lost there, where `abort` returns it.
 ///
 /// ```
 /// use rhizoid_io::FileWriter;
@@ -677,21 +680,59 @@ impl FileWriter {
         self.root().rntuple_with(name, options)
     }
 
-    /// Completes the file: finishes the trees and `RNTuple`s left
-    /// unfinished, writes the key lists, the class descriptions and the
-    /// header, and syncs; for an update, commits it.
+    /// Completes the file: writes the key lists, the class descriptions
+    /// and the header, and syncs; for an update, commits it.
     ///
     /// # Errors
     ///
-    /// I/O errors of the sink, and those of the writers finished here. On
-    /// error a new file stays marked "not closed", and an update is not
-    /// committed.
+    /// I/O errors of the sink. On such an error a new file stays marked
+    /// "not closed", and an update is undone, as [`abort`](Self::abort)
+    /// does.
+    ///
+    /// `InvalidInput` naming each tree or `RNTuple` whose writer was
+    /// dropped before its `finish`: an update is then undone, and a new
+    /// file is completed without them, so that the rest reads.
     pub fn finish(self) -> Result<()> {
         self.file
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
             .ok_or_else(|| Error::invalid_input("the file is closed"))?
             .close()
+    }
+
+    /// Ends the writing without completing the file. An update is undone:
+    /// the copy of a [`copy_on_write`](UpdateOptions::copy_on_write)
+    /// update is removed, and a file updated in place gets its size back,
+    /// so it reads as it was. A new file is left as it is, marked "not
+    /// closed".
+    ///
+    /// ```
+    /// use rhizoid_io::FileWriter;
+    /// use rhizoid_io::objects::Named;
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-abort-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("out.root");
+    /// # rhizoid_io::create(&path, |f| f.put("a", &Named::new("a", "")))?;
+    ///
+    /// let file = FileWriter::update(&path)?;
+    /// file.put("b", &Named::new("b", ""))?;
+    /// file.abort()?;
+    ///
+    /// assert!(rhizoid_io::File::open(&path)?.get::<Named>("b").is_err());
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `Io` if the update cannot be undone (the copy removed, or the file
+    /// truncated): the error names the file.
+    pub fn abort(self) -> Result<()> {
+        self.file
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ok_or_else(|| Error::invalid_input("the file is closed"))?
+            .abort()
     }
 
     /// Runs `body` on the file, then finishes it, returning `body`'s
@@ -718,10 +759,14 @@ impl FileWriter {
                 Ok(v)
             }
             Err(e) => {
-                if !self.is_update() {
-                    // The body's error is the one to report.
-                    let _ = self.finish();
-                }
+                // The body's error is the one to report: a new file is
+                // finished so that what was written reads, and an update
+                // is undone.
+                let _ = if self.is_update() {
+                    self.abort()
+                } else {
+                    self.finish()
+                };
                 Err(e)
             }
         }

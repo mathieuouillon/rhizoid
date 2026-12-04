@@ -191,7 +191,7 @@ is what the closure is given, and it can be held as a value: for a writer
 kept in a struct, or one that outlives a function. Its methods take `&self`,
 so several trees are filled side by side. You must call `finish`: a dropped
 `FileWriter` is a file that was not closed (or an update that was not
-committed).
+committed; `abort` says so explicitly, and reports an error undoing it).
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

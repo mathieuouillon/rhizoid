@@ -1029,7 +1029,7 @@ fn errors_say_where() {
     assert!(e.context().any(|c| *c == Context::Column("run".into())));
 
     // Of what is written, too.
-    rhizoid_io::create(dir.0.join("w.root"), |f| {
+    let e = rhizoid_io::create(dir.0.join("w.root"), |f| {
         use rhizoid_io::columnar::{Column, FieldType};
         let fields = [("x", FieldType::of::<i32>())];
         let text = Column::from(vec![String::from("a")]);
@@ -1049,7 +1049,13 @@ fn errors_say_where() {
         assert_eq!(e.to_string().matches("d/t").count(), 1, "{e}");
         Ok::<_, rhizoid_io::Error>(())
     })
-    .expect("create");
+    .expect_err("the writers were dropped");
+    assert_eq!(e.object_path(), Some("d/t"), "{e}");
+    assert!(
+        e.to_string()
+            .starts_with("the writers of `d/t`, `d/n` were dropped"),
+        "{e}"
+    );
 
     let missing = dir.0.join("none.root");
     let e = File::open(&missing).expect_err("no file");

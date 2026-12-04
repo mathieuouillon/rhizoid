@@ -479,8 +479,7 @@ fn writers_share_their_file() {
     assert_eq!((a.len(), b.len()), (3, 3));
     assert!(!a.is_empty());
     a.finish().expect("a");
-    // `b` is finished with the file.
-    drop(b);
+    b.finish().expect("b");
     file.finish().expect("finish");
 
     let file = File::open(&path).expect("open");

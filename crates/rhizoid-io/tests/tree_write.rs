@@ -340,7 +340,7 @@ fn tuples_name_their_branches() {
             .expect("tree");
         t.fill(&(1, vec![0.5], "a".to_owned())).expect("fill");
         t.fill(&(2, vec![], "bb".to_owned())).expect("fill");
-        // Dropped unfinished: finished when the file closes.
+        t.finish().expect("finish");
     }
     f.finish().expect("close");
     let tree = File::open(&path).expect("open").tree("t").expect("tree");
@@ -913,33 +913,92 @@ fn counters_are_not_other_fields() {
 }
 
 /// A name being written is refused, and said to be dropped only when its
-/// own writer was.
+/// own writer was. A writer dropped before `finish` writes nothing: the
+/// file's `finish` fails, naming it, and the rest of the file reads.
 #[test]
 fn names_being_written_say_whose_writer_was_dropped() {
     let path = out("dropped.root");
-    rhizoid_io::create(&path, |f| {
-        let t = f.tree::<One>("t")?;
+    let e = rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<One>("t")?;
+        t.fill(&One { x: 1 })?;
         drop(f.tree::<One>("u")?);
         let e = f.tree::<One>("t").map(drop).expect_err("being written");
-        assert!(!e.to_string().contains("dropped"), "{e}");
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(e.to_string(), "`t` is being written in this session");
         drop(t);
         let e = f.tree::<One>("t").map(drop).expect_err("being written");
-        assert!(e.to_string().contains("dropped"), "{e}");
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(
+            e.to_string(),
+            "the writer of `t` was dropped before `finish`: nothing it wrote is in the file, \
+             and finishing the file fails; call `finish` on a writer when it is done"
+        );
         let d = f.mkdir("d")?;
-        let e = d.tree::<One>("u").map(drop);
-        assert!(e.is_ok(), "{e:?}");
+        let mut u = d.tree::<One>("u")?;
+        u.fill(&One { x: 2 })?;
+        u.finish()?;
         // And of RNTuples.
-        let n = f.rntuple::<One>("n")?;
+        let mut n = f.rntuple::<One>("n")?;
+        n.fill(&One { x: 3 })?;
         drop(f.rntuple::<One>("m")?);
         let e = f.rntuple::<One>("n").map(drop).expect_err("being written");
-        assert!(!e.to_string().contains("dropped"), "{e}");
+        assert_eq!(e.to_string(), "`n` is being written in this session");
         drop(n);
         let e = f.rntuple::<One>("n").map(drop).expect_err("being written");
-        assert!(e.to_string().contains("dropped"), "{e}");
-        assert!(d.rntuple::<One>("m").map(drop).is_ok());
+        assert!(
+            e.to_string()
+                .starts_with("the writer of `n` was dropped before `finish`"),
+            "{e}"
+        );
+        let mut m = d.rntuple::<One>("m")?;
+        m.fill(&One { x: 4 })?;
+        m.finish()?;
         Ok::<(), rhizoid_io::Error>(())
     })
-    .expect("write");
+    .expect_err("writers dropped");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert_eq!(
+        e.to_string(),
+        "the writers of `u`, `t`, `m`, `n` were dropped before `finish`, so what was written \
+         there is not in the file; call `finish` on them before finishing the file"
+    );
+    let file = File::open(&path).expect("open");
+    for name in ["t", "u", "n", "m"] {
+        assert!(!file.contains(name), "{name}");
+    }
+    assert_eq!(file.tree("d/u").expect("d/u").len(), 1);
+    assert_eq!(file.rntuple("d/m").expect("d/m").len(), 1);
+}
+
+/// The error for one dropped writer names it alone, and an update with one
+/// is not committed.
+#[test]
+fn a_dropped_writer_fails_its_update() {
+    let path = out("dropped_update.root");
+    rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<One>("kept")?;
+        t.fill(&One { x: 1 })?;
+        t.finish()
+    })
+    .expect("create");
+    let original = std::fs::read(&path).expect("read");
+    let file = FileWriter::update(&path).expect("update");
+    let mut t = file
+        .mkdir("d")
+        .expect("mkdir")
+        .tree::<One>("t")
+        .expect("tree");
+    t.fill(&One { x: 2 }).expect("fill");
+    drop(t);
+    let e = file.finish().expect_err("writer dropped");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert_eq!(e.object_path(), Some("d/t"));
+    assert_eq!(
+        e.to_string(),
+        "the writer of `d/t` was dropped before `finish`, so what was written there is not \
+         in the file; call `finish` on it before finishing the file"
+    );
+    assert_eq!(std::fs::read(&path).expect("read"), original);
 }
 
 /// A name taken in this session is said to be taken, with no advice to
