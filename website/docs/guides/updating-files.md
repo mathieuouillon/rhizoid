@@ -128,10 +128,10 @@ was added, or a class that has a new version, needs a new tree or `RNTuple`.
 
 ## One writer a name
 
-A name is taken from when its writer is opened to when it is finished; if the writer is
-dropped before `finish`, for good, and the update fails when it is finished (nothing is
-committed). Meanwhile `put`, `mkdir` and another writer of that name are `AlreadyExists`,
-and `remove` is `InvalidInput`:
+A name is taken from when its writer is opened to when it is finished. A writer dropped
+before `finish` keeps its name taken, and then the file's `finish` fails: a new file is
+left not closed, an update is not committed. Meanwhile `put`, `mkdir` and another writer
+of that name are `AlreadyExists`, and `remove` is `InvalidInput`:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

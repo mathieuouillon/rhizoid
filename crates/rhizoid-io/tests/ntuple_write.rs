@@ -1177,17 +1177,45 @@ fn dropped_writers_write_nothing() {
     drop(w);
     let e = f.rntuple::<Every>("n").map(drop).expect_err("taken");
     assert_eq!(e.kind(), ErrorKind::AlreadyExists);
-    assert!(
-        e.to_string()
-            .starts_with("the writer of `n` was dropped before `finish`"),
-        "{e}"
+    assert_eq!(
+        e.to_string(),
+        "the writer of `n` was dropped before `finish`: `n` stays taken, nothing it wrote is \
+         in the file, and finishing the file fails; call `finish` on every writer"
     );
     let e = f.finish().expect_err("writer dropped");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert_eq!(
         e.to_string(),
-        "the writer of `n` was dropped before `finish`, so what was written there is not in \
-         the file; call `finish` on it before finishing the file"
+        "the writer of `n` was dropped before `finish`, so it is not in the file, and the file \
+         was left not closed (`File::open` recovers what was finished); call `finish` on every \
+         writer before finishing the file"
     );
-    assert!(!File::open(&path).expect("open").contains("n"));
+    let file = File::open(&path).expect("open");
+    assert!(!file.diagnostics().is_empty(), "not closed, recovered");
+    assert!(!file.contains("n"));
+}
+
+/// Several writers dropped, in nested directories: the error names each
+/// by its path, in the order they were dropped, and the first one is the
+/// error's object.
+#[test]
+fn dropped_writers_are_named_in_the_order_they_were_dropped() {
+    let path = out("dropped_nested.root");
+    let f = FileWriter::create(&path).expect("create");
+    let a = f.rntuple::<Every>("a/b/n").expect("a/b/n");
+    let top = f.rntuple::<Every>("n").expect("n");
+    let mut c = f.rntuple::<Every>("a/c").expect("a/c");
+    c.fill(row(1)).expect("fill");
+    drop(top);
+    drop(c);
+    drop(a);
+    let e = f.finish().expect_err("writers dropped");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert_eq!(e.object_path(), Some("n"));
+    assert_eq!(
+        e.to_string(),
+        "the writers of `n`, `a/c`, `a/b/n` were dropped before `finish`, so they are not in \
+         the file, and the file was left not closed (`File::open` recovers what was finished); \
+         call `finish` on every writer before finishing the file"
+    );
 }

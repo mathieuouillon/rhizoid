@@ -914,7 +914,7 @@ fn counters_are_not_other_fields() {
 
 /// A name being written is refused, and said to be dropped only when its
 /// own writer was. A writer dropped before `finish` writes nothing: the
-/// file's `finish` fails, naming it, and the rest of the file reads.
+/// file's `finish` fails, naming it, and leaves the file not closed.
 #[test]
 fn names_being_written_say_whose_writer_was_dropped() {
     let path = out("dropped.root");
@@ -930,8 +930,8 @@ fn names_being_written_say_whose_writer_was_dropped() {
         assert_eq!(e.kind(), ErrorKind::AlreadyExists);
         assert_eq!(
             e.to_string(),
-            "the writer of `t` was dropped before `finish`: nothing it wrote is in the file, \
-             and finishing the file fails; call `finish` on a writer when it is done"
+            "the writer of `t` was dropped before `finish`: `t` stays taken, nothing it wrote is \
+             in the file, and finishing the file fails; call `finish` on every writer"
         );
         let d = f.mkdir("d")?;
         let mut tree = d.tree::<One>("u")?;
@@ -945,29 +945,35 @@ fn names_being_written_say_whose_writer_was_dropped() {
         assert_eq!(e.to_string(), "`n` is being written in this session");
         drop(ntuple);
         let e = f.rntuple::<One>("n").map(drop).expect_err("being written");
-        assert!(
-            e.to_string()
-                .starts_with("the writer of `n` was dropped before `finish`"),
-            "{e}"
+        assert_eq!(
+            e.to_string(),
+            "the writer of `n` was dropped before `finish`: `n` stays taken, nothing it wrote is \
+             in the file, and finishing the file fails; call `finish` on every writer"
         );
         let mut ntuple = d.rntuple::<One>("m")?;
         ntuple.fill(&One { x: 4 })?;
         ntuple.finish()?;
+        let mut kept = f.tree::<One>("kept")?;
+        kept.fill(&One { x: 5 })?;
+        kept.finish()?;
         Ok::<(), rhizoid_io::Error>(())
     })
     .expect_err("writers dropped");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert_eq!(
         e.to_string(),
-        "the writers of `u`, `t`, `m`, `n` were dropped before `finish`, so what was written \
-         there is not in the file; call `finish` on them before finishing the file"
+        "the writers of `u`, `t`, `m`, `n` were dropped before `finish`, so they are not in \
+         the file, and the file was left not closed (`File::open` recovers what was finished); \
+         call `finish` on every writer before finishing the file"
     );
+    // Recovered: what was finished at the top is there, what was dropped
+    // is not.
     let file = File::open(&path).expect("open");
+    assert_eq!(file.diagnostics().len(), 1);
     for name in ["t", "u", "n", "m"] {
         assert!(!file.contains(name), "{name}");
     }
-    assert_eq!(file.tree("d/u").expect("d/u").len(), 1);
-    assert_eq!(file.rntuple("d/m").expect("d/m").len(), 1);
+    assert_eq!(file.tree("kept").expect("kept").len(), 1);
 }
 
 /// The error for one dropped writer names it alone, and an update with one
@@ -995,10 +1001,88 @@ fn a_dropped_writer_fails_its_update() {
     assert_eq!(e.object_path(), Some("d/t"));
     assert_eq!(
         e.to_string(),
-        "the writer of `d/t` was dropped before `finish`, so what was written there is not \
-         in the file; call `finish` on it before finishing the file"
+        "the writer of `d/t` was dropped before `finish`, so it is not in the file, and the \
+         update was not committed; call `finish` on every writer before finishing the file"
     );
     assert_eq!(std::fs::read(&path).expect("read"), original);
+
+    // `abort` with a writer dropped is what was asked: it succeeds, and
+    // the file is as it was.
+    let file = FileWriter::update(&path).expect("update");
+    let mut t = file.tree::<One>("t").expect("tree");
+    t.fill(&One { x: 3 }).expect("fill");
+    drop(t);
+    file.abort().expect("abort");
+    assert_eq!(std::fs::read(&path).expect("read"), original);
+}
+
+/// A dropped writer that had written whole clusters leaves them behind,
+/// referred to by nothing: the file, recovered, reads without it.
+#[test]
+fn a_dropped_writer_with_clusters_is_not_recovered() {
+    let path = out("dropped_clusters.root");
+    let e = rhizoid_io::create(&path, |f| {
+        let mut kept = f.tree::<One>("kept")?;
+        kept.extend((0..10).map(|x| One { x }))?;
+        kept.finish()?;
+        let mut t = f.tree_with::<One>("t", TreeOptions::new().cluster_entries(2))?;
+        t.extend((0..7).map(|x| One { x }))?;
+        drop(t);
+        Ok::<(), rhizoid_io::Error>(())
+    })
+    .expect_err("writer dropped");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    let file = File::open(&path).expect("open");
+    assert_eq!(file.diagnostics().len(), 1, "not closed, recovered");
+    assert!(!file.contains("t"));
+    let keys: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
+    assert_eq!(keys, ["kept"]);
+    let x: Vec<i32> = file
+        .tree("kept")
+        .expect("kept")
+        .column::<i32>("x")
+        .expect("x")
+        .read(..)
+        .expect("read");
+    assert_eq!(x, (0..10).collect::<Vec<_>>());
+}
+
+/// The closure's error is the one returned, even with a writer dropped.
+#[test]
+fn the_bodys_error_comes_before_a_dropped_writer() {
+    let path = out("dropped_and_failed.root");
+    let e = rhizoid_io::create(&path, |f| {
+        let mut t = f.tree::<One>("t")?;
+        t.fill(&One { x: 1 })?;
+        drop(t);
+        Err::<(), _>(rhizoid_io::Error::custom("the generator stopped"))
+    })
+    .expect_err("failed");
+    assert_eq!(e.kind(), ErrorKind::Other);
+    assert_eq!(e.to_string(), "the generator stopped");
+    let file = File::open(&path).expect("open");
+    assert_eq!(file.diagnostics().len(), 1, "not closed, recovered");
+    assert!(!file.contains("t"));
+}
+
+/// A panic in the closure of `create` with a writer open leaves the file
+/// not closed, recovered without the tree.
+#[test]
+fn a_panic_in_create_leaves_the_file_not_closed() {
+    let path = out("panicked.root");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = rhizoid_io::create(&path, |f| {
+            f.put("note", &rhizoid_io::objects::Named::new("note", "before"))?;
+            let mut t = f.tree::<One>("t")?;
+            t.fill(&One { x: 1 })?;
+            assert!(t.is_empty(), "the body panics");
+            t.finish()
+        });
+    }));
+    assert!(panicked.is_err());
+    let file = File::open(&path).expect("open");
+    assert_eq!(file.diagnostics().len(), 1, "not closed, recovered");
+    assert!(file.contains("note") && !file.contains("t"));
 }
 
 /// A name taken in this session is said to be taken, with no advice to

@@ -50,7 +50,7 @@ use crate::tree::write::{Target, TreeOptions, TreeState};
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
-#[must_use = "a writer must be finished with `finish()`: dropped before, it writes nothing, and finishing the file fails"]
+#[must_use = "a writer writes nothing unless `finish()` is called, and the file's `finish` then fails"]
 pub struct ColumnWriter<'a> {
     state: Option<State>,
     target: Target<'a>,
@@ -349,6 +349,21 @@ impl<'a> ColumnWriter<'a> {
         match state {
             State::Tree(s) => self.target.with(|f| s.finish(f)),
             State::NTuple(s) => self.target.with(|f| s.finish(f)),
+        }
+    }
+}
+
+impl ColumnWriter<'_> {
+    /// Gives up a writer whose writing failed: its name is free again,
+    /// and nothing of it is in the file (what it wrote of a cluster is
+    /// referred to by nothing).
+    pub(crate) fn discard(mut self) {
+        if let Some(state) = self.state.take() {
+            let (dir, name) = state.place();
+            let _ = self.target.with(|f| {
+                f.close_name(dir, name);
+                Ok(())
+            });
         }
     }
 }

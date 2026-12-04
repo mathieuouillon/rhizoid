@@ -472,9 +472,46 @@ fn dropped_column_writers_write_nothing() {
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert_eq!(
         e.to_string(),
-        "the writers of `t`, `n` were dropped before `finish`, so what was written there is \
-         not in the file; call `finish` on them before finishing the file"
+        "the writers of `t`, `n` were dropped before `finish`, so they are not in the file, \
+         and the file was left not closed (`File::open` recovers what was finished); call \
+         `finish` on every writer before finishing the file"
     );
     let file = File::open(&path).expect("open");
+    assert!(!file.diagnostics().is_empty(), "not closed, recovered");
     assert!(!file.contains("t") && !file.contains("n") && file.contains("kept"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// In an update, a column writer dropped in a subdirectory, of a tree or
+/// an `RNTuple`: nothing is committed, and the error names its path.
+#[test]
+fn dropped_column_writers_fail_their_update() {
+    let dir = dir("dropped-update");
+    let path = dir.join("f.root");
+    rhizoid_io::create(&path, |f| f.put_tree("kept", [("x", vec![1_i32].into())])).expect("create");
+    let original = std::fs::read(&path).expect("read");
+    let fields = [("x", FieldType::of::<i32>())];
+    for ntuple in [false, true] {
+        let e = rhizoid_io::update(&path, |f| {
+            let d = f.mkdir("d")?;
+            let mut w = if ntuple {
+                d.rntuple_columns("t", &fields)?
+            } else {
+                d.tree_columns("t", &fields)?
+            };
+            w.write_columns(&[&Column::from(vec![1, 2, 3])])?;
+            drop(w);
+            Ok::<(), rhizoid_io::Error>(())
+        })
+        .expect_err("writer dropped");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert_eq!(e.object_path(), Some("d/t"));
+        assert_eq!(
+            e.to_string(),
+            "the writer of `d/t` was dropped before `finish`, so it is not in the file, and the \
+             update was not committed; call `finish` on every writer before finishing the file"
+        );
+        assert_eq!(std::fs::read(&path).expect("read"), original, "{ntuple}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

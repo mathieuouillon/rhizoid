@@ -305,6 +305,36 @@ fn files_are_written_to_a_store() {
         .expect("put");
     drop(file);
     assert!(!exists("runs/dropped.root"));
+
+    // Aborted: no object.
+    let file = ObjectStoreSink::create(store.clone(), "runs/aborted.root").expect("create");
+    file.put("note", &Named::new("note", "never uploaded"))
+        .expect("put");
+    file.abort().expect("abort");
+    assert!(!exists("runs/aborted.root"));
+
+    // With a writer dropped before its `finish`: the file is not
+    // completed, so nothing is uploaded.
+    let file = ObjectStoreSink::create(store.clone(), "runs/writer.root").expect("create");
+    file.put("note", &Named::new("note", "never uploaded"))
+        .expect("put");
+    let mut tree = file.tree::<Event>("Events").expect("tree");
+    tree.extend(&events).expect("fill");
+    drop(tree);
+    let e = file.finish().expect_err("writer dropped");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput);
+    assert!(!exists("runs/writer.root"));
+
+    // Whose closure failed: no object either.
+    let e = ObjectStoreSink::create(store.clone(), "runs/failed.root")
+        .expect("create")
+        .scope(|f| {
+            f.put("note", &Named::new("note", "never uploaded"))?;
+            Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
+        })
+        .expect_err("body error");
+    assert_eq!(e.to_string(), "the body failed");
+    assert!(!exists("runs/failed.root"));
 }
 
 /// From async code a file is written into memory, which never waits, and

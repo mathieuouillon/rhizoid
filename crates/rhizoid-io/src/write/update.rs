@@ -1177,6 +1177,59 @@ mod tests {
         assert!(e.to_string().contains("sync"), "{e}");
     }
 
+    /// An update whose file cannot be given its size back says so; a
+    /// commit that fails and cannot be undone says both, keeping the
+    /// first error's kind, context and source. (The file is made
+    /// impossible to truncate by holding it read-only, where the update
+    /// holds it read-write.)
+    #[test]
+    fn an_update_that_cannot_be_undone_says_so() {
+        struct NoSync(Shared);
+        impl WriteAt for NoSync {
+            fn write_all_at(&mut self, at: FileOffset, buf: &[u8]) -> std::io::Result<()> {
+                self.0.write_all_at(at, buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = base("undo.root");
+        let held = std::env::temp_dir().join(format!("rhizoid-undo-{}.root", std::process::id()));
+        std::fs::write(&held, &bytes).expect("write");
+        let read_only = || LockGuard(std::fs::File::open(&held).expect("open"));
+        let cannot = std::fs::File::open(&held)
+            .expect("open")
+            .set_len(1)
+            .expect_err("read-only");
+        let undo = format!(
+            "cannot give the file back its size of {} bytes, undoing the update: {cannot}",
+            bytes.len()
+        );
+
+        let (mut w, _sink) = updating(&bytes);
+        let u = w.update.as_mut().expect("an update");
+        (u.undo, u.lock) = (Some(bytes.len() as u64), Some(read_only()));
+        let e = w.abort().expect_err("not undone");
+        assert_eq!(e.kind(), ErrorKind::Io);
+        assert_eq!(e.to_string(), undo);
+        assert!(std::error::Error::source(&e).is_some());
+
+        let sink = NoSync(Shared::with(&bytes));
+        let mut w = WritableFile::update_in(bytes.clone(), Box::new(sink), UpdateOptions::new())
+            .expect("open");
+        let u = w.update.as_mut().expect("an update");
+        (u.undo, u.lock) = (Some(bytes.len() as u64), Some(read_only()));
+        let named = crate::ToDyn::to_dyn(&Named::new("k", "t"));
+        w.put_dyn(0, "k", &named).expect("put");
+        let e = w.close().expect_err("no sync, and no undo");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            format!("update needs a sink that can sync (its commit depends on it); and {undo}")
+        );
+        std::fs::remove_file(&held).ok();
+    }
+
     /// The root directory record must sit in one 512-byte sector to be
     /// committed in place: exactly, at the boundary.
     #[test]

@@ -27,7 +27,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// the rest (key lists, class descriptions, the header) and, for an update,
 /// commits it. Every tree and `RNTuple` writer must be finished first: one
 /// dropped before its `finish` makes the file's `finish` fail.
-/// [`abort`](Self::abort) ends an update without committing it.
+/// [`abort`](Self::abort) ends the writing without completing the file.
 ///
 /// A new file dropped unfinished performs no I/O, and reads as "not
 /// closed", which readers (ROOT, and this crate) recover. An update dropped
@@ -357,6 +357,8 @@ impl<'f> DirWriter<'f> {
     /// `InvalidInput` for columns of different lengths, or two of one name;
     /// `Unsupported` for one of a type a tree has no branch for; as
     /// [`tree`](Self::tree).
+    /// Whatever the error, nothing of the tree is in the file, and its
+    /// name is free again.
     pub fn put_tree<S: Into<String>>(
         &self,
         name: &str,
@@ -364,7 +366,11 @@ impl<'f> DirWriter<'f> {
     ) -> Result<()> {
         let batch = Batch::from_columns(columns)?;
         let mut writer = self.tree_columns(name, &types_of(&batch)?)?;
-        writer.write(&batch)?;
+        // A call that fails leaves nothing behind: the name is free again.
+        if let Err(e) = writer.write(&batch) {
+            writer.discard();
+            return Err(e);
+        }
         writer.finish()
     }
 
@@ -381,7 +387,11 @@ impl<'f> DirWriter<'f> {
     ) -> Result<()> {
         let batch = Batch::from_columns(columns)?;
         let mut writer = self.rntuple_columns(name, &types_of(&batch)?)?;
-        writer.write(&batch)?;
+        // A call that fails leaves nothing behind: the name is free again.
+        if let Err(e) = writer.write(&batch) {
+            writer.discard();
+            return Err(e);
+        }
         writer.finish()
     }
 
@@ -494,15 +504,6 @@ impl FileWriter {
             file: &self.file,
             dir: 0,
         }
-    }
-
-    /// Whether this is an update of an existing file.
-    fn is_update(&self) -> bool {
-        self.file
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(WritableFile::is_update)
     }
 
     /// The file's name.
@@ -690,8 +691,11 @@ impl FileWriter {
     /// does.
     ///
     /// `InvalidInput` naming each tree or `RNTuple` whose writer was
-    /// dropped before its `finish`: an update is then undone, and a new
-    /// file is completed without them, so that the rest reads.
+    /// dropped before its `finish`. The file is then not completed, as
+    /// `abort` does: a new file is left "not closed" (nothing is synced, so
+    /// a sink that uploads on sync, such as an object store's, uploads
+    /// nothing), and an update is undone. [`File::open`] recovers what was
+    /// finished in a new file, with a diagnostic.
     pub fn finish(self) -> Result<()> {
         self.file
             .into_inner()
@@ -704,7 +708,12 @@ impl FileWriter {
     /// the copy of a [`copy_on_write`](UpdateOptions::copy_on_write)
     /// update is removed, and a file updated in place gets its size back,
     /// so it reads as it was. A new file is left as it is, marked "not
-    /// closed".
+    /// closed", and not synced: a sink that uploads on sync uploads
+    /// nothing.
+    ///
+    /// An update of a sink ([`UpdateOptions::update_in`]) is not undone:
+    /// what it appended stays past the old end of the file, which refers
+    /// to none of it, so the file reads as it was.
     ///
     /// ```
     /// use rhizoid_io::FileWriter;
@@ -739,9 +748,12 @@ impl FileWriter {
     /// result: what [`create`] and [`update`] do, for a file opened with
     /// options.
     ///
-    /// If `body` returns an error, a new file is still finished, so that
-    /// what was written is readable, and an update is not committed; the
-    /// error returned is `body`'s.
+    /// If `body` returns an error, the file is not completed, as
+    /// [`abort`](Self::abort) does: a new file is left "not closed" (what
+    /// was finished in it is recovered by [`File::open`], with a
+    /// diagnostic), and an update is undone. The error returned is
+    /// `body`'s; an error undoing an update is lost there (`body`'s error
+    /// is of any type), so call `abort` yourself to see it.
     ///
     /// # Errors
     ///
@@ -759,14 +771,10 @@ impl FileWriter {
                 Ok(v)
             }
             Err(e) => {
-                // The body's error is the one to report: a new file is
-                // finished so that what was written reads, and an update
-                // is undone.
-                let _ = if self.is_update() {
-                    self.abort()
-                } else {
-                    self.finish()
-                };
+                // The body's error is the one to report, and `E` cannot
+                // say a second one: the file is neither completed nor
+                // committed.
+                let _ = self.abort();
                 Err(e)
             }
         }
@@ -776,8 +784,11 @@ impl FileWriter {
 /// Creates a file, runs `body`, then finishes it, returning `body`'s
 /// result.
 ///
-/// If `body` returns an error, the file is still finished so that what was
-/// written is readable, and `body`'s error is returned.
+/// If `body` returns an error, the file is not completed: it is left "not
+/// closed", and `body`'s error is returned. [`File::open`] recovers the
+/// objects put, and the trees and `RNTuple`s finished, before the error,
+/// with a diagnostic; a tree or `RNTuple` whose writer the error dropped
+/// before `finish` is not in the file.
 ///
 /// `body` may fail with any error a [`rhizoid_io::Error`](Error) converts
 /// to, so `?` works in it on other errors too. Where nothing says which

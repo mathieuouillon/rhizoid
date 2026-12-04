@@ -297,8 +297,9 @@ impl DirState {
 }
 
 /// A file being written, behind [`FileWriter`](super::FileWriter): its
-/// methods take `&mut self`, and the writer shares it. Dropping it performs
-/// no I/O.
+/// methods take `&mut self`, and the writer shares it. Dropping a new file
+/// performs no I/O; an update is undone by `UpdateState`'s `Drop`, as a
+/// last resort.
 pub(crate) struct WritableFile {
     sink: Box<dyn WriteAt>,
     /// The file it is, for the errors of the sink.
@@ -910,11 +911,6 @@ impl WritableFile {
         self.drop_key(dir, old);
     }
 
-    /// Whether this file is an update of an existing one.
-    pub(crate) fn is_update(&self) -> bool {
-        self.update.is_some()
-    }
-
     /// Removes the keys of `name` in a directory (`"h"`: every cycle;
     /// `"h;2"`: that one), and frees what only they refer to.
     pub(crate) fn remove(&mut self, dir: usize, name: &str) -> Result<()> {
@@ -1010,8 +1006,9 @@ impl WritableFile {
         let path = self.path(dir, name);
         if self.dropped.iter().any(|(d, n)| *d == dir && n == name) {
             format!(
-                "the writer of `{path}` was dropped before `finish`: nothing it wrote is in the \
-                 file, and finishing the file fails; call `finish` on a writer when it is done"
+                "the writer of `{path}` was dropped before `finish`: `{path}` stays taken, nothing \
+                 it wrote is in the file, and finishing the file fails; call `finish` on every \
+                 writer"
             )
         } else {
             format!("`{path}` is being written in this session")
@@ -1508,18 +1505,26 @@ impl WritableFile {
             .map(|(d, n)| format!("`{}`", self.path(*d, n)))
             .collect();
         let (first, rest) = names.split_first()?;
-        let (whose, them) = if rest.is_empty() {
-            (format!("the writer of {first} was"), "it")
+        let (whose, those) = if rest.is_empty() {
+            (format!("the writer of {first} was"), "it is")
         } else {
-            (format!("the writers of {} were", names.join(", ")), "them")
+            (
+                format!("the writers of {} were", names.join(", ")),
+                "they are",
+            )
         };
-        let context = Context::Key(self.path(self.dropped[0].0, &self.dropped[0].1));
+        let outcome = if self.update.is_some() {
+            "the update was not committed"
+        } else {
+            "the file was left not closed (`File::open` recovers what was finished)"
+        };
+        let (dir, name) = self.dropped.first()?;
         Some(
             Error::invalid_input(format!(
-                "{whose} dropped before `finish`, so what was written there is not in the \
-                 file; call `finish` on {them} before finishing the file"
+                "{whose} dropped before `finish`, so {those} not in the file, and {outcome}; call \
+                 `finish` on every writer before finishing the file"
             ))
-            .naming(context),
+            .naming(Context::Key(self.path(*dir, name))),
         )
     }
 
@@ -1528,7 +1533,7 @@ impl WritableFile {
     pub(crate) fn aborted(&mut self, e: Error) -> Error {
         match self.abort() {
             Ok(()) => e,
-            Err(undo) => Error::new(e.kind(), format!("{e}; and {undo}")),
+            Err(undo) => e.and(&undo),
         }
     }
 
@@ -1561,22 +1566,17 @@ impl WritableFile {
     /// # Errors
     ///
     /// I/O errors of the sink. On error a new file stays marked "not
-    /// closed", and an update is not committed.
+    /// closed", and an update is undone.
     ///
-    /// `InvalidInput` if a writer was dropped before `finish`: an update
-    /// is then undone, and a new file is completed without what that
-    /// writer wrote, so that the rest reads.
+    /// `InvalidInput` if a writer was dropped before `finish`: the file is
+    /// then neither completed nor synced (a new file stays "not closed",
+    /// an update is undone), with the error of undoing it, if any.
     pub(crate) fn close(mut self) -> Result<()> {
-        let unfinished = self.unfinished();
-        if self.update.is_some() {
-            return match unfinished {
-                Some(e) => Err(self.aborted(e)),
-                None => update::commit(self),
-            };
+        if let Some(e) = self.unfinished() {
+            return Err(self.aborted(e));
         }
-        if let Some(e) = unfinished {
-            self.complete()?;
-            return Err(e);
+        if self.update.is_some() {
+            return update::commit(self);
         }
         self.complete()
     }

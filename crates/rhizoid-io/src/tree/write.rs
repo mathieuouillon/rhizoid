@@ -1593,7 +1593,7 @@ fn existing_tree(
 /// assert_eq!(tree.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
-#[must_use = "a writer must be finished with `finish()`: dropped before, it writes nothing, and finishing the file fails"]
+#[must_use = "a writer writes nothing unless `finish()` is called, and the file's `finish` then fails"]
 pub struct TreeWriter<'a, R: Row> {
     state: Option<TreeState>,
     target: Target<'a>,

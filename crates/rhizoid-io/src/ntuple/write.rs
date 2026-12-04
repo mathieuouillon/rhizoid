@@ -1225,7 +1225,7 @@ fn anchor(header: Written, footer: Written, max_key_size: u64) -> Vec<u8> {
 /// assert_eq!(ntuple.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
-#[must_use = "a writer must be finished with `finish()`: dropped before, it writes nothing, and finishing the file fails"]
+#[must_use = "a writer writes nothing unless `finish()` is called, and the file's `finish` then fails"]
 pub struct RNTupleWriter<'a, R: Row> {
     state: Option<NTupleState>,
     target: Target<'a>,

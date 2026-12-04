@@ -242,6 +242,15 @@ impl Error {
         self
     }
 
+    /// The error, and a second one that happened while handling it: the
+    /// message says both, and the kind, the context and the source stay
+    /// the first one's.
+    #[must_use]
+    pub(crate) fn and(mut self, other: &Error) -> Self {
+        self.0.message = format!("{}; and {other}", self.0.message);
+        self
+    }
+
     /// The error with what the message names.
     #[must_use]
     pub(crate) fn naming(mut self, context: Context) -> Self {
@@ -436,6 +445,25 @@ mod tests {
             "expected a number, found a string (in member fN of Hit, in column `hits`)"
         );
         assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    }
+
+    /// A second error is said after the first, which keeps its kind, its
+    /// context and its source.
+    #[test]
+    fn a_second_error_joins_the_first() {
+        let first = Error::from(std::io::Error::other("disk full"))
+            .with_context(Context::Key("d/t".into()))
+            .naming(Context::Key("d/t".into()));
+        let second = Error::invalid_input("cannot undo").with_context(Context::Key("u".into()));
+        let e = first.and(&second);
+        assert_eq!(e.kind(), ErrorKind::Io);
+        assert_eq!(
+            e.to_string(),
+            "disk full; and cannot undo (in key `u`) (in key `d/t`)"
+        );
+        assert_eq!(e.object_path(), Some("d/t"));
+        assert_eq!(e.context().count(), 2);
+        assert!(e.source().is_some());
     }
 
     #[test]

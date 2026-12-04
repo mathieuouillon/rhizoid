@@ -64,7 +64,7 @@ Until the header is written, nothing the file refers to has changed. An update t
 ends before that gives back the bytes it appended, and a `copy_on_write` update removes
 its copy, which has the original's permissions from the moment it holds data. That is
 `FileWriter::abort`, which returns an error if it cannot be done; `update` calls it when
-its closure returns an error, and so does a commit that fails. A `FileWriter` dropped
+its closure returns an error, and so does a commit that fails before writing the header. A `FileWriter` dropped
 uncommitted (a panic, say) is undone in its `Drop`, as a last resort, where an error
 cannot be reported.
 

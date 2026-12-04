@@ -96,8 +96,9 @@ assert_eq!(file.tree("data/Events")?.len(), 30);
 
 Call `finish` on every writer. One dropped without it writes nothing more: the tree is
 not in the file, its name stays taken, and the file's `finish` fails with an error that
-names it ("the writer of `Events` was dropped before `finish` …"). A new file is still
-completed, so that the rest reads; an update is not committed.
+names it ("the writer of `Events` was dropped before `finish` …"). A new file is then
+left not closed (`File::open` recovers what was finished, with a diagnostic); an update
+is not committed.
 
 ## Columns you already have
 
