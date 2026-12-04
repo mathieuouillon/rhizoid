@@ -35,6 +35,7 @@ About three and a half minutes.
 | `mutants` | the lines changed since the last release, mutated |
 | `timings` | compile times, for information |
 | `survey` | every branch of real open-data files, over XRootD: no more refused or undecoded than `tools/real-files.txt` allows, and the same values as uproot |
+| `measure` | every key, branch and RNTuple field of every scikit-hep-testdata file, each file in a process of its own (`examples/measure.rs`): nothing refused or undecoded beyond what `tools/measure-allow.tsv` lists, no panic, no crash |
 
 ## Supply chain
 

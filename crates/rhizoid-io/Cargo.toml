@@ -10,6 +10,8 @@ repository.workspace = true
 homepage.workspace = true
 categories.workspace = true
 keywords.workspace = true
+# A tool of the nightly, not an example of use.
+exclude = ["examples/measure.rs"]
 
 [dependencies]
 rhizoid-source.workspace = true

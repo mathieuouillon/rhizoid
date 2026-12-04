@@ -692,12 +692,18 @@ impl<'s> Decoder<'s> {
                     return Ok(DynObject::with_version(class, h.version));
                 }
                 None if self.file.only_empty(class) || self.builtin.only_empty(class) => {
+                    let mut versions = self.file.versions(class);
+                    if versions.is_empty() {
+                        versions = self.builtin.versions(class);
+                    }
+                    let versions: Vec<String> = versions.iter().map(i32::to_string).collect();
                     self.note(
                         r,
                         format!(
                             "read {class} version {} as of no members, as its \
-                             described versions are",
-                            h.version
+                             described versions ({}) have none",
+                            h.version,
+                            versions.join(", ")
                         ),
                     );
                     return Ok(DynObject::with_version(class, h.version));

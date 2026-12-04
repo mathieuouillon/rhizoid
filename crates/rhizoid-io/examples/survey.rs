@@ -115,7 +115,10 @@ fn retried<T>(mut read: impl FnMut() -> rhizoid_io::Result<T>) -> rhizoid_io::Re
 /// The classes of the objects kept undecoded in a value.
 fn undecoded(v: &Value, out: &mut Vec<String>) {
     match v {
-        Value::Opaque { class, .. } => out.push(class.clone()),
+        // A reference to an object of the same key is a `Value::Ref`.
+        Value::Opaque { class, .. } => {
+            out.push(class.clone());
+        }
         Value::List(items) => items.iter().for_each(|x| undecoded(x, out)),
         Value::Object(o) => undecoded_in(o, out),
         _ => {}
