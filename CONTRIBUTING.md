@@ -103,17 +103,8 @@ cd website && npm ci --ignore-scripts && npm start
 
 ## Style
 
-- **Rust names, not ROOT's.** Types, fields and constants follow the
-  standard library's conventions: `Axis`, `Hist1<f64>`, `START_BIG_FILE`;
-  never ROOT's `T`, `f` or `k` prefixes. ROOT's names appear only as the
-  file-format data they are: class names and member names in strings
-  (`"TH1D"`, `"fNbins"`). Docs may say which ROOT class a type models.
-- **No panics on input.** No `unwrap`, no indexing that can go out of
-  bounds, no unchecked arithmetic on lengths from a file: return an
-  `Error` with the right `ErrorKind`. Clippy enforces most of it.
-- **Tests with the change:** a test that fails without it. A bug found on
-  some input gets that input as a test.
-- **Comments say why**, in full sentences; the code says what.
+[STYLE.md](STYLE.md) has the rules every change follows: never crash,
+nothing out of sight, clear errors, one way to do each thing.
 
 ## Compatibility
 
