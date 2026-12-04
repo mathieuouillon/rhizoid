@@ -436,6 +436,7 @@ impl<'a> Entries<'a> {
         // Each basket's entries, then their objects made a window at a
         // time (compressed in parallel with the `rayon` feature), written
         // in order.
+        debug_assert!(self.map_refs.is_sorted(), "tags out of order");
         let mut cuts = Vec::new();
         let mut lo = 0;
         for hi in self.basket_ends(limit) {

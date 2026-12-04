@@ -291,9 +291,12 @@ else: a reference across keys, by the object's `fUniqueID`, which
 
 `expanded()` gives the value with each reference replaced by a copy of the
 object it names. `File::get` does so for a typed model, and so do the typed
-columns of trees, but for a reference to an object around it (a slice's
-pie, a node's mother volume), which a model cannot hold: it is null there; `Value`, `DynObject` and
-collections of `Value` keep the references, at any depth. A reference to an
+columns of trees. A reference to an object around it (a slice's pie, a
+node's mother volume), which a model cannot hold, is null there, as is any
+reference whose copy would hold itself (*a* to *b* to *a*), without a
+note; so are the items of split collections read as `Value`s, which are
+taken out of their entries. `Value`, `DynObject` and collections of
+`Value` keep the references, at any depth. A reference to an
 object that contains it cannot be copied (the copy would contain itself):
 it is an error. Copies are bounded ([Safety](../internals/safety.md) has the
 numbers). In a tree, ROOT maps objects entry by entry, the entry's object
@@ -309,8 +312,10 @@ not equal to one read. Ids count the objects read before, in the same key
 or entry: the same object read from another place (an item of a list,
 rather than a key's object; a tree's user information after a branch is
 added, or a merge) has another id, and is not equal. A key's object is id
-0: compare one built in code with `.with_id(0)`, or both with
-`without_ids()`, which clears the ids no reference names.
+0: compare one built in code with `.with_id(0)`. `with_canonical_ids()`
+gives the ids of a canonical read: the objects references name numbered
+0, 1, … in the order they come, the references with them, the others
+without ids; two reads that differ only in their ids are equal so.
 
 Ids are those of one read. Objects of two reads put in one value may have
 the same id, and a reference to it names either: following it, copying it

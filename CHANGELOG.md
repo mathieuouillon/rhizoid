@@ -59,8 +59,8 @@ All notable changes, per release.
   `Tree::find_branch`, `column` and `read` take a path too.
 - Objects referred to more than once: `Value::Ref` and `ObjectRef`;
   `ObjectIndex` (`get`, `resolve`, `follow`, `items`, `expand`, …);
-  `DynObject::{id, set_id, with_id, index, expanded, without_ids}`;
-  `Value::{index, expanded, as_object_ref, without_ids}`; `From<ObjectRef>`
+  `DynObject::{id, set_id, with_id, index, expanded, with_canonical_ids}`;
+  `Value::{index, expanded, as_object_ref, with_canonical_ids}`; `From<ObjectRef>`
   for `Value`.
 
 ### Changed
@@ -79,8 +79,9 @@ All notable changes, per release.
   it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
   object a reference names; `expanded()` copies them in place, and refuses
   a reference to an object that contains it. Typed models take the copies
-  (`File::get`, typed columns), a reference to an object around them (a
-  slice's pie) as null, as before. Written back, a reference is the
+  (`File::get`, typed columns), and a reference to an object around them
+  (a slice's pie, a node's mother volume), or any other that would copy
+  itself, as null. Written back, a reference is the
   reference ROOT wrote: `TPie`, `TH2Poly` and geometries are written byte
   for byte. `as_object()` is `None` for a reference: code that took such
   members with it resolves them through an index.
@@ -146,7 +147,8 @@ Reading:
   `TFormula::fNames`) were read as objects in place. They read, and are
   written, as ROOT streams them: `TPie` and ROOT 5's `TF1` read. A pointer
   back to the key's own object (a slice's `fPie`), read as null, is a
-  reference to it (`Value::Ref`).
+  reference to it (`Value::Ref`); null, said so, where a decoder of a
+  hand-written streamer reads the key's object as another value.
 - The object of a key of a class the file does not describe (`MGTRun`,
   `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
   rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as

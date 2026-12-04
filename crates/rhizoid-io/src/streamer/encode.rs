@@ -805,26 +805,28 @@ impl<'s> Encoder<'s> {
                 "writing a {class} in an object is not supported"
             )));
         }
-        let [first, second] = two(value)?;
-        // Its members where they are, not copies: objects are known by
-        // their addresses (references, ids).
-        if let Some(pair) = value.as_object()
-            && pair
-                .own_members()
-                .iter()
-                .map(|(n, _)| &**n)
-                .eq(["first", "second"])
-        {
-            self.mark_consumed(pair);
+        let pair = value.as_object().ok_or_else(|| {
+            Error::invalid_input(format!("a {class} is an object of two members"))
+        })?;
+        let mut names: Vec<&str> = pair.own_members().iter().map(|(n, _)| &**n).collect();
+        names.sort_unstable();
+        self.mark_consumed(pair);
+        // Its members where they are, not copies (objects are known by
+        // their addresses: references, ids), by name.
+        if names == ["first", "second"] {
             return self.object(w, &DynObject::new(class), &[pair]);
         }
-        if let Some(pair) = value.as_object() {
-            self.mark_consumed(pair);
+        // A Rust tuple's, by position: values built in code, of no ids.
+        if names == ["_0", "_1"] {
+            let [first, second] = two(value)?;
+            let object = DynObject::new(class)
+                .with("first", first.clone())
+                .with("second", second.clone());
+            return self.object(w, &object, &[]);
         }
-        let object = DynObject::new(class)
-            .with("first", first.clone())
-            .with("second", second.clone());
-        self.object(w, &object, &[])
+        Err(Error::invalid_input(format!(
+            "a {class} is an object of two members, `first` and `second`"
+        )))
     }
 
     /// One element of an STL collection, as the decoder reads it.
@@ -1237,6 +1239,57 @@ mod tests {
         let stl = size(StreamerElement::new_std_string("s"));
         let plain = size(StreamerElement::new_pair_string("s"));
         assert_eq!(stl, plain + 6);
+    }
+
+    /// A pair member is written by its members' names, in either order:
+    /// those in place, not copies; one of other members is refused.
+    #[test]
+    fn pairs_are_written_by_name() {
+        use crate::core::buffer::RBuffer;
+        use crate::core::error::ErrorKind;
+        use crate::streamer::frame::OnMismatch;
+        use crate::streamer::{Decoder, StreamerInfo, StreamerSet};
+        let pair = StreamerInfo::new_class(
+            9,
+            "pair<int,double>",
+            0,
+            vec![
+                StreamerElement::new_scalar("first", Scalar::I32),
+                StreamerElement::new_scalar("second", Scalar::F64),
+            ],
+            |_, _| None,
+        );
+        let holder = StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![StreamerElement::new_object(
+                "p",
+                "pair<int,double>",
+                16,
+                false,
+            )],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![pair, holder]);
+        let write = |p: DynObject| {
+            let mut w = WBuffer::with_origin(100);
+            Encoder::new(&set)
+                .top(&mut w, &DynObject::new("Holder").with("p", p))
+                .map(|()| w.into_inner())
+        };
+        let reversed = DynObject::new("").with("second", 2.5).with("first", 1_i32);
+        let bytes = write(reversed).expect("written");
+        let mut d = Decoder::new(&set, crate::streamer::builtin(), OnMismatch::Fail);
+        let back = d
+            .object(&mut RBuffer::new(&bytes, 100), "Holder")
+            .expect("read");
+        let p = back.get("p").and_then(Value::as_object).expect("a pair");
+        assert_eq!(p.get("first").and_then(Value::as_i64), Some(1));
+        assert_eq!(p.get("second").and_then(Value::as_f64), Some(2.5));
+        let other = DynObject::new("").with("a", 1_i32).with("b", 2.5);
+        let e = write(other).expect_err("no first, no second");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     }
 
     /// An array member takes as many items as it has, or none (written

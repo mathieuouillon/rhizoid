@@ -261,27 +261,33 @@ impl DynObject {
 }
 
 impl DynObject {
-    /// A copy without the ids no reference in it names: two objects read
-    /// from different places (a list's item and a key's object, a tree's
-    /// object before and after a branch is added) have other ids, and are
-    /// equal so.
+    /// A copy whose ids are those of a canonical read: the objects
+    /// references name numbered 0, 1, … in the order they come (the
+    /// object, its bases, its members), the references so; the others
+    /// without ids. Two objects read from different places (a key's object
+    /// and an item of a list, a tree's object before and after a branch is
+    /// added) are equal so, if all else is.
     #[must_use]
-    pub fn without_ids(&self) -> DynObject {
+    pub fn with_canonical_ids(&self) -> DynObject {
         let named = named_ids(Item::Object(self));
         let mut out = self.clone();
-        clear_ids(&mut out, &named);
+        let mut ids = Renumbered::new(&named);
+        ids.object(&mut out);
+        ids.refs_in_object(&mut out);
         out
     }
 }
 
 impl Value {
-    /// A copy without the ids no reference in it names; see
-    /// [`DynObject::without_ids`].
+    /// A copy whose ids are those of a canonical read; see
+    /// [`DynObject::with_canonical_ids`].
     #[must_use]
-    pub fn without_ids(&self) -> Value {
+    pub fn with_canonical_ids(&self) -> Value {
         let named = named_ids(Item::Value(self));
         let mut out = self.clone();
-        clear_value_ids(&mut out, &named);
+        let mut ids = Renumbered::new(&named);
+        ids.value(&mut out);
+        ids.refs(&mut out);
         out
     }
 
@@ -349,25 +355,72 @@ fn named_ids(item: Item<'_>) -> HashSet<u32> {
     named
 }
 
-fn clear_ids(o: &mut DynObject, named: &HashSet<u32>) {
-    if o.id().is_some_and(|id| !named.contains(&id)) {
-        o.set_id(None);
-    }
-    deeper(|| {
-        for b in o.bases_mut() {
-            clear_ids(b, named);
-        }
-        for (_, v) in o.members_mut() {
-            clear_value_ids(v, named);
-        }
-    });
+/// Ids given anew, in the order objects come.
+struct Renumbered<'n> {
+    named: &'n HashSet<u32>,
+    new: HashMap<u32, u32>,
+    next: u32,
 }
 
-fn clear_value_ids(v: &mut Value, named: &HashSet<u32>) {
-    match v {
-        Value::Object(o) => clear_ids(o, named),
-        Value::List(items) => items.iter_mut().for_each(|i| clear_value_ids(i, named)),
-        _ => {}
+impl<'n> Renumbered<'n> {
+    fn new(named: &'n HashSet<u32>) -> Self {
+        Self {
+            named,
+            new: HashMap::new(),
+            next: 0,
+        }
+    }
+
+    /// Gives the objects their new ids, or none.
+    fn object(&mut self, o: &mut DynObject) {
+        let id = o.id().filter(|id| self.named.contains(id)).map(|id| {
+            *self.new.entry(id).or_insert_with(|| {
+                self.next += 1;
+                self.next - 1
+            })
+        });
+        o.set_id(id);
+        deeper(|| {
+            for b in o.bases_mut() {
+                self.object(b);
+            }
+            for (_, v) in o.members_mut() {
+                self.value(v);
+            }
+        });
+    }
+
+    fn value(&mut self, v: &mut Value) {
+        match v {
+            Value::Object(o) => self.object(o),
+            Value::List(items) => deeper(|| items.iter_mut().for_each(|i| self.value(i))),
+            _ => {}
+        }
+    }
+
+    /// Makes the references name the new ids.
+    fn refs_in_object(&self, o: &mut DynObject) {
+        deeper(|| {
+            for b in o.bases_mut() {
+                self.refs_in_object(b);
+            }
+            for (_, v) in o.members_mut() {
+                self.refs(v);
+            }
+        });
+    }
+
+    fn refs(&self, v: &mut Value) {
+        match v {
+            Value::Ref(r) => {
+                if let Some(&id) = self.new.get(&r.id) {
+                    r.id = id;
+                }
+            }
+            Value::Object(o) => self.refs_in_object(o),
+            Value::List(items) => deeper(|| items.iter_mut().for_each(|i| self.refs(i))),
+            _ => {}
+        }
     }
 }
 

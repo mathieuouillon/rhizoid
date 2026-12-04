@@ -433,8 +433,13 @@ enum Codec {
     /// The values the interpretation says, after `header` bytes per entry
     /// (10 for `vector<T>`, 6 for `std::string`, 1 for `//[fN]` arrays).
     Plain { header: usize },
-    /// An object with its header, by the class's description.
+    /// An object with its header, by the class's description: a top-level
+    /// branch's, which ROOT maps first, at 1.
     Object(String),
+    /// The same, a member of a split object (its own branch, unsplit):
+    /// ROOT maps the object holding it first, which the entry does not
+    /// hold.
+    Embedded(String),
     /// An object with its header, behind the name of its class if it says it
     /// (`TLeafObject::fVirtual`): a length byte, the name and a zero.
     Streamed { class: String, named: bool },
@@ -915,7 +920,7 @@ impl Branch {
                     Interpretation::Objects {
                         class: class.to_owned(),
                     },
-                    Codec::Object(class.to_owned()),
+                    Codec::Embedded(class.to_owned()),
                 )
             }
             (ElementKind::ObjectPointer, false) => {
@@ -2299,6 +2304,7 @@ impl Builder {
             (
                 _,
                 Codec::Object(_)
+                | Codec::Embedded(_)
                 | Codec::Typed(_)
                 | Codec::Pointer
                 | Codec::Members { .. }
@@ -2854,6 +2860,21 @@ fn decode_leaf_list(
     Ok(Value::Object(Box::new(obj)))
 }
 
+impl Codec {
+    /// Whether it reads an object, or a value behind its header: what an
+    /// empty entry is null of.
+    fn of_objects(&self) -> bool {
+        matches!(
+            self,
+            Self::Typed(_)
+                | Self::Object(_)
+                | Self::Embedded(_)
+                | Self::Streamed { .. }
+                | Self::Pointer
+        )
+    }
+}
+
 /// Decodes entry `e` as one value, with a fresh class-tag map: class tags
 /// count from the start of the basket buffer, and ROOT resets the map for
 /// every entry.
@@ -2872,18 +2893,14 @@ fn decode_entry(
         .within(cx.left)
         .sharing_names(&mut cx.names);
     // Some writers store nothing for a member (an empty entry).
-    if bytes.is_empty()
-        && matches!(
-            codec,
-            Codec::Typed(_) | Codec::Object(_) | Codec::Streamed { .. } | Codec::Pointer
-        )
-    {
+    if bytes.is_empty() && codec.of_objects() {
         return Ok(Value::Null);
     }
     let value = match codec {
         // The entry's object is mapped first, as a key's is: pointers back
         // to it refer to it.
         Codec::Object(class) => decoder.own_whole(&mut reader, class)?,
+        Codec::Embedded(class) => decoder.member_whole(&mut reader, class)?,
         Codec::Streamed { class, named } => {
             let class = if *named {
                 let n = usize::from(reader.read_u8()?);

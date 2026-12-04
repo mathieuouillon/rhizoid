@@ -23,7 +23,9 @@ use crate::core::error::{Context, Error, Result};
 /// Two objects are equal when their classes, versions, bases, members and
 /// [ids](DynObject::id) are: a [`Value::Ref`] is equal to another naming the
 /// same id, so two values read from the same objects are equal, and one
-/// built in code (without ids) is not equal to one read.
+/// built in code (without ids) is not equal to one read. Ids count the
+/// objects read before: to compare objects read from different places,
+/// compare their [`with_canonical_ids`](DynObject::with_canonical_ids).
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
     /// Shared with the class description and the other objects of the

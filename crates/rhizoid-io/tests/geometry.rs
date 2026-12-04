@@ -498,3 +498,47 @@ fn typed_models_read_pointers_around_them_as_null() {
         .expect("a pie");
     assert_eq!(pie.slices.len(), 3);
 }
+
+/// A member and a base of a split object, a branch each, unsplit, that
+/// point to the object they are in: ROOT maps that object first, at 1, and
+/// reads the pointers as it; the entries do not hold it, and read them as
+/// null, said so (`tests/cross/root_holders.C`).
+#[test]
+fn members_pointing_to_their_owner_read_null() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_holders.root");
+    let file = File::open(path).expect("open");
+    let tree = file.tree("outers").expect("tree");
+    let column = |name: &str| {
+        let branch = tree
+            .branches()
+            .iter()
+            .flat_map(rhizoid_io::tree::Branch::branches)
+            .find(|b| b.name().ends_with(name))
+            .expect(name)
+            .name()
+            .to_owned();
+        let rhizoid_io::columnar::Column::Objects(entries) = tree.read(&branch, ..).expect("read")
+        else {
+            unreachable!("objects")
+        };
+        entries
+    };
+    for (i, inner) in column("fInner").iter().enumerate() {
+        let inner = inner.as_object().expect("an inner");
+        assert_eq!(
+            inner.get("fX").and_then(Value::as_i64),
+            Some(10 + i64::try_from(i).expect("small"))
+        );
+        assert_eq!(inner.get("fOwner"), Some(&Value::Null));
+    }
+    for owned in column("Owned") {
+        let owned = owned.as_object().expect("a base");
+        assert_eq!(owned.get("fSelf"), Some(&Value::Null));
+    }
+    let said = file.diagnostics();
+    assert!(
+        said.iter()
+            .any(|d| d.to_string().contains("holding the member")),
+        "{said:?}"
+    );
+}

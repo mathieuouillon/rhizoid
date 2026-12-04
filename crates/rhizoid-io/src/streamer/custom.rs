@@ -774,6 +774,57 @@ mod tests {
         assert_eq!(d.into_diagnostics().len(), 1);
     }
 
+    /// A `TNamed` named `a`, behind a new class tag, of a byte count at 0.
+    fn tagged_named() -> Vec<u8> {
+        let mut object = 0xFFFF_FFFF_u32.to_be_bytes().to_vec();
+        object.extend_from_slice(b"TNamed\0");
+        let mut body = vec![0, 1]; // TNamed version
+        body.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 0]); // TObject
+        body.extend_from_slice(&[1, b'a', 0]); // fName, fTitle
+        object.extend(counted(&body));
+        counted(&object)
+    }
+
+    /// An object a decoder reads behind a pointer and leaves out of what
+    /// it returns names nothing: a pointer to it, its second, is null and
+    /// said, not a reference to no object.
+    #[test]
+    fn objects_a_decoder_leaves_out_are_forgotten() {
+        let s = Decoders::new().register("Holder", |r| {
+            let _first = r.read_pointer()?;
+            Ok(Value::List(vec![r.read_pointer()?]))
+        });
+        // The `TNamed`'s byte count at 0: it is referred to as 2.
+        let mut bytes = tagged_named();
+        bytes.extend_from_slice(&2_u32.to_be_bytes());
+        let (v, left, diagnostics) = read(&s, &none(), OnMismatch::Fail, &bytes, "Holder");
+        assert_eq!(v.expect("read"), Value::List(vec![Value::Null]));
+        assert_eq!((left, diagnostics), (0, 1));
+    }
+
+    /// A member a decoder fails to read, after it read an object behind a
+    /// pointer, is kept as its bytes: the object is forgotten, and a later
+    /// pointer to it is null, said so.
+    #[test]
+    fn objects_inside_members_kept_are_forgotten() {
+        let el = StreamerElement::new_streamed("p", "Holder");
+        let s = Decoders::new().register("Holder", |r| {
+            r.read_pointer()?;
+            Err(Error::unsupported("no"))
+        });
+        // The member's header, then the `TNamed`: its byte count at 6,
+        // referred to as 8.
+        let mut bytes = framed(1, &tagged_named());
+        bytes.extend_from_slice(&8_u32.to_be_bytes());
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let mut r = RBuffer::new(&bytes, 0);
+        let kept = d.member(&mut r, &el).expect("kept");
+        assert!(matches!(kept, Value::Opaque { .. }), "{kept:?}");
+        assert_eq!(d.object_any(&mut r).expect("null"), Value::Null);
+        assert_eq!(r.remaining(), 0);
+    }
+
     // ---- The built-in decoders, from their documented layouts ------------
 
     /// Classes described as of no members, at `version`: what the built-in

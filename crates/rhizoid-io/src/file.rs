@@ -1505,6 +1505,12 @@ pub(crate) fn split_cycle(part: &str) -> Result<(&str, Option<u16>)> {
 pub struct KeyInfo<'a>(&'a KeyHeader);
 
 impl KeyInfo<'_> {
+    /// The key's header.
+    #[cfg(test)]
+    pub(crate) fn header(&self) -> &KeyHeader {
+        self.0
+    }
+
     /// The object's name.
     pub fn name(&self) -> &str {
         &self.0.name

@@ -446,10 +446,12 @@ fn decoded_objects_are_copied_not_written() {
     }
 }
 
-/// Values without the ids no reference names: ids count the objects read
-/// before them, and a tree with a branch added has more.
+/// Values with canonical ids: ids count the objects read before them, and
+/// a tree with a branch added, or merged, has more. Values holding
+/// references compare equal so too, the references renumbered with the
+/// objects they name.
 fn without_ids(values: &[Value]) -> Vec<Value> {
-    values.iter().map(Value::without_ids).collect()
+    values.iter().map(Value::with_canonical_ids).collect()
 }
 
 /// A tree whose user information holds an object of a built-in decoder's

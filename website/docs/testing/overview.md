@@ -43,7 +43,7 @@ flowchart TB
 | [Crash harness](crash.md) | every crash of an update | every subset of writes | every push |
 | [Mutation testing](mutation-and-coverage.md) | that a test notices a change | changed lines | every pull request |
 | [Coverage](mutation-and-coverage.md#coverage) | that lines run | floor of 88 % | every push |
-| WASM | the same values as native | 4 tests, under Node | every push |
+| WASM | the same values as native, and its depth limit | 5 tests, under Node | every push |
 | [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 15 operations | every night |
 
 ## Principles

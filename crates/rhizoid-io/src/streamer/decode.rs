@@ -234,7 +234,7 @@ enum Mapped {
     Copy(Value, u32),
 }
 
-/// How deep the objects of a value nest.
+/// How deep the objects and collections of a value nest.
 fn height(v: &Value) -> u32 {
     let mut most = 0;
     let mut values = vec![(v, 0_u32)];
@@ -248,7 +248,11 @@ fn height(v: &Value) -> u32 {
                     values.extend(o.own_members().iter().map(|(_, v)| (v, at)));
                 }
             }
-            Value::List(items) => values.extend(items.iter().map(|i| (i, at))),
+            // A collection read in place is a level too.
+            Value::List(items) if !items.is_empty() => {
+                most = most.max(at + 1);
+                values.extend(items.iter().map(|i| (i, at + 1)));
+            }
             _ => {}
         }
     }
@@ -598,7 +602,7 @@ impl<'s> Decoder<'s> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deep("objects"));
         }
-        let (start, spent) = (r.position(), self.spent);
+        let (start, spent, first_id) = (r.position(), self.spent, self.next_id);
         self.depth += 1;
         let mut reader = ObjectReader {
             r: end.map_or_else(|| r.clone(), |end| r.until(end)),
@@ -635,6 +639,7 @@ impl<'s> Decoder<'s> {
             }
         };
         r.seek(at)?;
+        self.dropped(r, first_id, &mut v);
         if let Value::Object(o) = &mut v {
             o.set_decoded();
         }
@@ -647,6 +652,38 @@ impl<'s> Decoder<'s> {
         }
         self.spend(r, w.saturating_sub(self.spent.saturating_sub(spent)))?;
         Ok(Some(v))
+    }
+
+    /// The objects a decoder read behind pointers (ids from `first`) and
+    /// left out of `v`, its value: forgotten, and pointers to them in `v`
+    /// null, said so.
+    fn dropped(&mut self, r: &RBuffer<'_>, first: u32, v: &mut Value) {
+        if first == self.next_id {
+            return;
+        }
+        let kept: HashSet<u32> = {
+            let index = v.index();
+            (first..self.next_id)
+                .filter(|&id| index.get(id).is_some())
+                .collect()
+        };
+        let gone = |id: u32| id >= first && !kept.contains(&id);
+        let before = self.mapped.len();
+        self.mapped
+            .retain(|_, m| !matches!(m, Mapped::Object(to) if gone(to.id())));
+        if self.mapped.len() == before {
+            return;
+        }
+        let n: usize = (first..self.next_id)
+            .filter(|&id| gone(id))
+            .map(|id| null_references(v, id))
+            .sum();
+        if n > 0 {
+            self.note(
+                r,
+                format!("{n} pointers to objects a decoder read and left out, read as null"),
+            );
+        }
     }
 
     /// An object streamed by its class's streamer, of the built-in
@@ -842,6 +879,7 @@ impl<'s> Decoder<'s> {
             )));
         };
         r.seek(end)?;
+        self.forget_since(r, start);
         self.spend(r, el.type_name().len())?;
         self.note(
             r,
@@ -1091,7 +1129,6 @@ impl<'s> Decoder<'s> {
                             class: class.clone(),
                             bytes: r.since(start).to_vec(),
                         };
-                        self.forget_own(id);
                         self.mapped.insert(position, Mapped::Copy(v.clone(), 0));
                         v
                     }
@@ -1383,6 +1420,18 @@ impl<'s> Decoder<'s> {
         let mut obj = self.object_members(r, class, version)?;
         obj.set_id(Some(0));
         Ok(obj)
+    }
+
+    /// An object a member of a split object is, its branch's entry: ROOT
+    /// maps the object holding it first, at 1, which the entry does not
+    /// hold. It has id 0.
+    pub(crate) fn member_whole(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
+        self.own = Own::Holder;
+        let mut v = self.whole(r, class)?;
+        if let Value::Object(o) = &mut v {
+            o.set_id(Some(0));
+        }
+        Ok(v)
     }
 
     /// What ROOT maps first, at 1, is the object holding the member the
@@ -3623,8 +3672,32 @@ mod tests {
                 .with("c", DynObject::new("C"))
                 .into(),
         ]);
-        assert_eq!(height(&nested), 2);
+        // The list a level, the object one, its base and member one more.
+        assert_eq!(height(&nested), 3);
+        assert_eq!(height(&Value::List(Vec::new())), 0);
         assert_eq!(height(&Value::Null), 0);
+    }
+
+    /// What a level of lists in lists costs of the depth limit, as wasm32
+    /// reads them (64): lists 63 deep read within 64 levels, 65 do not
+    /// (`tests/cross/root_deep_lists.C`; wasm.rs reads them on wasm32).
+    #[test]
+    fn lists_63_deep_take_64_levels() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/root_deep_lists.root");
+        let file = crate::File::open(path).expect("open");
+        let set = file.streamer_set().expect("descriptions");
+        let read = |name: &str| {
+            let dir = file.root();
+            let key_len = dir.key(name, None).expect(name).header().key_len;
+            let bytes = dir.read_raw(name).expect("bytes");
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            d.depth = MAX_DEPTH - 64;
+            d.key(&mut RBuffer::new(&bytes, u32::from(key_len)), "TList")
+        };
+        assert!(read("deep63").is_ok());
+        let e = read("deep65").expect_err("deeper");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
     }
 
     /// The objects read behind pointers inside what is kept as bytes are

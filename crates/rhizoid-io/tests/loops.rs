@@ -328,3 +328,42 @@ fn ids_of_different_reads_are_not_mixed() {
     );
     std::fs::remove_file(&path).ok();
 }
+
+/// The pie read as a key's object has id 0; read as an item of a list, it
+/// would have another, and its slices would refer to that: not equal, but
+/// equal with canonical ids, references renumbered with it.
+#[test]
+fn canonical_ids_make_reads_from_other_places_equal() {
+    let file = open_pointer_loops();
+    let pie = file.get_dyn("pie").expect("pie");
+    let mut elsewhere = pie.clone().with_id(7);
+    let slices: Vec<Value> = pie
+        .get("fPieSlices")
+        .and_then(Value::as_list)
+        .expect("slices")
+        .iter()
+        .map(|s| {
+            let mut s = s.as_object().expect("a slice").clone();
+            s.set_id(s.id().map(|id| id + 100));
+            s.set("fPie", ObjectRef::new(7, "TPie"));
+            Value::from(s)
+        })
+        .collect();
+    elsewhere.set("fPieSlices", Value::List(slices));
+    assert_ne!(elsewhere, pie);
+    let canonical = pie.with_canonical_ids();
+    assert_eq!(elsewhere.with_canonical_ids(), canonical);
+    assert_eq!(canonical.id(), Some(0));
+    // A reference to the wrong object stays apart.
+    let mut wrong = elsewhere.clone();
+    let mut slices = wrong
+        .get("fPieSlices")
+        .and_then(Value::as_list)
+        .expect("slices")
+        .to_vec();
+    if let Some(Value::Object(s)) = slices.first_mut() {
+        s.set("fPie", ObjectRef::new(8, "TPie"));
+    }
+    wrong.set("fPieSlices", Value::List(slices));
+    assert_ne!(wrong.with_canonical_ids(), canonical);
+}

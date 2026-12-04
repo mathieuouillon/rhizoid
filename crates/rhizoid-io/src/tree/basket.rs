@@ -108,7 +108,9 @@ const NO_OFFSETS: u8 = 2;
 /// Added to the flag when the offsets are to be made from counts.
 const OFFSETS_NOT_STORED: u8 = 80;
 
-/// With more than this in the flag, displacements follow the offsets.
+/// With more than this in the flag of a basket embedded in its tree's
+/// object, displacements follow the offsets. On disk, ROOT writes them
+/// with a flag of 0: there, they are those that fill what follows.
 const DISPLACED: u8 = 40;
 
 /// What `TBasket::Streamer` adds to a key header.
