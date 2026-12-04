@@ -205,6 +205,10 @@ Reading:
   multi-range requests, each answered with the whole file by a server that
   answers `200`; they go as single ranges. A `501` to one range is no
   longer retried.
+- A typed model's field whose member is in a base class read as zero or
+  empty. It is found in the bases, as ROOT does: in an object, and in the
+  columns of a split branch or of an `RNTuple`. A `base` field also finds
+  its class below other bases (`TNamed` in a `TGeoNodeMatrix`).
 
 Writing:
 

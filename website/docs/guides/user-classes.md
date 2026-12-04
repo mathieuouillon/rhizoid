@@ -79,7 +79,7 @@ On a field:
 
 | Attribute | Meaning |
 |---|---|
-| `base` | a base class: `Object`, `Named`, or another derived class |
+| `base` | a base class: `Object`, `Named`, or another derived class; read from any depth of the bases |
 | `rename = "fX"` | the stored name |
 | `alias = "fOld"` | a name it is also read from; may be repeated |
 | `count = n` | a `Vec` of numbers stored as a `//[fN]` array; `n` is an earlier `i32` field, and is written as the length of the `Vec` |
@@ -153,6 +153,8 @@ assert_eq!(file.get::<HitV2>("new")?, HitV2 { id: 2, e: 0.5 });
 
 A struct reads *any* version of its class. Members are matched by name:
 
+- a member is looked for in the class, then in its bases, at any depth, in the order
+  they are stored; the first found is read;
 - a member the file does not have is zero or empty;
 - a member the struct does not have is skipped;
 - numbers convert between types: one that is out of range fails, a float is rounded to
@@ -189,6 +191,12 @@ assert_eq!((new.cut, new.channels, new.comment.as_str()), (12.5, 64, ""));
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+A field may so read a member of a base, `#[root(rename = "fName")] name: String` in a
+model of `TGeoVolume`, whose `fName` is in `TNamed`. Written, that field is a member of
+the struct's own class: another layout than ROOT's. To write ROOT's layout, give the
+struct its bases with `base` fields, each a class with its own `base` fields down to
+`Object` or `Named`.
 
 ## In trees {#in-trees}
 
