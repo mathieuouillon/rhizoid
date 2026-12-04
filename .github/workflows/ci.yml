@@ -212,9 +212,11 @@ jobs:
           # root_members.root, the classes of an RNTuple, nor those of the
           # collections in root_member_wise.root, root_member_wise_arrays.root and
           # root_odd_objects.root, which it wrote, nor the hand-written streamers of
-          # root_empty.root's Hand and of root_custom_streamers.root.
+          # root_empty.root's Hand and of root_custom_streamers.root. ROOT reads
+          # root_holders.root, then crashes deleting its emulated objects that
+          # point to themselves (tests/geometry.rs checks what rhizoid reads of it).
           for f in crates/rhizoid-io/tests/data/*.root; do
-            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_odd_objects.root | root_custom_streamers.root) continue ;; esac
+            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_odd_objects.root | root_custom_streamers.root | root_holders.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
 

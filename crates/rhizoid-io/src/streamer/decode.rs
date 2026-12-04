@@ -3764,17 +3764,20 @@ mod tests {
         // In a thread, waited for 20 s at most: 40 GB of names otherwise,
         // which would take minutes to fail.
         let (sent, read) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let none = StreamerSet::default();
-            let long = "int,".repeat(50_000);
-            let t = format!("vector<vector<map<{long}int>>>");
-            let n = 200_000_u32;
-            let mut bytes = n.to_be_bytes().to_vec();
-            bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
-            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
-            let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
-            let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
-        });
+        let spawned = std::thread::Builder::new().name("rhizoid-test-long-types".to_owned());
+        let _reader = spawned
+            .spawn(move || {
+                let none = StreamerSet::default();
+                let long = "int,".repeat(50_000);
+                let t = format!("vector<vector<map<{long}int>>>");
+                let n = 200_000_u32;
+                let mut bytes = n.to_be_bytes().to_vec();
+                bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
+                let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+                let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
+                let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
+            })
+            .expect("spawn");
         // A thread left parsing would take the memory of the tests after it.
         let v = read.recv_timeout(std::time::Duration::from_secs(20));
         if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = v {

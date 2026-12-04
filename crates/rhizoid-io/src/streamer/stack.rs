@@ -12,8 +12,9 @@ mod native {
     use std::sync::Mutex;
 
     /// What a recursion may take of the stack of the thread it starts on:
-    /// a thread of 256 KiB holds it, with its caller.
-    pub(super) const FIRST: usize = 96 << 10;
+    /// a thread of 256 KiB holds it, with its caller and a level past it in
+    /// a debug build on Windows, whose frames are large.
+    pub(super) const FIRST: usize = 64 << 10;
     /// The stack of a thread a recursion goes on on.
     pub(super) const HOP_STACK: usize = 16 << 20;
     /// What it may take of it.
@@ -108,6 +109,7 @@ mod tests {
     #[test]
     fn deep_recursions_hop_to_threads_of_their_own() {
         let run = std::thread::Builder::new()
+            .name("rhizoid-test-small-stack".to_owned())
             .stack_size(256 << 10)
             .spawn(|| {
                 let here = std::thread::current().id();

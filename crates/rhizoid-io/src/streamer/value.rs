@@ -99,6 +99,36 @@ impl Bookkeeping {
     }
 }
 
+/// Dropped iteratively: objects nest hundreds deep (a geometry), deeper
+/// than a small thread's stack holds of the recursive drop.
+impl Drop for DynObject {
+    fn drop(&mut self) {
+        let leaf = |v: &Value| !matches!(v, Value::Object(_) | Value::List(_));
+        if self.bases.is_empty() && self.members.iter().all(|(_, v)| leaf(v)) {
+            return;
+        }
+        let mut values: Vec<Value> = Vec::new();
+        let take = |o: &mut DynObject, values: &mut Vec<Value>| {
+            values.extend(o.bases.drain(..).map(|b| Value::Object(Box::new(b))));
+            values.extend(
+                o.members
+                    .iter_mut()
+                    .filter(|(_, v)| !leaf(v))
+                    .map(|(_, v)| core::mem::replace(v, Value::Null)),
+            );
+        };
+        take(self, &mut values);
+        while let Some(v) = values.pop() {
+            match v {
+                // Emptied first, then dropped: no deeper than here.
+                Value::Object(mut o) => take(&mut o, &mut values),
+                Value::List(items) => values.extend(items),
+                _ => {}
+            }
+        }
+    }
+}
+
 // The derived output, without `source`, which is not part of the value.
 #[allow(
     clippy::missing_fields_in_debug,
@@ -206,10 +236,9 @@ impl DynObject {
     }
 
     pub(crate) fn with_version(class: impl Into<Arc<str>>, version: i16) -> Self {
-        Self {
-            version,
-            ..Self::empty(class.into())
-        }
+        let mut o = Self::empty(class.into());
+        o.version = version;
+        o
     }
 
     /// The class name.

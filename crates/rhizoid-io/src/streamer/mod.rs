@@ -650,16 +650,21 @@ mod tests {
             DynObject::new("TList").with("fObjects", Value::List(vec![first.into(), second.into()]))
         }
 
+        /// The stack of a small thread.
+        const SMALL_STACK: usize = 256 << 10;
+
         fn read_key(bytes: &[u8]) -> Result<Value> {
             let set = StreamerSet::default();
             let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail);
             d.key(&mut RBuffer::new(bytes, 100), "TList")
         }
 
-        /// Runs `f` on a thread of a stack of 256 KiB.
+        /// Runs `f` on a thread of a stack of 256 KiB (what's left of it,
+        /// past what deep recursion takes, is for the caller's frames).
         fn small<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
             std::thread::Builder::new()
-                .stack_size(256 << 10)
+                .name("rhizoid-test-small-stack".to_owned())
+                .stack_size(SMALL_STACK)
                 .spawn(f)
                 .expect("spawn")
                 .join()
@@ -667,9 +672,9 @@ mod tests {
         }
 
         /// Geometries nest a hundred objects deep and more, past what a
-        /// small thread's stack holds as it is: read, written and copied
-        /// as deep as the limit on a thread of 256 KiB; compared, printed
-        /// and dropped on a test thread. Pointers back to the objects
+        /// small thread's stack holds as it is: read, written, copied and
+        /// dropped as deep as the limit on a thread of 256 KiB; compared
+        /// and printed on a test thread. Pointers back to the objects
         /// around are read and written as references.
         #[test]
         fn objects_nest_as_deep_as_the_limit() {
