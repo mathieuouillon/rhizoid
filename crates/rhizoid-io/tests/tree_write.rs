@@ -934,25 +934,25 @@ fn names_being_written_say_whose_writer_was_dropped() {
              and finishing the file fails; call `finish` on a writer when it is done"
         );
         let d = f.mkdir("d")?;
-        let mut u = d.tree::<One>("u")?;
-        u.fill(&One { x: 2 })?;
-        u.finish()?;
+        let mut tree = d.tree::<One>("u")?;
+        tree.fill(&One { x: 2 })?;
+        tree.finish()?;
         // And of RNTuples.
-        let mut n = f.rntuple::<One>("n")?;
-        n.fill(&One { x: 3 })?;
+        let mut ntuple = f.rntuple::<One>("n")?;
+        ntuple.fill(&One { x: 3 })?;
         drop(f.rntuple::<One>("m")?);
         let e = f.rntuple::<One>("n").map(drop).expect_err("being written");
         assert_eq!(e.to_string(), "`n` is being written in this session");
-        drop(n);
+        drop(ntuple);
         let e = f.rntuple::<One>("n").map(drop).expect_err("being written");
         assert!(
             e.to_string()
                 .starts_with("the writer of `n` was dropped before `finish`"),
             "{e}"
         );
-        let mut m = d.rntuple::<One>("m")?;
-        m.fill(&One { x: 4 })?;
-        m.finish()?;
+        let mut ntuple = d.rntuple::<One>("m")?;
+        ntuple.fill(&One { x: 4 })?;
+        ntuple.finish()?;
         Ok::<(), rhizoid_io::Error>(())
     })
     .expect_err("writers dropped");
