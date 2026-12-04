@@ -273,6 +273,10 @@ mod site_doctests {
     struct ManyFiles;
     #[doc = include_str!("../../../website/docs/cookbook/merge-files.md")]
     struct MergeFiles;
+    #[doc = include_str!("../../../website/docs/cookbook/read-a-class-the-file-does-not-describe.md")]
+    struct ReadAClassTheFileDoesNotDescribe;
+    #[doc = include_str!("../../../website/docs/cookbook/read-a-geometry.md")]
+    struct ReadAGeometry;
     #[doc = include_str!("../../../website/docs/cookbook/resolve-unknown-files.md")]
     struct ResolveUnknownFiles;
     #[doc = include_str!("../../../website/docs/cookbook/skim.md")]

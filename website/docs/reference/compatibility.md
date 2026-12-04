@@ -21,7 +21,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 |---|---|
 | Any class with a description | yes |
 | ROOT's common classes in a file without their descriptions (`TLorentzVector`, `TVector3`, `TMatrixT`, `TParameter`, …) | yes, by descriptions rhizoid has |
-| Classes with hand-written streamers, or that the file does not describe | ROOT's common ones (`TDatime`, `TBits`, `TMatrixTSym`, `TCanvas`, RooFit's among them) and KM3NeT's built in; others with a [decoder you register](../guides/dynamic-objects.md#classes-with-hand-written-streamers), else kept as opaque bytes, members and objects of keys alike |
+| Classes with hand-written streamers, or that the file does not describe | ROOT's common ones and KM3NeT's built in: `TDatime`, `TBits` and `TMatrixTSym` read by rhizoid itself; `TCanvas`, `TChainElement`, `TTime`, `TBtree`, `TPointsArray3D`, RooFit's and KM3NeT's by `Decoders::builtin`; others with a [decoder you register](../guides/dynamic-objects.md#classes-with-hand-written-streamers), else kept as opaque bytes, members and objects of keys alike |
 | Fixed arrays of objects, strings and collections (`TNamed fX[2]`, `std::array<std::string, 2>`) | yes, in the elements of split `TClonesArray`s too, and collections of a class member by member (`std::vector<Hit> fX[2]`) |
 | `std::forward_list`, collections of pointers, `std::unique_ptr` | yes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
