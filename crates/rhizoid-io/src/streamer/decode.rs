@@ -792,7 +792,10 @@ impl<'s> Decoder<'s> {
     /// of them names no object read.
     ///
     /// The reader is where the object kept ends, which its byte count
-    /// says: one that ends before `start` is damaged (`Malformed`).
+    /// says: one that ends before `start` is damaged (`Malformed`). No
+    /// caller reaches that now, as every end is checked to be at or past
+    /// the start where it is read (`read_header`, `read_tag`); the check
+    /// stays, so that a new caller cannot underflow.
     fn forget_since(&mut self, r: &RBuffer<'_>, start: usize) -> Result<()> {
         let Some(read) = r.position().checked_sub(start) else {
             return Err(Error::malformed(format!(
@@ -3750,9 +3753,9 @@ mod tests {
         r.seek(15).expect("seek");
         let e = d.forget_since(&r, 25).expect_err("backwards");
         assert_eq!(e.kind(), ErrorKind::Malformed);
-        assert!(
-            e.to_string().contains("ends at 15, before it starts at 25"),
-            "{e}"
+        assert_eq!(
+            e.to_string(),
+            "an object kept as its bytes ends at 15, before it starts at 25"
         );
         assert_eq!(d.mapped.len(), 1);
     }
