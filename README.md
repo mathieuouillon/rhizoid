@@ -2,19 +2,45 @@
 
 <img src="assets/logo.svg" alt="rhizoid" width="350">
 
-**Read and write CERN ROOT files in pure Rust, without ROOT installed.**
+### Read and write CERN ROOT files in pure Rust, without ROOT installed.
 
 [![CI](https://github.com/mathieuouillon/rhizoid/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mathieuouillon/rhizoid/actions/workflows/ci.yml)
 [![Nightly](https://github.com/mathieuouillon/rhizoid/actions/workflows/nightly.yml/badge.svg?branch=main)](https://github.com/mathieuouillon/rhizoid/actions/workflows/nightly.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmathieuouillon%2Frhizoid%2Fbadges%2Fcoverage.json)](https://github.com/mathieuouillon/rhizoid/actions/workflows/ci.yml?query=branch%3Amain)
 [![Version](https://img.shields.io/github/v/tag/mathieuouillon/rhizoid?filter=v*&label=version)](CHANGELOG.md)
+[![Docs](https://img.shields.io/badge/docs-website-informational)](https://mathieuouillon.github.io/rhizoid/)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success)](SECURITY.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Documentation](https://mathieuouillon.github.io/rhizoid/) · [Install](#install) · [Quick start](#quick-start) · [Command line](#the-rhizoid-command) · [Compatibility](#checked-against-root-and-uproot) · [Changelog](CHANGELOG.md)
+[Documentation](https://mathieuouillon.github.io/rhizoid/) ·
+[Install](#install) ·
+[Quick start](#quick-start) ·
+[Performance](#performance) ·
+[Command line](#the-rhizoid-command) ·
+[Compatibility](#checked-against-root-and-uproot) ·
+[Changelog](CHANGELOG.md)
 
 </div>
+
+---
+
+rhizoid reads and writes the files of [ROOT](https://root.cern), the data format of
+high-energy physics, from Rust: histograms and any other object, `TTree`s and
+`RNTuple`s, on disk, over HTTP, XRootD or object stores, and in the browser. It
+needs no C++ compiler, no ROOT installation and no Python, and it is checked,
+on every push and every night, against what ROOT and uproot read and write.
+
+- **Complete.** Every column type and codec ROOT writes, split and unsplit
+  trees, classes with hand-written streamers, objects pointed to more than
+  once. Of 280 real and ROOT-built test files, 275 read entirely; the other
+  five hold classes their files do not describe.
+- **Fast.** Opens a file in microseconds, and reads columns faster than
+  uproot and ROOT's `TTreeReader` ([numbers](#performance)).
+- **Safe on any input.** No `unsafe` code; lengths are checked before
+  allocating; every decoder is fuzzed every night so that no file makes it
+  panic.
+- **Portable.** Linux, macOS, Windows and WebAssembly, tested on every push.
 
 ## What it does
 
@@ -41,12 +67,26 @@ repository:
 rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.6.0" }
 ```
 
-Optional features: `async`, `http`, `xrootd`, `xrootd-tls`, `zstd-c` and `rayon`
-([what each adds](crates/rhizoid-io/README.md#features)). The command:
+or `branch = "main"` for what the [changelog](CHANGELOG.md) lists as
+unreleased. The command line:
 
 ```text
 cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizoid-cli
 ```
+
+Features of `rhizoid-io`, all pure Rust but `zstd-c`:
+
+| Feature | Adds |
+|---|---|
+| `derive` *(default)* | `#[derive(Root)]` for your rows and classes |
+| `http` | files over HTTP(S) |
+| `xrootd` | files over XRootD (`root://`): redirects, vector reads |
+| `xrootd-tls` | XRootD over TLS (`roots://`) and token logins |
+| `async` | `File::open_async` and streams of batches; builds for WASM |
+| `rayon` | batches read, and baskets and pages (de)compressed, in parallel |
+| `zstd-c` | Zstandard written by the C library, for files as small as ROOT's |
+
+Minimum supported Rust version: 1.89.
 
 ## Quick start
 
@@ -116,6 +156,94 @@ fn main() -> rhizoid_io::Result<()> {
 }
 ```
 
+<details>
+<summary><b>Any other object, member by member</b></summary>
+
+```rust,no_run
+use rhizoid_io::File;
+
+fn main() -> rhizoid_io::Result<()> {
+    let file = File::open("hists.root")?;
+    let obj = file.get_dyn("h1d")?;
+    println!("{} version {}", obj.class(), obj.version());
+
+    // Members are found through base classes: fTitle is TNamed's.
+    println!("title {:?}, {} entries", obj.str("fTitle")?, obj.f64("fEntries")?);
+    Ok(())
+}
+```
+
+</details>
+
+<details>
+<summary><b>A geometry, whose objects point to each other</b></summary>
+
+```rust,no_run
+use rhizoid_io::File;
+
+fn main() -> rhizoid_io::Result<()> {
+    let file = File::open("geometry.root")?;
+    let geometry = file.get_dyn("geometry")?;
+    let index = geometry.index();
+
+    let top = index.follow(&geometry, "fMasterVolume")?;
+    for node in index.items(top, "fNodes")? {
+        let volume = index.follow(node, "fVolume")?;
+        println!("{} places {}", node.str("fName")?, volume.str("fName")?);
+    }
+    Ok(())
+}
+```
+
+</details>
+
+<details>
+<summary><b>A file on a server</b></summary>
+
+```rust,no_run
+use rhizoid_io::File;
+
+fn main() -> rhizoid_io::Result<()> {
+    // Feature `http`; `root://` URLs with feature `xrootd`.
+    let file = File::open_url("https://example.org/data/events.root")?;
+    let met = file.tree("Events")?.column::<f32>("MET_pt")?.read(..)?;
+    println!("{} events", met.len());
+    Ok(())
+}
+```
+
+</details>
+
+More in the [example programs](crates/rhizoid-io/examples), which run with
+`cargo run -p rhizoid-io --example events`.
+
+## What people do with it
+
+Each links to a complete program in the cookbook, compiled and run by the
+tests:
+
+| | |
+|---|---|
+| **Analysis in Rust** | [fill a histogram from a tree](https://mathieuouillon.github.io/rhizoid/cookbook/histogram-from-a-tree/), [compute with Polars](https://mathieuouillon.github.io/rhizoid/cookbook/compute-with-polars/), [read many files in parallel](https://mathieuouillon.github.io/rhizoid/cookbook/many-files/) |
+| **Reduce and reshape** | [skim a tree](https://mathieuouillon.github.io/rhizoid/cookbook/skim/), [merge files](https://mathieuouillon.github.io/rhizoid/cookbook/merge-files/), [convert a tree to an RNTuple](https://mathieuouillon.github.io/rhizoid/cookbook/convert-to-rntuple/), [export CSV](https://mathieuouillon.github.io/rhizoid/cookbook/export-csv/) |
+| **Inspect and check** | [explore an unknown file](https://mathieuouillon.github.io/rhizoid/cookbook/resolve-unknown-files/), [validate files](https://mathieuouillon.github.io/rhizoid/cookbook/validate-files/), [read a geometry](https://mathieuouillon.github.io/rhizoid/cookbook/read-a-geometry/), [read a class the file does not describe](https://mathieuouillon.github.io/rhizoid/cookbook/read-a-class-the-file-does-not-describe/) |
+| **Keep files up to date** | [append to a running log](https://mathieuouillon.github.io/rhizoid/cookbook/update-a-running-log/), [copy a file](https://mathieuouillon.github.io/rhizoid/cookbook/copy-a-file/) |
+| **Services and the browser** | ROOT files behind a web service, or opened in a page through WebAssembly ([guide](https://mathieuouillon.github.io/rhizoid/guides/wasm/)) |
+
+## Performance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks-dark.svg">
+  <img src="assets/benchmarks-light.svg" alt="Time uproot and ROOT take, as a multiple of rhizoid's: 1.3 to 30 times for uproot, except writing LZ4 trees (0.9 times), and 2.6 to 36 times for ROOT">
+</picture>
+
+The same files, read and written one after the other on one machine, one
+thread each. rhizoid opens a file in 7 µs and reads a million floats in
+1.3 ms; uproot writes LZ4 trees slightly faster, as it receives whole
+columns where rhizoid is filled row by row. The
+[full results](https://mathieuouillon.github.io/rhizoid/benchmarks/results/)
+give the times, the machine, and what to read before quoting them.
+
 ## Documentation
 
 **<https://mathieuouillon.github.io/rhizoid/>** has:
@@ -130,9 +258,6 @@ fn main() -> rhizoid_io::Result<()> {
   [the benchmarks](https://mathieuouillon.github.io/rhizoid/benchmarks/results/);
 - the [API](https://mathieuouillon.github.io/rhizoid/api/rhizoid_io/), also from
   `cargo doc --open -p rhizoid-io --all-features`.
-
-[Example programs](crates/rhizoid-io/examples) run with
-`cargo run -p rhizoid-io --example events`.
 
 ## The `rhizoid` command
 
@@ -157,6 +282,15 @@ rhizoid scan data.root:Events -b MET_pt,Muon_pt -n 5  # a tree or an RNTuple
 | [`rhizoid-source`](crates/rhizoid-source) | stable byte-source traits (`ReadAt`, `WriteAt`, …) |
 | [`rhizoid-derive`](crates/rhizoid-derive) | the derive macro, re-exported by `rhizoid-io` |
 
+```mermaid
+flowchart LR
+    cli["rhizoid-cli<br/><i>the rhizoid command</i>"] --> io
+    store["rhizoid-object-store<br/><i>S3, GCS, Azure</i>"] --> io
+    io["rhizoid-io<br/><i>files, objects, trees, RNTuples</i>"] --> source["rhizoid-source<br/><i>byte sources</i>"]
+    store --> source
+    io -. re-exports .-> derive["rhizoid-derive<br/><i>#[derive(Root)]</i>"]
+```
+
 ## Checked against ROOT and uproot
 
 A change is done when the other implementations agree with it, in both
@@ -178,14 +312,18 @@ directions.
   ([report](tests/cross/corpus-report.md)) and 1938 `RNTuple` fields
   ([report](tests/cross/rntuple-report.md)) match, in files of ROOT versions
   from 5.23 to 6.38.
+- **Everything in every file:** each key, branch and field of the 225 files
+  of scikit-hep-testdata is read every night; 220 read entirely, and the rest
+  are listed in [an allow list](tools/measure-allow.tsv): anything else not
+  read fails the run.
 - **Fresh from each of the four ROOT versions:** histograms, profiles,
   graphs, functions, trees and split trees of user classes, and `RNTuple`s
   from 6.34, composed types included, read as written.
 - **Files written by uproot** are kept with their expected values.
 
 Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
-every night adds the other ROOT versions, 18 fuzz targets, a crash harness
-for updates and benchmarks.
+every night adds the other ROOT versions, the whole test corpus, 18 fuzz
+targets, a crash harness for updates and benchmarks.
 
 ## Contributing
 
