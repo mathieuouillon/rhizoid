@@ -74,18 +74,23 @@ target (a line in `replay_target` for each target).
 
 `cargo install cargo-mutants`. Every night, CI mutates the lines changed
 since the last release, in eight parallel jobs, and fails on a mutant no
-test catches (it takes
-too long for a pull request; the nightly workflow can be run by hand on a
-branch). Locally, for one file:
+test catches (it takes too long for a pull request; the nightly workflow
+can be run by hand on a branch). Locally, for one file:
 
 ```text
 cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs
 ```
 
 A surviving mutant needs a test that catches it, unless it cannot change
-what the library does (a `Debug` impl, a fast path writing the same bytes
-as the general one): those are excluded in `.cargo/mutants.toml`, each
-with why.
+what the library does: a `Debug` impl, a fast path writing the same bytes
+as the general one, a guard on a case that cannot arise, a parallel
+window's size. Those are excluded in `.cargo/mutants.toml`, each with why.
+An exclusion names the mutant by its column, not its line, which changes
+with every edit above it:
+
+```text
+"tree/mod\\.rs:\\d+:70: replace < with <= in ...",
+```
 
 ### Benchmarks
 

@@ -118,10 +118,6 @@ pub(crate) struct Node {
     /// Entries buffered: bytes, and where each starts (variable sizes).
     data: Vec<u8>,
     starts: Vec<usize>,
-    /// Tags in `data` naming a place in their entry, and where that entry
-    /// starts: they are made to count from the basket's key when the
-    /// entry's place in it is known.
-    map_refs: Vec<(usize, usize)>,
     baskets: Vec<StoredBasket>,
     tot_bytes: i64,
     zip_bytes: i64,
@@ -256,7 +252,6 @@ impl Node {
             fill: Fill::None,
             data: Vec::new(),
             starts: Vec::new(),
-            map_refs: Vec::new(),
             baskets: Vec::new(),
             tot_bytes: 0,
             zip_bytes: 0,
@@ -377,11 +372,8 @@ impl Node {
     pub(crate) fn fill(&mut self, column: &Column, set: &Arc<StreamerSet>) -> Result<()> {
         if let Fill::Whole(element) = &self.fill {
             let before = self.data.len();
-            let mut refs = Vec::new();
-            let (bytes, starts) = streamed(element, column, column, set, (true, &mut refs))?;
+            let (bytes, starts) = streamed(element, column, column, set)?;
             self.data.extend_from_slice(&bytes);
-            self.map_refs
-                .extend(refs.iter().map(|(at, entry)| (before + at, before + entry)));
             if let Starts::At(starts) = starts {
                 self.starts.extend(starts.iter().map(|at| before + at));
             }
@@ -422,16 +414,13 @@ impl Node {
                     self.maximum = self.maximum.max(usize::try_from(most).unwrap_or(0));
                 }
                 let before = self.data.len();
-                let mut refs = Vec::new();
                 let (bytes, starts) = match offsets {
                     Some(offsets) if !is_simple(element) => {
-                        streamed_items(element, member, offsets, set, &mut refs)?
+                        streamed_items(element, member, offsets, set)?
                     }
-                    _ => streamed(element, owner, member, set, (false, &mut refs))?,
+                    _ => streamed(element, owner, member, set)?,
                 };
                 self.data.extend_from_slice(&bytes);
-                self.map_refs
-                    .extend(refs.iter().map(|(at, entry)| (before + at, before + entry)));
                 if self.entry_offset_len > 0 {
                     match (starts, offsets) {
                         (Starts::At(starts), _) => {
@@ -479,7 +468,6 @@ impl Node {
             let entries = Entries {
                 data: &self.data,
                 starts,
-                map_refs: &self.map_refs,
                 first,
                 count,
                 size,
@@ -495,7 +483,6 @@ impl Node {
             cut = self.baskets.len() > before + 1;
             self.data.clear();
             self.starts.clear();
-            self.map_refs.clear();
         }
         for c in &mut self.children {
             cut |= c.flush(file, (dir, tree), first, count, how)?;
@@ -740,24 +727,31 @@ enum Starts {
 /// The header of an STL member: a byte count and a version.
 const HEADER: usize = 6;
 
-/// Notes the tags `w` wrote that name a place in it, an entry starting at
-/// `entry` of `data`, which `w`'s bytes are put at the end of.
-fn note_map_refs(w: &WBuffer, data: &[u8], refs: &mut Vec<(usize, usize)>) {
-    let entry = data.len();
-    refs.extend(w.map_refs().iter().map(|at| (entry + at, entry)));
+/// The bytes of an entry `w` wrote, refused if they hold a tag that names a
+/// place in the entry: it would count from the entry's start, where ROOT
+/// counts it from the basket's key. No type the tree writer takes makes
+/// one (a pointer to another object of the entry, or a second object of a
+/// class behind a class tag).
+fn entry_bytes(el: &StreamerElement, w: WBuffer) -> Result<Vec<u8>> {
+    if !w.map_refs().is_empty() {
+        return Err(Error::unsupported(format!(
+            "member {}: an entry refers to an object written earlier in it (a pointer, or \
+             a second object of a class), which a tree's basket does not keep; write the \
+             objects under keys of their own",
+            el.name()
+        )));
+    }
+    Ok(w.into_inner())
 }
 
 /// The entries of a member, each as it is streamed in its object; `fBits`
 /// without the bits ROOT does not store, nor `kIsReferenced`. Each entry is
-/// a buffer of its own, as ROOT writes it: of its own classes and objects
-/// (`whole`: the entry's object itself mapped first, at 1); `refs` takes the
-/// tags that name a place in it, and where its entry starts.
+/// a buffer of its own, as ROOT writes it: of its own classes and objects.
 fn streamed(
     el: &StreamerElement,
     owner: &Column,
     column: &Column,
     set: &Arc<StreamerSet>,
-    (whole, refs): (bool, &mut Vec<(usize, usize)>),
 ) -> Result<(Vec<u8>, Starts)> {
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
@@ -838,15 +832,11 @@ fn streamed(
                 let end = column.len().min(start + VALUES_AT_A_TIME);
                 for value in column.slice(start..end).values() {
                     let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
-                    if let (true, Value::Object(o)) = (whole, &value) {
-                        encoder.map_self(o);
-                    }
                     let object = DynObject::new("").with(el.name(), value);
                     let mut w = WBuffer::new();
                     encoder.member(&mut w, el, &[&object])?;
                     starts.push(data.len());
-                    note_map_refs(&w, &data, refs);
-                    data.extend_from_slice(&w.into_inner());
+                    data.extend_from_slice(&entry_bytes(el, w)?);
                 }
             }
             Ok((data, Starts::At(starts)))
@@ -870,7 +860,6 @@ fn streamed_items(
     column: &Column,
     offsets: &[usize],
     set: &Arc<StreamerSet>,
-    refs: &mut Vec<(usize, usize)>,
 ) -> Result<(Vec<u8>, Starts)> {
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     let headed = *el.kind() != ElementKind::TString;
@@ -885,8 +874,7 @@ fn streamed_items(
             let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
             let mut w = WBuffer::new();
             encoder.member_of_items(&mut w, el, &column.slice(own).values())?;
-            note_map_refs(&w, &data, refs);
-            data.extend_from_slice(&w.into_inner());
+            data.extend_from_slice(&entry_bytes(el, w)?);
             continue;
         }
         if headed {
@@ -1136,91 +1124,37 @@ fn items(
 mod tests {
     use std::sync::Arc;
 
-    use super::{Node, Starts, streamed};
+    use super::{Node, streamed};
+    use crate::ErrorKind;
     use crate::columnar::Column;
-    use crate::core::buffer::RBuffer;
-    use crate::streamer::{self, Decoder, DynObject, OnMismatch, StreamerElement, Value};
-    use crate::write::PreparedBasket;
-    use crate::{Compression, ObjectRef};
+    use crate::streamer::{self, DynObject, StreamerElement, Value};
 
-    /// Entries of whole objects with pointers inside, each a buffer of its
-    /// own (classes and objects named again in each), its tags counted
-    /// from the basket's key as ROOT reads them: read back as they were,
-    /// wherever the entries are in the basket.
+    /// An entry whose objects refer to others in it is refused: its tags
+    /// would count from the entry's start, not the basket's key.
     #[test]
-    fn entries_of_objects_name_their_own_objects() {
-        let entry = |i: u32| {
-            let named = DynObject::new("TNamed")
-                .with_id(1)
-                .with("fName", format!("a{i}"))
-                .with("fTitle", "twice");
-            let other = DynObject::new("TNamed")
-                .with_id(2)
-                .with("fName", format!("b{i}"))
-                .with("fTitle", "once");
-            let list = DynObject::new("TList").with_id(0).with(
-                "fObjects",
-                Value::List(vec![
-                    named.into(),
-                    other.into(),
-                    ObjectRef::new(1, "TNamed").into(),
-                    ObjectRef::new(0, "TList").into(),
-                ]),
-            );
-            Value::from(list)
+    fn entries_whose_objects_refer_to_others_are_refused() {
+        let named = |name: &str| {
+            DynObject::new("TNamed")
+                .with("fName", name)
+                .with("fTitle", "")
         };
-        let column = Column::Objects((0..3).map(entry).collect());
+        let list = DynObject::new("TList").with(
+            "fObjects",
+            Value::List(vec![named("a").into(), named("b").into()]),
+        );
+        let column = Column::Objects(vec![Value::from(list)]);
         let el = StreamerElement::new_object("list", "TList", 8, true);
         let set = Arc::new(streamer::StreamerSet::default());
-        let mut refs = Vec::new();
-        let (data, starts) =
-            streamed(&el, &column, &column, &set, (true, &mut refs)).expect("streamed");
-        let Starts::At(starts) = starts else {
-            unreachable!("entries of their own sizes")
-        };
-        // The second entry names its classes again: each has its own tags.
-        assert!(refs.iter().any(|&(_, entry)| entry == starts[1]));
-        let basket = PreparedBasket::new(
-            ("b", "t"),
-            (&data, &refs),
-            Some((&starts, 0)),
-            Compression::NONE,
-        )
-        .expect("basket");
-        let (key_len, object) = basket.laid_out();
-        let mut ends = starts.clone();
-        ends.push(data.len());
-        for (i, w) in ends.windows(2).enumerate() {
-            let origin = u32::try_from(usize::from(key_len) + w[0]).expect("small");
-            let mut decoder = Decoder::new(&set, streamer::builtin(), OnMismatch::Fail);
-            let mut r = RBuffer::new(&object[w[0]..w[1]], origin);
-            let back = decoder.own_whole(&mut r, "TList").expect("an entry");
-            let back = back.as_object().expect("a list");
-            // Each item, as its id and name, or the id it refers to.
-            let items = |list: &DynObject| -> Vec<(Option<u32>, String)> {
-                let items = list
-                    .get("fObjects")
-                    .and_then(Value::as_list)
-                    .expect("items");
-                items
-                    .iter()
-                    .map(|v| match v {
-                        Value::Object(o) => (o.id(), o.str("fName").expect("a name").to_owned()),
-                        Value::Ref(r) => (Some(r.id()), format!("→ {}", r.class())),
-                        other => unreachable!("{other:?}"),
-                    })
-                    .collect()
-            };
-            let i32 = u32::try_from(i).expect("small");
-            let wanted = entry(i32);
-            assert_eq!(back.id(), Some(0));
-            assert_eq!(
-                items(back),
-                items(wanted.as_object().expect("a list")),
-                "{i}"
-            );
-            assert_eq!(decoder.into_diagnostics().len(), 0);
-        }
+        let e = streamed(&el, &column, &column, &set)
+            .map(|_| ())
+            .expect_err("a second TNamed");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            "member list: an entry refers to an object written earlier in it (a pointer, or a \
+             second object of a class), which a tree's basket does not keep; write the objects \
+             under keys of their own"
+        );
     }
 
     /// What the file holds of a branch.

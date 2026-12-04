@@ -370,9 +370,6 @@ pub(crate) struct Entries<'a> {
     pub(crate) data: &'a [u8],
     /// Where each entry starts in `data`, when entries vary in size.
     pub(crate) starts: Option<&'a [usize]>,
-    /// Tags in `data` naming a place in their entry, and where that entry
-    /// starts: in order of place.
-    pub(crate) map_refs: &'a [(usize, usize)],
     /// The first entry's number in the tree.
     pub(crate) first: i64,
     pub(crate) count: usize,
@@ -388,9 +385,6 @@ pub(crate) struct Entries<'a> {
 struct Cut<'a> {
     data: &'a [u8],
     starts: Option<(&'a [usize], usize)>,
-    /// Its tags naming a place in their entry, and where that entry
-    /// starts, in `data`.
-    map_refs: Vec<(usize, usize)>,
     nev: (i32, i32),
     first: i64,
 }
@@ -436,7 +430,6 @@ impl<'a> Entries<'a> {
         // Each basket's entries, then their objects made a window at a
         // time (compressed in parallel with the `rayon` feature), written
         // in order.
-        debug_assert!(self.map_refs.is_sorted(), "tags out of order");
         let mut cuts = Vec::new();
         let mut lo = 0;
         for hi in self.basket_ends(limit) {
@@ -462,33 +455,16 @@ impl<'a> Entries<'a> {
                 }
                 None => self.size,
             };
-            let begin = data.as_ptr() as usize - self.data.as_ptr() as usize;
-            // In order: those of this basket, found by halves.
-            let from = self.map_refs.partition_point(|&(at, _)| at < begin);
-            let to = self
-                .map_refs
-                .partition_point(|&(at, _)| at < begin + data.len());
-            let map_refs = self.map_refs[from..to.max(from)]
-                .iter()
-                .map(|(at, entry)| (at - begin, entry - begin))
-                .collect();
             cuts.push(Cut {
                 data,
                 starts,
-                map_refs,
                 nev: (nev, size),
                 first,
             });
             lo = hi;
         }
-        let prepare = |cut: &Cut<'a>| {
-            PreparedBasket::new(
-                (branch, tree),
-                (cut.data, &cut.map_refs),
-                cut.starts,
-                compression,
-            )
-        };
+        let prepare =
+            |cut: &Cut<'a>| PreparedBasket::new((branch, tree), cut.data, cut.starts, compression);
         // Uncompressed, an object is a copy: one at a time.
         let window = if compression.algorithm().is_some() {
             crate::par_window()
@@ -1099,7 +1075,6 @@ impl TreeState {
             let entries = Entries {
                 data: &data,
                 starts: starts.as_deref(),
-                map_refs: &[],
                 first,
                 count,
                 size,
@@ -1805,6 +1780,33 @@ impl<R: Row> Drop for TreeWriter<'_, R> {
 mod tests {
     use super::*;
 
+    /// A basket of entries of many sizes stores, as `fNevBufSize`, how many
+    /// offsets ROOT is to make room for: one past the entries, past the
+    /// 1000 it starts with.
+    #[test]
+    fn baskets_of_many_strings_make_room_for_their_offsets() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nevbufsize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("strings.root");
+        let n = 1500;
+        let strings: Vec<String> = (0..n).map(|i| "s".repeat(i % 7)).collect();
+        crate::create(&path, |f| f.put_tree("t", [("s", Column::from(strings))])).expect("write");
+        let tree = crate::File::open(&path)
+            .expect("open")
+            .tree("t")
+            .expect("tree");
+        let bytes = std::fs::read(&path).expect("read");
+        let records = tree.basket_records();
+        assert_eq!(records.len(), 1, "one basket");
+        let (seek, len) = records[0];
+        let at = usize::try_from(seek.get()).expect("small");
+        let end = at + usize::try_from(len).expect("small");
+        let record = bytes::Bytes::copy_from_slice(&bytes[at..end]);
+        let basket = super::super::basket::decode(&record, 1 << 20).expect("basket");
+        assert_eq!((basket.entries, basket.entry_size), (n, n + 1));
+        std::fs::remove_dir_all(&dir).expect("clean");
+    }
+
     /// Types a tree has no branch for say which they are.
     #[test]
     fn trees_say_what_they_do_not_hold() {
@@ -1865,7 +1867,6 @@ mod tests {
             Entries {
                 data: &vec![0; data],
                 starts,
-                map_refs: &[],
                 first: 0,
                 count,
                 size,
