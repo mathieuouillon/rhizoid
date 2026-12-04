@@ -344,15 +344,13 @@ fn uproot_cross_check_trees() {
     }
 }
 
+#[path = "support/small_stack.rs"]
+mod small_stack;
+
 mod corrupted {
+    use super::small_stack::on_small_stack;
     use super::*;
     use proptest::prelude::*;
-
-    /// The stack each case runs on: far below a test thread's 2 MiB, so that
-    /// a recursion with no bound, or a frame too large for the 64 KiB a
-    /// recursion takes before it moves to a thread of its own, overflows
-    /// here on every run, not once in a while on CI.
-    const SMALL_STACK: usize = 256 << 10;
 
     /// The fixture, `flips` xored in (each `| 1`, so none is a no-op).
     fn corrupted(flips: &[(usize, u8)]) -> Vec<u8> {
@@ -365,59 +363,54 @@ mod corrupted {
         bytes
     }
 
-    /// Opens the tree, then reads every branch, as a user would: on a
-    /// thread of a small stack, named after the flips, as an overflow, which
-    /// aborts the process before proptest can record the input, prints the
-    /// thread's name.
-    fn read_all(flips: &[(usize, u8)]) -> Option<rhizoid_io::Error> {
+    /// What reading each branch gave.
+    type Reads = Vec<(String, Result<(), rhizoid_io::Error>)>;
+
+    /// Opens the tree, then reads every branch, as a user would, on a small
+    /// stack: why the tree did not open, or what each read gave.
+    fn read_all(flips: &[(usize, u8)]) -> Result<Reads, rhizoid_io::Error> {
         let bytes = corrupted(flips);
-        std::thread::Builder::new()
-            .name(format!("corrupted tree, flips {flips:x?}"))
-            .stack_size(SMALL_STACK)
-            .spawn(move || {
-                let file = match File::from_source(bytes) {
-                    Ok(f) => f,
-                    Err(e) => return Some(e),
-                };
-                let tree = match file.tree("events") {
-                    Ok(t) => t,
-                    Err(e) => return Some(e),
-                };
-                let names: Vec<String> = tree
-                    .branches()
-                    .iter()
-                    .map(|b| b.name().to_owned())
-                    .collect();
-                for name in names {
-                    let _ = tree.read(&name, ..);
-                }
-                None
-            })
-            .expect("spawn")
-            .join()
-            .expect("no panic")
+        on_small_stack(format!("corrupted tree, flips {flips:x?}"), move || {
+            let tree = File::from_source(bytes)?.tree("events")?;
+            let names: Vec<String> = tree
+                .branches()
+                .iter()
+                .map(|b| b.name().to_owned())
+                .collect();
+            Ok(names
+                .into_iter()
+                .map(|name| {
+                    let read = tree.read(&name, ..).map(drop);
+                    (name, read)
+                })
+                .collect())
+        })
     }
 
     /// The first branch's byte count, shortened (0x1f1 to 0x188): the
     /// decoder goes on inside the branch and reads, in its list of
     /// sub-branches, a reference to an object that contains the list. Building
     /// the branches followed it, round and round, until the stack overflowed.
+    /// (`tests/data/fuzz/tree-branch-inside-itself.bin` is this file.)
     #[test]
     fn a_branch_listed_inside_itself_is_an_error() {
-        let e = read_all(&[(0x16af, 0x78)]).expect("an error");
+        let e = read_all(&[(0x16af, 0x78)]).expect_err("an error");
         assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
-        assert!(
-            e.to_string().contains(
-                "branch `b` is listed twice, or inside itself, among the tree's branches"
-            ),
-            "{e}"
+        assert_eq!(
+            e.to_string(),
+            "branch `b` is listed twice, or inside itself, among the tree's branches: \
+             the file is damaged (in column `events`, in key `events`)"
         );
     }
 
     /// The fixture reads whole on the small stack the cases run on.
     #[test]
     fn the_fixture_reads_on_a_small_stack() {
-        assert!(read_all(&[]).is_none());
+        let reads = read_all(&[]).expect("the tree opens");
+        assert!(!reads.is_empty());
+        for (name, read) in reads {
+            assert!(read.is_ok(), "{name}: {read:?}");
+        }
     }
 
     proptest! {
@@ -429,7 +422,7 @@ mod corrupted {
         fn reading_corrupted_trees_never_panics(
             flips in proptest::collection::vec((0x100_usize..0xb000, any::<u8>()), 1..8),
         ) {
-            read_all(&flips);
+            let _ = read_all(&flips);
         }
     }
 }

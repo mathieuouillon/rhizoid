@@ -133,6 +133,10 @@ fn twins_read_their_own_values() {
     // The arrays of a split collection's items, counted by their items'
     // `fN` (`fBranchCount2`): hit k of entry e of `g` has k values from
     // 1000 e; `h` has one hit of 2 values from -e.
+    // The count branch of each is read first as the arrays' `fBranchCount2`,
+    // then listed among its parent's branches as a reference to it: the
+    // tree reader builds each branch once and refuses one listed twice, so
+    // these guard that a branch referred to so is built from its list, once.
     let items = |name: &str| -> Vec<Vec<Vec<f64>>> {
         tree.column::<Value>(name)
             .expect(name)

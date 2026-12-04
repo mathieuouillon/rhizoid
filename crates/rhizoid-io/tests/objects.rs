@@ -429,33 +429,39 @@ fn uproot_cross_check_objects() {
     assert_eq!(field(&seen, "s;1", "string"), "from rhizoid");
 }
 
+#[path = "support/small_stack.rs"]
+mod small_stack;
+
 mod corrupted {
+    use super::small_stack::on_small_stack;
     use super::*;
     use proptest::prelude::*;
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
-        /// Flipped bytes inside object records give errors, never panics or
-        /// runaway allocations.
+        /// Flipped bytes inside object records give errors, never panics,
+        /// overflows or runaway allocations.
         #[test]
         fn decoding_corrupted_objects_never_panics(
             flips in proptest::collection::vec((0x0d8_usize..0x8ca0, any::<u8>()), 1..6),
         ) {
             let mut bytes = std::fs::read(fixture()).expect("fixture");
-            for (at, v) in flips {
+            for &(at, v) in &flips {
                 if let Some(b) = bytes.get_mut(at) {
                     *b ^= v | 1;
                 }
             }
-            let Ok(file) = File::from_source(bytes) else {
-                return Ok(());
-            };
-            let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
-            for name in names {
-                let _ = file.get_dyn(&name);
-                let _ = file.get::<Hist1<f64>>(&name);
-            }
+            on_small_stack(format!("corrupted objects, flips {flips:x?}"), move || {
+                let Ok(file) = File::from_source(bytes) else {
+                    return;
+                };
+                let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
+                for name in names {
+                    let _ = file.get_dyn(&name);
+                    let _ = file.get::<Hist1<f64>>(&name);
+                }
+            });
         }
     }
 }

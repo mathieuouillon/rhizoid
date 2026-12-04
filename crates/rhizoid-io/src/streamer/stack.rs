@@ -88,6 +88,22 @@ pub(crate) fn deeper<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     f()
 }
 
+/// Runs `f` on a thread of 256 KiB, far below a test thread's 2 MiB: a
+/// recursion with no bound, or one that takes more than [`deeper`] lets it
+/// before it moves to a thread of its own, overflows here on every run. A
+/// panic in `f` is the caller's, its message kept; an overflow aborts the
+/// process.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+    std::thread::Builder::new()
+        .name("rhizoid-test-small-stack".to_owned())
+        .stack_size(256 << 10)
+        .spawn(f)
+        .expect("spawn")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::native::{FIRST, HOP_BUDGET};
@@ -108,18 +124,12 @@ mod tests {
     /// threads of their own; one that is not stays where it is.
     #[test]
     fn deep_recursions_hop_to_threads_of_their_own() {
-        let run = std::thread::Builder::new()
-            .name("rhizoid-test-small-stack".to_owned())
-            .stack_size(256 << 10)
-            .spawn(|| {
-                let here = std::thread::current().id();
-                let shallow = deeper(|| std::thread::current().id());
-                assert_eq!(shallow, here);
-                down(20_000).0
-            })
-            .expect("spawn")
-            .join()
-            .expect("no overflow");
+        let run = on_small_stack(|| {
+            let here = std::thread::current().id();
+            let shallow = deeper(|| std::thread::current().id());
+            assert_eq!(shallow, here);
+            down(20_000).0
+        });
         assert_eq!(run, 20_000);
         const { assert!(FIRST < HOP_BUDGET) };
     }

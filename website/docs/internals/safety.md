@@ -33,7 +33,7 @@ file's size does not justify.
 | RNTuple fields | 256 deep | schema |
 | RNTuple types (nested templates) | 64 deep | schema |
 | Bases of a class, when assembling split objects | 64 deep, 4096 parts | split reader |
-| Branches of a tree | 64 deep, each built once (a list that refers to a branch already built, or to one that contains it, is `Malformed`) | tree reader |
+| Branches of a tree | 64 deep (deeper is `LimitExceeded`), each built once (a list that refers to a branch already built, or to one that contains it, is `Malformed`); built, past 64 KiB of a thread's stack, on a thread of its own | tree reader |
 | Objects of a split collection | as many as its members have values | split reader |
 | Records of an RNTuple without members | counted as values | RNTuple reader |
 | Room reserved for a column | 16 × the stored bytes (it grows if needed) | tree reader |
@@ -95,7 +95,8 @@ All of these were real, in this code, and each has a test:
 | review | `rhizoid ls -r` on a directory inside itself | 1.2.2 |
 | review | a tree of 15 KB that claims 2^40 clusters, one range made for each | 1.5.0 |
 | review | an update over records past the end a damaged header gives, or of a file damaged where nothing is read | 1.5.0 |
-| proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | unreleased |
+| proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | Unreleased |
+| review | a tree's branches 64 deep, which took more than 512 KiB of stack to build in a debug build | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 
