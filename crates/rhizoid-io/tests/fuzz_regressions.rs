@@ -9,11 +9,15 @@
 //! with `--cfg fuzzing` (as CI does); a normal build stops at the checksum:
 //!
 //! ```text
-//! RUSTFLAGS="--cfg fuzzing" cargo test -p rhizoid-io --features async --test fuzz_regressions
+//! RUSTFLAGS="--cfg fuzzing" cargo test -p rhizoid-io --features async,_fuzz --test fuzz_regressions
 //! ```
 //!
 //! To add one: copy the artifact `cargo fuzz` wrote
 //! (`fuzz/artifacts/<target>/crash-…`) here under a name saying what it hit.
+//! An input of a target that decodes bytes other than a whole file is named
+//! after its target, `<target>-<what it hit>.bin` (one of [`TARGETS`]), and,
+//! with the `_fuzz` feature, is also given to that target's entry point
+//! (`rhizoid_io::__fuzz`). An input that is not a ROOT file must be named so.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -83,6 +87,60 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
     }
 }
 
+/// The targets whose input is raw bytes, by the prefix of the names of
+/// their inputs here (`<target>-…`). `rntuple_pages` takes structured
+/// input (`Arbitrary`), which is not replayed.
+const TARGETS: [&str; 9] = [
+    "basket",
+    "compact",
+    "decompress",
+    "nested",
+    "records",
+    "rntuple_envelopes",
+    "streamer_infos",
+    "xrootd_responses",
+    "zstd_levels",
+];
+
+/// The target an input is of, by its name: `None` for `open_file`'s.
+fn target_of(path: &Path) -> Option<&'static str> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    TARGETS.into_iter().find(|t| {
+        name.strip_prefix(t)
+            .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+/// An input of a target of bytes other than a whole file, given to it as
+/// the target does.
+#[cfg(feature = "_fuzz")]
+fn replay_target(path: &Path, data: &[u8]) {
+    use rhizoid_io::__fuzz;
+    match target_of(path) {
+        Some("basket") => __fuzz::basket(data),
+        Some("compact") => __fuzz::compact(data),
+        Some("decompress") => __fuzz::decompress(data),
+        Some("nested") => match data.split_first() {
+            Some((0..128, rest)) => __fuzz::nested_objects(rest),
+            Some((_, rest)) => __fuzz::nested_ntuple(rest),
+            None => {}
+        },
+        Some("records") => __fuzz::records(data),
+        Some("rntuple_envelopes") => __fuzz::rntuple_envelopes(data),
+        Some("streamer_infos") => __fuzz::streamer_infos(data),
+        #[cfg(feature = "xrootd")]
+        Some("xrootd_responses") => __fuzz::xrootd_responses(data),
+        Some("zstd_levels") => __fuzz::zstd_levels(data),
+        _ => {}
+    }
+}
+
+#[cfg(not(feature = "_fuzz"))]
+fn replay_target(_: &Path, _: &[u8]) {}
+
 #[test]
 fn every_fuzz_finding_reads_without_crashing() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fuzz");
@@ -90,6 +148,12 @@ fn every_fuzz_finding_reads_without_crashing() {
     for entry in std::fs::read_dir(&dir).expect("tests/data/fuzz") {
         let path = entry.expect("entry").path();
         let data = std::fs::read(&path).expect("read");
+        assert!(
+            data.starts_with(b"root") || target_of(&path).is_some(),
+            "{} is not a ROOT file, nor named after a target ({TARGETS:?}-…)",
+            path.display()
+        );
+        replay_target(&path, &data);
         read_everything(data);
         n += 1;
     }

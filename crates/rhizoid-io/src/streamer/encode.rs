@@ -18,7 +18,7 @@ use super::decode::{
     LoopItems, MAX_DEPTH, is_not_writable, sequence_of, split_args, split_template, tarray_scalar,
 };
 use super::frame::{
-    ClassTags, HasClassTags, MAP_OFFSET, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object,
+    ClassTags, HasClassTags, MEMBER_WISE, TOBJECT_DEFAULT_BITS, begin_object, map_position,
     write_tagged, write_tobject,
 };
 use super::info::{
@@ -893,7 +893,7 @@ impl<'s> Encoder<'s> {
                     self.mark_consumed(o);
                     return Ok(());
                 }
-                let at = w.key_position()? + MAP_OFFSET;
+                let at = map_position(w.key_position()?)?;
                 self.positions.entry(id.clone()).or_insert(at);
                 write_tagged(w, self, o.class(), |w, me| me.object(w, o, &[]))?;
                 self.shared.entry(id).or_default().push((at, (**o).clone()));
@@ -944,7 +944,7 @@ impl<'s> Encoder<'s> {
                 Ok(())
             }
             Some(Value::Object(o)) => {
-                let at = w.key_position()? + MAP_OFFSET;
+                let at = map_position(w.key_position()?)?;
                 if let Some(id) = o.id() {
                     self.note_id(id, at, o);
                 }

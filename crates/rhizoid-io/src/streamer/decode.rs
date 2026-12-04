@@ -790,12 +790,27 @@ impl<'s> Decoder<'s> {
     /// Forgets the objects read behind pointers since `start` (a position
     /// in `r`): what holds them is kept as its bytes, so a pointer to one
     /// of them names no object read.
-    fn forget_since(&mut self, r: &RBuffer<'_>, start: usize) {
-        let Ok(to) = r.key_position() else { return };
-        let from = to.saturating_sub(u32::try_from(r.position() - start).unwrap_or(u32::MAX));
+    ///
+    /// The reader is where the object kept ends, which its byte count
+    /// says: one that ends before `start` is damaged (`Malformed`). No
+    /// caller reaches that now, as every end is checked to be at or past
+    /// the start where it is read (`read_header`, `read_tag`); the check
+    /// stays, so that a new caller cannot underflow.
+    fn forget_since(&mut self, r: &RBuffer<'_>, start: usize) -> Result<()> {
+        let Some(read) = r.position().checked_sub(start) else {
+            return Err(Error::malformed(format!(
+                "an object kept as its bytes ends at {}, before it starts at {start}",
+                r.position()
+            )));
+        };
+        let Ok(to) = r.key_position() else {
+            return Ok(());
+        };
+        let from = to.saturating_sub(u32::try_from(read).unwrap_or(u32::MAX));
         if self.mapped.keys().any(|at| (from..=to).contains(at)) {
             self.mapped.retain(|at, _| !(from..=to).contains(at));
         }
+        Ok(())
     }
 
     /// [`object`](Self::object) as a value, falling back to
@@ -828,7 +843,7 @@ impl<'s> Decoder<'s> {
                     return Err(e);
                 };
                 r.seek(end)?;
-                self.forget_since(r, start);
+                self.forget_since(r, start)?;
                 self.spend(r, class.len())?;
                 self.note(r, format!("kept an object of class {class} undecoded: {e}"));
                 Ok(Value::Opaque {
@@ -879,7 +894,7 @@ impl<'s> Decoder<'s> {
             )));
         };
         r.seek(end)?;
-        self.forget_since(r, start);
+        self.forget_since(r, start)?;
         self.spend(r, el.type_name().len())?;
         self.note(
             r,
@@ -980,7 +995,7 @@ impl<'s> Decoder<'s> {
                 Ok(v) => objects.push(v),
                 Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
                     r.seek(h.end.unwrap_or(start))?;
-                    self.forget_since(r, start);
+                    self.forget_since(r, start)?;
                     self.spend(r, class.len())?;
                     let name = el.name();
                     self.note(r, format!("kept member {name} undecoded: {e}"));
@@ -1119,7 +1134,7 @@ impl<'s> Decoder<'s> {
                     // streamers (TBasket) write no header of their own.
                     (Err(e), Some(end)) if e.kind() == ErrorKind::Unsupported => {
                         r.seek(end)?;
-                        self.forget_since(r, start);
+                        self.forget_since(r, start)?;
                         // A tree decodes its baskets and its index itself.
                         if !matches!(class.as_str(), "TBasket" | "TTreeIndex") {
                             let kept = format!("kept an object of class {class} undecoded: {e}");
@@ -1829,7 +1844,7 @@ impl<'s> Decoder<'s> {
             Err(e) if e.kind() == ErrorKind::Unsupported => {
                 let Some(end) = end else { return Err(e) };
                 r.seek(end)?;
-                self.forget_since(r, start);
+                self.forget_since(r, start)?;
                 self.spend(r, container.len() + args.len())?;
                 let class = format!("{container}<{args}>");
                 self.note(r, format!("kept a {class} undecoded: {e}"));
@@ -3716,13 +3731,33 @@ mod tests {
         let bytes = [0; 40];
         let mut r = RBuffer::new(&bytes, 0);
         r.seek(25).expect("seek");
-        d.forget_since(&r, 15);
+        d.forget_since(&r, 15).expect("forward");
         let mut keys: Vec<u32> = d.mapped.keys().copied().collect();
         keys.sort_unstable();
         assert_eq!(keys, [10, 30]);
         let to = d.object_any(&mut RBuffer::new(&20_u32.to_be_bytes(), 0));
         assert_eq!(to.expect("null"), Value::Null);
         assert_eq!(d.into_diagnostics().len(), 1);
+    }
+
+    /// An object kept as its bytes that ends before it starts is damaged:
+    /// an error, and the objects mapped are kept.
+    #[test]
+    fn objects_kept_that_end_before_they_start_are_malformed() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        d.mapped
+            .insert(20, Mapped::Object(ObjectRef::new(1, "TNamed")));
+        let bytes = [0; 40];
+        let mut r = RBuffer::new(&bytes, 0);
+        r.seek(15).expect("seek");
+        let e = d.forget_since(&r, 25).expect_err("backwards");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            "an object kept as its bytes ends at 15, before it starts at 25"
+        );
+        assert_eq!(d.mapped.len(), 1);
     }
 
     /// One decoder, two buffers, its map forgotten in between: a tag of

@@ -143,6 +143,11 @@ All notable changes, per release.
 
 Reading:
 
+- A pointed-to object whose byte count ended inside its own class tag, in
+  a damaged file, overflowed a subtraction and panicked once the object
+  could not be decoded (found by fuzzing). Such a tag is `Malformed`,
+  naming the class and where its byte count ends; a buffer position past
+  32 bits is `LimitExceeded`.
 - A damaged tree whose list of branches refers to a branch that contains
   it overflowed the stack and aborted the process. Each branch is built
   once, at most 64 deep: such a list is `Malformed`, naming the branch,

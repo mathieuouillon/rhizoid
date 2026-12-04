@@ -97,6 +97,7 @@ All of these were real, in this code, and each has a test:
 | review | an update over records past the end a damaged header gives, or of a file damaged where nothing is read | 1.5.0 |
 | proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | Unreleased |
 | review | a tree's branches 64 deep, which took more than 512 KiB of stack to build in a debug build | Unreleased |
+| fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 

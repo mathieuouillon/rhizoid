@@ -51,17 +51,20 @@ pub(crate) fn read_header(r: &mut RBuffer<'_>) -> Result<Header> {
         r.skip(4)?;
         let count = usize::try_from(word & !BYTE_COUNT_MASK)
             .map_err(|_| Error::malformed("byte count too large"))?;
-        let end = start + 4 + count;
-        if count < 2 || end > r.len() {
+        let end = start
+            .checked_add(4)
+            .and_then(|at| at.checked_add(count))
+            .filter(|&end| count >= 2 && end <= r.len());
+        let Some(end) = end else {
             return Err(Error::malformed(format!(
                 "byte count {count} runs past the end of the object"
             )));
-        }
+        };
         Some(end)
     };
     let version = r.read_i16()?;
     // Foreign classes (no ClassDef) write version 0 + a checksum.
-    if version <= 0 && end.is_some_and(|e| e - start >= 10) {
+    if version <= 0 && end.is_some_and(|e| e.checked_sub(start).is_some_and(|n| n >= 10)) {
         r.skip(4)?;
     }
     Ok(Header { version, end })
@@ -127,6 +130,13 @@ pub(crate) enum Tag {
     },
 }
 
+/// The map position of what starts at `at` (a position in the key):
+/// `LimitExceeded` past 32 bits.
+pub(crate) fn map_position(at: u32) -> Result<u32> {
+    at.checked_add(MAP_OFFSET)
+        .ok_or_else(|| Error::limit_exceeded("buffer position exceeds 32 bits"))
+}
+
 /// Reads the class tag in front of a pointed-to object (`ReadObjectAny`).
 pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Tag> {
     let beg = r.position();
@@ -138,24 +148,23 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
         let tag_key = r.key_position()?;
         let count = usize::try_from(word & !BYTE_COUNT_MASK)
             .map_err(|_| Error::malformed("byte count too large"))?;
-        let end = beg + 4 + count;
-        if end > r.len() {
-            return Err(Error::malformed(format!(
-                "byte count {count} runs past the end of the buffer"
-            )));
-        }
+        let end = beg
+            .checked_add(4)
+            .and_then(|at| at.checked_add(count))
+            .filter(|&end| end <= r.len())
+            .ok_or_else(|| {
+                Error::malformed(format!(
+                    "byte count {count} runs past the end of the buffer"
+                ))
+            })?;
         (r.read_u32()?, Some(tag_key), Some(end))
     };
-    let position = beg_key + MAP_OFFSET;
+    let position = map_position(beg_key)?;
     if tag & CLASS_MASK == 0 {
         return Ok(if tag == 0 { Tag::Null } else { Tag::Ref(tag) });
     }
     let class = if tag == NEW_CLASS_TAG {
-        let name = r.read_cstring(MAX_CLASS_NAME)?;
-        if let Some(at) = tag_key {
-            classes.0.insert(at + MAP_OFFSET, name.clone());
-        }
-        name
+        r.read_cstring(MAX_CLASS_NAME)?
     } else {
         let at = tag & !CLASS_MASK;
         classes
@@ -164,6 +173,21 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
             .cloned()
             .ok_or_else(|| Error::malformed(format!("reference to unknown class tag {at}")))?
     };
+    // The byte count covers the tag and the class name: one that ends
+    // before them would put the object's end behind its start. Checked
+    // before the class is mapped, so that a refused tag maps nothing.
+    let at = r.position();
+    if let Some(end) = end.filter(|&end| end < at) {
+        return Err(Error::malformed(format!(
+            "the byte count of an object of class {class} ends at {end}, \
+             inside its class tag, which ends at {at}"
+        )));
+    }
+    if tag == NEW_CLASS_TAG
+        && let Some(at) = tag_key
+    {
+        classes.0.insert(map_position(at)?, class.clone());
+    }
     Ok(Tag::Object {
         class,
         position,
@@ -200,7 +224,7 @@ pub(crate) fn write_tagged<C: HasClassTags>(
     if let Some(at) = known {
         w.write_map_ref(at | CLASS_MASK);
     } else {
-        let at = w.key_position()? + MAP_OFFSET;
+        let at = map_position(w.key_position()?)?;
         w.write_u32(NEW_CLASS_TAG);
         w.write_cstring(class);
         cx.class_tags().0.insert(class.to_owned(), at);
@@ -288,6 +312,21 @@ mod tests {
         assert_eq!(header(&object(4, &[1, 2])), (0, Some(16), 14));
         // Version, checksum, two bytes of data.
         assert_eq!(header(&object(8, &[9, 9, 9, 9, 1, 2])), (0, Some(20), 18));
+        // Just long enough to hold one: version and checksum, no data.
+        assert_eq!(header(&object(6, &[9, 9, 9, 9])), (0, Some(18), 18));
+    }
+
+    /// A byte count covers at least the version: 2 is the least.
+    #[test]
+    fn byte_counts_cover_the_version() {
+        let h = read_header(&mut RBuffer::new(&[0x40, 0, 0, 2, 0, 1], 0)).expect("2");
+        assert_eq!((h.version, h.end), (1, Some(6)));
+        let e = read_header(&mut RBuffer::new(&[0x40, 0, 0, 1, 0, 1], 0)).expect_err("1");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            "byte count 1 runs past the end of the object"
+        );
     }
 
     #[test]
@@ -346,5 +385,87 @@ mod tests {
         let bytes = [0x40, 0, 1, 0, 0, 1];
         let e = read_header(&mut RBuffer::new(&bytes, 0)).expect_err("too long");
         assert_eq!(e.kind(), ErrorKind::Malformed);
+    }
+
+    /// A tag's byte count covers its class name: one that ends inside it
+    /// would end the object before it starts.
+    #[test]
+    fn tag_byte_counts_ending_inside_the_class_name_are_malformed() {
+        let tag = |count: u32| {
+            let mut b = (count | BYTE_COUNT_MASK).to_be_bytes().to_vec();
+            b.extend_from_slice(&NEW_CLASS_TAG.to_be_bytes());
+            b.extend_from_slice(b"TFoo\0");
+            b.extend_from_slice(&[0; 8]);
+            b
+        };
+        let read = |bytes: &[u8]| read_tag(&mut RBuffer::new(bytes, 0), &mut ClassMap::default());
+        // The tag and the name end 13 bytes in, 9 after the count.
+        for count in [0, 4, 8] {
+            let mut classes = ClassMap::default();
+            let e = read_tag(&mut RBuffer::new(&tag(count), 0), &mut classes)
+                .expect_err("inside the tag");
+            assert_eq!(e.kind(), ErrorKind::Malformed, "{count}: {e}");
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the byte count of an object of class TFoo ends at {}, inside its \
+                     class tag, which ends at 13",
+                    4 + count
+                )
+            );
+            // A refused tag maps no class.
+            assert!(classes.0.is_empty());
+        }
+        for count in [9, 17] {
+            let Ok(Tag::Object { end, .. }) = read(&tag(count)) else {
+                unreachable!("an object of byte count {count}");
+            };
+            assert_eq!(end, Some(4 + usize::try_from(count).expect("small")));
+        }
+        // Through a reference to the class read first: the tag alone is 8
+        // bytes after the count of the second object, at 13.
+        let mut bytes = tag(9);
+        bytes.truncate(13);
+        bytes.extend_from_slice(&(3 | BYTE_COUNT_MASK).to_be_bytes());
+        bytes.extend_from_slice(&(6 | CLASS_MASK).to_be_bytes());
+        bytes.extend_from_slice(&[0; 8]);
+        let mut r = RBuffer::new(&bytes, 0);
+        let mut classes = ClassMap::default();
+        read_tag(&mut r, &mut classes).expect("the first");
+        let e = read_tag(&mut r, &mut classes).expect_err("inside the reference");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            "the byte count of an object of class TFoo ends at 20, inside its class tag, \
+             which ends at 21"
+        );
+    }
+
+    /// Map positions past 32 bits, of the tag or of its class, are
+    /// `LimitExceeded`.
+    #[test]
+    fn map_positions_past_32_bits_are_limit_exceeded() {
+        let mut tag = (9 | BYTE_COUNT_MASK).to_be_bytes().to_vec();
+        tag.extend_from_slice(&NEW_CLASS_TAG.to_be_bytes());
+        tag.extend_from_slice(b"TFoo\0");
+        let refs = [0, 0, 0, 0x40, 0, 0, 0, 0];
+        // The tag's own position; the class's, 4 bytes on.
+        for (bytes, origin) in [
+            (&refs[..], u32::MAX),
+            (&tag[..], u32::MAX - 1),
+            (&tag[..], u32::MAX - 5),
+        ] {
+            let e = read_tag(&mut RBuffer::new(bytes, origin), &mut ClassMap::default())
+                .expect_err("past 32 bits");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{origin}");
+            assert_eq!(e.to_string(), "buffer position exceeds 32 bits");
+        }
+        // Just below, both fit.
+        let at = read_tag(
+            &mut RBuffer::new(&tag, u32::MAX - 6),
+            &mut ClassMap::default(),
+        );
+        assert!(matches!(at, Ok(Tag::Object { .. })), "{at:?}");
+        assert_eq!(map_position(u32::MAX - 2).expect("fits"), u32::MAX);
     }
 }

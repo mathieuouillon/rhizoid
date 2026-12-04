@@ -66,6 +66,9 @@ API (rows and histograms written, then read back exactly).
 
 An input that crashes a target goes to `crates/rhizoid-io/tests/data/fuzz/`,
 named after what it hit, with the fix; it is then replayed on every CI run.
+An input of a target that decodes something other than a whole file is
+named `<target>-<what it hit>.bin`; with `_fuzz`, it is also given to that
+target (a line in `replay_target` for each target).
 
 ### Mutation testing
 
