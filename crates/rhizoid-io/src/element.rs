@@ -153,14 +153,15 @@ pub(crate) fn keeps_references(t: &FieldType) -> bool {
 }
 
 /// The entries of a column of objects, as `T` holds them: what they refer
-/// to copied in place, unless `T` keeps references.
+/// to copied in place (a reference to an object around it null), unless
+/// `T` keeps references.
 fn from_entries<T: Element>(values: &[Value]) -> Result<Vec<T>> {
     if keeps_references(&T::field_type()) {
         return values.iter().map(T::from_value).collect();
     }
     values
         .iter()
-        .map(|v| T::from_value(&*v.expanded()?))
+        .map(|v| T::from_value(&*crate::streamer::refs::typed(v)?))
         .collect()
 }
 
@@ -940,7 +941,7 @@ pub fn records(column: Column, class: &str) -> Result<Records> {
         Column::Objects(values) => Ok(Records::Values(
             values
                 .into_iter()
-                .map(crate::streamer::refs::into_expanded)
+                .map(crate::streamer::refs::into_typed)
                 .collect::<Result<_>>()?,
         )),
         // A row's columns are in a record of no name.

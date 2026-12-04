@@ -685,8 +685,9 @@ impl File {
 
     /// Reads an object by path (`"dir/sub/name"`, optionally `";cycle"`)
     /// into its typed model. Pointers to objects read before are copies of
-    /// them ([`Value::expanded`]); `Value`, `DynObject` and collections of
-    /// `Value` keep them as [`Value::Ref`]s.
+    /// them ([`Value::expanded`]), a pointer to an object around it (a
+    /// slice's pie, a node's mother volume) null; `Value`, `DynObject` and
+    /// collections of `Value` keep them as [`Value::Ref`]s.
     ///
     /// Read as a [`Value`], an object this version cannot decode (of a
     /// class the file does not describe, or of a hand-written streamer
@@ -699,7 +700,7 @@ impl File {
     /// # Errors
     ///
     /// As [`File::get_dyn`], plus `ClassMismatch` if the object is not of
-    /// the model's class, and those of [`Value::expanded`]. A typed model of
+    /// the model's class, and those of copying references. A typed model of
     /// an object this version cannot decode refuses it with `Unsupported`,
     /// saying why.
     pub fn get<T: FromDyn>(&self, path: &str) -> Result<T> {

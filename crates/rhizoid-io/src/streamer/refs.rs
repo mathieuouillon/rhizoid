@@ -58,7 +58,8 @@ impl fmt::Display for ObjectRef {
 ///
 /// Ids are those of one read: two objects of one id, from two reads, make
 /// a reference to that id ambiguous, which [`follow`](Self::follow) and
-/// [`DynObject::expanded`] refuse and [`get`](Self::get) does not find.
+/// [`DynObject::expanded`] refuse, and for which [`get`](Self::get)
+/// returns `None`.
 ///
 /// ```no_run
 /// # fn main() -> rhizoid_io::Result<()> {
@@ -259,7 +260,31 @@ impl DynObject {
     }
 }
 
+impl DynObject {
+    /// A copy without the ids no reference in it names: two objects read
+    /// from different places (a list's item and a key's object, a tree's
+    /// object before and after a branch is added) have other ids, and are
+    /// equal so.
+    #[must_use]
+    pub fn without_ids(&self) -> DynObject {
+        let named = named_ids(Item::Object(self));
+        let mut out = self.clone();
+        clear_ids(&mut out, &named);
+        out
+    }
+}
+
 impl Value {
+    /// A copy without the ids no reference in it names; see
+    /// [`DynObject::without_ids`].
+    #[must_use]
+    pub fn without_ids(&self) -> Value {
+        let named = named_ids(Item::Value(self));
+        let mut out = self.clone();
+        clear_value_ids(&mut out, &named);
+        out
+    }
+
     /// The objects in this value, by id, to follow references with.
     pub fn index(&self) -> ObjectIndex<'_> {
         ObjectIndex::of_value(self)
@@ -281,12 +306,68 @@ impl Value {
     }
 }
 
-/// [`Value::expanded`], by value.
-pub(crate) fn into_expanded(value: Value) -> Result<Value> {
+/// The value as a typed model holds it: [`Value::expanded`], but for a
+/// reference to an object that contains it (a slice's pie, a node's
+/// mother volume), which is null, as a model cannot hold it.
+pub(crate) fn typed(value: &Value) -> Result<Cow<'_, Value>> {
+    if !refers(value) {
+        return Ok(Cow::Borrowed(value));
+    }
+    let index = value.index();
+    let mut x = Expander::new(&index, weight(value).bytes);
+    x.cycles_null = true;
+    Ok(Cow::Owned(x.value(value)?))
+}
+
+/// [`typed`], by value.
+pub(crate) fn into_typed(value: Value) -> Result<Value> {
     if refers(&value) {
-        Ok(value.expanded()?.into_owned())
+        Ok(typed(&value)?.into_owned())
     } else {
         Ok(value)
+    }
+}
+
+/// The ids references name.
+fn named_ids(item: Item<'_>) -> HashSet<u32> {
+    let mut named = HashSet::new();
+    let mut stack = vec![item];
+    while let Some(item) = stack.pop() {
+        match item {
+            Item::Value(Value::Ref(r)) => {
+                named.insert(r.id);
+            }
+            Item::Value(Value::Object(o)) => stack.push(Item::Object(o)),
+            Item::Object(o) => {
+                stack.extend(o.bases().iter().map(Item::Object));
+                stack.extend(o.own_members().iter().map(|(_, v)| Item::Value(v)));
+            }
+            Item::Value(Value::List(items)) => stack.extend(items.iter().map(Item::Value)),
+            Item::Value(_) => {}
+        }
+    }
+    named
+}
+
+fn clear_ids(o: &mut DynObject, named: &HashSet<u32>) {
+    if o.id().is_some_and(|id| !named.contains(&id)) {
+        o.set_id(None);
+    }
+    deeper(|| {
+        for b in o.bases_mut() {
+            clear_ids(b, named);
+        }
+        for (_, v) in o.members_mut() {
+            clear_value_ids(v, named);
+        }
+    });
+}
+
+fn clear_value_ids(v: &mut Value, named: &HashSet<u32>) {
+    match v {
+        Value::Object(o) => clear_ids(o, named),
+        Value::List(items) => items.iter_mut().for_each(|i| clear_value_ids(i, named)),
+        _ => {}
     }
 }
 
@@ -324,6 +405,9 @@ struct Expander<'i, 'v> {
     depth: u32,
     spent: usize,
     most: usize,
+    /// Whether a reference to an object being copied, one around it, is
+    /// null rather than an error.
+    cycles_null: bool,
 }
 
 impl<'i, 'v> Expander<'i, 'v> {
@@ -334,6 +418,7 @@ impl<'i, 'v> Expander<'i, 'v> {
             depth: 0,
             spent: 0,
             most: EXPANDED.saturating_add(bytes.saturating_mul(EXPANDED_PER_BYTE)),
+            cycles_null: false,
         }
     }
 
@@ -383,6 +468,9 @@ impl<'i, 'v> Expander<'i, 'v> {
                         e
                     }
                 })?;
+                if self.cycles_null && self.open.contains(&(ptr::from_ref(target) as usize)) {
+                    return Ok(Value::Null);
+                }
                 Value::Object(Box::new(self.object(target)?))
             }
             Value::Object(o) => Value::Object(Box::new(self.object(o)?)),

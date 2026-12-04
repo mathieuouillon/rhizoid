@@ -66,10 +66,11 @@ pub trait FromDyn: Sized {
     /// where an object is expected, and the reverse.
     ///
     /// References to objects read before are copies of them here
-    /// ([`Value::expanded`]), but for `Value`, `DynObject` and collections
-    /// of `Value`, which keep them.
+    /// ([`Value::expanded`]), and a reference to an object around it (a
+    /// slice's pie) null; but for `Value`, `DynObject` and collections of
+    /// `Value`, which keep them.
     fn from_stored(value: &Value) -> Result<Self> {
-        match &*value.expanded()? {
+        match &*refs::typed(value)? {
             Value::Object(object) => Self::from_dyn(object),
             other => Err(crate::Error::type_mismatch(format!(
                 "the key holds {}, not an object: ask for a `Value`, or a `Vec`, a map or a \
@@ -102,7 +103,7 @@ macro_rules! stored_collections {
                 let keeps = crate::element::keeps_references(
                     &<Self as crate::Element>::field_type(),
                 );
-                let value = if keeps { Cow::Borrowed(value) } else { value.expanded()? };
+                let value = if keeps { Cow::Borrowed(value) } else { refs::typed(value)? };
                 match &*value {
                     Value::Object(object) => Self::from_dyn(object),
                     value => <Self as crate::Element>::from_value(value),

@@ -18,7 +18,8 @@ use crate::core::error::{Context, Error, Result};
 ///
 /// An object read by a decoder of a hand-written streamer
 /// ([`Decoders`](crate::streamer::Decoders)), or one holding such an
-/// object, cannot be written. ///
+/// object, cannot be written.
+///
 /// Two objects are equal when their classes, versions, bases, members and
 /// [ids](DynObject::id) are: a [`Value::Ref`] is equal to another naming the
 /// same id, so two values read from the same objects are equal, and one

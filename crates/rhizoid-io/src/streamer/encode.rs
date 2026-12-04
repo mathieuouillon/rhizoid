@@ -805,13 +805,25 @@ impl<'s> Encoder<'s> {
                 "writing a {class} in an object is not supported"
             )));
         }
-        let [first, second] = two(value)?.map(Clone::clone);
-        let object = DynObject::new(class)
-            .with("first", first)
-            .with("second", second);
-        if let Some(value) = value.as_object() {
-            self.mark_consumed(value);
+        let [first, second] = two(value)?;
+        // Its members where they are, not copies: objects are known by
+        // their addresses (references, ids).
+        if let Some(pair) = value.as_object()
+            && pair
+                .own_members()
+                .iter()
+                .map(|(n, _)| &**n)
+                .eq(["first", "second"])
+        {
+            self.mark_consumed(pair);
+            return self.object(w, &DynObject::new(class), &[pair]);
         }
+        if let Some(pair) = value.as_object() {
+            self.mark_consumed(pair);
+        }
+        let object = DynObject::new(class)
+            .with("first", first.clone())
+            .with("second", second.clone());
         self.object(w, &object, &[])
     }
 

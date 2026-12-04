@@ -5,7 +5,8 @@
 // first. Air is a mixture by weight, of no numbers of atoms (a null counted
 // array). And a tree of lists, unsplit, each entry holding an object twice,
 // and one of pies, whose slices point to their pie: ROOT maps objects entry
-// by entry, the entry's own object first.
+// by entry, the entry's own object first. And a circular tree, whose kept
+// entries ROOT moves.
 // Writes crates/rhizoid-io/tests/data/root_geometry.root:
 //
 //   root -l -b -q 'tests/cross/root_geometry.C("crates/rhizoid-io/tests/data/root_geometry.root")'
@@ -64,5 +65,21 @@ void root_geometry(const char *path)
       pies.Fill();
    }
    pies.Write();
+   // A circular tree keeps its last entries, moved to the start of the
+   // basket: their tags count from where they were written
+   // (`TBasket::MoveEntries`, `fDisplacement`). Moved once: moved twice,
+   // ROOT keeps where an entry was before the last move, and misreads it.
+   TTree circular("circular", "lists, the last two of three kept");
+   circular.SetCircular(2);
+   auto kept = new TList;
+   circular.Branch("list", &kept, 32000, 0);
+   for (int i = 0; i < 3; ++i) {
+      kept->Clear();
+      auto a = new TNamed(Form("a%d", i), "twice");
+      kept->Add(a);
+      kept->Add(a);
+      circular.Fill();
+   }
+   circular.Write();
    f.Close();
 }

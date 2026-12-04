@@ -187,6 +187,10 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_odd_leaves.root`, `root_odd_objects.root`, `root_odd_layout.root` | ROOT, `root_odd.C` | what ROOT's users write and tests seldom do; not compressed |
 | `root_unsplit.root` | ROOT, `root_unsplit.C` | unsplit objects and collections |
 | `root_loops.root` | ROOT, `root_loops.C` | `TH2Poly` and splines: arrays of objects counted by a member |
+| `root_pointer_loops.root` | ROOT, `root_pointer_loops.C` | arrays of pointers and of strings counted by a member, a pointer repeated; a `TPie`, whose slices point to it |
+| `root_geometry.root` | ROOT, `root_geometry.C` | a geometry (`TGeoManager`): objects referring to one another and to those around them; trees of objects whose entries refer to their own objects, and a circular one whose entries ROOT moved |
+| `root_holders.root` | ROOT, `root_holders.C` | a split object whose member's objects point to the object holding it |
+| `root_deep_lists.root` | ROOT, `root_deep_lists.C` | lists in lists, 63 and 65 deep: as deep as wasm32 reads, and deeper |
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |
 | `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |

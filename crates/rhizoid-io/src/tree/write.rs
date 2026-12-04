@@ -370,8 +370,8 @@ pub(crate) struct Entries<'a> {
     pub(crate) data: &'a [u8],
     /// Where each entry starts in `data`, when entries vary in size.
     pub(crate) starts: Option<&'a [usize]>,
-    /// Tags in `data` naming a place in their entry, in order, and where
-    /// that entry starts.
+    /// Tags in `data` naming a place in their entry, and where that entry
+    /// starts: in order of place.
     pub(crate) map_refs: &'a [(usize, usize)],
     /// The first entry's number in the tree.
     pub(crate) first: i64,
@@ -462,10 +462,13 @@ impl<'a> Entries<'a> {
                 None => self.size,
             };
             let begin = data.as_ptr() as usize - self.data.as_ptr() as usize;
-            let map_refs = self
+            // In order: those of this basket, found by halves.
+            let from = self.map_refs.partition_point(|&(at, _)| at < begin);
+            let to = self
                 .map_refs
+                .partition_point(|&(at, _)| at < begin + data.len());
+            let map_refs = self.map_refs[from..to.max(from)]
                 .iter()
-                .filter(|(at, _)| (begin..begin + data.len()).contains(at))
                 .map(|(at, entry)| (at - begin, entry - begin))
                 .collect();
             cuts.push(Cut {

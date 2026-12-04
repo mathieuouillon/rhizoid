@@ -352,7 +352,7 @@ impl Tree {
                 Column::Objects(entries) => Column::Objects(
                     entries
                         .into_iter()
-                        .map(crate::streamer::refs::into_expanded)
+                        .map(crate::streamer::refs::into_typed)
                         .collect::<Result<_>>()?,
                 ),
                 column => column,

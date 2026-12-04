@@ -57,6 +57,11 @@ All notable changes, per release.
 - `Branch::path`: a branch's path from the tree, its parents' names and its
   own joined by `/`, as uproot names it (`ChannelSet/BLM1/TObject`).
   `Tree::find_branch`, `column` and `read` take a path too.
+- Objects referred to more than once: `Value::Ref` and `ObjectRef`;
+  `ObjectIndex` (`get`, `resolve`, `follow`, `items`, `expand`, …);
+  `DynObject::{id, set_id, with_id, index, expanded, without_ids}`;
+  `Value::{index, expanded, as_object_ref, without_ids}`; `From<ObjectRef>`
+  for `Value`.
 
 ### Changed
 
@@ -72,15 +77,19 @@ All notable changes, per release.
   read in the same key (or tree entry), or to one that contains it, reads
   as `Value::Ref`, a reference to the object's id (`DynObject::id`), where
   it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
-  object a reference names; `expanded()` copies them in place, as typed
-  models take them (`File::get` does so), and refuses a reference to an
-  object that contains it. Written back, a reference is the reference ROOT
-  wrote: `TPie`, `TH2Poly` and geometries are written byte for byte. Code
-  that took such members with `as_object` resolves them through an index.
+  object a reference names; `expanded()` copies them in place, and refuses
+  a reference to an object that contains it. Typed models take the copies
+  (`File::get`, typed columns), a reference to an object around them (a
+  slice's pie) as null, as before. Written back, a reference is the
+  reference ROOT wrote: `TPie`, `TH2Poly` and geometries are written byte
+  for byte. `as_object()` is `None` for a reference: code that took such
+  members with it resolves them through an index.
 - The `Value::Opaque` of class `@reference:…` that stood for a pointer to
   the key's own object, or to a branch of the same tree, is gone: those
   are `Value::Ref`s.
-- `DynObject`'s ids are part of its equality, and its `Debug` shows them.
+- `DynObject`'s ids are part of its equality. Every key's object, and each
+  tree entry's whole object, has id 0, which `Debug` and `rhizoid dump`
+  (`#0`) show.
 - A null array counted by a member that is not 0 is `Value::Null`, where it
   was an empty array.
 
@@ -137,7 +146,7 @@ Reading:
   `TFormula::fNames`) were read as objects in place. They read, and are
   written, as ROOT streams them: `TPie` and ROOT 5's `TF1` read. A pointer
   back to the key's own object (a slice's `fPie`), read as null, is a
-  reference to it.
+  reference to it (`Value::Ref`).
 - The object of a key of a class the file does not describe (`MGTRun`,
   `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
   rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as

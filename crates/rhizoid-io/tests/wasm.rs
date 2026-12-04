@@ -10,7 +10,7 @@
 
 use rhizoid_io::File;
 
-const FIXTURES: [(&str, &[u8]); 3] = [
+const FIXTURES: [(&str, &[u8]); 4] = [
     (
         "uproot_trees.root",
         include_bytes!("data/uproot_trees.root"),
@@ -23,7 +23,47 @@ const FIXTURES: [(&str, &[u8]); 3] = [
         "uproot_rntuple.root",
         include_bytes!("data/uproot_rntuple.root"),
     ),
+    (
+        "root_geometry.root",
+        include_bytes!("data/root_geometry.root"),
+    ),
 ];
+
+/// Lists in lists, 63 and 65 deep (`tests/cross/root_deep_lists.C`).
+const DEEP_LISTS: &[u8] = include_bytes!("data/root_deep_lists.root");
+
+/// How deep lists nest in a list.
+fn lists_deep(list: &rhizoid_io::DynObject) -> usize {
+    let mut n = 1;
+    let mut at = list;
+    while let Some(inner) = at
+        .get("fObjects")
+        .and_then(rhizoid_io::Value::as_list)
+        .and_then(|l| l.first())
+        .and_then(rhizoid_io::Value::as_object)
+    {
+        n += 1;
+        at = inner;
+    }
+    n
+}
+
+/// Objects nest 64 deep at most on wasm32 (256 natively): lists 63 deep
+/// read, 65 deep are refused there.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn lists_nest_as_deep_as_the_target_reads() {
+    let file = File::from_source(DEEP_LISTS.to_vec()).expect("open");
+    let list = file.get_dyn("deep63").expect("63 deep");
+    assert_eq!(lists_deep(&list), 63);
+    let deeper = file.get_dyn("deep65");
+    if cfg!(target_arch = "wasm32") {
+        let e = deeper.expect_err("deeper than wasm32 reads");
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::LimitExceeded, "{e}");
+    } else {
+        assert_eq!(lists_deep(&deeper.expect("65 deep")), 65);
+    }
+}
 
 const RECORD: &str = include_str!("data/fingerprints.txt");
 

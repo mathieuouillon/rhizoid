@@ -2,7 +2,9 @@
 //! its volume and to the volume it is in. From ROOT
 //! (`tests/cross/root_geometry.C`), and the geometries of nEXO and `EDepSim` of
 //! scikit-hep-testdata (in `RHIZOID_CORPUS`'s `geometries`, else skipped), checked against
-//! what ROOT reads. With `RHIZOID_ROOT`, ROOT reads what is written.
+//! what ROOT reads (`tests/cross/root_geometry_facts.C` prints the numbers
+//! asserted; ROOT counts two matrices more, its own). With `RHIZOID_ROOT`,
+//! ROOT reads what is written.
 
 use std::path::Path;
 
@@ -109,6 +111,7 @@ fn a_geometry_is_read() {
     assert!(matches!(second, Value::Ref(r) if r.class() == "TGeoVolume"));
     assert_eq!(index.resolve(first), index.resolve(second));
     assert!(world.id().is_some());
+    assert_eq!(geometry.get("fNNodes").and_then(Value::as_i64), Some(6));
     for n in nodes {
         let node = index.resolve(n).expect("a node");
         assert_eq!(object(&index, node.get("fMother")).id(), world.id());
@@ -154,18 +157,23 @@ fn a_geometry_is_written_back() {
             .arg(format!(
                 "TFile f(\"{}\"); for (auto k : {{\"geometry\", \"renamed\"}}) {{ \
                  auto g = (TGeoManager*)f.Get(k); auto v = g->GetListOfVolumes(); \
-                 printf(\"%d %d %d %d %s %s %s %d;\", v->GetEntries(), \
+                 printf(\"%d %d %d %d %s %s %s %d %d %d;\", v->GetEntries(), \
                  g->GetListOfShapes()->GetEntries(), g->GetListOfMaterials()->GetEntries(), \
                  g->GetListOfMedia()->GetEntries(), g->GetMasterVolume()->GetName(), \
                  v->At(2)->GetName(), ((TGeoVolume*)v->At(1))->GetShape()->ClassName(), \
-                 g->GetMasterVolume()->GetNdaughters()); }}",
+                 g->GetMasterVolume()->GetNdaughters(), g->GetListOfMatrices()->GetEntries(), \
+                 g->GetNNodes()); }}",
                 path.display()
             ))
             .output()
             .expect("run root");
         let out = String::from_utf8_lossy(&run.stdout);
-        assert!(out.contains("4 4 3 3 World Ball TGeoTube 3;"), "{out}");
-        assert!(out.contains("4 4 3 3 World Marble TGeoTube 3;"), "{out}");
+        // ROOT adds two matrices of its own to the 7 written.
+        assert!(out.contains("4 4 3 3 World Ball TGeoTube 3 9 6;"), "{out}");
+        assert!(
+            out.contains("4 4 3 3 World Marble TGeoTube 3 9 6;"),
+            "{out}"
+        );
     }
     std::fs::remove_file(&path).ok();
 }
@@ -362,4 +370,131 @@ fn references_are_entry_by_entry() {
         assert_eq!(items[2], items[0]);
     }
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+}
+
+/// A circular tree keeps its last entries, which ROOT moves to the start
+/// of their basket: their tags count from where they were written
+/// (`fDisplacement`), and their references resolve so.
+#[test]
+fn moved_entries_count_from_where_they_were_written() {
+    let file = open();
+    let tree = file.tree("circular").expect("tree");
+    let rhizoid_io::columnar::Column::Objects(entries) = tree.read("list", ..).expect("read")
+    else {
+        unreachable!("objects")
+    };
+    let names: Vec<Vec<&str>> = entries
+        .iter()
+        .map(|entry| {
+            let list = entry.as_object().expect("a list");
+            let index = entry.index();
+            let items = index.items(list, "fObjects").expect("items");
+            items
+                .iter()
+                .map(|o| o.str("fName").expect("a name"))
+                .collect()
+        })
+        .collect();
+    assert_eq!(names, [["a1", "a1"], ["a2", "a2"]]);
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+}
+
+/// In the entries of a member of a split object (a pointer to a list),
+/// ROOT maps the object holding the member first: the entry does not hold
+/// it, and a pointer to it is null, said so. The list's own objects are
+/// references as anywhere (`tests/cross/root_holders.C`).
+#[test]
+fn pointers_to_the_holder_of_a_member_are_null() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_holders.root");
+    let file = File::open(path).expect("open");
+    let tree = file.tree("holders").expect("tree");
+    let branch = tree
+        .branches()
+        .iter()
+        .flat_map(rhizoid_io::tree::Branch::branches)
+        .find(|b| b.name().ends_with("fList"))
+        .expect("fList")
+        .name()
+        .to_owned();
+    let rhizoid_io::columnar::Column::Objects(entries) = tree.read(&branch, ..).expect("read")
+    else {
+        unreachable!("objects")
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        let list = entry.as_object().expect("a list");
+        let items = list
+            .get("fObjects")
+            .and_then(Value::as_list)
+            .expect("items");
+        assert_eq!(items.len(), 3);
+        let first = items[0].as_object().expect("an object");
+        assert_eq!(first.str("fName").expect("a name"), format!("a{i}"));
+        assert_eq!(
+            items[1].as_object_ref().map(rhizoid_io::ObjectRef::id),
+            first.id()
+        );
+        assert!(first.id().is_some());
+        assert_eq!(items[2], Value::Null);
+    }
+    let said = file.diagnostics();
+    assert!(
+        said.iter()
+            .any(|d| d.to_string().contains("holding the member")),
+        "{said:?}"
+    );
+}
+
+/// A typed model of a pie: its slices, without their pointer back.
+#[cfg(feature = "derive")]
+#[derive(rhizoid_io::Root, Debug, PartialEq)]
+#[root(class = "TPieSlice", version = 1)]
+struct Slice {
+    #[root(rename = "fValue")]
+    value: f64,
+}
+
+#[cfg(feature = "derive")]
+#[derive(rhizoid_io::Root, Debug, PartialEq)]
+#[root(class = "TPie", version = 1)]
+struct Pie {
+    #[root(rename = "fPieSlices")]
+    slices: Vec<Slice>,
+}
+
+/// A row of the tree of pies.
+#[cfg(feature = "derive")]
+#[derive(rhizoid_io::Root, Debug, PartialEq)]
+struct PieRow {
+    pie: Pie,
+}
+
+/// Typed models take copies of what is referred to, and a pointer to an
+/// object around it (a slice's pie) as null: a pie reads, from an entry
+/// as from a key. `expanded()` itself refuses such a pointer.
+#[cfg(feature = "derive")]
+#[test]
+fn typed_models_read_pointers_around_them_as_null() {
+    let file = open();
+    let tree = file.tree("pies").expect("tree");
+    let pies: Vec<Pie> = tree
+        .rows::<PieRow>()
+        .expect("rows")
+        .map(|r| r.expect("a row").pie)
+        .collect();
+    let values: Vec<Vec<f64>> = pies
+        .iter()
+        .map(|p| p.slices.iter().map(|s| s.value).collect())
+        .collect();
+    assert_eq!(values, [[1.0, 2.5, 4.0], [2.0, 2.5, 4.0]]);
+    let rhizoid_io::columnar::Column::Objects(entries) = tree.read("pie", ..).expect("read") else {
+        unreachable!("objects")
+    };
+    let e = entries[0].expanded().expect_err("a cycle");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    let loops = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_pointer_loops.root");
+    let pie = File::open(loops)
+        .expect("open")
+        .get::<Pie>("pie")
+        .expect("a pie");
+    assert_eq!(pie.slices.len(), 3);
 }

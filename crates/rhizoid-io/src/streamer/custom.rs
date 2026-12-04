@@ -72,6 +72,10 @@ pub(crate) type ReadFn =
 /// of a class registered here is written as the file describes the class,
 /// which is not what its own streamer reads. An `Arc<Decoders>` can be
 /// shared by several options.
+///
+/// A decoder may run on another thread than the read's: objects nested
+/// deep go on on a thread of their own. It should keep no state in
+/// thread-locals.
 #[derive(Clone, Default)]
 pub struct Decoders {
     by_class: HashMap<String, Vec<Entry>>,
@@ -743,6 +747,31 @@ mod tests {
         assert_eq!(o.get("text").and_then(Value::as_str), Some("hi"));
         assert_eq!(o.get("value"), Some(&Value::I32(3)));
         assert_eq!((left, diagnostics), (0, 1));
+    }
+
+    /// An object a decoder reads as another value (a list) is no object to
+    /// point to: a pointer to it from inside it, or to the key's object
+    /// read so, is null and said, not a reference to no object.
+    #[test]
+    fn pointers_to_objects_read_as_other_values_are_null() {
+        let s = Decoders::new().register("Holder", |r| Ok(Value::List(vec![r.read_pointer()?])));
+        // Behind a pointer: the holder's tag is at 0, its map position 2.
+        let mut object = 0xFFFF_FFFF_u32.to_be_bytes().to_vec();
+        object.extend_from_slice(b"Holder\0");
+        object.extend_from_slice(&2_u32.to_be_bytes());
+        let bytes = counted(&object);
+        let none = none();
+        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).decoders(&s);
+        let v = d.object_any(&mut RBuffer::new(&bytes, 0)).expect("read");
+        assert_eq!(v, Value::List(vec![Value::Null]));
+        assert_eq!(d.into_diagnostics().len(), 1);
+        // The key's object, at 1.
+        let mut d = Decoder::new(&none, builtin(), OnMismatch::Fail).decoders(&s);
+        let v = d
+            .own_whole(&mut RBuffer::new(&1_u32.to_be_bytes(), 0), "Holder")
+            .expect("read");
+        assert_eq!(v, Value::List(vec![Value::Null]));
+        assert_eq!(d.into_diagnostics().len(), 1);
     }
 
     // ---- The built-in decoders, from their documented layouts ------------

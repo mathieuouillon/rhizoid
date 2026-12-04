@@ -2901,7 +2901,7 @@ fn decode_entry(
         }
         Codec::Typed(_) => decoder.value_of(&mut reader, item_type(parsed)?, true)?,
         Codec::Pointer => {
-            decoder.own_first_pointed();
+            decoder.own_holder();
             decoder.object_any(&mut reader)?
         }
         // A collection of a class the file does not describe says so in its

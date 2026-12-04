@@ -237,8 +237,15 @@ pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
         let steps = fields.io_bits & GENERATED_OFFSETS != 0;
         let mut tail = RBuffer::new(tail, 0);
         let offsets = entry_offsets(&mut tail, fields.entries, border, key_len, steps)?;
-        // Past 40, the flag says displacements follow.
-        let displaced = if fields.flag > DISPLACED && fields.flag < OFFSETS_NOT_STORED {
+        // ROOT writes displacements after the offsets (`fNevBuf + 1` of
+        // them), its flag saying nothing of them (0): those that fill what
+        // is left exactly.
+        let fits = tail
+            .peek_u32()
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .is_some_and(|n| n >= fields.entries && n.checked_mul(4) == Some(tail.remaining() - 4));
+        let displaced = if fits {
             displacements(&mut tail, fields.entries)?
         } else {
             None

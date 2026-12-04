@@ -446,22 +446,10 @@ fn decoded_objects_are_copied_not_written() {
     }
 }
 
-/// Values as text, without the ids of their objects, which count the
-/// objects read before them: a tree with a branch added has more.
-fn without_ids(values: &[Value]) -> String {
-    let text = format!("{values:?}");
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find("id: ") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 4..];
-        let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        rest = after[digits..]
-            .strip_prefix(", ")
-            .unwrap_or(&after[digits..]);
-    }
-    out.push_str(rest);
-    out
+/// Values without the ids no reference names: ids count the objects read
+/// before them, and a tree with a branch added has more.
+fn without_ids(values: &[Value]) -> Vec<Value> {
+    values.iter().map(Value::without_ids).collect()
 }
 
 /// A tree whose user information holds an object of a built-in decoder's

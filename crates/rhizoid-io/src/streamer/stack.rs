@@ -68,7 +68,8 @@ mod native {
                 Err(_) => None,
             }
         });
-        // No thread to be had: here, then, as deep as the stack goes.
+        // No thread to be had (out of threads or memory): here, then, as
+        // deep as the stack goes; a stack too small overflows.
         ran.unwrap_or_else(|| {
             let f = slot.into_inner().ok().flatten();
             f.map_or_else(|| unreachable!("run once"), |f| f())

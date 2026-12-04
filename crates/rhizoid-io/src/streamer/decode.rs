@@ -219,17 +219,68 @@ enum Own {
     None,
     /// The object read first, of id 0, not behind a pointer.
     Object(ObjectRef),
-    /// The first object read behind a pointer (an entry of a pointer):
-    /// once it is.
-    FirstPointed(Option<ObjectRef>),
+    /// The object holding the member an entry holds (a member of a split
+    /// object, a pointer): not in the entry's value.
+    Holder,
 }
 
 /// An object read behind a pointer, as a later pointer to it reads.
 enum Mapped {
     /// An object, referred to by its id.
     Object(ObjectRef),
-    /// A string or an object kept undecoded: copied, as they nest nothing.
-    Copy(Value),
+    /// A string, an object kept undecoded, or what a decoder of a
+    /// hand-written streamer read in place of an object (holding no object
+    /// with an id): copied, with how deep its objects nest.
+    Copy(Value, u32),
+}
+
+/// How deep the objects of a value nest.
+fn height(v: &Value) -> u32 {
+    let mut most = 0;
+    let mut values = vec![(v, 0_u32)];
+    while let Some((v, at)) = values.pop() {
+        match v {
+            Value::Object(o) => {
+                let mut objects = vec![(&**o, at + 1)];
+                while let Some((o, at)) = objects.pop() {
+                    most = most.max(at);
+                    objects.extend(o.bases().iter().map(|b| (b, at + 1)));
+                    values.extend(o.own_members().iter().map(|(_, v)| (v, at)));
+                }
+            }
+            Value::List(items) => values.extend(items.iter().map(|i| (i, at))),
+            _ => {}
+        }
+    }
+    most
+}
+
+/// Whether a value holds an object with an id.
+fn holds_ids(v: &Value) -> bool {
+    !v.index().is_empty()
+}
+
+/// Makes the references to `id` in `v` null; how many there were.
+fn null_references(v: &mut Value, id: u32) -> usize {
+    fn object(o: &mut DynObject, id: u32) -> usize {
+        let mut n = 0;
+        for b in o.bases_mut() {
+            n += object(b, id);
+        }
+        for (_, v) in o.members_mut() {
+            n += null_references(v, id);
+        }
+        n
+    }
+    match v {
+        Value::Ref(r) if r.id() == id => {
+            *v = Value::Null;
+            1
+        }
+        Value::Object(o) => object(o, id),
+        Value::List(items) => items.iter_mut().map(|i| null_references(i, id)).sum(),
+        _ => 0,
+    }
 }
 
 /// The names a decoder shares among its objects: its own, or those of a
@@ -952,7 +1003,10 @@ impl<'s> Decoder<'s> {
             Tag::Ref(at) => {
                 match self.mapped.get(&at) {
                     Some(Mapped::Object(to)) => return Ok(Value::Ref(to.clone())),
-                    Some(Mapped::Copy(v)) => {
+                    Some(Mapped::Copy(v, height)) => {
+                        if self.depth + height > MAX_DEPTH {
+                            return Err(too_deep("objects"));
+                        }
                         let v = v.clone();
                         self.spend(r, weight(&v).bytes)?;
                         return Ok(v);
@@ -961,10 +1015,17 @@ impl<'s> Decoder<'s> {
                 }
                 // The key's own object, which ROOT maps first: a pointer
                 // back to it (`TPieSlice::fPie`).
-                if at == KEY_OBJECT_TAG
-                    && let Own::Object(own) | Own::FirstPointed(Some(own)) = &self.own
-                {
-                    return Ok(Value::Ref(own.clone()));
+                if at == KEY_OBJECT_TAG {
+                    match &self.own {
+                        Own::Object(own) => return Ok(Value::Ref(own.clone())),
+                        Own::Holder => {
+                            let said = "a pointer to the object holding the member, which \
+                                        the entry does not hold, read as null";
+                            self.note(r, said.to_owned());
+                            return Ok(Value::Null);
+                        }
+                        Own::None => {}
+                    }
                 }
                 self.note(
                     r,
@@ -982,16 +1043,13 @@ impl<'s> Decoder<'s> {
                 if class == "TString" {
                     let s = Value::String(r.read_string()?);
                     frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
-                    self.mapped.insert(position, Mapped::Copy(s.clone()));
+                    self.mapped.insert(position, Mapped::Copy(s.clone(), 0));
                     return Ok(s);
                 }
                 let start = r.position();
                 let id = self.next_id;
                 self.next_id = id.saturating_add(1);
                 let to = ObjectRef::new(id, class.as_str());
-                if let Own::FirstPointed(own @ None) = &mut self.own {
-                    *own = Some(to.clone());
-                }
                 self.mapped.insert(position, Mapped::Object(to));
                 let decoded = self.whole_within(r, &class, end);
                 let v = match (decoded, end) {
@@ -1000,9 +1058,17 @@ impl<'s> Decoder<'s> {
                         Value::Object(o)
                     }
                     // A decoder of a hand-written streamer may read it as
-                    // another value: a pointer to it is a copy of it.
-                    (Ok(v), _) => {
-                        self.mapped.insert(position, Mapped::Copy(v.clone()));
+                    // another value: a pointer to it is a copy of it, but
+                    // for one holding objects with ids, which a copy would
+                    // have twice; nothing refers to it from inside.
+                    (Ok(mut v), _) => {
+                        self.not_an_object(r, &mut v, id);
+                        if holds_ids(&v) {
+                            self.mapped.remove(&position);
+                        } else {
+                            let h = height(&v);
+                            self.mapped.insert(position, Mapped::Copy(v.clone(), h));
+                        }
                         v
                     }
                     // Skip by the tag's byte count: some hand-written
@@ -1019,7 +1085,8 @@ impl<'s> Decoder<'s> {
                             class: class.clone(),
                             bytes: r.since(start).to_vec(),
                         };
-                        self.mapped.insert(position, Mapped::Copy(v.clone()));
+                        self.forget_own(id);
+                        self.mapped.insert(position, Mapped::Copy(v.clone(), 0));
                         v
                     }
                     (Err(e), _) => return Err(e),
@@ -1268,9 +1335,34 @@ impl<'s> Decoder<'s> {
             Value::Object(o) => {
                 o.set_id(Some(0));
             }
-            _ => self.own = Own::None,
+            v => self.not_an_object(r, v, 0),
         }
         Ok(v)
+    }
+
+    /// The object of id `id` was read as another value (by a decoder of a
+    /// hand-written streamer), or kept undecoded: the pointers to it from
+    /// inside it are null, said so, and it is no longer the one at 1.
+    fn not_an_object(&mut self, r: &RBuffer<'_>, v: &mut Value, id: u32) {
+        let n = null_references(v, id);
+        if n > 0 {
+            self.note(
+                r,
+                format!("{n} pointers to an object read as no object, read as null"),
+            );
+        }
+        self.forget_own(id);
+    }
+
+    /// The object of id `id` is no object: a pointer to the one at 1 that
+    /// it was is null.
+    fn forget_own(&mut self, id: u32) {
+        match &self.own {
+            Own::Object(own) if own.id() == id => {
+                self.own = Own::None;
+            }
+            _ => {}
+        }
     }
 
     /// The same, of the members of an object, without its header (an
@@ -1287,10 +1379,11 @@ impl<'s> Decoder<'s> {
         Ok(obj)
     }
 
-    /// The first object read behind a pointer is the one ROOT maps first
-    /// (an entry of a branch of a pointer).
-    pub(crate) fn own_first_pointed(&mut self) {
-        self.own = Own::FirstPointed(None);
+    /// What ROOT maps first, at 1, is the object holding the member the
+    /// entry holds (`TBranchElement::fObject` of a member's branch), which
+    /// is not in the entry.
+    pub(crate) fn own_holder(&mut self) {
+        self.own = Own::Holder;
     }
 
     /// A `std::pair`, an object of two members: as its description says,
@@ -3483,7 +3576,7 @@ mod tests {
         let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
         d.mapped
             .insert(9, Mapped::Object(ObjectRef::new(4, "TGeoVolume")));
-        d.mapped.insert(13, Mapped::Copy(Value::from("s")));
+        d.mapped.insert(13, Mapped::Copy(Value::from("s"), 0));
         let mut read = |at: u32| d.object_any(&mut RBuffer::new(&at.to_be_bytes(), 0));
         assert_eq!(
             read(9).expect("a reference"),
@@ -3500,9 +3593,38 @@ mod tests {
         assert_eq!(d.into_diagnostics().len(), 1);
     }
 
+    /// A copy, of what a decoder read in place of an object, nests where it
+    /// is: no deeper than any other value.
+    #[test]
+    fn copies_nest_where_they_are() {
+        let none = StreamerSet::default();
+        let refer = |depth: u32, height: u32| {
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            d.depth = depth;
+            d.mapped.insert(9, Mapped::Copy(Value::I8(1), height));
+            d.object_any(&mut RBuffer::new(&[0, 0, 0, 9], 0))
+        };
+        for (depth, h) in [(60, 4), (4, 60), (0, MAX_DEPTH), (MAX_DEPTH, 0)] {
+            assert_eq!(refer(depth, h).expect("as deep"), Value::I8(1));
+        }
+        for (depth, h) in [(60, MAX_DEPTH - 59), (0, MAX_DEPTH + 1)] {
+            let e = refer(depth, h).expect_err("deeper");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        }
+        let nested = Value::List(vec![
+            DynObject::new("A")
+                .with_base(DynObject::new("B"))
+                .with("c", DynObject::new("C"))
+                .into(),
+        ]);
+        assert_eq!(height(&nested), 2);
+        assert_eq!(height(&Value::Null), 0);
+    }
+
     /// The objects read behind pointers inside what is kept as bytes are
     /// forgotten: a pointer to one of them names no object (null, and
-    /// said), not an id no object of the value has.
+    /// said), not an id no object of the value has. No ROOT file of the
+    /// tests has such a pointer: this is the only test of it.
     #[test]
     fn objects_inside_bytes_kept_are_forgotten() {
         let none = StreamerSet::default();

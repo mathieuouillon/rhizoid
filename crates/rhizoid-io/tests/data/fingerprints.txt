@@ -1,3 +1,4 @@
 uproot_trees.root 19 22b3b5ac190d8e31
 uproot_hists.root 12 c54f94c3da5dcdf7
 uproot_rntuple.root 8 585be0b734efc016
+root_geometry.root 8 79bf260e92ce33d8

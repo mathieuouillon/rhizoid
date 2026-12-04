@@ -22,7 +22,7 @@ file's size does not justify.
 | What | Limit | Where |
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
-| Nested objects and collections | 256 deep (64 on `wasm32`); past 96 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own | object decoder, encoder, `expanded` |
+| Nested objects and collections | 256 deep (64 on `wasm32`); past 96 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, `expanded` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
@@ -54,6 +54,16 @@ smallest size of an element; the offsets of a basket with its length; the pages 
 with the elements claimed. What cannot be checked in advance (a collection whose
 members are in other branches) is checked as soon as the first member is read, before
 any object is made.
+
+## Deep recursion
+
+Objects nest deeper than a small thread's stack holds. Past 96 KiB of the
+stack of the thread a recursion starts on, it goes on on a scoped thread of
+16 MiB, named `rhizoid-deep`, and on another past 12 MiB of that one. If no
+thread can be started (the process is out of threads or memory), it goes
+on where it is, and a stack too small for it overflows. A reader's own
+`Decoders` may run on such a thread, so they should keep no state in
+thread-locals.
 
 ## Cycles
 
