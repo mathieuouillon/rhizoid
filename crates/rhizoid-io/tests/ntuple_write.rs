@@ -1097,28 +1097,40 @@ fn root_reads_our_floats_in_fewer_bits() {
 #include <ROOT/RNTupleModel.hxx>
 #include <ROOT/RNTupleReader.hxx>
 #include <ROOT/RNTupleWriter.hxx>
+#include <TROOT.h>
+// ROOT 6.34 has the RNTuple classes in ROOT::Experimental, later versions
+// in ROOT. Before 6.40, a quantized float takes its range before its bits.
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
+namespace RNT = ROOT::Experimental;
+#else
+namespace RNT = ROOT;
+#endif
 void root_precision(const char *p, const char *theirs) {
-  auto r = ROOT::RNTupleReader::Open("nt", p);
+  auto r = RNT::RNTupleReader::Open("nt", p);
   auto h = r->GetView<float>("h");
   auto t = r->GetView<float>("t");
   auto q = r->GetView<float>("q");
   for (auto i : r->GetEntryRange())
     printf("ROW %.9g %.9g %.9g\n", h(i), t(i), q(i));
-  auto model = ROOT::RNTupleModel::Create();
-  auto fh = std::make_unique<ROOT::RField<float>>("h");
+  auto model = RNT::RNTupleModel::Create();
+  auto fh = std::make_unique<RNT::RField<float>>("h");
   fh->SetHalfPrecision();
   model->AddField(std::move(fh));
-  auto ft = std::make_unique<ROOT::RField<float>>("t");
+  auto ft = std::make_unique<RNT::RField<float>>("t");
   ft->SetTruncated(14);
   model->AddField(std::move(ft));
-  auto fq = std::make_unique<ROOT::RField<float>>("q");
+  auto fq = std::make_unique<RNT::RField<float>>("q");
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 40, 0)
+  fq->SetQuantized(-1.0, 1.0, 10);
+#else
   fq->SetQuantized(10, {-1.0f, 1.0f});
+#endif
   model->AddField(std::move(fq));
-  auto w = ROOT::RNTupleWriter::Recreate(std::move(model), "nt", theirs);
-  auto &e = w->GetModel().GetDefaultEntry();
+  auto &e = model->GetDefaultEntry();
   auto ph = e.GetPtr<float>("h");
   auto pt = e.GetPtr<float>("t");
   auto pq = e.GetPtr<float>("q");
+  auto w = RNT::RNTupleWriter::Recreate(std::move(model), "nt", theirs);
   for (int i = 0; i < 50; ++i) {
     float x = i / 25.0f - 1.0f;
     *ph = x;
