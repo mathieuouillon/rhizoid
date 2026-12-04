@@ -57,8 +57,10 @@ fn empty_file_round_trips() {
     assert_eq!(report.free_segments, 1);
 }
 
+/// The closure's own error comes back, and the file is not completed: it
+/// is recovered as one that was not closed.
 #[test]
-fn closure_error_is_returned_and_file_is_still_closed() {
+fn closure_error_is_returned_and_file_is_left_not_closed() {
     #[derive(Debug)]
     struct MyError;
     impl From<rhizoid_io::Error> for MyError {
@@ -70,8 +72,19 @@ fn closure_error_is_returned_and_file_is_still_closed() {
     let path = dir.path("f.root");
     let r: Result<(), MyError> = rhizoid_io::create(&path, |_| Err(MyError));
     assert!(r.is_err());
-    let file = File::open(&path).expect("closed anyway");
-    assert_eq!(file.diagnostics(), []);
+    let file = File::open(&path).expect("recovered");
+    let said: Vec<String> = file
+        .diagnostics()
+        .iter()
+        .map(|d| d.message().to_owned())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "file was not closed or is truncated (the directory has no key list); recovered 0 \
+          keys by walking the records"
+        ]
+    );
 }
 
 fn unclosed(path: &Path) {

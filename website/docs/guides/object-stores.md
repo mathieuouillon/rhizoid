@@ -44,7 +44,9 @@ let file = File::from_source(source)?;
 
 `ObjectStoreSink::create` starts a new file in a store. What is written is kept in
 memory and uploaded as one object by `finish`: a store has no write at a position, and
-a ROOT file's header is written last. The object appears whole, or not at all.
+a ROOT file's header is written last. The object appears whole, or not at all: a file
+dropped, aborted, whose closure failed, or with a writer dropped before its `finish`, is
+not uploaded.
 
 ```rust
 use std::sync::Arc;

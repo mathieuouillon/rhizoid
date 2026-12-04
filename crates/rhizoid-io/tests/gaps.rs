@@ -663,7 +663,16 @@ fn writers_that_failed_do_not_finish() {
             };
             let closed = f.finish();
             failed += usize::from(lost);
-            if lost {
+            if dropped {
+                // Whatever was lost, a dropped writer fails the file, which
+                // is left not closed, without it.
+                let e = closed.expect_err("a writer was dropped");
+                assert_eq!(e.kind(), ErrorKind::InvalidInput, "{at} {ntuple}: {e}");
+                let bytes = sink.bytes.lock().expect("bytes").clone();
+                let file = File::from_source(bytes).expect("recovered");
+                assert!(!file.diagnostics().is_empty(), "{at} {ntuple}");
+                assert!(!file.contains("t"), "{at} {ntuple}");
+            } else if lost {
                 assert!(
                     finished.is_err() || closed.is_err(),
                     "{at} {ntuple} {dropped}"
@@ -672,6 +681,32 @@ fn writers_that_failed_do_not_finish() {
         }
     }
     assert!(failed > 10, "{failed}");
+}
+
+/// A `put_tree` whose cluster cannot be written leaves nothing behind: its
+/// name is free again, and the file is finished without it.
+#[test]
+fn failed_puts_leave_their_name_free() {
+    use std::sync::atomic::Ordering;
+    let sink = Failing {
+        bytes: std::sync::Arc::default(),
+        left: std::sync::Arc::new(i32::MAX.into()),
+    };
+    let f = FileWriter::to_sink(Box::new(sink.clone()), "f.root").expect("create");
+    // The next write fails: the first cluster's, written by `write` as soon
+    // as the entries reach the default 30 MB of a cluster.
+    sink.left.store(0, Ordering::Relaxed);
+    let x: Vec<i32> = (0..7_500_000).collect();
+    let e = f.put_tree("t", [("x", x.into())]).expect_err("no room");
+    assert_eq!(e.kind(), ErrorKind::Io, "{e}");
+    assert_eq!(e.to_string(), "full (in key `t`)");
+    f.put_tree("t", [("x", vec![1_i32, 2].into())])
+        .expect("the name is free");
+    f.finish().expect("finish");
+    let bytes = sink.bytes.lock().expect("bytes").clone();
+    let file = File::from_source(bytes).expect("open");
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    assert_eq!(file.tree("t").expect("t").len(), 2);
 }
 
 /// Only the keys are damaged: what the records say is copied.
@@ -1029,7 +1064,7 @@ fn errors_say_where() {
     assert!(e.context().any(|c| *c == Context::Column("run".into())));
 
     // Of what is written, too.
-    rhizoid_io::create(dir.0.join("w.root"), |f| {
+    let e = rhizoid_io::create(dir.0.join("w.root"), |f| {
         use rhizoid_io::columnar::{Column, FieldType};
         let fields = [("x", FieldType::of::<i32>())];
         let text = Column::from(vec![String::from("a")]);
@@ -1041,15 +1076,33 @@ fn errors_say_where() {
             assert!(e.object_path().is_some_and(|p| p.starts_with("d/")), "{e}");
             assert!(e.context().any(|c| *c == Context::Column("x".into())));
         }
+        // A name whose writer was dropped is refused to `put` and to
+        // `mkdir`, saying so (and naming it in the message, not again in
+        // the context).
+        let taken = "the writer of `d/t` was dropped before `finish`: `d/t` stays taken, \
+                     nothing it wrote is in the file, and finishing the file fails; call \
+                     `finish` on every writer";
         let e = f
             .mkdir("d")?
             .put("t", &Named::new("t", "t"))
             .expect_err("taken");
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
         assert_eq!(e.object_path(), Some("d/t"));
-        assert_eq!(e.to_string().matches("d/t").count(), 1, "{e}");
+        assert_eq!(e.to_string(), taken);
+        let e = f.mkdir("d/t").map(drop).expect_err("taken");
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(e.object_path(), Some("d/t"));
+        assert_eq!(e.to_string(), taken);
         Ok::<_, rhizoid_io::Error>(())
     })
-    .expect("create");
+    .expect_err("the writers were dropped");
+    assert_eq!(e.object_path(), Some("d/t"), "{e}");
+    assert_eq!(
+        e.to_string(),
+        "the writers of `d/t`, `d/n` were dropped before `finish`, so they are not in the \
+         file, and the file was left not closed (`File::open` recovers what was finished); \
+         call `finish` on every writer before finishing the file"
+    );
 
     let missing = dir.0.join("none.root");
     let e = File::open(&missing).expect_err("no file");

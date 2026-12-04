@@ -51,6 +51,29 @@ assert!(File::open("f.root")?.get_dyn("b").is_err());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+Without the closure, a `FileWriter` from `FileWriter::update` is committed by
+`finish`, or undone by `abort`. `abort` returns an error if the update cannot
+be undone: the copy of a `copy_on_write` update cannot be removed, or the file
+cannot be given its size back. An update dropped without either is undone too,
+as a last resort, but an error doing so is lost there.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{File, FileWriter};
+use rhizoid_io::objects::Named;
+
+# rhizoid_io::create("f.root", |f| f.put("a", &Named::new("a", "first")))?;
+let file = FileWriter::update("f.root")?;
+file.put("b", &Named::new("b", "never seen"))?;
+file.abort()?;
+assert!(File::open("f.root")?.get_dyn("b").is_err());
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Extending a tree
 
 A tree is not written where there is one of its name already (`AlreadyExists`),
@@ -105,9 +128,10 @@ was added, or a class that has a new version, needs a new tree or `RNTuple`.
 
 ## One writer a name
 
-A name is taken from when its writer is opened to when it is finished, or, if the writer
-is dropped, to when the file closes. Meanwhile `put`, `mkdir` and another writer of that
-name are `AlreadyExists`, and `remove` is `InvalidInput`:
+A name is taken from when its writer is opened to when it is finished. A writer dropped
+before `finish` keeps its name taken, and then the file's `finish` fails: a new file is
+left not closed, an update is not committed. Meanwhile `put`, `mkdir` and another writer
+of that name are `AlreadyExists`, and `remove` is `InvalidInput`:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

@@ -181,11 +181,178 @@ fn a_failed_update_changes_nothing() {
     let after = std::fs::read(&path).expect("read");
     assert_eq!(after, original);
     assert_eq!(dump(&path), before);
-    // Dropping an uncommitted FileWriter does the same.
+    // `abort` does the same, and says if it cannot.
+    let w = FileWriter::update(&path).expect("open");
+    w.put("y", &Named::new("y", "aborted")).expect("put");
+    w.abort().expect("abort");
+    assert_eq!(std::fs::read(&path).expect("read"), original);
+    // Dropping an uncommitted FileWriter does too, as a last resort.
     let w = FileWriter::update(&path).expect("open");
     w.put("y", &Named::new("y", "dropped")).expect("put");
     drop(w);
     assert_eq!(dump(&path), before);
+}
+
+/// `abort` removes the copy of a `copy_on_write` update, and reports it
+/// when that fails, naming the copy.
+#[test]
+fn abort_removes_the_copy_and_says_when_it_cannot() {
+    let path = copy_of("root_dirs.root", "abort_cow.root");
+    let copy = path.with_file_name(".abort_cow.root.rhizoid-update");
+    let before = dump(&path);
+    let options = UpdateOptions::default().copy_on_write(true);
+    let w = options.update(&path).expect("open");
+    w.put("x", &Named::new("x", "aborted")).expect("put");
+    assert!(copy.exists());
+    w.abort().expect("abort");
+    assert!(!copy.exists());
+    assert_eq!(dump(&path), before);
+
+    let w = options.update(&path).expect("open");
+    std::fs::remove_file(&copy).expect("remove the copy");
+    let e = w.abort().expect_err("no copy to remove");
+    assert_eq!(e.kind(), ErrorKind::Io);
+    let gone = std::fs::remove_file(&copy).expect_err("no copy");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "cannot remove the update's copy `{}`: {gone}",
+            copy.display()
+        )
+    );
+    assert_eq!(dump(&path), before);
+}
+
+/// What an update does that is undone: a directory, a tree of several
+/// clusters, finished, and a dropped writer.
+fn undone_work(f: &FileWriter) -> rhizoid_io::Result<()> {
+    f.mkdir("made/here")?;
+    let mut t = f.tree_with::<X>("clusters", TreeOptions::new().cluster_entries(1))?;
+    t.extend((0..5).map(|x| X { x }))?;
+    t.finish()?;
+    let mut t = f.tree::<X>("made/dropped")?;
+    t.fill(X { x: 1 })?;
+    drop(t);
+    Ok(())
+}
+
+/// A writer dropped in an update fails it, in place or on a copy: the file
+/// is as it was, byte for byte, the copy is gone, and the file can be
+/// updated again.
+#[test]
+fn dropped_writers_leave_an_update_undone() {
+    let message = "the writer of `made/dropped` was dropped before `finish`, so it is not in \
+                   the file, and the update was not committed; call `finish` on every writer \
+                   before finishing the file";
+    for copy_on_write in [false, true] {
+        let name = format!("dropped_{copy_on_write}.root");
+        let path = copy_of("root_dirs.root", &name);
+        let copy = path.with_file_name(format!(".{name}.rhizoid-update"));
+        let original = std::fs::read(&path).expect("read");
+        let options = UpdateOptions::default().copy_on_write(copy_on_write);
+
+        // With `finish`.
+        let w = options.update(&path).expect("open");
+        undone_work(&w).expect("work");
+        assert_eq!(copy.exists(), copy_on_write);
+        let e = w.finish().expect_err("dropped");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert_eq!(e.object_path(), Some("made/dropped"));
+        assert_eq!(e.to_string(), message);
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+
+        // Inside `update`, whose closure returns `Ok`.
+        let e = options
+            .update(&path)
+            .expect("open again")
+            .scope(undone_work)
+            .expect_err("dropped");
+        assert_eq!(e.to_string(), message);
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+
+        // And with `abort`, which is not an error.
+        let w = options.update(&path).expect("open again");
+        undone_work(&w).expect("work");
+        w.abort().expect("abort");
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+
+        // The lock is released each time.
+        options
+            .update(&path)
+            .expect("open again")
+            .scope(|f| f.put("n", &Named::new("n", "after")))
+            .expect("update");
+        assert!(dump(&path).contains("NAMED n after"));
+    }
+}
+
+/// A panic in an update's closure, with a writer open: the update is
+/// undone (by the last resort of its `Drop`), the copy removed, and the
+/// lock released.
+#[test]
+fn a_panic_in_an_update_leaves_the_file_as_it_was() {
+    for copy_on_write in [false, true] {
+        let name = format!("panicked_{copy_on_write}.root");
+        let path = copy_of("root_dirs.root", &name);
+        let copy = path.with_file_name(format!(".{name}.rhizoid-update"));
+        let original = std::fs::read(&path).expect("read");
+        let options = UpdateOptions::default().copy_on_write(copy_on_write);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = options.update(&path).expect("open").scope(|f| {
+                f.put("x", &Named::new("x", "never"))?;
+                let mut t = f.tree::<X>("t")?;
+                t.fill(X { x: 1 })?;
+                assert!(t.is_empty(), "the body panics");
+                t.finish()
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+        FileWriter::update(&path)
+            .expect("unlocked")
+            .abort()
+            .expect("abort");
+    }
+}
+
+/// An update of a sink, which nothing locks and no file backs, is not
+/// undone by `abort`: what it appended stays past the old end, which the
+/// file does not refer to, so it reads as it was.
+#[test]
+fn abort_leaves_what_an_update_of_a_sink_appended() {
+    use rhizoid_io::WriteAt as _;
+    use rhizoid_io::io::MemorySink;
+    let original = std::fs::read(data("root_dirs.root")).expect("read");
+    let mut sink = MemorySink::new();
+    sink.write_all_at(rhizoid_io::FileOffset::new(0), &original)
+        .expect("write");
+    let w = UpdateOptions::default()
+        .update_in(original.clone(), Box::new(sink.clone()))
+        .expect("open");
+    w.put("x", &Named::new("x", "appended")).expect("put");
+    w.abort().expect("abort");
+    let bytes = sink.to_vec();
+    assert!(bytes.len() > original.len(), "appended, not undone");
+    assert_eq!(bytes[..original.len()], original[..]);
+    let file = File::from_source(bytes).expect("open");
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    assert!(!file.contains("x"));
+}
+
+/// `abort` of a new file leaves it as written, unfinished.
+#[test]
+fn abort_leaves_a_new_file_unfinished() {
+    let path = out("abort_new.root");
+    let w = FileWriter::create(&path).expect("create");
+    w.put("x", &Named::new("x", "t")).expect("put");
+    w.abort().expect("abort");
+    let file = File::open(&path).expect("open");
+    assert!(!file.diagnostics().is_empty(), "not closed, recovered");
+    assert!(file.contains("x"));
 }
 
 #[test]
@@ -288,11 +455,12 @@ fn trees_are_extended_as_a_new_cycle() {
         f.tree_with::<Y>(
             "t",
             TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )
-        .map(drop)
+        )?
+        .finish()
     })
     .expect_err("other branches");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert!(!e.to_string().contains("dropped"), "{e}");
 }
 
 #[derive(Root, Debug, PartialEq, Clone)]
@@ -550,11 +718,12 @@ fn rntuples_are_added_and_extended() {
         f.rntuple_with::<Y>(
             "nt",
             rhizoid_io::ntuple::RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )
-        .map(drop)
+        )?
+        .finish()
     })
     .expect_err("other fields");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    assert!(!e.to_string().contains("dropped"), "{e}");
     // Nothing added: the RNTuple stays as it was.
     rhizoid_io::update(&path, |f| {
         f.rntuple_with::<X>(

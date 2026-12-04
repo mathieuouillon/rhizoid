@@ -67,14 +67,6 @@ When two rules disagree, the earlier one wins.
 
 Code that does not follow these rules yet, and should be changed:
 
-- `ColumnWriter`'s `Drop` (`write/columns.rs`) hands its buffered entries
-  to the file, which writes them when it closes. Dropping a writer should
-  not write anything: make it an error at `close`.
-- `UpdateState`'s `Drop` (`write/update.rs`) undoes an update that was not
-  committed: it removes the copy or truncates the file. Undoing is the
-  safe outcome, but it is I/O in a `Drop`, and its errors are ignored.
-  Make it an explicit `abort` that returns `Result`, and leave `Drop` as
-  the last resort, documented.
 - Deep recursion spawns a `rhizoid-deep` thread without the caller asking
   for it. That is documented in `safety.md`; keep it documented wherever a
   reader's `Decoders` can run.

@@ -595,11 +595,12 @@ fn split_trees_are_extended_only_by_their_rows() {
         f.tree_with::<Other>(
             "t",
             rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )
-        .map(drop)
+        )?
+        .finish()
     })
     .expect_err("another class");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    assert!(!e.to_string().contains("dropped"), "{e}");
     assert_eq!(read(&path), rows(), "the tree is unchanged");
 }
 

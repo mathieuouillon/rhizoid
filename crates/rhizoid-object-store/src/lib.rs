@@ -236,7 +236,9 @@ fn parse_url(url: &str) -> io::Result<(Arc<dyn ObjectStore>, Path)> {
 /// A new ROOT file in an object store: what is written is kept in memory,
 /// and uploaded as one object when the file is finished. An object store
 /// has no write at a position, and a ROOT file's header is written last;
-/// so the object appears whole, or not at all.
+/// so the object appears whole, or not at all. A file that is not
+/// completed is not uploaded: dropped, aborted, or whose `finish` fails
+/// (a tree or `RNTuple` writer dropped before its own `finish`, say).
 ///
 /// ```
 /// use std::sync::Arc;

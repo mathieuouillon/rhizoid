@@ -4,8 +4,31 @@ All notable changes, per release.
 
 ## Unreleased
 
+### Breaking
+
+- **A writer dropped before `finish` writes nothing.** A `TreeWriter`,
+  `RNTupleWriter` or `ColumnWriter` dropped unfinished was finished when the
+  file closed, out of sight. Now the file's `finish` fails (`InvalidInput`),
+  naming each such writer: "the writer of `events` was dropped before
+  `finish` …". Their names stay taken, and the error for one says so. Call
+  `finish` on every writer. The writers are `#[must_use]`.
+- **Dropped writers and failed bodies leave a new file not closed.** When a
+  writer was dropped before `finish`, or the closure of `create` or `scope`
+  returns an error, a new file is no longer completed: it is left "not
+  closed", nothing is synced (an `ObjectStoreSink` uploads nothing), and
+  `File::open` recovers what was finished, with a diagnostic. An update is
+  not committed. `put_tree` and `put_rntuple` that fail leave their name
+  free.
+
 ### Added
 
+- **`FileWriter::abort`** ends the writing without completing the file: an
+  update is undone, and `abort` returns the error when it cannot be (the copy
+  of a `copy_on_write` update not removed, or the file not truncated); a new
+  file is left not closed. Dropping an uncommitted update still undoes it, as
+  a last resort that cannot report an error. `update` and `scope` call
+  `abort` when their closure fails, and so does a commit that fails before
+  writing the header.
 - `streamer::Decoders`, `ReadOptions::decoders` and `ObjectReader`:
   decoders of classes whose hand-written streamers write what the file's
   descriptions do not say, by class name and version range. They read such
@@ -275,7 +298,7 @@ member they are of, and some are of other kinds (see Changed).
   one tree, and a struct with other members than ROOT wrote a class with. An
   `RNTuple` describes its fields itself, and may have them.
 - A name is taken from when its writer is opened to when it is finished, or
-  when the file closes if it is dropped: `put`, `mkdir`, `remove` and another
+  for good if the writer is dropped: `put`, `mkdir`, `remove` and another
   writer are refused. Removing a tree or an `RNTuple` that a writer was
   extending destroyed it, and a second writer of a tree lost the entries of
   one of them.

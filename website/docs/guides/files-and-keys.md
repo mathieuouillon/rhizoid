@@ -162,9 +162,11 @@ assert!(file.get::<Hist1<f32>>("run2/ecal/h").is_ok());
 The writers you get inside the closure borrow the file, so none can outlive it:
 using a tree writer after the file has closed does not compile.
 
-If your closure returns an error, `create` still closes the file properly, so
-what was written before the error can be read, and gives you back your error.
-Any error type works as long as it can be made from `rhizoid_io::Error`:
+If your closure returns an error, `create` gives you back your error and leaves
+the file not closed. `File::open` recovers it, with a diagnostic: the objects put
+and the trees finished before the error can be read. A tree or `RNTuple` whose
+writer the error dropped before `finish` is not in the file. Any error type works
+as long as it can be made from `rhizoid_io::Error`:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -172,13 +174,22 @@ Any error type works as long as it can be made from `rhizoid_io::Error`:
 # std::env::set_current_dir(&dir)?;
 use std::error::Error;
 
+#[derive(rhizoid_io::Root)]
+struct Event { run: i32 }
+
 let result: Result<(), Box<dyn Error>> = rhizoid_io::create("half.root", |f| {
     f.put("ok", &rhizoid_io::objects::Named::new("ok", "written"))?;
-    Err("the generator stopped".into())
+    let mut events = f.tree::<Event>("events")?;
+    events.fill(Event { run: 1 })?;
+    Err("the generator stopped")?;
+    events.finish()?;
+    Ok(())
 });
 assert_eq!(result.unwrap_err().to_string(), "the generator stopped");
-// The file is whole, and holds what was written.
-assert_eq!(rhizoid_io::File::open("half.root")?.keys().count(), 1);
+// Not closed, so recovered: what was put is there, the tree is not.
+let file = rhizoid_io::File::open("half.root")?;
+assert_eq!(file.diagnostics().len(), 1);
+assert!(file.contains("ok") && !file.contains("events"));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -189,9 +200,9 @@ assert_eq!(rhizoid_io::File::open("half.root")?.keys().count(), 1);
 [`FileWriter`](pathname:///rhizoid/api/rhizoid_io/struct.FileWriter.html)
 is what the closure is given, and it can be held as a value: for a writer
 kept in a struct, or one that outlives a function. Its methods take `&self`,
-so several trees are filled side by side. You must call `finish`: a dropped
-`FileWriter` is a file that was not closed (or an update that was not
-committed).
+so several trees are filled side by side. You must call `finish`, or `abort` to
+undo an update. A dropped `FileWriter` is a file that was not closed, or an update
+undone without a way to report an error.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

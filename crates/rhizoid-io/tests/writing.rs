@@ -389,7 +389,7 @@ fn branches_are_added_to_trees() {
     }
     // The tree is extended with neither's rows alone.
     let extend = TreeOptions::new().if_exists(IfExists::Extend);
-    let part = rhizoid_io::update(&path, |f| f.tree_with::<Event>("t", extend).map(drop));
+    let part = rhizoid_io::update(&path, |f| f.tree_with::<Event>("t", extend)?.finish());
     assert_eq!(kind(part), ErrorKind::InvalidInput);
     check(&path);
 }
@@ -478,8 +478,8 @@ fn branches_are_compressed_in_their_own_way() {
     let all = write("all.root", all, nt());
     assert!(ratio(&all, "x") > 4 && ratio(&all, "n_v") == 1);
     let unknown = rhizoid_io::create(dir.path("bad.root"), |f| {
-        f.tree_with::<Event>("t", tree().branch_compression("no", Compression::NONE))
-            .map(drop)
+        f.tree_with::<Event>("t", tree().branch_compression("no", Compression::NONE))?
+            .finish()
     });
     assert_eq!(kind(unknown), ErrorKind::InvalidInput);
     if let Some(out) = root(

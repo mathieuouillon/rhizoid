@@ -41,9 +41,8 @@ use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::names;
 use crate::core::time::{Datime, Uuid};
-use crate::ntuple::write::NTupleState;
 use crate::streamer::{self, DynObject, Encoder, StreamerInfo, StreamerSet, Value};
-use crate::tree::write::{BASKET_SIZE, TreeState};
+use crate::tree::write::BASKET_SIZE;
 
 /// The basket header after the key: version, `fBufferSize`,
 /// `fNevBufSize`, `fNevBuf`, `fLast`, and a flag byte.
@@ -298,8 +297,9 @@ impl DirState {
 }
 
 /// A file being written, behind [`FileWriter`](super::FileWriter): its
-/// methods take `&mut self`, and the writer shares it. Dropping it performs
-/// no I/O.
+/// methods take `&mut self`, and the writer shares it. Dropping a new file
+/// performs no I/O; an update is undone by `UpdateState`'s `Drop`, as a
+/// last resort.
 pub(crate) struct WritableFile {
     sink: Box<dyn WriteAt>,
     /// The file it is, for the errors of the sink.
@@ -317,10 +317,9 @@ pub(crate) struct WritableFile {
     records: Vec<Arc<StreamerInfo>>,
     /// The descriptions of the files objects were read from.
     sources: Vec<Arc<StreamerSet>>,
-    /// Trees whose writers were dropped unfinished, finished at close.
-    pending: Vec<TreeState>,
-    /// The same for `RNTuple`s.
-    pending_ntuples: Vec<NTupleState>,
+    /// The trees and the `RNTuple`s whose writers were dropped before
+    /// `finish`, by directory and name: the file refuses to close.
+    dropped: Vec<(usize, String)>,
     /// The trees and the `RNTuple`s being written, by directory and name.
     open: Vec<(usize, String)>,
     /// The file as it was, in update mode.
@@ -553,8 +552,7 @@ impl WritableFile {
             infos: Vec::new(),
             records: Vec::new(),
             sources: Vec::new(),
-            pending: Vec::new(),
-            pending_ntuples: Vec::new(),
+            dropped: Vec::new(),
             open: Vec::new(),
             update: None,
             lock: None,
@@ -913,11 +911,6 @@ impl WritableFile {
         self.drop_key(dir, old);
     }
 
-    /// Whether this file is an update of an existing one.
-    pub(crate) fn is_update(&self) -> bool {
-        self.update.is_some()
-    }
-
     /// Removes the keys of `name` in a directory (`"h"`: every cycle;
     /// `"h;2"`: that one), and frees what only they refer to.
     pub(crate) fn remove(&mut self, dir: usize, name: &str) -> Result<()> {
@@ -1011,12 +1004,11 @@ impl WritableFile {
     #[cold]
     fn being_written(&self, dir: usize, name: &str) -> String {
         let path = self.path(dir, name);
-        let dropped = self.pending.iter().any(|t| t.is(dir, name))
-            || self.pending_ntuples.iter().any(|t| t.is(dir, name));
-        if dropped {
+        if self.dropped.iter().any(|(d, n)| *d == dir && n == name) {
             format!(
-                "`{path}` is being written in this session (its writer was dropped: the file \
-                 finishes it when it closes)"
+                "the writer of `{path}` was dropped before `finish`: `{path}` stays taken, nothing \
+                 it wrote is in the file, and finishing the file fails; call `finish` on every \
+                 writer"
             )
         } else {
             format!("`{path}` is being written in this session")
@@ -1072,12 +1064,10 @@ impl WritableFile {
         self.update.as_ref().map(|u| &u.reader)
     }
 
-    pub(crate) fn defer_tree(&mut self, tree: TreeState) {
-        self.pending.push(tree);
-    }
-
-    pub(crate) fn defer_ntuple(&mut self, ntuple: NTupleState) {
-        self.pending_ntuples.push(ntuple);
+    /// Records that the writer of a name was dropped before `finish`: the
+    /// name stays taken, and the file refuses to close.
+    pub(crate) fn writer_dropped(&mut self, dir: usize, name: &str) {
+        self.dropped.push((dir, name.to_owned()));
     }
 
     /// The descriptions of the version of the class that `info` is of, those
@@ -1507,15 +1497,64 @@ impl WritableFile {
         streamer::closure(&infos, &sets, &classes)
     }
 
-    /// Finishes trees and `RNTuple`s whose writers were dropped.
-    fn finish_pending(&mut self) -> Result<()> {
-        for tree in core::mem::take(&mut self.pending) {
-            tree.finish(self)?;
+    /// The error for writers dropped before `finish`, if any were.
+    fn unfinished(&self) -> Option<Error> {
+        let names: Vec<String> = self
+            .dropped
+            .iter()
+            .map(|(d, n)| format!("`{}`", self.path(*d, n)))
+            .collect();
+        let (first, rest) = names.split_first()?;
+        let (whose, those) = if rest.is_empty() {
+            (format!("the writer of {first} was"), "it is")
+        } else {
+            (
+                format!("the writers of {} were", names.join(", ")),
+                "they are",
+            )
+        };
+        let outcome = if self.update.is_some() {
+            "the update was not committed"
+        } else {
+            "the file was left not closed (`File::open` recovers what was finished)"
+        };
+        let (dir, name) = self.dropped.first()?;
+        Some(
+            Error::invalid_input(format!(
+                "{whose} dropped before `finish`, so {those} not in the file, and {outcome}; call \
+                 `finish` on every writer before finishing the file"
+            ))
+            .naming(Context::Key(self.path(*dir, name))),
+        )
+    }
+
+    /// The error `e` that ends an update, after undoing it: with the error
+    /// of undoing it, if that fails too.
+    pub(crate) fn aborted(&mut self, e: Error) -> Error {
+        match self.abort() {
+            Ok(()) => e,
+            Err(undo) => e.and(&undo),
         }
-        for ntuple in core::mem::take(&mut self.pending_ntuples) {
-            ntuple.finish(self)?;
+    }
+
+    /// Ends the writing without completing the file: an update is undone
+    /// (its copy removed, or the file given its size back); a new file
+    /// is left as it is, "not closed".
+    ///
+    /// # Errors
+    ///
+    /// `Io` if an update cannot be undone.
+    pub(crate) fn abort(&mut self) -> Result<()> {
+        match self.update.as_mut() {
+            Some(u) => {
+                let undone = u.abort();
+                undone.map_err(|e| match &self.file {
+                    Some(file) => e.with_context(file.clone()),
+                    None => e,
+                })
+            }
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Writes the bookkeeping records and the final header, then syncs; in
@@ -1527,12 +1566,24 @@ impl WritableFile {
     /// # Errors
     ///
     /// I/O errors of the sink. On error a new file stays marked "not
-    /// closed", and an update is not committed.
+    /// closed", and an update is undone.
+    ///
+    /// `InvalidInput` if a writer was dropped before `finish`: the file is
+    /// then neither completed nor synced (a new file stays "not closed",
+    /// an update is undone), with the error of undoing it, if any.
     pub(crate) fn close(mut self) -> Result<()> {
-        self.finish_pending()?;
+        if let Some(e) = self.unfinished() {
+            return Err(self.aborted(e));
+        }
         if self.update.is_some() {
             return update::commit(self);
         }
+        self.complete()
+    }
+
+    /// Writes the bookkeeping records and the final header of a new file,
+    /// then syncs.
+    fn complete(mut self) -> Result<()> {
         // StreamerInfo: the descriptions of every class written, and of
         // what they depend on.
         let (info_class, info_name, info_title) = ("TList", "StreamerInfo", "Doubly linked list");

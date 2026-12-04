@@ -170,16 +170,40 @@ impl UpdateState {
     }
 }
 
-/// An update that ends without being committed leaves no trace: the copy
-/// of a `copy_on_write` update is removed, and a file updated in place
-/// gets its size back.
+impl UpdateState {
+    /// Undoes an update not committed: removes the copy of a
+    /// `copy_on_write` update, or gives a file updated in place its size
+    /// back. Nothing is left to undo afterwards, even on error.
+    ///
+    /// # Errors
+    ///
+    /// `Io` if the copy cannot be removed or the file cannot be truncated.
+    pub(crate) fn abort(&mut self) -> Result<()> {
+        if let Some((copy, _)) = self.rename.take() {
+            std::fs::remove_file(&copy).map_err(|e| at_path("remove the update's copy", &copy, e))
+        } else if let (Some(len), Some(lock)) = (self.undo.take(), self.lock.as_ref()) {
+            lock.0.set_len(len).map_err(|e| {
+                Error::new(
+                    ErrorKind::Io,
+                    format!(
+                        "cannot give the file back its size of {len} bytes, undoing the update: {e}"
+                    ),
+                )
+                .with_source(e)
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The last resort for an update that ends without being committed or
+/// aborted (a panic, a `FileWriter` dropped): it is undone as
+/// [`abort`](UpdateState::abort) does, and an error doing so is lost.
+/// [`FileWriter::abort`](crate::FileWriter::abort) is the call that says.
 impl Drop for UpdateState {
     fn drop(&mut self) {
-        if let Some((copy, _)) = self.rename.take() {
-            let _ = std::fs::remove_file(copy);
-        } else if let (Some(len), Some(lock)) = (self.undo, self.lock.as_ref()) {
-            let _ = lock.0.set_len(len);
-        }
+        let _ = self.abort();
     }
 }
 
@@ -456,8 +480,7 @@ pub(crate) fn open_sink(
         infos: Vec::new(),
         records: Vec::new(),
         sources: Vec::new(),
-        pending: Vec::new(),
-        pending_ntuples: Vec::new(),
+        dropped: Vec::new(),
         open: Vec::new(),
         lock: None,
         update: Some(Box::new(UpdateState {
@@ -599,9 +622,15 @@ fn payload(
     }
 }
 
-/// Commits an update.
-#[expect(clippy::too_many_lines, reason = "the commit protocol, step by step")]
+/// Commits an update; one that fails is undone at once.
 pub(super) fn commit(mut file: WritableFile) -> Result<()> {
+    let committed = commit_steps(&mut file);
+    committed.map_err(|e| file.aborted(e))
+}
+
+/// The steps of [`commit`].
+#[expect(clippy::too_many_lines, reason = "the commit protocol, step by step")]
+fn commit_steps(file: &mut WritableFile) -> Result<()> {
     // Changes reach the root through every directory above them.
     for i in 0..file.dirs.len() {
         if file.dirs[i].dirty && !file.dirs[i].gone {
@@ -617,12 +646,12 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
         if let Some(u) = file.update.as_mut() {
             u.undo = None;
         }
-        return finish_rename(&mut file);
+        return finish_rename(file);
     }
 
     // PREPARE 1–2: every changed subdirectory that existed moves: reserve
     // its new key (parents first, so that children know where they are).
-    let order = preorder(&file);
+    let order = preorder(file);
     let mut moved: Vec<Option<KeyHeader>> = vec![None; file.dirs.len()];
     for &d in &order {
         let dir = &file.dirs[d];
@@ -630,7 +659,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
             continue;
         }
         let Some(old) = dir.key.clone() else { continue };
-        let parent_seek = seek_dir(&file, &moved, dir.parent.unwrap_or(0));
+        let parent_seek = seek_dir(file, &moved, dir.parent.unwrap_or(0));
         let len = u32::try_from(DirectoryRecord::LEN).map_err(|_| Error::malformed("record"))?;
         let mut key = KeyHeader::for_record(
             KeyForm::ByPosition,
@@ -659,7 +688,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
         if !file.dirs[d].dirty {
             continue;
         }
-        let here = seek_dir(&file, &moved, d);
+        let here = seek_dir(file, &moved, d);
         // Entries of moved children point at their new keys; every entry
         // names this directory's (new) place as its parent.
         let children: Vec<(usize, KeyHeader)> = (0..file.dirs.len())
@@ -686,12 +715,12 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
         let fresh = file.dirs[d].new;
         let (seek, nbytes) = file.write_key_list(d, here)?;
         if !fresh && old_list.0.get() != 0 {
-            freed(&mut file, old_list.0, old_list.1);
+            freed(file, old_list.0, old_list.1);
         }
         let now = file.now();
         let parent_seek = file.dirs[d]
             .parent
-            .map_or(FileOffset::new(0), |p| seek_dir(&file, &moved, p));
+            .map_or(FileOffset::new(0), |p| seek_dir(file, &moved, p));
         let dir = &mut file.dirs[d];
         dir.record.seek_keys = seek;
         dir.record.nbytes_keys = nbytes;
@@ -711,7 +740,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
             let bytes = w.into_inner();
             file.write_out(new_key.seek_key, &bytes)?;
             if let Some(old) = old {
-                freed(&mut file, old.seek_key, old.nbytes);
+                freed(file, old.seek_key, old.nbytes);
             }
         } else {
             // Created by this session: not referenced yet, rewritten in place.
@@ -724,7 +753,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
     }
 
     // PREPARE 4: StreamerInfo = the old list and what this session adds.
-    let (seek_info, nbytes_info) = streamer_info_union(&mut file)?;
+    let (seek_info, nbytes_info) = streamer_info_union(file)?;
 
     // PREPARE 5: the free list frees nothing of this session.
     let (free, old_free) = {
@@ -735,11 +764,11 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
         (u.free.clone(), u.free_record)
     };
     let (seek_free, nbytes_free, nfree) = file.write_free_list(&free)?;
-    freed(&mut file, old_free.0, old_free.1);
+    freed(file, old_free.0, old_free.1);
     let commit_list = (seek_free, nbytes_free);
 
     // PREPARE 6: every byte above is durable.
-    sync(&mut file)?;
+    sync(file)?;
 
     // COMMIT 7: the header, then 8: the root directory record. From here
     // on the file keeps what was appended to it, whatever happens.
@@ -748,16 +777,16 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
     }
     let header = file.header(seek_free, nbytes_free, seek_info, nbytes_info, nfree)?;
     file.write_out(FileOffset::new(0), &header)?;
-    sync(&mut file)?;
+    sync(file)?;
     let mut w = WBuffer::new();
     file.dirs[0].record.encode(&mut w)?;
     let at = file.dirs[0].record_at()?;
     file.write_out(at, &w.into_inner())?;
-    sync(&mut file)?;
+    sync(file)?;
 
     // AFTER 9: what this session made garbage is free.
-    release(&mut file, &free, seek_info, nbytes_info, commit_list)?;
-    finish_rename(&mut file)
+    release(file, &free, seek_info, nbytes_info, commit_list)?;
+    finish_rename(file)
 }
 
 /// Where directory `d` is (or will be, once committed).
@@ -1146,6 +1175,59 @@ mod tests {
             .expect_err("no durability barrier");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert!(e.to_string().contains("sync"), "{e}");
+    }
+
+    /// An update whose file cannot be given its size back says so; a
+    /// commit that fails and cannot be undone says both, keeping the
+    /// first error's kind, context and source. (The file is made
+    /// impossible to truncate by holding it read-only, where the update
+    /// holds it read-write.)
+    #[test]
+    fn an_update_that_cannot_be_undone_says_so() {
+        struct NoSync(Shared);
+        impl WriteAt for NoSync {
+            fn write_all_at(&mut self, at: FileOffset, buf: &[u8]) -> std::io::Result<()> {
+                self.0.write_all_at(at, buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = base("undo.root");
+        let held = std::env::temp_dir().join(format!("rhizoid-undo-{}.root", std::process::id()));
+        std::fs::write(&held, &bytes).expect("write");
+        let read_only = || LockGuard(std::fs::File::open(&held).expect("open"));
+        let cannot = std::fs::File::open(&held)
+            .expect("open")
+            .set_len(1)
+            .expect_err("read-only");
+        let undo = format!(
+            "cannot give the file back its size of {} bytes, undoing the update: {cannot}",
+            bytes.len()
+        );
+
+        let (mut w, _sink) = updating(&bytes);
+        let u = w.update.as_mut().expect("an update");
+        (u.undo, u.lock) = (Some(bytes.len() as u64), Some(read_only()));
+        let e = w.abort().expect_err("not undone");
+        assert_eq!(e.kind(), ErrorKind::Io);
+        assert_eq!(e.to_string(), undo);
+        assert!(std::error::Error::source(&e).is_some());
+
+        let sink = NoSync(Shared::with(&bytes));
+        let mut w = WritableFile::update_in(bytes.clone(), Box::new(sink), UpdateOptions::new())
+            .expect("open");
+        let u = w.update.as_mut().expect("an update");
+        (u.undo, u.lock) = (Some(bytes.len() as u64), Some(read_only()));
+        let named = crate::ToDyn::to_dyn(&Named::new("k", "t"));
+        w.put_dyn(0, "k", &named).expect("put");
+        let e = w.close().expect_err("no sync, and no undo");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            format!("update needs a sink that can sync (its commit depends on it); and {undo}")
+        );
+        std::fs::remove_file(&held).ok();
     }
 
     /// The root directory record must sit in one 512-byte sector to be
