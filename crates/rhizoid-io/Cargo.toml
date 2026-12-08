@@ -155,5 +155,10 @@ required-features = ["http", "xrootd"]
 name = "survey"
 required-features = ["http", "xrootd"]
 
+# Its own tests run with the others.
+[[example]]
+name = "measure"
+test = true
+
 [lints]
 workspace = true

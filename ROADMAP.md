@@ -28,13 +28,10 @@ second way to do something. What rhizoid supports today is in
    exchange recorded with XRootD 6.2.1, and once by hand against an
    XRootD 6.2.1 server. A CI job with a real `xrootd` and a test
    authority would keep that last check running.
-5. **The nightly corpus run does not call `Tree::references`.** A damaged
-   table of references in a corpus file would go unnoticed; the
-   measuring tool should follow the references of trees that have one.
 
 ## Reading: classes the file does not describe
 
-6. **Decoders for the classes of the test corpus that do not read:**
+5. **Decoders for the classes of the test corpus that do not read:**
    STAR's `StIOEvent` and `CalibrationCoefficient`, MGDO's `MGTRun` and
    `MGTEvent`, nEXO's `SmartRef`. Each needs the experiment's `Streamer`
    source; ROOT cannot read them without the experiment's library either.
@@ -42,7 +39,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: what ROOT writes and rhizoid does not
 
-7. **`TF1`s that a formula alone does not make.** `Function1::new`
+6. **`TF1`s that a formula alone does not make.** `Function1::new`
    writes a function from a formula of x and named or numbered
    parameters. Refused today, saying what to write instead: ROOT's
    shortcuts that add parameters (`gaus`, `expo`, `polN`, …), `NSUM` and
@@ -50,21 +47,21 @@ second way to do something. What rhizoid supports today is in
    defined in C++ code are only written back, never built; nor is a
    function of sampled points only, which ROOT would draw and evaluate
    from its saved values.
-8. **RNTuple attribute sets from scratch.** `merge`, `compact` and
+7. **RNTuple attribute sets from scratch.** `merge`, `compact` and
    `copy_from` carry them, but none can be written new: ROOT 6.42 marks
    its API for them a prototype. `merge` also refuses sets of one name
    with other fields, which `hadd` merges into one set of all their
    fields; that needs every column of the set written again.
-9. **`merge` and `compact` of what they still refuse:** a tree with a
+8. **`merge` and `compact` of what they still refuse:** a tree with a
    branch of references (`fBranchRef`), a branch with fewer entries than
    its tree, and an RNTuple with an extended schema. The command line
    cannot set `ReadOptions::other_files` either, so from a shell only
    the files a tree names next to its own are read (of baskets and of
    friends).
-10. **Objects of a tree branch whose class the file describes once.**
-    They read, but cannot be written back ("no description is known");
-    objects of a class with two layouts can.
-11. **Class versions for records with collections of `std::atomic`,
+9. **Objects of a tree branch whose class the file describes once.**
+   They read, but cannot be written back ("no description is known");
+   objects of a class with two layouts can.
+10. **Class versions for records with collections of `std::atomic`,
     `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
     a member that is an array, vector, set, map, pair or tuple of these,
     or an optional value or pointer of one of them or of an enum
@@ -74,7 +71,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: safety
 
-12. **Refuse a base added or removed between class versions.** ROOT
+11. **Refuse a base added or removed between class versions.** ROOT
     6.42, without the class's dictionary, reads one of two versions
     empty or wrong when one derives from a base and the other does not,
     even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
@@ -83,7 +80,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Dependencies
 
-13. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+12. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.

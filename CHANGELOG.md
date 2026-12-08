@@ -180,7 +180,8 @@ All notable changes, per release.
   entry, as whole objects. A reference to an object of another entry finds
   none, where ROOT may give an object still in memory. Each call reads the
   baskets that hold the entry: a loop over all entries decompresses each
-  basket once per entry it holds. A tree without a table is `NotFound`, an
+  basket once per entry it holds. A tree without a table (`Tree::has_reference_table` says whether it has
+  one) is `NotFound`, an
   entry past the tree's `InvalidInput`, a damaged table `Malformed`; each
   names the tree, and those about one entry of the table name the entry.
   The tables of the tree's friends are searched too, as ROOT's
@@ -274,6 +275,14 @@ All notable changes, per release.
   `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
   and `dcache://` are refused, each saying what to use instead. The
   command line reads `dcap://` too.
+- **Project:** the nightly follows the references of the corpus's trees.
+  `examples/measure.rs` calls `Tree::references` on the first
+  `MEASURE_REF_ENTRIES` entries (100 by default) of every tree with a table
+  of references, as an item of kind `references`: refused if an entry or a
+  friend's table fails, saying the first and how many. A friend tree that
+  could not be reached (`References::not_searched`, its file or tree not
+  there or its place not allowed) is the new status `noted`, listed apart
+  in the summary, not a failure.
 
 ### Changed
 
