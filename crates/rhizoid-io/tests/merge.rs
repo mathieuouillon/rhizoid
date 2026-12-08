@@ -200,7 +200,7 @@ fn what_others_wrote_is_merged() {
     let dir = Dir::new("others");
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let (mut merged, mut columns, mut refused) = (0, 0, Vec::new());
-    for entry in std::fs::read_dir(data).expect("data") {
+    for entry in std::fs::read_dir(&data).expect("data") {
         let path = entry.expect("entry").path();
         if path.extension().is_none_or(|e| e != "root") {
             continue;
@@ -272,8 +272,7 @@ fn what_others_wrote_is_merged() {
     ] {
         assert!(!refused.iter().any(|r| r.contains(name)), "{refused:?}");
     }
-    let references =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_tree_references.root");
+    let references = data.join("root_tree_references.root");
     let references = references.display();
     assert!(
         refused.contains(&format!(
