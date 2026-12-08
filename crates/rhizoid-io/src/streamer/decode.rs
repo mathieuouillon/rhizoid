@@ -387,18 +387,23 @@ impl<'s> Decoder<'s> {
         if self.pid_offset == 0 {
             return obj;
         }
+        // Its own member only: `get` would find a base's too, which is
+        // offset below.
         let offset = |o: &mut DynObject| {
-            if let Some(pid) = o
-                .get("fPID")
-                .and_then(Value::as_i64)
-                .and_then(|p| u16::try_from(p).ok())
-            {
-                o.set("fPID", pid.wrapping_add(self.pid_offset));
+            for (name, v) in o.members_mut() {
+                if &**name == "fPID"
+                    && let Some(pid) = v.as_i64().and_then(|p| u16::try_from(p).ok())
+                {
+                    *v = Value::U16(pid.wrapping_add(self.pid_offset));
+                }
             }
         };
         offset(&mut obj);
-        // The `TObject` of a class of a hand-written streamer (a list, a
-        // `TClonesArray`, a `TRefArray`), referred to.
+        // The `TObject` base, referred to, of a class of a hand-written
+        // streamer: `TList`, `THashList`, `TObjArray`, `TCollection` and the
+        // classes streamed as it, `TMap`, `TClonesArray`, `TBits`, `TExMap`,
+        // and `TRef` and `TRefArray` besides their own. A `TMatrixTSym`'s is
+        // in its `TMatrixTBase`, offset as it was read.
         for base in obj.bases_mut() {
             if base.class() == "TObject" {
                 offset(base);
@@ -1943,12 +1948,14 @@ impl<'s> Decoder<'s> {
         self.spend(r, n.saturating_mul(4))?;
         let uids = read_array(r, Scalar::U32, n)?;
         frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
-        Ok(DynObject::with_version(class, h.version)
-            .with_base(base)
-            .with("fName", name)
-            .with("fLowerBound", lower)
-            .with("fPID", pid)
-            .with("fUIDs", Value::Array(uids)))
+        // Its own members, pushed: `with` would set a referenced base's
+        // `fPID` instead of the array's.
+        let mut array = DynObject::with_version(class, h.version).with_base(base);
+        array.push_member("fName", Value::String(name));
+        array.push_member("fLowerBound", Value::I32(lower));
+        array.push_member("fPID", Value::U16(pid));
+        array.push_member("fUIDs", Value::Array(uids));
+        Ok(array)
     }
 
     /// A `TExMap`, the map of 64-bit keys to 64-bit values ROOT keeps
@@ -2006,12 +2013,15 @@ impl<'s> Decoder<'s> {
             "TRef" => {
                 let base = tobject_base(r)?;
                 let bits = base.get("fBits").and_then(Value::as_i64).unwrap_or(0);
-                let r#ref = DynObject::with_version(class, 1).with_base(base);
+                let mut r#ref = DynObject::with_version(class, 1).with_base(base);
+                // Its own members: `with` would set a referenced base's
+                // `fPID` instead.
                 if bits & i64::from(frame::HAS_UUID) != 0 {
-                    r#ref.with("fUUID", r.read_string()?)
+                    r#ref.push_member("fUUID", Value::String(r.read_string()?));
                 } else {
-                    r#ref.with("fPID", r.read_u16()?)
+                    r#ref.push_member("fPID", Value::U16(r.read_u16()?));
                 }
+                r#ref
             }
             "TRefArray" => self.ref_array(r)?,
             "TExMap" => self.ex_map(r)?,
@@ -2946,7 +2956,8 @@ mod tests {
     /// refused.
     #[test]
     fn ex_maps_read_their_keys_and_values() {
-        let map = |version: u16, pairs: &[(i64, i64)], claimed: u32| {
+        // Its bytes, and `after` them others of the buffer.
+        let map = |version: u16, pairs: &[(i64, i64)], claimed: u32, after: &[u8]| {
             let mut body = version.to_be_bytes().to_vec();
             body.extend_from_slice(&[0, 1, 0, 0, 0, 0, 3, 0, 0, 0]); // TObject
             if version >= 2 {
@@ -2965,12 +2976,13 @@ mod tests {
                 .to_be_bytes()
                 .to_vec();
             bytes.extend_from_slice(&body);
+            bytes.extend_from_slice(after);
             let none = StreamerSet::default();
             let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
             d.object(&mut RBuffer::new(&bytes, 0), "TExMap")
         };
         for version in [1, 3] {
-            let m = map(version, &[(5, -1), (9, 1 << 40)], 2).expect("a map");
+            let m = map(version, &[(5, -1), (9, 1 << 40)], 2, &[]).expect("a map");
             assert_eq!(
                 m.get("fKeys"),
                 Some(&Value::Array(Scalars::I64(vec![5, 9])))
@@ -2979,8 +2991,11 @@ mod tests {
                 m.get("fValues"),
                 Some(&Value::Array(Scalars::I64(vec![-1, 1 << 40])))
             );
-            let e = map(version, &[(5, -1)], 1000).expect_err("past its bytes");
+            let e = map(version, &[(5, -1)], 1000, &[]).expect_err("past its bytes");
             assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+            // Bytes after it are not its own.
+            let m = map(version, &[(5, -1)], 1, &[0; 64]).expect("a map and more");
+            assert_eq!(m.get("fKeys"), Some(&Value::Array(Scalars::I64(vec![5]))));
         }
     }
 
@@ -3172,6 +3187,7 @@ mod tests {
             bytes: vec![0; 7],
         };
         assert_eq!(bytes(&opaque), value + 5 + 7);
+        assert_eq!(bytes(&Value::Ref(ObjectRef::new(1, "TPie"))), value + 4);
         let list = Value::List(vec![Value::Null, Value::String("ab".to_owned())]);
         assert_eq!(bytes(&list), 3 * value + 2);
         let member = |name: &str| size_of::<Arc<str>>() + name.len() + value;
@@ -3689,6 +3705,10 @@ mod tests {
         ]);
         // The list a level, the object one, its base and member one more.
         assert_eq!(height(&nested), 3);
+        let bases =
+            DynObject::new("A").with_base(DynObject::new("B").with_base(DynObject::new("C")));
+        assert_eq!(height(&bases.into()), 3);
+        assert_eq!(height(&Value::List(vec![Value::I8(1)])), 1);
         assert_eq!(height(&Value::List(Vec::new())), 0);
         assert_eq!(height(&Value::Null), 0);
     }
@@ -4012,5 +4032,251 @@ mod tests {
         .expect("framed");
         assert_eq!(obj.get("first"), Some(&Value::String("abc".to_owned())));
         assert_eq!(obj.get("second"), Some(&Value::String("xyz".to_owned())));
+    }
+
+    /// The pointers to an object read as no object are made null wherever
+    /// they are, in bases, members and lists; those to others are kept.
+    #[test]
+    fn references_to_an_object_read_as_none_are_null() {
+        let to = |id| Value::Ref(ObjectRef::new(id, "TPie"));
+        let holder = |b: Value, one: Value, first: Value| {
+            Value::Object(Box::new(
+                DynObject::new("A")
+                    .with_base(DynObject::new("B").with("b", b))
+                    .with("one", one)
+                    .with("list", Value::List(vec![first, to(4)])),
+            ))
+        };
+        let mut v = holder(to(3), to(3), to(3));
+        assert_eq!(null_references(&mut v, 3), 3);
+        assert_eq!(v, holder(Value::Null, Value::Null, Value::Null));
+        assert!(!holds_ids(&v));
+        assert!(holds_ids(&Value::Object(Box::new(
+            DynObject::new("A").with_id(2)
+        ))));
+    }
+
+    /// A key's process-ID offset is added to the indices of the objects
+    /// ROOT's own streamers read: a `TRef`'s, and a list's `TObject`'s.
+    #[test]
+    fn process_ids_are_offset_by_the_key() {
+        let none = StreamerSet::default();
+        let read = |offset: u16, bytes: &[u8], class: &str| {
+            let mut d =
+                Decoder::new(&none, super::super::builtin(), OnMismatch::Fail).pid_offset(offset);
+            d.object(&mut RBuffer::new(bytes, 0), class).expect(class)
+        };
+        // A `TObject` (version, unique ID, no bits), then the index, 2.
+        let r#ref = [0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 2];
+        assert_eq!(read(0, &r#ref, "TRef").get("fPID"), Some(&Value::U16(2)));
+        assert_eq!(read(3, &r#ref, "TRef").get("fPID"), Some(&Value::U16(5)));
+        // An empty list whose `TObject` is referenced (bit 0x10), of
+        // index 2: its header, the `TObject`, no name, no entries.
+        let mut list = vec![0x40, 0, 0, 0, 0, 5, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0x10, 0, 2];
+        list.extend_from_slice(&[0, 0, 0, 0, 0]);
+        list[3] = u8::try_from(list.len() - 4).expect("short");
+        let pid = |o: &DynObject| o.base("TObject").and_then(|b| b.get("fPID")).cloned();
+        assert_eq!(pid(&read(0, &list, "TList")), Some(Value::U16(2)));
+        assert_eq!(pid(&read(3, &list, "TList")), Some(Value::U16(5)));
+        // A `TExMap` of no pairs, of version 1: its `TObject` alike.
+        let mut map = vec![0x40, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0x10, 0, 2];
+        map.extend_from_slice(&[0, 0, 0, 0]);
+        map[3] = u8::try_from(map.len() - 4).expect("short");
+        assert_eq!(pid(&read(3, &map, "TExMap")), Some(Value::U16(5)));
+        // A `TRefArray` of no references: its `TObject`'s, 2, and its own,
+        // 7, each kept apart and offset once.
+        let mut refs = vec![0x40, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0x10, 0, 2];
+        refs.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]);
+        refs[3] = u8::try_from(refs.len() - 4).expect("short");
+        let array = read(3, &refs, "TRefArray");
+        assert_eq!(pid(&array), Some(Value::U16(5)));
+        assert_eq!(array.get("fPID"), Some(&Value::U16(10)));
+        // A referenced `TRef`: its `TObject`'s and its own alike.
+        let referenced = [0, 1, 0, 0, 0, 5, 0, 0, 0, 0x10, 0, 2, 0, 7];
+        let r#ref = read(3, &referenced, "TRef");
+        assert_eq!(
+            (pid(&r#ref), r#ref.get("fPID")),
+            (Some(Value::U16(5)), Some(&Value::U16(10)))
+        );
+    }
+
+    /// A class of a template that only a registered decoder reads is an
+    /// object of it: of a decoder of any version, whatever its bytes, or
+    /// of one of the version its header says.
+    #[test]
+    fn templates_only_a_registered_decoder_reads_are_its_objects() {
+        let none = StreamerSet::default();
+        let read = |decoders: &Decoders, bytes: &[u8]| {
+            let mut d =
+                Decoder::new(&none, super::super::builtin(), OnMismatch::Fail).decoders(decoders);
+            d.value_of_type(&mut RBuffer::new(bytes, 0), "Foo<int>", true)
+        };
+        let any = Decoders::new().register("Foo<int>", |r| Ok(Value::U8(r.read_u8()?)));
+        assert_eq!(read(&any, &[7]).expect("any version"), Value::U8(7));
+        let first = Decoders::new().register_versions("Foo<int>", 1..=1, |r| {
+            let h = r.read_header()?;
+            r.skip_to_end(h)?;
+            Ok(Value::I8(1))
+        });
+        let one = [0x40, 0, 0, 2, 0, 1];
+        assert_eq!(read(&first, &one).expect("version 1"), Value::I8(1));
+    }
+
+    /// A decoder of some versions is not run on an object whose version
+    /// cannot be read ahead: that is said, of a class the file does not
+    /// describe. One of another version is not said to be.
+    #[test]
+    fn versions_not_read_ahead_are_said() {
+        const SAID: &str = "the version of an object of Point could not be read ahead";
+        let none = StreamerSet::default();
+        let s = Decoders::new().register_versions("Point", 1..=1, |_| Ok(Value::I8(1)));
+        let said = |bytes: &[u8]| {
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail).decoders(&s);
+            let _ = d.whole(&mut RBuffer::new(bytes, 0), "Point");
+            d.into_diagnostics()
+                .iter()
+                .filter(|d| d.message() == SAID)
+                .count()
+        };
+        assert_eq!(said(&[0]), 1);
+        assert_eq!(said(&[0x40, 0, 0, 2, 0, 2]), 0);
+    }
+
+    /// The key's object, read by a decoder as another value, is no object
+    /// a pointer read after it refers to: such a pointer is null.
+    #[test]
+    fn a_key_object_read_as_no_object_is_not_referred_to() {
+        let none = StreamerSet::default();
+        let s = Decoders::new().register("Point", |r| Ok(Value::I32(r.read_i32()?)));
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail).decoders(&s);
+        let v = d.own_whole(&mut RBuffer::new(&[0, 0, 0, 7], 0), "Point");
+        assert_eq!(v.expect("a number"), Value::I32(7));
+        let to_key = d.object_any(&mut RBuffer::new(&1_u32.to_be_bytes(), 0));
+        assert_eq!(to_key.expect("null"), Value::Null);
+    }
+
+    /// A pair no description has is read by the types its name has, and
+    /// leaves the depth as it found it.
+    #[test]
+    fn undescribed_pairs_are_read_by_their_types() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        assert!(d.info("pair<int,short>", 0).is_none());
+        let bytes = [0x40, 0, 0, 8, 0, 1, 0, 0, 0, 7, 0, 8];
+        let v = d
+            .value_of_type(&mut RBuffer::new(&bytes, 0), "pair<int,short>", true)
+            .expect("pair");
+        let pair = v.as_object().expect("an object");
+        assert_eq!(
+            (pair.get("first"), pair.get("second")),
+            (Some(&Value::I32(7)), Some(&Value::I16(8)))
+        );
+        assert_eq!(d.depth, 0);
+    }
+
+    /// Objects read member by member have room for their bases and their
+    /// members, no more: here one of each. The room asked for is all that
+    /// changes, so it is what is checked; `Vec` may give more than asked,
+    /// but not room for the three a base counted as a member too would ask.
+    #[test]
+    fn objects_read_member_by_member_have_room_for_their_bases_and_members() {
+        let base = StreamerInfo::new_class(
+            9,
+            "Base",
+            1,
+            vec![StreamerElement::new_scalar("fB", Scalar::I32)],
+            |_, _| None,
+        );
+        let elements = vec![
+            StreamerElement::new_base("Base", 1, ""),
+            StreamerElement::new_scalar("fX", Scalar::I32),
+        ];
+        let item = StreamerInfo::new_class(9, "Item", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![base, item]);
+        // The header, the items' version (1), the count, every fB, every fX.
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 1, 0, 0, 0, 2];
+        for x in [1_i32, 2, 10, 20] {
+            bytes.extend_from_slice(&x.to_be_bytes());
+        }
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let v = d
+            .value_of_type(&mut RBuffer::new(&bytes, 0), "vector<Item>", true)
+            .expect("vector");
+        let items = v.as_list().expect("items");
+        let b = items[1].as_object().expect("an item");
+        assert_eq!(b.get("fX").and_then(Value::as_i64), Some(20));
+        let (bases, members) = b.capacities();
+        assert!(
+            bases >= 1 && (1..3).contains(&members),
+            "{:?}",
+            b.capacities()
+        );
+    }
+
+    /// Of objects read member by member, each member is counted with its
+    /// name: a longer name, so much more.
+    #[test]
+    fn members_read_member_by_member_count_their_names() {
+        let spent = |name: &str| {
+            let elements = vec![StreamerElement::new_std_string(name)];
+            let info = StreamerInfo::new_class(9, "Item", 1, elements, |_, _| None);
+            let set = StreamerSet::new(vec![info]);
+            // The header, the items' version, the count, then the strings
+            // behind a header of their own.
+            let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 1, 0, 0, 0, 2];
+            bytes.extend_from_slice(&[0x40, 0, 0, 4, 0, 1, 0, 0]);
+            bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            d.value_of_type(&mut RBuffer::new(&bytes, 0), "vector<Item>", true)
+                .expect("vector");
+            d.spent
+        };
+        assert_eq!(spent("abcd"), spent("ab") + 2 * 2);
+    }
+
+    /// What a decoder reads in place of an object is charged as the object
+    /// it stands for.
+    #[test]
+    fn values_decoders_read_are_charged_as_objects() {
+        let none = StreamerSet::default();
+        let spent = |s: &Decoders| {
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail).decoders(s);
+            d.whole(&mut RBuffer::new(&[0, 0, 0, 7], 0), "Point")
+                .expect("read");
+            d.spent
+        };
+        let number = Decoders::new().register("Point", |r| Ok(Value::I32(r.read_i32()?)));
+        let value = size_of::<Value>();
+        let object = size_of::<DynObject>();
+        assert_eq!(spent(&number), value + object + "Point".len());
+        let empty = Decoders::new().register("Point", |r| {
+            r.read_i32()?;
+            Ok(Value::Object(Box::new(DynObject::new("Point"))))
+        });
+        assert_eq!(spent(&empty), value + object + "Point".len());
+    }
+
+    /// A class rhizoid streams itself is not read as a collection streamed
+    /// member by member, of an undescribed class, even with its header.
+    #[test]
+    fn classes_rhizoid_streams_are_not_read_as_undescribed_collections() {
+        let elements = vec![StreamerElement::new_scalar("fX", Scalar::I32)];
+        let info = StreamerInfo::new_class(9, "Item", 1, elements, |_, _| None);
+        let checksum = info.checksum();
+        let set = StreamerSet::new(vec![info]);
+        let mut bytes = vec![0x40, 0, 0, 0, 0x40, 9, 0, 0];
+        bytes.extend_from_slice(&checksum.to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 8]);
+        bytes[3] = u8::try_from(bytes.len() - 4).expect("short");
+        let read = |class: &str| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut r = RBuffer::new(&bytes, 0);
+            let v = d.undescribed_collection(&mut r, class).expect(class);
+            (v.is_some(), r.position())
+        };
+        assert_eq!(read("Container_v1"), (true, bytes.len()));
+        assert!(super::super::builtin().latest("TExMap").is_none());
+        assert_eq!(read("TExMap"), (false, 0));
     }
 }

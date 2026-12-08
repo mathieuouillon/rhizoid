@@ -155,11 +155,13 @@ impl References {
 
 impl File {
     /// The objects of the file's keys that a `TRef` or a `TRefArray` can
-    /// refer to, those in containers included, in every directory: of each
-    /// name, its last cycle. Trees, `RNTuple`s and objects of classes this
-    /// version cannot read are passed over; so are objects whose unique ID
-    /// another object of the same process ID has already. Every object is
-    /// read: in a large file, this takes as long as reading them all.
+    /// refer to, those in containers and STL collections included, in
+    /// every directory: of each name, its last cycle. Trees, `RNTuple`s
+    /// and objects this version cannot read (of a class it does not know,
+    /// or that a decoder of a hand-written streamer fails on) are passed
+    /// over; so are objects whose unique ID another object of the same
+    /// process ID has already. Every object is read: in a large file, this
+    /// takes as long as reading them all.
     ///
     /// # Errors
     ///
@@ -185,8 +187,11 @@ impl File {
                 ) {
                     continue;
                 }
-                match dir.get_dyn(&format!("{name};{cycle}")) {
-                    Ok(object) => out.add(&object),
+                // An STL collection may hold objects too; an object of a
+                // class this version cannot read is kept as its bytes, and
+                // passed over. By name, not by path: a name may be empty.
+                match dir.stored(&name, cycle) {
+                    Ok(value) => out.add_value(&value),
                     Err(e) if e.kind() == ErrorKind::Unsupported => {}
                     Err(e) => return Err(e),
                 }
