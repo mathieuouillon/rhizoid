@@ -2019,6 +2019,7 @@ dependencies = [
  "rhizoid-derive",
  "rhizoid-source",
  "rsa",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "ruzstd",
@@ -2029,6 +2030,7 @@ dependencies = [
  "wasm-bindgen-test",
  "x509-cert",
  "xxhash-rust",
+ "zeroize",
  "zlib-rs",
  "zstd",
 ]

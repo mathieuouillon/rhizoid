@@ -24,11 +24,20 @@
 //! then buckets (type, length, bytes), all integers big-endian, and a type
 //! 0 to end.
 //!
+//! Before the server's certificate is checked, the client sends only step
+//! 1: the proxy's chain and any signature go after it.
+//!
 //! What is not done: delegating the proxy to the server (`kXGS_pxyreq`),
-//! logging in with a certificate and key that are not a proxy, and servers
-//! older than XRootD's protocol version 10400 (XRootD 4.6), whose
-//! Diffie-Hellman values are not signed. The server's certificate must have
-//! an RSA key, and its authorities must sign with RSA.
+//! signed requests, logging in with a certificate and key that are not a
+//! proxy, and servers older than XRootD's protocol version 10400 (XRootD
+//! 4.6), whose Diffie-Hellman values are not signed. The server's
+//! certificate must have an RSA key, and its authorities must sign with RSA
+//! and SHA-2. GSI authenticates the login, not the data: without TLS, the
+//! stream can be changed, or `gsi` stripped from the server's offer.
+//!
+//! Tested against `tests/support/gsi_server.rs` (written from
+//! `XrdSecProtocolgsi.cc`), and against an exchange recorded between
+//! XRootD 6.2.1's `xrdfs` and `xrootd` (`tests/data/gsi/xrootd-6.2.1`).
 
 use std::fmt::{self, Write as _};
 use std::io;
@@ -53,24 +62,40 @@ use x509_cert::der::oid::ObjectIdentifier;
 use x509_cert::der::pem::LineEnding;
 use x509_cert::der::{Decode as _, Encode as _, Header, Reader as _, SliceReader, Tag};
 use x509_cert::ext::pkix::name::GeneralName;
-use x509_cert::ext::pkix::{BasicConstraints, KeyUsage, SubjectAltName};
+use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAltName};
 use x509_cert::name::Name;
+use zeroize::{Zeroize as _, Zeroizing};
+
+// XRootD's values, as its sources (6.2.1, the same in its headers as
+// Homebrew installs them) define them: `XrdSecProtocolgsi.hh`,
+// `XrdSut/XrdSutAux.hh` and `XrdSecgsiRtag.hh`, at the lines given.
 
 /// The version announced: 10700, the first that signs a digest of the
-/// random tags rather than the tags.
+/// random tags rather than the tags (`XrdSecgsiVERSION`,
+/// XrdSecProtocolgsi.hh:69).
 pub(super) const VERSION: i32 = 10_700;
-/// Servers older than this send their Diffie-Hellman value unsigned.
+/// Servers older than this send their Diffie-Hellman value unsigned
+/// (`XrdSecgsiVersDHsigned`, XrdSecProtocolgsi.hh:77).
 const VERSION_DH_SIGNED: i32 = 10_400;
-/// From this version on, a random tag is signed as a digest.
+/// From this version on, a random tag is signed as a digest
+/// (`XrdSecgsiVersRtagHash`, XrdSecProtocolgsi.hh:81).
 const VERSION_RTAG_HASH: i32 = 10_700;
 
-// Steps (`kXGC_*`, `kXGS_*`).
+// Steps (`kgsiClientSteps`, `kgsiServerSteps`, XrdSecProtocolgsi.hh:94-109:
+// `kXGC_certreq = 1000` and `kXGC_cert` after it; `kXGS_init = 2000`, then
+// `kXGS_cert` and `kXGS_pxyreq`).
 const CLIENT_CERTREQ: i32 = 1000;
 const CLIENT_CERT: i32 = 1001;
 const SERVER_CERT: i32 = 2001;
 const SERVER_PXYREQ: i32 = 2002;
 
-// Bucket types (`kXRSBucketTypes`).
+// Bucket types (`kXRSBucketTypes`, XrdSutAux.hh:55-83: `kXRS_none = 0`,
+// `kXRS_inactive = 1`, `kXRS_cryptomod = 3000`, then one by one, their
+// values in comments there: `kXRS_main` 3001, `kXRS_puk` 3004,
+// `kXRS_cipher` 3005, `kXRS_rtag` 3006, `kXRS_signed_rtag` 3007,
+// `kXRS_user` 3008, `kXRS_message` 3011, `kXRS_version` 3014,
+// `kXRS_clnt_opts` 3019, `kXRS_x509` 3022, `kXRS_issuer_hash` 3023,
+// `kXRS_cipher_alg` 3025, `kXRS_md_alg` 3026).
 const END: u32 = 0;
 const INACTIVE: u32 = 1;
 const CRYPTOMOD: u32 = 3000;
@@ -88,18 +113,21 @@ const ISSUER_HASH: u32 = 3023;
 const CIPHER_ALG: u32 = 3025;
 const MD_ALG: u32 = 3026;
 
-/// `kOptsCreatePxy`: the client logs in with a proxy (at least two
-/// certificates), as XRootD's own client does by default.
+/// `kOptsCreatePxy` (XrdSecProtocolgsi.hh:120): the client logs in with a
+/// proxy (at least two certificates), as XRootD's own client does by
+/// default.
 const OPTIONS_PROXY: i32 = 128;
 /// The only cipher used for the session key.
 const CIPHER_NAME: &str = "aes-128-cbc";
 /// The only digest.
 const DIGEST_NAME: &str = "sha256";
-/// The context of a random tag's digest (`kXRSrtagCtx`).
+/// The context of a random tag's digest (`kXRSrtagCtx`,
+/// XrdSecgsiRtag.hh:61).
 const RTAG_CONTEXT: &[u8] = b"XRD-GSI-RTAG-v1";
-/// The length of a random tag (`kXRSrtagLen`).
+/// The length of a random tag (`kXRSrtagLen`, XrdSecgsiRtag.hh:57).
 const RTAG_LEN: usize = 8;
-/// The characters of a random tag, as `XrdSutRndm::GetRndmTag` draws them.
+/// The characters of a random tag, as `XrdSutRndm::GetRndmTag` draws them
+/// (XrdSutRndm.cc:247, "8 chars in [a-zA-Z0-9./]").
 const RTAG_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./";
 
 /// The smallest Diffie-Hellman group accepted, in bits: XRootD's servers
@@ -115,16 +143,49 @@ const MAX_DEPTH: usize = 8;
 /// The most certificates read from a proxy file, or files tried for one
 /// authority hash (`<hash>.0`, `<hash>.1`, ...).
 const MAX_CERTIFICATES: usize = 16;
-/// The largest proxy, certificate or revocation list file read.
+/// The largest proxy or certificate file read.
 const MAX_FILE: u64 = 4 << 20;
+/// The largest revocation list read: some national authorities' are
+/// tens of MiB.
+const MAX_CRL: u64 = 256 << 20;
+/// The smallest RSA key trusted in the server's chain.
+const MIN_RSA_BITS: u32 = 2048;
 
-// Signature algorithms of certificates: RSA with these digests.
+// Signature algorithms: RSA with these digests (SHA-1, no longer trusted,
+// to name it).
 const SHA1_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.5");
 const SHA256_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
 const SHA384_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.12");
 const SHA512_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.13");
 /// The common name, in a subject.
 const COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
+/// RFC 3820's `ProxyCertInfo`, and the one of the Globus proxies before it.
+const PROXY_CERT_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.14");
+const PROXY_CERT_INFO_GT3: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.3536.1.222");
+/// `serverAuth` and `anyExtendedKeyUsage`, of the extended key usage.
+const SERVER_AUTH: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.1");
+const ANY_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37.0");
+/// The extensions of a certificate understood here: basic constraints, key
+/// usage, extended key usage, alternative names, policies, key ids. A
+/// critical extension of another kind (name constraints, policy
+/// constraints) makes a certificate untrusted, as RFC 5280 says.
+const KNOWN_EXTENSIONS: [ObjectIdentifier; 7] = [
+    ObjectIdentifier::new_unwrap("2.5.29.19"),
+    ObjectIdentifier::new_unwrap("2.5.29.15"),
+    ObjectIdentifier::new_unwrap("2.5.29.37"),
+    ObjectIdentifier::new_unwrap("2.5.29.17"),
+    ObjectIdentifier::new_unwrap("2.5.29.32"),
+    ObjectIdentifier::new_unwrap("2.5.29.14"),
+    ObjectIdentifier::new_unwrap("2.5.29.35"),
+];
+/// The extensions of a revocation list understood here: its number and
+/// the authority's key id. A delta list (2.5.29.27) is refused by name.
+const KNOWN_CRL_EXTENSIONS: [ObjectIdentifier; 2] = [
+    ObjectIdentifier::new_unwrap("2.5.29.20"),
+    ObjectIdentifier::new_unwrap("2.5.29.35"),
+];
+const DELTA_CRL: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.27");
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -351,6 +412,60 @@ impl Cert {
         }
     }
 
+    /// Whether the certificate's key may sign revocation lists.
+    fn signs_revocation_lists(&self) -> bool {
+        match self.cert.tbs_certificate().get_extension::<KeyUsage>() {
+            Ok(Some((_, usage))) => usage.crl_sign(),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Checks that every critical extension is one understood here.
+    fn check_critical(&self, whose: &str) -> io::Result<()> {
+        let extensions = self.cert.tbs_certificate().extensions();
+        for extension in extensions.into_iter().flatten() {
+            if extension.critical && !KNOWN_EXTENSIONS.contains(&extension.extn_id) {
+                return Err(denied(format!(
+                    "{whose} ({}) has a critical extension that is not understood here ({}): \
+                     it is not trusted",
+                    Shown(self.subject()),
+                    extension.extn_id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the certificate is an X.509 proxy: it says so (RFC 3820's
+    /// `ProxyCertInfo`, or the Globus one before it), or it is a legacy
+    /// Globus proxy, named as its issuer with one more `CN=proxy` or
+    /// `CN=limited proxy`.
+    fn is_proxy(&self) -> bool {
+        let extensions = self.cert.tbs_certificate().extensions();
+        if extensions
+            .into_iter()
+            .flatten()
+            .any(|e| e.extn_id == PROXY_CERT_INFO || e.extn_id == PROXY_CERT_INFO_GT3)
+        {
+            return true;
+        }
+        let subject: Vec<_> = self.subject().iter_rdn().collect();
+        let issuer: Vec<_> = self.issuer().iter_rdn().collect();
+        let Some((last, head)) = subject.split_last() else {
+            return false;
+        };
+        let legacy_cn = last.iter().count() == 1
+            && last.iter().all(|ava| {
+                ava.oid == COMMON_NAME
+                    && matches!(
+                        string_value(ava.value.header().tag(), ava.value.value()).as_deref(),
+                        Some("proxy" | "limited proxy")
+                    )
+            });
+        legacy_cn && head == issuer.as_slice()
+    }
+
     fn public_key(&self) -> io::Result<PublicKey> {
         let spki = self
             .cert
@@ -364,6 +479,20 @@ impl Cert {
                 Shown(self.subject())
             ))
         })
+    }
+
+    /// Its key, an RSA key of at least [`MIN_RSA_BITS`] bits.
+    fn strong_key(&self, whose: &str) -> io::Result<PublicKey> {
+        let key = self.public_key()?;
+        let bits = key.n().as_ref().bit_width();
+        if bits < MIN_RSA_BITS {
+            return Err(denied(format!(
+                "{whose} ({}) has a {bits}-bit RSA key; at least {MIN_RSA_BITS} bits are \
+                 trusted",
+                Shown(self.subject())
+            )));
+        }
+        Ok(key)
     }
 
     /// When the certificate is valid, or why not.
@@ -423,6 +552,40 @@ fn signed_part(der: &[u8]) -> io::Result<&[u8]> {
     part(der).map_err(|e| invalid(e.to_string()))
 }
 
+/// A revocation list, version 1 ones too: RFC 5280 makes the version
+/// optional, absent for version 1 (as `openssl ca -gencrl` writes a list
+/// without extensions), which x509-cert 0.3 requires; it is given as 0
+/// (v1) for the reading only, the signature being checked on the bytes
+/// as they are.
+fn decode_crl(der: &[u8]) -> x509_cert::der::Result<CertificateList> {
+    fn with_version(der: &[u8]) -> x509_cert::der::Result<Option<Vec<u8>>> {
+        let mut outer = SliceReader::new(der)?;
+        Header::decode(&mut outer)?.tag().assert_eq(Tag::Sequence)?;
+        let tbs = outer.tlv_bytes()?;
+        let rest = outer.read_slice(outer.remaining_len())?;
+        let mut inner = SliceReader::new(tbs)?;
+        Header::decode(&mut inner)?.tag().assert_eq(Tag::Sequence)?;
+        let content = inner.read_slice(inner.remaining_len())?;
+        if content.first() != Some(&0x30) {
+            return Ok(None);
+        }
+        let sequence = |content: &[u8]| -> x509_cert::der::Result<Vec<u8>> {
+            let mut out = Header::new(Tag::Sequence, content.len().try_into()?).to_der()?;
+            out.extend_from_slice(content);
+            Ok(out)
+        };
+        let mut versioned = vec![0x02, 0x01, 0x00];
+        versioned.extend_from_slice(content);
+        let mut whole = sequence(&versioned)?;
+        whole.extend_from_slice(rest);
+        sequence(&whole).map(Some)
+    }
+    CertificateList::from_der(der).or_else(|e| match with_version(der) {
+        Ok(Some(versioned)) => CertificateList::from_der(&versioned),
+        _ => Err(e),
+    })
+}
+
 /// Whether `signature` is `key`'s over `data` (RSA, PKCS#1 v1.5).
 fn verify(
     key: &PublicKey,
@@ -432,7 +595,12 @@ fn verify(
     what: &str,
 ) -> io::Result<bool> {
     let ok = match *algorithm {
-        SHA1_RSA => key.verify(Pkcs1v15Sign::new::<Sha1>(), &Sha1::digest(data), signature),
+        SHA1_RSA => {
+            return Err(denied(format!(
+                "{what} uses RSA with SHA-1, which is no longer trusted; RSA with SHA-256, \
+                 SHA-384 or SHA-512 is"
+            )));
+        }
         SHA256_RSA => key.verify(
             Pkcs1v15Sign::new::<Sha256>(),
             &Sha256::digest(data),
@@ -450,27 +618,36 @@ fn verify(
         ),
         other => {
             return Err(unsupported(format!(
-                "{what} uses the algorithm {other}; RSA with SHA-1 or SHA-2 is supported"
+                "{what} uses the algorithm {other}; RSA with SHA-256, SHA-384 or SHA-512 is \
+                 supported"
             )));
         }
     };
     Ok(ok.is_ok())
 }
 
-/// Reads a file of at most [`MAX_FILE`] bytes; `None` when it does not
-/// exist.
-fn read_small(path: &Path) -> io::Result<Option<Vec<u8>>> {
+/// Reads `what` (as "the certificate") at `path`, of at most `limit`
+/// bytes; `None` when it does not exist.
+fn read_small(path: &Path, what: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("{what} {}: {e}", path.display()),
+            ));
+        }
     };
     let mut bytes = Vec::new();
-    io::Read::read_to_end(&mut io::Read::take(file, MAX_FILE + 1), &mut bytes)
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE {
+    io::Read::read_to_end(
+        &mut io::Read::take(file, limit.saturating_add(1)),
+        &mut bytes,
+    )
+    .map_err(|e| io::Error::new(e.kind(), format!("{what} {}: {e}", path.display())))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
         return Err(invalid(format!(
-            "{} is larger than {MAX_FILE} bytes: not a certificate",
+            "{what} {} is larger than {limit} bytes: is it the right file?",
             path.display()
         )));
     }
@@ -690,45 +867,59 @@ impl fmt::Debug for Proxy {
 
 impl Proxy {
     /// Reads a proxy file (as `voms-proxy-init` and `grid-proxy-init` write
-    /// them): certificates and an unencrypted RSA key, in PEM.
+    /// them): certificates and an unencrypted RSA key, in PEM. The file
+    /// must be the user's own, readable by no one else.
     pub(super) fn load(path: &Path, now: Duration) -> io::Result<Self> {
         let at =
             |e: io::Error| io::Error::new(e.kind(), format!("the proxy {}: {e}", path.display()));
-        let bytes = read_small(path)?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("the proxy {} does not exist", path.display()),
-            )
-        })?;
-        if !super::xrootd::private(path) {
-            return Err(denied(format!(
-                "the proxy {} can be read by others: it is not used (chmod 600 it)",
-                path.display()
-            )));
-        }
+        let uid = super::xrootd_env::effective_uid();
+        let bytes = super::xrootd_env::read_private(path, "the proxy", MAX_FILE, uid)?
+            .map(Zeroizing::new)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "the proxy {} (XrootdOptions::x509_proxy) does not exist: make one with \
+                         voms-proxy-init or grid-proxy-init",
+                        path.display()
+                    ),
+                )
+            })?;
         Self::parse(path, &bytes, now).map_err(at)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the checks of a proxy file, in order"
+    )]
     fn parse(path: &Path, bytes: &[u8], now: Duration) -> io::Result<Self> {
         let mut certs = Vec::new();
         let mut key = None;
         for (label, der) in pem_blocks(bytes)? {
+            let der = Zeroizing::new(der);
             match label.as_str() {
-                "CERTIFICATE" if certs.len() < MAX_CERTIFICATES => certs.push(Cert::from_der(der)?),
+                "CERTIFICATE" if certs.len() < MAX_CERTIFICATES => {
+                    certs.push(Cert::from_der(der.to_vec())?);
+                }
                 "CERTIFICATE" => {
                     return Err(invalid(format!(
-                        "more than {MAX_CERTIFICATES} certificates"
+                        "more than {MAX_CERTIFICATES} certificates: is it the right file?"
                     )));
                 }
                 "RSA PRIVATE KEY" => {
-                    key = Some(
-                        PrivateKey::from_pkcs1_der(&der)
-                            .map_err(|e| invalid(format!("the RSA key cannot be read: {e}")))?,
-                    );
+                    key = Some(PrivateKey::from_pkcs1_der(&der).map_err(|e| {
+                        invalid(format!(
+                            "the RSA key cannot be read ({e}): make a new proxy with \
+                             voms-proxy-init or grid-proxy-init"
+                        ))
+                    })?);
                 }
                 "PRIVATE KEY" => {
                     key = Some(PrivateKey::from_pkcs8_der(&der).map_err(|e| {
-                        invalid(format!("the key is not an RSA key that can be read: {e}"))
+                        unsupported(format!(
+                            "the key is not an RSA key that can be read ({e}): only RSA \
+                             proxies are supported"
+                        ))
                     })?);
                 }
                 "ENCRYPTED PRIVATE KEY" => {
@@ -740,14 +931,25 @@ impl Proxy {
                 _ => {}
             }
         }
-        let key = key.ok_or_else(|| invalid("no private key in the file"))?;
+        let key = key.ok_or_else(|| {
+            invalid(
+                "no private key in the file: a proxy holds its key (make one with \
+                 voms-proxy-init or grid-proxy-init)",
+            )
+        })?;
         let public = key.to_public_key();
         // The proxy is the certificate of the key; then each issuer, by
-        // name, among the other certificates of the file.
+        // name, among the other certificates of the file, each checked by
+        // its signature.
         let first = certs
             .iter()
             .position(|c| c.public_key().is_ok_and(|k| k == public))
-            .ok_or_else(|| invalid("no certificate of the file is the key's"))?;
+            .ok_or_else(|| {
+                invalid(
+                    "no certificate of the file is the key's: make a new proxy with \
+                     voms-proxy-init or grid-proxy-init",
+                )
+            })?;
         let mut chain = vec![certs.swap_remove(first)];
         while let Some(last) = chain.last() {
             if last.self_issued() {
@@ -756,19 +958,42 @@ impl Proxy {
             let Some(next) = certs.iter().position(|c| c.subject() == last.issuer()) else {
                 break;
             };
-            chain.push(certs.swap_remove(next));
+            let next = certs.swap_remove(next);
+            let signed = next
+                .public_key()
+                .and_then(|k| last.signed_by(&k))
+                .unwrap_or(false);
+            if !signed {
+                return Err(invalid(format!(
+                    "the certificate {} is not signed by the key of {}, which the file holds: \
+                     make a new proxy with voms-proxy-init or grid-proxy-init",
+                    Shown(last.subject()),
+                    Shown(next.subject())
+                )));
+            }
+            chain.push(next);
         }
-        if chain.len() < 2 {
-            return Err(invalid(
-                "the file holds one certificate, the key's: a proxy comes with the \
-                 certificate that issued it (make one with voms-proxy-init or grid-proxy-init)",
-            ));
+        // A proxy, or proxies of proxies, then the user's certificate.
+        let proxies = chain.iter().take_while(|c| c.is_proxy()).count();
+        let user = chain.get(proxies);
+        if proxies == 0 || user.is_none_or(|c| c.is_ca() || c.self_issued() || c.is_proxy()) {
+            let lead = chain.first().map(|c| Shown(c.subject()).to_string());
+            return Err(invalid(match (proxies, lead) {
+                (0, Some(lead)) => format!(
+                    "the key's certificate ({lead}) is not a proxy: a user's certificate and \
+                     key are not used as they are (make a proxy with voms-proxy-init or \
+                     grid-proxy-init)"
+                ),
+                _ => "the file holds the proxy without the user's certificate, which issued \
+                      it: make a new proxy with voms-proxy-init or grid-proxy-init"
+                    .to_owned(),
+            }));
         }
         for (i, cert) in chain.iter().enumerate() {
             let whose = if i == 0 {
-                "the proxy"
+                "its certificate"
             } else {
-                "a certificate of the proxy's chain"
+                "a certificate of its chain"
             };
             cert.check_time(now, whose).map_err(|e| {
                 io::Error::new(
@@ -802,15 +1027,17 @@ impl Proxy {
     fn issuer_hash(&self) -> io::Result<String> {
         // The first authority of the chain when the file holds some
         // (`XrdSecProtocolgsi` sends the lowest), else the issuer of its
-        // last certificate.
-        if let Some(authority) = self.chain.iter().find(|c| c.is_ca() || c.self_issued()) {
-            return name_hash(authority.subject());
-        }
-        let top = self
-            .chain
-            .last()
-            .ok_or_else(|| invalid("an empty proxy chain"))?;
-        name_hash(top.issuer())
+        // last certificate; named as the file in the authorities'
+        // directory, `<hash>.0`, as XRootD's client names it.
+        let name = match self.chain.iter().find(|c| c.is_ca() || c.self_issued()) {
+            Some(authority) => authority.subject(),
+            None => self
+                .chain
+                .last()
+                .ok_or_else(|| invalid("an empty proxy chain"))?
+                .issuer(),
+        };
+        Ok(format!("{}.0", name_hash(name)?))
     }
 
     /// The proxy's public key as OpenSSL writes it (`PEM_write_bio_PUBKEY`),
@@ -888,21 +1115,34 @@ pub(super) struct Authorities {
 }
 
 impl Authorities {
+    /// What to do when the directory lacks an authority, or has an old one.
+    fn update(&self) -> String {
+        format!(
+            "install the grid's authorities (IGTF) in {}, or name another directory with \
+             XrootdOptions::x509_cert_dir",
+            self.dir.display()
+        )
+    }
+
     /// The authorities whose subject is `name`.
     fn named(&self, name: &Name) -> io::Result<(String, Vec<Cert>)> {
         let hash = name_hash(name)?;
         let mut found = Vec::new();
         for i in 0..MAX_CERTIFICATES {
             let path = self.dir.join(format!("{hash}.{i}"));
-            let Some(bytes) = read_small(&path)? else {
+            let Some(bytes) = read_small(&path, "the authority", MAX_FILE)? else {
                 break;
             };
-            for (label, der) in
-                pem_blocks(&bytes).map_err(|e| invalid(format!("{}: {e}", path.display())))?
-            {
+            let bad = |e: io::Error| {
+                invalid(format!(
+                    "the authority {}: {e}: {}",
+                    path.display(),
+                    self.update()
+                ))
+            };
+            for (label, der) in pem_blocks(&bytes).map_err(bad)? {
                 if label == "CERTIFICATE" {
-                    let cert = Cert::from_der(der)
-                        .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+                    let cert = Cert::from_der(der).map_err(bad)?;
                     if cert.subject() == name {
                         found.push(cert);
                     }
@@ -912,96 +1152,161 @@ impl Authorities {
         Ok((hash, found))
     }
 
-    /// Checks the revocation list of `authority`, when there is one, for
-    /// `cert`. A list that does not check is an error; one out of date is
-    /// still read (what it revokes stays revoked).
-    fn check_revoked(&self, authority: &Cert, key: &PublicKey, cert: &Cert) -> io::Result<()> {
+    /// Checks the revocation lists of `authority` (`<hash>.r0`, `.r1`...),
+    /// when there are some, for `cert`: one of them must be signed by
+    /// `authority`, be up to date and complete (not a delta), and not
+    /// revoke `cert`.
+    fn check_revoked(
+        &self,
+        authority: &Cert,
+        key: &PublicKey,
+        cert: &Cert,
+        now: Duration,
+    ) -> io::Result<()> {
         let hash = name_hash(authority.subject())?;
-        let path = self.dir.join(format!("{hash}.r0"));
-        let Some(bytes) = read_small(&path)? else {
+        let mut unsigned = None;
+        for i in 0..MAX_CERTIFICATES {
+            let path = self.dir.join(format!("{hash}.r{i}"));
+            let Some(der) = read_crl(&path)? else {
+                break;
+            };
+            let what = format!("the revocation list {}", path.display());
+            let crl = decode_crl(&der).map_err(|e| {
+                invalid(format!(
+                    "{what} cannot be read ({e}): update it (fetch-crl), or remove it"
+                ))
+            })?;
+            let signature = crl.signature.as_bytes().ok_or_else(|| {
+                invalid(format!(
+                    "{what} has a signature that is not whole bytes: update it (fetch-crl), or \
+                     remove it"
+                ))
+            })?;
+            // Another authority of the same name (a new key) has its own.
+            if crl.tbs_cert_list.issuer != *authority.subject()
+                || !verify(
+                    key,
+                    &crl.signature_algorithm.oid,
+                    signed_part(&der)?,
+                    signature,
+                    &what,
+                )?
+            {
+                unsigned.get_or_insert(what);
+                continue;
+            }
+            if !authority.signs_revocation_lists() {
+                return Err(denied(format!(
+                    "{what} is signed by {}, whose key may not sign revocation lists (its key \
+                     usage): {}",
+                    Shown(authority.subject()),
+                    self.update()
+                )));
+            }
+            let extensions = crl.tbs_cert_list.crl_extensions.iter().flatten();
+            for extension in extensions {
+                if extension.extn_id == DELTA_CRL {
+                    return Err(denied(format!(
+                        "{what} is a delta list, which is not supported: install the complete \
+                         list (fetch-crl)"
+                    )));
+                }
+                if extension.critical && !KNOWN_CRL_EXTENSIONS.contains(&extension.extn_id) {
+                    return Err(denied(format!(
+                        "{what} has a critical extension that is not understood here ({}): \
+                         update it (fetch-crl), or remove it",
+                        extension.extn_id
+                    )));
+                }
+            }
+            let this_update = crl.tbs_cert_list.this_update.to_unix_duration();
+            if now < this_update {
+                return Err(denied(format!(
+                    "{what} is valid from {} only: check the clock, or update it (fetch-crl)",
+                    crl.tbs_cert_list.this_update.to_date_time()
+                )));
+            }
+            if let Some(next) = crl.tbs_cert_list.next_update
+                && now > next.to_unix_duration()
+            {
+                return Err(denied(format!(
+                    "{what} is out of date (its next update was due on {}): refresh it \
+                     (fetch-crl)",
+                    next.to_date_time()
+                )));
+            }
+            let serial = cert.cert.tbs_certificate().serial_number();
+            let revoked = crl
+                .tbs_cert_list
+                .revoked_certificates
+                .iter()
+                .flatten()
+                .any(|r| r.serial_number == *serial);
+            if revoked {
+                return Err(denied(format!(
+                    "the certificate of {} is revoked ({what}): it is not trusted",
+                    Shown(cert.subject())
+                )));
+            }
             return Ok(());
-        };
-        let der = if bytes.starts_with(b"-----") {
-            pem_blocks(&bytes)
-                .map_err(|e| invalid(format!("{}: {e}", path.display())))?
-                .into_iter()
-                .find(|(label, _)| label == "X509 CRL")
-                .map(|(_, der)| der)
-                .ok_or_else(|| invalid(format!("{}: no X509 CRL in it", path.display())))?
-        } else {
-            bytes
-        };
-        let crl = CertificateList::from_der(&der)
-            .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-        let signature = crl.signature.as_bytes().ok_or_else(|| {
-            invalid(format!(
-                "{}: a signature that is not whole bytes",
-                path.display()
-            ))
-        })?;
-        let what = format!("the revocation list {}", path.display());
-        if crl.tbs_cert_list.issuer != *authority.subject()
-            || !verify(
-                key,
-                &crl.signature_algorithm.oid,
-                signed_part(&der)?,
-                signature,
-                &what,
-            )?
-        {
-            return Err(denied(format!(
-                "{what} is not signed by {}",
+        }
+        match unsigned {
+            Some(what) => Err(denied(format!(
+                "{what} is not signed by {}: update it (fetch-crl), or remove it",
                 Shown(authority.subject())
-            )));
+            ))),
+            None => Ok(()),
         }
-        let serial = cert.cert.tbs_certificate().serial_number();
-        let revoked = crl
-            .tbs_cert_list
-            .revoked_certificates
-            .iter()
-            .flatten()
-            .any(|r| r.serial_number == *serial);
-        if revoked {
-            return Err(denied(format!(
-                "the certificate of {} is revoked ({what})",
-                Shown(cert.subject())
-            )));
-        }
-        Ok(())
     }
 
     /// Checks that `cert` is issued, through authorities of the directory,
-    /// by a root of it, that each is valid now and not revoked; the key of
-    /// `cert`.
+    /// by a root of it, that each is valid now, may sign certificates,
+    /// signs with SHA-2 and a key of at least 2048 bits, has no critical
+    /// extension not understood here, and has not revoked the one below;
+    /// the key of `cert`.
     fn verify(&self, cert: &Cert, now: Duration) -> io::Result<PublicKey> {
-        let key = cert.public_key()?;
+        let key = cert.strong_key("the server's certificate")?;
         let mut current = cert.clone();
         for below in 0..MAX_DEPTH {
             let (hash, candidates) = self.named(current.issuer())?;
             if candidates.is_empty() {
                 return Err(denied(format!(
-                    "{} is issued by {}, which is not a trusted authority: {} has no {hash}.0",
+                    "{} is issued by {}, which is not a trusted authority: {} has no {hash}.0 \
+                     ({})",
                     Shown(current.subject()),
                     Shown(current.issuer()),
-                    self.dir.display()
+                    self.dir.display(),
+                    self.update()
                 )));
             }
+            // The first that signed it; one with a key that is not RSA is
+            // passed over.
             let mut issuer = None;
+            let mut not_rsa = None;
             for candidate in candidates {
-                let candidate_key = candidate.public_key()?;
+                let candidate_key = match candidate.public_key() {
+                    Ok(k) => k,
+                    Err(e) => {
+                        not_rsa.get_or_insert(e);
+                        continue;
+                    }
+                };
                 if current.signed_by(&candidate_key)? {
                     issuer = Some((candidate, candidate_key));
                     break;
                 }
             }
-            let (issuer, issuer_key) = issuer.ok_or_else(|| {
-                denied(format!(
-                    "the signature of {} does not check with the key of {} in {}",
-                    Shown(current.subject()),
-                    Shown(current.issuer()),
-                    self.dir.display()
-                ))
-            })?;
+            let Some((issuer, issuer_key)) = issuer else {
+                return Err(not_rsa.unwrap_or_else(|| {
+                    denied(format!(
+                        "the signature of {} does not check with the key of {} in {}",
+                        Shown(current.subject()),
+                        Shown(current.issuer()),
+                        self.dir.display()
+                    ))
+                }));
+            };
+            let in_dir = format!("the authority in {}", self.dir.display());
             if !issuer.is_ca() {
                 return Err(denied(format!(
                     "{} in {} is not a certificate authority",
@@ -1025,8 +1330,12 @@ impl Authorities {
                     Shown(cert.subject())
                 )));
             }
-            issuer.check_time(now, "the authority")?;
-            self.check_revoked(&issuer, &issuer_key, &current)?;
+            issuer.check_critical(&in_dir)?;
+            issuer.strong_key(&in_dir)?;
+            issuer
+                .check_time(now, &in_dir)
+                .map_err(|e| io::Error::new(e.kind(), format!("{e}: {}", self.update())))?;
+            self.check_revoked(&issuer, &issuer_key, &current, now)?;
             if issuer.self_issued() {
                 return Ok(key);
             }
@@ -1039,52 +1348,138 @@ impl Authorities {
     }
 }
 
-/// Whether a certificate's name (`*.cern.ch`, `eos.cern.ch`) is `host`'s.
+/// The DER of a revocation list file (PEM or DER), or `None` if there is
+/// none.
+fn read_crl(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let Some(bytes) = read_small(path, "the revocation list", MAX_CRL)? else {
+        return Ok(None);
+    };
+    if !bytes.starts_with(b"-----") {
+        return Ok(Some(bytes));
+    }
+    let bad = |e: String| {
+        invalid(format!(
+            "the revocation list {}: {e}: update it (fetch-crl), or remove it",
+            path.display()
+        ))
+    };
+    pem_blocks(&bytes)
+        .map_err(|e| bad(e.to_string()))?
+        .into_iter()
+        .find(|(label, _)| label == "X509 CRL")
+        .map(|(_, der)| Some(der))
+        .ok_or_else(|| bad("no X509 CRL in it".to_owned()))
+}
+
+/// Whether a certificate's name (`*.cern.ch`, `eos.cern.ch`) is `host`'s:
+/// without regard to case or a final dot; a wildcard stands for one label,
+/// the first, of a name of at least three (`*.ch` matches nothing), and
+/// never for an address.
 fn host_matches(pattern: &str, host: &str) -> bool {
-    let (pattern, host) = (pattern.to_ascii_lowercase(), host.to_ascii_lowercase());
+    let tidy = |s: &str| s.trim_end_matches('.').to_ascii_lowercase();
+    let (pattern, host) = (tidy(pattern), tidy(host));
     match pattern.strip_prefix("*.") {
-        Some(domain) => host
-            .split_once('.')
-            .is_some_and(|(label, rest)| !label.is_empty() && rest == domain),
-        None => pattern == host,
+        Some(domain) => {
+            domain.contains('.')
+                && host.parse::<std::net::IpAddr>().is_err()
+                && host
+                    .split_once('.')
+                    .is_some_and(|(label, rest)| !label.is_empty() && rest == domain)
+        }
+        None => !pattern.is_empty() && pattern == host,
     }
 }
 
-/// Checks that the server's certificate names `host`: in its alternative
-/// names when it has some, else in its (first) common name, which XRootD
-/// writes `[*/]host` (as `XrdSecProtocolgsi` without `TrustDNS`).
+/// Checks that the server's certificate is a host's: it names `host` in its
+/// alternative names when it has some (names or addresses), else in its
+/// first common name, which XRootD writes `[*/]host` (as
+/// `XrdSecProtocolgsi` without `TrustDNS`); its extended key usage, if it
+/// has one, allows a server; its key usage, if it has one, allows signing.
 fn check_host(cert: &Cert, host: &str) -> io::Result<()> {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let mut names = Vec::new();
-    if let Ok(Some((_, SubjectAltName(general)))) = cert
-        .cert
-        .tbs_certificate()
-        .get_extension::<SubjectAltName>()
-    {
-        for name in general {
-            if let GeneralName::DnsName(dns) = name {
-                names.push(dns.to_string());
-            }
+    let whose = format!("the server's certificate ({})", Shown(cert.subject()));
+    let tbs = cert.cert.tbs_certificate();
+    match tbs.get_extension::<ExtendedKeyUsage>() {
+        Ok(None) => {}
+        Ok(Some((_, ExtendedKeyUsage(usages))))
+            if usages
+                .iter()
+                .any(|u| *u == SERVER_AUTH || *u == ANY_KEY_USAGE) => {}
+        Ok(Some(_)) => {
+            return Err(denied(format!(
+                "{whose} is not a server's: its extended key usage has no serverAuth"
+            )));
+        }
+        Err(e) => {
+            return Err(invalid(format!(
+                "{whose} has an extended key usage that cannot be read ({e})"
+            )));
         }
     }
-    if names.is_empty() {
+    match tbs.get_extension::<KeyUsage>() {
+        Ok(None) => {}
+        Ok(Some((_, usage))) if usage.digital_signature() => {}
+        Ok(Some(_)) => {
+            return Err(denied(format!(
+                "{whose} may not sign (its key usage has no digitalSignature)"
+            )));
+        }
+        Err(e) => {
+            return Err(invalid(format!(
+                "{whose} has a key usage that cannot be read ({e})"
+            )));
+        }
+    }
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let address = host.parse::<std::net::IpAddr>().ok();
+    let mut names = Vec::new();
+    let mut matched = false;
+    let alternatives = tbs.get_extension::<SubjectAltName>().map_err(|e| {
+        invalid(format!(
+            "{whose} has alternative names that cannot be read ({e})"
+        ))
+    })?;
+    let mut has_alternatives = false;
+    for name in alternatives.iter().flat_map(|(_, SubjectAltName(g))| g) {
+        match name {
+            GeneralName::DnsName(dns) => {
+                has_alternatives = true;
+                matched |= host_matches(dns.as_str(), host);
+                names.push(dns.to_string());
+            }
+            GeneralName::IpAddress(ip) => {
+                has_alternatives = true;
+                let bytes = ip.as_bytes();
+                let ip = match bytes.len() {
+                    4 => <[u8; 4]>::try_from(bytes).ok().map(std::net::IpAddr::from),
+                    16 => <[u8; 16]>::try_from(bytes).ok().map(std::net::IpAddr::from),
+                    _ => None,
+                };
+                if let Some(ip) = ip {
+                    matched |= Some(ip) == address;
+                    names.push(ip.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if !has_alternatives {
         let cn = cert.subject().iter().find(|a| a.oid == COMMON_NAME);
         if let Some(cn) = cn.and_then(|a| canonical_string(a.value.header().tag(), a.value.value()))
         {
             // `host/eos.cern.ch`: the part after the service.
-            names.push(
-                cn.split_once('/')
-                    .map_or(cn.as_str(), |(_, h)| h)
-                    .to_owned(),
-            );
+            let name = cn
+                .split_once('/')
+                .map_or(cn.as_str(), |(_, h)| h)
+                .to_owned();
+            matched |= host_matches(&name, host);
+            names.push(name);
         }
     }
-    if names.iter().any(|n| host_matches(n, host)) {
+    if matched {
         return Ok(());
     }
     Err(denied(format!(
-        "the server's certificate ({}) is not for {host}: it names {}",
-        Shown(cert.subject()),
+        "{whose} is not for {host}: it names {}; open the file by a name the certificate holds",
         if names.is_empty() {
             "no host".to_owned()
         } else {
@@ -1131,14 +1526,22 @@ impl DhOffer {
                 Ok::<_, x509_cert::der::Error>((p.as_bytes().to_vec(), g.as_bytes().to_vec()))
             })
             .map_err(|e| invalid(format!("the server's DH PARAMETERS cannot be read: {e}")))?;
-        let bits = u32::try_from(p.len().saturating_mul(8)).unwrap_or(u32::MAX);
+        // The prime's bits, from its first byte that is not zero.
+        let zeros = p.iter().take_while(|&&b| b == 0).count();
+        let p = p.get(zeros..).unwrap_or_default().to_vec();
+        let top = p.first().map_or(0, |b| 8 - b.leading_zeros());
+        let bits = u32::try_from(p.len().saturating_sub(1).saturating_mul(8))
+            .unwrap_or(u32::MAX)
+            .saturating_add(top);
         if !(MIN_DH_BITS..=MAX_DH_BITS).contains(&bits) {
             return Err(unsupported(format!(
                 "the server's Diffie-Hellman group has a {bits}-bit prime; \
                  {MIN_DH_BITS} to {MAX_DH_BITS} bits are accepted"
             )));
         }
-        let precision = bits.next_multiple_of(64);
+        let precision = u32::try_from(p.len().saturating_mul(8))
+            .unwrap_or(u32::MAX)
+            .next_multiple_of(64);
         let number = |bytes: &[u8]| {
             BoxedUint::from_be_slice(bytes, precision)
                 .map_err(|_| invalid("a Diffie-Hellman number larger than its prime"))
@@ -1206,7 +1609,8 @@ fn hex_number(hex: &[u8]) -> io::Result<Vec<u8>> {
 /// as text to send, and the session key.
 struct Agreement {
     text: Vec<u8>,
-    key: [u8; 16],
+    /// Wiped when dropped.
+    key: Zeroizing<[u8; 16]>,
 }
 
 /// `XrdCryptosslCipher` with a peer's public part: a key of our own in
@@ -1226,20 +1630,26 @@ fn agree(offer: &DhOffer, padded: bool, exponent: &[u8]) -> io::Result<Agreement
         ));
     }
     let params = BoxedMontyParams::new_vartime(p);
-    let x = BoxedUint::from_be_slice(exponent, offer.p.bits_precision())
+    let mut x = BoxedUint::from_be_slice(exponent, offer.p.bits_precision())
         .map_err(|_| invalid("a Diffie-Hellman exponent too long"))?;
     let ours = BoxedMontyForm::new(offer.g.clone(), &params)
         .pow_bounded_exp(&x, DH_EXPONENT_BITS)
         .retrieve();
-    let secret = BoxedMontyForm::new(offer.public.clone(), &params)
+    let mut secret = BoxedMontyForm::new(offer.public.clone(), &params)
         .pow_bounded_exp(&x, DH_EXPONENT_BITS)
         .retrieve();
-    if !in_range(&secret) {
-        return Err(invalid("the Diffie-Hellman secret is degenerate"));
+    x.zeroize();
+    // A group that is not one (a prime that is not) can give these.
+    if !in_range(&ours) || !in_range(&secret) {
+        secret.zeroize();
+        return Err(invalid(
+            "the Diffie-Hellman values are degenerate: the server's group is not a good one",
+        ));
     }
     let size = offer.p.bit_width().div_ceil(8);
     let size = usize::try_from(size).map_err(|_| invalid("a prime too long"))?;
-    let full = secret.to_be_bytes();
+    let full = Zeroizing::new(secret.to_be_bytes());
+    secret.zeroize();
     let full = full
         .get(full.len().saturating_sub(size)..)
         .unwrap_or_default();
@@ -1249,10 +1659,12 @@ fn agree(offer: &DhOffer, padded: bool, exponent: &[u8]) -> io::Result<Agreement
         let zeros = full.iter().take_while(|&&b| b == 0).count();
         full.get(zeros..).unwrap_or_default()
     };
-    let key: [u8; 16] = secret
-        .first_chunk::<16>()
-        .copied()
-        .ok_or_else(|| invalid("a Diffie-Hellman secret shorter than a key"))?;
+    let key = Zeroizing::new(
+        secret
+            .first_chunk::<16>()
+            .copied()
+            .ok_or_else(|| invalid("a Diffie-Hellman secret shorter than a key"))?,
+    );
     let mut text = offer.params_text.clone();
     text.extend_from_slice(b"---BPUB---");
     let mut hex = String::new();
@@ -1292,10 +1704,16 @@ fn rtag_signed_value(tag: &[u8], version: i32) -> Vec<u8> {
 fn new_rtag() -> io::Result<Vec<u8>> {
     let mut bytes = [0u8; RTAG_LEN];
     random(&mut bytes)?;
-    Ok(bytes
+    Ok(rtag_from(bytes))
+}
+
+/// The tag of 8 random bytes: each byte's low 6 bits pick one of the 64
+/// characters, so each is as likely.
+fn rtag_from(bytes: [u8; RTAG_LEN]) -> Vec<u8> {
+    bytes
         .iter()
         .map(|&b| RTAG_CHARS.get(usize::from(b % 64)).copied().unwrap_or(b'.'))
-        .collect())
+        .collect()
 }
 
 /// The client's state between the two messages it sends.
@@ -1333,7 +1751,19 @@ impl Handshake {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
-        let rtag = new_rtag()?;
+        Self::start_with(host, user, offer, proxy, authorities, new_rtag()?, now)
+    }
+
+    /// [`start`](Self::start) with the tag and the time given.
+    fn start_with(
+        host: &str,
+        user: Option<&str>,
+        offer: Offer,
+        proxy: Proxy,
+        authorities: Authorities,
+        rtag: Vec<u8>,
+        now: Duration,
+    ) -> io::Result<(Self, Vec<u8>)> {
         let mut main = Buffer::new(CLIENT_CERTREQ);
         main.set(RTAG, rtag.clone());
         let mut out = Buffer::new(CLIENT_CERTREQ);
@@ -1361,11 +1791,15 @@ impl Handshake {
     pub(super) fn answer(&self, server: &[u8]) -> io::Result<Vec<u8>> {
         let mut iv = [0u8; 16];
         random(&mut iv)?;
-        let mut exponent = [0u8; 64];
-        random(&mut exponent)?;
-        self.answer_with(server, &iv, &exponent)
+        let mut exponent = Zeroizing::new([0u8; 64]);
+        random(exponent.as_mut())?;
+        self.answer_with(server, &iv, exponent.as_ref())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the checks and the answer, step by step"
+    )]
     fn answer_with(&self, server: &[u8], iv: &[u8; 16], exponent: &[u8]) -> io::Result<Vec<u8>> {
         let mut global = Buffer::parse(server)?;
         if global.protocol != "gsi" {
@@ -1422,7 +1856,17 @@ impl Handshake {
                 Shown(server_cert.subject())
             )));
         }
-        server_cert.check_time(self.now, "the server's certificate")?;
+        server_cert
+            .check_time(self.now, "the server's certificate")
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{e}: check this computer's clock, or tell the server's administrators"
+                    ),
+                )
+            })?;
+        server_cert.check_critical("the server's certificate")?;
         check_host(server_cert, &self.host)?;
         let server_key = self.authorities.verify(server_cert, self.now)?;
 
@@ -1446,10 +1890,15 @@ impl Handshake {
         }
         main.remove(SIGNED_RTAG);
         if let Some(tag) = main.get(RTAG) {
-            // Only a tag can be signed: a value of the server's choosing,
-            // signed without a digest, could be a signature of anything.
-            if tag.len() != RTAG_LEN || tag.iter().any(|&b| b > 0x7F) {
-                return Err(invalid("the server's random tag is not 8 ASCII characters"));
+            // Only a tag can be signed. A value of the server's choosing,
+            // signed without a digest (before version 10700, which a server
+            // may claim), could be a signature of anything: its length is
+            // what guards that, as no `DigestInfo` fits in 8 bytes. Its
+            // characters are checked too, as XRootD draws them.
+            if tag.len() != RTAG_LEN || !tag.iter().all(|b| RTAG_CHARS.contains(b)) {
+                return Err(invalid(
+                    "the server's random tag is not 8 characters of [a-zA-Z0-9./]",
+                ));
             }
             let signed = self
                 .proxy
@@ -1469,7 +1918,10 @@ impl Handshake {
         global.remove(CIPHER);
         global.set(CIPHER_ALG, format!("{CIPHER_NAME}#16").into_bytes());
         global.set(MD_ALG, DIGEST_NAME.as_bytes().to_vec());
-        global.set(MAIN, encrypt(&agreement.key, iv, &main.serialize()));
+        global.set(
+            MAIN,
+            encrypt(&agreement.key, iv, &Zeroizing::new(main.serialize())),
+        );
         global.set(CIPHER, self.proxy.sign(&agreement.text)?);
         global.set(PUBLIC_KEY, self.proxy.public_pem()?);
         global.step = CLIENT_CERT;
@@ -1494,84 +1946,27 @@ pub(super) fn after_certificate(answer: &[u8]) -> io::Error {
     }
 }
 
-/// Where the proxy is: the path given, else where XRootD's client looks
-/// (`XrdSecGSIUSERPROXY`, `X509_USER_PROXY`, `/tmp/x509up_u<uid>`). A
-/// path named that is not there is an error; `Ok(Err)` with the places
-/// looked at when none is named and the default is not there.
-pub(super) fn find_proxy(given: Option<&Path>) -> io::Result<Result<PathBuf, Vec<String>>> {
-    // A proxy named, by the options or a variable, must be there.
-    let named = given
-        .map(|path| ("XrootdOptions::x509_proxy", path.to_owned()))
-        .or_else(|| {
-            ["XrdSecGSIUSERPROXY", "X509_USER_PROXY"]
-                .into_iter()
-                .find_map(|name| {
-                    std::env::var_os(name)
-                        .filter(|v| !v.is_empty())
-                        .map(|v| (name, PathBuf::from(v)))
-                })
-        });
-    if let Some((label, path)) = named {
-        if !path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "the proxy {} ({label}) does not exist: make one with voms-proxy-init or \
-                     grid-proxy-init",
-                    path.display()
-                ),
-            ));
-        }
-        return Ok(Ok(path));
-    }
-    let Some(uid) = super::xrootd::user_id() else {
-        return Ok(Err(Vec::new()));
-    };
-    let path = PathBuf::from(format!("/tmp/x509up_u{uid}"));
-    if path.exists() {
-        return Ok(Ok(path));
-    }
-    Ok(Err(vec![path.display().to_string()]))
-}
-
-/// The directory of trusted authorities: the one given, else
-/// `XrdSecGSICADIR`, `X509_CERT_DIR`, `/etc/grid-security/certificates`.
-pub(super) fn find_authorities(given: Option<&Path>) -> io::Result<Authorities> {
-    let (label, dir) = match given {
-        Some(dir) => ("XrootdOptions::x509_cert_dir".to_owned(), dir.to_owned()),
-        None => ["XrdSecGSICADIR", "X509_CERT_DIR"]
-            .iter()
-            .find_map(|name| {
-                std::env::var_os(name)
-                    .filter(|v| !v.is_empty())
-                    .map(|v| ((*name).to_owned(), PathBuf::from(v)))
-            })
-            .unwrap_or_else(|| {
-                (
-                    "the default".to_owned(),
-                    PathBuf::from("/etc/grid-security/certificates"),
-                )
-            }),
-    };
-    if !dir.is_dir() {
-        let what_to_do = if given.is_some() {
-            "name one that is there".to_owned()
-        } else if label == "the default" {
-            "install the grid's (IGTF) there, or name another with X509_CERT_DIR or \
-             XrootdOptions::x509_cert_dir"
-                .to_owned()
-        } else {
-            format!("correct {label}, or name another with XrootdOptions::x509_cert_dir")
-        };
+/// The directory of trusted authorities given, which must be one.
+pub(super) fn authorities(given: Option<&Path>) -> io::Result<Authorities> {
+    let Some(dir) = given else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!(
-                "the directory of trusted authorities {} ({label}) does not exist: {what_to_do}",
-                dir.display()
+                "no directory of trusted authorities was given: name it with \
+                 XrootdOptions::x509_cert_dir, or install the grid's (IGTF) in {} and start \
+                 from XrootdOptions::from_env()",
+                super::xrootd_env::GRID_CERTIFICATES
             ),
         ));
-    }
-    Ok(Authorities { dir })
+    };
+    super::xrootd_env::check_dir(
+        dir,
+        "XrootdOptions::x509_cert_dir",
+        "name one that is there",
+    )?;
+    Ok(Authorities {
+        dir: dir.to_owned(),
+    })
 }
 
 /// What reads a server's bytes, and a proxy file's, for the fuzz target
@@ -1583,6 +1978,33 @@ pub(super) fn fuzz_parsers(data: &[u8]) {
     let _ = DhOffer::parse(data);
     let _ = Proxy::parse(Path::new("fuzz"), data, Duration::ZERO);
     let _ = Cert::from_der(data.to_vec()).map(|c| check_host(&c, "h"));
+}
+
+/// The fuzz target `gsi_answer`: what the client makes of a server's
+/// answer to its first message, with the proxy and the authorities of the
+/// recorded exchange (`tests/data/gsi/xrootd-6.2.1`), then of its answer
+/// to the second.
+#[cfg(feature = "_fuzz")]
+pub(crate) fn fuzz_answer(data: &[u8]) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/xrootd-6.2.1");
+    let now = Duration::from_secs(1_800_000_000);
+    let Ok(pem) = std::fs::read(dir.join("proxy.pem")) else {
+        return;
+    };
+    let (Ok(proxy), Ok(offer)) = (Proxy::parse(&dir, &pem, now), Offer::parse("v:10700,c:ssl"))
+    else {
+        return;
+    };
+    let authorities = Authorities {
+        dir: dir.join("certs"),
+    };
+    let tag = b"L1fFd7Nq".to_vec();
+    if let Ok((handshake, _)) =
+        Handshake::start_with("localhost", None, offer, proxy, authorities, tag, now)
+    {
+        let _ = handshake.answer_with(data, &[0; 16], &[1; 64]);
+    }
+    let _ = after_certificate(data);
 }
 
 #[cfg(test)]
@@ -1623,6 +2045,14 @@ mod tests {
             e.to_string(),
             "a GSI bucket (type 3002) of 9 bytes, where 1 are left"
         );
+        // A length that would wrap a 32-bit count.
+        let mut huge = expected[..expected.len() - 4].to_vec();
+        huge.extend_from_slice(&[0, 0, 0x0B, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 1]);
+        let e = Buffer::parse(&huge).expect_err("huge");
+        assert_eq!(
+            e.to_string(),
+            "a GSI bucket (type 3002) of 4294967295 bytes, where 1 are left"
+        );
         let e = Buffer::parse(b"gsixxxxxxx").expect_err("no NUL");
         assert_eq!(e.to_string(), "a GSI message without a protocol name");
         let e = Buffer::parse(b"gsi\0\0\0").expect_err("short");
@@ -1660,6 +2090,308 @@ mod tests {
         );
     }
 
+    /// A real exchange, recorded between `xrdfs` and `xrootd` 6.2.1 (both
+    /// XRootD's own) logging in with gsi through a recording proxy, on
+    /// 2026-12-08: the server's offer, the client's first message and the
+    /// server's answer to it. Its tag and time given, the client sends
+    /// what `xrdfs` sent, and checks and answers what the server sent.
+    #[test]
+    fn a_real_servers_answer_is_checked_and_answered() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/xrootd-6.2.1");
+        let read = |name: &str| std::fs::read(dir.join(name)).expect(name);
+        let recorded = Buffer::parse(&read("client-certreq.bin")).expect("client");
+        let tag = Buffer::parse(recorded.get(MAIN).expect("main"))
+            .expect("main")
+            .get(RTAG)
+            .expect("tag")
+            .to_vec();
+        let now = Duration::from_secs(1_796_723_204);
+        let start = |host: &str, tag: &[u8]| {
+            let offer = Offer::parse("v:10700,c:ssl,ca:9f4ae3c8.0|77421d77.0").expect("offer");
+            let proxy =
+                Proxy::parse(&dir.join("proxy.pem"), &read("proxy.pem"), now).expect("proxy");
+            let authorities = Authorities {
+                dir: dir.join("certs"),
+            };
+            Handshake::start_with(host, None, offer, proxy, authorities, tag.to_vec(), now)
+                .expect("start")
+        };
+        let (handshake, first) = start("localhost", &tag);
+        let first = Buffer::parse(&first).expect("first");
+        assert_eq!(first.step, recorded.step);
+        // `xrdfs` names its issuer by both of OpenSSL's hashes, the old (MD5) one too.
+        assert_eq!(first.get(ISSUER_HASH), Some(&b"9f4ae3c8.0"[..]));
+        assert_eq!(
+            recorded.get(ISSUER_HASH),
+            Some(&b"9f4ae3c8.0|77421d77.0"[..])
+        );
+        for kind in [CRYPTOMOD, VERSION_BUCKET, CLIENT_OPTIONS, MAIN] {
+            assert_eq!(first.get(kind), recorded.get(kind), "bucket {kind}");
+        }
+        let answer = read("server-cert.bin");
+        let ours = handshake
+            .answer_with(&answer, &[7; 16], &[9; 64])
+            .expect("the real server's answer");
+        let ours = Buffer::parse(&ours).expect("ours");
+        assert_eq!(ours.step, CLIENT_CERT);
+        assert_eq!(ours.get(MD_ALG), Some(&b"sha256"[..]));
+        assert_eq!(ours.get(CIPHER_ALG), Some(&b"aes-128-cbc#16"[..]));
+
+        // Another tag, another host, another time: refused.
+        let (other, _) = start("localhost", b"AAAAAAAA");
+        let e = other
+            .answer_with(&answer, &[7; 16], &[9; 64])
+            .expect_err("another tag");
+        assert_eq!(
+            e.to_string(),
+            "the server signs another random tag than the client's: not the server's key"
+        );
+        let (other, _) = start("127.0.0.1", &tag);
+        let e = other
+            .answer_with(&answer, &[7; 16], &[9; 64])
+            .expect_err("another host");
+        assert_eq!(
+            e.to_string(),
+            "the server's certificate (C=CH, O=rhizoid real, CN=localhost) is not for \
+             127.0.0.1: it names localhost; open the file by a name the certificate holds"
+        );
+        // A byte of the server's signed Diffie-Hellman value changed.
+        let mut forged = Buffer::parse(&answer).expect("answer");
+        let mut dh = forged.get(CIPHER).expect("dh").to_vec();
+        if let Some(b) = dh.get_mut(10) {
+            *b ^= 1;
+        }
+        forged.set(CIPHER, dh);
+        let e = handshake
+            .answer_with(&forged.serialize(), &[7; 16], &[9; 64])
+            .expect_err("forged");
+        assert_eq!(
+            e.to_string(),
+            "the server's Diffie-Hellman value is not signed by the server's key"
+        );
+    }
+
+    /// What the client says of the recorded server's answer once `change`
+    /// has changed it (with the server's key, to sign anew).
+    fn answer_changed(change: impl Fn(&mut Buffer, &Proxy)) -> String {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/xrootd-6.2.1");
+        let read = |name: &str| std::fs::read(dir.join(name)).expect(name);
+        let recorded = Buffer::parse(&read("client-certreq.bin")).expect("client");
+        let tag = Buffer::parse(recorded.get(MAIN).expect("main"))
+            .expect("main")
+            .get(RTAG)
+            .expect("tag")
+            .to_vec();
+        let now = now();
+        let offer = Offer::parse("v:10700,c:ssl").expect("offer");
+        let proxy = Proxy::parse(&dir.join("proxy.pem"), &read("proxy.pem"), now).expect("proxy");
+        let authorities = Authorities {
+            dir: dir.join("certs"),
+        };
+        let (handshake, _) =
+            Handshake::start_with("localhost", None, offer, proxy, authorities, tag, now)
+                .expect("start");
+        let server = Proxy {
+            path: PathBuf::from("host.key"),
+            chain: Vec::new(),
+            key: PrivateKey::from_pkcs8_pem(&String::from_utf8(read("host.key")).expect("text"))
+                .expect("key"),
+        };
+        let mut answer = Buffer::parse(&read("server-cert.bin")).expect("answer");
+        change(&mut answer, &server);
+        match handshake.answer_with(&answer.serialize(), &[7; 16], &[9; 64]) {
+            Ok(_) => "ok".to_owned(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// The main buffer of `answer`, changed by `change`.
+    fn main_changed(answer: &mut Buffer, change: impl Fn(&mut Buffer)) {
+        let mut main = Buffer::parse(answer.get(MAIN).expect("main")).expect("main");
+        change(&mut main);
+        answer.set(MAIN, main.serialize());
+    }
+
+    /// The server's Diffie-Hellman text with `params` and `public`, signed.
+    fn dh_signed(answer: &mut Buffer, server: &Proxy, params: &str, public: &str) {
+        let text = format!("{params}---BPUB---{public}---EPUB---");
+        answer.set(CIPHER, server.sign(text.as_bytes()).expect("sign"));
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one case per line of a table")]
+    fn odd_answers_from_the_server_are_refused() {
+        let checks = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/checks");
+        let cert = |name: &str| std::fs::read(checks.join(name)).expect(name);
+        // A 9008-bit "prime" (its size only is looked at).
+        let mut p = vec![0x80];
+        p.resize(1125, 0);
+        p.push(1);
+        let mut der = vec![0x30, 0x82, 0x04, 0x6E, 0x02, 0x82, 0x04, 0x67, 0x00];
+        der.extend_from_slice(&p);
+        der.extend_from_slice(&[0x02, 0x01, 0x02]);
+        let big =
+            x509_cert::der::pem::encode_string("DH PARAMETERS", LineEnding::LF, &der).expect("pem");
+        let cases: Vec<(&str, String)> = vec![
+            ("as recorded", answer_changed(|_, _| {})),
+            (
+                "a delegated proxy asked",
+                answer_changed(|a, _| a.step = SERVER_PXYREQ),
+            ),
+            ("another step", answer_changed(|a, _| a.step = 2005)),
+            (
+                "another protocol",
+                answer_changed(|a, _| a.protocol = "krb5".to_owned()),
+            ),
+            (
+                "no AES",
+                answer_changed(|a, _| a.set(CIPHER_ALG, b"bf-cbc:des-ede3-cbc".to_vec())),
+            ),
+            (
+                "no SHA-256",
+                answer_changed(|a, _| a.set(MD_ALG, b"sha1:md5".to_vec())),
+            ),
+            (
+                "no certificate",
+                answer_changed(|a, _| a.set(X509, Vec::new())),
+            ),
+            (
+                "two certificates",
+                answer_changed(|a, _| {
+                    let mut two = a.get(X509).expect("cert").to_vec();
+                    two.extend_from_slice(&two.clone());
+                    a.set(X509, two);
+                }),
+            ),
+            (
+                "an EC certificate",
+                answer_changed(|a, _| a.set(X509, cert("ec.pem"))),
+            ),
+            (
+                "a SHA-1 certificate",
+                answer_changed(|a, _| a.set(X509, cert("sha1.pem"))),
+            ),
+            (
+                "an unknown critical extension",
+                answer_changed(|a, _| a.set(X509, cert("critical.pem"))),
+            ),
+            (
+                "a group too large",
+                answer_changed(|a, s| dh_signed(a, s, &big, "05")),
+            ),
+            (
+                "a value of 1",
+                answer_changed(|a, s| dh_signed(a, s, DH_PARAMS, "1")),
+            ),
+            (
+                "a value that is not hexadecimal",
+                answer_changed(|a, s| dh_signed(a, s, DH_PARAMS, "XYZ")),
+            ),
+            (
+                "the client's tag not signed",
+                answer_changed(|a, _| main_changed(a, |m| m.remove(SIGNED_RTAG))),
+            ),
+            (
+                "a tag of 40 bytes to sign",
+                answer_changed(|a, _| main_changed(a, |m| m.set(RTAG, vec![b'a'; 40]))),
+            ),
+            (
+                "a tag of other characters",
+                answer_changed(|a, _| main_changed(a, |m| m.set(RTAG, b"abc!efgh".to_vec()))),
+            ),
+        ];
+        let expected: Vec<(&str, String)> = vec![
+            ("as recorded", "ok".to_owned()),
+            (
+                "a delegated proxy asked",
+                "the server asks for a delegated proxy, which is not supported".to_owned(),
+            ),
+            (
+                "another step",
+                "the server's GSI answer is step 2005, where 2001 (kXGS_cert) was \
+                 expected"
+                    .to_owned(),
+            ),
+            (
+                "another protocol",
+                "the server answers the GSI login with protocol \"krb5\"".to_owned(),
+            ),
+            (
+                "no AES",
+                "the server's GSI ciphers are \"bf-cbc:des-ede3-cbc\"; only aes-128-cbc is \
+                 supported"
+                    .to_owned(),
+            ),
+            (
+                "no SHA-256",
+                "the server's GSI digests are \"sha1:md5\"; only sha256 is supported".to_owned(),
+            ),
+            (
+                "no certificate",
+                "the server sends 0 certificates; XRootD sends its own only".to_owned(),
+            ),
+            (
+                "two certificates",
+                "the server sends 2 certificates; XRootD sends its own only".to_owned(),
+            ),
+            (
+                "an EC certificate",
+                "the key of C=CH, O=rhizoid real, CN=localhost is not an RSA key that can \
+                 be used (unknown/unsupported algorithm OID: 1.2.840.10045.2.1)"
+                    .to_owned(),
+            ),
+            (
+                "a SHA-1 certificate",
+                "the signature of C=CH, O=rhizoid real, CN=localhost uses RSA with SHA-1, \
+                 which is no longer trusted; RSA with SHA-256, SHA-384 or SHA-512 is"
+                    .to_owned(),
+            ),
+            (
+                "an unknown critical extension",
+                "the server's certificate (C=CH, O=rhizoid real, CN=localhost) has a \
+                 critical extension that is not understood here (1.2.3.4): it is not \
+                 trusted"
+                    .to_owned(),
+            ),
+            (
+                "a group too large",
+                "the server's Diffie-Hellman group has a 9008-bit prime; 2048 to 8192 \
+                 bits are accepted"
+                    .to_owned(),
+            ),
+            (
+                "a value of 1",
+                "the server's Diffie-Hellman generator or value is out of range".to_owned(),
+            ),
+            (
+                "a value that is not hexadecimal",
+                "a Diffie-Hellman value that is not hexadecimal".to_owned(),
+            ),
+            (
+                "the client's tag not signed",
+                "the server's GSI answer does not sign the client's tag".to_owned(),
+            ),
+            (
+                "a tag of 40 bytes to sign",
+                "the server's random tag is not 8 characters of [a-zA-Z0-9./]".to_owned(),
+            ),
+            (
+                "a tag of other characters",
+                "the server's random tag is not 8 characters of [a-zA-Z0-9./]".to_owned(),
+            ),
+        ];
+        assert_eq!(cases, expected);
+    }
+
+    #[test]
+    fn tags_are_drawn_from_64_characters() {
+        // Each byte modulo 64: 0 and 64 are the first, 63 and 255 the last.
+        assert_eq!(rtag_from([0, 63, 64, 255, 1, 26, 52, 62]), b"a/a/bA0.");
+        let tag = new_rtag().expect("random");
+        assert_eq!(tag.len(), RTAG_LEN);
+        assert!(tag.iter().all(|b| RTAG_CHARS.contains(b)), "{tag:?}");
+    }
+
     #[test]
     fn hosts_match_names_and_wildcards() {
         assert!(host_matches("eos.cern.ch", "EOS.cern.ch"));
@@ -1667,6 +2399,15 @@ mod tests {
         assert!(!host_matches("*.cern.ch", "a.eos.cern.ch"));
         assert!(!host_matches("*.cern.ch", "cern.ch"));
         assert!(!host_matches("eos.cern.ch", "eos.cern.ch.evil"));
+        // A final dot on either side; a wildcard over a top-level domain,
+        // an address, an empty label; an empty name.
+        assert!(host_matches("eos.cern.ch.", "eos.cern.ch"));
+        assert!(host_matches("*.cern.ch", "eos.cern.ch."));
+        assert!(!host_matches("*.ch", "cern.ch"));
+        assert!(!host_matches("*.0.0.1", "127.0.0.1"));
+        assert!(!host_matches("*.cern.ch", ".cern.ch"));
+        assert!(!host_matches("", ""));
+        assert!(!host_matches("*", "localhost"));
     }
 
     #[test]
@@ -1726,10 +2467,48 @@ LqdF4mTwW+9NN0QKs48kEL1O9E3wdinofbWBPK2T/aiigA==
 -----END RSA PRIVATE KEY-----
 ";
 
+    /// A fixed time, 2027-01-15, when every test certificate is valid.
     fn now() -> Duration {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("now")
+        Duration::from_secs(1_800_000_000)
+    }
+
+    /// A directory removed when the test ends, passed or not.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("rhizoid-gsi-unit-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The proxy recorded with XRootD 6.2.1 (made by `xrdgsiproxy`): its
+    /// certificate, its key, the user's certificate.
+    fn real_proxy() -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/xrootd-6.2.1/proxy.pem"),
+        )
+        .expect("proxy")
+    }
+
+    /// The PEM blocks of `text`, each with its lines.
+    fn blocks(text: &[u8]) -> Vec<String> {
+        let text = String::from_utf8_lossy(text);
+        text.split_inclusive("-----\n")
+            .collect::<String>()
+            .split("-----BEGIN ")
+            .filter(|b| !b.is_empty())
+            .map(|b| format!("-----BEGIN {b}"))
+            .collect()
     }
 
     fn cert() -> Cert {
@@ -1813,15 +2592,71 @@ RdhBHBMcNQ59OBKeCQIDAQAB
 
     #[test]
     fn proxies_need_the_certificate_that_issued_them() {
-        let text = format!("{CERT}{KEY}");
-        let e = Proxy::parse(Path::new("p"), text.as_bytes(), now()).expect_err("alone");
+        // A real proxy (RFC 3820), and the user's certificate after it.
+        let real = real_proxy();
+        let proxy = Proxy::parse(Path::new("p"), &real, now()).expect("a real proxy");
+        assert_eq!(proxy.chain.len(), 2);
+        assert_eq!(proxy.issuer_hash().expect("hash"), "9f4ae3c8.0");
+        let [cert, key, user] = blocks(&real).try_into().expect("three blocks");
+        // Without the user's certificate.
+        let e = Proxy::parse(Path::new("p"), format!("{cert}{key}").as_bytes(), now())
+            .expect_err("alone");
         assert_eq!(
             e.to_string(),
-            "the file holds one certificate, the key's: a proxy comes with the certificate that \
-             issued it (make one with voms-proxy-init or grid-proxy-init)"
+            "the file holds the proxy without the user's certificate, which issued it: make a \
+             new proxy with voms-proxy-init or grid-proxy-init"
+        );
+        // Not yet valid, then expired.
+        let e = Proxy::parse(Path::new("p"), &real, Duration::from_secs(1_700_000_000))
+            .expect_err("early");
+        assert_eq!(
+            e.to_string(),
+            "its certificate (C=CH, O=rhizoid real, CN=Real User, CN=1610329101) is valid from \
+             2026-12-08T09:43:46Z only: renew it with voms-proxy-init or grid-proxy-init"
+        );
+        let e = Proxy::parse(Path::new("p"), &real, Duration::from_secs(1_900_000_000))
+            .expect_err("late");
+        assert_eq!(
+            e.to_string(),
+            "its certificate (C=CH, O=rhizoid real, CN=Real User, CN=1610329101) expired on \
+             2027-11-06T17:43:46Z: renew it with voms-proxy-init or grid-proxy-init"
+        );
+        // A user's certificate and key, not a proxy (B1).
+        let text = format!("{CERT}{KEY}");
+        let e = Proxy::parse(Path::new("p"), text.as_bytes(), now()).expect_err("not a proxy");
+        assert_eq!(
+            e.to_string(),
+            "the key's certificate (C=CH, O=Test  Grid, OU=Some Unit, CN=  Mixed Case   Name ) \
+             is not a proxy: a user's certificate and key are not used as they are (make a \
+             proxy with voms-proxy-init or grid-proxy-init)"
+        );
+        // The user's certificate is not the issuer's key.
+        let e = Proxy::parse(
+            Path::new("p"),
+            format!("{cert}{key}{user}{CERT}").as_bytes(),
+            now(),
+        );
+        assert!(e.is_ok(), "an unrelated certificate is left aside: {e:?}");
+        // Zero certificates, the key's missing, no key.
+        let e = Proxy::parse(Path::new("p"), key.as_bytes(), now()).expect_err("no certificate");
+        assert_eq!(
+            e.to_string(),
+            "no certificate of the file is the key's: make a new proxy with voms-proxy-init or \
+             grid-proxy-init"
+        );
+        let e = Proxy::parse(Path::new("p"), format!("{user}{key}").as_bytes(), now())
+            .expect_err("not the key's");
+        assert_eq!(
+            e.to_string(),
+            "no certificate of the file is the key's: make a new proxy with voms-proxy-init or \
+             grid-proxy-init"
         );
         let e = Proxy::parse(Path::new("p"), CERT.as_bytes(), now()).expect_err("no key");
-        assert_eq!(e.to_string(), "no private key in the file");
+        assert_eq!(
+            e.to_string(),
+            "no private key in the file: a proxy holds its key (make one with voms-proxy-init \
+             or grid-proxy-init)"
+        );
         let encrypted =
             "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
         let e = Proxy::parse(
@@ -1830,7 +2665,11 @@ RdhBHBMcNQ59OBKeCQIDAQAB
             now(),
         )
         .expect_err("encrypted");
-        assert!(e.to_string().starts_with("the key is encrypted"), "{e}");
+        assert_eq!(
+            e.to_string(),
+            "the key is encrypted: a proxy's is not (is this the user's key? make a proxy with \
+             voms-proxy-init or grid-proxy-init)"
+        );
         let e = pem_blocks(b"-----BEGIN CERTIFICATE-----\nAAAA\n").expect_err("no end");
         assert_eq!(
             e.to_string(),
@@ -1838,33 +2677,444 @@ RdhBHBMcNQ59OBKeCQIDAQAB
         );
     }
 
+    fn real_ca() -> (Cert, Vec<u8>) {
+        let pem = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/gsi/xrootd-6.2.1/certs/9f4ae3c8.0"),
+        )
+        .expect("CA");
+        let (_, der) = x509_cert::der::pem::decode_vec(&pem).expect("pem");
+        (Cert::from_der(der).expect("cert"), pem)
+    }
+
     #[test]
     fn authorities_are_found_by_hash() {
-        let dir = std::env::temp_dir().join(format!("rhizoid-gsi-unit-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let authorities = Authorities { dir: dir.clone() };
+        let dir = TempDir::new("hash");
+        let authorities = Authorities { dir: dir.0.clone() };
+        let (ca, pem) = real_ca();
         // Not there, then there as `<hash>.0`: a root is its own issuer.
-        let e = authorities.verify(&cert(), now()).expect_err("missing");
+        let e = authorities.verify(&ca, now()).expect_err("missing");
+        let d = dir.0.display();
         assert_eq!(
             e.to_string(),
             format!(
-                "C=CH, O=Test  Grid, OU=Some Unit, CN=  Mixed Case   Name  is issued by \
-                 C=CH, O=Test  Grid, OU=Some Unit, CN=  Mixed Case   Name , which is not a \
-                 trusted authority: {} has no deafc2fd.0",
-                dir.display()
+                "C=CH, O=rhizoid real, CN=rhizoid real CA is issued by C=CH, O=rhizoid real, \
+                 CN=rhizoid real CA, which is not a trusted authority: {d} has no 9f4ae3c8.0 \
+                 (install the grid's authorities (IGTF) in {d}, or name another directory with \
+                 XrootdOptions::x509_cert_dir)"
             )
         );
-        std::fs::write(dir.join("deafc2fd.0"), CERT).expect("write");
-        let key = authorities.verify(&cert(), now()).expect("verify");
-        assert_eq!(key, holder().key.to_public_key());
-        // After it expires.
-        let later = Duration::from_secs(5_000_000_000);
-        let e = authorities.verify(&cert(), later).expect_err("expired");
-        assert!(
-            e.to_string().ends_with("expired on 2126-11-14T08:38:45Z"),
-            "{e}"
+        std::fs::write(dir.0.join("9f4ae3c8.0"), &pem).expect("write");
+        let key = authorities.verify(&ca, now()).expect("verify");
+        assert_eq!(key, ca.public_key().expect("key"));
+        // Before it is valid, after it expires.
+        let e = authorities
+            .verify(&ca, Duration::from_secs(1_700_000_000))
+            .expect_err("early");
+        let hint = format!(
+            "install the grid's authorities (IGTF) in {d}, or name another directory with \
+             XrootdOptions::x509_cert_dir"
         );
-        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the authority in {d} (C=CH, O=rhizoid real, CN=rhizoid real CA) is valid from \
+                 2026-12-08T09:41:40Z only: {hint}"
+            )
+        );
+        let e = authorities
+            .verify(&ca, Duration::from_secs(5_000_000_000))
+            .expect_err("expired");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the authority in {d} (C=CH, O=rhizoid real, CN=rhizoid real CA) expired on \
+                 2036-12-05T09:41:40Z: {hint}"
+            )
+        );
+        // A 1024-bit key is not trusted, even one of the directory's.
+        std::fs::write(dir.0.join("deafc2fd.0"), CERT).expect("write");
+        let e = authorities.verify(&cert(), now()).expect_err("1024 bits");
+        assert_eq!(
+            e.to_string(),
+            "the server's certificate (C=CH, O=Test  Grid, OU=Some Unit, CN=  Mixed Case   \
+             Name ) has a 1024-bit RSA key; at least 2048 bits are trusted"
+        );
+    }
+
+    /// A certificate of `tests/data/gsi/checks` (made by OpenSSL under
+    /// the authority of the recorded exchange; see `make.sh` there).
+    fn checked(name: &str) -> Cert {
+        let pem = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/gsi/checks")
+                .join(name),
+        )
+        .expect(name);
+        let (_, der) = x509_cert::der::pem::decode_vec(&pem).expect("pem");
+        Cert::from_der(der).expect("cert")
+    }
+
+    /// A directory of authorities: each file of `tests/data/gsi/checks`
+    /// under its name there.
+    fn authorities_of(files: &[(&str, &str)]) -> (TempDir, Authorities) {
+        let dir = TempDir::new(
+            &files
+                .iter()
+                .map(|(_, to)| *to)
+                .collect::<Vec<_>>()
+                .join("+"),
+        );
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/checks");
+        for (name, to) in files {
+            std::fs::copy(from.join(name), dir.0.join(to)).expect("copy");
+        }
+        let authorities = Authorities { dir: dir.0.clone() };
+        (dir, authorities)
+    }
+
+    /// What checking `leaf` against `files` at `now` says: `ok`, or the
+    /// error, its directory written `DIR`.
+    fn verdict(leaf: &str, files: &[(&str, &str)], now: Duration) -> String {
+        let (dir, authorities) = authorities_of(files);
+        match authorities.verify(&checked(leaf), now) {
+            Ok(_) => "ok".to_owned(),
+            Err(e) => e.to_string().replace(&dir.0.display().to_string(), "DIR"),
+        }
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one case per line of a table")]
+    fn server_chains_are_checked_up_to_a_root() {
+        const ROOT: (&str, &str) = ("root.pem", "9f4ae3c8.0");
+        let at = now();
+        let cases: Vec<(&str, String)> = vec![
+            ("leaf", verdict("leaf.pem", &[ROOT], at)),
+            ("SHA-1", verdict("sha1.pem", &[ROOT], at)),
+            ("EC leaf", verdict("ec.pem", &[ROOT], at)),
+            (
+                "1024-bit authority",
+                verdict("weak-leaf.pem", &[("weak-root.pem", "3ba3632a.0")], at),
+            ),
+            (
+                "intermediate",
+                verdict("sub-leaf.pem", &[ROOT, ("sub.pem", "02e8d53e.0")], at),
+            ),
+            (
+                "intermediate not yet valid",
+                verdict(
+                    "sub-leaf.pem",
+                    &[ROOT, ("sub.pem", "02e8d53e.0")],
+                    Duration::from_secs(1_796_723_204),
+                ),
+            ),
+            (
+                "root expired",
+                verdict("leaf.pem", &[ROOT], Duration::from_secs(2_200_000_000)),
+            ),
+            (
+                "eight intermediates",
+                verdict(
+                    "deep-leaf.pem",
+                    &[
+                        ROOT,
+                        ("deep1.pem", "d6afc5a0.0"),
+                        ("deep2.pem", "949cced2.0"),
+                        ("deep3.pem", "7dd931b7.0"),
+                        ("deep4.pem", "e402466f.0"),
+                        ("deep5.pem", "16e2e63c.0"),
+                        ("deep6.pem", "5aa12664.0"),
+                        ("deep7.pem", "859e4be0.0"),
+                        ("deep8.pem", "eb117a0d.0"),
+                    ],
+                    at,
+                ),
+            ),
+            (
+                "another key of the root's name first",
+                verdict(
+                    "leaf.pem",
+                    &[("rogue.pem", "9f4ae3c8.0"), ("root.pem", "9f4ae3c8.1")],
+                    at,
+                ),
+            ),
+            (
+                "another key of the root's name only",
+                verdict("leaf.pem", &[("rogue.pem", "9f4ae3c8.0")], at),
+            ),
+            (
+                "an EC authority of the root's name first",
+                verdict(
+                    "leaf.pem",
+                    &[("ec-root.pem", "9f4ae3c8.0"), ("root.pem", "9f4ae3c8.1")],
+                    at,
+                ),
+            ),
+            (
+                "an EC authority only",
+                verdict("leaf.pem", &[("ec-root.pem", "9f4ae3c8.0")], at),
+            ),
+        ];
+        let expected: Vec<(&str, String)> = vec![
+            ("leaf", "ok".to_owned()),
+            (
+                "SHA-1",
+                "the signature of C=CH, O=rhizoid real, CN=localhost uses RSA with SHA-1, \
+                 which is no longer trusted; RSA with SHA-256, SHA-384 or SHA-512 is"
+                    .to_owned(),
+            ),
+            (
+                "EC leaf",
+                "the key of C=CH, O=rhizoid real, CN=localhost is not an RSA key that can \
+                 be used (unknown/unsupported algorithm OID: 1.2.840.10045.2.1)"
+                    .to_owned(),
+            ),
+            (
+                "1024-bit authority",
+                "the authority in DIR (C=CH, O=rhizoid real, CN=rhizoid weak CA) has a \
+                 1024-bit RSA key; at least 2048 bits are trusted"
+                    .to_owned(),
+            ),
+            ("intermediate", "ok".to_owned()),
+            (
+                "intermediate not yet valid",
+                "the authority in DIR (C=CH, O=rhizoid real, CN=rhizoid real sub CA) is \
+                 valid from 2026-12-08T09:51:59Z only: install the grid's authorities \
+                 (IGTF) in DIR, or name another directory with \
+                 XrootdOptions::x509_cert_dir"
+                    .to_owned(),
+            ),
+            (
+                "root expired",
+                "the authority in DIR (C=CH, O=rhizoid real, CN=rhizoid real CA) expired \
+                 on 2036-12-05T09:41:40Z: install the grid's authorities (IGTF) in DIR, \
+                 or name another directory with XrootdOptions::x509_cert_dir"
+                    .to_owned(),
+            ),
+            (
+                "eight intermediates",
+                "the certificate of C=CH, O=rhizoid real, CN=localhost is more than 8 \
+                 authorities from a root"
+                    .to_owned(),
+            ),
+            ("another key of the root's name first", "ok".to_owned()),
+            (
+                "another key of the root's name only",
+                "the signature of C=CH, O=rhizoid real, CN=localhost does not check with \
+                 the key of C=CH, O=rhizoid real, CN=rhizoid real CA in DIR"
+                    .to_owned(),
+            ),
+            ("an EC authority of the root's name first", "ok".to_owned()),
+            (
+                "an EC authority only",
+                "the key of C=CH, O=rhizoid real, CN=rhizoid real CA is not an RSA key \
+                 that can be used (unknown/unsupported algorithm OID: 1.2.840.10045.2.1)"
+                    .to_owned(),
+            ),
+        ];
+        assert_eq!(cases, expected);
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one case per line of a table")]
+    fn revocation_lists_are_checked() {
+        const ROOT: (&str, &str) = ("root.pem", "9f4ae3c8.0");
+        let at = now();
+        let list = |name: &'static str| [ROOT, (name, "9f4ae3c8.r0")];
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "none revoked",
+                verdict("leaf.pem", &list("crl-none.pem"), at),
+            ),
+            (
+                "none revoked, DER",
+                verdict("leaf.pem", &list("crl-none.der"), at),
+            ),
+            ("revoked", verdict("leaf.pem", &list("crl-leaf.pem"), at)),
+            (
+                "revoked, DER",
+                verdict("leaf.pem", &list("crl-leaf.der"), at),
+            ),
+            (
+                "out of date",
+                verdict("leaf.pem", &list("crl-expired.pem"), at),
+            ),
+            ("delta", verdict("leaf.pem", &list("crl-delta.pem"), at)),
+            (
+                "another key's",
+                verdict("leaf.pem", &list("crl-rogue.pem"), at),
+            ),
+            (
+                "the intermediate revoked",
+                verdict(
+                    "sub-leaf.pem",
+                    &[
+                        ROOT,
+                        ("sub.pem", "02e8d53e.0"),
+                        ("crl-sub.pem", "9f4ae3c8.r0"),
+                    ],
+                    at,
+                ),
+            ),
+            (
+                "each key of the name its own list",
+                verdict(
+                    "leaf.pem",
+                    &[
+                        ("rogue.pem", "9f4ae3c8.0"),
+                        ("root.pem", "9f4ae3c8.1"),
+                        ("crl-rogue.pem", "9f4ae3c8.r0"),
+                        ("crl-leaf.pem", "9f4ae3c8.r1"),
+                    ],
+                    at,
+                ),
+            ),
+            (
+                "an authority that may not sign lists",
+                verdict(
+                    "nocrl-leaf.pem",
+                    &[
+                        ("nocrl-root.pem", "c8a29e52.0"),
+                        ("crl-nocrl.pem", "c8a29e52.r0"),
+                    ],
+                    at,
+                ),
+            ),
+            (
+                "not a list",
+                verdict("leaf.pem", &[ROOT, ("leaf.pem", "9f4ae3c8.r0")], at),
+            ),
+        ];
+        let expected: Vec<(&str, String)> = vec![
+            ("none revoked", "ok".to_owned()),
+            ("none revoked, DER", "ok".to_owned()),
+            (
+                "revoked",
+                "the certificate of C=CH, O=rhizoid real, CN=localhost is revoked (the \
+                 revocation list DIR/9f4ae3c8.r0): it is not trusted"
+                    .to_owned(),
+            ),
+            (
+                "revoked, DER",
+                "the certificate of C=CH, O=rhizoid real, CN=localhost is revoked (the \
+                 revocation list DIR/9f4ae3c8.r0): it is not trusted"
+                    .to_owned(),
+            ),
+            (
+                "out of date",
+                "the revocation list DIR/9f4ae3c8.r0 is out of date (its next update was \
+                 due on 2026-12-08T10:51:59Z): refresh it (fetch-crl)"
+                    .to_owned(),
+            ),
+            (
+                "delta",
+                "the revocation list DIR/9f4ae3c8.r0 is a delta list, which is not \
+                 supported: install the complete list (fetch-crl)"
+                    .to_owned(),
+            ),
+            (
+                "another key's",
+                "the revocation list DIR/9f4ae3c8.r0 is not signed by C=CH, O=rhizoid \
+                 real, CN=rhizoid real CA: update it (fetch-crl), or remove it"
+                    .to_owned(),
+            ),
+            (
+                "the intermediate revoked",
+                "the certificate of C=CH, O=rhizoid real, CN=rhizoid real sub CA is \
+                 revoked (the revocation list DIR/9f4ae3c8.r0): it is not trusted"
+                    .to_owned(),
+            ),
+            (
+                "each key of the name its own list",
+                "the certificate of C=CH, O=rhizoid real, CN=localhost is revoked (the \
+                 revocation list DIR/9f4ae3c8.r1): it is not trusted"
+                    .to_owned(),
+            ),
+            (
+                "an authority that may not sign lists",
+                "the revocation list DIR/c8a29e52.r0 is signed by C=CH, O=rhizoid real, \
+                 CN=rhizoid no CRL CA, whose key may not sign revocation lists (its key \
+                 usage): install the grid's authorities (IGTF) in DIR, or name another \
+                 directory with XrootdOptions::x509_cert_dir"
+                    .to_owned(),
+            ),
+            (
+                "not a list",
+                "the revocation list DIR/9f4ae3c8.r0: no X509 CRL in it: update it \
+                 (fetch-crl), or remove it"
+                    .to_owned(),
+            ),
+        ];
+        assert_eq!(cases, expected);
+    }
+
+    #[test]
+    fn server_certificates_must_be_a_hosts() {
+        let host = |name: &str, host: &str| match check_host(&checked(name), host) {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e.to_string(),
+        };
+        let critical = |name: &str| match checked(name).check_critical("the server's certificate") {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e.to_string(),
+        };
+        let cases: Vec<(&str, String)> = vec![
+            ("by its name", host("leaf.pem", "localhost")),
+            (
+                "by its name, upper case, final dot",
+                host("leaf.pem", "LOCALHOST."),
+            ),
+            ("another name", host("leaf.pem", "127.0.0.1")),
+            ("by its address", host("ip.pem", "127.0.0.1")),
+            (
+                "not by the address's common name",
+                host("ip.pem", "localhost"),
+            ),
+            ("for clients only", host("client.pem", "localhost")),
+            ("may not sign", host("encipher.pem", "localhost")),
+            ("no unknown critical extension", critical("leaf.pem")),
+            ("an unknown critical extension", critical("critical.pem")),
+        ];
+        let expected: Vec<(&str, String)> = vec![
+            ("by its name", "ok".to_owned()),
+            ("by its name, upper case, final dot", "ok".to_owned()),
+            (
+                "another name",
+                "the server's certificate (C=CH, O=rhizoid real, CN=localhost) is not for \
+                 127.0.0.1: it names localhost; open the file by a name the certificate \
+                 holds"
+                    .to_owned(),
+            ),
+            ("by its address", "ok".to_owned()),
+            (
+                "not by the address's common name",
+                "the server's certificate (C=CH, O=rhizoid real, CN=127.0.0.1 server) is \
+                 not for localhost: it names 127.0.0.1; open the file by a name the \
+                 certificate holds"
+                    .to_owned(),
+            ),
+            (
+                "for clients only",
+                "the server's certificate (C=CH, O=rhizoid real, CN=localhost) is not a \
+                 server's: its extended key usage has no serverAuth"
+                    .to_owned(),
+            ),
+            (
+                "may not sign",
+                "the server's certificate (C=CH, O=rhizoid real, CN=localhost) may not \
+                 sign (its key usage has no digitalSignature)"
+                    .to_owned(),
+            ),
+            ("no unknown critical extension", "ok".to_owned()),
+            (
+                "an unknown critical extension",
+                "the server's certificate (C=CH, O=rhizoid real, CN=localhost) has a \
+                 critical extension that is not understood here (1.2.3.4): it is not \
+                 trusted"
+                    .to_owned(),
+            ),
+        ];
+        assert_eq!(cases, expected);
     }
 
     #[test]
@@ -1878,8 +3128,25 @@ RdhBHBMcNQ59OBKeCQIDAQAB
         let offer = DhOffer::parse(&text).expect("offer");
         let exponent: Vec<u8> = (101..=164).collect();
         let agreement = agree(&offer, true, &exponent).expect("agree");
-        let key = to_hex(&agreement.key);
+        let key = to_hex(agreement.key.as_ref());
         assert_eq!(key, "827c6e858d13d236803ddfc8988f36ae");
+        // A secret whose first byte is zero (Python's `pow`, the exponent's
+        // last byte 27): `ssl` keeps it, `sslnopad` (BN_bn2bin) drops it.
+        let mut zero_led = exponent.clone();
+        if let Some(last) = zero_led.last_mut() {
+            *last = 27;
+        }
+        let padded = agree(&offer, true, &zero_led).expect("padded");
+        assert_eq!(
+            to_hex(padded.key.as_ref()),
+            "005d6b792bdcf094dc565cf54348bee0"
+        );
+        let unpadded = agree(&offer, false, &zero_led).expect("not padded");
+        assert_eq!(
+            to_hex(unpadded.key.as_ref()),
+            "5d6b792bdcf094dc565cf54348bee0a4"
+        );
+        assert_eq!(padded.text, unpadded.text);
         let mut expected = DH_PARAMS.as_bytes().to_vec();
         expected.extend_from_slice(b"---BPUB---");
         expected.extend_from_slice(CLIENT_PUBLIC.as_bytes());
@@ -1903,7 +3170,7 @@ RdhBHBMcNQ59OBKeCQIDAQAB
         let e = DhOffer::parse(small.as_bytes()).err().expect("small");
         assert_eq!(
             e.to_string(),
-            "the server's Diffie-Hellman group has a 8-bit prime; 2048 to 8192 bits are accepted"
+            "the server's Diffie-Hellman group has a 4-bit prime; 2048 to 8192 bits are accepted"
         );
 
         // Bytes around the parameters are not sent back (they would be

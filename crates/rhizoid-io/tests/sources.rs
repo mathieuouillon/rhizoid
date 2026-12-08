@@ -392,7 +392,7 @@ fn a_put_that_is_refused_is_an_error() {
     };
 
     let err = writer("readonly/f.root").finish().expect_err("forbidden");
-    assert_eq!(err.kind(), rhizoid_io::ErrorKind::Io, "{err}");
+    assert_eq!(err.kind(), rhizoid_io::ErrorKind::PermissionDenied, "{err}");
     assert!(err.to_string().contains("403"), "{err}");
     let err = writer("nowhere/f.root").finish().expect_err("conflict");
     assert!(err.to_string().contains("409"), "{err}");

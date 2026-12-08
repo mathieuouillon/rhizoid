@@ -40,8 +40,14 @@ sha1 = { version = "0.11", optional = true, default-features = false, features =
 sha2 = { version = "0.11", optional = true, default-features = false, features = ["oid"] }
 aes = { version = "0.9", optional = true }
 cbc = { version = "0.2", optional = true, features = ["alloc", "block-padding"] }
-crypto-bigint = { version = "0.7", optional = true, default-features = false, features = ["alloc"] }
+crypto-bigint = { version = "0.7", optional = true, default-features = false, features = ["alloc", "zeroize"] }
 getrandom = { version = "0.4", optional = true, features = ["sys_rng"] }
+zeroize = { version = "1.8", optional = true, default-features = false, features = ["alloc"] }
+
+# The effective user id, which names the grid's default token and proxy
+# files (`XrootdOptions::from_env`), without unsafe code.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", optional = true, default-features = false, features = ["std", "process"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reqwest = { workspace = true, optional = true }
@@ -64,8 +70,9 @@ rayon = ["dep:rayon"]
 ## with `async`, `io::AsyncHttpSource` (also in the browser, through `fetch`).
 http = ["dep:reqwest"]
 ## Remote files over XRootD (`root://`): `io::XrootdSource`, pure Rust over
-## TCP, no new dependency; with `async`, `io::AsyncXrootdSource`.
-xrootd = []
+## TCP; with `async`, `io::AsyncXrootdSource`. On Unix, rustix gives the
+## user's id for `XrootdOptions::from_env`.
+xrootd = ["dep:rustix"]
 ## XRootD over TLS (`roots://`, and servers that require it) and token
 ## login (`ztn`, which needs TLS): rustls, with the platform's certificates
 ## unless you give others.
@@ -84,6 +91,7 @@ xrootd-gsi = [
     "dep:cbc",
     "dep:crypto-bigint",
     "dep:getrandom",
+    "dep:zeroize",
 ]
 ## Remote files over dCache's own protocol (`dcap://`): `io::DcapSource`,
 ## pure Rust over TCP, no new dependency; without authentication.

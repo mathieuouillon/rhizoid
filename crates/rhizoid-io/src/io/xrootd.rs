@@ -49,7 +49,11 @@ const MAX_REQUEST: u64 = 16 << 20;
 /// The most `kXR_wait`s honoured for one request.
 pub(super) const MAX_WAITS: u32 = 10;
 
-/// How an XRootD source connects, waits and retries.
+/// How an XRootD source connects, waits, retries and logs in.
+///
+/// The default reads nothing of the environment: no token, no proxy, the
+/// operating system's authorities for TLS. [`XrootdOptions::from_env`]
+/// starts from what XRootD's own client would find.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XrootdOptions {
     pub(super) retries: u32,
@@ -60,15 +64,15 @@ pub struct XrootdOptions {
     pub(super) token: Option<String>,
     #[cfg(feature = "xrootd-tls")]
     pub(super) tls: Option<super::xrootd_tls::TlsConfig>,
+    #[cfg(any(feature = "xrootd-tls", feature = "xrootd-gsi"))]
+    pub(super) x509_cert_dir: Option<std::path::PathBuf>,
     #[cfg(feature = "xrootd-gsi")]
     pub(super) x509_proxy: Option<std::path::PathBuf>,
-    #[cfg(feature = "xrootd-gsi")]
-    pub(super) x509_cert_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for XrootdOptions {
     /// 3 retries from 100 ms, a 60 s timeout, 16 redirects, 8 requests in
-    /// flight per read.
+    /// flight per read; no credentials.
     fn default() -> Self {
         Self {
             retries: 3,
@@ -79,15 +83,82 @@ impl Default for XrootdOptions {
             token: None,
             #[cfg(feature = "xrootd-tls")]
             tls: None,
+            #[cfg(any(feature = "xrootd-tls", feature = "xrootd-gsi"))]
+            x509_cert_dir: None,
             #[cfg(feature = "xrootd-gsi")]
             x509_proxy: None,
-            #[cfg(feature = "xrootd-gsi")]
-            x509_cert_dir: None,
         }
     }
 }
 
 impl XrootdOptions {
+    /// The default options, with the credentials XRootD's own client
+    /// would find, looked for now and only here:
+    ///
+    /// - a bearer token: `BEARER_TOKEN`, the file `BEARER_TOKEN_FILE`
+    ///   names, then `bt_u<uid>` in `XDG_RUNTIME_DIR` and in `/tmp`;
+    /// - the grid's authorities (with `xrootd-tls` or `xrootd-gsi`):
+    ///   `XrdSecGSICADIR`, `X509_CERT_DIR`, then
+    ///   `/etc/grid-security/certificates` if it is there;
+    /// - a bundle of authorities for TLS (with `xrootd-tls`):
+    ///   `X509_CERT_FILE`;
+    /// - the X.509 proxy (with `xrootd-gsi`): `XrdSecGSIUSERPROXY`,
+    ///   `X509_USER_PROXY`, then `/tmp/x509up_u<uid>` if it is there and is
+    ///   not a link.
+    ///
+    /// `<uid>` is the user's effective id (on Unix; elsewhere the default
+    /// files are not looked for). A token file must be the user's own and
+    /// readable by no one else.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if a variable names a file or a directory that is not
+    /// there, `InvalidInput` if it names a file where a directory is
+    /// meant; those of reading a token file (`PermissionDenied` if others
+    /// can read it, or it is not the user's) or the bundle of authorities;
+    /// `PermissionDenied` if the default proxy is a link.
+    pub fn from_env() -> io::Result<Self> {
+        Self::default().with_env(
+            &|name| std::env::var_os(name),
+            super::xrootd_env::effective_uid(),
+        )
+    }
+
+    /// These options, with what [`from_env`](Self::from_env) finds with
+    /// `var` for the variables and `uid` for the user.
+    pub(super) fn with_env(
+        mut self,
+        var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+        uid: Option<u32>,
+    ) -> io::Result<Self> {
+        let found = super::xrootd_env::lookup(var, uid)?;
+        if found.token.is_some() {
+            self.token = found.token;
+        }
+        #[cfg(any(feature = "xrootd-tls", feature = "xrootd-gsi"))]
+        if found.cert_dir.is_some() {
+            self.x509_cert_dir = found.cert_dir;
+        }
+        #[cfg(feature = "xrootd-tls")]
+        if let Some(file) = found.cert_file {
+            let config = super::xrootd_tls::TlsConfig::from_pem_file(&file).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "the bundle of authorities {} (X509_CERT_FILE): {e}",
+                        file.display()
+                    ),
+                )
+            })?;
+            self.tls = Some(config);
+        }
+        #[cfg(feature = "xrootd-gsi")]
+        if found.proxy.is_some() {
+            self.x509_proxy = found.proxy;
+        }
+        Ok(self)
+    }
+
     /// Retries after a transient failure. The default is 3.
     #[must_use]
     pub fn retries(mut self, n: u32) -> Self {
@@ -127,18 +198,19 @@ impl XrootdOptions {
     }
 
     /// The bearer token to log in with where a server asks for one (the
-    /// `ztn` protocol, which goes over TLS: feature `xrootd-tls`). The
-    /// default is to look where XRootD's own client does: `BEARER_TOKEN`,
-    /// the file `BEARER_TOKEN_FILE` names, then `bt_u<uid>` in
-    /// `XDG_RUNTIME_DIR` and in `/tmp`.
+    /// `ztn` protocol, which goes over TLS: feature `xrootd-tls`). None by
+    /// default; [`from_env`](Self::from_env) finds the one XRootD's client
+    /// would.
     #[must_use]
     pub fn token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
     }
 
-    /// How TLS is set up: the certificates trusted, above all. The default
-    /// is the operating system's ([`TlsConfig::platform`]).
+    /// How TLS is set up: the certificates trusted, above all. It comes
+    /// before [`x509_cert_dir`](Self::x509_cert_dir) for TLS. The default
+    /// is the grid's authorities when a directory of them is given, the
+    /// operating system's ([`TlsConfig::platform`]) otherwise.
     ///
     /// [`TlsConfig::platform`]: super::TlsConfig::platform
     #[cfg(feature = "xrootd-tls")]
@@ -148,110 +220,40 @@ impl XrootdOptions {
         self
     }
 
+    /// The directory of the grid's authorities, as grid sites install them
+    /// (`/etc/grid-security/certificates`): certificates as `<hash>.0`,
+    /// revocation lists as `<hash>.r0`. They are trusted for a GSI
+    /// server's certificate (feature `xrootd-gsi`), and for TLS (feature
+    /// `xrootd-tls`) unless [`tls`](Self::tls) is given. None by default;
+    /// [`from_env`](Self::from_env) finds the one XRootD's client would.
+    #[cfg(any(feature = "xrootd-tls", feature = "xrootd-gsi"))]
+    #[must_use]
+    pub fn x509_cert_dir(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.x509_cert_dir = Some(path.into());
+        self
+    }
+
     /// The X.509 proxy to log in with where a server asks for GSI (feature
     /// `xrootd-gsi`): a file of certificates and a key in PEM, as
-    /// `voms-proxy-init` writes it, readable by its owner only. The default
-    /// is to look where XRootD's own client does: the file
-    /// `XrdSecGSIUSERPROXY` or else `X509_USER_PROXY` names (an error when
-    /// it is not there), else `/tmp/x509up_u<uid>`.
+    /// `voms-proxy-init` writes it, the user's own and readable by no one
+    /// else. None by default; [`from_env`](Self::from_env) finds the one
+    /// XRootD's client would.
     #[cfg(feature = "xrootd-gsi")]
     #[must_use]
     pub fn x509_proxy(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.x509_proxy = Some(path.into());
         self
     }
-
-    /// The directory of the authorities trusted to sign a GSI server's
-    /// certificate (feature `xrootd-gsi`), with their revocation lists, as
-    /// grid sites install them: `<hash>.0`, `<hash>.r0`. The default is
-    /// what `XrdSecGSICADIR` or `X509_CERT_DIR` names, else
-    /// `/etc/grid-security/certificates`.
-    #[cfg(feature = "xrootd-gsi")]
-    #[must_use]
-    pub fn x509_cert_dir(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.x509_cert_dir = Some(path.into());
-        self
-    }
 }
 
-/// The bearer token to log in with: the one given, or the one found where
-/// XRootD's client looks (`XrdSecProtocolztn`), in its order.
-fn find_token(options: &XrootdOptions) -> io::Result<Option<String>> {
-    if let Some(token) = &options.token {
-        return Ok(Some(token.trim().to_owned()).filter(|t| !t.is_empty()));
-    }
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    if let Some(token) = env("BEARER_TOKEN") {
-        return Ok(Some(token.trim().to_owned()));
-    }
-    let mut files = Vec::new();
-    if let Some(path) = env("BEARER_TOKEN_FILE") {
-        files.push(std::path::PathBuf::from(path));
-    }
-    if let Some(uid) = user_id() {
-        if let Some(dir) = env("XDG_RUNTIME_DIR") {
-            files.push(std::path::Path::new(&dir).join(format!("bt_u{uid}")));
-        }
-        files.push(std::path::PathBuf::from(format!("/tmp/bt_u{uid}")));
-    }
-    for path in files {
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                return Err(io::Error::new(
-                    e.kind(),
-                    format!("the token file {}: {e}", path.display()),
-                ));
-            }
-        };
-        if !private(&path) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "the token file {} can be read by others: it is not used",
-                    path.display()
-                ),
-            ));
-        }
-        if !text.trim().is_empty() {
-            return Ok(Some(text.trim().to_owned()));
-        }
-    }
-    Ok(None)
-}
-
-/// The user's id, as the owner of the directories that are the user's own:
-/// what names the token files XRootD's client looks for.
-#[cfg(unix)]
-pub(super) fn user_id() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt as _;
-    ["XDG_RUNTIME_DIR", "HOME"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .find_map(|dir| std::fs::metadata(dir).ok())
-        .map(|m| m.uid())
-}
-
-#[cfg(not(unix))]
-pub(super) fn user_id() -> Option<u32> {
-    None
-}
-
-/// Whether only its owner can read a token file, as XRootD requires.
-#[cfg(unix)]
-pub(super) fn private(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    // Nothing for the group, nothing for the others.
-    std::fs::metadata(path).is_ok_and(|m| {
-        let mode = m.permissions().mode();
-        [0o070, 0o007].iter().all(|bits| mode & bits == 0)
-    })
-}
-
-#[cfg(not(unix))]
-pub(super) fn private(_: &std::path::Path) -> bool {
-    true
+/// The bearer token to log in with, if one is given.
+fn given_token(options: &XrootdOptions) -> Option<String> {
+    options
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
 }
 
 /// Why an attempt failed.
@@ -749,9 +751,14 @@ fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connect
         proto::Tls::Now => {
             #[cfg(feature = "xrootd-tls")]
             {
-                let config = match &options.tls {
-                    Some(config) => config.clone(),
-                    None => super::xrootd_tls::TlsConfig::from_env().map_err(Failure::Fatal)?,
+                let config = match (&options.tls, &options.x509_cert_dir) {
+                    (Some(config), _) => config.clone(),
+                    (None, Some(dir)) => {
+                        super::xrootd_tls::TlsConfig::from_grid_dir(dir).map_err(Failure::Fatal)?
+                    }
+                    (None, None) => {
+                        super::xrootd_tls::TlsConfig::platform().map_err(Failure::Fatal)?
+                    }
                 };
                 // A certificate that does not check will not on a retry.
                 Connection::start_tls(stream, &url.host, &config).map_err(|e| {
@@ -844,9 +851,9 @@ enum Login {
     NeedsTls,
 }
 
-/// Logs in, authenticating when the server asks for it: with a bearer
-/// token (`ztn`) where there is one and the connection is encrypted, else
-/// with an X.509 proxy (`gsi`) where there is one, else with `unix`.
+/// Logs in, authenticating when the server asks for it, in this order
+/// whatever the server's: with the bearer token given (`ztn`, over TLS),
+/// else with the X.509 proxy given (`gsi`), else with `unix`.
 fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login, Failure> {
     let user = url.user.as_deref().unwrap_or("rhizoid");
     let pid = std::process::id();
@@ -863,7 +870,7 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
     };
     if offer("ztn").is_some()
         && cfg!(feature = "xrootd-tls")
-        && let Some(token) = find_token(options).map_err(Failure::Fatal)?
+        && let Some(token) = given_token(options)
     {
         if !conn.is_tls() {
             return Ok(Login::NeedsTls);
@@ -875,42 +882,30 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
             .map(|_| Login::Done);
     }
     #[cfg(feature = "xrootd-gsi")]
-    let mut no_proxy = Vec::new();
-    #[cfg(feature = "xrootd-gsi")]
-    if let Some(params) = offer("gsi") {
-        let found = super::xrootd_gsi::find_proxy(options.x509_proxy.as_deref()).map_err(|e| {
-            Failure::Fatal(io::Error::new(
-                e.kind(),
-                format!("GSI login to {}: {e}", url.endpoint()),
-            ))
-        })?;
-        match found {
-            Ok(proxy) => {
-                return login_gsi(conn, url, options, params, &proxy).map(|()| Login::Done);
-            }
-            Err(looked) => no_proxy = looked,
-        }
+    if let Some(params) = offer("gsi")
+        && let Some(proxy) = &options.x509_proxy
+    {
+        return login_gsi(conn, url, options, params, proxy).map(|()| Login::Done);
     }
     if offer("unix").is_none() {
         let mut hints = Vec::new();
         if offer("ztn").is_some() {
             hints.push(if cfg!(feature = "xrootd-tls") {
-                "no bearer token was found for ztn (XrootdOptions::token, BEARER_TOKEN)".to_owned()
+                "no bearer token was given for ztn: name it with XrootdOptions::token, or start \
+                 from XrootdOptions::from_env()"
+                    .to_owned()
             } else {
                 "ztn (bearer tokens) needs rhizoid-io's `xrootd-tls` feature".to_owned()
             });
         }
         if offer("gsi").is_some() {
             #[cfg(feature = "xrootd-gsi")]
-            hints.push(format!(
-                "no X.509 proxy was found for gsi{}: make one with voms-proxy-init or \
-                 grid-proxy-init, or name it with XrootdOptions::x509_proxy",
-                if no_proxy.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (looked at {})", no_proxy.join(", "))
-                }
-            ));
+            hints.push(
+                "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy, or \
+                 start from XrootdOptions::from_env() (make one with voms-proxy-init or \
+                 grid-proxy-init)"
+                    .to_owned(),
+            );
             #[cfg(not(feature = "xrootd-gsi"))]
             hints.push("gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature".to_owned());
         }
@@ -986,7 +981,7 @@ fn login_gsi(
     params: &str,
     proxy: &std::path::Path,
 ) -> Result<(), Failure> {
-    use super::xrootd_gsi::{Handshake, Offer, Proxy, find_authorities};
+    use super::xrootd_gsi::{Handshake, Offer, Proxy, authorities};
     let context = |e: io::Error| {
         Failure::Fatal(io::Error::new(
             e.kind(),
@@ -998,7 +993,7 @@ fn login_gsi(
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
     let proxy = Proxy::load(proxy, now).map_err(context)?;
-    let authorities = find_authorities(options.x509_cert_dir.as_deref()).map_err(context)?;
+    let authorities = authorities(options.x509_cert_dir.as_deref()).map_err(context)?;
     let (handshake, first) =
         Handshake::start(&url.host, url.user.as_deref(), offer, proxy, authorities)
             .map_err(context)?;

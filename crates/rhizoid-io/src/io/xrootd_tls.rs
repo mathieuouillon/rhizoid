@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use std::path::Path;
 
+use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
 
 /// How TLS is set up for XRootD: the certificates trusted, the protocol
@@ -69,7 +70,8 @@ impl TlsConfig {
     }
 
     /// As [`from_pem`](Self::from_pem), from a file: a bundle of
-    /// authorities, such as `X509_CERT_FILE` names.
+    /// authorities, such as `X509_CERT_FILE` names (which
+    /// [`XrootdOptions::from_env`](super::XrootdOptions::from_env) reads).
     ///
     /// # Errors
     ///
@@ -78,29 +80,61 @@ impl TlsConfig {
         Self::from_pem(&std::fs::read(path)?)
     }
 
-    /// Trusts the authorities found in a directory of certificates, one
-    /// to a file, as grid sites install them
-    /// (`/etc/grid-security/certificates`, or what `X509_CERT_DIR` names):
-    /// the files named `*.pem` and `*.0` to `*.9`. Files that hold no
-    /// certificate are passed over. Revocation lists (`*.r0`) are not
-    /// read.
-    ///
-    /// # Errors
-    ///
-    /// Those of listing the directory; `InvalidData` if no file of it
-    /// holds a certificate.
-    pub fn from_ca_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
-        let dir = dir.as_ref();
+    /// Trusts the grid's authorities in `dir`, as grid sites install them
+    /// (`/etc/grid-security/certificates`): the certificates of the files
+    /// named `*.pem` and `*.0` to `*.9`, and the revocation lists of the
+    /// files `*.r0` to `*.r9` (PEM or DER), which are checked for each
+    /// certificate of the server's chain and must be up to date. What
+    /// [`XrootdOptions::x509_cert_dir`](super::XrootdOptions::x509_cert_dir)
+    /// sets up when no [`tls`](super::XrootdOptions::tls) is given.
+    pub(super) fn from_grid_dir(dir: &Path) -> io::Result<Self> {
         let mut roots = RootCertStore::empty();
+        let mut crls = Vec::new();
         let mut added = 0;
-        for entry in std::fs::read_dir(dir)? {
+        let listing = std::fs::read_dir(dir).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "the directory of trusted authorities {}: {e}",
+                    dir.display()
+                ),
+            )
+        })?;
+        for entry in listing {
             let path = entry?.path();
             let extension = path
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or_default();
-            let hashed = extension.len() == 1 && extension.bytes().all(|b| b.is_ascii_digit());
-            if !(hashed || extension == "pem") {
+            let digit = |s: &str| s.len() == 1 && s.bytes().all(|b| b.is_ascii_digit());
+            if let Some(n) = extension.strip_prefix('r')
+                && digit(n)
+            {
+                let bytes = std::fs::read(&path).map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!("the revocation list {}: {e}", path.display()),
+                    )
+                })?;
+                if bytes.starts_with(b"-----") {
+                    for crl in CertificateRevocationListDer::pem_slice_iter(&bytes) {
+                        crls.push(crl.map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!(
+                                    "the revocation list {} is not PEM that can be read: update \
+                                     it (fetch-crl), or remove it",
+                                    path.display()
+                                ),
+                            )
+                        })?);
+                    }
+                } else {
+                    crls.push(CertificateRevocationListDer::from(bytes));
+                }
+                continue;
+            }
+            if !(digit(extension) || extension == "pem") {
                 continue;
             }
             // A link to nothing, a key, a signing policy: not what the
@@ -112,31 +146,39 @@ impl TlsConfig {
         if added == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("no certificate in {}", dir.display()),
+                format!(
+                    "no certificate in the directory of trusted authorities {}: install the \
+                     grid's (IGTF) there, or name another with XrootdOptions::x509_cert_dir",
+                    dir.display()
+                ),
             ));
         }
-        Self::trusting(roots)
-    }
-
-    /// What a `roots://` URL is opened with when no configuration is
-    /// given: the authorities XRootD's own client is told to trust, by
-    /// `X509_CERT_FILE` (a bundle) or `X509_CERT_DIR` (a directory), if
-    /// either is set; the operating system's otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`from_pem_file`](Self::from_pem_file),
-    /// [`from_ca_dir`](Self::from_ca_dir) or [`platform`](Self::platform),
-    /// whichever applies.
-    pub fn from_env() -> io::Result<Self> {
-        let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-        if let Some(file) = set("X509_CERT_FILE") {
-            Self::from_pem_file(file)
-        } else if let Some(dir) = set("X509_CERT_DIR") {
-            Self::from_ca_dir(dir)
-        } else {
-            Self::platform()
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut verifier =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider));
+        if !crls.is_empty() {
+            verifier = verifier
+                .with_crls(crls)
+                .allow_unknown_revocation_status()
+                .enforce_revocation_expiration();
         }
+        let verifier = verifier.build().map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the authorities of {} cannot be used for TLS: {e} (a revocation list of \
+                     version 1, without extensions, is not read for TLS): update them \
+                     (fetch-crl), or give TLS its own with XrootdOptions::tls",
+                    dir.display()
+                ),
+            )
+        })?;
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_webpki_verifier(verifier)
+            .with_no_client_auth();
+        Ok(Self::new(config))
     }
 
     /// A configuration that trusts `roots`.
@@ -178,6 +220,12 @@ impl PartialEq for TlsConfig {
 }
 
 impl Eq for TlsConfig {}
+
+// A configuration is not changed once made; what rustls keeps in it that
+// changes (the session cache) is behind its own lock. So options that hold
+// one stay safe to unwind through, as `ReadOptions` are.
+impl std::panic::UnwindSafe for TlsConfig {}
+impl std::panic::RefUnwindSafe for TlsConfig {}
 
 fn tls_error(e: &rustls::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("TLS: {e}"))

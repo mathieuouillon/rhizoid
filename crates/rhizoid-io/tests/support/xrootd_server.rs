@@ -421,12 +421,12 @@ fn serve(
                     }
                     Auth::Gsi => {
                         #[cfg(feature = "xrootd-gsi")]
-                        let version = lock(&b.gsi).as_ref().map_or(10_700, |g| g.version);
+                        let gsi = lock(&b.gsi)
+                            .as_ref()
+                            .map_or_else(|| "gsi,v:10700,c:ssl".to_owned(), |g| g.offer());
                         #[cfg(not(feature = "xrootd-gsi"))]
-                        let version = 10_700;
-                        body.extend_from_slice(
-                            format!("&P=gsi,v:{version},c:ssl,ca:601068e3&P=unix\0").as_bytes(),
-                        );
+                        let gsi = "gsi,v:10700,c:ssl";
+                        body.extend_from_slice(format!("&P={gsi}&P=unix\0").as_bytes());
                     }
                 }
                 frame(sid, OK, &body)
@@ -456,27 +456,30 @@ fn serve(
             // `gsi`: two messages, as `gsi_server.rs` answers them.
             #[cfg(feature = "xrootd-gsi")]
             3000 if &params[12..] == b"gsi\0" => {
-                let server = lock(&b.gsi).clone().expect("a GSI server");
-                match gsi_state.take() {
-                    None => match super::gsi_server::certreq(&server, &data) {
+                let server = lock(&b.gsi).clone();
+                match (server, gsi_state.take()) {
+                    (None, _) => error(sid, 3030, "gsi is not configured on this server"),
+                    (Some(server), None) => match super::gsi_server::certreq(&server, &data) {
                         Ok((answer, state)) => {
                             gsi_state = Some(state);
                             frame(sid, AUTHMORE, &answer)
                         }
                         Err(e) => error(sid, 3030, &e),
                     },
-                    Some(state) => match super::gsi_server::cert(&server, &state, &data) {
-                        Ok(user) => {
-                            lock(&b.gsi_users).push(user);
-                            logged_in = true;
-                            frame(sid, OK, &[])
+                    (Some(server), Some(state)) => {
+                        match super::gsi_server::cert(&server, &state, &data) {
+                            Ok(user) => {
+                                lock(&b.gsi_users).push(user);
+                                logged_in = true;
+                                frame(sid, OK, &[])
+                            }
+                            Err(e) => error(sid, 3030, &e),
                         }
-                        Err(e) => error(sid, 3030, &e),
-                    },
+                    }
                 }
             }
+            3000 if &params[12..] != b"unix" => error(sid, 3030, "no such protocol"),
             3000 => {
-                assert_eq!(&params[12..], b"unix");
                 let ok = data.starts_with(b"unix\0") && data.ends_with(b"\0");
                 if ok {
                     let user = String::from_utf8_lossy(&data[5..data.len() - 1]).into_owned();

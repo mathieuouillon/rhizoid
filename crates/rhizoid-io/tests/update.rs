@@ -211,7 +211,7 @@ fn abort_removes_the_copy_and_says_when_it_cannot() {
     let w = options.update(&path).expect("open");
     std::fs::remove_file(&copy).expect("remove the copy");
     let e = w.abort().expect_err("no copy to remove");
-    assert_eq!(e.kind(), ErrorKind::Io);
+    assert_eq!(e.kind(), ErrorKind::NotFound);
     let gone = std::fs::remove_file(&copy).expect_err("no copy");
     assert_eq!(
         e.to_string(),

@@ -244,7 +244,7 @@ fn missing_names_are_told_with_those_there_are() {
     }
     let absent = f.dir.join("absent.root");
     let (kind, text) = message(File::open(&absent));
-    assert_eq!(kind, ErrorKind::Io);
+    assert_eq!(kind, ErrorKind::NotFound);
     assert!(text.contains("absent.root"), "{text}");
     let within = format!("{}:t", f.dir.join("f.root").display());
     let (kind, text) = message(File::open(&within));

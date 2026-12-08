@@ -57,8 +57,9 @@ When two rules disagree, the earlier one wins.
   types saying so.
 - **No global state.** No statics that change behavior, no thread-locals,
   no environment variables read by the library (the test suite may read
-  `RHIZOID_*`). Settings are arguments: `ReadLimits`, `Decoders`, options
-  structs.
+  `RHIZOID_*`), except by a call named for it that the caller makes
+  (`XrootdOptions::from_env`). Settings are arguments: `ReadLimits`,
+  `Decoders`, options structs.
 - **No silent fallback.** What is not read is reported, not skipped: an
   opaque value with its bytes, a diagnostic, or an error. A lossy
   conversion is a separate, named call, never a default.

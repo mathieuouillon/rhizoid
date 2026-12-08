@@ -27,7 +27,8 @@ pub enum ErrorKind {
     /// A read would take more than the [`ReadLimits`](crate::ReadLimits)
     /// allow, or what is written is larger than the format can hold.
     LimitExceeded,
-    /// No object at the requested path.
+    /// No object at the requested path, or no file or credential where
+    /// one was named.
     NotFound,
     /// A malformed object path.
     InvalidPath,
@@ -43,6 +44,9 @@ pub enum ErrorKind {
     InvalidInput,
     /// Something of that name is there already, or is being written.
     AlreadyExists,
+    /// Access refused: by a server, or to a credential that is not used
+    /// (a proxy others can read, a certificate that is not trusted).
+    PermissionDenied,
     /// An error raised by user code through [`Error::custom`].
     Other,
 }
@@ -66,6 +70,7 @@ impl ErrorKind {
             Self::TypeMismatch => "type mismatch",
             Self::InvalidInput => "invalid input",
             Self::AlreadyExists => "already exists",
+            Self::PermissionDenied => "permission denied",
             Self::Other => "error",
         }
     }
@@ -307,10 +312,14 @@ impl StdError for Error {
 impl From<std::io::Error> for Error {
     #[cold]
     fn from(e: std::io::Error) -> Self {
-        let kind = if e.kind() == std::io::ErrorKind::UnexpectedEof {
-            ErrorKind::UnexpectedEof
-        } else {
-            ErrorKind::Io
+        // The kinds a caller acts on keep their meaning.
+        let kind = match e.kind() {
+            std::io::ErrorKind::UnexpectedEof => ErrorKind::UnexpectedEof,
+            std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Unsupported => ErrorKind::Unsupported,
+            std::io::ErrorKind::InvalidInput => ErrorKind::InvalidInput,
+            _ => ErrorKind::Io,
         };
         Self::new(kind, e.to_string()).with_source(e)
     }

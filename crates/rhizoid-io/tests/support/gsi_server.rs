@@ -12,7 +12,7 @@
 #![allow(dead_code, reason = "each test file uses part of it")]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aes::cipher::block_padding::Pkcs7;
 use aes::cipher::{BlockModeDecrypt as _, KeyIvInit as _};
@@ -20,15 +20,15 @@ use crypto_bigint::modular::{BoxedMontyForm, BoxedMontyParams};
 use crypto_bigint::{BoxedUint, Odd};
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateRevocationListParams, CertifiedIssuer,
-    DistinguishedName, DnType, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
-    PKCS_RSA_SHA256, RevokedCertParams, SanType, SerialNumber,
+    CustomExtension, DistinguishedName, DnType, IsCa, Issuer, KeyIdMethod, KeyPair,
+    KeyUsagePurpose, PKCS_RSA_SHA256, RevokedCertParams, SanType, SerialNumber,
 };
 use rsa::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _, EncodePublicKey as _};
 use rsa::traits::PublicKeyParts as _;
 use rsa::{Pkcs1v15Sign, PrivateKey, PublicKey};
 use sha2::{Digest as _, Sha256};
 use x509_cert::Certificate;
-use x509_cert::der::{Decode as _, Encode as _};
+use x509_cert::der::Encode as _;
 
 /// The hash of the test authority's name, as `openssl x509 -hash` gives
 /// it for `/C=CH/O=rhizoid tests/CN=rhizoid test CA`.
@@ -117,14 +117,33 @@ pub(crate) enum Fault {
 }
 
 /// The server's half: its certificate and key, the authority it trusts
-/// for clients, its version and faults.
+/// for clients, its version, crypto module and faults; and what it was
+/// sent: each message's step and bucket types, the main buffer's after.
 #[derive(Debug)]
 pub(crate) struct GsiServer {
     cert_pem: String,
     key: PrivateKey,
     ca_key: PublicKey,
     pub(crate) version: i32,
+    /// `ssl`, or `sslnopad` (secrets without their leading zeros).
+    pub(crate) padded: bool,
     pub(crate) fault: Fault,
+    pub(crate) received: Mutex<Vec<(i32, Vec<u32>)>>,
+}
+
+impl GsiServer {
+    /// The server's offer, as `&P=` gives it.
+    pub(crate) fn offer(&self) -> String {
+        let module = if self.padded { "ssl" } else { "sslnopad" };
+        format!("gsi,v:{},c:{module},ca:{CA_HASH}", self.version)
+    }
+
+    fn record(&self, buffer: &Buffer) {
+        let kinds = buffer.buckets.iter().map(|(k, _)| *k).collect();
+        if let Ok(mut received) = self.received.lock() {
+            received.push((buffer.step, kinds));
+        }
+    }
 }
 
 /// What the test's client is given: the authorities' directory and the
@@ -149,7 +168,7 @@ impl Pki {
     /// An authority, a server certificate, a user certificate and a proxy
     /// of it, in a new directory named after `name`.
     pub(crate) fn new(name: &str, server_cert: ServerCert, proxy_expired: bool) -> Self {
-        Self::with(name, server_cert, proxy_expired, 10_700, Fault::None)
+        Self::with(name, server_cert, proxy_expired, 10_700, Fault::None, true)
     }
 
     pub(crate) fn with(
@@ -158,6 +177,7 @@ impl Pki {
         proxy_expired: bool,
         version: i32,
         fault: Fault,
+        padded: bool,
     ) -> Self {
         let dir = std::env::temp_dir().join(format!("rhizoid-gsi-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -196,6 +216,16 @@ impl Pki {
         // goes in under its object identifier.
         proxy_dn.push((DnType::CustomDnType(vec![2, 5, 4, 3]), "1234567890"));
         proxy.distinguished_name = dn(&proxy_dn);
+        // RFC 3820's ProxyCertInfo, critical: no path length, the policy
+        // `id-ppl-inheritAll`, as voms-proxy-init writes it.
+        let mut info = CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 5, 5, 7, 1, 14],
+            vec![
+                0x30, 0x0c, 0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x15, 0x01,
+            ],
+        );
+        info.set_criticality(true);
+        proxy.custom_extensions = vec![info];
         if proxy_expired {
             proxy.not_after = rcgen::date_time_ymd(2020, 1, 1);
         }
@@ -218,7 +248,9 @@ impl Pki {
             key: rsa_key("server"),
             ca_key,
             version,
+            padded,
             fault,
+            received: Mutex::new(Vec::new()),
         };
         Self {
             dir,
@@ -309,7 +341,7 @@ fn server_pem(
     if server_cert == ServerCert::Revoked {
         let crl = CertificateRevocationListParams {
             this_update: rcgen::date_time_ymd(2020, 1, 1),
-            next_update: rcgen::date_time_ymd(2021, 1, 1),
+            next_update: rcgen::date_time_ymd(2100, 1, 1),
             crl_number: SerialNumber::from_slice(&[1]),
             issuing_distribution_point: None,
             revoked_certs: vec![RevokedCertParams {
@@ -449,17 +481,27 @@ pub(crate) struct State {
 /// Answers `kXGC_certreq` with `kXGS_cert`.
 pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State), String> {
     let request = Buffer::parse(data)?;
+    server.record(&request);
     if request.step != 1000 {
         return Err(format!(
             "step {} where kXGC_certreq was expected",
             request.step
         ));
     }
-    if request.get(3000)? != b"ssl" {
-        return Err("crypto module not ssl".to_owned());
+    let module: &[u8] = if server.padded { b"ssl" } else { b"sslnopad" };
+    if request.get(3000)? != module {
+        return Err(format!(
+            "crypto module {:?}",
+            String::from_utf8_lossy(request.get(3000)?)
+        ));
     }
     let client_version = i32::from_be_bytes(request.get(3014)?.try_into().map_err(|_| "version")?);
-    if request.get(3023)? != CA_HASH.as_bytes() {
+    // `ParseCAlist`: hashes split by `|`, `.0` added where missing.
+    let hashes = String::from_utf8_lossy(request.get(3023)?).into_owned();
+    if !hashes
+        .split('|')
+        .any(|h| h.strip_suffix(".0").unwrap_or(h) == CA_HASH)
+    {
         return Err(format!(
             "unknown CA: cannot verify client credentials ({:?})",
             String::from_utf8_lossy(request.get(3023)?)
@@ -470,6 +512,7 @@ pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State
         return Err(format!("client options {options}"));
     }
     let main = Buffer::parse(request.get(3001)?)?;
+    server.record(&main);
     let client_rtag = main.get(3006)?;
 
     let signer = if server.fault == Fault::WrongKey {
@@ -538,33 +581,32 @@ pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State
     ))
 }
 
-fn signed_part(der: &[u8]) -> Vec<u8> {
-    Certificate::from_der(der)
-        .expect("certificate")
-        .tbs_certificate()
-        .to_der()
-        .expect("tbs")
+fn signed_by(cert: &Certificate, key: &PublicKey) -> bool {
+    let (Ok(tbs), Some(signature)) = (cert.tbs_certificate().to_der(), cert.signature().as_bytes())
+    else {
+        return false;
+    };
+    key.verify(
+        Pkcs1v15Sign::new::<Sha256>(),
+        &Sha256::digest(tbs),
+        signature,
+    )
+    .is_ok()
 }
 
-fn signed_by(cert: &Certificate, der: &[u8], key: &PublicKey) -> bool {
-    let digest = Sha256::digest(signed_part(der));
-    let signature = cert.signature().as_bytes().expect("bytes");
-    key.verify(Pkcs1v15Sign::new::<Sha256>(), &digest, signature)
-        .is_ok()
-}
-
-fn spki(cert: &Certificate) -> PublicKey {
+fn spki(cert: &Certificate) -> Result<PublicKey, String> {
     let der = cert
         .tbs_certificate()
         .subject_public_key_info()
         .to_der()
-        .expect("spki");
-    PublicKey::from_public_key_der(&der).expect("RSA")
+        .map_err(|e| e.to_string())?;
+    PublicKey::from_public_key_der(&der).map_err(|e| e.to_string())
 }
 
 /// Checks `kXGC_cert`: the subject of the user's certificate.
 pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<String, String> {
     let request = Buffer::parse(data)?;
+    server.record(&request);
     if request.step != 1001 {
         return Err(format!(
             "step {} where kXGC_cert was expected",
@@ -590,22 +632,39 @@ pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<Str
     };
     let bytes: Vec<u8> = (0..hex.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
-        .collect();
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or("a value that is not hexadecimal")
+        })
+        .collect::<Result<_, _>>()?;
     let (params, _) = dh_group();
     let y = BoxedUint::from_be_slice(&bytes, 3072).map_err(|e| e.to_string())?;
     let secret = BoxedMontyForm::new(y, &params)
         .pow_bounded_exp(&state.exponent, 256)
         .retrieve();
     let secret = secret.to_be_bytes();
-    let key: [u8; 16] = secret[..16].try_into().expect("16");
+    // 384 bytes, the prime's; `sslnopad` drops the leading zeros.
+    let secret = secret
+        .get(secret.len().saturating_sub(384)..)
+        .unwrap_or_default();
+    let secret = if server.padded {
+        secret
+    } else {
+        let zeros = secret.iter().take_while(|&&b| b == 0).count();
+        &secret[zeros..]
+    };
+    let key: [u8; 16] = *secret.first_chunk().ok_or("a short secret")?;
 
     let main = request.get(3001)?;
-    let (iv, body) = main.split_at(16);
-    let main = cbc::Decryptor::<aes::Aes128>::new(&key.into(), iv.try_into().expect("iv"))
+    let (iv, body) = main
+        .split_first_chunk::<16>()
+        .ok_or("a main buffer shorter than its IV")?;
+    let main = cbc::Decryptor::<aes::Aes128>::new(&key.into(), iv.into())
         .decrypt_padded_vec::<Pkcs7>(body)
         .map_err(|_| "error decrypting main buffer with session cipher".to_owned())?;
     let main = Buffer::parse(&main)?;
+    server.record(&main);
     if main.step != 1001 {
         return Err("main step".to_owned());
     }
@@ -618,15 +677,14 @@ pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<Str
     let [proxy, user] = certs.as_slice() else {
         return Err(format!("{} certificates", certs.len()));
     };
-    let ders: Vec<Vec<u8>> = certs.iter().map(|c| c.to_der().expect("der")).collect();
-    if !signed_by(user, &ders[1], &server.ca_key) || !signed_by(proxy, &ders[0], &spki(user)) {
+    if !signed_by(user, &server.ca_key) || !signed_by(proxy, &spki(user)?) {
         return Err("certificate chain verification failed".to_owned());
     }
     // `cpubcert != cpub`: the bucket's key, as OpenSSL writes the
     // certificate's.
-    let from_cert = spki(proxy)
+    let from_cert = spki(proxy)?
         .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("pem");
+        .map_err(|e| e.to_string())?;
     if from_cert != puk {
         return Err("client public key does not match the one from the bucket!".to_owned());
     }

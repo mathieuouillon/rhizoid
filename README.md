@@ -74,7 +74,8 @@ unreleased. The command line:
 cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizoid-cli
 ```
 
-Features of `rhizoid-io`, all pure Rust but `zstd-c`:
+Features of `rhizoid-io`, all pure Rust but `zstd-c` and `xrootd-tls` (rustls
+with aws-lc-rs, which is C and assembly):
 
 | Feature | Adds |
 |---|---|

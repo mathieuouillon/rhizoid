@@ -46,8 +46,9 @@ jobs:
         run: |
           export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
           RHIZOID_UI=1 cargo test --workspace --all-features
-          # XRootD as it is built without TLS: what it then refuses.
+          # XRootD as it is built without TLS (and GSI without TLS): what it then refuses.
           cargo test -p rhizoid-io --features xrootd,async --test xrootd
+          cargo test -p rhizoid-io --features xrootd,xrootd-gsi,async --test xrootd
           # dcap:// without its feature: refused, naming it.
           cargo test -p rhizoid-io --features xrootd --test dcap
       - run: cargo doc --workspace --no-deps --all-features
@@ -137,7 +138,7 @@ jobs:
             .
             fuzz
       - name: Replay the fuzz findings
-        run: cargo test -p rhizoid-io --features async,_fuzz --test fuzz_regressions
+        run: cargo test -p rhizoid-io --features async,xrootd,xrootd-gsi,_fuzz --test fuzz_regressions
         env:
           RUSTFLAGS: -D warnings --cfg fuzzing
       - name: The fuzz targets compile
@@ -229,7 +230,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets
-      - run: cargo check -p rhizoid-io --features async,http
+      - run: cargo check -p rhizoid-io --features async,http,xrootd,xrootd-tls,xrootd-gsi
 
   # The core, async reading and the browser's `fetch` source build for
   # WASM, and the fixtures decode there exactly as natively (sync and

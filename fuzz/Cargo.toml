@@ -105,6 +105,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "gsi_answer"
+path = "fuzz_targets/gsi_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "xrootd_responses"
 path = "fuzz_targets/xrootd_responses.rs"
 test = false
