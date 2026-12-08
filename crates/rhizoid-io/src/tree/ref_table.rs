@@ -525,7 +525,7 @@ mod tests {
     fn a_branch_that_cannot_be_read_says_why_it_was() {
         let tree = crate::tree::tests::reshaped("root_tree_references", "t", |branches| {
             crate::tree::tests::top(branches, "named").interpretation =
-                Err("made unreadable".to_owned());
+                Err(crate::tree::Unread::Why("made unreadable".to_owned()));
         });
         let e = tree.references(0).expect_err("unreadable");
         assert_eq!(
