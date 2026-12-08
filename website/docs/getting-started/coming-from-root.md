@@ -76,7 +76,7 @@ a value is an error. That is deliberate: convert once you have it.
 | `TH2*`, `TH3*` | `Hist2<…>`, `Hist3<…>` |
 | `TProfile`, `TProfile2D`, `TProfile3D` | `Profile1`, `Profile2`, `Profile3` |
 | `TGraph`, `TGraphErrors`, `TGraphAsymmErrors` | `Graph`, `GraphErrors`, `GraphAsymErrors` |
-| `TF1` | `Function1` (read, and written back) |
+| `TF1` | `Function1` (read, built from a formula, written; not evaluated) |
 | `TNamed`, `TObjString`, `TAxis` | `Named`, `StringObject`, `Axis` |
 | `h->GetBinContent(i)` | `h.values_flow()[i]` (0 is the underflow) |
 | `h->GetBinError(i)` | `h.sumw2()[i].sqrt()` when `sumw2` is stored |

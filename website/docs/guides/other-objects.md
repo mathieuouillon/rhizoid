@@ -96,10 +96,13 @@ assert!(Graph::new("bad", "", vec![0.0], vec![]).is_err());
 
 ## Functions
 
-`Function1` is a `TF1` as data: formula, parameters, errors, names and the
-result of the fit that set them. rhizoid does not evaluate it, and does not
-build one from nothing (that needs ROOT's formula compiler), but it reads them
-and writes them back unchanged.
+`Function1` is a `TF1` as data: its formula, parameters with their errors,
+limits and names, its domain, the number of points it is drawn with, values
+saved from it, and the result of the fit that set the parameters. rhizoid reads,
+builds and writes it, and never evaluates it.
+
+A function read is written back with what the model does not expose (line
+colours, a function defined in C++ code) unchanged.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -130,6 +133,78 @@ assert_eq!(File::open("copy.root")?.get::<Function1>("line")?.formula(), line.fo
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+### A function from a formula
+
+`Function1::new` builds the `TF1` that `TF1(name, expression, xmin, xmax)`
+then `SetParameters` make. The expression is in ROOT's syntax, with
+parameters in brackets: numbered, `[0]`, `[1]` (named `p0`, `p1`; `[2]` alone
+makes three, as in ROOT), or named, `[tau]`. The values come in ROOT's order of
+the parameters, which `par_names` gives: numbered ones by number, then named
+ones in alphabetical order.
+
+ROOT compiles the expression when it reads the function, as it does for its
+own, and evaluates it from there. rhizoid does neither: what only evaluating
+the formula gives (values saved from it), the result of a fit (errors of the
+parameters, χ², degrees of freedom) and the limits a fit uses are written only
+if you set them.
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::File;
+use rhizoid_io::objects::Function1;
+
+// `norm` before `tau`: named parameters in alphabetical order.
+let mut decay = Function1::new("decay", "[norm]*exp(-x/[tau])", 0.0, 5.0, vec![2.0, 1.5])?;
+assert_eq!(decay.par_names(), ["norm", "tau"]);
+decay.set_par_errors(vec![0.25, 0.125])?;
+decay.set_par_limits(vec![0.0, 0.5], vec![10.0, 3.0])?;
+decay.set_fit(12.5, 9);
+decay.set_npx(200)?;
+rhizoid_io::create("decay.root", |f| f.put("decay", &decay))?;
+// In ROOT: `decay->Eval(1.5)` is 2·e⁻¹.
+
+assert_eq!(File::open("decay.root")?.get::<Function1>("decay")?.parameters(), [2.0, 1.5]);
+
+// What ROOT would refuse, or what rhizoid cannot check, is refused.
+assert!(Function1::new("bad", "[0]*x+[1]", 0.0, 1.0, vec![1.0]).is_err()); // two parameters
+assert!(Function1::new("bad", "gaus", 0.0, 1.0, vec![1.0, 0.0, 1.0]).is_err()); // write it out
+assert!(Function1::new("bad", "x", 1.0, 0.0, vec![]).is_err()); // xmin not below xmax
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+rhizoid checks what it can without parsing the expression, and refuses, saying
+why:
+
+- an empty expression;
+- values that are not one per parameter;
+- a domain whose `xmin` is not below `xmax`, or not finite;
+- a variable other than x (`y`, `z`, `t`, `x[1]`): a `TF1` has one;
+- ROOT's shortcuts that bring parameters of their own (`gaus`, `expo`,
+  `landau`, `crystalball`, `breitwigner`, `pol`, `cheb`, also inside a longer
+  name such as `polar`, where ROOT replaces them too; `CONV`, `NSUM`): write
+  them out with their parameters in brackets, as `TFormula::GetExpFormula`
+  shows them;
+- ranges of parameters (`[0..2]`), linear parts (`++`), lambda expressions
+  (`[](double *x, double *p) {…}`), parameter names with `**` or `--` (which
+  ROOT rewrites), and numbered parameters with a leading zero (`[01]`).
+
+An expression that is not valid C++, or calls a function ROOT does not know,
+is an error in ROOT, when ROOT reads the function.
+
+`formula()` is the expression as stored: without spaces, numbered parameters
+named (`[p0]*x+[p1]`). ROOT rewrites some of it further (`x^2` is
+`TMath::Sq(x)`). The title is the expression as given, until `set_title`.
+
+`set_saved(values, xmin, xmax)` saves values from the function (`fSave`), as
+`TF1::Save` saves them: `values` at evenly spaced x from `xmin` to `xmax`.
+`saved()` gives them as stored, with `xmin` and `xmax` at the end. ROOT draws and evaluates a function defined in
+C++ code from them; a formula, from its formula. You give them: rhizoid does
+not compute them.
 
 ## Strings and names
 

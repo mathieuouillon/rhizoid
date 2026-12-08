@@ -14,7 +14,9 @@
 //!   `RNTupleReader` and `RNTupleInspector`, without a warning.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
+use rhizoid_io::columnar::{Batch, Bitset, Column, FieldType, Owned, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::{ErrorKind, File, FileWriter, Root, WriteOptions};
 
@@ -1326,4 +1328,492 @@ fn dropped_writers_are_named_in_the_order_they_were_dropped() {
          the file, and the file was left not closed (`File::open` recovers what was finished); \
          call `finish` on every writer before finishing the file"
     );
+}
+
+/// The entries of `tests/cross/root_ntuple_std.C`: `std::atomic`,
+/// `std::bitset` and `std::unique_ptr` fields.
+#[derive(Root, Debug)]
+struct Std {
+    count: AtomicI32,
+    on: AtomicBool,
+    flags: Bitset<12>,
+    wide: Bitset<70>,
+    words: Bitset<128>,
+    hit: Owned<f32>,
+    label: Owned<String>,
+    sets: Vec<Bitset<5>>,
+    hits: Owned<Vec<f32>>,
+}
+
+/// What a `Std` holds, to compare.
+type Plain = (
+    i32,
+    bool,
+    Bitset<12>,
+    Bitset<70>,
+    Bitset<128>,
+    Option<f32>,
+    Option<String>,
+    Vec<Bitset<5>>,
+    Option<Vec<f32>>,
+);
+
+impl Std {
+    fn plain(&self) -> Plain {
+        (
+            self.count.load(Ordering::Relaxed),
+            self.on.load(Ordering::Relaxed),
+            self.flags,
+            self.wide,
+            self.words,
+            self.hit.0.as_deref().copied(),
+            self.label.0.as_deref().cloned(),
+            self.sets.clone(),
+            self.hits.0.as_deref().cloned(),
+        )
+    }
+}
+
+/// The bits of `value`, the lowest first.
+fn bits<const N: usize>(value: usize) -> Bitset<N> {
+    Bitset(core::array::from_fn(|k| value >> k & 1 == 1))
+}
+
+/// Entry `i` of `root_ntuple_std.C`.
+fn std_row(i: usize) -> Std {
+    let int = i32::try_from(i).expect("small");
+    let float = small(int);
+    Std {
+        count: AtomicI32::new(7 * int - 50),
+        on: AtomicBool::new(i % 2 == 1),
+        flags: bits(0x801 + i),
+        wide: Bitset(core::array::from_fn(|k| (k + i).is_multiple_of(3))),
+        words: Bitset(core::array::from_fn(|k| (k * 5 + i) % 11 < 3)),
+        hit: Owned((i % 3 != 1).then(|| Box::new(0.5 * float))),
+        label: Owned((!i.is_multiple_of(4)).then(|| Box::new(format!("n{i}")))),
+        sets: (0..i % 3).map(|j| bits(i + j)).collect(),
+        hits: Owned((i % 2 == 1).then(|| {
+            let n = (i / 2) % 3;
+            Box::new(
+                (0..n)
+                    .map(|j| 0.25 * (float + small(j.try_into().expect("small"))))
+                    .collect(),
+            )
+        })),
+    }
+}
+
+fn std_rows() -> Vec<Std> {
+    (0..20).map(std_row).collect()
+}
+
+/// Clusters of a few entries, pages of a few elements: bitsets cut
+/// across both.
+fn small_pages() -> RNTupleOptions {
+    RNTupleOptions::new().cluster_bytes(300).page_bytes(16)
+}
+
+fn write_std(path: &Path, options: RNTupleOptions) {
+    rhizoid_io::create(path, |f| {
+        let mut w = f.rntuple_with::<Std>("t", options)?;
+        w.extend(std_rows())?;
+        w.finish()
+    })
+    .expect("write");
+}
+
+fn read_std(path: &Path) -> Vec<Plain> {
+    File::open(path)
+        .expect("open")
+        .rntuple("t")
+        .expect("rntuple")
+        .rows::<Std>()
+        .expect("rows")
+        .map(|row| row.expect("row").plain())
+        .collect()
+}
+
+/// `std::atomic`, `std::bitset` and `std::unique_ptr` fields read back as
+/// written, null pointers and bitsets of other than 64 bits too, and as
+/// ROOT's own (`tests/data/root_ntuple_std.root`) read; their types are
+/// the C++ ones, in both.
+#[test]
+fn std_fields_read_back_as_written() {
+    let path = out("std.root");
+    write_std(&path, RNTupleOptions::default());
+    let small = out("std_small.root");
+    write_std(&small, small_pages());
+    let clusters = File::open(&small)
+        .expect("open")
+        .rntuple("t")
+        .expect("t")
+        .clusters()
+        .len();
+    assert!(clusters > 3, "{clusters} clusters");
+    let want: Vec<Plain> = std_rows().iter().map(Std::plain).collect();
+    assert_eq!(read_std(&path), want);
+    assert_eq!(read_std(&small), want);
+    assert_eq!(read_std(&data("root_ntuple_std.root")), want);
+    for file in [path, small, data("root_ntuple_std.root")] {
+        let ntuple = File::open(&file).expect("open").rntuple("t").expect("t");
+        let types: Vec<String> = ntuple
+            .fields()
+            .iter()
+            .map(|f| f.field_type().expect("type").to_string())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "AtomicI32",
+                "AtomicBool",
+                "Bitset<12>",
+                "Bitset<70>",
+                "Bitset<128>",
+                "Owned<f32>",
+                "Owned<String>",
+                "Vec<Bitset<5>>",
+                "Owned<Vec<f32>>",
+            ],
+            "{}",
+            file.display()
+        );
+        // A bitset reads as an array of `bool`, an atomic as its number.
+        let flags = ntuple.column::<[bool; 12]>("flags").expect("flags");
+        assert_eq!(flags.read(1..2).expect("flags"), [bits::<12>(0x802).0]);
+        let count = ntuple.column::<i32>("count").expect("count");
+        assert_eq!(count.read(..3).expect("count"), [-50, -43, -36]);
+    }
+}
+
+/// Columns typed at run time are written as rows of these types are: an
+/// atomic of a float, which no Rust atomic is, too.
+#[test]
+fn std_fields_are_written_from_columns() {
+    let path = out("std_columns.root");
+    let fields = [
+        ("level", FieldType::Atomic(Scalar::F64)),
+        ("flags", FieldType::Bitset(3)),
+        (
+            "hit",
+            FieldType::Owned(Box::new(FieldType::Scalar(Scalar::F32))),
+        ),
+    ];
+    rhizoid_io::create(&path, |f| {
+        let mut w = f.rntuple_columns("t", &fields)?;
+        w.write(&Batch::from_columns([
+            ("level", Column::from(vec![0.5_f64, -1.25])),
+            (
+                "flags",
+                Column::from(vec![[true, false, true], [false, false, true]]),
+            ),
+            ("hit", Column::from(vec![vec![2.5_f32], vec![]])),
+        ])?)?;
+        w.finish()
+    })
+    .expect("write");
+    let ntuple = File::open(&path).expect("open").rntuple("t").expect("t");
+    let types: Vec<FieldType> = ntuple
+        .fields()
+        .iter()
+        .map(|f| f.field_type().expect("type"))
+        .collect();
+    assert_eq!(types, fields.map(|(_, ty)| ty));
+    let level = ntuple.column::<f64>("level").expect("level");
+    assert_eq!(level.read(..).expect("level"), [0.5, -1.25]);
+    let rows: Vec<(Bitset<3>, Owned<f32>)> = ntuple
+        .rows_of::<(Bitset<3>, Owned<f32>)>(["flags", "hit"])
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Bitset([true, false, true]), Owned(Some(Box::new(2.5)))),
+            (Bitset([false, false, true]), Owned(None))
+        ]
+    );
+}
+
+/// What a `std::bitset`, a `std::atomic` and a `std::unique_ptr` cannot
+/// hold is refused, saying what.
+#[test]
+fn std_fields_refuse_what_they_cannot_hold() {
+    let path = out("std_refused.root");
+    rhizoid_io::create(&path, |f| {
+        let e = f
+            .rntuple_columns("t", &[("b", FieldType::Bitset(0))])
+            .expect_err("no bits");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            "a `std::bitset<0>`, which an RNTuple has no field for: leave the field out (in column `b`, in key `t`)"
+        );
+        let pointer = FieldType::Owned(Box::new(FieldType::Scalar(Scalar::I32)));
+        let mut w = f.rntuple_columns("t", &[("p", pointer)])?;
+        let e = w
+            .write(&Batch::from_columns([(
+                "p",
+                Column::from(vec![vec![1_i32, 2]]),
+            )])?)
+            .expect_err("two");
+        assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+        assert_eq!(
+            e.to_string(),
+            "the column holds Jagged<i32>, not Owned<i32> as it was declared (in column `p`, in key `t`)"
+        );
+        w.finish()?;
+        let mut w = f.rntuple_columns("u", &[("a", FieldType::Atomic(Scalar::I32))])?;
+        let e = w
+            .write(&Batch::from_columns([("a", Column::from(vec![1_i64]))])?)
+            .expect_err("wider");
+        assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+        assert_eq!(
+            e.to_string(),
+            "the column holds i64, not AtomicI32 as it was declared (in column `a`, in key `u`)"
+        );
+        w.finish()?;
+        let fields = [
+            ("b", FieldType::Bitset(3)),
+            ("x", FieldType::Atomic(Scalar::F64)),
+        ];
+        let mut w = f.rntuple_columns("v", &fields)?;
+        for (name, column, found, declared) in [
+            ("b", Column::from(vec![[true; 4]]), "[bool; 4]", "Bitset<3>"),
+            ("b", Column::from(vec![[1_u8; 3]]), "[u8; 3]", "Bitset<3>"),
+            ("x", Column::from(vec![0.5_f32]), "f32", "Atomic<f64>"),
+        ] {
+            let other = if name == "x" {
+                ("b", Column::from(vec![[true; 3]]))
+            } else {
+                ("x", Column::from(vec![0.5_f64]))
+            };
+            let e = w
+                .write(&Batch::from_columns([(name, column), other])?)
+                .expect_err(found);
+            assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the column holds {found}, not {declared} as it was declared \
+                     (in column `{name}`, in key `v`)"
+                )
+            );
+        }
+        w.finish()
+    })
+    .expect("write");
+}
+
+/// ROOT reads the `std::atomic`, `std::bitset` and `std::unique_ptr`
+/// fields we write through their C++ types as it reads its own, field
+/// records and values; and an atomic of a double.
+#[test]
+fn root_reads_our_std_fields_as_its_own() {
+    let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = out("root_std.root");
+    write_std(&path, RNTupleOptions::default());
+    let small = out("root_std_small.root");
+    write_std(&small, small_pages());
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_ntuple_std.C");
+    let dump = |file: &Path| {
+        let out = std::process::Command::new(&root)
+            .args(["-b", "-q", "-l"])
+            .arg(format!(
+                "{}(\"{}\", \"t\")",
+                script.display(),
+                file.display()
+            ))
+            .output()
+            .expect("run root");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            !stderr.contains("Error") && !stderr.contains("Warning"),
+            "{stderr}"
+        );
+        stdout
+            .lines()
+            .filter(|l| !l.starts_with("Processing "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let theirs = dump(&data("root_ntuple_std.root"));
+    assert!(theirs.contains("\n17 hits [ 4.25 4.5 ]"), "{theirs}");
+    assert_eq!(dump(&path), theirs);
+    assert_eq!(dump(&small), theirs);
+
+    let doubles = out("root_std_double.root");
+    rhizoid_io::create(&doubles, |f| {
+        let mut w = f.rntuple_columns("d", &[("x", FieldType::Atomic(Scalar::F64))])?;
+        w.write(&Batch::from_columns([(
+            "x",
+            Column::from(vec![0.5_f64, -1e300]),
+        )])?)?;
+        w.finish()
+    })
+    .expect("write");
+    let macro_path = out("root_std_double.C");
+    std::fs::write(
+        &macro_path,
+        r#"#include <ROOT/RNTupleReader.hxx>
+#include <TROOT.h>
+#include <atomic>
+// ROOT 6.34 has the RNTuple classes in ROOT::Experimental; later versions
+// in ROOT.
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
+namespace RNT = ROOT::Experimental;
+#else
+namespace RNT = ROOT;
+#endif
+void root_std_double(const char *p) {
+  auto r = RNT::RNTupleReader::Open("d", p);
+  auto x = r->GetView<std::atomic<double>>("x");
+  for (auto i : r->GetEntryRange())
+    printf("X %.17g\n", x(i).load());
+}
+"#,
+    )
+    .expect("macro");
+    let run = std::process::Command::new(&root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!(
+            "{}(\"{}\")",
+            macro_path.display(),
+            doubles.display()
+        ))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let xs: Vec<&str> = stdout.lines().filter(|l| l.starts_with("X ")).collect();
+    assert_eq!(xs, ["X 0.5", "X -1.0000000000000001e+300"], "{stdout}");
+}
+
+/// One of two: an atomic or a bitset (`std::variant`).
+#[derive(Root, Debug)]
+enum Pick {
+    Count(AtomicI32),
+    Bits(Bitset<5>),
+}
+
+/// Atomics and bitsets inside collections, pointers, arrays and variants.
+#[derive(Root, Debug)]
+struct Nested {
+    counts: Vec<AtomicI32>,
+    maybe: Owned<AtomicI32>,
+    flags: Owned<Bitset<3>>,
+    pair: [AtomicI32; 2],
+    lists: Vec<[AtomicU8; 2]>,
+    pick: Pick,
+}
+
+/// What a `Nested` holds, to compare.
+type NestedPlain = (
+    Vec<i32>,
+    Option<i32>,
+    Option<Bitset<3>>,
+    [i32; 2],
+    Vec<[u8; 2]>,
+    Result<i32, Bitset<5>>,
+);
+
+impl Nested {
+    fn of(i: u8) -> Self {
+        let n = i32::from(i);
+        Self {
+            counts: (0..n % 3).map(|k| AtomicI32::new(n * 10 + k)).collect(),
+            maybe: Owned(i.is_multiple_of(2).then(|| Box::new(AtomicI32::new(-n)))),
+            flags: Owned((!i.is_multiple_of(3)).then(|| Box::new(bits(usize::from(i))))),
+            pair: [AtomicI32::new(n), AtomicI32::new(n + 1)],
+            lists: (0..i % 2)
+                .map(|k| [AtomicU8::new(i), AtomicU8::new(k)])
+                .collect(),
+            pick: if i.is_multiple_of(2) {
+                Pick::Count(AtomicI32::new(7 * n))
+            } else {
+                Pick::Bits(bits(usize::from(i)))
+            },
+        }
+    }
+
+    fn plain(&self) -> NestedPlain {
+        let load = |a: &AtomicI32| a.load(Ordering::Relaxed);
+        (
+            self.counts.iter().map(load).collect(),
+            self.maybe.0.as_deref().map(load),
+            self.flags.0.as_deref().copied(),
+            self.pair.each_ref().map(load),
+            self.lists
+                .iter()
+                .map(|l| l.each_ref().map(|a| a.load(Ordering::Relaxed)))
+                .collect(),
+            match &self.pick {
+                Pick::Count(c) => Ok(load(c)),
+                Pick::Bits(b) => Err(*b),
+            },
+        )
+    }
+}
+
+/// Atomics and bitsets in lists, pointers, arrays and variants, read back
+/// as written across small clusters and pages.
+#[test]
+fn std_fields_nest() {
+    let path = out("std_nested.root");
+    rhizoid_io::create(&path, |f| {
+        let mut w = f.rntuple_with::<Nested>("t", small_pages())?;
+        w.extend((0..30).map(Nested::of))?;
+        w.finish()
+    })
+    .expect("write");
+    let ntuple = File::open(&path).expect("open").rntuple("t").expect("t");
+    let read: Vec<NestedPlain> = ntuple
+        .rows::<Nested>()
+        .expect("rows")
+        .map(|row| row.expect("row").plain())
+        .collect();
+    let want: Vec<NestedPlain> = (0..30).map(|i| Nested::of(i).plain()).collect();
+    assert_eq!(read, want);
+    let types: Vec<String> = ntuple
+        .fields()
+        .iter()
+        .map(|f| f.field_type().expect("type").to_string())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "Vec<AtomicI32>",
+            "Owned<AtomicI32>",
+            "Owned<Bitset<3>>",
+            "[AtomicI32; 2]",
+            "Vec<[AtomicU8; 2]>",
+            "a variant of AtomicI32, Bitset<5>",
+        ]
+    );
+}
+
+/// A type named as the one derived, but elsewhere, is not the type itself.
+#[test]
+fn std_types_of_the_same_name_elsewhere_are_fields() {
+    mod other {
+        #[derive(rhizoid_io::Root, Debug)]
+        pub(super) struct Nested {
+            pub(super) x: f32,
+        }
+    }
+    #[derive(Root, Debug)]
+    struct Nested {
+        inner: other::Nested,
+    }
+    let FieldType::Record(record) = FieldType::of::<Nested>() else {
+        unreachable!("a record")
+    };
+    assert_eq!(record.members().count(), 1);
 }

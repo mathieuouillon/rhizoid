@@ -10,7 +10,10 @@
 //! Fields: numbers and `bool` (one column each, split encodings as ROOT
 //! chooses them), `std::array<T, N>` (`[T; N]`), `std::vector<T>`
 //! (`Vec<T>`, an offset column and the items), `std::string` (offsets and
-//! characters).
+//! characters), `std::bitset<N>` (`N` bits of one column), `std::atomic<T>`
+//! (no column, its number the sub-field `_0`), `std::unique_ptr<T>` (an
+//! offset column, as `std::optional<T>`), and the records, variants,
+//! maps, sets and tuples of `schema`.
 
 mod schema;
 
@@ -1746,6 +1749,39 @@ mod tests {
         }
     }
 
+    fn data(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(name)
+    }
+
+    /// The metadata is ROOT's, record for record: anchor version, every
+    /// field and column of the header, the footer, and the clusters' pages
+    /// (but where they are and how large they came out).
+    fn same_meta(ours: &Meta, theirs: &Meta) {
+        assert_eq!(ours.anchor.version, theirs.anchor.version);
+        assert_eq!(ours.anchor.max_key_size, theirs.anchor.max_key_size);
+        assert_eq!(ours.header.name, theirs.header.name);
+        assert_eq!(ours.header.description, theirs.header.description);
+        assert_eq!(ours.header.schema.fields, theirs.header.schema.fields);
+        assert_eq!(ours.header.schema.columns, theirs.header.schema.columns);
+        assert_eq!(ours.header.schema, theirs.header.schema);
+        assert_eq!(ours.footer.extension, theirs.footer.extension);
+        assert_eq!(ours.footer.groups.len(), theirs.footer.groups.len());
+        assert_eq!(ours.clusters.len(), theirs.clusters.len());
+        for (a, b) in ours.clusters.iter().zip(&theirs.clusters) {
+            assert_eq!((a.first_entry, a.entries), (b.first_entry, b.entries));
+            assert_eq!(a.columns.len(), b.columns.len());
+            for (i, (x, y)) in a.columns.iter().zip(&b.columns).enumerate() {
+                assert_eq!(x.first_element, y.first_element, "column {i}");
+                let shape = |c: &crate::ntuple::format::ColumnPages| -> Vec<(u64, bool)> {
+                    c.pages.iter().map(|p| (p.elements, p.checksum)).collect()
+                };
+                assert_eq!(shape(x), shape(y), "column {i}");
+            }
+        }
+    }
+
     type Every = (
         bool,
         i8,
@@ -1796,10 +1832,7 @@ mod tests {
         )
     }
 
-    /// The metadata is ROOT 6.42's for the same fields and entries, record
-    /// for record: anchor version, every field and column of the header,
-    /// the footer, and the clusters' pages (but where they are and how
-    /// large they came out).
+    /// The metadata is ROOT 6.42's for the same fields and entries.
     #[test]
     fn metadata_matches_roots() {
         let dir = std::env::temp_dir().join(format!("rhizoid-nt-meta-{}", std::process::id()));
@@ -1819,30 +1852,68 @@ mod tests {
             w.finish()
         })
         .expect("write");
-        let theirs = meta(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple.root"),
-        );
-        let ours = meta(&path);
-        assert_eq!(ours.anchor.version, theirs.anchor.version);
-        assert_eq!(ours.anchor.max_key_size, theirs.anchor.max_key_size);
-        assert_eq!(ours.header.name, theirs.header.name);
-        assert_eq!(ours.header.description, theirs.header.description);
-        assert_eq!(ours.header.schema.fields, theirs.header.schema.fields);
-        assert_eq!(ours.header.schema.columns, theirs.header.schema.columns);
-        assert_eq!(ours.header.schema, theirs.header.schema);
-        assert_eq!(ours.footer.extension, theirs.footer.extension);
-        assert_eq!(ours.footer.groups.len(), theirs.footer.groups.len());
-        assert_eq!(ours.clusters.len(), theirs.clusters.len());
-        for (a, b) in ours.clusters.iter().zip(&theirs.clusters) {
-            assert_eq!((a.first_entry, a.entries), (b.first_entry, b.entries));
-            assert_eq!(a.columns.len(), b.columns.len());
-            for (i, (x, y)) in a.columns.iter().zip(&b.columns).enumerate() {
-                assert_eq!(x.first_element, y.first_element, "column {i}");
-                let shape = |c: &crate::ntuple::format::ColumnPages| -> Vec<(u64, bool)> {
-                    c.pages.iter().map(|p| (p.elements, p.checksum)).collect()
-                };
-                assert_eq!(shape(x), shape(y), "column {i}");
+        same_meta(&meta(&path), &meta(&data("root_ntuple.root")));
+    }
+
+    /// The fields of `tests/cross/root_ntuple_std.C`.
+    type Std = (
+        core::sync::atomic::AtomicI32,
+        core::sync::atomic::AtomicBool,
+        crate::columnar::Bitset<12>,
+        crate::columnar::Bitset<70>,
+        crate::columnar::Bitset<128>,
+        crate::columnar::Owned<f32>,
+        crate::columnar::Owned<String>,
+        Vec<crate::columnar::Bitset<5>>,
+        crate::columnar::Owned<Vec<f32>>,
+    );
+
+    /// The bits of `value`, the lowest first.
+    fn bits<const N: usize>(value: usize) -> crate::columnar::Bitset<N> {
+        crate::columnar::Bitset(core::array::from_fn(|k| value >> k & 1 == 1))
+    }
+
+    /// Entry `i` of `root_ntuple_std.C`.
+    #[expect(clippy::cast_precision_loss, reason = "small integers")]
+    fn std_entry(i: usize) -> Std {
+        let int = i32::try_from(i).expect("small");
+        (
+            core::sync::atomic::AtomicI32::new(7 * int - 50),
+            core::sync::atomic::AtomicBool::new(i % 2 == 1),
+            bits(0x801 + i),
+            crate::columnar::Bitset(core::array::from_fn(|k| (k + i).is_multiple_of(3))),
+            crate::columnar::Bitset(core::array::from_fn(|k| (k * 5 + i) % 11 < 3)),
+            crate::columnar::Owned((i % 3 != 1).then(|| Box::new(0.5 * i as f32))),
+            crate::columnar::Owned((!i.is_multiple_of(4)).then(|| Box::new(format!("n{i}")))),
+            (0..i % 3).map(|j| bits(i + j)).collect(),
+            crate::columnar::Owned(
+                (i % 2 == 1)
+                    .then(|| Box::new((0..(i / 2) % 3).map(|j| 0.25 * (i + j) as f32).collect())),
+            ),
+        )
+    }
+
+    /// `std::atomic`, `std::bitset` and `std::unique_ptr` fields are what
+    /// ROOT 6.42 writes for the same entries, record for record.
+    #[test]
+    fn std_metadata_matches_roots() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-std-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("ours.root");
+        crate::create(&path, |f| {
+            let mut w = f.rntuple_with::<Std>(
+                "t",
+                RNTupleOptions::new().column_names([
+                    "count", "on", "flags", "wide", "words", "hit", "label", "sets", "hits",
+                ]),
+            )?;
+            for i in 0..20 {
+                w.fill(std_entry(i))?;
             }
-        }
+            w.finish()
+        })
+        .expect("write");
+        same_meta(&meta(&path), &meta(&data("root_ntuple_std.root")));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
