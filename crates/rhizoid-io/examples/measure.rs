@@ -1,7 +1,8 @@
 //! Reads everything in local ROOT files and says, item by item, what it
 //! could not: every key decoded (as a [`Value`] where no typed reader
 //! applies), every branch of every `TTree` and every field of every
-//! `RNTuple` read in full.
+//! `RNTuple` read in full; and the references of the first entries of
+//! every tree that has a table of references (`TBranchRef`), followed.
 //!
 //! ```text
 //! cargo run --release -p rhizoid-io --example measure -- \
@@ -18,8 +19,22 @@
 //! does not stop the others, the item it was at is blamed, and the rest of
 //! the file is read in a new process (at most three times a file).
 //!
+//! A tree's references are an item of kind `references`, after its
+//! branches, at the tree's path (its key item's, told apart by the kind):
+//! [`Tree::references`] of each of its first `MEASURE_REF_ENTRIES` entries
+//! (100 by default), refused if one of them fails. A friend tree that could
+//! not be reached
+//! ([`References::not_searched`](rhizoid_io::References::not_searched)
+//! with `NotFound`, `PermissionDenied` or `Unsupported`: often its file is
+//! not with the tree's) is not a failure: the item is `noted`, with why. A
+//! friend that was reached and failed otherwise (a damaged table) is
+//! refused. Misreads in a friend's objects are raised on the friend's file,
+//! which this tool does not watch: they are not seen.
+//!
 //! Every item ends as one of
 //! - `ok`;
+//! - `noted`: read, with something to know that is not a failure (listed
+//!   apart in the summary);
 //! - `refused`: an error, with its kind and message;
 //! - `undecoded`: read, with objects kept as their bytes or misread (an
 //!   object that did not end where its byte count says);
@@ -57,7 +72,7 @@ use std::time::{Duration, Instant};
 use rhizoid_io::columnar::Column;
 use rhizoid_io::ntuple::Field;
 use rhizoid_io::tree::Branch;
-use rhizoid_io::{Directory, DynObject, File, RNTuple, Value};
+use rhizoid_io::{Directory, DynObject, File, RNTuple, Tree, Value};
 
 /// The child's exit codes when it stops itself.
 const MEMORY_EXIT: i32 = 86;
@@ -72,6 +87,9 @@ const MAX_DIAGS: usize = 5;
 
 /// The lines of the "Other diagnostics" section of the summary.
 const MAX_DIAG_LINES: usize = 50;
+
+/// The entries of a tree whose references are followed, by default.
+const REF_ENTRIES: u64 = 100;
 
 /// What a misread object's diagnostic says (`streamer/frame.rs`).
 const MISREAD: &str = "byte count mismatch";
@@ -120,22 +138,36 @@ fn clean(s: &str) -> String {
 }
 
 /// What one item came to.
+#[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Ok,
+    Noted(String),
     Refused(String),
     Undecoded(String),
     Skipped(String),
     Unreachable(String),
 }
 
-/// An error as `Kind: first line`.
+/// An error, refused as `Kind: first line`.
 fn refusal(e: &rhizoid_io::Error) -> Outcome {
+    Outcome::Refused(first_line(e))
+}
+
+/// An error as `Kind: first line`.
+fn first_line(e: &rhizoid_io::Error) -> String {
     let text = e.to_string();
-    Outcome::Refused(format!(
+    format!(
         "{:?}: {}",
         e.kind(),
         text.lines().next().unwrap_or_default()
-    ))
+    )
+}
+
+/// Whether an item of `kind` only reads: one measured by an earlier
+/// process is not read again, and the file goes on in a new process past
+/// one that killed its process.
+fn reads_only(kind: &str) -> bool {
+    matches!(kind, "branch" | "field" | "references")
 }
 
 /// The classes of the objects kept undecoded in a value.
@@ -215,7 +247,7 @@ impl Reader {
         let index = self.count;
         self.count += 1;
         if index < self.skip {
-            if kind != "branch" && kind != "field" {
+            if !reads_only(kind) {
                 drop(catch_unwind(AssertUnwindSafe(read)));
             }
             if let Some(file) = &self.file {
@@ -263,7 +295,7 @@ impl Reader {
             Ok(Outcome::Undecoded(m)) => ("undecoded", m),
             Ok(Outcome::Skipped(m)) => ("skipped", m),
             Ok(Outcome::Unreachable(m)) => ("unreachable", m),
-            Ok(Outcome::Ok) if !misread.is_empty() => (
+            Ok(Outcome::Ok | Outcome::Noted(_)) if !misread.is_empty() => (
                 "undecoded",
                 format!("misread: {}", misread.first().cloned().unwrap_or_default()),
             ),
@@ -271,12 +303,17 @@ impl Reader {
                 "undecoded",
                 "diagnostics full: misreads of this item may not be seen".to_owned(),
             ),
+            Ok(Outcome::Noted(m)) if full => (
+                "undecoded",
+                format!("diagnostics full: misreads of this item may not be seen; {m}"),
+            ),
+            Ok(Outcome::Noted(m)) => ("noted", m),
             Ok(Outcome::Ok) => ("ok", String::new()),
         };
         if full {
             // The next items start from a file with no diagnostics.
             self.reopen();
-            if status != "undecoded" && status != "ok" {
+            if !matches!(status, "undecoded" | "ok" | "noted") {
                 detail.push_str(" (diagnostics full)");
             }
         }
@@ -425,6 +462,67 @@ fn tree_items(c: &mut Reader, dir: &str, at: &str, full: &str) {
                 )
             });
         }
+    }
+    if tree.has_reference_table() {
+        let entries = env_u64("MEASURE_REF_ENTRIES", REF_ENTRIES);
+        c.item("references", full, || follow_references(&tree, entries));
+    }
+}
+
+/// Whether a friend tree that could not be searched was not reached (its
+/// file or its tree not there, or its place not allowed): a note, not a
+/// failure.
+fn unreached(e: &rhizoid_io::Error) -> bool {
+    use rhizoid_io::ErrorKind;
+    matches!(
+        e.kind(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::Unsupported
+    )
+}
+
+/// The references of the tree's first `entries` entries, followed
+/// ([`Tree::references`]): refused if an entry fails, or a friend tree
+/// reached fails, saying the first and how many entries; noted if a friend
+/// tree could not be reached, saying why (once a reason).
+fn follow_references(tree: &Tree, entries: u64) -> Outcome {
+    let entries = tree.len().min(entries);
+    let mut failed = 0_u64;
+    let mut first = None;
+    let mut not_searched = BTreeSet::new();
+    for entry in 0..entries {
+        match tree.references(entry) {
+            Ok(refs) => {
+                let mut friend_failed = None;
+                for e in refs.not_searched() {
+                    if unreached(e) {
+                        not_searched.insert(first_line(e));
+                    } else {
+                        friend_failed.get_or_insert_with(|| first_line(e));
+                    }
+                }
+                if let Some(why) = friend_failed {
+                    failed += 1;
+                    first.get_or_insert((entry, why));
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                first.get_or_insert((entry, first_line(&e)));
+            }
+        }
+    }
+    if let Some((entry, why)) = first {
+        return Outcome::Refused(format!(
+            "{why} (entry {entry}; {failed} of the first {entries} entries fail)"
+        ));
+    }
+    if not_searched.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Noted(format!(
+            "friend not searched: {}",
+            not_searched.into_iter().collect::<Vec<_>>().join(" ; ")
+        ))
     }
 }
 
@@ -828,7 +926,7 @@ fn measure(exe: &Path, path: &Path, shown: &str, timeout: Duration, mem_mb: u64)
         lines.push(&kind, &at, word, why);
         // The rest of the file, in a new process: past an item that only
         // reads, not past one others need.
-        if (kind != "branch" && kind != "field") || restarts == MAX_RESTARTS {
+        if !reads_only(&kind) || restarts == MAX_RESTARTS {
             break;
         }
         restarts += 1;
@@ -889,8 +987,9 @@ fn reason(detail: &str) -> String {
     out.chars().take(200).collect()
 }
 
-const STATUSES: [&str; 9] = [
+const STATUSES: [&str; 10] = [
     "ok",
+    "noted",
     "refused",
     "undecoded",
     "skipped",
@@ -903,7 +1002,7 @@ const STATUSES: [&str; 9] = [
 
 /// Statuses that are not a failure of the file's reading.
 fn fine(status: &str) -> bool {
-    matches!(status, "ok" | "skipped" | "info")
+    matches!(status, "ok" | "noted" | "skipped" | "info")
 }
 
 fn summary(items: &[Item], files: usize) {
@@ -913,7 +1012,7 @@ fn summary(items: &[Item], files: usize) {
         STATUSES.join(" | "),
         "---|".repeat(STATUSES.len())
     );
-    for kind in ["file", "walk", "key", "branch", "field"] {
+    for kind in ["file", "walk", "key", "branch", "field", "references"] {
         let mut counts = BTreeMap::new();
         for i in items.iter().filter(|i| i.kind == kind) {
             *counts.entry(i.status.as_str()).or_insert(0usize) += 1;
@@ -956,6 +1055,26 @@ fn summary(items: &[Item], files: usize) {
             example.path,
             example.detail.chars().take(400).collect::<String>()
         );
+    }
+    // Notes, which are not failures, by how many files they hit.
+    let mut notes: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for i in items.iter().filter(|i| i.status == "noted") {
+        notes
+            .entry(format!("{}: {}", i.kind, reason(&i.detail)))
+            .or_default()
+            .insert(&i.file);
+    }
+    if !notes.is_empty() {
+        println!("\n## Notes (not failures), by files hit\n");
+        let total = notes.len();
+        let mut notes: Vec<_> = notes.into_iter().collect();
+        notes.sort_by_key(|(_, f)| std::cmp::Reverse(f.len()));
+        for (n, f) in notes.iter().take(MAX_DIAG_LINES) {
+            println!("- {n} ({} files)", f.len());
+        }
+        if total > MAX_DIAG_LINES {
+            println!("- … and {} more", total - MAX_DIAG_LINES);
+        }
     }
     let mut diag: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     for i in items {
@@ -1215,5 +1334,109 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("data")
+            .join(format!("{name}.root"))
+    }
+
+    /// A directory of its own, removed when dropped, even past a failure.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("measure-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn tree_of(path: &Path) -> Tree {
+        File::open(path).expect("open").tree("t").expect("t")
+    }
+
+    /// The references of a tree with a table are followed, its friends'
+    /// tables included; the item only reads.
+    #[test]
+    fn references_of_a_tree_with_a_table_are_followed() {
+        let tree = tree_of(&fixture("root_tree_references"));
+        assert!(tree.has_reference_table());
+        assert_eq!(follow_references(&tree, REF_ENTRIES), Outcome::Ok);
+        let friends = tree_of(&fixture("root_friend_references"));
+        assert_eq!(follow_references(&friends, REF_ENTRIES), Outcome::Ok);
+        assert!(reads_only("references") && !reads_only("key"));
+    }
+
+    /// A friend whose file is not with the tree's is a note, not a
+    /// failure, said once for all the entries.
+    #[test]
+    fn a_friend_not_searched_is_noted() {
+        let dir = TempDir::new("friend");
+        let alone = dir.0.join("root_friend_references.root");
+        std::fs::copy(fixture("root_friend_references"), &alone).expect("copy");
+        let missing = dir.0.join("root_friend_references_friend.root");
+        let os = std::fs::File::open(&missing).expect_err("not there");
+        let got = follow_references(&tree_of(&alone), REF_ENTRIES);
+        assert_eq!(
+            got,
+            Outcome::Noted(format!(
+                "friend not searched: NotFound: cannot open `{}`: {os}; the tree's friend `h` \
+                 (tree `hits` in `root_friend_references_friend.root`) is not searched for the \
+                 objects references name: put its file where the tree names it, or allow its \
+                 place with `ReadOptions::other_files`; or read the branches that hold the \
+                 objects, and look them up with `References::from_values` (in key `t`)",
+                missing.display()
+            ))
+        );
+        assert!(fine("noted"));
+    }
+
+    /// A damaged table is refused, saying the first entry that fails and
+    /// how many do; only the first entries asked for are read.
+    #[test]
+    fn a_damaged_table_is_refused() {
+        // Entry 0 of the table, uncompressed in the fixture: its sixth
+        // integer, a branch number, made one no branch has (as
+        // tests/classes.rs does).
+        let mut bytes = std::fs::read(fixture("root_tree_references")).expect("read");
+        let entry: Vec<u8> = [-1_i32, 4, 0, 1, 2, 6]
+            .iter()
+            .flat_map(|i| i.to_be_bytes())
+            .collect();
+        let at = bytes
+            .windows(entry.len())
+            .position(|w| w == entry.as_slice())
+            .expect("entry 0 of the table");
+        bytes[at + 20..at + 24].copy_from_slice(&127_i32.to_be_bytes());
+        let tree = File::from_source(bytes)
+            .expect("open")
+            .tree("t")
+            .expect("t");
+        let damaged = |entries: u64| {
+            Outcome::Refused(format!(
+                "Malformed: entry 0 of the table of references is damaged: it puts unique ID 3 \
+                 in branch number 127 (counted from 1), and its list holds 13 branches: the \
+                 file is damaged; the tree's other branches read: read the branch that holds \
+                 the objects, and look them up with `References::from_values` (in column \
+                 `TRefTable`, in key `t`) (entry 0; 1 of the first {entries} entries fail)"
+            ))
+        };
+        assert_eq!(follow_references(&tree, REF_ENTRIES), damaged(3));
+        assert_eq!(follow_references(&tree, 2), damaged(2));
+        assert_eq!(follow_references(&tree, 0), Outcome::Ok);
     }
 }

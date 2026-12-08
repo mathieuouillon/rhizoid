@@ -786,7 +786,51 @@ fn built_functions() -> Vec<(Function1, Expected)> {
     read.set_saved(vec![1.0, 2.0, 3.0, 4.0, 5.0], -1.0, 7.0)
         .expect("saved");
     cases.push((read, |x| 2.0 * x + 3.0));
+    // ROOT's shortcuts, expanded: a gaussian on a straight line.
+    let shortcuts = Function1::new(
+        "shortcuts",
+        "gaus(0) + pol1(3)",
+        -2.0,
+        2.0,
+        vec![2.0, 0.5, 0.75, 1.0, -0.25],
+    )
+    .expect("shortcuts");
+    cases.push((shortcuts, |x| {
+        2.0 * (-0.5 * ((x - 0.5) / 0.75_f64).powi(2)).exp() + 1.0 - 0.25 * x
+    }));
+    // Linear parts, each multiplied by a parameter.
+    let linear =
+        Function1::new("linear", "1 ++ x ++ x*x", -1.0, 3.0, vec![0.5, -1.0, 2.0]).expect("linear");
+    cases.push((linear, |x| 0.5 - x + 2.0 * x * x));
+    // Sampled points only: ROOT evaluates them interpolated, between them
+    // too (here at 0.5 and 1.5), and is 0 outside.
+    let sampled = Function1::sampled("sampled", vec![1.0, 3.0, 2.0], 0.0, 2.0).expect("sampled");
+    cases.push((sampled, |x| if x <= 1.0 { 1.0 + 2.0 * x } else { 4.0 - x }));
     cases
+}
+
+/// What `TF1::GetSave` gives at x from saved values (`n + 1` values, then
+/// xmin and xmax): linear interpolation between them, 0 outside.
+fn interpolate(saved: &[f64], x: f64) -> f64 {
+    let [values @ .., xmin, xmax] = saved else {
+        return 0.0;
+    };
+    let np = u32::try_from(values.len() - 1).expect("few values");
+    let dx = (xmax - xmin) / f64::from(np);
+    if x < *xmin || x > *xmax {
+        return 0.0;
+    }
+    // `Int_t((x - xmin) / dx)`, at most `np - 1`.
+    let bin = (0..np)
+        .rev()
+        .find(|&b| f64::from(b) <= (x - xmin) / dx)
+        .unwrap_or(0)
+        .min(np - 1);
+    let xlow = xmin + f64::from(bin) * dx;
+    let xup = xlow + dx;
+    let i = usize::try_from(bin).expect("an index");
+    let (ylow, yup) = (values[i], values[i + 1]);
+    ((xup * ylow - xlow * yup) + x * (yup - ylow)) / dx
 }
 
 /// Functions built from formulas read in ROOT as built: ROOT compiles
@@ -850,18 +894,66 @@ fn root_evaluates_functions_we_build() {
         if !func.formula().contains('^') {
             assert_eq!(get(name, "formula"), func.formula(), "{name}");
         }
-        // ROOT interpolates the saved values (at the points they were
-        // saved at, here), and has none of the others.
+        // ROOT interpolates the saved values, and has none of the others.
         let save = floats(get(name, "save"));
-        let saved = func.saved();
-        let want = saved
-            .get(..saved.len().saturating_sub(2))
-            .unwrap_or_default();
-        let want = if want.is_empty() { &[0.0; 5][..] } else { want };
-        assert_eq!(save.len(), want.len(), "{name}");
-        for (got, want) in save.iter().zip(want) {
-            assert!(close(*got, *want), "{name} saved: ROOT {got}, given {want}");
+        assert_eq!(save.len(), xs.len(), "{name}");
+        for (got, x) in save.iter().zip(&xs) {
+            let want = interpolate(func.saved(), *x);
+            assert!(
+                close(*got, want),
+                "{name} saved at {x}: ROOT {got}, given {want}"
+            );
         }
     }
-    assert!(get("peak", "formula").contains("TMath::Sq"));
+    assert_eq!(
+        get("peak", "formula"),
+        "[c]*TMath::Gaus(x,[mu],[s])+TMath::Sq(x)*[a]"
+    );
+}
+
+/// Every function of ROOT's own `root_function_kinds.root` (its shortcuts
+/// alone and in sums, linear parts, convolutions, sampled points), built
+/// from its expression and values, then read by ROOT: ROOT reads ours as
+/// it reads its own, evaluations included.
+#[test]
+fn root_reads_functions_of_every_kind_as_its_own() {
+    let Some(root) = root() else { return };
+    let fixture = data("root_function_kinds.root");
+    let file = File::open(&fixture).expect("open");
+    let mut ours = Vec::new();
+    for key in file.keys() {
+        let name = key.name().to_owned();
+        let theirs: Function1 = file.get(&name).expect("function");
+        let built = if name == "sampled" {
+            let saved = theirs.saved();
+            Function1::sampled(&name, saved[..saved.len() - 2].to_vec(), 0.0, 2.0)
+        } else {
+            let values = (0..theirs.parameters().len())
+                .map(|i| 0.5 + f64::from(u32::try_from(i).expect("few")))
+                .collect();
+            Function1::new(&name, theirs.title(), -1.0, 1.0, values)
+        };
+        ours.push(built.expect(&name));
+    }
+    let dir = TempDir::new("function-kinds");
+    let path = dir.0.join("kinds.root");
+    rhizoid_io::create(&path, |f| {
+        for func in &ours {
+            f.put(func.name(), func)?;
+        }
+        Ok::<(), rhizoid_io::Error>(())
+    })
+    .expect("write");
+    // Not the line naming the file.
+    let facts = |file: &Path| {
+        let mut facts = root_functions(&root, file);
+        facts.retain(|(name, _), _| name != "Processing");
+        facts
+    };
+    let (want, got) = (facts(&fixture), facts(&path));
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    assert_eq!(want.len(), 39 * 10);
+    for (fact, value) in &want {
+        assert_eq!(got.get(fact), Some(value), "{fact:?}");
+    }
 }

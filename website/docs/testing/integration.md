@@ -174,7 +174,10 @@ directory handle of one file refused by another.
 - `dcap.rs`: a dCache written for the tests from the protocol, a door and its pools:
   single and vector reads in blocks, what the client says to the door, lost
   connections, stalls and pool errors retried, broken answers reported, refused
-  schemes and their messages.
+  schemes and their messages. With `dcap-gsi`, the door is a GSI door: TLS in
+  `enc` lines, a client certificate required, the delegation byte and the framing
+  of each line checked; doors whose certificates are for another host, untrusted
+  or expired are refused, as is a door that refuses the proxy.
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 
@@ -208,6 +211,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
 | `root_layouts.root`, `root_layout_once.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), and once (the first alone) |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
+| `root_flat_hit.root` | ROOT, `root_flat_hit.C` | a class with the members of its base `TObject` as its own: a class written with the base beside it is refused |
 | `root_members.root` | ROOT, `root_members.C` | rare members |
 | `root_codecs.root` | ROOT, `root_codecs.C` | every codec |
 | `root_dirs.root` | ROOT, `root_dirs.C` | nested and empty directories |

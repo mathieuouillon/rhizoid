@@ -235,8 +235,13 @@ pub(crate) fn process_ids(file: &crate::File) -> HashMap<String, u16> {
 }
 
 impl Tree {
-    /// Whether the tree has a table of references, damaged or not.
-    pub(crate) fn has_ref_table(&self) -> bool {
+    /// Whether the tree has a table of references (a `TBranchRef`, made by
+    /// `TTree::BranchRef`), damaged or not. Without one,
+    /// [`references`](Self::references) fails with `NotFound`; a damaged
+    /// one is reported by `references`. Ask this rather than matching the
+    /// error of `references`: the errors of the branches it reads may be
+    /// `NotFound` too.
+    pub fn has_reference_table(&self) -> bool {
         self.inner.refs.is_some()
     }
 

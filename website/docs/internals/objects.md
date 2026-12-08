@@ -146,7 +146,8 @@ others.
 A description made from a type, not read from a file, is also compared with every other
 description of its class, at any version: in the file (as it was, or written, copied or in
 an `RNTuple` here) and among ROOT's own. It is refused if it has as its own member what the
-other has in a base it does not derive from. ROOT reads other changes between versions by
+other has in a base it does not derive from, and if it has a base whose members the other,
+read from a file, has as its own. ROOT reads other changes between versions by
 name, but not this one: without the class's dictionary, it reads the objects of one of the
 two layouts empty. A description at the version of one of ROOT's own classes, in another
 layout, is refused too. Descriptions read from files are ROOT's layouts and are written as

@@ -51,7 +51,8 @@ All notable changes, per release.
   a `TClonesArray` streamed member by member, and the items of a collection
   that say only their version. Descriptions that lay out the same bytes (a
   member renamed, an enum named otherwise) are one layout.
-- **A class written with the members of a base as its own is refused**
+- **A class written with the members of a base as its own, or with a base
+  whose members the file has as its own, is refused**
   (`Unsupported`), at any version, where the file (as it was, or what was
   written or copied into it) or ROOT's description has the class with that
   base: a struct named like `TParameter<double>` with `fUniqueID` as a field,
@@ -59,7 +60,12 @@ All notable changes, per release.
   dictionary, ROOT reads the objects of one of the two layouts empty. The
   message names the member and the base, and says to model the base as a
   `#[root(base)]` field. Objects read from files are written as they are.
-  Keys, trees and the classes of `RNTuple`s are checked.
+  Keys, trees and the classes of `RNTuple`s are checked. The reverse is
+  refused too, with its own message: a class written with a `#[root(base)]`
+  field where the file (as it was, or what was copied into it) has the
+  class with that base's members as its own; the message says to write the
+  base's members as fields of its own, as the file does, or to write to
+  another file or under another `class` name.
 - **A class of ROOT's written in another layout at ROOT's version is
   refused** (`Unsupported`), naming where the layouts differ: ROOT reads its
   own classes in its layout.
@@ -73,6 +79,18 @@ All notable changes, per release.
 
 ### Added
 
+- **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
+  logs the client in by GSI, as dCache's GSI door and libdcap's GSI tunnel
+  speak it (TLS, its records in `enc <base64>` lines, no delegation). The
+  proxy and the authorities are `DcapOptions::x509_proxy` and
+  `DcapOptions::x509_cert_dir`, or what `DcapOptions::from_env()` finds
+  where libdcap does (`X509_USER_PROXY`, `/tmp/x509up_u<uid>`,
+  `X509_CERT_DIR`, `/etc/grid-security/certificates`); the door's
+  certificate is checked as XRootD's GSI login checks a server's, by the
+  same code. `ReadOptions::dcap` gives `File::open_url` the options for
+  `dcap://` and `gsidcap://`. TLS is rustls's, with aws-lc-rs (C and
+  assembly), as for `xrootd-tls`. Tested against a test door written from
+  dCache's and libdcap's sources, not yet against a real dCache.
 - **A codec's panic is an error, not a crash.** Compressing or decompressing a
   block runs the codec (zlib-rs, lzma-rust2, lz4_flex, structured-zstd, ruzstd)
   under `catch_unwind`; a panic in it is returned as `Decompress`, or as the new
@@ -121,15 +139,27 @@ All notable changes, per release.
   xmax)` then `SetParameters` make, which ROOT compiles when it reads it
   (checked against ROOT 6.42: `Eval`, parameters and names as built).
   Parameters are `[0]`, `[1]`, … or `[name]`, their values in ROOT's order
-  (`par_names`). rhizoid does not evaluate it. Refused, saying why: an empty
-  expression, values not one per parameter, `xmin` not below `xmax`, a
-  variable other than x, ROOT's shortcuts that add parameters (`gaus`,
-  `polN`, …: write them out), ranges of parameters, linear parts, lambda
-  expressions and numbered parameters with a leading zero, among others.
-  New on every `Function1`: `set_parameters`, `set_par_errors`,
-  `par_limits` and `set_par_limits`, `npx` and `set_npx`, `saved` and
-  `set_saved` (values saved from the function, given by the caller), `set_fit`, `set_title`; a function read is written back with
-  them.
+  (`par_names`). rhizoid does not evaluate it. ROOT's shortcuts (`gaus`,
+  `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`,
+  normalized, numbered, `xgaus`, `gaus[x]`) are expanded and named as ROOT
+  6.42 expands them, byte for byte; so are powers (`x^2` is stored
+  `TMath::Sq(x)`), linear parts (`x ++ sin(x)`, with ROOT's linear-fit
+  parts) and convolutions (`CONV(f,g)`, a `TF1Convolution`). Refused,
+  saying why: an empty expression, values not one per parameter, `xmin` not
+  below `xmax`, a variable other than x, a shortcut ROOT would expand into
+  something else or misname (`polar`, `pol1+pol10`, `gaus(2)` alone), `NSUM`
+  (its terms' integrals need evaluating them), ranges of parameters, linear
+  parts with parameters or powers, lambda expressions and numbered
+  parameters with a leading zero, among others. New on every `Function1`:
+  `set_parameters`, `set_par_errors`, `par_limits` and `set_par_limits`,
+  `npx` and `set_npx`, `saved` and `set_saved` (values saved from the
+  function, given by the caller), `set_fit`, `set_title`; a function read is
+  written back with them.
+- **A `TF1` of sampled points**: `Function1::sampled(name, values, xmin,
+  xmax)` writes a function of values at evenly spaced points alone, as ROOT
+  writes a function defined in C++ code, which ROOT draws and evaluates by
+  interpolating them (checked against ROOT 6.42's `Eval`). Functions
+  defined in C++ code are not built: ROOT needs their code.
 - **`merge`, `compact` and `copy_from` carry `RNTuple` attribute sets**
   (format 1.0.1, experimental in ROOT 6.42), where they refused them.
   `compact` and `copy_from` copy them as they are. `merge` makes one set of
@@ -174,7 +204,8 @@ All notable changes, per release.
   entry, as whole objects. A reference to an object of another entry finds
   none, where ROOT may give an object still in memory. Each call reads the
   baskets that hold the entry: a loop over all entries decompresses each
-  basket once per entry it holds. A tree without a table is `NotFound`, an
+  basket once per entry it holds. A tree without a table (`Tree::has_reference_table` says whether it has
+  one) is `NotFound`, an
   entry past the tree's `InvalidInput`, a damaged table `Malformed`; each
   names the tree, and those about one entry of the table name the entry.
   The tables of the tree's friends are searched too, as ROOT's
@@ -259,7 +290,8 @@ All notable changes, per release.
   references), and the cookbook pages "Read a geometry" and "Read a class
   the file does not describe".
 - **`dcap://` files**, dCache's own protocol, with the new `dcap` feature
-  (off by default, no new dependency): `io::DcapSource` and `DcapOptions`,
+  (off by default; on Unix, rustix for the user's ids): `io::DcapSource`
+  and `DcapOptions`,
   and `File::open_url`. Written in Rust from the protocol, without
   authentication: the door is asked to open the file, the pool it names is
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
@@ -268,6 +300,22 @@ All notable changes, per release.
   `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
   and `dcache://` are refused, each saying what to use instead. The
   command line reads `dcap://` too.
+  `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
+  `dcache://` are refused, each saying what to use instead: Kerberos needs
+  a GSSAPI client, of which there is no maintained one in pure Rust, and
+  dCache has no door for `ssldcap://`. The client says who it is as
+  libdcap does: its process id and, on Unix, the user's and group's ids
+  (`-uid`, `-gid`), which a door uses as the owner of what is written. The
+  command line reads `dcap://` too (not `gsidcap://`).
+- **Project:** the nightly follows the references of the corpus's trees.
+  `examples/measure.rs` calls `Tree::references` on the first
+  `MEASURE_REF_ENTRIES` entries (100 by default) of every tree with a table
+  of references, as an item of kind `references`: refused if an entry or a
+  friend's table fails, saying the first and how many. A friend tree that
+  could not be reached (`References::not_searched`, its file or tree not
+  there or its place not allowed) is the new status `noted`, listed apart
+  in the summary, not a failure.
+
 ### Changed
 
 - **Rust 1.92 is needed** (1.89 before), for structured-zstd.

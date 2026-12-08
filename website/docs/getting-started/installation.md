@@ -14,7 +14,9 @@ rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.6.0"
 ```
 
 It needs **Rust 1.92** or later, and nothing else: no ROOT, no C or C++
-compiler, no system library. Every codec is Rust too.
+compiler, no system library. Every codec is Rust too. Only the TLS of the
+`xrootd-tls` and `dcap-gsi` features, aws-lc-rs, is C and assembly, built
+by Cargo.
 
 ### Features
 
@@ -26,6 +28,7 @@ compiler, no system library. Every codec is Rust too.
 | `http` | no | `https://` files, `File::open_url` | `reqwest` with rustls |
 | `xrootd` | no | `root://` files | nothing: it is written in this crate |
 | `dcap` | no | dCache's `dcap://` files | nothing: it is written in this crate |
+| `dcap-gsi` | no | dCache's `gsidcap://` files, with an X.509 proxy | `rustls` (aws-lc-rs: C and assembly), RustCrypto's `rsa` and `x509-cert` |
 
 ```toml title="Cargo.toml"
 [dependencies.rhizoid-io]
