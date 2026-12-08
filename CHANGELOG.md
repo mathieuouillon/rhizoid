@@ -73,6 +73,13 @@ All notable changes, per release.
 
 ### Added
 
+- **A codec's panic is an error, not a crash.** Compressing or decompressing a
+  block runs the codec (zlib-rs, lzma-rust2, lz4_flex, structured-zstd, ruzstd)
+  under `catch_unwind`; a panic in it is returned as `Decompress`, or as the new
+  `ErrorKind::Compress` when writing (which an encoder's own error now is too,
+  where it was `Io`), naming the codec and its message. Rust's panic hook still
+  prints its report first. A program built with `panic = "abort"` cannot be kept
+  from ending there.
 - **`merge` and `compact` take what ROOT's `hadd` merges**, where they
   refused it:
   - a branch's baskets in another file (`TBranch::SetFile`) are copied

@@ -24,6 +24,8 @@ pub enum ErrorKind {
     UnknownCompression,
     /// A compressed block failed to decompress.
     Decompress,
+    /// A codec failed to compress a block: its error, or its panic, caught.
+    Compress,
     /// A read would take more than the [`ReadLimits`](crate::ReadLimits)
     /// allow, or what is written is larger than the format can hold.
     LimitExceeded,
@@ -61,6 +63,7 @@ impl ErrorKind {
             Self::UnsupportedVersion => "unsupported version",
             Self::UnknownCompression => "unknown compression algorithm",
             Self::Decompress => "decompression failed",
+            Self::Compress => "compression failed",
             Self::LimitExceeded => "limit exceeded",
             Self::NotFound => "not found",
             Self::InvalidPath => "invalid object path",

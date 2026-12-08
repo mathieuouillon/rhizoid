@@ -16,8 +16,13 @@ file's size does not justify.
 2. **The cursor.** Every read is bounds-checked and returns a `Result`.
 3. **Lints.** `unwrap`, `panic!`, `todo!`, and casts that may truncate, wrap or lose a
    sign are denied in the whole workspace.
-4. **Limits**, below.
-5. **Fuzzing**, [every night](../testing/fuzzing.md).
+4. **The codecs' own panics.** The codecs are other crates'. A panic inside one,
+   compressing or decompressing a block, is caught and returned as an error
+   (`Compress` or `Decompress`) that names the codec. This needs unwinding: a program
+   built with `panic = "abort"` still ends there. Rust's panic hook still prints its
+   report to stderr first; rhizoid does not replace a program's hook.
+5. **Limits**, below.
+6. **Fuzzing**, [every night](../testing/fuzzing.md).
 
 ## Limits
 

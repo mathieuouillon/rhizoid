@@ -103,7 +103,8 @@ assert_eq!(
 | `NotRootFile` | not a ROOT file | check the path |
 | `Malformed` | an inconsistent structure | report it, with the file, if ROOT reads it |
 | `UnsupportedVersion` | a structure newer than this release | update, or report it |
-| `UnknownCompression`, `Decompress` | damaged data | get the file again |
+| `UnknownCompression`, `Decompress` | damaged data; or, when the message says a codec panicked, a bug in the codec | get the file again; report a panic, with the file |
+| `Compress` | a codec's error or bug, caught while writing | report it, with the data |
 | `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow, or than the format can hold | raise the limit if you trust the file; write smaller |
 | `NotFound`, `InvalidPath` | a name, a cycle, a path | list the keys |
 | `Unsupported` | a feature or type not handled; two layouts of a class; a base written as members; a class of ROOT's in another layout; a file not closed, to write from | see the message |

@@ -18,6 +18,19 @@ use std::io::{Read, Write};
 
 use crate::core::error::{Error, ErrorKind, Result};
 
+/// The codecs, as errors name them: ROOT's name, then the crate's.
+const ZLIB: &str = "zlib (zlib-rs)";
+const OLD_ROOT: &str = "ROOT's old deflate (zlib-rs)";
+const LZ4: &str = "LZ4 (lz4_flex)";
+const XZ: &str = "LZMA (lzma-rust2)";
+const ZSTD_READ: &str = "Zstandard (ruzstd)";
+const ZSTD_WRITE: &str = "Zstandard (structured-zstd)";
+/// Where a codec's bug is reported.
+const ISSUES: &str = "https://github.com/mathieuouillon/rhizoid/issues";
+
+/// A codec's decoder: a block's payload, its size once decoded, where to append it.
+type Decoder = fn(&[u8], usize, &mut Vec<u8>) -> Result<()>;
+
 /// The largest block: sizes are stored in 3 bytes.
 const MAX_BLOCK: usize = 0xFF_FFFF;
 const HEADER: usize = 9;
@@ -224,13 +237,13 @@ fn decompress_with(data: &[u8], obj_len: usize, verified: bool) -> Result<Vec<u8
         }
         out.try_reserve(u_size).map_err(|_| too_large(obj_len))?;
         let start = out.len();
-        match &tag {
-            b"ZL" if verified => zlib_decode_unchecked(payload, u_size, &mut out)?,
-            b"ZL" => zlib_decode(payload, u_size, &mut out)?,
-            b"L4" => lz4_decode(payload, u_size, &mut out)?,
-            b"ZS" => zstd_decode(payload, u_size, &mut out)?,
-            b"XZ" => xz_decode(payload, u_size, &mut out)?,
-            b"CS" => deflate_decode(payload, u_size, &mut out)?,
+        let (codec, decode): (&str, Decoder) = match &tag {
+            b"ZL" if verified => (ZLIB, zlib_decode_unchecked),
+            b"ZL" => (ZLIB, zlib_decode),
+            b"L4" => (LZ4, lz4_decode),
+            b"ZS" => (ZSTD_READ, zstd_decode),
+            b"XZ" => (XZ, xz_decode),
+            b"CS" => (OLD_ROOT, deflate_decode),
             _ => {
                 return Err(Error::new(
                     ErrorKind::UnknownCompression,
@@ -240,7 +253,10 @@ fn decompress_with(data: &[u8], obj_len: usize, verified: bool) -> Result<Vec<u8
                     ),
                 ));
             }
-        }
+        };
+        guarded(ErrorKind::Decompress, codec, || {
+            decode(payload, u_size, &mut out)
+        })?;
         if out.len() - start != u_size {
             return Err(Error::decompress(format!(
                 "block decompressed to {} bytes, expected {u_size}",
@@ -385,12 +401,29 @@ pub(crate) fn compress_basket(setting: Compression, data: &[u8]) -> Result<Optio
     };
     let mut out = Vec::with_capacity(data.len() / 2);
     for block in data.chunks(MAX_BLOCK) {
+        let level = setting.level;
         let (tag, method, body) = match algorithm {
-            Algorithm::Zlib => (*b"ZL", 8u8, zlib_encode(block, setting.level)?),
-            Algorithm::Lz4 => (*b"L4", 1u8, lz4_encode(block)),
-            Algorithm::Zstd => (*b"ZS", 1u8, zstd_encode(block, setting.level)),
-            Algorithm::OldRoot => (*b"CS", 8u8, deflate_encode(block, setting.level)?),
-            Algorithm::Lzma => (*b"XZ", 0u8, lzma_encode(block, setting.level)?),
+            Algorithm::Zlib => (
+                *b"ZL",
+                8u8,
+                guarded_encode(ZLIB, || zlib_encode(block, level))?,
+            ),
+            Algorithm::Lz4 => (*b"L4", 1u8, guarded_encode(LZ4, || Ok(lz4_encode(block)))?),
+            Algorithm::Zstd => (
+                *b"ZS",
+                1u8,
+                guarded_encode(ZSTD_WRITE, || Ok(zstd_encode(block, level)))?,
+            ),
+            Algorithm::OldRoot => (
+                *b"CS",
+                8u8,
+                guarded_encode(OLD_ROOT, || deflate_encode(block, level))?,
+            ),
+            Algorithm::Lzma => (
+                *b"XZ",
+                0u8,
+                guarded_encode(XZ, || lzma_encode(block, level))?,
+            ),
         };
         // Not smaller: stored raw (then never past `MAX_BLOCK` either).
         if body.len() >= block.len() {
@@ -411,23 +444,63 @@ pub(crate) fn compress_basket(setting: Compression, data: &[u8]) -> Result<Optio
     Ok(Some(out))
 }
 
+fn guarded_encode(
+    codec: &'static str,
+    encode: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    guarded(ErrorKind::Compress, codec, encode)
+}
+
+/// Runs a codec, and makes its panic an error of `kind`: the codecs are
+/// other crates', and a bug of theirs (or a stream that trips one) must
+/// not end the program. What the codec wrote before panicking is dropped
+/// by the caller, which returns the error. Nothing is caught when the
+/// program is built with `panic = "abort"`: it then ends there.
+fn guarded<T>(kind: ErrorKind, codec: &'static str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|payload| {
+        let why = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".to_owned());
+        let doing = if kind == ErrorKind::Compress {
+            "compressing"
+        } else {
+            "decompressing"
+        };
+        Err(Error::new(
+            kind,
+            format!(
+                "the {codec} codec panicked {doing} a block ({why}): a bug in the codec, \
+                 caught; please report it at {ISSUES}, with the file or data that caused it"
+            ),
+        ))
+    })
+}
+
 fn le24_bytes(n: usize) -> [u8; 3] {
     let b = n.to_le_bytes();
     [b[0], b[1], b[2]]
 }
 
+/// A codec's own error while compressing (writing to memory cannot fail
+/// otherwise).
+fn encode_failed(e: std::io::Error) -> Error {
+    Error::new(ErrorKind::Compress, "a codec failed to compress a block").with_source(e)
+}
+
 fn zlib_encode(block: &[u8], level: u8) -> Result<Vec<u8>> {
     let mut enc =
         flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(u32::from(level)));
-    enc.write_all(block).map_err(Error::from)?;
-    enc.finish().map_err(Error::from)
+    enc.write_all(block).map_err(encode_failed)?;
+    enc.finish().map_err(encode_failed)
 }
 
 fn deflate_encode(block: &[u8], level: u8) -> Result<Vec<u8>> {
     let mut enc =
         flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(u32::from(level)));
-    enc.write_all(block).map_err(Error::from)?;
-    enc.finish().map_err(Error::from)
+    enc.write_all(block).map_err(encode_failed)?;
+    enc.finish().map_err(encode_failed)
 }
 
 /// An `.xz` stream as ROOT's `R__zipLZMA` writes it: LZMA2 at preset `level`,
@@ -443,9 +516,9 @@ fn lzma_encode(block: &[u8], level: u8) -> Result<Vec<u8>> {
     let dict = &mut options.lzma_options.dict_size;
     *dict = (*dict).min(quarter);
     let mut enc = lzma_rust2::XzWriter::new(Vec::with_capacity(block.len() / 2), options)
-        .map_err(Error::from)?;
-    enc.write_all(block).map_err(Error::from)?;
-    enc.finish().map_err(Error::from)
+        .map_err(encode_failed)?;
+    enc.write_all(block).map_err(encode_failed)?;
+    enc.finish().map_err(encode_failed)
 }
 
 /// A zstd frame at the Zstandard level ROOT asks for: twice ROOT's
@@ -467,6 +540,34 @@ fn lz4_encode(block: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    #[expect(clippy::panic, reason = "a codec's panic is what is caught")]
+    fn a_codec_s_panic_is_an_error() {
+        let e = guarded_encode(ZSTD_WRITE, || panic!("index out of bounds")).expect_err("caught");
+        assert_eq!(e.kind(), ErrorKind::Compress);
+        assert!(
+            e.to_string().contains(
+                "the Zstandard (structured-zstd) codec panicked compressing a block (index out of \
+                 bounds): a bug in the codec, caught; please report it at \
+                 https://github.com/mathieuouillon/rhizoid/issues, with the file or data that \
+                 caused it"
+            ),
+            "{e}"
+        );
+        let e = guarded(ErrorKind::Decompress, XZ, || -> Result<()> {
+            panic!("{}", String::from("overflow"))
+        })
+        .expect_err("caught");
+        assert_eq!(e.kind(), ErrorKind::Decompress);
+        assert!(
+            e.to_string()
+                .contains("the LZMA (lzma-rust2) codec panicked decompressing a block (overflow)"),
+            "{e}"
+        );
+        let fine = guarded(ErrorKind::Compress, LZ4, || Ok(7)).expect("passes through");
+        assert_eq!(fine, 7);
+    }
 
     fn sample(n: usize) -> Vec<u8> {
         (0..n)
