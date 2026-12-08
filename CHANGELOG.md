@@ -30,6 +30,16 @@ All notable changes, per release.
   symbolic links resolved; URLs with their `..` resolved, and with no byte a
   server may read as another path. A URL opens as `open_url` opens one. The
   error for any other name now names the option.
+- **`Tree::references(entry)`** collects the objects that the references
+  of one entry of a tree can name: the tree's table of references
+  (`TBranchRef`, made by `TTree::BranchRef`) names the branches that hold
+  them, sub-branches of split objects included, and each is read at that
+  entry, as whole objects. A reference to an object of another entry finds
+  none, where ROOT may give an object still in memory. Each call reads the
+  baskets that hold the entry: a loop over all entries decompresses each
+  basket once per entry it holds. A tree without a table is `NotFound`, an
+  entry past the tree's `InvalidInput`, a damaged table `Malformed`; each
+  names the tree, and those about one entry of the table name the entry.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new
