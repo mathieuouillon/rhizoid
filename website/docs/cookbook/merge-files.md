@@ -37,6 +37,10 @@ From a shell: `rhizoid merge all.root job*.root`.
   files have is refused, unless it is the same in all of them. `Repeated::First` keeps the
   first, `Repeated::Cycles` all of them, as `h;1`, `h;2`, ….
 - Trees must have the same branches, and `RNTuple`s the same fields (`InvalidInput`).
+- An `RNTuple`'s attribute sets are merged as ROOT's `hadd` merges them: one set of each
+  name, whose ranges are moved by the entries of the files before. Sets of one name must
+  have the same fields (`InvalidInput`); `hadd` would merge them into one of all their
+  fields.
 - A class that two files have at the same version must be described alike in both
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
