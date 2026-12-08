@@ -93,6 +93,10 @@ impl WriteAt for MemorySink {
     fn sync(&mut self) -> io::Result<()> {
         Ok(())
     }
+
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        self.with(|bytes| WriteAt::set_len(bytes, len))
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +120,8 @@ mod tests {
         assert_eq!(sink.len(), 9);
         assert_eq!(sink.to_vec(), b"abXYef\0\0z");
         assert_eq!(format!("{sink:?}"), "MemorySink { bytes: 9 }");
+        writer.set_len(4).expect("cut");
+        assert_eq!(sink.to_vec(), b"abXY");
     }
 
     #[test]

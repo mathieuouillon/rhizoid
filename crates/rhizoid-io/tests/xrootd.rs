@@ -10,7 +10,9 @@
 //! `root://eospublic.cern.ch`. With `RHIZOID_XROOTD_SERVER` naming a
 //! directory of a real xrootd server that holds the fixtures (say
 //! `root://127.0.0.1:21094//fixtures`), every fixture reads from it as
-//! locally. With `RHIZOID_ROOT` naming a `root` built
+//! locally; with `RHIZOID_XROOTD_WRITABLE` naming a directory of it that
+//! can be written, a file is written, updated in place and aborted there.
+//! With `RHIZOID_ROOT` naming a `root` built
 //! with XRootD, ROOT reads a fixture from the test server, a check of the
 //! server the client is tested against.
 
@@ -1668,4 +1670,583 @@ mod writing {
                 .is_empty()
         );
     }
+}
+
+/// Files updated in place over XRootD: the server's file is, byte for
+/// byte, what a local update gives; an abort, a failed write and a lost
+/// connection leave it reading as it was, or say that it may not; and the
+/// server keeps readers out while it is updated.
+mod updating {
+    use std::time::Instant;
+
+    use rhizoid_io::io::{MemorySink, XrootdSink};
+    use rhizoid_io::objects::Named;
+    use rhizoid_io::{FileWriter, UpdateOptions};
+
+    use super::*;
+
+    const NAME: &str = "root_tree.root";
+
+    fn original() -> Vec<u8> {
+        std::fs::read(data(NAME)).expect("fixture")
+    }
+
+    /// What the server holds of `NAME` now.
+    fn held(server: &Server) -> Vec<u8> {
+        server
+            .behaviour
+            .written
+            .lock()
+            .expect("written")
+            .get(&format!("/{NAME}"))
+            .cloned()
+            .expect("opened for update")
+    }
+
+    /// Waits until no client has `NAME` open: a source closes its file
+    /// without waiting for the answer.
+    fn released(server: &Server) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while server
+            .behaviour
+            .held
+            .lock()
+            .expect("held")
+            .get(&format!("/{NAME}"))
+            .is_some_and(|&(readers, writer)| readers > 0 || writer)
+        {
+            assert!(Instant::now() < deadline, "the file is still open");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn options() -> UpdateOptions {
+        UpdateOptions::new().reproducible(true)
+    }
+
+    fn updating(server: &Server) -> FileWriter {
+        options()
+            .update_xrootd(&server.url(NAME), fast())
+            .expect("open for update")
+    }
+
+    /// An object, a directory, and a tree.
+    fn fill(file: &FileWriter) -> rhizoid_io::Result<()> {
+        file.put("note", &Named::new("note", "added over the wire"))?;
+        file.mkdir("more")?
+            .put("deep", &Named::new("deep", "in a new directory"))?;
+        let options = rhizoid_io::tree::TreeOptions::new().column_names(["n"]);
+        let mut tree = file.tree_with::<(i32,)>("added", options)?;
+        tree.extend((0..1000).map(|i| (i,)))?;
+        tree.finish()
+    }
+
+    #[test]
+    fn an_update_over_xrootd_is_the_update_of_a_local_file() {
+        let server = server();
+        let b = &server.behaviour;
+        let file = updating(&server);
+        fill(&file).expect("fill");
+        let syncs = b.syncs.load(Ordering::Relaxed);
+        file.finish().expect("commit");
+        assert!(
+            b.syncs.load(Ordering::Relaxed) >= syncs + 3,
+            "synced at each step"
+        );
+        assert_eq!(b.truncates.load(Ordering::Relaxed), 0);
+
+        let local = MemorySink::new();
+        let mut copy = local.clone();
+        rhizoid_io::WriteAt::write_all_at(&mut copy, FileOffset::new(0), &original())
+            .expect("copy");
+        let file = options()
+            .update_in(original(), Box::new(local.clone()))
+            .expect("local update");
+        fill(&file).expect("fill");
+        file.finish().expect("commit");
+        assert!(
+            held(&server) == local.to_vec(),
+            "the bytes of a local update"
+        );
+
+        released(&server);
+        let back = File::open_url(&server.url(NAME)).expect("read back");
+        assert!(back.check().expect("check").is_ok());
+        assert_eq!(
+            back.get::<Named>("more/deep").expect("deep").title(),
+            "in a new directory"
+        );
+        assert_eq!(back.tree("added").expect("tree").len(), 1000);
+        assert_eq!(
+            back.tree("t").expect("the old tree").len(),
+            File::open(data(NAME))
+                .expect("local")
+                .tree("t")
+                .expect("t")
+                .len()
+        );
+    }
+
+    /// `XrootdSink::update` is the update with the default options, and
+    /// follows a manager's redirect; a server that answers the open without
+    /// the stat is asked for it.
+    #[test]
+    fn update_follows_redirects_and_asks_the_size() {
+        let data_server = server();
+        let manager = server();
+        manager
+            .behaviour
+            .redirect_to
+            .store(data_server.port(), Ordering::Relaxed);
+        data_server
+            .behaviour
+            .no_stat_in_open
+            .store(true, Ordering::Relaxed);
+        let file = XrootdSink::update(&manager.url(NAME)).expect("open for update");
+        file.put("note", &Named::new("note", "there")).expect("put");
+        file.finish().expect("commit");
+        assert!(data_server.behaviour.stats.load(Ordering::Relaxed) >= 1);
+        let back = open(held(&data_server));
+        assert_eq!(back.get::<Named>("note").expect("note").title(), "there");
+        assert!(
+            manager
+                .behaviour
+                .written
+                .lock()
+                .expect("written")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn abort_gives_the_file_its_size_back_on_the_server() {
+        let server = server();
+        let file = updating(&server);
+        fill(&file).expect("fill");
+        assert!(held(&server).len() > original().len(), "appended");
+        file.abort().expect("abort");
+        assert_eq!(server.behaviour.truncates.load(Ordering::Relaxed), 1);
+        assert!(held(&server) == original(), "as it was");
+    }
+
+    /// A write the server refuses in the middle of an update is an error
+    /// that names the file; the update is then aborted, and the file is as
+    /// it was. One refused while committing is aborted by `finish`, whose
+    /// error says the update was not committed.
+    #[test]
+    fn a_write_that_fails_mid_update_is_undone() {
+        let server = server();
+        let b = &server.behaviour;
+        let url = server.url(NAME);
+        let file = updating(&server);
+        file.put("first", &Named::new("first", "kept until the abort"))
+            .expect("put");
+        b.full_next.store(1, Ordering::Relaxed);
+        let e = file
+            .put("second", &Named::new("second", "refused"))
+            .expect_err("no space");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "writing to {url}: XRootD error 3008: no space left on device (in file `{url}`)"
+            )
+        );
+        file.abort().expect("abort");
+        assert!(held(&server) == original());
+
+        let file = updating(&server);
+        fill(&file).expect("fill");
+        b.full_next.store(1, Ordering::Relaxed);
+        let e = file.finish().expect_err("no space");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "writing to {url}: XRootD error 3008: no space left on device; the update was \
+                 not committed: the file reads as it was (in file `{url}`)"
+            )
+        );
+        assert!(held(&server) == original(), "undone by finish");
+    }
+
+    /// A connection lost in the middle of an update: the abort cannot
+    /// truncate the file, and says so; the file keeps what was appended,
+    /// past the end it refers to, and reads as it was.
+    #[test]
+    fn a_connection_lost_mid_update_leaves_the_file_as_it_was() {
+        let server = server();
+        let b = &server.behaviour;
+        let url = server.url(NAME);
+        let file = updating(&server);
+        file.put("first", &Named::new("first", "appended"))
+            .expect("put");
+        b.drop_writes.store(true, Ordering::Relaxed);
+        let e = file
+            .put("second", &Named::new("second", "lost"))
+            .expect_err("lost");
+        b.drop_writes.store(false, Ordering::Relaxed);
+        assert!(
+            e.to_string().starts_with(&format!("writing to {url}: ")),
+            "{e}"
+        );
+        let e = file.abort().expect_err("cannot truncate");
+        let len = original().len();
+        let message = e.to_string();
+        assert!(
+            message.starts_with(&format!(
+                "cannot give the file back its size of {len} bytes, undoing the update: \
+                 truncating {url}: "
+            )),
+            "{e}"
+        );
+        assert!(
+            message.ends_with(&format!(
+                "; the file reads as it was, with what the update appended past the end it \
+                 refers to (in file `{url}`)"
+            )),
+            "{e}"
+        );
+        let left = held(&server);
+        assert!(left.len() > len && left[..len] == original()[..]);
+        let file = open(left);
+        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+        assert!(!file.contains("first"));
+
+        // The next update starts from there.
+        released(&server);
+        let file = updating(&server);
+        file.put("next", &Named::new("next", "after")).expect("put");
+        file.finish().expect("commit");
+        let back = open(held(&server));
+        assert!(back.contains("next") && !back.contains("first"));
+    }
+
+    /// A connection lost while the commit is written. Lost at the header,
+    /// the update is not committed: under the new header the file reads as
+    /// it was. Lost at the root directory's record, the error says that the
+    /// update may or may not be in the file, which is whole either way.
+    #[test]
+    fn a_connection_lost_while_committing_says_how_far_it_went() {
+        let lost = |server: &Server, at: Range<u64>, after: bool| {
+            let file = updating(server);
+            fill(&file).expect("fill");
+            let disconnects = server.behaviour.disconnects.load(Ordering::Relaxed);
+            *server.behaviour.drop_write_at.lock().expect("drop") = Some((at, after));
+            let e = file.finish().expect_err("lost");
+            assert!(
+                server
+                    .behaviour
+                    .drop_write_at
+                    .lock()
+                    .expect("drop")
+                    .is_none()
+            );
+            assert!(passes(&server.behaviour.disconnects, disconnects));
+            let url = server.url(NAME);
+            let message = e.to_string();
+            assert!(message.starts_with(&format!("writing to {url}: ")), "{e}");
+            message
+        };
+        let ends = |message: &str, end: &str, url: &str| {
+            assert!(
+                message.ends_with(&format!("; {end} (in file `{url}`)")),
+                "{message}"
+            );
+        };
+        let not = "the update was not committed: the file reads as it was";
+        let unknown = "it is not known whether the update was committed: the file reads as it \
+                       was or as updated, whole either way; open it again to see which";
+
+        // Lost before the header is written, or after it, before its
+        // answer: as it was, the appended bytes kept for the new header.
+        for after in [false, true] {
+            let server = server();
+            let message = lost(&server, 0..1, after);
+            ends(&message, not, &server.url(NAME));
+            let file = open(held(&server));
+            assert!(file.check().expect("check").is_ok());
+            assert!(!file.contains("note"));
+        }
+
+        // Lost after the root directory's record is written: updated. The
+        // record is the first write into the sector after the header's.
+        let server = server();
+        let message = lost(&server, 1..512, true);
+        ends(&message, unknown, &server.url(NAME));
+        let file = open(held(&server));
+        assert!(file.check().expect("check").is_ok());
+        assert_eq!(file.tree("added").expect("tree").len(), 1000);
+    }
+
+    /// A write refused after the commit (listing what the update freed)
+    /// says the update is in the file; so does a close refused.
+    #[test]
+    fn what_fails_after_the_commit_says_it_was_committed() {
+        let server = server();
+        let url = server.url(NAME);
+        let file = updating(&server);
+        fill(&file).expect("fill");
+        *server.behaviour.full_after_write_at.lock().expect("full") = Some(1..512);
+        let e = file.finish().expect_err("no space");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "writing to {url}: XRootD error 3008: no space left on device; the update was \
+                 committed; only what it replaced is not all listed as free space, which later \
+                 updates then leave unused (`compact` gets it back) (in file `{url}`)"
+            )
+        );
+        let back = open(held(&server));
+        assert!(back.check().expect("check").is_ok());
+        assert_eq!(back.tree("added").expect("tree").len(), 1000);
+
+        released(&server);
+        let file = updating(&server);
+        file.put("late", &Named::new("late", "closed badly"))
+            .expect("put");
+        server.behaviour.fail_close.store(true, Ordering::Relaxed);
+        let e = file.finish().expect_err("close refused");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "closing {url}: XRootD error 3007: close failed; the update was committed and \
+                 synced; closing the file failed, which storage that settles a file when it is \
+                 closed needs: open it again to check (in file `{url}`)"
+            )
+        );
+        assert!(open(held(&server)).contains("late"));
+
+        // A new file says so too.
+        let file = XrootdSink::create(&server.url("new.root")).expect("create");
+        let e = file.finish().expect_err("close refused");
+        let new = server.url("new.root");
+        assert_eq!(
+            e.to_string(),
+            format!("closing {new}: XRootD error 3007: close failed")
+        );
+    }
+
+    /// A read the update needs, lost or redirected, is an error naming the
+    /// update; it is not made again on another connection, where the file
+    /// is not open for it.
+    #[test]
+    fn a_read_that_fails_mid_update_is_not_retried_elsewhere() {
+        let server = server();
+        let b = &server.behaviour;
+        let url = server.url(NAME);
+        for redirect in [false, true] {
+            released(&server);
+            let connections = b.connections.load(Ordering::Relaxed);
+            // The first read is of the file's header, as the update opens.
+            if redirect {
+                b.redirect_read_next.store(1, Ordering::Relaxed);
+            } else {
+                b.drop_next.store(1, Ordering::Relaxed);
+            }
+            let e = options().update_xrootd(&url, fast()).expect_err("lost");
+            let message = e.to_string();
+            assert!(
+                message.starts_with(&format!("reading {url} to update it: ")),
+                "{e}"
+            );
+            if redirect {
+                assert!(
+                    message.contains(&format!(
+                        "redirected to root://127.0.0.1:{}//{NAME} with the file open",
+                        server.port()
+                    )),
+                    "{e}"
+                );
+            }
+            assert_eq!(
+                b.connections.load(Ordering::Relaxed),
+                connections + 1,
+                "one connection"
+            );
+        }
+    }
+
+    /// Dropped without `finish` or `abort`, an update sends nothing but
+    /// the close: what it appended stays, and the file reads as it was.
+    #[test]
+    fn a_dropped_update_is_closed_not_undone() {
+        let server = server();
+        let file = updating(&server);
+        fill(&file).expect("fill");
+        let closes = server.behaviour.closes.load(Ordering::Relaxed);
+        drop(file);
+        assert_eq!(server.behaviour.closes.load(Ordering::Relaxed), closes + 1);
+        assert_eq!(server.behaviour.truncates.load(Ordering::Relaxed), 0);
+        let left = held(&server);
+        assert!(left.len() > original().len());
+        let file = open(left);
+        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+        assert!(!file.contains("note"));
+    }
+
+    /// The server lets one client at a time have the file open for
+    /// writing, and no reader meanwhile: an update of a file being read is
+    /// refused, and so is a read, or a second update, of a file being
+    /// updated. Once committed, readers see the update.
+    #[test]
+    fn readers_and_an_update_keep_each_other_out() {
+        let server = server();
+        let url = server.url(NAME);
+        let reader = XrootdSource::with(&url, fast()).expect("a reader");
+        let e = options()
+            .update_xrootd(&url, fast())
+            .expect_err("being read");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "XRootD error 3003: Output file /{NAME} is already opened by 1 reader; open \
+                 denied. (in file `{url}`)"
+            )
+        );
+        drop(reader);
+        released(&server);
+
+        let file = updating(&server);
+        file.put("note", &Named::new("note", "being added"))
+            .expect("put");
+        let e = File::open_url(&url).expect_err("being updated");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "XRootD error 3003: Input file /{NAME} is already opened by 1 writer; open \
+                 denied. (in file `{url}`)"
+            )
+        );
+        let e = options()
+            .update_xrootd(&url, fast())
+            .expect_err("updated once at a time");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "XRootD error 3003: Output file /{NAME} is already opened by 1 writer; open \
+                 denied. (in file `{url}`)"
+            )
+        );
+        file.finish().expect("commit");
+
+        let back = File::open_url(&url).expect("read after");
+        assert_eq!(
+            back.get::<Named>("note").expect("note").title(),
+            "being added"
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_updated_is_refused() {
+        let server = server();
+        let url = server.url("missing.root");
+        let e = options().update_xrootd(&url, fast()).expect_err("missing");
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!("XRootD error 3011: no such file (in file `{url}`)")
+        );
+
+        let url = server.url(NAME);
+        let opens = server.behaviour.opens.load(Ordering::Relaxed);
+        let e = options()
+            .copy_on_write(true)
+            .update_xrootd(&url, fast())
+            .expect_err("no copy");
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "`copy_on_write` updates a copy of a local file, then renames it over the \
+                 original; a file on an XRootD server is updated in place (to update a copy, \
+                 copy the file here, update it, and write it back with `XrootdSink::create`) (in \
+                 file `{url}`)"
+            )
+        );
+        assert_eq!(
+            server.behaviour.opens.load(Ordering::Relaxed),
+            opens,
+            "not opened"
+        );
+
+        let url = server.url("readonly/f.root");
+        let e = options().update_xrootd(&url, fast()).expect_err("refused");
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::PermissionDenied, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!("XRootD error 3010: not authorized to write (in file `{url}`)")
+        );
+    }
+}
+
+/// A real xrootd server (`RHIZOID_XROOTD_WRITABLE` names a directory of it
+/// that can be written, say `root://127.0.0.1:21094//scratch`): a file is
+/// written there, updated, aborted, and read back; while it is read, it is
+/// not updated, and while it is updated, it is not read. The file,
+/// `rhizoid-update-<pid>.root`, stays there.
+#[test]
+fn a_real_server_updates_a_file_in_place() {
+    use std::time::Instant;
+
+    use rhizoid_io::io::XrootdSink;
+    use rhizoid_io::objects::Named;
+    use rhizoid_io::{FileWriter, UpdateOptions};
+
+    let Ok(base) = std::env::var("RHIZOID_XROOTD_WRITABLE") else {
+        return;
+    };
+    let url = format!(
+        "{}/rhizoid-update-{}.root",
+        base.trim_end_matches('/'),
+        std::process::id()
+    );
+    // A reader closes its file without waiting for the answer: the server
+    // may still hold it open for a moment.
+    let update = || -> FileWriter {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match UpdateOptions::new().update_xrootd(&url, XrootdOptions::default()) {
+                Err(e) if e.to_string().contains("open denied") && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                done => return done.expect("update"),
+            }
+        }
+    };
+    let file = XrootdSink::create(&url).expect("create");
+    file.put("a", &Named::new("a", "first")).expect("put");
+    file.finish().expect("finish");
+    let size = || XrootdSource::new(&url).expect("stat").len().expect("len");
+    let len = size();
+    let before = fingerprint(&File::open_url(&url).expect("read"));
+
+    // Being read, the file is not updated.
+    let reader = XrootdSource::new(&url).expect("a reader");
+    let e = UpdateOptions::new()
+        .update_xrootd(&url, XrootdOptions::default())
+        .expect_err("being read");
+    assert!(e.to_string().contains("open denied"), "{e}");
+    drop(reader);
+
+    // Aborted: as it was, to the byte.
+    let file = update();
+    file.put("b", &Named::new("b", "never seen")).expect("put");
+    file.abort().expect("abort");
+    assert_eq!(size(), len, "truncated back");
+    assert_eq!(fingerprint(&File::open_url(&url).expect("read")), before);
+
+    // Being updated, the file is not read.
+    let file = update();
+    file.put("a", &Named::new("a", "second")).expect("put");
+    file.mkdir("d")
+        .and_then(|d| d.put("c", &Named::new("c", "deep")))
+        .expect("mkdir");
+    let e = File::open_url(&url).expect_err("being updated");
+    assert!(e.to_string().contains("open denied"), "{e}");
+    file.finish().expect("commit");
+
+    let back = File::open_url(&url).expect("read back");
+    assert!(back.check().expect("check").is_ok());
+    assert_eq!(back.get::<Named>("a;2").expect("a;2").title(), "second");
+    assert_eq!(back.get::<Named>("a;1").expect("a;1").title(), "first");
+    assert_eq!(back.get::<Named>("d/c").expect("c").title(), "deep");
 }

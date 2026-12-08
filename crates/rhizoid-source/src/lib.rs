@@ -453,6 +453,35 @@ pub trait WriteAt: Send {
     fn sync(&mut self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+
+    /// Ends the writing of a file that is complete: a sink that holds a
+    /// file open on a server closes it, and says whether the server took
+    /// it. Writers call it once, last, after `sync`; the sink is not
+    /// written to afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error of the underlying sink. Nothing to do, and `Ok`, by
+    /// default.
+    fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Makes the sink `len` bytes long: what is past it goes, and a sink
+    /// that is shorter is extended with zeros. Update mode needs it, to
+    /// give the file its length back when an update is aborted; it calls
+    /// it when it opens, with the length the file has, which changes
+    /// nothing, so that a sink that cannot write into a file that exists
+    /// (one that sends whole files, as an HTTP `PUT` does) is refused
+    /// before anything is written.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` by default; any I/O error of the underlying sink.
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        let _ = len;
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl WriteAt for Vec<u8> {
@@ -475,6 +504,15 @@ impl WriteAt for Vec<u8> {
     fn sync(&mut self) -> io::Result<()> {
         Ok(())
     }
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        let len = usize::try_from(len).map_err(|_| io::ErrorKind::InvalidInput)?;
+        if let Some(more) = len.checked_sub(self.len()) {
+            self.try_reserve(more)
+                .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        }
+        self.resize(len, 0);
+        Ok(())
+    }
 }
 
 impl WriteAt for std::fs::File {
@@ -486,6 +524,9 @@ impl WriteAt for std::fs::File {
     }
     fn sync(&mut self) -> io::Result<()> {
         self.sync_data()
+    }
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        std::fs::File::set_len(self, len)
     }
 }
 
@@ -770,9 +811,18 @@ mod tests {
         v.flush().expect("flush");
         v.sync().expect("sync");
         assert_eq!(v, [0, 0, b'a', b'b']);
-        // A sink without a durability barrier refuses `sync`.
+        WriteAt::set_len(&mut v, 3).expect("shorter");
+        assert_eq!(v, [0, 0, b'a']);
+        WriteAt::set_len(&mut v, 5).expect("longer");
+        assert_eq!(v, [0, 0, b'a', 0, 0]);
+        // A sink without a durability barrier refuses `sync`, and one that
+        // cannot be cut, `set_len`.
         assert_eq!(
             NoSync.sync().expect_err("unsupported").kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            NoSync.set_len(0).expect_err("unsupported").kind(),
             io::ErrorKind::Unsupported
         );
     }
