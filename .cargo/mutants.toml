@@ -19,6 +19,7 @@ exclude_re = [
     "replace \\| with \\^ in Datime::from_parts",
     "replace \\| with \\^ in Uuid::new_random",
     "replace \\| with \\^ in half_to_f32",
+    "replace \\| with \\^ in f32_to_half",
     "replace \\| with \\^ in le24",
     "replace \\| with \\^ in KeyHeader::encode",
     "replace \\| with \\^ in write_tagged",
@@ -49,6 +50,9 @@ exclude_re = [
     # 1 GiB, 16 MiB control answers, a short key moved past 2 GiB.
     "replace < with <= in WBuffer::patch_byte_count",
     "replace > with (==|>=) in read_frame",
+    # A chunked blob exactly as long as its whole file, which no file holds:
+    # the check only bounds the allocation before the chunks are read.
+    "replace > with >= in read_blob",
     "replace > with (==|>=) in NTupleState::write_cluster",
     "in WritableFile::moved_key",
     # A field inside one rhizoid does not read (a kind it does not know, a
@@ -139,5 +143,5 @@ exclude_re = [
     "replace \\+ with (-|\\*) in numbers",
     # The arms of builds without `http` or `xrootd`, compiled out of the
     # mutants' build. Their text is that of the arms they stand for.
-    "delete match arm (\"http\" \\| \"https\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\") in ReadOptions::open_url",
+    "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\") in ReadOptions::open_url",
 ]
