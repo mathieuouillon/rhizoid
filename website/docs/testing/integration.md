@@ -128,11 +128,15 @@ names are found as uproot finds them, and the paths are uproot's keys; each read
 own values, counted by the counts ROOT refers to, through columns, rows, readers and
 whole objects.
 
-### `derive.rs`, `ui.rs`
+### `derive.rs`, `record_members.rs`, `ui.rs`
 
 - `derive.rs`: descriptions equal those ROOT makes for the C++ twins, checksum included;
   ROOT's objects read; ours are read by ROOT with its dictionary; newer versions read
   older objects; rows of trees and RNTuples.
+- `record_members.rs`: RNTuples of classes with `std::atomic`, `std::bitset`,
+  `std::unique_ptr` and `std::optional` members: the descriptions stored beside them
+  equal ROOT's; ROOT, with the classes' dictionary, prints the same of ours as of its own
+  (descriptions, field versions and checksums, entries), and no warning.
 - `ui.rs`: 17 mistakes that must not compile, each with its message: a bad version, a
   counter that is not earlier, a generic class, a writer that outlives its file, a writer
   used after `finish`, a row of the wrong type…
@@ -209,6 +213,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_ntuple.root`, `root_ntuple_packed.root`, `root_ntuple_types.root` | ROOT | RNTuples |
 | `root_ntuple_merged.root` | ROOT, `root_ntuple_merged.C` | equal pages of an RNTuple, stored once |
 | `root_ntuple_std.root` | ROOT, `root_ntuple_std.C` | `std::atomic`, `std::bitset` (of 5, 12, 70 and 128 bits) and `std::unique_ptr` fields, null ones too: what rhizoid writes for them is compared with it record for record |
+| `root_record_members.root` | ROOT, `root_record_members.C` (ACLiC) | an RNTuple of classes with `std::atomic`, `std::bitset` and `std::unique_ptr` members, and the description of one with a `std::optional`: rhizoid's descriptions of them are compared with ROOT's, element by element |
 | `root_cycles.root` | ROOT, `root_cycles.C` | two cycles of a tree, on the same baskets |
 | `uproot_*.root` | uproot | histograms, trees, RNTuples |
 

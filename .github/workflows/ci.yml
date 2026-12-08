@@ -212,7 +212,8 @@ jobs:
           tests=$(grep -l RHIZOID_ROOT crates/rhizoid-io/tests/*.rs | grep -v -e coverage.rs -e xrootd.rs)
           RHIZOID_ROOT=root cargo test -p rhizoid-io $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
           # These need their dictionaries: ROOT cannot emulate the std::bitset of
-          # root_members.root, the classes of an RNTuple, nor those of the
+          # root_members.root, the classes of an RNTuple (root_ntuple_types.root,
+          # root_record_members.root), nor those of the
           # collections in root_member_wise.root, root_member_wise_arrays.root and
           # root_odd_objects.root, which it wrote, nor the hand-written streamers of
           # root_empty.root's Hand and of root_custom_streamers.root. ROOT reads
@@ -224,7 +225,7 @@ jobs:
           # By absolute paths: ROOT takes the name of a file a tree keeps baskets
           # in from the tree's directory only then (from the current one else).
           for f in "$PWD"/crates/rhizoid-io/tests/data/*.root; do
-            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_odd_objects.root | root_custom_streamers.root | root_holders.root | root_layouts.root) continue ;; esac
+            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_record_members.root | root_odd_objects.root | root_custom_streamers.root | root_holders.root | root_layouts.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
           # A tree whose branch names its baskets' file with `..`, in a directory

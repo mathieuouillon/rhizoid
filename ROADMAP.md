@@ -66,9 +66,13 @@ second way to do something. What rhizoid supports today is in
 11. **Objects of a tree branch whose class the file describes once.**
     They read, but cannot be written back ("no description is known");
     objects of a class with two layouts can.
-12. **Class versions for records with `std::optional`, `std::atomic`,
-    `std::bitset` or `std::unique_ptr` members.** They are written in
-    RNTuples with no class version or checksum.
+12. **Class versions for records with arrays of `std::atomic` or
+    `std::bitset`, or an optional value or pointer of a type ROOT names
+    no class for.** A record with a member `[AtomicI32; 3]`,
+    `[Bitset<8>; 2]`, `Option<Owned<T>>` or `Owned<E>` of an enum is
+    written in RNTuples with no class version or checksum. A member that
+    is itself a `std::atomic`, `std::bitset`, `std::optional` or
+    `std::unique_ptr` gets ROOT's.
 
 ## Writing: safety
 

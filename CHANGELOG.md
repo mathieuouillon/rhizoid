@@ -477,6 +477,18 @@ Reading:
 
 Writing:
 
+- **Records with `std::atomic`, `std::bitset`, `std::optional` or
+  `std::unique_ptr` members name their class's version and checksum in
+  RNTuples**, as records of other classes did: a field of such a class had
+  version 0 and no checksum, and the file no description of the class. The
+  checksum and the description stored beside the `RNTuple` are those ROOT
+  6.42 makes from the class's dictionary (`tests/cross/root_record_members.C`):
+  an atomic as an object of `atomic<int>`, a bitset as `bitset<N>`, a
+  `std::unique_ptr<T>` as a `T*` (or nothing, for a number) hashed as
+  `unique_ptr<T,default_delete<T> >`. ROOT reads them with the classes'
+  dictionary as its own, without a warning. A `std::optional` member's
+  class is named too, though ROOT 6.42 refuses to hold such a class in an
+  `RNTuple` field itself.
 - **ROOT reads the newest cycle of a name in files rhizoid writes.** A
   directory listed its keys oldest first, and ROOT's `Get("h")` takes the
   first key of the name in the list: after two `put`s of one name, or an

@@ -142,7 +142,7 @@ pub trait Root: Row + RootClass + FromDyn + ToDyn {
     /// all the same, and is not written with `put`.
     fn streamer_info() -> Result<Arc<StreamerInfo>> {
         match Self::field_type() {
-            FieldType::Record(record) => class::info(&record),
+            FieldType::Record(record) => class::info(&record, class::Holder::Streamer),
             other => Err(Error::unsupported(format!("{other} is not a class"))),
         }
     }

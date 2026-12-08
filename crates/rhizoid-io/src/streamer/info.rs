@@ -976,6 +976,28 @@ impl StreamerElement {
         Self::blank(kind, 2, name, code, size, class).done()
     }
 
+    /// A pointer member to an object of `class`, as ROOT describes a
+    /// `std::unique_ptr`: `kObjectP` for classes deriving from `TObject`,
+    /// else `kAnyP`.
+    pub(crate) fn new_pointer(name: &str, class: &str, tobject: bool) -> Self {
+        let (kind, version, code) = if tobject {
+            (ElementClass::ObjectPointer, 2, 64)
+        } else {
+            (ElementClass::ObjectAnyPointer, 1, 69)
+        };
+        Self::blank(kind, version, name, code, 8, &format!("{class}*")).done()
+    }
+
+    /// A pointer member to a `std::string`, as ROOT describes a
+    /// `std::unique_ptr<std::string>` (`kSTLp`).
+    pub(crate) fn new_string_pointer(name: &str) -> Self {
+        let mut e = Self::blank(ElementClass::StlString, 2, name, 71, 24, "string*");
+        e.stl_version = 3;
+        e.stl_type = 365;
+        e.ctype = 365;
+        e.done()
+    }
+
     /// A member streamed by its class's own streamer (`kStreamer`, 500), as
     /// ATLAS's containers that describe themselves as collections.
     #[cfg(test)]
@@ -1048,6 +1070,14 @@ impl StreamerInfo {
         };
         info.checksum = info.compute_checksum(base_checksum);
         info
+    }
+
+    /// The description with `elements` in place of those its checksum was
+    /// computed from: ROOT hashes some members by their type, and stores
+    /// another element for them, or none (a `std::unique_ptr`).
+    pub(crate) fn storing(mut self, elements: Vec<StreamerElement>) -> Self {
+        self.elements = elements;
+        self
     }
 }
 
