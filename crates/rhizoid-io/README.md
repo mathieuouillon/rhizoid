@@ -84,6 +84,8 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
   (`ztn`), with rustls.
 - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy, the server's
   certificate checked against the grid's authorities, with RustCrypto.
+- `dcap`: files over dCache's own protocol (`File::open_url` with
+  `dcap://`), in pure Rust over TCP, without authentication.
 - `zstd-c`: Zstandard written by the C library at ROOT's levels, for files
   as small as ROOT's; the only feature that is not pure Rust.
 - `async`: `File::open_async` and streams of batches; builds for WASM.

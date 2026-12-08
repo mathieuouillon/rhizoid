@@ -83,6 +83,7 @@ Features of `rhizoid-io`, all pure Rust but `zstd-c`:
 | `xrootd` | files over XRootD (`root://`): redirects, vector reads |
 | `xrootd-tls` | XRootD over TLS (`roots://`) and token logins |
 | `xrootd-gsi` | XRootD logins by GSI, with an X.509 proxy |
+| `dcap` | files over dCache's own protocol (`dcap://`), without authentication |
 | `async` | `File::open_async` and streams of batches; builds for WASM |
 | `rayon` | batches read, and baskets and pages (de)compressed, in parallel |
 | `zstd-c` | Zstandard written by the C library, for files as small as ROOT's |

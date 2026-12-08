@@ -35,6 +35,16 @@ All notable changes, per release.
   Diffie-Hellman groups under 2048 bits are refused. Without the
   feature, the error for a server that requires GSI names it. Kerberos stays
   unsupported.
+- **`Tree::references(entry)`** collects the objects that the references
+  of one entry of a tree can name: the tree's table of references
+  (`TBranchRef`, made by `TTree::BranchRef`) names the branches that hold
+  them, sub-branches of split objects included, and each is read at that
+  entry, as whole objects. A reference to an object of another entry finds
+  none, where ROOT may give an object still in memory. Each call reads the
+  baskets that hold the entry: a loop over all entries decompresses each
+  basket once per entry it holds. A tree without a table is `NotFound`, an
+  entry past the tree's `InvalidInput`, a damaged table `Malformed`; each
+  names the tree, and those about one entry of the table name the entry.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new
@@ -102,6 +112,16 @@ All notable changes, per release.
   ones) and `geometry` (a `TGeoManager`'s volumes and nodes, through
   references), and the cookbook pages "Read a geometry" and "Read a class
   the file does not describe".
+- **`dcap://` files**, dCache's own protocol, with the new `dcap` feature
+  (off by default, no new dependency): `io::DcapSource` and `DcapOptions`,
+  and `File::open_url`. Written in Rust from the protocol, without
+  authentication: the door is asked to open the file, the pool it names is
+  read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
+  bounded, transient failures retried on a new session. Tested against a
+  test server written from the protocol, not yet against a real dCache.
+  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
+  and `dcache://` are refused, each saying what to use instead. The
+  command line reads `dcap://` too.
 
 ### Changed
 

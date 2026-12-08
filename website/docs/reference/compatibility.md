@@ -46,7 +46,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | yes, as none or one value an entry |
-| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys, and of a tree's entry: `File::references`, `References::from_values`; not to other entries; a referenced object's split `fBits` reads |
+| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys (`File::references`), and of a tree's entry, in the branches its `TBranchRef` names for that entry (`Tree::references`), or in values read (`References::from_values`); within the entry only, as ROOT's `TBranchRef` (no object from another entry, where ROOT may give one still in memory); not into friend trees' tables; a referenced object's split `fBits` reads |
 | RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
 | RNTuple: merged parts of other column representations (feature flag 0) | yes |
 | RNTuple: pages and envelopes larger than a key, in several keys | yes |
@@ -111,4 +111,6 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Writing over XRootD | new files: `io::XrootdSink` |
 | Writing over HTTP(S), WebDAV | new files, with one `PUT`: `io::HttpSink` |
 | Updating a remote file in place | no |
-| dCache's own protocol (`dcap://`), ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |
+| dCache's own protocol (`dcap://`), without authentication | with the `dcap` feature; tested against a test server written from the protocol, not yet against a real dCache |
+| dcap with authentication (`gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead |
+| ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |
