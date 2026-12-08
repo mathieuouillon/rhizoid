@@ -1827,6 +1827,7 @@ dependencies = [
  "futures-core",
  "futures-timer",
  "futures-util",
+ "libc",
  "lz4_flex",
  "lzma-rust2",
  "ndhistogram",

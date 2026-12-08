@@ -523,8 +523,9 @@ fn baskets_only_next_to_the_file() {
         assert_eq!(
             e.to_string(),
             format!(
-                "`{}` is not a name next to this file: rhizoid opens only those, unless \
-                 `ReadOptions::basket_files` allows the place it names (in column `x`, in key `elsewhere`)",
+                "`{}` is not next to this file: rhizoid reads baskets from elsewhere only \
+                 where `ReadOptions::basket_files` allows; allow its directory or URL prefix \
+                 there (in column `x`, in key `elsewhere`)",
                 String::from_utf8_lossy(other)
             )
         );

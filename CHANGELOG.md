@@ -22,13 +22,14 @@ All notable changes, per release.
 
 ### Added
 
-- **`ReadOptions::basket_files`** and `BasketFiles`: a branch whose baskets
-  are in another file named by an absolute path, a URL or a name with `..`
-  is read when that file is in a directory, or under a URL prefix, the
-  caller allows. Paths are checked with their `..` and symbolic links
-  resolved; URLs with their `..` resolved, and opened as `open_url` opens
-  them. By default nothing changes: only files named next to the tree's are
-  read, and the error for another now names the option.
+- **`ReadOptions::basket_files`** and `BasketFiles`: branches whose baskets
+  are in another file (`TBranch::SetFile`) are read, since 1.6.0, when it is
+  named next to the tree's file. Now a file named by an absolute path, a URL
+  or a name with `..` is read too, when it is in a directory, or under a URL
+  prefix, that the caller allows. Paths are checked with their `..` and
+  symbolic links resolved; URLs with their `..` resolved, and with no byte a
+  server may read as another path. A URL opens as `open_url` opens one. The
+  error for any other name now names the option.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new
@@ -98,6 +99,14 @@ All notable changes, per release.
   the file does not describe".
 
 ### Changed
+
+- **A file a tree keeps baskets in must stay where it is named.** A name
+  next to the tree's file that is a symbolic link out of the tree's
+  directory is refused, unless `ReadOptions::basket_files` allows where it
+  leads; so is a file that is not a regular file (a pipe, a device). Next to
+  a tree read by URL, a name with a `%`, `;`, `#`, `\`, `?`, a space, or a
+  control or non-ASCII character is refused. A tree's file opened by a
+  relative path finds them from where it was when it was opened.
 
 - Objects of the classes the built-in decoders read (`TChain`'s elements,
   RooFit's, `TCanvas`, `TTime`, …), read with `get_dyn`, are no longer

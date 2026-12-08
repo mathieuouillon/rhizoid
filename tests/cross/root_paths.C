@@ -6,9 +6,10 @@
 //
 // writes `<dir>/trees/root_paths.root`, whose `x` is in
 // `<dir>/baskets/root_paths_baskets.root`. The name is stored as
-// `./././…/../baskets/root_paths_baskets.root`, 134 bytes, uncompressed:
-// the leading `./` leave room for the tests to put another name of the
-// same length in its place, an absolute path in a temporary directory.
+// `./././…/../baskets/root_paths_baskets.root`, 334 bytes (150 `./`),
+// uncompressed: the leading `./` leave room for the tests to put another
+// name of the same length in its place, such as an absolute path in a
+// temporary directory, however long its name.
 
 #include <TFile.h>
 #include <TString.h>
@@ -21,7 +22,7 @@ void root_paths(const char *dir)
    gSystem->mkdir(trees, true);
    gSystem->mkdir(TString(dir) + "/baskets", true);
    TString other;
-   for (int i = 0; i < 50; ++i)
+   for (int i = 0; i < 150; ++i)
       other += "./";
    other += "../baskets/root_paths_baskets.root";
    // From the tree's directory, which ROOT names the other file from.

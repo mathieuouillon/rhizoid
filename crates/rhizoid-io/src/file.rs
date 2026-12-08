@@ -2,11 +2,12 @@
 
 use core::fmt;
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
+use crate::basket_files::{BasketFiles, Target, is_url, lexically_resolved, locate};
 use crate::compress;
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment, decode_free_list, decode_key_list};
@@ -71,225 +72,6 @@ impl Default for ReadLimits {
             max_object_bytes: 1 << 30,
         }
     }
-}
-
-/// The places outside a tree's directory that the files its branches keep
-/// their baskets in (`TBranch::SetFile`) may be read from: directories and
-/// URL prefixes, none by default.
-///
-/// A tree names those files itself, so by default rhizoid reads only those
-/// named next to the tree's file (`baskets.root`, `sub/baskets.root`). An
-/// absolute path, a URL or a name with `..` would let a file make the
-/// reader open any file, or reach any host: such a name is read only when
-/// it is in one of these places, which [`ReadOptions::basket_files`] sets.
-///
-/// - A path, absolute or relative to the tree's file, is read when it is
-///   in one of the [`directory`](Self::directory) ones, or below. Both are
-///   made absolute and their `.` and `..` resolved, then resolved again
-///   through the file system, so that a symbolic link does not lead out
-///   either. The path opened is the one the file system resolved.
-/// - A URL (`root://`, `https://`, …), or a name relative to a tree's file
-///   opened by URL, is read when, its `.` and `..` segments resolved, it
-///   starts with one of the [`url_prefix`](Self::url_prefix) ones, ending
-///   at a `/`: `root://eos.example//data` allows
-///   `root://eos.example//data/run1.root`, not
-///   `root://eos.example//database.root`. It is opened as
-///   [`ReadOptions::open_url`] opens one: it needs the `http` or `xrootd`
-///   feature, and reads the network. A URL whose path holds an escaped `.`,
-///   `/` or `\` is refused.
-///
-/// ```
-/// use rhizoid_io::{BasketFiles, ReadOptions};
-///
-/// let options = ReadOptions::new().basket_files(
-///     BasketFiles::new()
-///         .directory("/data/baskets")
-///         .url_prefix("root://eos.example//data"),
-/// );
-/// # let _ = options;
-/// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BasketFiles {
-    directories: Vec<PathBuf>,
-    url_prefixes: Vec<String>,
-}
-
-impl BasketFiles {
-    /// No place: only files named next to the tree's are read. The default.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Allows the files in `dir` and below it. A relative `dir` is taken
-    /// from the current directory when a file is looked for.
-    #[must_use]
-    pub fn directory(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.directories.push(dir.into());
-        self
-    }
-
-    /// Allows the URLs that start with `prefix`, ending at a `/`.
-    #[must_use]
-    pub fn url_prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.url_prefixes.push(prefix.into());
-        self
-    }
-
-    fn is_empty(&self) -> bool {
-        self.directories.is_empty() && self.url_prefixes.is_empty()
-    }
-
-    fn listed_directories(&self) -> String {
-        if self.directories.is_empty() {
-            return "none".to_owned();
-        }
-        self.directories
-            .iter()
-            .map(|d| format!("`{}`", d.display()))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    /// Where `path` (absolute, its `.` and `..` resolved) is read from, if
-    /// one of the directories holds it, as written and as the file system
-    /// resolves both: the path it resolves to.
-    fn allowed_path(&self, path: &Path, name: &str) -> Result<PathBuf> {
-        let outside = |real: Option<&Path>| {
-            let real = real.map_or_else(String::new, |r| format!(", which is `{}`,", r.display()));
-            Error::unsupported(format!(
-                "`{}` (named `{name}`){real} is not in a directory that \
-                 `ReadOptions::basket_files` allows ({}): add its directory \
-                 with `BasketFiles::directory`",
-                path.display(),
-                self.listed_directories()
-            ))
-        };
-        // As written first, so that a file outside is refused without
-        // asking the file system whether it is there.
-        let written = self
-            .directories
-            .iter()
-            .filter_map(|d| std::path::absolute(d).ok())
-            .any(|d| path.starts_with(lexically_resolved(&d)));
-        if !written {
-            return Err(outside(None));
-        }
-        let real = std::fs::canonicalize(path).map_err(|e| at_path("open", path, e))?;
-        let resolved = self
-            .directories
-            .iter()
-            .filter_map(|d| std::fs::canonicalize(d).ok())
-            .any(|d| real.starts_with(d));
-        if resolved {
-            Ok(real)
-        } else {
-            Err(outside(Some(&real)))
-        }
-    }
-
-    /// Whether `url` (its `.` and `..` segments resolved) starts with one
-    /// of the prefixes, ending at a `/`.
-    fn allowed_url(&self, url: &str, name: &str) -> Result<()> {
-        let candidate = comparable_url(url).unwrap_or_default();
-        let inside = self.url_prefixes.iter().any(|prefix| {
-            let Some(prefix) = resolved_url(prefix).as_deref().and_then(comparable_url) else {
-                return false;
-            };
-            candidate.strip_prefix(prefix.as_str()).is_some_and(|rest| {
-                prefix.ends_with('/') || rest.is_empty() || rest.starts_with(['/', '?', '#'])
-            })
-        });
-        if inside {
-            return Ok(());
-        }
-        let listed = if self.url_prefixes.is_empty() {
-            "none".to_owned()
-        } else {
-            self.url_prefixes
-                .iter()
-                .map(|p| format!("`{p}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        Err(Error::unsupported(format!(
-            "`{url}` (named `{name}`) does not start with a URL prefix that \
-             `ReadOptions::basket_files` allows ({listed}): add one with \
-             `BasketFiles::url_prefix`"
-        )))
-    }
-}
-
-/// `path` with its `.` and `..` resolved as written: `..` at the root stays
-/// there, as the file system takes it.
-fn lexically_resolved(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                // Not above the root, or a Windows prefix.
-                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
-                    out.pop();
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// `url` with the `.` and `..` segments of its path resolved. `None` for a
-/// URL whose path holds an escaped `.`, `/` or `\`, or a `\`, which a
-/// server may take as those, or whose `..` goes above its root.
-fn resolved_url(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
-    let (path, tail) = path
-        .find(['?', '#'])
-        .map_or((path, ""), |i| path.split_at(i));
-    let lower = path.to_ascii_lowercase();
-    if ["%2e", "%2f", "%5c", "\\"]
-        .iter()
-        .any(|s| lower.contains(s))
-    {
-        return None;
-    }
-    let mut segments: Vec<&str> = Vec::new();
-    let mut parts = path.split('/').peekable();
-    while let Some(segment) = parts.next() {
-        let last = parts.peek().is_none();
-        match segment {
-            "." => {}
-            ".." => {
-                // The first segment is the empty one before the path's `/`.
-                if segments.len() < 2 {
-                    return None;
-                }
-                segments.pop();
-            }
-            s => segments.push(s),
-        }
-        // `dir/.` and `dir/..` name a directory: they end with a `/`.
-        if last && matches!(segment, "." | "..") {
-            segments.push("");
-        }
-    }
-    Some(format!(
-        "{scheme}://{authority}{}{tail}",
-        segments.join("/")
-    ))
-}
-
-/// A URL as it is compared: its scheme and host in lower case.
-fn comparable_url(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
-    Some(format!(
-        "{}://{}{path}",
-        scheme.to_ascii_lowercase(),
-        authority.to_ascii_lowercase()
-    ))
 }
 
 /// Splits `FILE:path`, as ROOT, uproot and the `rhizoid` command name an
@@ -362,9 +144,12 @@ impl ReadOptions {
         })?;
         let file =
             File::from_arc(Arc::new(f), self).map_err(|e| e.with_context(Context::file(path)))?;
-        // A path that is no string is nowhere others can be found next to.
-        Ok(match path.to_str() {
-            Some(path) => file.located(path),
+        // Others are found next to it, from where it is now: a later
+        // change of the current directory changes nothing. A path that is
+        // no string is nowhere.
+        let here = std::path::absolute(path).map(|p| lexically_resolved(&p));
+        Ok(match here.as_deref().ok().and_then(Path::to_str) {
+            Some(here) => file.located(here),
             None => file,
         })
     }
@@ -391,7 +176,7 @@ impl ReadOptions {
         // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
         // and `file://C:/p`.
         if let Some(rest) = url.strip_prefix("file:") {
-            return self.open(file_url_path(url, rest)?);
+            return self.open(crate::basket_files::file_url_path(url, rest)?);
         }
         let scheme = url
             .split_once("://")
@@ -796,79 +581,22 @@ impl File {
     }
 
     /// The file `name` that a branch of a tree of this file keeps its
-    /// baskets in, opened with this file's options. One named next to this
-    /// file, in its directory or below, is read. A file says what it names,
-    /// so an absolute path, a URL or a name with `..` is read only in a
-    /// place the options' [`BasketFiles`] allow.
-    ///
-    /// `Unsupported` for a name not allowed, and for a name next to a file
-    /// opened from a source, which is nowhere.
+    /// baskets in, opened with this file's options, where the options'
+    /// [`BasketFiles`] allow (see there).
     pub(crate) fn beside(&self, name: &str) -> Result<File> {
-        let next_to = !is_url(name)
-            && Path::new(name)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)));
-        let places = &self.inner.options.basket_files;
-        if !next_to && places.is_empty() {
-            return Err(Error::unsupported(format!(
-                "`{name}` is not a name next to this file: rhizoid opens only those, \
-                 unless `ReadOptions::basket_files` allows the place it names"
-            )));
-        }
+        let here = self.inner.location.get().map(String::as_str);
         let options = self.inner.options.clone();
-        // A name of plain parts, `file:/p` too, is next to this file
-        // whatever the options allow: one name, one meaning.
-        if let Some(rest) = name.strip_prefix("file:").filter(|_| !next_to) {
-            let path = std::path::absolute(file_url_path(name, rest)?)
-                .map_err(|e| at_path("find", Path::new(name), e))?;
-            let real = places.allowed_path(&lexically_resolved(&path), name)?;
-            return options.open(real);
-        }
-        if is_url(name) {
-            let url = resolved_url(name).ok_or_else(|| escaped_url(name))?;
-            places.allowed_url(&url, name)?;
-            return open_any(options, &url);
-        }
-        if Path::new(name).has_root() || Path::new(name).is_absolute() {
-            let path =
-                std::path::absolute(name).map_err(|e| at_path("find", Path::new(name), e))?;
-            let real = places.allowed_path(&lexically_resolved(&path), name)?;
-            return options.open(real);
-        }
-        let here = self
-            .inner
-            .location
-            .get()
-            .map(String::as_str)
-            .ok_or_else(|| {
-                Error::unsupported(format!(
-                    "`{name}` is next to this file, which was not opened by a path or a URL"
-                ))
-            })?;
-        if is_url(here) {
-            // In place of the last part of the URL's path; its query stays.
-            let (path, query) = here
-                .split_once('?')
-                .map_or((here, None), |(p, q)| (p, Some(q)));
-            let base = path.rsplit_once('/').map_or(path, |(dir, _)| dir);
-            let url = match query {
-                Some(query) => format!("{base}/{name}?{query}"),
-                None => format!("{base}/{name}"),
-            };
-            if next_to {
-                return open_any(options, &url);
+        match locate(&options.basket_files, here, name)? {
+            Target::Local(file, path) => {
+                let file = File::from_arc(Arc::new(file), options)
+                    .map_err(|e| e.with_context(Context::file(&path)))?;
+                Ok(match path.to_str() {
+                    Some(path) => file.located(path),
+                    None => file,
+                })
             }
-            let url = resolved_url(&url).ok_or_else(|| escaped_url(&url))?;
-            places.allowed_url(&url, name)?;
-            return open_any(options, &url);
+            Target::Url(url) => open_any(options, &url),
         }
-        let path = Path::new(here).parent().unwrap_or(Path::new("")).join(name);
-        if next_to {
-            return options.open(path);
-        }
-        let path = std::path::absolute(&path).map_err(|e| at_path("find", &path, e))?;
-        let real = places.allowed_path(&lexically_resolved(&path), name)?;
-        options.open(real)
     }
 
     pub(crate) fn max_object_bytes(&self) -> u64 {
@@ -1842,11 +1570,6 @@ impl fmt::Display for KeyInfo<'_> {
     }
 }
 
-/// Whether a location is a URL (`scheme://…`).
-fn is_url(location: &str) -> bool {
-    location.contains("://")
-}
-
 /// Opens a path or, with a remote feature, a URL.
 fn open_any(options: ReadOptions, location: &str) -> Result<File> {
     if is_url(location) {
@@ -1854,146 +1577,22 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
         return options.open_url(location);
         #[cfg(not(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32"))))]
         return Err(Error::unsupported(format!(
-            "`{location}`: URLs need rhizoid-io's `http` or `xrootd` feature"
+            "`{location}`: reading a URL needs rhizoid-io's `http` or `xrootd` feature"
         )));
     }
     options.open(location)
-}
-
-/// The path of a `file:` URL `url`, `rest` after its `file:`, as ROOT takes
-/// it: `file:/p`, `file:///p`, `file://localhost/p`, percent-encoded; on
-/// Windows, `file:///C:/p` and `file://C:/p`.
-fn file_url_path(url: &str, rest: &str) -> Result<String> {
-    let drive = |p: &str| {
-        let b = p.as_bytes();
-        b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-    };
-    let path = match rest.strip_prefix("//") {
-        None => rest,
-        Some(r) if r.starts_with('/') => r,
-        Some(r) if drive(r) => r,
-        Some(r) => r
-            .strip_prefix("localhost")
-            .filter(|p| p.starts_with('/'))
-            .ok_or_else(|| Error::unsupported(format!("{url:?}: a file of another host")))?,
-    };
-    // `/C:/p` is `C:/p`.
-    let path = path.strip_prefix('/').filter(|p| drive(p)).unwrap_or(path);
-    Ok(percent_decoded(path))
-}
-
-/// The error for a URL a tree names that is not opened: one with an escaped
-/// `.`, `/` or `\`, which a server may take as those, or that goes above
-/// its root.
-fn escaped_url(url: &str) -> Error {
-    Error::unsupported(format!(
-        "`{url}` holds an escaped `.`, `/` or `\\`, or a `..` above its root: \
-         rhizoid does not read baskets from it"
-    ))
-}
-
-/// A URL's path with its `%XX` escapes decoded; one that is not a byte, or
-/// not UTF-8, is kept as it is.
-fn percent_decoded(path: &str) -> String {
-    let mut out = Vec::with_capacity(path.len());
-    // What is left to decode: shorter at every step.
-    let mut rest = path.as_bytes();
-    while let [b, tail @ ..] = rest {
-        // Two hex digits, no sign.
-        let hex = tail
-            .get(..2)
-            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        if let (b'%', Some(v), Some(after)) = (b, hex, tail.get(2..)) {
-            out.push(v);
-            rest = after;
-        } else {
-            out.push(*b);
-            rest = tail;
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| path.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `.` and `..` are resolved as written, `..` not above the root.
-    #[test]
-    fn paths_resolve_their_dots() {
-        for (path, resolved) in [
-            ("/a/./b/../c", "/a/c"),
-            ("/a/b/../../..", "/"),
-            ("/../a", "/a"),
-            ("a/../../b", "b"),
-            ("/a//b/./", "/a/b"),
-        ] {
-            assert_eq!(
-                lexically_resolved(Path::new(path)),
-                Path::new(resolved),
-                "{path}"
-            );
-        }
-    }
-
-    /// The `.` and `..` segments of a URL's path are resolved; a `..`
-    /// above its root, an escaped dot, slash or backslash, or a backslash
-    /// is refused. The query is kept as it is.
-    #[test]
-    fn urls_resolve_their_dots() {
-        for (url, resolved) in [
-            ("https://h/a/./b/../c", Some("https://h/a/c")),
-            ("https://h/a/..", Some("https://h/")),
-            ("https://h/a/.", Some("https://h/a/")),
-            ("root://h//data/../x.root", Some("root://h//x.root")),
-            (
-                "https://h/a/x.root?p=../..",
-                Some("https://h/a/x.root?p=../.."),
-            ),
-            ("https://h", Some("https://h")),
-            ("https://h/..", None),
-            ("https://h/a/../../b", None),
-            ("https://h/a/%2e%2E/b", None),
-            ("https://h/a%2Fb", None),
-            ("https://h/a%5cb", None),
-            ("https://h/a\\b", None),
-            ("not a url", None),
-        ] {
-            assert_eq!(resolved_url(url).as_deref(), resolved, "{url}");
-        }
-    }
-
-    /// A prefix allows the URLs under it at a `/`, its scheme and host in
-    /// any case; nothing else.
-    #[test]
-    fn url_prefixes_end_at_a_slash() {
-        let places = BasketFiles::new().url_prefix("HTTPS://Host.example/data");
-        for (url, allowed) in [
-            ("https://host.example/data/x.root", true),
-            ("https://host.example/data", true),
-            ("https://host.example/data?x", true),
-            ("https://host.example/database.root", false),
-            ("https://host.example/Data/x.root", false),
-            ("https://host.example@evil.example/data/x.root", false),
-            ("http://host.example/data/x.root", false),
-        ] {
-            assert_eq!(places.allowed_url(url, url).is_ok(), allowed, "{url}");
-        }
-        let slash = BasketFiles::new().url_prefix("https://h/data/");
-        assert!(slash.allowed_url("https://h/data/x.root", "x").is_ok());
-        assert!(slash.allowed_url("https://h/datax.root", "x").is_err());
-        // A prefix that is no URL allows nothing.
-        let nothing = BasketFiles::new().url_prefix("h/data");
-        assert!(nothing.allowed_url("https://h/data/x.root", "x").is_err());
-    }
-
     /// `%XX` escapes are decoded; a `%` not followed by two hex digits, or
     /// escapes that are not UTF-8, are kept as they are.
     #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
     #[test]
     fn percent_escapes_decode_in_file_urls() {
+        use crate::basket_files::percent_decoded;
         for (path, decoded) in [
             ("/data/run.root", "/data/run.root"),
             ("/my%20data/run%201.root", "/my data/run 1.root"),
