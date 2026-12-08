@@ -133,4 +133,31 @@ mod tests {
         assert_eq!(run, 20_000);
         const { assert!(FIRST < HOP_BUDGET) };
     }
+
+    /// Goes down the stack without [`deeper`], from `start`, past `FIRST`
+    /// and a quarter, then runs `f` there.
+    fn plain_down<R>(start: usize, f: impl FnOnce() -> R) -> R {
+        let pad = std::hint::black_box([0_u8; 256]);
+        let here = core::ptr::from_ref(&pad) as usize;
+        if start.saturating_sub(here) > FIRST + FIRST / 4 {
+            return f();
+        }
+        let out = plain_down(start, f);
+        std::hint::black_box(pad);
+        out
+    }
+
+    /// A recursion that has ended takes nothing from the next: one that
+    /// starts deeper on the same thread stays on it.
+    #[test]
+    fn recursions_that_ended_are_forgotten() {
+        on_small_stack(|| {
+            let here = std::thread::current().id();
+            deeper(|| ());
+            let mark = 0_u8;
+            let start = core::ptr::from_ref(&mark) as usize;
+            let below = plain_down(start, || deeper(|| std::thread::current().id()));
+            assert_eq!(below, here);
+        });
+    }
 }
