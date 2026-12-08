@@ -206,6 +206,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |
 | `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
+| `root_layouts.root`, `root_layout_once.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), and once (the first alone) |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
 | `root_members.root` | ROOT, `root_members.C` | rare members |
 | `root_codecs.root` | ROOT, `root_codecs.C` | every codec |

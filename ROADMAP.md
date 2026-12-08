@@ -61,10 +61,7 @@ second way to do something. What rhizoid supports today is in
    cannot set `ReadOptions::other_files` either, so from a shell only
    the files a tree names next to its own are read (of baskets and of
    friends).
-10. **Objects of a tree branch whose class the file describes once.**
-    They read, but cannot be written back ("no description is known");
-    objects of a class with two layouts can.
-11. **Class versions for records with collections of `std::atomic`,
+10. **Class versions for records with collections of `std::atomic`,
     `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
     a member that is an array, vector, set, map, pair or tuple of these,
     or an optional value or pointer of one of them or of an enum
@@ -74,7 +71,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: safety
 
-12. **Refuse a class whose base the file has as members.** Writing a
+11. **Refuse a class whose base the file has as members.** Writing a
     struct with a base's members as its own fields is refused when the
     file, or rhizoid, has them in that base. The reverse is not: when the
     file already has the members flattened, a struct that models the
@@ -83,7 +80,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Dependencies
 
-13. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+12. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.

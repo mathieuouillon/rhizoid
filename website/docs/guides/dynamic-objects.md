@@ -131,8 +131,9 @@ assert_eq!(File::open("dyn.root")?.get_dyn("note")?.str("fTitle")?, "built by ha
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Objects that were read keep their file's descriptions, so a class this crate has
-never heard of can be copied:
+Objects that were read, from a key or from a tree's entries (whole, split or in a
+collection), keep their file's descriptions, so a class this crate has never heard of
+can be copied:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

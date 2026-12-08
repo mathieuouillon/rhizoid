@@ -268,7 +268,6 @@ All notable changes, per release.
   `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
   and `dcache://` are refused, each saying what to use instead. The
   command line reads `dcap://` too.
-
 ### Changed
 
 - **Rust 1.92 is needed** (1.89 before), for structured-zstd.
@@ -484,6 +483,13 @@ Reading:
 
 Writing:
 
+- **Objects read from a tree are written back with their file's
+  descriptions**, as objects read from keys are: `put` of one, of a class
+  the file describes once, failed with "no description of class Track is
+  known, so it cannot be written". Whole, split, in collections
+  (`TBranchSTL` too) and in other objects, written back, they read in ROOT
+  6.42, with their classes' dictionary, as in the tree
+  (`tests/cross/root_layouts.C`).
 - **Records with `std::atomic`, `std::bitset`, `std::optional` or
   `std::unique_ptr` members name their class's version and checksum in
   RNTuples**, as records of other classes did: such a field had version 0
