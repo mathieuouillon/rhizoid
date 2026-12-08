@@ -51,7 +51,8 @@ All notable changes, per release.
   a `TClonesArray` streamed member by member, and the items of a collection
   that say only their version. Descriptions that lay out the same bytes (a
   member renamed, an enum named otherwise) are one layout.
-- **A class written with the members of a base as its own is refused**
+- **A class written with the members of a base as its own, or with a base
+  whose members the file has as its own, is refused**
   (`Unsupported`), at any version, where the file (as it was, or what was
   written or copied into it) or ROOT's description has the class with that
   base: a struct named like `TParameter<double>` with `fUniqueID` as a field,
@@ -59,7 +60,12 @@ All notable changes, per release.
   dictionary, ROOT reads the objects of one of the two layouts empty. The
   message names the member and the base, and says to model the base as a
   `#[root(base)]` field. Objects read from files are written as they are.
-  Keys, trees and the classes of `RNTuple`s are checked.
+  Keys, trees and the classes of `RNTuple`s are checked. The reverse is
+  refused too, with its own message: a class written with a `#[root(base)]`
+  field where the file (as it was, or what was copied into it) has the
+  class with that base's members as its own; the message says to write the
+  base's members as fields of its own, as the file does, or to write to
+  another file or under another `class` name.
 - **A class of ROOT's written in another layout at ROOT's version is
   refused** (`Unsupported`), naming where the layouts differ: ROOT reads its
   own classes in its layout.

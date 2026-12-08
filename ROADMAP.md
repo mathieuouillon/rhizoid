@@ -70,18 +70,9 @@ second way to do something. What rhizoid supports today is in
     `std::bitset` or `std::unique_ptr` members.** They are written in
     RNTuples with no class version or checksum.
 
-## Writing: safety
-
-13. **Refuse a class whose base the file has as members.** Writing a
-    struct with a base's members as its own fields is refused when the
-    file, or rhizoid, has them in that base. The reverse is not: when the
-    file already has the members flattened, a struct that models the
-    base is written, and ROOT reads one of the two layouts empty. The
-    error needs its own advice there.
-
 ## Dependencies
 
-14. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+13. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.

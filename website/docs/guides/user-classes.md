@@ -142,7 +142,8 @@ assert_eq!(file.get::<HitV2>("new")?, HitV2 { id: 2, e: 0.5 });
   `class = "cal::Hit"`.
 - A base is a `base` field at every version: the members of a base written as the
   struct's own, where the file or ROOT has the class with that base, are refused
-  ([below](#reading-other-versions)). Other versions may move, add, remove or retype
+  ([below](#reading-other-versions)), and so is a `base` field where the file has the
+  base's members as the class's own. Other versions may move, add, remove or retype
   members.
 - A class of ROOT's (`TAttLine`, `TParameter<double>`, …) at a version ROOT describes
   must have ROOT's layout: another is refused, as ROOT reads its own classes in its
@@ -210,6 +211,11 @@ with that base: without the class's dictionary, ROOT reads the objects of one of
 two layouts empty. The message names the member and the base. To write ROOT's layout,
 give the struct its bases with `base` fields, each a class with its own `base` fields
 down to `Object` or `Named`.
+
+The reverse is refused too: a `base` field where the file has the class with that base's
+members as its own (written by a program that declared them in the class). The message
+names the base and the member. Write the base's members as fields of the struct's own,
+as the file does, or write the class to another file or under another `class` name.
 
 ## In trees {#in-trees}
 

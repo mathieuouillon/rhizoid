@@ -88,6 +88,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
 | Two layouts of a class at one version | no, but in an RNTuple: ROOT keeps one description |
 | A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty |
+| A class with a base, where the file has the class with that base's members as its own | no, at any version, for the same reason |
 | A class of ROOT's in another layout at ROOT's version | no: ROOT reads its own classes in its layout |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
 

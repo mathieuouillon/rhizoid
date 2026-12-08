@@ -1,11 +1,15 @@
 //! A class written with the members of a base as its own, where the file
 //! or ROOT describes it with that base, is refused at any version: without
 //! the class's dictionary, ROOT reads the objects of one of the layouts
-//! empty. The base is modelled with `#[root(base)]`.
+//! empty. The base is modelled with `#[root(base)]`. The reverse is
+//! refused too: a class written with a base where the file has the base's
+//! members as its own.
 //!
 //! `root_user.root` (`tests/cross/user_classes.C`) has `UserEvent`
 //! (version 3, deriving from `TNamed`) and `Hit` (version 1, from
-//! `TObject`); `TParameter<double>` and `TAttLine` are described by ROOT.
+//! `TObject`); `root_flat_hit.root` (`tests/cross/root_flat_hit.C`) has
+//! `Hit` version 1 with `TObject`'s members as its own;
+//! `TParameter<double>` and `TAttLine` are described by ROOT.
 
 #![cfg(feature = "derive")]
 
@@ -33,6 +37,13 @@ impl Temp {
     fn user(tag: &str) -> Self {
         let t = Self::new(tag);
         std::fs::copy(data("root_user.root"), &t.0).expect("copy");
+        t
+    }
+
+    /// A copy of `root_flat_hit.root`, to update.
+    fn flat(tag: &str) -> Self {
+        let t = Self::new(tag);
+        std::fs::copy(data("root_flat_hit.root"), &t.0).expect("copy");
         t
     }
 }
@@ -635,4 +646,273 @@ fn what_is_no_base_as_members_is_written() {
             .expect("fRun"),
         100.0
     );
+}
+
+/// `Hit` at the version of `root_flat_hit.root`, its base modelled.
+#[derive(Root)]
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit1 {
+    #[root(base)]
+    object: Object,
+    id: i32,
+    e: [f32; 3],
+}
+
+fn hit2() -> Hit2 {
+    Hit2 {
+        object: Object {
+            unique_id: 7,
+            bits: 0x0300_0000,
+        },
+        id: 70,
+        e: [1.0, 2.0, 3.0],
+        charge: -1,
+    }
+}
+
+/// The message of `Hit` at `version` refused beside the flat `Hit` of
+/// `root_flat_hit.root`.
+fn members_as_base(version: i16) -> String {
+    format!(
+        "class Hit version {version} has the base TObject, where this file's description of \
+         version 1 has the base's member `fUniqueID: unsigned int` as its own: without the \
+         class's dictionary, ROOT reads the objects of one of the two layouts empty; write the \
+         base's members as fields of its own, as the file does, not a `#[root(base)]` field of \
+         class TObject, or write it to another file or under another `class` name"
+    )
+}
+
+/// Where the file has a base's members as the class's own, the class with
+/// the base is refused, at the file's version or another, written or
+/// beside a copied object, in either order.
+#[test]
+fn a_base_whose_members_the_file_has_as_its_own_is_refused() {
+    let t = Temp::flat("refused");
+    let e = rhizoid_io::update(&t.0, |f| f.put("hit", &hit2())).expect_err("refused");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
+    assert_eq!(
+        e.to_string(),
+        format!("{} (in key `hit`)", members_as_base(2))
+    );
+    let e = rhizoid_io::update(&t.0, |f| {
+        f.put(
+            "hit",
+            &Hit1 {
+                object: Object::default(),
+                id: 1,
+                e: [0.0; 3],
+            },
+        )
+    })
+    .expect_err("refused");
+    assert_eq!(
+        e.to_string(),
+        format!("{} (in key `hit`)", members_as_base(1))
+    );
+    let e = rhizoid_io::update(&t.0, |f| {
+        let mut tree = f.tree::<BasedRow>("t")?;
+        tree.extend([BasedRow { hit: hit2() }])?;
+        tree.finish()
+    })
+    .expect_err("refused");
+    assert_eq!(
+        e.to_string(),
+        format!("{} (in key `t`)", members_as_base(2))
+    );
+    let flat = File::open(data("root_flat_hit.root")).expect("open");
+    let c = Temp::new("copied-flat");
+    let e = rhizoid_io::create(&c.0, |f| {
+        f.copy_from(&flat, "hit1")?;
+        f.put("hit", &hit2())
+    })
+    .expect_err("refused");
+    assert_eq!(
+        e.to_string(),
+        format!("{} (in key `hit`)", members_as_base(2))
+    );
+    let e = rhizoid_io::create(&c.0, |f| {
+        f.put("hit", &hit2())?;
+        f.copy_from(&flat, "hit1")
+    })
+    .expect_err("refused");
+    assert_eq!(
+        e.to_string(),
+        format!("{} (in key `hit1`)", members_as_base(2))
+    );
+}
+
+/// A row of a tree of `Hit`s with their base.
+#[derive(Root)]
+struct BasedRow {
+    hit: Hit2,
+}
+
+/// The file's layout is written beside it, at its version or another:
+/// members flat beside members flat, a base beside the base. Two layouts
+/// read from files are copied as they are.
+#[test]
+fn a_layout_like_the_files_is_written() {
+    let t = Temp::flat("flat");
+    rhizoid_io::update(&t.0, |f| {
+        f.put("same", &flat_hit())?;
+        f.put(
+            "flat",
+            &FlatHit2 {
+                unique_id: 5,
+                bits: 0x0300_0000,
+                id: 50,
+                e: [4.0, 5.0, 6.0],
+            },
+        )
+    })
+    .expect("written");
+    let file = File::open(&t.0).expect("open");
+    let read = |key: &str, member: &str| {
+        let object = file.get_dyn(key).expect("object");
+        object.f64(member).expect("member")
+    };
+    assert_eq!(read("same", "fUniqueID"), 9.0);
+    assert_eq!(read("same", "fId"), 42.0);
+    assert_eq!(read("flat", "fUniqueID"), 5.0);
+    assert_eq!(read("flat", "fId"), 50.0);
+    assert_eq!(read("hit1", "fId"), 42.0);
+    let b = Temp::user("based");
+    rhizoid_io::update(&b.0, |f| {
+        f.put(
+            "hit1",
+            &Hit1 {
+                object: Object::default(),
+                id: 10,
+                e: [0.0; 3],
+            },
+        )?;
+        f.put("hit2", &hit2())
+    })
+    .expect("written");
+    let file = File::open(&b.0).expect("open");
+    assert_eq!(
+        file.get_dyn("hit1").expect("hit1").f64("fId").expect("fId"),
+        10.0
+    );
+    assert_eq!(
+        file.get_dyn("hit2").expect("hit2").f64("fId").expect("fId"),
+        70.0
+    );
+    let only = Temp::new("only-based");
+    rhizoid_io::create(&only.0, |f| f.put("hit2", &hit2())).expect("written");
+    let based = File::open(&only.0).expect("open");
+    let flat = File::open(data("root_flat_hit.root")).expect("open");
+    let c = Temp::new("both-read");
+    rhizoid_io::create(&c.0, |f| {
+        f.copy_from(&flat, "hit1")?;
+        f.copy_from(&based, "hit2")
+    })
+    .expect("written");
+}
+
+/// An `RNTuple` of the class with its base is refused alike.
+#[test]
+fn an_rntuple_of_a_base_whose_members_the_file_has_is_refused() {
+    let t = Temp::flat("rntuple");
+    let e = rhizoid_io::update(&t.0, |f| {
+        let mut nt = f.rntuple::<BasedRow>("nt")?;
+        nt.extend([BasedRow { hit: hit2() }])?;
+        nt.finish()
+    })
+    .expect_err("refused");
+    assert_eq!(
+        e.to_string(),
+        format!("{} (in key `nt`)", members_as_base(2))
+    );
+}
+
+/// What ROOT reads, without the class's dictionary, of the `Hit`s of
+/// `keys`: their `fId`, their first `fE` and their unique ID, by the
+/// layout of the class ROOT builds from the file's descriptions.
+fn root_reads_hits(root: &str, path: &Path, keys: &[&str]) -> String {
+    let at =
+        |member: &str, ty: &str| format!("*({ty} *)(h + hc->GetDataMemberOffset(\"{member}\"))");
+    let reads: Vec<String> = keys
+        .iter()
+        .map(|key| {
+            format!(
+                "h = (char *)f.GetKey(\"{key}\")->ReadObjectAny(hc); \
+                 printf(\"{key} %d %g %u\\n\", {}, {}, {});",
+                at("fId", "Int_t"),
+                at("fE", "Float_t"),
+                at("fUniqueID", "UInt_t"),
+            )
+        })
+        .collect();
+    let macro_ = format!(
+        "TFile f(\"{}\"); TClass *hc = TClass::GetClass(\"Hit\"); char *h = 0; {}",
+        slashes(path),
+        reads.join(" ")
+    );
+    let run = std::process::Command::new(root)
+        .args(["-b", "-q", "-l", "-e"])
+        .arg(macro_)
+        .output()
+        .expect("run root");
+    // ROOT's exit status is that of the last line run, a `printf`'s here:
+    // what it read is in its output, with its errors.
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    )
+    .replace("\r\n", "\n")
+}
+
+/// The layout refused, written by ROOT itself
+/// (`tests/cross/root_members_as_base.C`): without the class's
+/// dictionary, ROOT reads the flat `hit1` empty. The flat layout written
+/// here beside it is read right (`RHIZOID_ROOT`).
+#[test]
+fn a_base_beside_its_members_is_read_empty_by_root() {
+    let Ok(root) = std::env::var("RHIZOID_ROOT") else {
+        return;
+    };
+    let ours = Temp::flat("root-flat");
+    rhizoid_io::update(&ours.0, |f| {
+        f.put(
+            "flat",
+            &FlatHit2 {
+                unique_id: 5,
+                bits: 0x0300_0000,
+                id: 50,
+                e: [4.0, 5.0, 6.0],
+            },
+        )
+    })
+    .expect("written");
+    let read = root_reads_hits(&root, &ours.0, &["hit1", "flat"]);
+    assert!(read.contains("hit1 42 1 9\nflat 50 4 5\n"), "{read}");
+    let mixed = Temp::flat("root-mixed");
+    let build = std::env::temp_dir().join(format!(
+        "rhizoid-aclic-members-as-base-{}",
+        std::process::id()
+    ));
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = std::process::Command::new(&root)
+        .args(["-b", "-q", "-l", "-e"])
+        .arg(format!(
+            "gSystem->SetBuildDir(\"{}\", true);",
+            slashes(&build)
+        ))
+        .args(["-e", ".L tests/cross/root_members_as_base.C+", "-e"])
+        .arg(format!("members_as_base_write(\"{}\");", slashes(&mixed.0)))
+        .current_dir(&repo)
+        .output()
+        .expect("run root");
+    std::fs::remove_dir_all(&build).ok();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let read = root_reads_hits(&root, &mixed.0, &["hit1", "hit2"]);
+    // `hit1` is read empty, its unique ID from other bytes.
+    assert!(read.contains("hit1 0 0 "), "{read}");
+    assert!(read.contains("hit2 70 1 7\n"), "{read}");
 }
