@@ -480,6 +480,7 @@ pub(crate) fn open_sink(
         infos: Vec::new(),
         records: Vec::new(),
         sources: Vec::new(),
+        said: Vec::new(),
         dropped: Vec::new(),
         open: Vec::new(),
         lock: None,

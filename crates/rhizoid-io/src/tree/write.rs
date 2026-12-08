@@ -1645,7 +1645,7 @@ impl TreeState {
             },
         }?;
         one_version_each(infos, None)?;
-        f.check_infos(infos, true)?;
+        f.check_infos(infos, true, None)?;
         Ok(state)
     }
 }

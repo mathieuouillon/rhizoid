@@ -288,6 +288,10 @@ pub(crate) struct WritableFile {
     classes: Vec<String>,
     /// The descriptions objects were written with.
     infos: Vec<Arc<StreamerInfo>>,
+    /// Those of `infos` every object of which written here says the
+    /// checksum of its layout: a second layout of their class at their
+    /// version may be written beside them.
+    said: Vec<Arc<StreamerInfo>>,
     /// Those of the records of `RNTuple`s.
     records: Vec<Arc<StreamerInfo>>,
     /// The descriptions of the files objects were read from.
@@ -525,6 +529,7 @@ impl WritableFile {
             dirs: vec![root],
             classes: Vec::new(),
             infos: Vec::new(),
+            said: Vec::new(),
             records: Vec::new(),
             sources: Vec::new(),
             dropped: Vec::new(),
@@ -1063,7 +1068,17 @@ impl WritableFile {
     /// Refuses to write objects by a description of a version of a class
     /// that the file has in another layout. Members may be of enums, of
     /// which the file has only the name, where objects are `split`.
-    pub(crate) fn check_infos(&self, infos: &[Arc<StreamerInfo>], split: bool) -> Result<()> {
+    ///
+    /// Objects of keys (`keys`, what writing them used) are the exception:
+    /// two layouts of a class at version 1 or less are written when every
+    /// object of both says the checksum of its layout, as objects read with
+    /// one of two layouts do and ROOT writes them.
+    pub(crate) fn check_infos(
+        &self,
+        infos: &[Arc<StreamerInfo>],
+        split: bool,
+        keys: Option<&streamer::Used>,
+    ) -> Result<()> {
         let old = self.old_infos()?;
         let is_class = |name: &str| {
             let mut sets = self.sources.iter().chain(&old).map(AsRef::as_ref);
@@ -1071,42 +1086,85 @@ impl WritableFile {
             // Asked only of a name a member stored as an `int` has (an enum,
             // or a typedef of one): a built-in class is never stored so, so
             // only what is described here or in the file is a class.
-            !split
-                || sets.any(|set| set.latest(name).is_some())
-                || infos.any(|i| i.class_name() == name)
+            !split || sets.any(|set| set.describes(name)) || infos.any(|i| i.class_name() == name)
         };
         for info in infos {
-            let first = self.described(old.as_ref(), info).next();
             let differs = |i: &&Arc<StreamerInfo>| {
                 !Arc::ptr_eq(i, info) && !i.is_laid_out_as(info, &is_class)
             };
-            if let Some(first) = first.filter(differs) {
-                return Err(class::two_layouts(first, info));
+            let mut others = self
+                .described(old.as_ref(), info)
+                .filter(differs)
+                .peekable();
+            let Some(&first) = others.peek() else {
+                continue;
+            };
+            // Objects written to keys say the checksum of their layout at
+            // version 1 or less (as ROOT writes them), unless written with
+            // a version alone; those of trees never do.
+            let says = |i: &Arc<StreamerInfo>| {
+                keys.is_some_and(|used| !used.unsaid.iter().any(|u| same_description(u, i)))
+            };
+            if info.class_version() <= 1
+                && says(info)
+                && others.all(|other| self.says_its_layout(old.as_ref(), other))
+            {
+                continue;
             }
+            // Read with one of two layouts of its file.
+            let source = keys.and_then(|used| used.source.as_ref());
+            let read = source
+                .into_iter()
+                .chain(&self.sources)
+                .any(|set| set.has_other_layout(info));
+            return Err(if read {
+                class::two_layouts_read(first, info)
+            } else {
+                class::two_layouts(first, info)
+            });
         }
         Ok(())
+    }
+
+    /// Whether every object of `info` in this file says the checksum of
+    /// its layout: those written here, or, of the file as it was, if it
+    /// has another layout at that version already (as ROOT writes them).
+    fn says_its_layout(&self, old: Option<&Arc<StreamerSet>>, info: &Arc<StreamerInfo>) -> bool {
+        if let Some(old) = old
+            && old.iter().any(|i| Arc::ptr_eq(i, info))
+        {
+            return info.class_version() <= 1 && old.has_other_layout(info);
+        }
+        self.said.iter().any(|i| same_description(i, info))
     }
 
     /// Refuses to copy records described by `set`, of which one is of a
     /// version of a class that the file describes otherwise. What is copied
     /// is not looked into: its description is the same, to the checksum.
+    /// Records of a file that has two layouts of a class at version 1 or
+    /// less say which (they are read by it): they are copied beside a
+    /// layout of this file whose objects say theirs too.
     pub(super) fn check_copied(&self, set: &StreamerSet) -> Result<()> {
         let old = self.old_infos()?;
         for info in set.iter() {
-            // Of several, objects are read with the first.
-            let theirs = set.iter().find(|i| i.is_same_version(info));
-            let ours = self.described(old.as_ref(), info).next();
-            if let (Some(ours), Some(theirs)) = (ours, theirs)
-                && ours.checksum() != theirs.checksum()
-            {
-                return Err(Error::unsupported(format!(
-                    "class {} version {} is described otherwise here already, or a base of it \
-                     is: what is copied keeps its bytes, so it is not copied; read it, and write \
-                     it again",
-                    info.class_name(),
-                    info.class_version()
-                )));
+            let mut ours = self
+                .described(old.as_ref(), info)
+                .filter(|i| i.checksum() != info.checksum())
+                .peekable();
+            if ours.peek().is_none() {
+                continue;
             }
+            let theirs_say = info.class_version() <= 1 && set.has_other_layout(info);
+            if theirs_say && ours.all(|i| self.says_its_layout(old.as_ref(), i)) {
+                continue;
+            }
+            return Err(Error::unsupported(format!(
+                "class {} version {} is described otherwise here already, or a base of it \
+                 is: what is copied keeps its bytes, so it is not copied; read it, and write \
+                 it again",
+                info.class_name(),
+                info.class_version()
+            )));
         }
         Ok(())
     }
@@ -1119,8 +1177,10 @@ impl WritableFile {
     }
 
     /// Registers the descriptions of classes written, for the
-    /// `StreamerInfo` record.
+    /// `StreamerInfo` record. Their objects may say only their version.
     pub(crate) fn register_infos(&mut self, infos: &[Arc<StreamerInfo>]) {
+        self.said
+            .retain(|s| !infos.iter().any(|i| same_description(i, s)));
         for i in infos {
             if !self.classes.iter().any(|c| c == i.class_name()) {
                 self.classes.push(i.class_name().to_owned());
@@ -1314,14 +1374,26 @@ impl WritableFile {
             .top(&mut w, object)
             .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
         let used = encoder.into_used();
-        self.check_infos(&used.infos, false)
+        self.check_infos(&used.infos, false, Some(&used))
             .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
+        // Those whose every object here says its layout.
+        let said: Vec<Arc<StreamerInfo>> = used
+            .infos
+            .iter()
+            .filter(|i| !used.unsaid.iter().any(|u| same_description(u, i)))
+            .filter(|i| {
+                let registered = self.infos.iter().any(|r| same_description(r, i));
+                !registered || self.said.iter().any(|s| same_description(s, i))
+            })
+            .cloned()
+            .collect();
         for c in used.classes {
             if !self.classes.contains(&c) {
                 self.classes.push(c);
             }
         }
         self.register_infos(&used.infos);
+        self.said.extend(said);
         if let Some(s) = used.source
             && !self.sources.iter().any(|t| Arc::ptr_eq(&s, t))
         {
@@ -1671,4 +1743,10 @@ fn empty_tlist() -> Result<Vec<u8>> {
         Ok(())
     })?;
     Ok(w.into_inner())
+}
+
+/// Whether two descriptions are of one version of a class, to the
+/// checksum.
+fn same_description(a: &StreamerInfo, b: &StreamerInfo) -> bool {
+    a.is_same_version(b) && a.checksum() == b.checksum()
 }

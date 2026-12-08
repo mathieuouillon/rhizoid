@@ -26,6 +26,8 @@ use crate::core::error::{Context, Error, Result};
 /// built in code (without ids) is not equal to one read. Ids count the
 /// objects read before: to compare objects read from different places,
 /// compare their [`with_canonical_ids`](DynObject::with_canonical_ids).
+/// Equality ignores the [layout](DynObject::layout_checksum) an object was
+/// read with.
 #[derive(Clone, PartialEq)]
 pub struct DynObject {
     /// Shared with the class description and the other objects of the
@@ -76,6 +78,9 @@ struct Kept {
     source: Source,
     /// Whether a decoder of a hand-written streamer read it.
     decoded: bool,
+    /// The checksum of the layout it was read with, of a class described
+    /// with two at its version: what it is written with again.
+    layout: Option<u32>,
 }
 
 impl PartialEq for Bookkeeping {
@@ -94,6 +99,7 @@ impl Bookkeeping {
             Box::new(Kept {
                 source: Source::None,
                 decoded: false,
+                layout: None,
             })
         })
     }
@@ -195,6 +201,27 @@ impl DynObject {
     /// Whether a decoder of a hand-written streamer read the object.
     pub(crate) fn is_decoded(&self) -> bool {
         self.source.0.as_ref().is_some_and(|b| b.decoded)
+    }
+
+    /// Notes the checksum of the layout the object was read with, of a
+    /// class described with two at its version.
+    pub(crate) fn set_layout_checksum(&mut self, checksum: u32) {
+        self.source.get().layout = Some(checksum);
+    }
+
+    /// The checksum of the description the object was read with, when its
+    /// file describes its class with two layouts at its version (files
+    /// written by two builds of a class). Such an object is written with
+    /// that description again; at version 1 or less, after a version 0
+    /// and the checksum, as ROOT writes it, so that a reader tells the
+    /// layouts apart.
+    ///
+    /// Equality ignores it, as it ignores the file an object was read from:
+    /// two objects of equal members, one read with such a layout and one
+    /// built in code, compare equal and may be written with other
+    /// descriptions.
+    pub fn layout_checksum(&self) -> Option<u32> {
+        self.source.0.as_ref().and_then(|b| b.layout)
     }
 
     /// The descriptions of the file the object was read from.
@@ -355,6 +382,11 @@ impl DynObject {
 
     pub(crate) fn bases_mut(&mut self) -> &mut [DynObject] {
         &mut self.bases
+    }
+
+    /// Its bases and its own members, to change both.
+    pub(crate) fn parts_mut(&mut self) -> (&mut [DynObject], &mut [(Arc<str>, Value)]) {
+        (&mut self.bases, &mut self.members)
     }
 
     pub(crate) fn own_members(&self) -> &[(Arc<str>, Value)] {

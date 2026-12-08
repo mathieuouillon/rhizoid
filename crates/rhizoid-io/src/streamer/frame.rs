@@ -34,6 +34,9 @@ pub(crate) struct Header {
     pub(crate) version: i16,
     /// Where the object ends in the buffer, when it has a byte count.
     pub(crate) end: Option<usize>,
+    /// The checksum of the layout of its class it was written with, which
+    /// an object of a class without a `ClassDef` writes after a version 0.
+    pub(crate) checksum: Option<u32>,
 }
 
 /// Reads an object header. The byte count is optional: without bit 30 the
@@ -64,10 +67,17 @@ pub(crate) fn read_header(r: &mut RBuffer<'_>) -> Result<Header> {
     };
     let version = r.read_i16()?;
     // Foreign classes (no ClassDef) write version 0 + a checksum.
-    if version <= 0 && end.is_some_and(|e| e.checked_sub(start).is_some_and(|n| n >= 10)) {
-        r.skip(4)?;
-    }
-    Ok(Header { version, end })
+    let checksum =
+        if version <= 0 && end.is_some_and(|e| e.checked_sub(start).is_some_and(|n| n >= 10)) {
+            Some(r.read_u32()?)
+        } else {
+            None
+        };
+    Ok(Header {
+        version,
+        end,
+        checksum,
+    })
 }
 
 /// What to do when an object's byte count disagrees with what was read.
@@ -294,7 +304,7 @@ mod tests {
     /// A foreign class (version 0) writes a checksum after its version, if
     /// its object is long enough to hold one, wherever the object starts.
     #[test]
-    fn foreign_headers_skip_their_checksum_when_they_have_one() {
+    fn foreign_headers_read_their_checksum_when_they_have_one() {
         let object = |count: u32, tail: &[u8]| {
             let mut b = vec![0xEE; 8]; // what precedes the object
             b.extend_from_slice(&(count | BYTE_COUNT_MASK).to_be_bytes());
@@ -306,14 +316,20 @@ mod tests {
             let mut r = RBuffer::new(bytes, 0);
             r.skip(8).expect("skip");
             let h = read_header(&mut r).expect("header");
-            (h.version, h.end, r.position())
+            (h.version, h.end, h.checksum, r.position())
         };
         // Version and two bytes of data: no checksum.
-        assert_eq!(header(&object(4, &[1, 2])), (0, Some(16), 14));
+        assert_eq!(header(&object(4, &[1, 2])), (0, Some(16), None, 14));
         // Version, checksum, two bytes of data.
-        assert_eq!(header(&object(8, &[9, 9, 9, 9, 1, 2])), (0, Some(20), 18));
+        assert_eq!(
+            header(&object(8, &[9, 8, 7, 6, 1, 2])),
+            (0, Some(20), Some(0x0908_0706), 18)
+        );
         // Just long enough to hold one: version and checksum, no data.
-        assert_eq!(header(&object(6, &[9, 9, 9, 9])), (0, Some(18), 18));
+        assert_eq!(
+            header(&object(6, &[9, 9, 9, 9])),
+            (0, Some(18), Some(0x0909_0909), 18)
+        );
     }
 
     /// A byte count covers at least the version: 2 is the least.

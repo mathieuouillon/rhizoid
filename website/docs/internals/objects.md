@@ -104,13 +104,37 @@ does. A file rhizoid wrote is self-describing.
 
 ### One layout a version
 
-Objects say the version of their class, not its layout, so a file with two layouts of one
-version cannot be read. Before anything is written, its descriptions are compared with each
-other and with those that readers will use for that version: the first in the file, then
-those of this session. The comparison is of what is **stored**: members in order, their
-kinds, array lengths and counters, and types by meaning (`long` and `Long64_t`, `list` and
-`vector`), since checksums cover the spelling. A base is compared by name only, as its part
-of an object says its own version.
+An object is read with the layout its checksum says. Objects of a class without a ClassDef
+write one after a version 0, and every branch of objects records its class's (`fCheckSum`);
+a base read member by member has the one its derived class's description records
+(`fBaseCheckSum`). Files written by two builds of a class without a ClassDef (merged, or
+updated) describe both layouts at version 1, and each object says its own, so ROOT, with the
+dictionary of that layout, and rhizoid read each right. (Without a dictionary, ROOT 6.42 reads
+the objects of the second layout wrongly.) A checksum that no description has is passed over,
+as ROOT does: the object is read with the description of its version, and a diagnostic says
+so.
+
+An object with nothing to say its layout, of a class described with two layouts at its
+version, is refused, naming both: a key or member of a class with a ClassDef, an object of a
+`TClonesArray` streamed member by member (it records `"Track;1"`), the items of a collection
+that say only their version. Here rhizoid is stricter than ROOT, which reads such an object
+with the first description and prints a warning. Descriptions that lay out the same bytes are
+one layout, read with the first: members renamed, enums named otherwise, an STL type spelled
+otherwise, `kObject` for `kAny`.
+
+An object read with one of two layouts is written back with it, and says its checksum after
+a version 0 at version 1 or less, as ROOT writes it; at a higher version, its version alone.
+Equality of objects ignores the layout kept. Objects of both layouts go to one file when each
+says its own; otherwise they are refused, and are written to separate files.
+
+Before anything is written, its descriptions are compared with each other and with those
+that readers will use for that version: the first in the file, then those of this session.
+The comparison is the one reading makes, of what is **stored**: members in order, their
+kinds, array lengths, and types by meaning (`long` and `Long64_t`, `list` and `vector`, an
+enum of any name), since checksums cover the spelling; not their names, which are not
+stored. A base is compared by name only, as its part of an object says its own version. So
+descriptions that differ only so are one layout, written beside each other, and read with
+the first.
 
 That is not true of a collection stored *member-wise*, which says a base's version nowhere.
 `merge` and `copy_from`, which copy bytes they have not looked into, therefore require equal

@@ -4,7 +4,7 @@
 use core::fmt;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::error::{Context, Diagnostic, Error, Result, ResultExt};
@@ -855,6 +855,19 @@ impl StreamerElement {
         }
     }
 
+    /// The checksum of the layout of a base, as the description of the
+    /// class it is a base of says it (`fBaseCheckSum`, which ROOT keeps in
+    /// `fMaxIndex[1]`); `None` for a member, or a base of none.
+    pub(crate) fn base_checksum(&self) -> Option<u32> {
+        if self.class != ElementClass::Base {
+            return None;
+        }
+        self.max_index
+            .get(1)
+            .map(|&sum| sum.cast_unsigned())
+            .filter(|&sum| sum != 0)
+    }
+
     /// A base class (`TStreamerBase`).
     pub(crate) fn new_base(class: &str, version: i32, title: &str) -> Self {
         let code = match class {
@@ -1078,7 +1091,10 @@ fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
     ];
     const MAPS: [&str; 4] = ["map", "multimap", "unordered_map", "unordered_multimap"];
     let plain = |s: &str| {
-        let s = s.trim().replace("std::", "");
+        let s = s
+            .trim()
+            .replace("std::", "")
+            .replace("basic_string<char>", "string");
         s.strip_prefix("const ").unwrap_or(&s).trim().to_owned()
     };
     let (a, b) = (plain(a), plain(b));
@@ -1095,6 +1111,8 @@ fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
     };
     match (Scalar::from_type_name(a), Scalar::from_type_name(b)) {
         (Some(a), Some(b)) => return a == b,
+        // Enums named otherwise (`Track::EType`, `EType`).
+        (None, None) if enumerator(a) && enumerator(b) => return true,
         // Enums are stored as `int`.
         (Some(Scalar::I32), None) => return enumerator(b),
         (None, Some(Scalar::I32)) => return enumerator(a),
@@ -1111,12 +1129,20 @@ fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
         return false;
     }
     let both = |names: &[&str]| names.contains(&a) && names.contains(&b);
-    let (a_args, b_args) = (split_args(a_args), split_args(b_args));
+    // An allocator or a comparison spelled out is the default one.
+    let stored = |args: &str| -> Vec<String> {
+        split_args(args)
+            .into_iter()
+            .map(&plain)
+            .filter(|arg| !arg.starts_with("allocator<") && !arg.starts_with("less<"))
+            .collect()
+    };
+    let (a_args, b_args) = (stored(a_args), stored(b_args));
     (a == b || both(&LISTS) || both(&MAPS))
         && a_args.len() == b_args.len()
         && a_args
             .iter()
-            .zip(b_args)
+            .zip(&b_args)
             .all(|(a, b)| is_same_type(a, b, is_class))
 }
 
@@ -1161,8 +1187,10 @@ impl StreamerInfo {
         self.class_name() == other.class_name() && self.class_version == other.class_version
     }
 
-    /// Whether objects of this version and of `other` are the same bytes:
-    /// the same members, of the same types, in the same order. `is_class`
+    /// Whether objects of this description and of `other` are the same
+    /// bytes: one layout, for reading and writing alike. Members may be
+    /// named otherwise, enums too, STL types spelled otherwise, and an
+    /// object member be `kObject` in one and `kAny` in the other. `is_class`
     /// says which names are of classes: the others may be of enums.
     pub(crate) fn is_laid_out_as(&self, other: &Self, is_class: &dyn Fn(&str) -> bool) -> bool {
         self.first_difference(other, is_class).is_none()
@@ -1176,18 +1204,21 @@ impl StreamerInfo {
     ) -> Option<(Option<&'a StreamerElement>, Option<&'a StreamerElement>)> {
         use ElementKind as Kind;
         let same = |a: &str, b: &str| is_same_type(a, b, is_class);
+        // Names are not stored: members are matched by place.
         let alike = |a: &StreamerElement, b: &StreamerElement| {
             let same_type = || same(&a.type_name, &b.type_name);
-            a.name() == b.name()
-                && a.array_length.max(1) == b.array_length.max(1)
+            a.array_length.max(1) == b.array_length.max(1)
                 && match (&a.kind, &b.kind) {
                     // A base's part says its own version.
                     (Kind::Base { .. }, Kind::Base { .. }) => true,
-                    (Kind::Stl { .. }, Kind::Stl { .. }) => same_type(),
-                    (
-                        Kind::Object | Kind::ObjectAny | Kind::ObjectPointer | Kind::Loop { .. },
-                        kind,
-                    ) => a.kind == *kind && same_type(),
+                    // `kObject` and `kAny` stream an object alike; a loop is
+                    // counted by a member that may be named otherwise.
+                    (Kind::Stl { .. }, Kind::Stl { .. })
+                    | (Kind::Object | Kind::ObjectAny, Kind::Object | Kind::ObjectAny)
+                    | (Kind::Loop { .. }, Kind::Loop { .. }) => same_type(),
+                    // Counted by members named otherwise.
+                    (Kind::VarArray { scalar: x, .. }, Kind::VarArray { scalar: y, .. }) => x == y,
+                    (Kind::ObjectPointer, kind) => a.kind == *kind && same_type(),
                     (kind, other) => kind == other,
                 }
         };
@@ -1556,6 +1587,137 @@ pub(crate) fn append_to_list(old: &[u8], infos: &[&StreamerInfo], origin: u32) -
     Ok(w.into_inner())
 }
 
+/// What says which layout of its class an object was written with: the
+/// checksum of the description, where the object or what holds it says
+/// one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// Nothing: a version alone.
+    Nothing,
+    /// The object, after a version 0 (a class without a `ClassDef`).
+    Object(u32),
+    /// Its branch (`TBranchElement::fCheckSum`).
+    Branch(u32),
+    /// The description of the class it is a base of (`fBaseCheckSum`).
+    Base(u32),
+}
+
+impl Said {
+    /// The checksum said, if any.
+    pub(crate) fn checksum(self) -> Option<u32> {
+        match self {
+            Self::Nothing => None,
+            Self::Object(sum) | Self::Branch(sum) | Self::Base(sum) => Some(sum),
+        }
+    }
+
+    /// What says it, in the words of an error.
+    fn says(self) -> String {
+        match self {
+            Self::Nothing => "nothing says which".to_owned(),
+            Self::Object(sum) => format!("the object says checksum {sum:#010x}, which is neither"),
+            Self::Branch(sum) => format!("its branch says checksum {sum:#010x}, which is neither"),
+            Self::Base(sum) => format!(
+                "the description of the class it is a base of says checksum {sum:#010x}, \
+                 which is neither"
+            ),
+        }
+    }
+}
+
+/// Which description to read an object with when its class is not
+/// described at the version it says.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Fallback {
+    /// None.
+    Exact,
+    /// The newest version described.
+    Newest,
+}
+
+/// The description an object of `class` at `version` was written with, of
+/// the first of `sets` that describes it:
+/// the one of the checksum the object, or what holds it, says (of any
+/// version: an object of a class without a `ClassDef` says version 0),
+/// else the one of `version`, else, with [`Fallback::Newest`], the one
+/// of the newest version. A checksum that no description has is passed
+/// over, as when none is said.
+///
+/// The checksum is used whenever one is said, of any class, where ROOT
+/// uses a branch's only for classes without a `ClassDef`: a description
+/// of that checksum lays out the object's bytes either way.
+///
+/// An error if the class has two layouts at the version and the
+/// checksum does not tell which: read with the wrong one, its values
+/// would be wrong. Descriptions that lay out the same bytes (a member
+/// renamed, an enum named otherwise) are one layout, read with the
+/// first.
+pub(crate) fn read_with<'s>(
+    sets: &[&'s StreamerSet],
+    class: &str,
+    version: i32,
+    said: Said,
+    fallback: Fallback,
+) -> Result<Option<&'s Arc<StreamerInfo>>> {
+    if let Some(sum) = said.checksum()
+        && let Some(info) = sets.iter().find_map(|set| set.with_checksum(class, sum))
+    {
+        return Ok(Some(info));
+    }
+    for set in sets {
+        if let Some(info) = set.at_version(class, version, said)? {
+            return Ok(Some(info));
+        }
+    }
+    if fallback == Fallback::Newest {
+        for set in sets {
+            if let Some(newest) = set.latest(class) {
+                return set.at_version(class, newest.class_version, said);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// How two descriptions' members differ, where they first do: "with `a:
+/// int` in one and `b: double` in the other".
+pub(crate) fn where_they_differ(
+    a: Option<&StreamerElement>,
+    b: Option<&StreamerElement>,
+) -> String {
+    let member = |el: Option<&StreamerElement>| {
+        el.map_or_else(
+            || String::from("no such member"),
+            |el| format!("`{}: {}`", el.name(), el.full_type()),
+        )
+    };
+    format!("with {} in one and {} in the other", member(a), member(b))
+}
+
+/// The error for an object of a class described with two layouts at its
+/// version, when what it says does not tell which it was written with.
+#[cold]
+fn cannot_tell_layout(
+    first: &StreamerInfo,
+    other: &StreamerInfo,
+    said: Said,
+    is_class: &dyn Fn(&str) -> bool,
+) -> Error {
+    let (a, b) = first.first_difference(other, is_class).unwrap_or_default();
+    Error::unsupported(format!(
+        "class {} version {} is described with two layouts (checksums {:#010x} and {:#010x}), \
+         {}, and {}, so rhizoid cannot tell which this object was written with: it is not \
+         read, as with the wrong layout its values would be wrong; ROOT reads it right only \
+         with the dictionary of the class as it was written",
+        first.class_name(),
+        first.class_version,
+        first.checksum,
+        other.checksum,
+        where_they_differ(a, b),
+        said.says(),
+    ))
+}
+
 /// Class descriptions indexed by class name and version.
 #[derive(Debug, Default)]
 pub(crate) struct StreamerSet {
@@ -1565,6 +1727,9 @@ pub(crate) struct StreamerSet {
     by_short: HashMap<String, Vec<usize>>,
     /// The enums the descriptions' members are of: they have none.
     enums: HashSet<String>,
+    /// For each description, another of its class at its version that lays
+    /// out other bytes, if there is one: worked out when first asked.
+    other_layouts: OnceLock<Vec<Option<usize>>>,
 }
 
 /// A class's name without what its members' names of it may differ by:
@@ -1656,12 +1821,100 @@ impl StreamerSet {
             .find(|info| info.class_version == version)
     }
 
-    /// The highest version of `class` described.
+    /// The first description of `class` at `version`; an error if another
+    /// there lays out other bytes.
+    fn at_version(
+        &self,
+        class: &str,
+        version: i32,
+        said: Said,
+    ) -> Result<Option<&Arc<StreamerInfo>>> {
+        let Some(first) = self
+            .indices(class)
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|&i| {
+                self.infos
+                    .get(i)
+                    .is_some_and(|info| info.class_version == version)
+            })
+        else {
+            return Ok(None);
+        };
+        let other = self.other_layouts().get(first).copied().flatten();
+        match (self.infos.get(first), other.and_then(|o| self.infos.get(o))) {
+            (Some(first), Some(other)) => Err(cannot_tell_layout(first, other, said, &|name| {
+                self.is_class(name)
+            })),
+            (first, _) => Ok(first),
+        }
+    }
+
+    /// Whether `name` is a class: one this set, or ROOT's, describes. The
+    /// others a member names may be of enums.
+    fn is_class(&self, name: &str) -> bool {
+        self.describes(name) || super::builtin().describes(name)
+    }
+
+    /// For each description, another of its class at its version that lays
+    /// out other bytes.
+    fn other_layouts(&self) -> &[Option<usize>] {
+        self.other_layouts.get_or_init(|| {
+            let is_class = |name: &str| self.is_class(name);
+            let mut out = vec![None; self.infos.len()];
+            for at in self.by_class.values() {
+                for &i in at {
+                    let Some(info) = self.infos.get(i) else {
+                        continue;
+                    };
+                    let other = at.iter().copied().find(|&j| {
+                        self.infos.get(j).is_some_and(|other| {
+                            other.class_version == info.class_version
+                                && other.checksum != info.checksum
+                                && !info.is_laid_out_as(other, &is_class)
+                        })
+                    });
+                    if let Some(slot) = out.get_mut(i) {
+                        *slot = other;
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// Whether `info`, of this set, has another layout at its version: what
+    /// its objects need to say when they are written.
+    pub(crate) fn has_other_layout(&self, info: &StreamerInfo) -> bool {
+        self.indices(info.class_name())
+            .into_iter()
+            .flatten()
+            .find(|&&i| {
+                self.infos
+                    .get(i)
+                    .is_some_and(|own| core::ptr::eq(Arc::as_ptr(own), info))
+            })
+            .is_some_and(|&i| self.other_layouts().get(i).copied().flatten().is_some())
+    }
+
+    /// Whether `class` is described, at any version.
+    pub(crate) fn describes(&self, class: &str) -> bool {
+        self.indices(class).is_some_and(|at| !at.is_empty())
+    }
+
+    /// The highest version of `class` described (of two layouts at it, the
+    /// first): what an object built in code is written with. Reading goes
+    /// through [`read_with`](Self::read_with).
     pub(crate) fn latest(&self, class: &str) -> Option<&Arc<StreamerInfo>> {
-        self.indices(class)?
-            .iter()
-            .filter_map(|&i| self.infos.get(i))
-            .max_by_key(|info| info.class_version)
+        let infos = || {
+            self.indices(class)
+                .into_iter()
+                .flatten()
+                .filter_map(|&i| self.infos.get(i))
+        };
+        let version = infos().map(|info| info.class_version).max()?;
+        infos().find(|info| info.class_version == version)
     }
 
     /// The description, of any class, with this checksum: how a collection
@@ -1754,9 +2007,8 @@ mod tests {
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
-    /// Two members are laid out alike only with the same kind and type: a
-    /// `kObject` member is neither a `kAny` one of the same class nor one
-    /// of another class.
+    /// Two object members are laid out alike when of the same class: a
+    /// `kObject` member as a `kAny` one, not as one of another class.
     #[test]
     fn members_are_alike_by_kind_and_type() {
         let info =
@@ -1766,7 +2018,7 @@ mod tests {
         let any = info(StreamerElement::new_object("fX", "Hit", 8, false));
         let other = info(StreamerElement::new_object("fX", "Other", 8, true));
         assert!(object.is_laid_out_as(&object, &is_class));
-        assert!(!object.is_laid_out_as(&any, &is_class));
+        assert!(object.is_laid_out_as(&any, &is_class));
         assert!(!object.is_laid_out_as(&other, &is_class));
     }
 
@@ -1881,6 +2133,120 @@ mod tests {
 
     fn element(class: ElementClass, code: i32, name: &str, type_name: &str) -> StreamerElement {
         StreamerElement::blank(class, 4, name, code, 0, type_name).done()
+    }
+
+    /// Of two layouts of a class at one version, an object is read with
+    /// the one of its checksum, and is refused if nothing says one of them.
+    #[test]
+    fn layouts_are_told_apart_by_their_checksums() {
+        let track = |version, members: Vec<StreamerElement>| {
+            StreamerInfo::new_class(9, "Track", version, members, |_, _| None)
+        };
+        let scalars = |members: &[(&str, Scalar)]| {
+            members
+                .iter()
+                .map(|&(name, s)| StreamerElement::new_scalar(name, s))
+                .collect()
+        };
+        let one = track(2, scalars(&[("fId", Scalar::I32), ("fPt", Scalar::F32)]));
+        let two = track(2, scalars(&[("fPt", Scalar::F64), ("fId", Scalar::I32)]));
+        let (a, b) = (one.checksum(), two.checksum());
+        assert_ne!(a, b);
+        let set = StreamerSet::new(vec![one.clone(), two, track(3, Vec::new())]);
+        let read = |version, said, fallback| {
+            read_with(&[&set], "Track", version, said, fallback)
+                .map(|i| i.map(|i| (i.class_version(), i.checksum())))
+        };
+        let exact = |version, said| read(version, said, Fallback::Exact);
+        assert_eq!(exact(2, Said::Object(a)).expect("one"), Some((2, a)));
+        assert_eq!(exact(2, Said::Branch(b)).expect("two"), Some((2, b)));
+        assert_eq!(exact(2, Said::Base(b)).expect("two"), Some((2, b)));
+        // Of any version: an object of a class without a ClassDef says 0.
+        assert_eq!(exact(0, Said::Object(b)).expect("two"), Some((2, b)));
+        assert_eq!(
+            exact(3, Said::Nothing).expect("one layout").map(|i| i.0),
+            Some(3)
+        );
+        assert_eq!(exact(4, Said::Nothing).expect("none"), None);
+        assert_eq!(
+            read(4, Said::Nothing, Fallback::Newest)
+                .expect("newest")
+                .map(|i| i.0),
+            Some(3)
+        );
+        let message = |said| exact(2, said).expect_err("two layouts").to_string();
+        let refused = |says: &str| {
+            format!(
+                "class Track version 2 is described with two layouts (checksums {a:#010x} and \
+                 {b:#010x}), with `fId: int` in one and `fPt: double` in the other, and {says}, \
+                 so rhizoid cannot tell which this object was written with: it is not read, as \
+                 with the wrong layout its values would be wrong; ROOT reads it right only with \
+                 the dictionary of the class as it was written"
+            )
+        };
+        assert_eq!(message(Said::Nothing), refused("nothing says which"));
+        assert_eq!(
+            message(Said::Object(7)),
+            refused("the object says checksum 0x00000007, which is neither")
+        );
+        assert_eq!(
+            message(Said::Branch(7)),
+            refused("its branch says checksum 0x00000007, which is neither")
+        );
+        assert_eq!(
+            message(Said::Base(7)),
+            refused(
+                "the description of the class it is a base of says checksum 0x00000007, which \
+                 is neither"
+            )
+        );
+        assert_eq!(
+            exact(2, Said::Nothing).expect_err("two").kind(),
+            ErrorKind::Unsupported
+        );
+        let own =
+            |set: &StreamerSet, i: usize| set.iter().nth(i).map(Arc::clone).expect("a description");
+        assert!(set.has_other_layout(&own(&set, 0)));
+        assert!(set.has_other_layout(&own(&set, 1)));
+        assert!(!set.has_other_layout(&own(&set, 2)));
+        // Not of a description the set does not hold.
+        assert!(!set.has_other_layout(&one));
+
+        // Descriptions of the same bytes are one layout, read with the
+        // first: copies, as of a checksum computed otherwise, of a member
+        // renamed, of an enum named otherwise.
+        let mut same = one.clone();
+        same.checksum ^= 1;
+        let renamed = track(
+            2,
+            scalars(&[("fNumber", Scalar::I32), ("fPt", Scalar::F32)]),
+        );
+        let enumerated = |name| {
+            let color = StreamerElement::blank(ElementClass::BasicType, 4, "fColor", 3, 4, name);
+            track(2, vec![color.done()])
+        };
+        for (first, other) in [
+            (one.clone(), one.clone()),
+            (one.clone(), same),
+            (one.clone(), renamed),
+            (enumerated("Color"), enumerated("Shade")),
+        ] {
+            let sum = first.checksum();
+            let twins = StreamerSet::new(vec![first, other]);
+            let found = read_with(&[&twins], "Track", 2, Said::Nothing, Fallback::Exact)
+                .expect("one layout")
+                .map(|i| i.checksum());
+            assert_eq!(found, Some(sum));
+            assert!(!twins.has_other_layout(&own(&twins, 0)));
+        }
+
+        // Another layout at another version only is no other layout.
+        let versions = StreamerSet::new(vec![
+            one.clone(),
+            track(3, scalars(&[("fPt", Scalar::F64)])),
+        ]);
+        assert!(!versions.has_other_layout(&own(&versions, 0)));
+        assert!(!versions.has_other_layout(&own(&versions, 1)));
     }
 
     /// `Bool_t` members stored as `kUChar` report `kBool`, as ROOT does.
