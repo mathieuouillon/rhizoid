@@ -65,9 +65,10 @@ let options = ReadOptions::new().other_files(
 # let _ = options;
 ```
 
-- A relative name is taken from the directory of the tree's file, as ROOT does for
-  a tree opened by an absolute path (for a relative one, ROOT takes it from the
-  current directory; a friend's, always from the current directory). rhizoid does not expand `$VARIABLE` or `~` in the name, as
+- rhizoid takes every relative name, of baskets and of friends, from the directory
+  of the tree's file. ROOT does so for the baskets of a tree opened by an absolute
+  path; it takes a friend's name, and the baskets' of a tree opened by a relative
+  path, from the current directory. rhizoid does not expand `$VARIABLE` or `~` in the name, as
   ROOT does: such a name is read as it is written.
 - A path is checked as written, its `.` and `..` resolved, then as the file system
   resolves it, symbolic links followed. A name next to the tree's file is checked

@@ -12,11 +12,12 @@ use crate::core::error::{Error, Result, at_path};
 /// and those its friend trees are in (`TTree::AddFriend`), which
 /// [`Tree::references`](crate::Tree::references) opens.
 ///
-/// A tree names those files itself, and rhizoid takes a relative name from
-/// the directory of the tree's file (ROOT does so for a tree opened by an
-/// absolute path; for a relative one, it takes the name from the current
-/// directory; a friend's, always from the current directory). Neither `$VARIABLE` nor `~` is expanded, as ROOT does: such
-/// a name is read as it is written.
+/// A tree names those files itself, and rhizoid takes every relative name,
+/// of baskets and of friends, from the directory of the tree's file. ROOT
+/// does so for the baskets of a tree opened by an absolute path; it takes
+/// a friend's name, and the baskets' of a tree opened by a relative path,
+/// from the current directory. Neither `$VARIABLE` nor `~` is expanded, as
+/// ROOT does: such a name is read as it is written.
 ///
 /// By default, rhizoid reads only a file named next to the tree's file, in
 /// its directory or below: a name of plain parts (`baskets.root`,

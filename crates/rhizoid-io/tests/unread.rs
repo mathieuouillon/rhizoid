@@ -494,7 +494,7 @@ fn baskets_in_another_file_that_is_not_found() {
 
 /// A file names the other file its baskets are in, so by default it may
 /// not name a place other than next to it: an absolute path or `..` is
-/// refused (`tests/basket_files.rs` allows them).
+/// refused (`tests/other_files.rs` allows them).
 #[test]
 fn baskets_only_next_to_the_file() {
     let source =

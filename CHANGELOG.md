@@ -180,8 +180,9 @@ All notable changes, per release.
   The tables of the tree's friends are searched too, as ROOT's
   `TBranchRef` searches them, after the tree's own: a friend in another
   file is opened next to the tree's, or where `ReadOptions::other_files`
-  allows, once per tree. A friend that cannot be opened is an error that
-  names it and says what to do.
+  allows, once per tree, and stays open while the tree lives. A friend that
+  cannot be opened or searched does not fail the call: its error, which
+  names it and says what to do, is in `References::not_searched`.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new

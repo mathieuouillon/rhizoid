@@ -272,14 +272,20 @@ places come first. A friend's own friends are not searched, nor a friend
 without a table or with fewer entries. A friend in another file is opened
 where the tree names it, as the [files a tree names](untrusted-files.md#files-a-tree-names)
 are: next to the tree's file, or where `ReadOptions::other_files` allows. A
-friend that cannot be opened is an error that names it. ROOT searches the
-table it read last, which reading a friend's branch makes the friend's;
-rhizoid always starts from the tree's.
+friend named by a URL, or next to a tree read by URL, reads the network. It
+is opened on the first call, and stays open while the tree or a clone of it
+lives. A friend that cannot be opened or searched does not fail the call:
+`References::not_searched` holds its error, which names it and says what to
+do, and the objects of the tree and of the other friends are found. ROOT
+starts from the table it read last, which is a friend's once a branch of
+that friend is read; rhizoid always starts from the tree's. Where an object
+is in a branch no table names for its unique ID, ROOT, which goes by the
+tables alone, may find a friend's object where rhizoid finds the tree's.
 
 Each call fetches and decompresses the baskets that hold the entry, of the
-tables and of each branch they name, and keeps nothing but the friends it
-opened: a loop over all entries decompresses each basket once per entry it
-holds.
+tables and of each branch they name (the friends' too, even when the tree's
+table places every object), and keeps nothing but the friends it opened: a
+loop over all entries decompresses each basket once per entry it holds.
 
 In a tree without a table, read the branches that hold the objects as
 whole objects and collect them with `References::from_values`.

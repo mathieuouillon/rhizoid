@@ -59,7 +59,8 @@ second way to do something. What rhizoid supports today is in
    branch of references (`fBranchRef`), a branch with fewer entries than
    its tree, and an RNTuple with an extended schema. The command line
    cannot set `ReadOptions::other_files` either, so from a shell only
-   basket files next to the tree's file are read.
+   the files a tree names next to its own are read (of baskets and of
+   friends).
 10. **Objects of a tree branch whose class the file describes once.**
     They read, but cannot be written back ("no description is known");
     objects of a class with two layouts can.
