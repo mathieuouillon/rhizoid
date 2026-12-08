@@ -68,14 +68,58 @@ impl UpdateOptions {
         WritableFile::update(path.as_ref(), self).map(super::FileWriter::from_file)
     }
 
-    /// Updates a file read through `source` and written through `sink`,
-    /// which must be the same bytes (an in-memory file, a test double).
-    /// The sink must support [`WriteAt::sync`]; nothing is locked, and
-    /// `copy_on_write` does not apply.
+    /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
+    /// with the `xrootd-tls` feature) to add to it in place, with these
+    /// options and `xrootd`'s, as [`XrootdSink::update`](crate::io::XrootdSink::update)
+    /// does with the default ones. It is read and written through one
+    /// connection, which holds the file open until the writer is finished
+    /// or aborted.
+    ///
+    /// The commit is a local update's: nothing the file refers to is
+    /// written over before it, every step is synced (`kXR_sync`), and it
+    /// is the write of 60 bytes. What differs:
+    ///
+    /// - The server keeps others out: an XRootD server lets one client have
+    ///   a file open for writing, and no reader meanwhile. An update of a
+    ///   file being read is refused, and so is a read of a file being
+    ///   updated.
+    /// - [`abort`](super::FileWriter::abort) truncates the file on the
+    ///   server (`kXR_truncate`). If the connection is lost, it cannot: the
+    ///   file keeps what was appended, past the end it refers to, and
+    ///   reads as it was. A writer dropped without `finish` or `abort` is
+    ///   not undone either: nothing is sent from a `Drop` but the close.
+    /// - That a write of 60 bytes happens whole, or not at all, is the
+    ///   server's storage to promise: a disk does; storage that spreads a
+    ///   file over several servers may not.
+    /// - `copy_on_write` is refused (`Unsupported`): the server has no copy
+    ///   of a file to make.
     ///
     /// # Errors
     ///
-    /// As [`update`](super::update).
+    /// As [`update`](super::update); I/O errors of the server (the file is
+    /// not there, it is open elsewhere, the login is refused), with the
+    /// URL.
+    #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+    pub fn update_xrootd(
+        self,
+        url: &str,
+        xrootd: crate::io::XrootdOptions,
+    ) -> Result<super::FileWriter> {
+        open_xrootd(url, xrootd, self).map(super::FileWriter::from_file)
+    }
+
+    /// Updates a file read through `source` and written through `sink`,
+    /// which must be the same bytes (an in-memory file, a test double).
+    /// The sink must support [`WriteAt::sync`], and [`WriteAt::set_len`],
+    /// which gives the file its size back when the update is aborted.
+    /// Nothing is locked, and `copy_on_write` does not apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`update`](super::update). `Unsupported` for a sink that cannot
+    /// be given a size: one that sends whole files, such as
+    /// [`HttpSink`](crate::io::HttpSink), would replace the file with what
+    /// the update wrote.
     pub fn update_in(
         self,
         source: impl rhizoid_source::ReadAt + 'static,
@@ -172,21 +216,24 @@ impl UpdateState {
 
 impl UpdateState {
     /// Undoes an update not committed: removes the copy of a
-    /// `copy_on_write` update, or gives a file updated in place its size
-    /// back. Nothing is left to undo afterwards, even on error.
+    /// `copy_on_write` update, or gives a file updated in place, through
+    /// `sink`, its size back. Nothing is left to undo afterwards, even on
+    /// error.
     ///
     /// # Errors
     ///
     /// `Io` if the copy cannot be removed or the file cannot be truncated.
-    pub(crate) fn abort(&mut self) -> Result<()> {
+    pub(crate) fn abort(&mut self, sink: &mut dyn WriteAt) -> Result<()> {
         if let Some((copy, _)) = self.rename.take() {
             std::fs::remove_file(&copy).map_err(|e| at_path("remove the update's copy", &copy, e))
-        } else if let (Some(len), Some(lock)) = (self.undo.take(), self.lock.as_ref()) {
-            lock.0.set_len(len).map_err(|e| {
+        } else if let Some(len) = self.undo.take() {
+            sink.set_len(len).map_err(|e| {
                 Error::new(
                     ErrorKind::Io,
                     format!(
-                        "cannot give the file back its size of {len} bytes, undoing the update: {e}"
+                        "cannot give the file back its size of {len} bytes, undoing the update: \
+                         {e}; the file reads as it was, with what the update appended past the \
+                         end it refers to"
                     ),
                 )
                 .with_source(e)
@@ -197,13 +244,19 @@ impl UpdateState {
     }
 }
 
-/// The last resort for an update that ends without being committed or
-/// aborted (a panic, a `FileWriter` dropped): it is undone as
-/// [`abort`](UpdateState::abort) does, and an error doing so is lost.
-/// [`FileWriter::abort`](crate::FileWriter::abort) is the call that says.
+/// The last resort for a local update that ends without being committed
+/// or aborted (a panic, a `FileWriter` dropped): it is undone as
+/// [`abort`](UpdateState::abort) does, through the locked file, and an
+/// error doing so is lost. [`FileWriter::abort`](crate::FileWriter::abort)
+/// is the call that says. An update of a sink holds no file, and is left
+/// as it is: what it appended is past the end the file refers to.
 impl Drop for UpdateState {
     fn drop(&mut self) {
-        let _ = self.abort();
+        if let Some((copy, _)) = self.rename.take() {
+            let _ = std::fs::remove_file(copy);
+        } else if let (Some(len), Some(lock)) = (self.undo.take(), self.lock.as_ref()) {
+            let _ = lock.0.set_len(len);
+        }
     }
 }
 
@@ -287,11 +340,69 @@ fn create_copy(copy: &Path, original: &std::fs::File) -> Result<std::fs::File> {
     Ok(sink)
 }
 
+/// Opens a file read through `source` and written through `sink` for
+/// update: an abort gives it its size back through the sink.
+pub(super) fn open_in(
+    source: impl rhizoid_source::ReadAt + 'static,
+    mut sink: Box<dyn WriteAt>,
+    options: UpdateOptions,
+) -> Result<WritableFile> {
+    let len = source.len()?;
+    let reader = reader(source)?;
+    // Of the length the file has: nothing changes, unless the sink cannot
+    // write into a file there is.
+    sink.set_len(len).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::Unsupported {
+            return Error::unsupported(
+                "update needs a sink that writes into the file in place, and can give it its \
+                 size back (`WriteAt::set_len`): one that sends whole files, such as \
+                 `HttpSink` or an object store's, would replace the file with what the update \
+                 wrote. A file on an XRootD server is updated with `XrootdSink::update`",
+            );
+        }
+        Error::from(e)
+    })?;
+    let mut file = open_sink(reader, sink, options, false)?;
+    if let Some(u) = file.update.as_mut() {
+        u.undo = Some(len);
+    }
+    Ok(file)
+}
+
+/// Opens a file on an XRootD server for update.
+#[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+fn open_xrootd(
+    url: &str,
+    xrootd: crate::io::XrootdOptions,
+    options: UpdateOptions,
+) -> Result<WritableFile> {
+    let in_file = |e: Error| e.with_context(Context::File(url.to_owned()));
+    if options.copy_on_write {
+        return Err(in_file(Error::unsupported(
+            "`copy_on_write` updates a copy of a local file, then renames it over the \
+             original; a file on an XRootD server is updated in place. To update a copy, copy \
+             the file here, update it, and write it back with `XrootdSink::create`",
+        )));
+    }
+    let (sink, source) = crate::io::xrootd_sink::XrootdSink::open_update(url, xrootd)
+        .map_err(|e| in_file(e.into()))?;
+    let len = rhizoid_source::ReadAt::len(&source)?;
+    let source = crate::io::ReadCache::new(crate::io::Coalesce::new(source));
+    let mut file = reader(source)
+        .and_then(|reader| open_sink(reader, Box::new(sink), options, false))
+        .map_err(in_file)?;
+    file.file = Some(Context::File(url.to_owned()));
+    if let Some(u) = file.update.as_mut() {
+        u.undo = Some(len);
+    }
+    Ok(file)
+}
+
 /// Opens `path` for update.
 pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> {
     // The original is locked for the whole session, whichever file is
     // written.
-    let original = lock(path)?;
+    let original = lock(path).map_err(|e| not_a_url(path, e))?;
     let in_file = |e: Error| e.with_context(Context::file(path));
     if options.copy_on_write {
         let name = path
@@ -333,6 +444,19 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
         u.lock = Some(original);
     }
     Ok(file)
+}
+
+/// The error of a path that cannot be opened, which says what to do when
+/// it is a URL.
+fn not_a_url(path: &Path, e: Error) -> Error {
+    if path.to_str().is_some_and(|p| p.contains("://")) {
+        return e.hinting(
+            "a URL is not a path. A file on an XRootD server (`root://`) is updated with \
+             `XrootdSink::update`; one on an HTTP server cannot be, as HTTP has no standard way \
+             to write part of a file",
+        );
+    }
+    e
 }
 
 fn strict() -> ReadOptions {
@@ -623,15 +747,54 @@ fn payload(
     }
 }
 
-/// Commits an update; one that fails is undone at once.
-pub(super) fn commit(mut file: WritableFile) -> Result<()> {
-    let committed = commit_steps(&mut file);
-    committed.map_err(|e| file.aborted(e))
+/// How far a commit went: what the error of one that fails says of the
+/// file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Nothing the file refers to was written: it reads as it was.
+    Prepared,
+    /// The commit writes were sent, and not all of them confirmed: the
+    /// file reads as it was or as updated.
+    Committing,
+    /// The update is in the file.
+    Committed,
+    /// The copy of a `copy_on_write` update was renamed over the file, and
+    /// the rename was not synced.
+    Renamed,
 }
 
-/// The steps of [`commit`].
+impl Stage {
+    /// What the error of a commit that failed at this stage adds.
+    fn says(self) -> &'static str {
+        match self {
+            Self::Prepared => "the update was not committed: the file reads as it was",
+            Self::Committing => {
+                "it is not known whether the update was committed: the file reads as it was or \
+                 as updated, whole either way; open it again to see which"
+            }
+            Self::Committed => {
+                "the update was committed; only what it replaced is not all listed as free \
+                 space, which later updates then leave unused (`compact` gets it back)"
+            }
+            Self::Renamed => {
+                "the update was committed, its copy renamed over the file; the directory was \
+                 not synced, so a power cut may undo the rename"
+            }
+        }
+    }
+}
+
+/// Commits an update; one that fails is undone at once, if it was not
+/// committed, and its error says how far it went.
+pub(super) fn commit(mut file: WritableFile) -> Result<()> {
+    let mut stage = Stage::Prepared;
+    let committed = commit_steps(&mut file, &mut stage);
+    committed.map_err(|e| file.aborted(e.hinting(stage.says())))
+}
+
+/// The steps of [`commit`], saying in `stage` how far they went.
 #[expect(clippy::too_many_lines, reason = "the commit protocol, step by step")]
-fn commit_steps(file: &mut WritableFile) -> Result<()> {
+fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
     // Changes reach the root through every directory above them.
     for i in 0..file.dirs.len() {
         if file.dirs[i].dirty && !file.dirs[i].gone {
@@ -647,7 +810,7 @@ fn commit_steps(file: &mut WritableFile) -> Result<()> {
         if let Some(u) = file.update.as_mut() {
             u.undo = None;
         }
-        return finish_rename(file);
+        return finish_rename(file, stage);
     }
 
     // PREPARE 1–2: every changed subdirectory that existed moves: reserve
@@ -773,10 +936,15 @@ fn commit_steps(file: &mut WritableFile) -> Result<()> {
 
     // COMMIT 7: the header, then 8: the root directory record. From here
     // on the file keeps what was appended to it, whatever happens.
+    // A copy is committed by its rename: until then the file is as it was.
+    let in_place = file.update.as_ref().is_some_and(|u| u.rename.is_none());
     if let Some(u) = file.update.as_mut() {
         u.undo = None;
     }
     let header = file.header(seek_free, nbytes_free, seek_info, nbytes_info, nfree)?;
+    if in_place {
+        *stage = Stage::Committing;
+    }
     file.write_out(FileOffset::new(0), &header)?;
     sync(file)?;
     let mut w = WBuffer::new();
@@ -784,10 +952,13 @@ fn commit_steps(file: &mut WritableFile) -> Result<()> {
     let at = file.dirs[0].record_at()?;
     file.write_out(at, &w.into_inner())?;
     sync(file)?;
+    if in_place {
+        *stage = Stage::Committed;
+    }
 
     // AFTER 9: what this session made garbage is free.
     release(file, &free, seek_info, nbytes_info, commit_list)?;
-    finish_rename(file)
+    finish_rename(file, stage)
 }
 
 /// Where directory `d` is (or will be, once committed).
@@ -973,7 +1144,7 @@ fn release(
 }
 
 /// For `copy_on_write`: the updated copy replaces the original.
-fn finish_rename(file: &mut WritableFile) -> Result<()> {
+fn finish_rename(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
     let Some((copy, original)) = file.update.as_ref().and_then(|u| u.rename.clone()) else {
         return Ok(());
     };
@@ -988,6 +1159,7 @@ fn finish_rename(file: &mut WritableFile) -> Result<()> {
     if let Some(u) = file.update.as_mut() {
         u.rename = None;
     }
+    *stage = Stage::Renamed;
     #[cfg(unix)]
     std::fs::File::open(folder(&original))?.sync_all()?;
     Ok(())
@@ -1092,6 +1264,13 @@ mod tests {
         fn sync(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+        fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+            let mut v = self
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("poisoned"))?;
+            WriteAt::set_len(&mut *v, len)
+        }
     }
 
     /// A file named `name`: an object at the top and one in `d`.
@@ -1157,34 +1336,6 @@ mod tests {
 
     #[test]
     fn a_sink_that_cannot_sync_is_refused() {
-        struct NoSync(Vec<u8>);
-        impl WriteAt for NoSync {
-            fn write_all_at(&mut self, at: FileOffset, buf: &[u8]) -> std::io::Result<()> {
-                self.0.write_all_at(at, buf)
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let bytes = base("nosync.root");
-        let e = UpdateOptions::new()
-            .update_in(bytes.clone(), Box::new(NoSync(bytes)))
-            .and_then(|w| {
-                w.put("k", &Named::new("k", "t"))?;
-                w.finish()
-            })
-            .expect_err("no durability barrier");
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
-        assert!(e.to_string().contains("sync"), "{e}");
-    }
-
-    /// An update whose file cannot be given its size back says so; a
-    /// commit that fails and cannot be undone says both, keeping the
-    /// first error's kind, context and source. (The file is made
-    /// impossible to truncate by holding it read-only, where the update
-    /// holds it read-write.)
-    #[test]
-    fn an_update_that_cannot_be_undone_says_so() {
         struct NoSync(Shared);
         impl WriteAt for NoSync {
             fn write_all_at(&mut self, at: FileOffset, buf: &[u8]) -> std::io::Result<()> {
@@ -1193,42 +1344,123 @@ mod tests {
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
             }
+            fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+                self.0.set_len(len)
+            }
+        }
+        let bytes = base("nosync.root");
+        let sink = Shared::with(&bytes);
+        let e = UpdateOptions::new()
+            .update_in(bytes.clone(), Box::new(NoSync(sink.clone())))
+            .and_then(|w| {
+                w.put("k", &Named::new("k", "t"))?;
+                w.finish()
+            })
+            .expect_err("no durability barrier");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            "update needs a sink that can sync (its commit depends on it); the update was not \
+             committed: the file reads as it was"
+        );
+        assert_eq!(sink.bytes(), bytes, "given its size back");
+    }
+
+    /// A sink that cannot be given a size, as one that sends whole files,
+    /// is refused before anything is written to it.
+    #[test]
+    fn a_sink_that_cannot_be_cut_is_refused() {
+        struct Whole(Shared);
+        impl WriteAt for Whole {
+            fn write_all_at(&mut self, at: FileOffset, buf: &[u8]) -> std::io::Result<()> {
+                self.0.write_all_at(at, buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn sync(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = base("whole.root");
+        let sink = Shared::with(&bytes);
+        let e = UpdateOptions::new()
+            .update_in(bytes.clone(), Box::new(Whole(sink.clone())))
+            .expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            "update needs a sink that writes into the file in place, and can give it its size \
+             back (`WriteAt::set_len`): one that sends whole files, such as `HttpSink` or an \
+             object store's, would replace the file with what the update wrote. A file on an \
+             XRootD server is updated with `XrootdSink::update`"
+        );
+        assert_eq!(sink.bytes(), bytes, "untouched");
+    }
+
+    /// An update whose file cannot be given its size back says so; a
+    /// commit that fails and cannot be undone says both, keeping the
+    /// first error's kind, context and source.
+    #[test]
+    fn an_update_that_cannot_be_undone_says_so() {
+        /// A sink that cannot change its size, nor sync.
+        struct Stuck(Shared);
+        impl WriteAt for Stuck {
+            fn write_all_at(&mut self, at: FileOffset, buf: &[u8]) -> std::io::Result<()> {
+                self.0.write_all_at(at, buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+                if len == self.0.bytes().len() as u64 {
+                    return Ok(());
+                }
+                Err(std::io::Error::other("the connection was lost"))
+            }
         }
         let bytes = base("undo.root");
-        let held = std::env::temp_dir().join(format!("rhizoid-undo-{}.root", std::process::id()));
-        std::fs::write(&held, &bytes).expect("write");
-        let read_only = || LockGuard(std::fs::File::open(&held).expect("open"));
-        let cannot = std::fs::File::open(&held)
-            .expect("open")
-            .set_len(1)
-            .expect_err("read-only");
         let undo = format!(
-            "cannot give the file back its size of {} bytes, undoing the update: {cannot}",
+            "cannot give the file back its size of {} bytes, undoing the update: the connection \
+             was lost; the file reads as it was, with what the update appended past the end it \
+             refers to",
             bytes.len()
         );
+        let named = crate::ToDyn::to_dyn(&Named::new("k", "t"));
 
-        let (mut w, _sink) = updating(&bytes);
-        let u = w.update.as_mut().expect("an update");
-        (u.undo, u.lock) = (Some(bytes.len() as u64), Some(read_only()));
+        let sink = Shared::with(&bytes);
+        let mut w = WritableFile::update_in(
+            bytes.clone(),
+            Box::new(Stuck(sink.clone())),
+            UpdateOptions::new(),
+        )
+        .expect("open");
+        w.put_dyn(0, "k", &named).expect("put");
         let e = w.abort().expect_err("not undone");
         assert_eq!(e.kind(), ErrorKind::Io);
         assert_eq!(e.to_string(), undo);
         assert!(std::error::Error::source(&e).is_some());
+        let left = sink.bytes();
+        assert!(left.len() > bytes.len() && left[..bytes.len()] == bytes[..]);
+        assert!(!open(left).contains("k"), "it reads as it was");
 
-        let sink = NoSync(Shared::with(&bytes));
-        let mut w = WritableFile::update_in(bytes.clone(), Box::new(sink), UpdateOptions::new())
-            .expect("open");
-        let u = w.update.as_mut().expect("an update");
-        (u.undo, u.lock) = (Some(bytes.len() as u64), Some(read_only()));
-        let named = crate::ToDyn::to_dyn(&Named::new("k", "t"));
+        let sink = Shared::with(&bytes);
+        let mut w = WritableFile::update_in(
+            bytes.clone(),
+            Box::new(Stuck(sink.clone())),
+            UpdateOptions::new(),
+        )
+        .expect("open");
         w.put_dyn(0, "k", &named).expect("put");
         let e = w.close().expect_err("no sync, and no undo");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),
-            format!("update needs a sink that can sync (its commit depends on it); and {undo}")
+            format!(
+                "update needs a sink that can sync (its commit depends on it); the update was \
+                 not committed: the file reads as it was; and {undo}"
+            )
         );
-        std::fs::remove_file(&held).ok();
     }
 
     /// The root directory record must sit in one 512-byte sector to be

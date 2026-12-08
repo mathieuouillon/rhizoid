@@ -264,8 +264,9 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 
 ## Writing
 
-New files are written to a server through a sink; updating a remote file in place
-is not supported.
+New files are written to a server through a sink. A file on an XRootD server
+can also be [updated in place](updating-files.md#files-on-a-server); one on an
+HTTP server cannot.
 
 ```rust,no_run
 use rhizoid_io::io::{HttpSink, XrootdSink};

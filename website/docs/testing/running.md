@@ -26,6 +26,7 @@ mode, HTTP and XRootD against servers the tests start.
 | `RHIZOID_UI` | `1` | compile-fail tests (stable toolchain) |
 | `RHIZOID_XROOTD_NETWORK` | `1` | reading a CMS Open Data file from `eospublic.cern.ch` |
 | `RHIZOID_XROOTD_SERVER` | a URL of a directory with the fixtures | a real XRootD server |
+| `RHIZOID_XROOTD_WRITABLE` | a URL of a directory that can be written | updates in place on a real XRootD server |
 | `RHIZOID_CORPUS_REPORT`, `RHIZOID_RNTUPLE_REPORT`, `RHIZOID_COVERAGE_REPORT` | a path | where reports go |
 | `RHIZOID_BLESS` | `1` | rewrites the WASM digests |
 | `RHIZOID_BENCH_DATA` | a directory | where the benchmark's files go |

@@ -1,6 +1,9 @@
 //! A small XRootD server for source tests, written from the protocol
 //! (`XProtocol.hh`): handshake, `kXR_protocol`, `kXR_login`, `kXR_auth`
-//! (`unix`), `kXR_open`, `kXR_stat`, `kXR_read`, `kXR_readv`, `kXR_close`.
+//! (`unix`), `kXR_open`, `kXR_stat`, `kXR_read`, `kXR_readv`, `kXR_close`;
+//! to write, `kXR_open` of a new file or for update, `kXR_write`,
+//! `kXR_sync`, `kXR_truncate`. As XRootD's own server does, it lets one
+//! client have a file open for writing, and no reader meanwhile.
 //! Switchable behaviours: a manager that redirects opens to a data server
 //! with a token, authentication required (`unix`, a bearer token by
 //! `ztn`, or an X.509 proxy by `gsi`, feature `xrootd-gsi`, with
@@ -170,6 +173,12 @@ pub(crate) struct Behaviour {
     pub(crate) full_next: AtomicUsize,
     /// Close the connection on a write.
     pub(crate) drop_writes: AtomicBool,
+    /// Close the connection on the next write at an offset in this range:
+    /// before writing it (`false`), or after, without answering (`true`).
+    pub(crate) drop_write_at: Mutex<Option<(std::ops::Range<u64>, bool)>>,
+    pub(crate) truncates: AtomicU64,
+    /// Who has each file open: readers, and whether a writer.
+    pub(crate) held: Mutex<HashMap<String, (usize, bool)>>,
 }
 
 pub(crate) struct Server {
@@ -215,7 +224,12 @@ impl Server {
                     continue;
                 }
                 std::thread::spawn(move || {
-                    let _ = serve(stream, &files, &b, port);
+                    let mut open = HashMap::new();
+                    let _ = serve(stream, &files, &b, port, &mut open);
+                    // The server closes what a connection left open.
+                    for (path, _, writing) in open.into_values() {
+                        release(&b, &path, writing);
+                    }
                     b.disconnects.fetch_add(1, Ordering::Relaxed);
                 });
             }
@@ -256,6 +270,52 @@ impl Server {
         *lock(&self.behaviour.tls) = Some(Arc::new(config));
         (cert, pem)
     }
+}
+
+/// Lets a client have `path` open, as XRootD's server does: one writer,
+/// and no reader meanwhile. The error answer otherwise.
+fn hold(b: &Behaviour, path: &str, writing: bool) -> Result<(), String> {
+    let mut held = lock(&b.held);
+    let (readers, writer) = held.entry(path.to_owned()).or_default();
+    if *writer {
+        let which = if writing { "Output" } else { "Input" };
+        return Err(format!(
+            "{which} file {path} is already opened by 1 writer; open denied."
+        ));
+    }
+    if writing && *readers > 0 {
+        return Err(format!(
+            "Output file {path} is already opened by {readers} reader; open denied."
+        ));
+    }
+    if writing {
+        *writer = true;
+    } else {
+        *readers += 1;
+    }
+    Ok(())
+}
+
+fn release(b: &Behaviour, path: &str, writing: bool) {
+    if let Some((readers, writer)) = lock(&b.held).get_mut(path) {
+        if writing {
+            *writer = false;
+        } else {
+            *readers = readers.saturating_sub(1);
+        }
+    }
+}
+
+/// What a file holds now: what was written to it, else the fixture.
+fn content<'a>(
+    written: &'a HashMap<String, Vec<u8>>,
+    files: &'a HashMap<String, Vec<u8>>,
+    path: &str,
+) -> &'a [u8] {
+    written
+        .get(path)
+        .or_else(|| files.get(path))
+        .map_or(&[], Vec::as_slice)
 }
 
 fn frame(sid: [u8; 2], status: u16, body: &[u8]) -> Vec<u8> {
@@ -304,6 +364,8 @@ fn serve(
     files: &HashMap<String, Vec<u8>>,
     b: &Behaviour,
     port: u16,
+    // Open files by handle: path, size when opened, whether for writing.
+    open: &mut HashMap<[u8; 4], (String, u64, bool)>,
 ) -> std::io::Result<()> {
     stream.set_nodelay(true)?;
     let mut stream = Conn::Plain(stream);
@@ -314,7 +376,6 @@ fn serve(
     reply.extend_from_slice(&0x520u32.to_be_bytes());
     reply.extend_from_slice(&1u32.to_be_bytes()); // kXR_DataServer
     stream.write_all(&reply)?;
-    let mut open: HashMap<[u8; 4], (String, u64)> = HashMap::new();
     let mut next_fh = 1u32;
     let mut logged_in = false;
     #[cfg(feature = "xrootd-gsi")]
@@ -497,24 +558,46 @@ fn serve(
                 lock(&b.opened).push(full.clone());
                 let (path, cgi) = full.split_once('?').unwrap_or((&full, ""));
                 let options = u16::from_be_bytes([params[2], params[3]]);
-                let writing = options & 0x0002 != 0;
-                if writing {
+                // kXR_delete: a new file; kXR_open_updt alone: an update.
+                let new = options & 0x0002 != 0;
+                let update = !new && options & 0x0020 != 0;
+                if new {
                     assert_eq!(options, 0x0002 | 0x0020 | 0x0100, "a new file, updated");
                     assert_eq!(u16::from_be_bytes([params[0], params[1]]), 0o644, "mode");
+                } else if update {
+                    assert_eq!(options, 0x0020 | 0x0400, "an update, with the stat");
+                    assert_eq!(u16::from_be_bytes([params[0], params[1]]), 0, "mode");
                 } else {
                     assert_eq!(options & 0x0010, 0x0010, "kXR_open_read");
                 }
                 let to = b.redirect_to.load(Ordering::Relaxed);
-                if writing && to == 0 {
+                let there = lock(&b.written).contains_key(path) || files.contains_key(path);
+                if (new || update) && to == 0 {
                     if path.starts_with("/readonly/") {
                         error(sid, 3010, "not authorized to write")
+                    } else if update && !there {
+                        error(sid, 3011, "no such file")
+                    } else if let Err(e) = hold(b, path, true) {
+                        error(sid, 3003, &e)
                     } else {
-                        // kXR_delete: a file that was there is replaced.
-                        lock(&b.written).insert(path.to_owned(), Vec::new());
+                        let mut written = lock(&b.written);
+                        if new {
+                            // kXR_delete: a file that was there is replaced.
+                            written.insert(path.to_owned(), Vec::new());
+                        } else if !written.contains_key(path) {
+                            let fixture = files.get(path).cloned().unwrap_or_default();
+                            written.insert(path.to_owned(), fixture);
+                        }
+                        let size = written.get(path).map_or(0, Vec::len) as u64;
                         let fh = next_fh.to_be_bytes();
                         next_fh += 1;
-                        open.insert(fh, (path.to_owned(), 0));
-                        frame(sid, OK, &fh)
+                        open.insert(fh, (path.to_owned(), size, true));
+                        let mut body = fh.to_vec();
+                        if update && !b.no_stat_in_open.load(Ordering::Relaxed) {
+                            body.extend_from_slice(&[0; 8]);
+                            body.extend_from_slice(format!("42 {size} 16 1700000000\0").as_bytes());
+                        }
+                        frame(sid, OK, &body)
                     }
                 } else if to != 0 {
                     let mut body = i32::from(to).to_be_bytes().to_vec();
@@ -524,33 +607,38 @@ fn serve(
                     && !cgi.split('&').any(|kv| kv == "token=secret")
                 {
                     error(sid, 3010, "no token")
-                } else if let Some(file) = files.get(path) {
+                } else if !there {
+                    if path == "/dir" {
+                        let fh = next_fh.to_be_bytes();
+                        let mut body = fh.to_vec();
+                        body.extend_from_slice(&[0; 8]);
+                        body.extend_from_slice(b"1 4096 2 1700000000\0");
+                        frame(sid, OK, &body)
+                    } else {
+                        error(sid, 3011, "no such file")
+                    }
+                } else if let Err(e) = hold(b, path, false) {
+                    error(sid, 3003, &e)
+                } else {
+                    let len = content(&lock(&b.written), files, path).len();
                     let fh = next_fh.to_be_bytes();
                     next_fh += 1;
-                    let size = u64::try_from(file.len()).expect("size")
-                        + b.size_skew.load(Ordering::Relaxed);
-                    open.insert(fh, (path.to_owned(), size));
+                    let size =
+                        u64::try_from(len).expect("size") + b.size_skew.load(Ordering::Relaxed);
+                    open.insert(fh, (path.to_owned(), size, false));
                     let mut body = fh.to_vec();
                     if options & 0x0400 != 0 && !b.no_stat_in_open.load(Ordering::Relaxed) {
                         body.extend_from_slice(&[0; 8]);
                         body.extend_from_slice(format!("42 {size} 16 1700000000\0").as_bytes());
                     }
                     frame(sid, OK, &body)
-                } else if path == "/dir" {
-                    let fh = next_fh.to_be_bytes();
-                    let mut body = fh.to_vec();
-                    body.extend_from_slice(&[0; 8]);
-                    body.extend_from_slice(b"1 4096 2 1700000000\0");
-                    frame(sid, OK, &body)
-                } else {
-                    error(sid, 3011, "no such file")
                 }
             }
             3017 => {
                 b.stats.fetch_add(1, Ordering::Relaxed);
                 let fh: [u8; 4] = params[12..].try_into().expect("fh");
                 match open.get(&fh) {
-                    Some((_, size)) => {
+                    Some((_, size, _)) => {
                         frame(sid, OK, format!("42 {size} 16 1700000000\0").as_bytes())
                     }
                     None => error(sid, 3004, "file not open"),
@@ -562,8 +650,9 @@ fn serve(
                 let offset = usize::try_from(be64(&params[4..12])).expect("offset");
                 let len = usize::try_from(be32(&params[12..])).expect("len");
                 match open.get(&fh) {
-                    Some((path, _)) => {
-                        let file = &files[path];
+                    Some((path, _, _)) => {
+                        let written = lock(&b.written);
+                        let file = content(&written, files, path);
                         let end = (offset + len).min(file.len());
                         let mut bytes = file.get(offset.min(end)..end).unwrap_or_default();
                         if take(&b.short_next) && !bytes.is_empty() {
@@ -585,11 +674,12 @@ fn serve(
                     let len = usize::try_from(be32(&e[4..8])).expect("len");
                     let offset = usize::try_from(be64(&e[8..])).expect("offset");
                     assert!(len <= 2_097_136, "readv element of {len} bytes");
-                    let Some((path, _)) = open.get(&fh) else {
+                    let Some((path, _, _)) = open.get(&fh) else {
                         bad = Some(error(sid, 3004, "file not open"));
                         break;
                     };
-                    let file = &files[path];
+                    let written = lock(&b.written);
+                    let file = content(&written, files, path);
                     let end = (offset + len).min(file.len());
                     let bytes = file.get(offset.min(end)..end).unwrap_or_default();
                     body.extend_from_slice(&fh);
@@ -610,14 +700,54 @@ fn serve(
                 b.writes.fetch_add(1, Ordering::Relaxed);
                 let fh: [u8; 4] = params[..4].try_into().expect("fh");
                 let offset = usize::try_from(be64(&params[4..12])).expect("offset");
+                let drop_here = {
+                    let mut at = lock(&b.drop_write_at);
+                    match &*at {
+                        Some((range, after)) if range.contains(&(offset as u64)) => {
+                            let after = *after;
+                            *at = None;
+                            Some(after)
+                        }
+                        _ => None,
+                    }
+                };
                 let mut written = lock(&b.written);
-                match open.get(&fh).and_then(|(path, _)| written.get_mut(path)) {
+                let target = open
+                    .get(&fh)
+                    .filter(|(_, _, writing)| *writing)
+                    .and_then(|(path, _, _)| written.get_mut(path));
+                match target {
+                    _ if drop_here == Some(false) => {
+                        stream.shutdown()?;
+                        return Ok(());
+                    }
                     _ if take(&b.full_next) => error(sid, 3008, "no space left on device"),
                     Some(file) => {
                         if file.len() < offset + data.len() {
                             file.resize(offset + data.len(), 0);
                         }
                         file[offset..offset + data.len()].copy_from_slice(&data);
+                        if drop_here == Some(true) {
+                            stream.shutdown()?;
+                            return Ok(());
+                        }
+                        frame(sid, OK, &[])
+                    }
+                    None => error(sid, 3004, "file not open for writing"),
+                }
+            }
+            3028 => {
+                b.truncates.fetch_add(1, Ordering::Relaxed);
+                let fh: [u8; 4] = params[..4].try_into().expect("fh");
+                let len = usize::try_from(be64(&params[4..12])).expect("len");
+                let mut written = lock(&b.written);
+                let target = open
+                    .get(&fh)
+                    .filter(|(_, _, writing)| *writing)
+                    .and_then(|(path, _, _)| written.get_mut(path));
+                match target {
+                    Some(file) => {
+                        file.resize(len, 0);
                         frame(sid, OK, &[])
                     }
                     None => error(sid, 3004, "file not open for writing"),
@@ -630,7 +760,9 @@ fn serve(
             3003 => {
                 b.closes.fetch_add(1, Ordering::Relaxed);
                 let fh: [u8; 4] = params[..4].try_into().expect("fh");
-                open.remove(&fh);
+                if let Some((path, _, writing)) = open.remove(&fh) {
+                    release(b, &path, writing);
+                }
                 frame(sid, OK, &[])
             }
             _ => error(sid, 3013, "unsupported request"),

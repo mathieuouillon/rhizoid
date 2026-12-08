@@ -126,4 +126,8 @@ impl WriteAt for Shared {
     fn sync(&mut self) -> io::Result<()> {
         Ok(())
     }
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        let mut v = self.0.lock().map_err(|_| io::Error::other("poisoned"))?;
+        WriteAt::set_len(&mut *v, len)
+    }
 }

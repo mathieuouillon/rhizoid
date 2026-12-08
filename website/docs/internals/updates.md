@@ -78,6 +78,20 @@ cannot be reported.
 Network and FUSE filesystems may not give the second. `UpdateOptions::copy_on_write`
 updates a copy and renames it over the original, needing only an atomic rename.
 
+## An update over XRootD
+
+The same steps run on a file opened with `kXR_open_updt`: writes are `kXR_write`,
+syncs `kXR_sync`, the undo `kXR_truncate`, and the old file is read on the same
+handle (the server refuses a second open while one is for update). A request of
+60 bytes is written by the server in one write, so a lost connection never tears
+the commit write: it is done or not. Whether the server's storage then keeps it
+whole on a crash is the storage's guarantee, as for a local disk. There is no
+`copy_on_write`, and no undo from `Drop`.
+
+The error of a commit that fails says how far it went: before the header write,
+not committed (and undone); from the header write until the root directory
+record is synced, not known; afterwards, committed.
+
 ## Locks
 
 The file is locked exclusively for the whole session. A second writer fails at once.

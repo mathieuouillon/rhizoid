@@ -273,8 +273,8 @@ impl DirState {
 
 /// A file being written, behind [`FileWriter`](super::FileWriter): its
 /// methods take `&mut self`, and the writer shares it. Dropping a new file
-/// performs no I/O; an update is undone by `UpdateState`'s `Drop`, as a
-/// last resort.
+/// performs no I/O; an update of a local file is undone by `UpdateState`'s
+/// `Drop`, as a last resort.
 pub(crate) struct WritableFile {
     sink: Box<dyn WriteAt>,
     /// The file it is, for the errors of the sink.
@@ -446,8 +446,8 @@ impl WritableFile {
 
     /// Updates a file read through `source` and written through `sink`,
     /// which must be the same bytes (an in-memory file, a test double).
-    /// The sink must support [`WriteAt::sync`]; nothing is locked, and
-    /// `copy_on_write` does not apply.
+    /// The sink must support [`WriteAt::sync`] and [`WriteAt::set_len`];
+    /// nothing is locked, and `copy_on_write` does not apply.
     ///
     /// # Errors
     ///
@@ -457,8 +457,7 @@ impl WritableFile {
         sink: Box<dyn WriteAt>,
         options: UpdateOptions,
     ) -> Result<Self> {
-        let reader = update::reader(source)?;
-        update::open_sink(reader, sink, options, false)
+        update::open_in(source, sink, options)
     }
 
     /// Starts a file in any [`WriteAt`] sink, under the given file name.
@@ -1594,7 +1593,7 @@ impl WritableFile {
     pub(crate) fn abort(&mut self) -> Result<()> {
         match self.update.as_mut() {
             Some(u) => {
-                let undone = u.abort();
+                let undone = u.abort(self.sink.as_mut());
                 undone.map_err(|e| match &self.file {
                     Some(file) => e.with_context(file.clone()),
                     None => e,

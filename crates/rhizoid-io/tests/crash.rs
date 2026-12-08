@@ -69,6 +69,19 @@ impl WriteAt for Recorder {
             .push(Op::Sync);
         Ok(())
     }
+    /// Only to the size it has: the update this harness records is not
+    /// aborted.
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        let size = self
+            .data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        if usize::try_from(len).ok() == Some(size) {
+            return Ok(());
+        }
+        Err(io::Error::other("a recorded update is not aborted"))
+    }
 }
 
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -186,6 +199,14 @@ impl WriteAt for Mem {
         Ok(())
     }
     fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        let len = usize::try_from(len).map_err(|_| io::ErrorKind::InvalidInput)?;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .resize(len, 0);
         Ok(())
     }
 }
