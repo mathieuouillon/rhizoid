@@ -35,6 +35,15 @@ All notable changes, per release.
   `File::open` recovers what was finished, with a diagnostic. An update is
   not committed. `put_tree` and `put_rntuple` that fail leave their name
   free.
+- **An object of a class described with two layouts at its version is
+  refused when nothing says which it was written with** (`Unsupported`),
+  naming both layouts and where they differ. It was read with one of the
+  descriptions, as ROOT reads it (with the first, and a warning), so the
+  objects of the other layout read wrongly. Such an object is one with a
+  version alone: a key or member of a class with a `ClassDef`, an object of
+  a `TClonesArray` streamed member by member, and the items of a collection
+  that say only their version. Descriptions that lay out the same bytes (a
+  member renamed, an enum named otherwise) are one layout.
 
 ### Added
 
@@ -52,6 +61,17 @@ All notable changes, per release.
   (XRootD 4.6), Kerberos. GSI does not protect the data: use `roots://`.
   Tested against a mock server, an exchange recorded with XRootD 6.2.1, and
   once against an XRootD 6.2.1 server; not yet against EOS or dCache.
+- **`DynObject::layout_checksum`**: the checksum of the layout an object
+  was read with, when its file describes its class with two layouts at its
+  version; it is written with that layout again.
+- **`ReadOptions::basket_files`** and `BasketFiles`: branches whose baskets
+  are in another file (`TBranch::SetFile`) are read, since 1.6.0, when it is
+  named next to the tree's file. Now a file named by an absolute path, a URL
+  or a name with `..` is read too, when it is in a directory, or under a URL
+  prefix, that the caller allows. Paths are checked with their `..` and
+  symbolic links resolved; URLs with their `..` resolved, and with no byte a
+  server may read as another path. A URL opens as `open_url` opens one. The
+  error for any other name now names the option.
 - **`Tree::references(entry)`** collects the objects that the references
   of one entry of a tree can name: the tree's table of references
   (`TBranchRef`, made by `TTree::BranchRef`) names the branches that hold
@@ -142,6 +162,15 @@ All notable changes, per release.
 
 ### Changed
 
+- **A file a tree keeps baskets in must stay where it is named.** A name
+  next to the tree's file that is a symbolic link out of the tree's
+  directory is refused, unless `ReadOptions::basket_files` allows where it
+  leads; so is a file that is not a regular file (a pipe, a device). Next to
+  a tree read by URL, a name with a `%`, `;`, `#`, `\`, `?` or a control
+  character is refused; its spaces and non-ASCII characters are sent
+  escaped. A tree's file opened by a
+  relative path finds them from where it was when it was opened.
+
 - Objects of the classes the built-in decoders read (`TChain`'s elements,
   RooFit's, `TCanvas`, `TTime`, …), read with `get_dyn`, are no longer
   written back with `put`: copy their keys with `copy_from`, `compact` or
@@ -193,6 +222,20 @@ All notable changes, per release.
 
 Reading:
 
+- **A class described with two layouts at one version is read with the
+  layout each object was written with.** Files written by two builds of a
+  class without a `ClassDef` (merged, or updated) describe both at version
+  1; objects were read with the first description or the last, so those of
+  the other layout read wrongly, without an error. Now an object is read
+  with the layout of the checksum it says: an object of a class without a
+  `ClassDef` writes its own after a version 0, and a branch says its
+  class's (`fCheckSum`), in keys, members, collections and trees, as ROOT
+  reads it with the dictionary of its layout (ROOT 6.42 reads the second
+  layout wrongly without one). A checksum that no description has is read
+  with the description of the version, with a diagnostic. Such an object
+  written back keeps its layout and says its checksum at version 1 or less,
+  as ROOT writes it; objects of both layouts go to one file when each says
+  its own, else are refused ("write them to separate files").
 - A pointed-to object whose byte count ended inside its own class tag, in
   a damaged file, overflowed a subtraction and panicked once the object
   could not be decoded (found by fuzzing). Such a tag is `Malformed`,

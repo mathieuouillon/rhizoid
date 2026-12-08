@@ -129,6 +129,7 @@
 
 #[cfg(feature = "async")]
 pub mod asynchronous;
+mod basket_files;
 mod class;
 pub mod columnar;
 mod compress;
@@ -183,6 +184,7 @@ pub use rhizoid_source::{FileOffset, ReadAt, WriteAt};
 
 #[cfg(feature = "async")]
 pub use crate::asynchronous::{AsyncFile, AsyncRNTuple, AsyncTree, LocalAsyncFile};
+pub use crate::basket_files::BasketFiles;
 pub use crate::compress::{Algorithm, Compression};
 pub use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 pub use crate::core::header::FileHeader;

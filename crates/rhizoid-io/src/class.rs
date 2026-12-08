@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::columnar::{FieldType, Member, Record, Role};
 use crate::core::error::{Error, Result};
-use crate::streamer::{self, StreamerElement, StreamerInfo, StreamerSet};
+use crate::streamer::{self, StreamerElement, StreamerInfo, StreamerSet, where_they_differ};
 
 /// The classes of ROOT's own that a class here may derive from, and the
 /// titles ROOT gives such a base.
@@ -357,20 +357,29 @@ pub(crate) fn check_layouts(infos: &[Arc<StreamerInfo>]) -> Result<()> {
 /// The error of a class in two layouts at one version.
 #[cold]
 pub(crate) fn two_layouts(first: &StreamerInfo, other: &StreamerInfo) -> Error {
-    let member = |el: Option<&StreamerElement>| {
-        el.map_or_else(
-            || String::from("no such member"),
-            |el| format!("`{}: {}`", el.name(), el.full_type()),
-        )
-    };
     let (a, b) = first.first_difference(other, &|_| true).unwrap_or_default();
     Error::unsupported(format!(
-        "class {} version {} has two layouts, with {} in one and {} in the other: a class that \
-         changed needs another `version`, and another class another `class` name",
+        "class {} version {} has two layouts, {}: a class that changed needs another \
+         `version`, and another class another `class` name",
         first.class_name(),
         first.class_version(),
-        member(a),
-        member(b)
+        where_they_differ(a, b)
+    ))
+}
+
+/// The error of objects read with two layouts of a class at one version,
+/// written to one file where not all of them can say which.
+#[cold]
+pub(crate) fn two_layouts_read(first: &StreamerInfo, other: &StreamerInfo) -> Error {
+    let (a, b) = first.first_difference(other, &|_| true).unwrap_or_default();
+    Error::unsupported(format!(
+        "class {} version {} has two layouts here, {}: objects of both are written to one \
+         file only when each says the checksum of its layout (at version 1 or less, as \
+         objects read with one of two layouts do), and some of these do not; write them to \
+         separate files",
+        first.class_name(),
+        first.class_version(),
+        where_they_differ(a, b)
     ))
 }
 

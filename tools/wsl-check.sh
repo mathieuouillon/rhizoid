@@ -55,7 +55,8 @@ out=$(mktemp -d)
 cargo run -q -p rhizoid-cli -- new "$out/ours.root"
 # These need their dictionaries: ROOT cannot emulate the std::bitset of
 # root_members.root, nor the classes of an RNTuple.
-for f in crates/rhizoid-io/tests/data/*.root "$out/ours.root"; do
+# By absolute paths, from which ROOT finds the files trees keep baskets in.
+for f in "$PWD"/crates/rhizoid-io/tests/data/*.root "$out/ours.root"; do
     case "${f##*/}" in root_members.root | root_ntuple_types.root) continue ;; esac
     root -b -q -l "tools/root_smoke.C(\"$f\")"
 done

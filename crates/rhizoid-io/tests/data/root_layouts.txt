@@ -1,0 +1,64 @@
+track1 fId:int=170 fPt:float=8.5
+event1 fRun:int=1
+event1.fTrack fId:int=180 fPt:float=9.5
+tracks1[0] fId:int=190 fPt:float=10.5
+tracks1[1] fId:int=191 fPt:float=10.75
+bag1.fTracks[0] fId:int=190 fPt:float=10.5
+bag1.fTracks[1] fId:int=192 fPt:float=11
+hit1 fId:int=193 fPt:float=11.25 fLayer:int=1
+t1[0].split fId:int=100 fPt:float=1.5
+t1[0].whole fId:int=101 fPt:float=1.75
+t1[0].event fRun:int=10
+t1[0].event.fTrack fId:int=102 fPt:float=2
+t1[1].split fId:int=110 fPt:float=2.5
+t1[1].whole fId:int=111 fPt:float=2.75
+t1[1].event fRun:int=11
+t1[1].event.fTrack fId:int=112 fPt:float=3
+t1[1].tracks[0] fId:int=113 fPt:float=3.25
+t1[1].tracks0[0] fId:int=163 fPt:float=3.25
+t1[1].bag.fTracks[0] fId:int=183 fPt:float=3.25
+t1[1].hits[0] fId:int=116 fPt:float=4 fLayer:int=1
+t1[2].split fId:int=120 fPt:float=3.5
+t1[2].whole fId:int=121 fPt:float=3.75
+t1[2].event fRun:int=12
+t1[2].event.fTrack fId:int=122 fPt:float=4
+t1[2].tracks[0] fId:int=123 fPt:float=4.25
+t1[2].tracks[1] fId:int=124 fPt:float=4.5
+t1[2].tracks0[0] fId:int=173 fPt:float=4.25
+t1[2].tracks0[1] fId:int=174 fPt:float=4.5
+t1[2].bag.fTracks[0] fId:int=193 fPt:float=4.25
+t1[2].bag.fTracks[1] fId:int=194 fPt:float=4.5
+t1[2].hits[0] fId:int=126 fPt:float=5 fLayer:int=2
+t1[2].hits[1] fId:int=127 fPt:float=5.25 fLayer:int=3
+track2 fPt:double=9.5 fId:int=270 fCharge:short=-1
+event2 fRun:int=2
+event2.fTrack fPt:double=10.5 fId:int=280 fCharge:short=1
+tracks2[0] fPt:double=11.5 fId:int=290 fCharge:short=-1
+tracks2[1] fPt:double=11.75 fId:int=291 fCharge:short=-1
+bag2.fTracks[0] fPt:double=11.5 fId:int=290 fCharge:short=-1
+bag2.fTracks[1] fPt:double=12 fId:int=292 fCharge:short=-1
+hit2 fPt:double=12.25 fId:int=293 fCharge:short=-1 fLayer:int=2
+t2[0].split fPt:double=2.5 fId:int=200 fCharge:short=1
+t2[0].whole fPt:double=2.75 fId:int=201 fCharge:short=1
+t2[0].event fRun:int=20
+t2[0].event.fTrack fPt:double=3 fId:int=202 fCharge:short=1
+t2[1].split fPt:double=3.5 fId:int=210 fCharge:short=-1
+t2[1].whole fPt:double=3.75 fId:int=211 fCharge:short=-1
+t2[1].event fRun:int=21
+t2[1].event.fTrack fPt:double=4 fId:int=212 fCharge:short=-1
+t2[1].tracks[0] fPt:double=4.25 fId:int=213 fCharge:short=-1
+t2[1].tracks0[0] fPt:double=4.25 fId:int=263 fCharge:short=-1
+t2[1].bag.fTracks[0] fPt:double=4.25 fId:int=283 fCharge:short=-1
+t2[1].hits[0] fPt:double=5 fId:int=216 fCharge:short=-1 fLayer:int=1
+t2[2].split fPt:double=4.5 fId:int=220 fCharge:short=1
+t2[2].whole fPt:double=4.75 fId:int=221 fCharge:short=1
+t2[2].event fRun:int=22
+t2[2].event.fTrack fPt:double=5 fId:int=222 fCharge:short=1
+t2[2].tracks[0] fPt:double=5.25 fId:int=223 fCharge:short=1
+t2[2].tracks[1] fPt:double=5.5 fId:int=224 fCharge:short=1
+t2[2].tracks0[0] fPt:double=5.25 fId:int=273 fCharge:short=1
+t2[2].tracks0[1] fPt:double=5.5 fId:int=274 fCharge:short=1
+t2[2].bag.fTracks[0] fPt:double=5.25 fId:int=293 fCharge:short=1
+t2[2].bag.fTracks[1] fPt:double=5.5 fId:int=294 fCharge:short=1
+t2[2].hits[0] fPt:double=6 fId:int=226 fCharge:short=1 fLayer:int=2
+t2[2].hits[1] fPt:double=6.25 fId:int=227 fCharge:short=1 fLayer:int=3

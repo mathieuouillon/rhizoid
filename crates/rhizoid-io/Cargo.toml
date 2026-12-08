@@ -28,6 +28,10 @@ futures-core = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 futures-timer = { version = "3.0", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# `O_NONBLOCK`, so that opening a pipe a tree names does not wait.
+libc = "0.2"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12", "aws_lc_rs"] }

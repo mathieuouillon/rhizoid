@@ -53,8 +53,8 @@ use crate::core::names::instead;
 use crate::file::File;
 use crate::read::EntrySelection;
 use crate::streamer::{
-    self, Decoder, DynObject, ElementKind, OnMismatch, Packing, Scalar, Scalars, StreamerInfo,
-    StreamerSet, Value, deeper,
+    self, Decoder, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar, Scalars,
+    StreamerInfo, StreamerSet, Value, deeper,
 };
 
 /// A `TTree`: its branches, basket tables and clusters.
@@ -282,7 +282,7 @@ pub struct Branch {
     object_class: Option<String>,
     /// The file its baskets are in, if not the tree's (`TBranch::SetFile`).
     file_name: Option<String>,
-    interpretation: core::result::Result<Interpretation, String>,
+    interpretation: core::result::Result<Interpretation, Unread>,
     codec: Codec,
     /// Whether its entries before its first basket hold nothing: of the
     /// branch of a class of a `TBranchSTL`, made at its first object.
@@ -402,8 +402,59 @@ struct ElementInfo {
     streamer_type: i32,
     class_name: String,
     class_version: i32,
+    /// `fCheckSum`: which layout of its class the branch was written with,
+    /// when the class has two at its version.
+    checksum: Option<u32>,
     /// The element class of a split collection (`fClonesName`).
     clones_name: String,
+}
+
+/// The description of a class a branch was written with, by its name,
+/// version and checksum, if it has one ([`StreamerSet::read_with`]).
+type Infos<'a> = dyn Fn(&str, i32, Said) -> Result<Option<Arc<StreamerInfo>>> + 'a;
+
+/// Why a branch is not read: in words, or the error that says it.
+#[derive(Debug)]
+enum Unread {
+    Why(String),
+    Error(Error),
+}
+
+impl Clone for Unread {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Why(why) => Self::Why(why.clone()),
+            Self::Error(e) => Self::Error(e.replicate()),
+        }
+    }
+}
+
+impl PartialEq for Unread {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Why(why) => f.write_str(why),
+            Self::Error(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<String> for Unread {
+    fn from(why: String) -> Self {
+        Self::Why(why)
+    }
+}
+
+impl ElementInfo {
+    /// What says the layout of its class the branch was written with.
+    fn said(&self) -> Said {
+        self.checksum.map_or(Said::Nothing, Said::Branch)
+    }
 }
 
 /// A leaf of a leaf list.
@@ -439,7 +490,12 @@ enum LeafField {
 enum Codec {
     /// The members of an object without its header (an unsplit top-level
     /// object, `fType` 0 with `fID` −1).
-    Members { class: String, version: i16 },
+    Members {
+        class: String,
+        version: i16,
+        /// What says the layout of the class (the branch's `fCheckSum`).
+        said: Said,
+    },
     /// The values the interpretation says, after `header` bytes per entry
     /// (10 for `vector<T>`, 6 for `std::string`, 1 for `//[fN]` arrays).
     Plain { header: usize },
@@ -480,6 +536,8 @@ enum Codec {
     NestedBase {
         class: String,
         version: i16,
+        /// What says the layout of the base (`fBaseCheckSum`).
+        said: Said,
         counts: String,
     },
     /// A collection or a string, a member of each element of a split
@@ -729,6 +787,11 @@ impl Branch {
                     streamer_type: int("fStreamerType")?,
                     class_name: obj.str("fClassName")?.to_owned(),
                     class_version: int("fClassVersion")?,
+                    // A hint: one that is not a checksum is passed over.
+                    checksum: obj
+                        .get("fCheckSum")
+                        .and_then(|sum| u32::try_from(sum).ok())
+                        .filter(|&sum| sum != 0),
                     clones_name: obj.str("fClonesName").unwrap_or_default().to_owned(),
                 })
             } else {
@@ -753,7 +816,7 @@ impl Branch {
                 file_name: Some(obj.str("fFileName").unwrap_or_default())
                     .filter(|n| !n.is_empty())
                     .map(str::to_owned),
-                interpretation: Err("not resolved".to_owned()),
+                interpretation: Err(Unread::Why("not resolved".to_owned())),
                 codec: Codec::Plain { header: 0 },
                 empty_before: false,
                 unique: None,
@@ -772,7 +835,7 @@ impl Branch {
     }
 
     /// Works out how to read this branch and its sub-branches.
-    fn resolve(&mut self, infos: &dyn Fn(&str, i32) -> Option<Arc<StreamerInfo>>) {
+    fn resolve(&mut self, infos: &Infos<'_>) {
         if self.class == "TBranchSTL" || self.empty_before {
             for b in &mut self.branches {
                 b.empty_before = true;
@@ -786,7 +849,7 @@ impl Branch {
             "TBranch" => self
                 .interpret_leaves()
                 .map(|i| (i, Codec::Plain { header: 0 })),
-            "TBranchElement" => self.interpret_element(infos),
+            "TBranchElement" => Err(String::new()),
             // Pointers of several classes, each class in a branch of its own;
             // the entry says which, pointer by pointer (`read_stl`).
             "TBranchSTL" => Ok((
@@ -797,6 +860,10 @@ impl Branch {
             )),
             "TBranchObject" => self.interpret_object(),
             c => Err(format!("branches of class {c} are not supported yet")),
+        };
+        let resolved = match self.class.as_str() {
+            "TBranchElement" => self.interpret_element(infos),
+            _ => resolved.map_err(Unread::Why),
         };
         match resolved {
             Ok((i, codec)) => {
@@ -824,20 +891,20 @@ impl Branch {
 
     fn interpret_element(
         &self,
-        infos: &dyn Fn(&str, i32) -> Option<Arc<StreamerInfo>>,
-    ) -> core::result::Result<(Interpretation, Codec), String> {
+        infos: &Infos<'_>,
+    ) -> core::result::Result<(Interpretation, Codec), Unread> {
         let Some(e) = &self.element else {
-            return Err("missing element information".to_owned());
+            return Err(Unread::Why("missing element information".to_owned()));
         };
         let plain = |header| Codec::Plain { header };
         // A split object has no values of its own: it is read whole, as
         // its records or a `Value`, or by its sub-branches.
         let group = || {
-            Err(format!(
+            Err(Unread::Why(format!(
                 "`{}` is a split object: read it whole, or its {} sub-branches",
                 self.name,
                 self.branches.len()
-            ))
+            )))
         };
         // Counters of split TClonesArrays (3) and STL collections (4).
         if matches!(e.kind, 3 | 4) {
@@ -848,18 +915,25 @@ impl Branch {
         }
         if e.kind == -1 || e.id < 0 {
             // A whole object per entry (custom streamer, or not split).
-            return Ok(whole(&e.class_name, e.kind == -1, e.class_version));
+            return Ok(whole(
+                &e.class_name,
+                e.kind == -1,
+                e.class_version,
+                e.said(),
+            ));
         }
-        let info = infos(&e.class_name, e.class_version.abs()).ok_or_else(|| {
-            format!(
-                "no description of class {} version {}",
-                e.class_name, e.class_version
-            )
-        })?;
+        let info = infos(&e.class_name, e.class_version.abs(), e.said())
+            .map_err(Unread::Error)?
+            .ok_or_else(|| {
+                format!(
+                    "no description of class {} version {}",
+                    e.class_name, e.class_version
+                )
+            })?;
         let el = self
             .member_in(e, &info)
             .ok_or_else(|| format!("class {} has no member {}", e.class_name, e.id))?;
-        self.interpret_member(e, el)
+        Ok(self.interpret_member(e, el)?)
     }
 
     /// The member of its owner's description this branch holds.
@@ -957,7 +1031,7 @@ impl Branch {
                     0
                 }),
             ),
-            (ElementKind::Stl { .. }, false) => whole(&el.read_type(), false, 0),
+            (ElementKind::Stl { .. }, false) => whole(&el.read_type(), false, 0, Said::Nothing),
             (ElementKind::Object | ElementKind::ObjectAny | ElementKind::Base { .. }, false) => {
                 let class = if matches!(el.kind(), ElementKind::Base { .. }) {
                     el.name()
@@ -1028,6 +1102,7 @@ impl Branch {
                 Codec::NestedBase {
                     class: el.name().to_owned(),
                     version: i16::try_from(*version).unwrap_or(0),
+                    said: el.base_checksum().map_or(Said::Nothing, Said::Base),
                     counts: parent
                         .ok_or_else(|| format!("a base `{}` of no collection", self.name))?
                         .to_owned(),
@@ -1234,9 +1309,10 @@ impl Branch {
 
     /// How the values are laid out.
     pub(crate) fn interpretation(&self) -> Result<&Interpretation> {
-        self.interpretation
-            .as_ref()
-            .map_err(|why| Error::unsupported(why.clone()))
+        self.interpretation.as_ref().map_err(|why| match why {
+            Unread::Why(why) => Error::unsupported(why.clone()),
+            Unread::Error(e) => e.replicate(),
+        })
     }
 
     /// Whether it holds no entry and no basket (`fEntries` 0, none listed).
@@ -1291,12 +1367,9 @@ impl Tree {
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
-        let infos = |class: &str, version: i32| {
-            set.get(class, version)
-                .or_else(|| streamer::builtin().get(class, version))
-                .or_else(|| set.latest(class))
-                .or_else(|| streamer::builtin().latest(class))
-                .cloned()
+        let sets = [&*set, streamer::builtin()];
+        let infos = |class: &str, version: i32, said: Said| {
+            Ok(streamer::read_with(&sets, class, version, said, Fallback::Newest)?.cloned())
         };
         for b in &mut branches {
             b.resolve(&infos);
@@ -2230,7 +2303,7 @@ impl DecodeCx {
 }
 
 /// A whole object or collection per entry, by type name.
-fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec) {
+fn whole(type_name: &str, custom: bool, version: i32, said: Said) -> (Interpretation, Codec) {
     let t = type_name.trim().trim_start_matches("std::");
     if matches!(t, "string" | "TString") {
         // `std::string` written by the collection machinery has a header.
@@ -2272,7 +2345,11 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
             Interpretation::Objects {
                 class: class.clone(),
             },
-            Codec::Members { class, version },
+            Codec::Members {
+                class,
+                version,
+                said,
+            },
         )
     }
 }
@@ -2978,7 +3055,11 @@ fn decode_entry(
         }
         // A collection of a class the file does not describe says so in its
         // header; other objects are their members.
-        Codec::Members { class, version } => members(&mut decoder, &mut reader, class, *version)?,
+        Codec::Members {
+            class,
+            version,
+            said,
+        } => members(&mut decoder, &mut reader, class, *version, *said)?,
         Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields, &mut cx.outside)?,
         Codec::NestedVar { scalar, .. } => {
             let counts = cx
@@ -3036,10 +3117,58 @@ fn decode_entry(
             return Err(Error::malformed("plain entries as objects"));
         }
     };
-    let room = streamer::MAX_DIAGNOSTICS.saturating_sub(cx.diagnostics.len());
-    cx.diagnostics
-        .extend(decoder.into_diagnostics().into_iter().take(room));
-    Ok(value)
+    Ok(decoded(value, decoder, &cx.set, &mut cx.diagnostics))
+}
+
+/// An entry's value as decoded by `decoder`, of a file of descriptions
+/// `set`, its diagnostics added to `diagnostics`. Objects read with one of
+/// two layouts of their class are written with it again: they keep the
+/// file's descriptions.
+fn decoded(
+    mut value: Value,
+    decoder: Decoder<'_>,
+    set: &Arc<StreamerSet>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Value {
+    if decoder.kept_layout() {
+        keep_source(&mut value, set);
+    }
+    let room = streamer::MAX_DIAGNOSTICS.saturating_sub(diagnostics.len());
+    diagnostics.extend(decoder.into_diagnostics().into_iter().take(room));
+    value
+}
+
+/// Gives the objects in `value` that keep the layout they were read with
+/// the descriptions of their file, `set`, to be written with.
+fn keep_source(value: &mut Value, set: &Arc<StreamerSet>) {
+    each_object(value, &mut |o| {
+        if o.layout_checksum().is_some() {
+            o.set_source(Arc::clone(set));
+        }
+    });
+}
+
+/// Calls `f` on each object in `value`, its bases and the objects in its
+/// members included.
+pub(super) fn each_object(value: &mut Value, f: &mut dyn FnMut(&mut DynObject)) {
+    let mut values = vec![value];
+    let mut objects: Vec<&mut DynObject> = Vec::new();
+    loop {
+        if let Some(o) = objects.pop() {
+            f(o);
+            let (bases, members) = o.parts_mut();
+            objects.extend(bases.iter_mut());
+            values.extend(members.iter_mut().map(|(_, v)| v));
+        } else if let Some(v) = values.pop() {
+            match v {
+                Value::Object(o) => objects.push(o),
+                Value::List(items) => values.extend(items.iter_mut()),
+                _ => {}
+            }
+        } else {
+            return;
+        }
+    }
 }
 
 /// An object of `class` stored as its members (`Codec::Members`), without
@@ -3051,6 +3180,7 @@ fn members(
     reader: &mut RBuffer<'_>,
     class: &str,
     version: i16,
+    said: Said,
 ) -> Result<Value> {
     Ok(match decoder.undescribed_collection(reader, class)? {
         Some(items) => items,
@@ -3060,7 +3190,7 @@ fn members(
             decoder.value_of(reader, &streamer::CppType::parse(class), true)?
         }
         // The entry's object is mapped first.
-        None => Value::Object(Box::new(decoder.own_members(reader, class, version)?)),
+        None => Value::Object(Box::new(decoder.own_members(reader, class, version, said)?)),
     })
 }
 
@@ -3079,9 +3209,14 @@ fn nested_objects(
         .ok_or_else(|| Error::malformed("fewer count entries than entries"))?;
     match codec {
         // All their members, member by member.
-        Codec::NestedBase { class, version, .. } => {
+        Codec::NestedBase {
+            class,
+            version,
+            said,
+            ..
+        } => {
             let n = counts.first().copied().unwrap_or(0);
-            let objects = decoder.member_wise_objects(reader, class, *version, n)?;
+            let objects = decoder.member_wise_objects(reader, class, *version, *said, n)?;
             Ok(Value::List(
                 objects
                     .into_iter()
@@ -3611,7 +3746,7 @@ mod tests {
     use super::*;
 
     /// A branch of nothing: no leaves, sub-branches, baskets or element.
-    fn bare(name: &str, class: &str) -> Branch {
+    pub(crate) fn bare(name: &str, class: &str) -> Branch {
         Branch {
             name: name.to_owned(),
             title: String::new(),
@@ -3625,7 +3760,7 @@ mod tests {
             element: None,
             object_class: None,
             file_name: None,
-            interpretation: Err("not resolved".to_owned()),
+            interpretation: Err(Unread::Why("not resolved".to_owned())),
             codec: Codec::Plain { header: 0 },
             empty_before: false,
             unique: None,
@@ -3636,13 +3771,14 @@ mod tests {
         }
     }
 
-    fn element(kind: i32, id: i32) -> ElementInfo {
+    pub(crate) fn element(kind: i32, id: i32) -> ElementInfo {
         ElementInfo {
             kind,
             id,
             streamer_type: -1,
             class_name: "Event".to_owned(),
             class_version: 1,
+            checksum: None,
             clones_name: "Hit".to_owned(),
         }
     }
@@ -3689,7 +3825,7 @@ mod tests {
     fn groups_of_no_readable_member_stand_for_no_column() {
         let tree = reshaped("root_user_tree", "t", |branches| {
             every(top(branches, "event."), &mut |b| {
-                b.interpretation = Err("not read".to_owned());
+                b.interpretation = Err(Unread::Why("not read".to_owned()));
             });
         });
         let columns = crate::read::Readable::expand(&tree, "event.").expect("a group");
@@ -3838,13 +3974,13 @@ mod tests {
             "pair<edm::Hash<1>,edm::ParameterSetBlob>",
             "KeyedContainer<A,B<C> >",
         ] {
-            let (_, codec) = whole(class, false, 11);
+            let (_, codec) = whole(class, false, 11, Said::Nothing);
             assert!(
                 matches!(codec, Codec::Members { version: 11, .. }),
                 "{class}"
             );
         }
-        let (_, codec) = whole("map<int,Thing>", false, 6);
+        let (_, codec) = whole("map<int,Thing>", false, 6, Said::Nothing);
         assert!(matches!(codec, Codec::Typed(_)));
     }
 
@@ -4254,6 +4390,7 @@ mod tests {
             let codec = Codec::Members {
                 class: class.to_owned(),
                 version: 1,
+                said: Said::Nothing,
             };
             decode_entry(&basket, 0, &codec, None, &mut cx)
         };
@@ -4282,6 +4419,7 @@ mod tests {
                 streamer_type: 0,
                 class_name: class.to_owned(),
                 class_version: 1,
+                checksum: None,
                 clones_name: String::new(),
             });
             b
@@ -4412,6 +4550,7 @@ mod tests {
                 streamer_type: 0,
                 class_name: "C".to_owned(),
                 class_version: 1,
+                checksum: None,
                 clones_name: String::new(),
             });
             b
@@ -4539,6 +4678,7 @@ mod tests {
             streamer_type: 0,
             class_name: "C".to_owned(),
             class_version: 1,
+            checksum: None,
             clones_name: String::new(),
         });
         branches[0].branches[1] = x;
@@ -4623,7 +4763,7 @@ mod tests {
             let deep = nested_branches(limit, true);
             let mut branches = vec![build(&deep).expect("as deep as the limit")];
             for b in &mut branches {
-                b.resolve(&|_, _| None);
+                b.resolve(&|_, _, _| Ok(None));
             }
             name_branches(&mut branches, &mut Vec::new());
             let mut deepest = &branches[0];
@@ -4663,5 +4803,72 @@ mod tests {
             "branch `inner` is listed twice, or inside itself, among the tree's branches: \
              the file is damaged (in column `outer/inner`)"
         );
+    }
+
+    /// Two layouts of `Track` at version 1, and their checksums.
+    pub(crate) fn two_tracks() -> (StreamerSet, u32, u32) {
+        let track = |members: &[(&str, Scalar)]| {
+            let members = members
+                .iter()
+                .map(|&(name, s)| streamer::StreamerElement::new_scalar(name, s))
+                .collect();
+            StreamerInfo::new_class(9, "Track", 1, members, |_, _| None)
+        };
+        let one = track(&[("fId", Scalar::I32), ("fPt", Scalar::F32)]);
+        let two = track(&[("fPt", Scalar::F64), ("fId", Scalar::I32)]);
+        let (a, b) = (one.checksum(), two.checksum());
+        (StreamerSet::new(vec![one, two]), a, b)
+    }
+
+    /// A member branch of a class with two layouts reads with the one its
+    /// branch says (`fCheckSum`); without one, or of neither, it is not
+    /// read, and says why.
+    #[test]
+    fn member_branches_read_with_the_layout_their_branch_says() {
+        let (set, a, b) = two_tracks();
+        let infos = |class: &str, version, said| {
+            streamer::read_with(&[&set], class, version, said, Fallback::Newest)
+                .map(Option::<&Arc<StreamerInfo>>::cloned)
+        };
+        let branch = |checksum| {
+            let mut b = bare("split.fPt", "TBranchElement");
+            b.element = Some(ElementInfo {
+                kind: 0,
+                id: 0,
+                class_name: "Track".to_owned(),
+                checksum,
+                ..element(0, 0)
+            });
+            b.resolve(&infos);
+            b
+        };
+        assert_eq!(
+            branch(Some(b)).interpretation().expect("layout two"),
+            &Interpretation::Primitive(Scalar::F64)
+        );
+        assert_eq!(
+            branch(Some(a)).interpretation().expect("layout one"),
+            &Interpretation::Primitive(Scalar::F32)
+        );
+        let refused = |says: &str| {
+            format!(
+                "class Track version 1 is described with two layouts (checksums {a:#010x} and \
+                 {b:#010x}), with `fId: int` in one and `fPt: double` in the other, and {says}, \
+                 so rhizoid cannot tell which this object was written with: it is not read, as \
+                 with the wrong layout its values would be wrong; ROOT reads it right only with \
+                 the dictionary of the class as it was written"
+            )
+        };
+        for (checksum, says) in [
+            (None, "nothing says which"),
+            (
+                Some(7),
+                "its branch says checksum 0x00000007, which is neither",
+            ),
+        ] {
+            let e = branch(checksum).interpretation().expect_err("two layouts");
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            assert_eq!(e.to_string(), refused(says));
+        }
     }
 }

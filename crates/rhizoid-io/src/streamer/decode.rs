@@ -11,7 +11,10 @@ use super::encode::KEY_OBJECT_TAG;
 use super::frame::{
     self, ClassMap, Header, MEMBER_WISE, OnMismatch, Tag, read_header, read_tag, read_tobject,
 };
-use super::info::{ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet};
+use super::info::{
+    ElementKind, Fallback, Packing, Said, Scalar, StreamerElement, StreamerInfo, StreamerSet,
+    read_with,
+};
 use super::refs::ObjectRef;
 use super::value::{DynObject, Scalars, Value};
 
@@ -209,6 +212,9 @@ pub(crate) struct Decoder<'s> {
     /// The names of the classes and members decoded, each held once: the
     /// objects of a class share them.
     names: Names<'s>,
+    /// Whether an object of one of two layouts of its class was read: it
+    /// keeps the checksum of its layout, to be written with it.
+    kept_layout: bool,
 }
 
 /// What a pointer to the object ROOT maps first, at 1, refers to.
@@ -329,6 +335,22 @@ impl<'s> Decoder<'s> {
             names: Names::Own(HashSet::new()),
             failed: None,
             use_decoders: true,
+            kept_layout: false,
+        }
+    }
+
+    /// Whether an object of one of two layouts of its class at its version
+    /// was read: it keeps the checksum of the layout it was read with.
+    pub(crate) fn kept_layout(&self) -> bool {
+        self.kept_layout
+    }
+
+    /// Notes on `obj` the layout `info` it is read with, if its class has
+    /// another at its version: it is written with it.
+    fn keep_layout(&mut self, obj: &mut DynObject, info: &StreamerInfo) {
+        if self.file.has_other_layout(info) {
+            obj.set_layout_checksum(info.checksum());
+            self.kept_layout = true;
         }
     }
 
@@ -443,29 +465,26 @@ impl<'s> Decoder<'s> {
     /// Whether `name` is an enum, as the descriptions use it: a number,
     /// and a class neither set describes.
     fn is_enum(&self, name: &str) -> bool {
-        (self.file.is_enum(name) || self.builtin.is_enum(name)) && self.info(name, 0).is_none()
+        (self.file.is_enum(name) || self.builtin.is_enum(name)) && !self.describes(name)
     }
 
     /// Whether `class` is described, by the file or built in.
     pub(crate) fn describes(&self, class: &str) -> bool {
-        self.info(class, 0).is_some()
+        self.file.describes(class) || self.builtin.describes(class)
     }
 
-    /// The description of `class` at `version`: the file's own, else the
-    /// built-in one. Foreign classes (version ≤ 0) take the newest.
-    fn info(&self, class: &str, version: i16) -> Option<Arc<StreamerInfo>> {
-        let v = i32::from(version);
-        self.file
-            .get(class, v)
-            .or_else(|| self.builtin.get(class, v))
-            .or_else(|| {
-                (version <= 0).then(|| {
-                    self.file
-                        .latest(class)
-                        .or_else(|| self.builtin.latest(class))
-                })?
-            })
-            .cloned()
+    /// The description an object of `class` at `version` was written with
+    /// ([`StreamerSet::read_with`]), told apart by the checksum `said`:
+    /// the file's own, else the built-in one. Foreign classes (version ≤ 0)
+    /// take the newest version.
+    fn info(&self, class: &str, version: i16, said: Said) -> Result<Option<Arc<StreamerInfo>>> {
+        let fallback = if version <= 0 {
+            Fallback::Newest
+        } else {
+            Fallback::Exact
+        };
+        let sets = [self.file, self.builtin];
+        Ok(read_with(&sets, class, i32::from(version), said, fallback)?.cloned())
     }
 
     /// Counts what is decoded, about `bytes` of it: a value of one byte
@@ -528,9 +547,7 @@ impl<'s> Decoder<'s> {
     /// of a hand-written streamer, or of a registered decoder of their
     /// version.
     fn knows(&self, r: &RBuffer<'_>, class: &str) -> bool {
-        if self.info(class, 0).is_some()
-            || matches!(class, "TMatrixTSym<double>" | "TMatrixTSym<float>")
-        {
+        if self.describes(class) || matches!(class, "TMatrixTSym<double>" | "TMatrixTSym<float>") {
             return true;
         }
         if !self.use_decoders {
@@ -720,7 +737,8 @@ impl<'s> Decoder<'s> {
             )));
         }
         let h = read_header(r)?;
-        let Some(info) = self.info(class, h.version) else {
+        let said = h.checksum.map_or(Said::Nothing, Said::Object);
+        let Some(info) = self.info(class, h.version, said)? else {
             // An object of no bytes has no members, whatever its version.
             // Nor, taken to have none, has one without a byte count of a
             // class described with none at every version: CMS's
@@ -759,6 +777,22 @@ impl<'s> Decoder<'s> {
         };
         // Named as described: a member may name it otherwise.
         let mut obj = DynObject::with_version(self.name(info.class_name()), h.version);
+        self.keep_layout(&mut obj, &info);
+        // A checksum of no description: read with the one of the version,
+        // as ROOT does, and said.
+        if let Some(sum) = h.checksum
+            && sum != info.checksum()
+        {
+            self.note(
+                r,
+                format!(
+                    "an object of {class} says checksum {sum:#010x}, which no description of \
+                     it has; read with the one of version {}, checksum {:#010x}",
+                    info.class_version(),
+                    info.checksum()
+                ),
+            );
+        }
         obj.reserve_members(info.elements().len());
         for el in info.elements() {
             self.element(r, el, &mut obj)?;
@@ -775,16 +809,19 @@ impl<'s> Decoder<'s> {
         r: &mut RBuffer<'_>,
         class: &str,
         version: i16,
+        said: Said,
     ) -> Result<DynObject> {
         // A pair has the version of no class of its own: its latest.
-        let info = self
-            .info(class, version)
-            .or_else(|| class.starts_with("pair<").then(|| self.info(class, 0))?)
-            .ok_or_else(|| {
-                Error::unsupported(format!("no description of class {class} version {version}"))
-            })?;
+        let mut info = self.info(class, version, said)?;
+        if info.is_none() && class.starts_with("pair<") {
+            info = self.info(class, 0, said)?;
+        }
+        let info = info.ok_or_else(|| {
+            Error::unsupported(format!("no description of class {class} version {version}"))
+        })?;
         self.spend_object(r, class)?;
         let mut obj = DynObject::with_version(self.name(info.class_name()), version);
+        self.keep_layout(&mut obj, &info);
         for el in info.elements() {
             self.element(r, el, &mut obj)
                 .map_err(|e| e.with_context(Context::Class(class.to_owned())))?;
@@ -921,10 +958,7 @@ impl<'s> Decoder<'s> {
         class: &str,
     ) -> Result<Option<Value>> {
         // Nor one of a streamer rhizoid implements (a bare `TQObject`).
-        if self.file.latest(class).is_some()
-            || self.builtin.latest(class).is_some()
-            || has_own_streamer(class)
-        {
+        if self.describes(class) || has_own_streamer(class) {
             return Ok(None);
         }
         self.collection_by_checksum(r, class)
@@ -1023,17 +1057,19 @@ impl<'s> Decoder<'s> {
         r: &mut RBuffer<'_>,
         class: &str,
         version: i16,
+        said: Said,
         n: usize,
     ) -> Result<Vec<DynObject>> {
         if n == 0 {
             return Ok(Vec::new());
         }
-        let info = self
-            .info(class, version)
-            .or_else(|| self.info(class, 0))
-            .ok_or_else(|| {
-                Error::unsupported(format!("no description of class {class} version {version}"))
-            })?;
+        let mut info = self.info(class, version, said)?;
+        if info.is_none() {
+            info = self.info(class, 0, said)?;
+        }
+        let info = info.ok_or_else(|| {
+            Error::unsupported(format!("no description of class {class} version {version}"))
+        })?;
         self.members_of(r, &info, version, n)
     }
 
@@ -1435,9 +1471,10 @@ impl<'s> Decoder<'s> {
         r: &mut RBuffer<'_>,
         class: &str,
         version: i16,
+        said: Said,
     ) -> Result<DynObject> {
         self.own = Own::Object(ObjectRef::new(0, class));
-        let mut obj = self.object_members(r, class, version)?;
+        let mut obj = self.object_members(r, class, version, said)?;
         obj.set_id(Some(0));
         Ok(obj)
     }
@@ -1465,7 +1502,7 @@ impl<'s> Decoder<'s> {
     /// or of the types its name has.
     fn pair(&mut self, r: &mut RBuffer<'_>, t: &Template<'_>) -> Result<Value> {
         let class = pair_class(t.args);
-        let described = self.info(&class, 0).is_some();
+        let described = self.describes(&class);
         let [first, second] = t.parts.as_slice() else {
             return Err(Error::malformed(format!("a {class}")));
         };
@@ -1514,29 +1551,18 @@ impl<'s> Decoder<'s> {
         } else {
             None
         };
-        let described = |class: &str| {
-            let by_checksum = checksum.and_then(|sum| {
-                self.file
-                    .with_checksum(class, sum)
-                    .or_else(|| self.builtin.with_checksum(class, sum))
-            });
-            by_checksum
-                .cloned()
-                .or_else(|| self.info(class, version))
-                .map_or_else(
-                    || {
-                        ItemClass::Missing(format!(
-                            "no description of class {class} version {version}"
-                        ))
-                    },
-                    |info| ItemClass::Described(info, version.max(0)),
-                )
+        let described = |class: &str| -> Result<ItemClass> {
+            let said = checksum.map_or(Said::Nothing, Said::Object);
+            Ok(self.info(class, version, said)?.map_or_else(
+                || ItemClass::Missing(format!("no description of class {class} version {version}")),
+                |info| ItemClass::Described(info, version.max(0)),
+            ))
         };
         match item {
-            CppType::Class(class) => Ok(described(class)),
+            CppType::Class(class) => described(class),
             CppType::Template(t) if t.container == "pair" => Ok(ItemClass::Pair),
             // A class of a template (`ElementLink<…>`), not a collection.
-            CppType::Template(t) if !t.is_collection_kind() => Ok(described(&t.class_name())),
+            CppType::Template(t) if !t.is_collection_kind() => described(&t.class_name()),
             _ => Err(Error::unsupported(
                 "a collection of no class, member by member",
             )),
@@ -1611,10 +1637,15 @@ impl<'s> Decoder<'s> {
         let members = info.elements().len() - bases;
         let (bases, members) = (bases.min(room), members.min(room));
         let shared = self.name(class);
+        let other_layout = self.file.has_other_layout(info);
+        self.kept_layout |= other_layout;
         let mut objects: Vec<DynObject> = (0..n)
             .map(|_| {
                 let mut o = DynObject::with_version(Arc::clone(&shared), version);
                 o.reserve_parts(bases, members);
+                if other_layout {
+                    o.set_layout_checksum(info.checksum());
+                }
                 o
             })
             .collect();
@@ -1642,10 +1673,14 @@ impl<'s> Decoder<'s> {
         let values = match el.kind() {
             ElementKind::Base { version } => {
                 let version = i16::try_from(*version).unwrap_or(0).max(0);
+                let said = el.base_checksum().map_or(Said::Nothing, Said::Base);
                 let described = if has_own_streamer(name) {
                     None
                 } else {
-                    self.info(name, version).or_else(|| self.info(name, 0))
+                    match self.info(name, version, said)? {
+                        Some(info) => Some(info),
+                        None => self.info(name, 0, said)?,
+                    }
                 };
                 let Some(info) = described else {
                     return objects.iter_mut().try_for_each(|o| self.element(r, el, o));
@@ -2256,7 +2291,7 @@ impl<'s> Decoder<'s> {
         let lower_bound = r.read_i32()?;
         let mut items = Vec::new();
         if n > 0 && bits & BYPASS != 0 {
-            let info = self.info(class, version).ok_or_else(|| {
+            let info = self.info(class, version, Said::Nothing)?.ok_or_else(|| {
                 Error::unsupported(format!("no description of class {class} version {version}"))
             })?;
             let objects = self.members_of(r, &info, version, n)?;
@@ -2878,10 +2913,26 @@ mod tests {
     fn only_foreign_classes_take_the_newest_description() {
         let none = StreamerSet::default();
         let d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
-        assert!(d.info("TNamed", 1).is_some());
-        assert!(d.info("TNamed", 9).is_none());
-        assert!(d.info("TNamed", 0).is_some());
-        assert!(d.info("TNamed", -1).is_some());
+        assert!(
+            d.info("TNamed", 1, Said::Nothing)
+                .expect("one layout")
+                .is_some()
+        );
+        assert!(
+            d.info("TNamed", 9, Said::Nothing)
+                .expect("one layout")
+                .is_none()
+        );
+        assert!(
+            d.info("TNamed", 0, Said::Nothing)
+                .expect("one layout")
+                .is_some()
+        );
+        assert!(
+            d.info("TNamed", -1, Said::Nothing)
+                .expect("one layout")
+                .is_some()
+        );
     }
 
     /// An object of no bytes after its version has no members, of a
@@ -3507,10 +3558,15 @@ mod tests {
         let set = StreamerSet::new(vec![info]);
         let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
         let mut r = RBuffer::new(&[0, 0, 0, 1, 0, 0, 0, 2], 0);
-        let pair = d.object_members(&mut r, "pair<int,int>", 11).expect("pair");
+        let pair = d
+            .object_members(&mut r, "pair<int,int>", 11, Said::Nothing)
+            .expect("pair");
         assert_eq!(pair.get("second").and_then(Value::as_i64), Some(2));
         let mut r = RBuffer::new(&[0, 0, 0, 1], 0);
-        assert!(d.object_members(&mut r, "Thing", 11).is_err());
+        assert!(
+            d.object_members(&mut r, "Thing", 11, Said::Nothing)
+                .is_err()
+        );
     }
 
     /// A symmetric matrix as ROOT writes it (`tests/cross/root_symmetric.C`):
@@ -4161,7 +4217,11 @@ mod tests {
     fn undescribed_pairs_are_read_by_their_types() {
         let none = StreamerSet::default();
         let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
-        assert!(d.info("pair<int,short>", 0).is_none());
+        assert!(
+            d.info("pair<int,short>", 0, Said::Nothing)
+                .expect("one layout")
+                .is_none()
+        );
         let bytes = [0x40, 0, 0, 8, 0, 1, 0, 0, 0, 7, 0, 8];
         let v = d
             .value_of_type(&mut RBuffer::new(&bytes, 0), "pair<int,short>", true)
@@ -4278,5 +4338,132 @@ mod tests {
         assert_eq!(read("Container_v1"), (true, bytes.len()));
         assert!(super::super::builtin().latest("TExMap").is_none());
         assert_eq!(read("TExMap"), (false, 0));
+    }
+
+    /// Two layouts of `Track` at version 1, as two builds of a class
+    /// without a `ClassDef` describe it.
+    fn two_tracks() -> (StreamerSet, u32, u32) {
+        let track = |members: &[(&str, Scalar)]| {
+            let members = members
+                .iter()
+                .map(|&(name, s)| StreamerElement::new_scalar(name, s))
+                .collect();
+            StreamerInfo::new_class(9, "Track", 1, members, |_, _| None)
+        };
+        let one = track(&[("fId", Scalar::I32), ("fPt", Scalar::F32)]);
+        let two = track(&[("fPt", Scalar::F64), ("fId", Scalar::I32)]);
+        let (a, b) = (one.checksum(), two.checksum());
+        (StreamerSet::new(vec![one, two]), a, b)
+    }
+
+    /// An object behind a byte count: `head` (its version, and a checksum
+    /// after a version 0), then `body`.
+    fn counted(head: &[u8], body: &[u8]) -> Vec<u8> {
+        let n = u32::try_from(head.len() + body.len()).expect("small") | 0x4000_0000;
+        [&n.to_be_bytes()[..], head, body].concat()
+    }
+
+    /// An object is read with the layout its checksum says; one that says
+    /// only its version, or a checksum of neither, is refused. With one
+    /// layout, an object of a checksum it does not have reads with it,
+    /// and is said to.
+    #[test]
+    fn objects_are_read_with_the_layout_they_say() {
+        let (set, a, b) = two_tracks();
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let body = [&2.5_f64.to_be_bytes()[..], &7_i32.to_be_bytes()].concat();
+        let said = |sum: u32| [&[0, 0][..], &sum.to_be_bytes()].concat();
+        let track = d
+            .object(&mut RBuffer::new(&counted(&said(b), &body), 0), "Track")
+            .expect("of layout two");
+        assert_eq!(track.get("fPt"), Some(&Value::F64(2.5)));
+        assert_eq!(track.get("fId"), Some(&Value::I32(7)));
+        assert_eq!(track.layout_checksum(), Some(b));
+        let refused = |says: &str| {
+            format!(
+                "class Track version 1 is described with two layouts (checksums {a:#010x} and \
+                 {b:#010x}), with `fId: int` in one and `fPt: double` in the other, and {says}, \
+                 so rhizoid cannot tell which this object was written with: it is not read, as \
+                 with the wrong layout its values would be wrong; ROOT reads it right only with \
+                 the dictionary of the class as it was written (in class Track)"
+            )
+        };
+        let mut read = |bytes: &[u8]| {
+            d.object(&mut RBuffer::new(bytes, 0), "Track")
+                .expect_err("two layouts")
+                .to_string()
+        };
+        assert_eq!(
+            read(&counted(&[0, 1], &body)),
+            refused("nothing says which")
+        );
+        assert_eq!(
+            read(&counted(&said(7), &body)),
+            refused("the object says checksum 0x00000007, which is neither")
+        );
+        // One layout: read with it, whatever checksum is said.
+        let one = StreamerSet::new(vec![
+            set.iter()
+                .find(|i| i.checksum() == a)
+                .map(|i| (**i).clone())
+                .expect("layout one"),
+        ]);
+        let mut d = Decoder::new(&one, super::super::builtin(), OnMismatch::Fail);
+        let body = [&7_i32.to_be_bytes()[..], &2.5_f32.to_be_bytes()].concat();
+        let track = d
+            .object(&mut RBuffer::new(&counted(&said(7), &body), 0), "Track")
+            .expect("of the only layout");
+        assert_eq!(track.get("fPt"), Some(&Value::F32(2.5)));
+        assert_eq!(track.layout_checksum(), None);
+        let notes: Vec<String> = d
+            .into_diagnostics()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains(&format!(
+                "an object of Track says checksum 0x00000007, which no description of it has; \
+                 read with the one of version 1, checksum {a:#010x}"
+            )),
+            "{notes:?}"
+        );
+    }
+
+    /// The objects of a `TClonesArray` streamed member by member say only
+    /// the version of their class (`"Track;1"`): of a class with two
+    /// layouts there, they are refused.
+    #[test]
+    fn clones_of_a_class_with_two_layouts_are_refused() {
+        let (set, a, b) = two_tracks();
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        // TObject, with kBypassStreamer; no name; the class; one object,
+        // from 0.
+        let tobject = [0, 1, 0, 0, 0, 0, 0, 0, 0x10, 0];
+        let of = b"Track;1";
+        let len = u8::try_from(of.len()).expect("short");
+        let body = [
+            &tobject[..],
+            &[0, len],
+            of,
+            &1_i32.to_be_bytes(),
+            &0_i32.to_be_bytes(),
+        ]
+        .concat();
+        let e = d
+            .object(
+                &mut RBuffer::new(&counted(&[0, 3], &body), 0),
+                "TClonesArray",
+            )
+            .expect_err("two layouts");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(
+            e.to_string().starts_with(&format!(
+                "class Track version 1 is described with two layouts (checksums {a:#010x} and \
+                 {b:#010x})"
+            )),
+            "{e}"
+        );
+        assert!(e.to_string().contains(", and nothing says which, "), "{e}");
     }
 }
