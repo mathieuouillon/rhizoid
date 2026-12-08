@@ -72,7 +72,8 @@ pub enum FloatPrecision {
     },
     /// Each float of `min` to `max` as one of `2^bits` evenly spaced values,
     /// `bits` 1 to 32 (`Real32Quant`, as `SetQuantized`). `min` and `max`
-    /// are taken as floats; a value outside them is an error when written.
+    /// are taken as floats; each must be finite as a float, and `min` below
+    /// `max`, as ROOT asks. A value outside them is an error when written.
     Quantized {
         /// The least value.
         min: f64,
@@ -104,11 +105,17 @@ impl FloatPrecision {
                     return bad(format!("quantized floats of {bits} bits, not 1 to 32"));
                 }
                 // As floats, as ROOT takes them.
-                let (min, max) = (f64::from(narrow(min)), f64::from(narrow(max)));
-                // ROOT refuses a bound of a subnormal float.
+                let (low, high) = (narrow(min), narrow(max));
+                let (min, max) = (f64::from(low), f64::from(high));
+                // ROOT checks that the bounds are 0 or normal as doubles,
+                // which a subnormal float is: so they must be finite. It
+                // would divide by an empty range.
                 let fit = |x: f64| x == 0.0 || x.is_normal();
                 if !(fit(min) && fit(max) && min < max) {
-                    return bad(format!("quantized floats of {min} to {max}"));
+                    return bad(format!(
+                        "quantized floats of {low} to {high}: the bounds must be finite \
+                         floats, the first below the second"
+                    ));
                 }
                 Ok((kind::REAL32_QUANT, u16::from(bits), Some((min, max))))
             }
