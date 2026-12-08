@@ -19,9 +19,21 @@ All notable changes, per release.
   `File::open` recovers what was finished, with a diagnostic. An update is
   not committed. `put_tree` and `put_rntuple` that fail leave their name
   free.
+- **An object of a class described with two layouts at its version is
+  refused when nothing says which it was written with** (`Unsupported`),
+  naming both layouts and where they differ. It was read with one of the
+  descriptions, as ROOT reads it (with the first, and a warning), so the
+  objects of the other layout read wrongly. Such an object is one with a
+  version alone: a key or member of a class with a `ClassDef`, an object of
+  a `TClonesArray` streamed member by member, and the items of a collection
+  that say only their version. Descriptions that lay out the same bytes (a
+  member renamed, an enum named otherwise) are one layout.
 
 ### Added
 
+- **`DynObject::layout_checksum`**: the checksum of the layout an object
+  was read with, when its file describes its class with two layouts at its
+  version; it is written with that layout again.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new
@@ -145,16 +157,18 @@ Reading:
 
 - **A class described with two layouts at one version is read with the
   layout each object was written with.** Files written by two builds of a
-  class without a ClassDef (merged, or updated) describe both at version 1;
-  every object was read with the first, so objects of the other read
-  wrongly, without an error. Now an object that says its layout's checksum
-  (one of such a class, after a version 0), or whose branch does
-  (`fCheckSum`), is read with that layout, in keys, members, collections
-  and trees, as ROOT reads it with its dictionary. An object that says
-  none, of a class whose two layouts differ, is refused (`Unsupported`),
-  naming both checksums and the first member they differ in. Such an
-  object written back keeps its layout and says its checksum, as ROOT
-  writes it.
+  class without a `ClassDef` (merged, or updated) describe both at version
+  1; objects were read with the first description or the last, so those of
+  the other layout read wrongly, without an error. Now an object is read
+  with the layout of the checksum it says: an object of a class without a
+  `ClassDef` writes its own after a version 0, and a branch says its
+  class's (`fCheckSum`), in keys, members, collections and trees, as ROOT
+  reads it with the dictionary of its layout (ROOT 6.42 reads the second
+  layout wrongly without one). A checksum that no description has is read
+  with the description of the version, with a diagnostic. Such an object
+  written back keeps its layout and says its checksum at version 1 or less,
+  as ROOT writes it; objects of both layouts go to one file when each says
+  its own, else are refused ("write them to separate files").
 - A pointed-to object whose byte count ended inside its own class tag, in
   a damaged file, overflowed a subtraction and panicked once the object
   could not be decoded (found by fuzzing). Such a tag is `Malformed`,

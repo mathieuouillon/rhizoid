@@ -62,12 +62,17 @@ pub(crate) struct Used {
     pub(crate) infos: Vec<Arc<StreamerInfo>>,
     /// The descriptions of the file the object was read from.
     pub(crate) source: Option<Arc<StreamerSet>>,
+    /// Those of `infos` of which an object was written without the
+    /// checksum of its layout (a version alone).
+    pub(crate) unsaid: Vec<Arc<StreamerInfo>>,
 }
 
 pub(crate) struct Encoder<'s> {
     set: &'s StreamerSet,
     source: Option<Arc<StreamerSet>>,
     infos: Vec<Arc<StreamerInfo>>,
+    /// Those of `infos` of which an object was written with a version alone.
+    unsaid: Vec<Arc<StreamerInfo>>,
     tags: ClassTags,
     used: Vec<String>,
     consumed: HashSet<(usize, usize)>,
@@ -98,6 +103,7 @@ impl<'s> Encoder<'s> {
             set,
             source: None,
             infos: Vec::new(),
+            unsaid: Vec::new(),
             tags: ClassTags::default(),
             used: Vec::new(),
             consumed: HashSet::new(),
@@ -115,6 +121,7 @@ impl<'s> Encoder<'s> {
             classes: self.used,
             infos: self.infos,
             source: self.source,
+            unsaid: self.unsaid,
         }
     }
 
@@ -276,7 +283,7 @@ impl<'s> Encoder<'s> {
         let (class, version) = (obj.class(), i32::from(obj.version()));
         let source = self.source.as_deref();
         let layout = |s: &'_ StreamerSet| {
-            obj.layout()
+            obj.layout_checksum()
                 .and_then(|sum| s.with_checksum(class, sum))
                 .cloned()
         };
@@ -367,16 +374,27 @@ impl<'s> Encoder<'s> {
         }
         let version = i16::try_from(info.class_version())
             .map_err(|_| Error::limit_exceeded("class version out of range"))?;
-        // An object of one of two layouts of its class says which, as an
-        // object of a class without a ClassDef does: ROOT reads it with the
-        // description of that checksum.
-        let s = if obj.layout().is_some()
-            || (version <= 1 && (FOREIGN.contains(&class) || class.starts_with("pair<")))
-        {
+        // An object of one of two layouts of its class at version 1 or
+        // less says which, as an object of a class without a `ClassDef`
+        // does (`TBufferFile::WriteVersion`): ROOT reads it with the
+        // description of that checksum. At a higher version, ROOT keeps one
+        // description, and the object says its version.
+        let says = version <= 1
+            && (obj.layout_checksum().is_some()
+                || FOREIGN.contains(&class)
+                || class.starts_with("pair<"));
+        let s = if says {
             let s = begin_object(w, 0);
             w.write_u32(info.checksum());
             s
         } else {
+            if !self
+                .unsaid
+                .iter()
+                .any(|i| i.is_same_version(&info) && i.checksum() == info.checksum())
+            {
+                self.unsaid.push(Arc::clone(&info));
+            }
             begin_object(w, version)
         };
         for el in info.elements() {
@@ -1414,5 +1432,61 @@ mod tests {
         }
         assert!(checked > 10, "{checked} objects");
         assert!(differ.is_empty(), "{}", differ.join("\n"));
+    }
+
+    /// Objects of each of two layouts of a class are written with their
+    /// own description, which is used, and say its checksum at version 1
+    /// or less; at a higher version, their version alone, and are said not
+    /// to.
+    #[test]
+    fn objects_are_written_with_their_layout() {
+        use crate::streamer::{StreamerInfo, StreamerSet};
+        let track = |version, members: &[(&str, Scalar)]| {
+            let members = members
+                .iter()
+                .map(|&(name, s)| StreamerElement::new_scalar(name, s))
+                .collect();
+            StreamerInfo::new_class(9, "Track", version, members, |_, _| None)
+        };
+        for version in [1, 2] {
+            let one = track(version, &[("fId", Scalar::I32), ("fPt", Scalar::F32)]);
+            let two = track(version, &[("fPt", Scalar::F64), ("fId", Scalar::I32)]);
+            let (a, b) = (one.checksum(), two.checksum());
+            let set = StreamerSet::new(vec![one, two]);
+            let mut e = Encoder::new(&set);
+            let mut of = |sum: u32, obj: DynObject| {
+                let mut obj = obj;
+                obj.set_layout_checksum(sum);
+                let mut w = WBuffer::with_origin(100);
+                e.object(&mut w, &obj, &[]).expect("written");
+                w.into_inner()
+            };
+            let first = of(
+                a,
+                DynObject::new("Track")
+                    .with("fId", 1_i32)
+                    .with("fPt", 2.5_f32),
+            );
+            let second = of(
+                b,
+                DynObject::new("Track").with("fPt", 2.5).with("fId", 1_i32),
+            );
+            // A byte count, then the version, or 0 and the checksum.
+            let head = |bytes: &[u8]| bytes.get(4..6).map(<[u8]>::to_vec);
+            let used = e.into_used();
+            let sums: Vec<u32> = used.infos.iter().map(|i| i.checksum()).collect();
+            assert_eq!(sums, [a, b], "version {version}");
+            if version == 1 {
+                assert_eq!(first.get(6..10), Some(&a.to_be_bytes()[..]));
+                assert_eq!(second.get(6..10), Some(&b.to_be_bytes()[..]));
+                assert_eq!(head(&first), Some(vec![0, 0]));
+                assert_eq!(used.unsaid.len(), 0);
+            } else {
+                assert_eq!(head(&first), Some(vec![0, 2]));
+                assert_eq!(head(&second), Some(vec![0, 2]));
+                assert_eq!(used.unsaid.len(), 2);
+            }
+            assert_eq!(first.len(), 6 + 4 + 4 + if version == 1 { 4 } else { 0 });
+        }
     }
 }
