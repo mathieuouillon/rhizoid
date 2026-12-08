@@ -437,7 +437,7 @@ impl StreamerElement {
     /// Whether this is a base class (`TStreamerElement::IsBase`): a
     /// `TStreamerBase`, or an STL element named as its type (a class
     /// deriving from a collection).
-    fn is_base(&self) -> bool {
+    pub(crate) fn is_base(&self) -> bool {
         match self.class {
             ElementClass::Base => true,
             ElementClass::Stl => {
@@ -1234,6 +1234,33 @@ impl StreamerInfo {
         }
     }
 
+    /// A member of this description that `other`, of the same class, has in
+    /// a base this one does not derive from: the base written as its own
+    /// members. Unlike other changes between versions, ROOT does not read
+    /// one such layout in the other: without the class's dictionary, it
+    /// reads the objects of one empty. Returns the member and the base's
+    /// name. `in_class(class, member)` says whether a class, or a base of
+    /// it, has a member of that name.
+    pub(crate) fn base_as_members<'a>(
+        &'a self,
+        other: &'a Self,
+        in_class: &dyn Fn(&str, &str) -> bool,
+    ) -> Option<(&'a StreamerElement, &'a str)> {
+        let stored = |el: &&StreamerElement| el.class != ElementClass::Artificial;
+        let ours = || self.elements.iter().filter(stored);
+        let theirs = || other.elements.iter().filter(stored);
+        let has_base = |name: &str| ours().any(|a| a.is_base() && a.name() == name);
+        let their_own = |name: &str| theirs().any(|b| !b.is_base() && b.name() == name);
+        theirs()
+            .filter(|b| b.is_base() && !has_base(b.name()))
+            .find_map(|base| {
+                let member = ours().find(|a| {
+                    !a.is_base() && !their_own(a.name()) && in_class(base.name(), a.name())
+                })?;
+                Some((member, base.name()))
+            })
+    }
+
     /// The class checksum as ROOT computes it from a description
     /// (`TStreamerInfo::GetCheckSum`, latest variant), given the checksums
     /// of the base classes (`base_checksum(name, version)`; a base without
@@ -1730,6 +1757,10 @@ pub(crate) struct StreamerSet {
     /// For each description, another of its class at its version that lays
     /// out other bytes, if there is one: worked out when first asked.
     other_layouts: OnceLock<Vec<Option<usize>>>,
+    /// Whether the descriptions were made from types here, not read from a
+    /// file: they are checked against those of files before they are
+    /// written.
+    made: bool,
 }
 
 /// A class's name without what its members' names of it may differ by:
@@ -1769,6 +1800,19 @@ impl StreamerSet {
 
     pub(crate) fn new(infos: Vec<StreamerInfo>) -> Self {
         Self::from_arcs(infos.into_iter().map(Arc::new).collect())
+    }
+
+    /// A set of descriptions made from types here.
+    pub(crate) fn made(infos: Vec<Arc<StreamerInfo>>) -> Self {
+        Self {
+            made: true,
+            ..Self::from_arcs(infos)
+        }
+    }
+
+    /// Whether the descriptions were made from types here.
+    pub(crate) fn is_made(&self) -> bool {
+        self.made
     }
 
     /// The descriptions of `class`, by its name, or by its short name.

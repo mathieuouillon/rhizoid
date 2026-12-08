@@ -747,6 +747,7 @@ impl NTupleState {
         let types: Vec<&FieldType> = fields.iter().map(|(_, ty)| ty).collect();
         let infos = class::known_infos(&types, false);
         target.with(|f| {
+            f.of_key(dir, name, f.check_records(&infos))?;
             let state = Self::new(f, name, options, fields, dir);
             let state = f.of_key(dir, name, state)?;
             f.open_name(dir, name);

@@ -106,7 +106,7 @@ assert_eq!(
 | `UnknownCompression`, `Decompress` | damaged data | get the file again |
 | `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow, or than the format can hold | raise the limit if you trust the file; write smaller |
 | `NotFound`, `InvalidPath` | a name, a cycle, a path | list the keys |
-| `Unsupported` | a feature or type not handled; two layouts of a class; a file not closed, to write from | see the message |
+| `Unsupported` | a feature or type not handled; two layouts of a class; a base written as members; a class of ROOT's in another layout; a file not closed, to write from | see the message |
 | `Strict` | strict mode met an irregularity | read leniently if you accept it |
 | `ClassMismatch` | `get::<Hist1<f32>>` on a `TH1D`; a path through an object | ask for the right type |
 | `TypeMismatch` | `column::<f32>` on a `/D` branch | the message says what it holds |

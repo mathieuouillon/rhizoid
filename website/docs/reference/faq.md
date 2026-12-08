@@ -38,6 +38,19 @@ A struct was written under a class name and a version that the file has with oth
 If its members changed, give it another `version`; if it is another class, another `class`
 name: [one layout a version](../guides/user-classes.md#one-layout-a-version).
 
+### My class "has … as a member of its own".
+
+The struct has, as its own field, a member that the file or ROOT has in a base of the
+class (`fName` in `TNamed`, `fUniqueID` in `TObject`, …). Make the base a field marked
+`#[root(base)]` (`Named` for `TNamed`, `Object` for `TObject`) in place of its members:
+[reading other versions](../guides/user-classes.md#reading-other-versions).
+
+### My class "is ROOT's, laid out otherwise here".
+
+The struct names a class of ROOT's at a version ROOT describes, with other members. Lay
+it out as ROOT does (its bases as `#[root(base)]` fields), or give it another `class`
+name.
+
 ### A name "is being written".
 
 A writer has it until `finish`: [one writer a name](../guides/updating-files.md#one-writer-a-name).

@@ -165,7 +165,8 @@ struct Container {
 /// A field is read from the member of its name in the class, then in each
 /// base in turn, its own members before its bases; the first found is read
 /// (a derived class's member hides a base's, as in C++). It is written as a
-/// member of the class.
+/// member of the class: where the file or ROOT has that member in a base of
+/// the class, writing is refused; model the base with `base`.
 #[proc_macro_derive(Root, attributes(root))]
 pub fn derive_root(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
