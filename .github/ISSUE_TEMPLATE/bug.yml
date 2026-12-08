@@ -19,6 +19,6 @@ body:
     id: version
     attributes:
       label: rhizoid version, Rust version and platform
-      placeholder: v1.2.0, rustc 1.89, Ubuntu 24.04
+      placeholder: v1.2.0, rustc 1.92, Ubuntu 24.04
     validations:
       required: true

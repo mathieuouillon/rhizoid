@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT_VERSION=6.42.00
 NODE_VERSION=v26.13.1
 WASM_BINDGEN_VERSION=0.2.130   # must match wasm-bindgen in Cargo.lock
-MSRV=1.89
+MSRV=1.92
 TOOLS=/opt/rhizoid-tools
 
 mkdir -p "$TOOLS"

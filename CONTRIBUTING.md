@@ -14,7 +14,7 @@ cargo test --workspace --all-features
 
 CI also runs, on every pull request: the tests on Linux, macOS and
 Windows, the uproot and ROOT cross-checks, WASM, the minimum Rust version
-(1.89), licences and advisories (`cargo-deny`), the public API against the
+(1.92), licences and advisories (`cargo-deny`), the public API against the
 latest release (`cargo-semver-checks`), the fuzz findings, and a line
 coverage floor (`cargo llvm-cov`; the run's summary has the coverage of
 each crate, its `coverage` artifact the report line by line). Nightly, it adds the ROOT 6.26 to

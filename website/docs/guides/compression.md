@@ -64,16 +64,15 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
 - LZ4 blocks have an xxHash64 checksum, verified on reading.
 - The LZ4 encoder has one speed; the level you give is recorded in the file.
   zlib, LZMA, Zstandard and the old algorithm follow it.
-- Zstandard's levels search harder for repeats as they rise, in pure Rust.
-  Level 1 compresses about as well as the C library's level 1, level 5 a
-  little better than its level 3, level 9 about as well as its level 5, and
-  much more slowly than level 5. ROOT asks the C library for twice the
-  level, so ROOT's own 505 makes a smaller file: by 10 to 25 % on the trees
-  measured here.
-- The `zstd-c` feature writes Zstandard with the C library instead, at ROOT's
-  levels: files as small as ROOT's, for a C dependency (and a C compiler to build
-  it). On a tree of 600 000 entries: 5.5, 4.9 and 4.6 MB at levels 1, 5 and 9 in
-  pure Rust; 4.5, 3.7 and 2.8 MB with `zstd-c`. Reading is pure Rust either way.
+- Zstandard's level is the library's level twice as high, as ROOT asks for
+  it: 505 is the library's level 10. The encoder is pure Rust
+  ([structured-zstd](https://crates.io/crates/structured-zstd)), and its
+  files are as small as ROOT's: on the baskets and pages of the test
+  corpus (210 MB uncompressed), within 0.2 % of the C library at every
+  level from 1 to 9, at 0.7 to 1.2 times its speed (74 MB/s at level 5,
+  against 95 MB/s, on an Apple M-series laptop). Levels 8 and 9 on large
+  baskets take tens of MiB of tables a block, in each thread compressing.
+  Reading is pure Rust too ([ruzstd](https://crates.io/crates/ruzstd)).
 - A file may mix settings: each block names its own. `TreeOptions::compression` and
   `RNTupleOptions::compression` set a tree's or an `RNTuple`'s, and
   `TreeOptions::branch_compression` a branch's.

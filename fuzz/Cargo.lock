@@ -521,6 +521,7 @@ dependencies = [
  "futures-timer",
  "futures-util",
  "getrandom",
+ "libc",
  "lz4_flex",
  "lzma-rust2",
  "rhizoid-derive",
@@ -530,6 +531,7 @@ dependencies = [
  "ruzstd",
  "sha1",
  "sha2",
+ "structured-zstd",
  "x509-cert",
  "xxhash-rust",
  "zeroize",
@@ -691,6 +693,12 @@ dependencies = [
  "base64ct",
  "der",
 ]
+
+[[package]]
+name = "structured-zstd"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5541de742174ab5d5309a27acc720e231c4194ebb4a83e3671aaeb8736caad06"
 
 [[package]]
 name = "syn"

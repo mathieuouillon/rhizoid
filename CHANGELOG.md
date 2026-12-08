@@ -63,6 +63,13 @@ All notable changes, per release.
 - **A class of ROOT's written in another layout at ROOT's version is
   refused** (`Unsupported`), naming where the layouts differ: ROOT reads its
   own classes in its layout.
+- **Zstandard is written as small as ROOT's, in pure Rust; the `zstd-c`
+  feature is gone.** Level `L` is the library's level `2 L`, as ROOT asks
+  for it, written by structured-zstd. On the baskets and pages of the test
+  corpus (210 MB uncompressed) its files are within 0.2 % of the C
+  library's at every level, where rhizoid's own match finder made them 14
+  to 17 % larger. Remove `zstd-c` from your features. Reading is still
+  ruzstd's.
 
 ### Added
 
@@ -250,6 +257,7 @@ All notable changes, per release.
 
 ### Changed
 
+- **Rust 1.92 is needed** (1.89 before), for structured-zstd.
 - **A commit that fails says how far it went.** Its error ends with what
   the file then holds: not committed (it reads as it was), not known (it
   reads as it was or as updated, whole either way), or committed. An abort

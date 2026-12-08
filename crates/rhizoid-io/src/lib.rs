@@ -104,6 +104,8 @@
 //! - `xrootd-tls`: XRootD over TLS (`roots://`, and servers that require
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
+//!   The only feature that is not pure Rust: rustls's aws-lc-rs provider
+//!   is C and assembly.
 //! - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy, the server's
 //!   certificate checked against the grid's authorities, in pure Rust:
 //!   `io::XrootdOptions::x509_proxy`, `io::XrootdOptions::x509_cert_dir`,
@@ -112,9 +114,6 @@
 //! - `dcap`: files over dCache's own protocol (`dcap://`) —
 //!   `File::open_url`, `io::DcapSource`, `io::DcapOptions`: the protocol in
 //!   pure Rust over TCP, no new dependency, without authentication.
-//! - `zstd-c`: Zstandard written by the C library (the `zstd` crate) at
-//!   the levels ROOT asks it for, for files as small as ROOT's. The only
-//!   feature that is not pure Rust; without it files are 10 to 25 % larger.
 //!
 //! [`io`] has the source adapters for any byte source: bounded
 //! [`io::Coalesce`], [`io::ReadCache`], [`io::Counted`]. Object stores
@@ -125,7 +124,7 @@
 //!
 //! # Minimum supported Rust version
 //!
-//! 1.89.
+//! 1.92.
 
 #[cfg(feature = "async")]
 pub mod asynchronous;
