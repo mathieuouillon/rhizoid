@@ -426,6 +426,15 @@ fn other_schemes_open_or_say_what_to_use() {
     assert!(local.get_dyn("a").is_ok());
     let host = File::open_url("file://elsewhere.example.org/run.root").expect_err("a host");
     assert_eq!(host.kind(), rhizoid_io::ErrorKind::Unsupported);
+    // A drive letter is a path, not a host: `C:/…`, as on Windows.
+    for url in ["file://C:/no/run.root", "file:///C:/no/run.root"] {
+        let e = File::open_url(url).expect_err("no such file");
+        let said = e.to_string();
+        assert!(
+            said.starts_with("cannot open `C:/no/run.root`: "),
+            "{url}: {said}"
+        );
+    }
     let server = Server::start(vec![(
         "refs.root".to_owned(),
         std::fs::read(&path).expect("read"),

@@ -296,6 +296,9 @@ fn files_of_other_writers_compact() {
         .collect();
     assert!(names.len() >= 15, "{names:?}");
     let mut pairs = Vec::new();
+    let mut refused = Vec::new();
+    // The names of those copied, three of `pairs` each.
+    let mut compacted = Vec::new();
     for name in &names {
         let (from, to) = (data(name), dir.0.join(name));
         let len = match rhizoid_io::compact(&from, &to) {
@@ -303,14 +306,17 @@ fn files_of_other_writers_compact() {
             // Refused, as it says.
             Err(e) if name == "root_unread_elsewhere.root" => {
                 assert!(e.to_string().contains("baskets in another file"), "{e}");
+                refused.push(name.as_str());
                 continue;
             }
             Err(e) if name == "root_ntuple_chunked.root" => {
                 assert!(e.to_string().contains("several keys"), "{e}");
+                refused.push(name.as_str());
                 continue;
             }
             Err(e) if name == "root_ntuple_attributes.root" => {
                 assert!(e.to_string().contains("attribute sets"), "{e}");
+                refused.push(name.as_str());
                 continue;
             }
             Err(e) => {
@@ -344,10 +350,21 @@ fn files_of_other_writers_compact() {
             assert!(new.contains(class), "{name}: {class:?} was dropped");
         }
         pairs.extend([from.clone(), to, from]);
+        compacted.push(name);
     }
+    // These three are refused, not copied without what cannot be copied.
+    refused.sort_unstable();
+    assert_eq!(
+        refused,
+        [
+            "root_ntuple_attributes.root",
+            "root_ntuple_chunked.root",
+            "root_unread_elsewhere.root"
+        ]
+    );
     if let Some(read) = root_reads(&dir.0, &pairs) {
         let mut compared = 0;
-        for (read, name) in read.chunks(3).zip(&names) {
+        for (read, name) in read.chunks(3).zip(&compacted) {
             // What ROOT reads of the original, twice (it does not read all it
             // writes the same, without dictionaries), it reads of the copy.
             if let Some(original) = read[0].as_ref().filter(|_| read[0] == read[2]) {

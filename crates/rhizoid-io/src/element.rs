@@ -1854,6 +1854,27 @@ mod tests {
         );
     }
 
+    /// Values keep the references they hold, as they are, in a list, a
+    /// map or a tuple of them: a reference is not replaced by a copy.
+    #[test]
+    fn values_keep_their_references_in_collections() {
+        use std::collections::BTreeMap;
+        let named = Value::Object(Box::new(
+            DynObject::new("TNamed").with_id(1).with("fName", "a"),
+        ));
+        let to = Value::Ref(crate::ObjectRef::new(1, "TNamed"));
+        let both = vec![named.clone(), to.clone()];
+        let objects = |v: Value| Column::Objects(vec![v]);
+        let lists = Vec::<Value>::from_column(objects(Value::List(both.clone())));
+        assert_eq!(lists.expect("lists"), std::slice::from_ref(&both));
+        let map = BTreeMap::from([(1, named.clone()), (2, to.clone())]);
+        let maps = BTreeMap::<i32, Value>::from_column(objects(map.to_value()));
+        assert_eq!(maps.expect("maps"), [map]);
+        let pair = (named.clone(), to.clone());
+        let pairs = <(Value, Value)>::from_column(objects(pair.to_value()));
+        assert_eq!(pairs.expect("pairs"), [pair]);
+    }
+
     #[test]
     fn records_of_another_class_are_refused() {
         let of = |name: &str| Column::Struct {

@@ -525,3 +525,151 @@ fn a_member_of_a_base_is_read_from_root_s_split_branch() {
         assert_eq!(r.event.named.name(), r.event.name);
     }
 }
+
+/// A model of `Event` that reads only its base `Inner`.
+#[derive(Root, Debug, PartialEq)]
+#[root(class = "Event")]
+struct InnerOnly {
+    #[root(base)]
+    inner: Inner,
+}
+
+/// Records of `Event` whose first base is `base`.
+fn events(base: Column) -> Column {
+    Column::Struct {
+        name: "Event".to_owned(),
+        len: 2,
+        fields: vec![(":_0".to_owned(), base)],
+    }
+}
+
+/// Two records of class `name` with these fields.
+fn records(name: &str, fields: Vec<(&str, Column)>) -> Column {
+    Column::Struct {
+        name: name.to_owned(),
+        len: 2,
+        fields: fields.into_iter().map(|(f, c)| (f.to_owned(), c)).collect(),
+    }
+}
+
+/// A column of two `i32`s.
+fn ints(values: [i32; 2]) -> Column {
+    Column::Values(rhizoid_io::columnar::Scalars::I32(values.to_vec()))
+}
+
+/// A base found by its class, below another base, in objects read whole;
+/// or, of records of no class, by its place.
+#[test]
+fn a_base_is_found_by_its_class_or_its_place() {
+    let inner = |d: i32| Value::Object(Box::new(DynObject::new("Inner").with("fDepth", d)));
+    let below = events(records(
+        "Part",
+        vec![
+            (":_0", Column::Objects(vec![inner(100), inner(101)])),
+            ("fId", ints([0, 1])),
+        ],
+    ));
+    let want = |a: i32, b: i32| {
+        vec![
+            InnerOnly {
+                inner: Inner { depth: a },
+            },
+            InnerOnly {
+                inner: Inner { depth: b },
+            },
+        ]
+    };
+    assert_eq!(InnerOnly::from_column(below).expect("read"), want(100, 101));
+    let unnamed = events(records("", vec![("fDepth", ints([5, 6]))]));
+    assert_eq!(InnerOnly::from_column(unnamed).expect("read"), want(5, 6));
+}
+
+/// Fields of the same member read the first found, then the next: in
+/// the record, then in each base in turn.
+#[test]
+fn fields_of_one_member_read_each_in_turn() {
+    #[derive(Root, Debug, PartialEq)]
+    #[root(class = "Shadow")]
+    struct BothIds {
+        #[root(rename = "fId")]
+        own: i32,
+        #[root(rename = "fPartId", alias = "fId")]
+        part_id: i32,
+        #[root(base)]
+        part: Part,
+    }
+    #[derive(Root, Debug, PartialEq)]
+    #[root(class = "Twin")]
+    struct BothY {
+        #[root(rename = "fY")]
+        x: i32,
+        #[root(rename = "fOtherY", alias = "fY")]
+        y: i32,
+    }
+    let twins = records(
+        "Twin",
+        vec![
+            ("fA", ints([0, 1])),
+            (":_0", records("X", vec![("fY", ints([20, 21]))])),
+            (":_1", records("Y", vec![("fY", ints([30, 31]))])),
+        ],
+    );
+    let read = BothY::from_column(twins).expect("read");
+    assert_eq!(read, [BothY { x: 20, y: 30 }, BothY { x: 21, y: 31 }]);
+
+    let shadows = records(
+        "Shadow",
+        vec![
+            (
+                ":_0",
+                records(
+                    "Part",
+                    vec![
+                        (":_0", records("Inner", vec![("fDepth", ints([7, 8]))])),
+                        ("fId", ints([40, 41])),
+                    ],
+                ),
+            ),
+            ("fId", ints([50, 51])),
+        ],
+    );
+    let read = BothIds::from_column(shadows).expect("read");
+    let part = |depth: i32, id: i32| Part {
+        inner: Inner { depth },
+        id,
+    };
+    assert_eq!(
+        read,
+        [
+            BothIds {
+                own: 50,
+                part_id: 40,
+                part: part(7, 40)
+            },
+            BothIds {
+                own: 51,
+                part_id: 41,
+                part: part(8, 41)
+            },
+        ]
+    );
+}
+
+/// A base below another that does not read says which, without a hint to
+/// rename it: it is not a member.
+#[test]
+fn a_base_below_another_that_does_not_read_is_named() {
+    let floats = Column::Values(rhizoid_io::columnar::Scalars::F64(vec![0.5, 1.5]));
+    let below = events(records(
+        "Part",
+        vec![
+            (":_0", records("Inner", vec![("fDepth", floats)])),
+            ("fId", ints([0, 1])),
+        ],
+    ));
+    let e = InnerOnly::from_column(below).expect_err("not an integer");
+    assert_eq!(
+        e.to_string(),
+        "expected an integer, found f64 (in member fDepth of Inner, in member Inner of Part)"
+    );
+}

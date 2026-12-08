@@ -221,6 +221,30 @@ fn errors_name_what_went_wrong_once() {
     assert!(!success && usage.contains("Usage"), "{usage}");
 }
 
+/// A target of a scheme of letters, digits and `+` before `://` is a URL;
+/// one of no scheme, or of other characters, a local path.
+#[test]
+fn urls_are_told_from_paths_by_their_scheme() {
+    assert_eq!(
+        fails(&["ls", "gs://bucket/run.root"]),
+        "rhizoid: \"gs://bucket/run.root\": object stores are read by the \
+         `rhizoid-object-store` crate (`ObjectStoreSource::from_url`, then \
+         `File::from_source`)\n"
+    );
+    assert_eq!(
+        fails(&["ls", "svn+ssh://host/run.root"]),
+        "rhizoid: not a URL rhizoid can open (file, http, https, dav, davs, root): \
+         \"svn+ssh://host/run.root\"\n"
+    );
+    for path in ["://run.root", "my dir://run.root"] {
+        let said = fails(&["ls", path]);
+        assert!(
+            said.starts_with(&format!("rhizoid: cannot open `{path}`: ")),
+            "{said}"
+        );
+    }
+}
+
 /// A directory that lists itself ends the listing with an error.
 #[test]
 fn directories_inside_themselves_end_the_listing() {

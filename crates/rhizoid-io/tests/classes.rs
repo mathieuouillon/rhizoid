@@ -348,6 +348,22 @@ fn references_name_their_objects() {
     }
 }
 
+/// A file whose header gives its `StreamerInfo` record no bytes has no
+/// schema rules and no class descriptions: the record is not read.
+#[test]
+fn a_streamer_info_record_of_no_bytes_is_not_read() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_rules.root");
+    let mut bytes = std::fs::read(path).expect("read");
+    // `fNbytesInfo`, after `fSeekInfo` of 4 or 8 bytes.
+    let large = i32::from_be_bytes(bytes[4..8].try_into().expect("4")) >= 1_000_000;
+    let at = if large { 53 } else { 41 };
+    assert_ne!(bytes[at - 4..at], [0; 4], "fSeekInfo");
+    bytes[at..at + 4].fill(0);
+    let file = File::from_source(bytes).expect("open");
+    assert_eq!(file.schema_rules().expect("rules"), Vec::<String>::new());
+    assert_eq!(file.streamer_infos().expect("infos").len(), 0);
+}
+
 /// A class with a schema rule (`tests/cross/root_rules.C`): ROOT embeds the
 /// rule in the file, and it reads as its text. A file of a tree holds
 /// `TTree`'s two.

@@ -547,6 +547,75 @@ fn read_limits_take_what_is_as_large() {
     assert_eq!(kind(file.rntuple("t")), ErrorKind::LimitExceeded);
 }
 
+/// An `RNTuple`'s header stored as it is, and a page in several keys, as
+/// large as the limit are read; one byte larger, refused.
+#[test]
+fn read_limits_take_stored_headers_and_pages_as_large() {
+    let dir = TempDir::new("as-large-stored");
+    let path = dir.path("nt.root");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create");
+    let options = rhizoid_io::ntuple::RNTupleOptions::new()
+        .description("d".repeat(3000))
+        .column_names(["x"])
+        .page_bytes(4096)
+        .max_key_size(1024);
+    let mut w = f
+        .rntuple_with::<(Vec<f32>,)>("nt", options)
+        .expect("rntuple");
+    w.fill(&(vec![0.5; 1024],)).expect("fill");
+    w.finish().expect("finish");
+    f.finish().expect("close");
+    let size = |name: &str| {
+        let anchor = File::open(&path)
+            .expect("open")
+            .get_dyn("nt")
+            .expect("anchor");
+        anchor
+            .get(name)
+            .and_then(|v| match v {
+                rhizoid_io::Value::U64(n) => Some(*n),
+                _ => None,
+            })
+            .expect(name)
+    };
+    let header = size("fLenHeader");
+    assert_eq!(size("fNBytesHeader"), header, "stored as it is");
+    let limited =
+        |n: u64| ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(n));
+    let file = limited(header).open(&path).expect("open");
+    assert!(file.rntuple("nt").is_ok());
+    let file = limited(header - 1).open(&path).expect("open");
+    let e = file.rntuple("nt").expect_err("over the limit");
+    assert_eq!(
+        e.to_string(),
+        format!("RNTuple metadata of {header} bytes (in key `nt`)")
+    );
+    // The page of 1024 floats, with its checksum.
+    let page = 4096 + 8;
+    let file = limited(page).open(&path).expect("open");
+    assert_eq!(
+        file.rntuple("nt")
+            .expect("nt")
+            .read("x", ..)
+            .expect("x")
+            .len(),
+        1
+    );
+    let file = limited(page - 1).open(&path).expect("open");
+    let e = file
+        .rntuple("nt")
+        .expect("nt")
+        .read("x", ..)
+        .expect_err("over the limit");
+    assert_eq!(
+        e.to_string(),
+        "a page of 4104 bytes (in column `x`, in key `nt`)"
+    );
+}
+
 /// A source that fails one read, and lists those asked of it.
 struct Failing {
     bytes: Vec<u8>,

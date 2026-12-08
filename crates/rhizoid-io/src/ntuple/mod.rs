@@ -2728,6 +2728,91 @@ mod tests {
         assert_eq!(meta.footer.flags, 1);
     }
 
+    /// An attribute set's anchor as large as the read limit is read (here
+    /// found malformed, its length made up); one byte larger is refused, by
+    /// the set and when the blobs of the `RNTuple` are listed.
+    #[test]
+    fn attribute_anchors_larger_than_the_limit_are_refused() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_ntuple_attributes.root"
+        );
+        let limit = 1 << 20;
+        let file = crate::ReadOptions::default()
+            .limits(crate::ReadLimits::default().max_object_bytes(limit))
+            .open(path)
+            .expect("open");
+        let anchor = file.root().read_raw("nt").expect("anchor");
+        let len = |n: u64| u32::try_from(n).expect("small");
+        for (n, said) in [
+            (limit, "truncated compression block"),
+            (limit + 1, "an attribute anchor of 1048577 bytes"),
+        ] {
+            let mut meta = metadata(&file, &anchor).expect("metadata");
+            meta.footer.attribute_sets[0].anchor_len = len(n);
+            let e = meta.blob_offsets(&file).expect_err("made up");
+            assert_eq!(e.to_string(), said, "{n}");
+            let mut nt = file.rntuple("nt").expect("nt");
+            let inner = Arc::get_mut(&mut nt.inner).expect("one");
+            inner.attribute_sets.as_mut().expect("sets")[0].anchor_len = len(n);
+            let e = nt.attributes("runs").expect_err("made up");
+            assert_eq!(e.to_string(), said, "{n}");
+        }
+    }
+
+    /// The blobs of an `RNTuple` whose pages are in several keys start at
+    /// the data of every `RBlob` key of the file, each once: the keys after
+    /// the first of a page are found through the offsets it ends with.
+    #[test]
+    fn blob_offsets_are_the_data_of_every_blob_key() {
+        use crate::core::walk::{Step, walk};
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-blobs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("blobs.root");
+        let f = crate::FileWriter::create(&path).expect("create");
+        let options = RNTupleOptions::new()
+            .column_names(["x"])
+            .compression(crate::Compression::NONE)
+            .page_bytes(4096)
+            .max_key_size(1024);
+        let mut w = f
+            .rntuple_with::<(Vec<f32>,)>("nt", options)
+            .expect("rntuple");
+        w.fill(&(vec![0.5; 1024],)).expect("fill");
+        w.finish().expect("finish");
+        f.finish().expect("close");
+        let file = File::open(&path).expect("open");
+        let anchor = file.root().read_raw("nt").expect("anchor");
+        let mut offsets = metadata(&file, &anchor)
+            .expect("metadata")
+            .blob_offsets(&file)
+            .expect("offsets");
+        offsets.sort_unstable();
+        let h = file.header();
+        let mut keys = Vec::new();
+        walk(file.source(), h.begin(), h.end(), &[], &mut |step| {
+            if let Step::Record(k) = step
+                && k.class_name == "RBlob"
+            {
+                keys.push(k.seek_key.get() + u64::from(k.key_len));
+            }
+        });
+        std::fs::remove_dir_all(&dir).ok();
+        // A page of 4104 bytes is in five keys of 1024.
+        assert!(keys.len() > 5, "{keys:?}");
+        assert_eq!(offsets, keys);
+    }
+
+    /// A blob in several keys larger than its file is refused before any
+    /// of it is read.
+    #[test]
+    fn blobs_larger_than_their_file_are_refused() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_ntuple.root");
+        let file = File::open(path).expect("open");
+        let e = read_blob(&file, 0, file.len() + 1, 1024).expect_err("too large");
+        assert_eq!(e.to_string(), "an RNTuple blob larger than its file");
+    }
+
     /// A field's path names at most one more field than may nest: past
     /// that depth fields are listed, not read.
     #[test]

@@ -346,6 +346,18 @@ fn what_does_not_go_together_is_refused() {
     assert_eq!(kind(rhizoid_io::merge(none, &to)), ErrorKind::InvalidInput);
     let itself = rhizoid_io::merge([path("a.root")], path("a.root"));
     assert_eq!(kind(itself), ErrorKind::InvalidInput);
+    // An `RNTuple` with an attribute set (`tests/cross/root_ntuple_attributes.C`),
+    // which a merge would drop.
+    let attributes =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_attributes.root");
+    let e = rhizoid_io::merge([&attributes], &to).expect_err("attribute sets");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "an RNTuple with attribute sets (in key `nt`, in file `{}`)",
+            attributes.display()
+        )
+    );
 }
 
 /// A file of a directory that is in itself, as no writer makes.

@@ -820,6 +820,28 @@ mod http {
 
     use std::ops::Range;
 
+    /// Several ranges go in one request to a server that answers several
+    /// at once.
+    #[test]
+    fn several_ranges_go_in_one_request() {
+        let path = data("uproot_hists.root");
+        let whole = std::fs::read(&path).expect("read");
+        let server = server(&[path]);
+        let url = server.url("uproot_hists.root");
+        let requests = || server.behaviour.requests.load(Ordering::Relaxed);
+        runtime().block_on(async {
+            let src = source(&url, fast()).await;
+            let before = requests();
+            let read = src
+                .read_ranges(vec![at(0, 10), at(100, 120), at(500, 501)])
+                .await
+                .expect("read");
+            assert_eq!(requests() - before, 1);
+            let read: Vec<&[u8]> = read.iter().map(|b| &b[..]).collect();
+            assert_eq!(read, [&whole[0..10], &whole[100..120], &whole[500..501]]);
+        });
+    }
+
     #[test]
     fn faults_are_retried_or_reported() {
         let server = server(&[data("uproot_hists.root")]);

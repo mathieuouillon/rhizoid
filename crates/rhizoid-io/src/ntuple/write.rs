@@ -1405,6 +1405,39 @@ mod tests {
         assert!(half_to_f32(f32_to_half(f32::NAN)).is_nan());
     }
 
+    /// Between subnormal halves, floats round to the nearest, ties to even;
+    /// a NaN stays a quiet NaN that keeps the top of its payload and sign,
+    /// as ROOT 6.42's `FloatToHalf` gives them (checked with ROOT).
+    #[test]
+    fn subnormal_halves_and_nans_round_as_root_does() {
+        // Multiples of the smallest half, 2^-24.
+        let tiny = |k: f32| k * 2.0_f32.powi(-24);
+        for (value, half) in [
+            (tiny(0.5), 0x0000),
+            (tiny(0.75), 0x0001),
+            (tiny(2.25), 0x0002),
+            (tiny(2.5), 0x0002),
+            (tiny(2.75), 0x0003),
+            (tiny(3.5), 0x0004),
+            (-tiny(3.5), 0x8004),
+            (tiny(1000.5), 0x03E8),
+            (tiny(1001.5), 0x03EA),
+        ] {
+            assert_eq!(f32_to_half(value), half, "{value:e}");
+        }
+        for (bits, half) in [
+            (0x7FC0_0000_u32, 0x7E00_u16),
+            (0x7FC0_0001, 0x7E00),
+            (0x7FFF_FFFF, 0x7FFF),
+            (0x7F80_0001, 0x7E00),
+            (0x7F80_2000, 0x7E01),
+            (0x7FFF_E000, 0x7FFF),
+            (0xFFC0_0000, 0xFE00),
+        ] {
+            assert_eq!(f32_to_half(f32::from_bits(bits)), half, "{bits:#010x}");
+        }
+    }
+
     /// Packed bits read back as they were, of every width.
     #[test]
     fn packed_bits_read_back() {
@@ -1465,6 +1498,41 @@ mod tests {
             );
             assert!(*last <= per_page);
             assert_eq!(counts.iter().sum::<u64>(), n, "kind {}", c.kind);
+        }
+    }
+
+    /// Pages share a key while they fit in it: eight pages of 120 bytes,
+    /// each with its checksum of 8, fill a key of 1024 exactly; the ninth
+    /// starts the next.
+    #[test]
+    fn pages_share_a_key_while_they_fit() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("keys.root");
+        let f = crate::FileWriter::create(&path).expect("create");
+        let options = RNTupleOptions::new()
+            .column_names(["x"])
+            .compression(Compression::NONE)
+            .page_bytes(120)
+            .max_key_size(1024);
+        let mut w = f.rntuple_with::<(f64,)>("t", options).expect("rntuple");
+        for i in 0..360_u32 {
+            w.fill((f64::from(i),)).expect("fill");
+        }
+        w.finish().expect("finish");
+        f.finish().expect("close");
+        let m = meta(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        let pages = &m.clusters[0].columns[0].pages;
+        let at: Vec<u64> = pages.iter().map(|p| p.locator.offset).collect();
+        assert_eq!(at.len(), 24, "{at:?}");
+        let steps: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        for (i, step) in steps.iter().enumerate() {
+            if i % 8 == 7 {
+                assert!(*step > 128, "a new key: {steps:?}");
+            } else {
+                assert_eq!(*step, 128, "{steps:?}");
+            }
         }
     }
 

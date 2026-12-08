@@ -1615,6 +1615,27 @@ fn percent_decoded(path: &str) -> String {
 mod tests {
     use super::*;
 
+    /// `%XX` escapes are decoded; a `%` not followed by two hex digits, or
+    /// escapes that are not UTF-8, are kept as they are.
+    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    #[test]
+    fn percent_escapes_decode_in_file_urls() {
+        for (path, decoded) in [
+            ("/data/run.root", "/data/run.root"),
+            ("/my%20data/run%201.root", "/my data/run 1.root"),
+            ("%41%42c", "ABc"),
+            ("/a%2", "/a%2"),
+            ("/a%zz%41", "/a%zzA"),
+            ("%", "%"),
+            ("/a%+5", "/a%+5"),
+            ("100%", "100%"),
+            ("/caf%C3%A9", "/caf\u{e9}"),
+            ("/bad%FF", "/bad%FF"),
+        ] {
+            assert_eq!(percent_decoded(path), decoded, "{path}");
+        }
+    }
+
     /// A file keeps so many diagnostics, and says when it is full.
     #[test]
     fn diagnostics_say_when_they_are_full() {

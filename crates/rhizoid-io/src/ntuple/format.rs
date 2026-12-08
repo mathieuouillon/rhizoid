@@ -919,13 +919,14 @@ mod tests {
     }
 
     /// Bit 63 continues the flags; the word without it is the last read.
+    /// The flags are those of the first word, without bit 63.
     #[test]
     fn feature_flags_end_at_the_word_without_bit_63() {
-        let mut words = (1_u64 << 63).to_le_bytes().to_vec();
+        let mut words = ((1_u64 << 63) | 1).to_le_bytes().to_vec();
         words.extend_from_slice(&0_u64.to_le_bytes());
         words.extend_from_slice(&42_u64.to_le_bytes());
         let mut le = Le::new(&words);
-        feature_flags(&mut le).expect("flags");
+        assert_eq!(feature_flags(&mut le).expect("flags"), 1);
         assert_eq!(le.u64().expect("next"), 42);
     }
 
