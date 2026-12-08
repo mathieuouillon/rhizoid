@@ -2,7 +2,7 @@
 
 pub(crate) mod accounting;
 pub(crate) mod dcap_server;
-#[cfg(feature = "xrootd-gsi")]
+#[cfg(any(feature = "xrootd-gsi", feature = "dcap-gsi"))]
 pub(crate) mod gsi_server;
 pub(crate) mod leaves;
 pub(crate) mod server;

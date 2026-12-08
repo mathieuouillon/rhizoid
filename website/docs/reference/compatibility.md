@@ -89,6 +89,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
 | Two layouts of a class at one version | no, but in an RNTuple: ROOT keeps one description |
 | A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty |
+| A class with a base, where the file has the class with that base's members as its own | no, at any version, for the same reason |
 | A class of ROOT's in another layout at ROOT's version | no: ROOT reads its own classes in its layout |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
 
@@ -118,5 +119,6 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Updating a remote file in place over XRootD | yes: `io::XrootdSink::update`; not `copy_on_write`; tested against XRootD 6.2.1, not yet EOS; dCache does not let a file be changed |
 | Updating a remote file in place over HTTP(S), WebDAV | no: HTTP has no standard way to write part of a file |
 | dCache's own protocol (`dcap://`), without authentication | with the `dcap` feature; tested against a test server written from the protocol, not yet against a real dCache |
-| dcap with authentication (`gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead |
+| dcap with GSI (`gsidcap://`), with an X.509 proxy | with the `dcap-gsi` feature: the door's line by GSI over TLS, as dCache's GSI door speaks it; no delegation; tested against a test door written from dCache's and libdcap's sources, not yet against a real dCache |
+| dcap with Kerberos or a password (`krbdcap://`, `ssldcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead. Kerberos needs a GSSAPI client, of which there is no maintained one in pure Rust; dCache has no door for `ssldcap://` |
 | ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |

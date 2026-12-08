@@ -115,6 +115,8 @@ pub struct ReadOptions {
     decoders: Arc<streamer::Decoders>,
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
     xrootd: Option<crate::io::XrootdOptions>,
+    #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
+    dcap: Option<crate::io::DcapOptions>,
     other_files: OtherFiles,
 }
 
@@ -216,11 +218,15 @@ impl ReadOptions {
             .map(|file| file.located(url))
             .context(Context::File(url.to_owned())),
             #[cfg(feature = "dcap")]
-            "dcap" => crate::io::DcapSource::open(url)
-                .map_err(Error::from)
-                .and_then(|source| self.open_source(source))
-                .map(|file| file.located(url))
-                .context(Context::File(url.to_owned())),
+            "dcap" | "gsidcap" => match &self.dcap {
+                Some(options) => crate::io::DcapSource::with(url, options.clone())
+                    .map(|source| crate::io::ReadCache::new(crate::io::Coalesce::new(source))),
+                None => crate::io::DcapSource::open(url),
+            }
+            .map_err(Error::from)
+            .and_then(|source| self.open_source(source))
+            .map(|file| file.located(url))
+            .context(Context::File(url.to_owned())),
             #[cfg(not(feature = "http"))]
             "http" | "https" | "dav" | "davs" => Err(Error::unsupported(
                 "http(s):// and dav(s):// URLs need rhizoid-io's `http` feature",
@@ -236,28 +242,36 @@ impl ReadOptions {
                 )))
             }
             #[cfg(not(feature = "dcap"))]
-            "dcap" => Err(Error::unsupported(
-                "dcap:// URLs need rhizoid-io's `dcap` feature",
-            )),
-            // libdcap's tunnels: a prefix to `dcap` names a library that
-            // authenticates or encrypts the connections.
-            "gsidcap" | "ssldcap" | "krbdcap" | "telnetdcap" => {
-                let what = match scheme.as_str() {
-                    "gsidcap" => "dcap with GSI authentication (an X.509 proxy)",
-                    "ssldcap" => "dcap over TLS with a password",
-                    "krbdcap" => "dcap with Kerberos authentication",
-                    _ => "dcap with a password (libdcap's telnet tunnel)",
-                };
-                Err(Error::unsupported(format!(
-                    "{url:?}: {what} is not read, only plain dcap://; read the file over \
-                     dcap:// if the door takes it without authentication, or over root:// \
-                     or https://"
-                )))
-            }
+            "dcap" | "gsidcap" => Err(Error::unsupported(format!(
+                "{scheme}:// URLs need rhizoid-io's `{}` feature",
+                if scheme == "gsidcap" {
+                    "dcap-gsi"
+                } else {
+                    "dcap"
+                }
+            ))),
+            // libdcap's other tunnels: a prefix to `dcap` names a library
+            // that authenticates or encrypts the door's line.
+            "krbdcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap with Kerberos authentication is not read: it needs Kerberos \
+                 (GSSAPI), which has no maintained pure-Rust client; read the file over \
+                 gsidcap://, dcap:// if the door takes it without authentication, or \
+                 root:// or https://"
+            ))),
+            "ssldcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap over TLS with a password (libdcap's ssl tunnel) is not read: \
+                 dCache has no door for it (its dcap doors are plain, password, Kerberos and \
+                 GSI); read the file over gsidcap://, dcap:// if the door takes it without \
+                 authentication, or root:// or https://"
+            ))),
+            "telnetdcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap with a password (libdcap's telnet tunnel) is not read; read the \
+                 file over gsidcap://, dcap:// if the door takes it without authentication, or \
+                 root:// or https://"
+            ))),
             "dcaps" => Err(Error::unsupported(format!(
-                "{url:?}: dCache's client has no dcaps://; its dcap over TLS is \
-                 ssldcap://, which is not read; read the file over dcap://, root:// or \
-                 https://"
+                "{url:?}: dCache's client has no dcaps://; read the file over gsidcap://, \
+                 dcap://, root:// or https://"
             ))),
             "dcache" => Err(Error::unsupported(format!(
                 "{url:?}: dcache: names a file of a mounted dCache namespace, whose door \
@@ -307,6 +321,18 @@ impl ReadOptions {
     #[must_use]
     pub fn xrootd(mut self, options: crate::io::XrootdOptions) -> Self {
         self.xrootd = Some(options);
+        self
+    }
+
+    /// How `dcap://` and `gsidcap://` URLs are opened (feature `dcap`):
+    /// retries, timeouts and, for `gsidcap://` (feature `dcap-gsi`), the
+    /// proxy and the authorities, such as `DcapOptions::from_env` finds.
+    /// The other files a tree names are opened with them too. The
+    /// default is [`DcapOptions::default`](crate::io::DcapOptions).
+    #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn dcap(mut self, options: crate::io::DcapOptions) -> Self {
+        self.dcap = Some(options);
         self
     }
 
@@ -463,15 +489,18 @@ impl File {
     ///   [`HttpSource::open`](crate::io::HttpSource::open);
     /// - `root://` and `xroot://`, as `root://host[:port]//path` (feature
     ///   `xrootd`): [`XrootdSource::open`](crate::io::XrootdSource::open);
-    /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`):
-    ///   [`DcapSource::open`](crate::io::DcapSource::open).
+    /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`), and
+    ///   `gsidcap://` (feature `dcap-gsi`):
+    ///   [`DcapSource::open`](crate::io::DcapSource::open). `gsidcap://`
+    ///   needs a proxy, which the default options do not have: open it
+    ///   with [`ReadOptions::dcap`] and `DcapOptions::from_env`.
     ///
     /// # Errors
     ///
     /// As [`File::open`], plus network errors; `Unsupported` for a scheme
-    /// whose feature is not enabled, or another scheme: dcap with
-    /// authentication (`gsidcap://` and the like) is refused, naming what to
-    /// use instead.
+    /// whose feature is not enabled, or another scheme: dcap with Kerberos
+    /// or a password (`krbdcap://`, `ssldcap://`, `telnetdcap://`) is
+    /// refused, naming what to use instead.
     #[cfg(all(
         any(feature = "http", feature = "xrootd", feature = "dcap"),
         not(target_arch = "wasm32")

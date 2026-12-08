@@ -68,6 +68,14 @@ holds the session, sends its command, and reads the acknowledgement, the blocks 
 end before the next read starts. A session that failed in the middle of an answer is
 closed, and the next read opens a new one from the door.
 
+`gsidcap://` wraps the control line only, as dCache's GSI door does (its
+`javatunnel` tunnel): TLS, with the user's proxy as the client's certificate,
+whose records travel as text lines `enc <base64>`. After the handshake the client
+sends one record holding `0` (no delegation), then each control line as one line of
+whole records. The door's certificate is checked by the same code as XRootD's GSI
+login (`io/x509.rs`). The pool's connection is the same as for `dcap://`: the door
+gave its challenge over the authenticated line.
+
 ## Async {#async}
 
 There is no second decoder. The async API runs the **sync** code against a source

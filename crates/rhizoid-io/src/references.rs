@@ -322,7 +322,8 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// `NotFound` if the tree has no table of references; `InvalidInput`
+    /// `NotFound` if the tree has no table of references
+    /// ([`has_reference_table`](Self::has_reference_table)); `InvalidInput`
     /// if `entry` is past the tree's entries; `Malformed` if the tree's
     /// table is damaged, or names a branch the tree does not have; and the
     /// errors of reading the branches it names, which say so. The errors of
@@ -371,7 +372,7 @@ impl Tree {
     ) -> Result<References> {
         let tree = self.friend_tree(at)?;
         let mut out = References::default();
-        if !tree.has_ref_table() || entry >= tree.len() {
+        if !tree.has_reference_table() || entry >= tree.len() {
             return Ok(out);
         }
         let table = tree.entry_table(entry, pids)?;

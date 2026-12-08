@@ -55,9 +55,12 @@ cargo test --release -p rhizoid-io --features http,xrootd --test corpus
 
 `examples/measure.rs` reads all there is in local files: every key, as a
 `Value` where no typed reader applies, every branch of every tree and every
-field of every RNTuple, in full, each file in a process of its own. It
-says, item by item, what is refused, kept undecoded, skipped (switched off),
-or panicked, crashed, ran past its time or its memory; with `--allow`, it
+field of every RNTuple, in full, and the references of the first entries
+of every tree with a table of references (`Tree::references`), each file in
+a process of its own. It says, item by item, what is refused, kept
+undecoded, skipped (switched off), or panicked, crashed, ran past its time
+or its memory; a friend tree that could not be reached (often: its file
+is not with the tree's) is noted, not a failure. With `--allow`, it
 fails on an item not ok that the list does not name, and names the listed
 ones now read. The nightly runs it over the whole scikit-hep-testdata
 corpus against `tools/measure-allow.tsv`:
@@ -77,6 +80,7 @@ limits of each file's process:
 |---|---|---|
 | `MEASURE_TIMEOUT` | `300` | seconds a file may take |
 | `MEASURE_MEM_MB` | `3000` | MB of resident memory a file may use |
+| `MEASURE_REF_ENTRIES` | `100` | entries of each tree whose references are followed |
 
 ## One thing
 
