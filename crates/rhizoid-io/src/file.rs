@@ -358,8 +358,8 @@ pub struct File {
     source: Arc<dyn ReadAt>,
 }
 
-/// The keys of a directory, in file order, and (once a key is looked up)
-/// their order by name and cycle.
+/// The keys of a directory, in the order of its key list, and (once a key
+/// is looked up) their order by name and cycle.
 pub(crate) struct KeyList {
     keys: Vec<KeyHeader>,
     by_name: OnceLock<Vec<u32>>,
@@ -373,8 +373,9 @@ impl KeyList {
         }
     }
 
-    /// The key of `name`: of that cycle (the first in the file, if several
-    /// have it), or of the highest cycle (the last in the file).
+    /// The key of `name`: of that cycle, or of the highest cycle, whatever
+    /// their order in the list. Of keys of one cycle, the first in the list
+    /// is the one, as in ROOT, which reads the first that matches.
     fn find(&self, name: &str, cycle: Option<u16>) -> Option<&KeyHeader> {
         let order = self.by_name.get_or_init(|| {
             let mut order: Vec<u32> =
@@ -384,7 +385,7 @@ impl KeyList {
                 (
                     k.map(|k| k.name.as_str()),
                     k.map(|k| k.cycle.unsigned_abs()),
-                    i,
+                    core::cmp::Reverse(i),
                 )
             });
             order
@@ -396,6 +397,7 @@ impl KeyList {
         match cycle {
             Some(c) => same
                 .iter()
+                .rev()
                 .filter_map(|&i| self.at(i))
                 .find(|k| k.cycle.unsigned_abs() == c),
             None => same.last().and_then(|&i| self.at(i)),
@@ -594,7 +596,8 @@ impl File {
         }
     }
 
-    /// The keys of the root directory, every cycle, in file order.
+    /// The keys of the root directory, every cycle, in the order of the key list (a name's
+    /// cycles newest first, as ROOT lists them).
     pub fn keys(&self) -> impl Iterator<Item = KeyInfo<'_>> {
         self.inner.root.iter().map(KeyInfo)
     }
@@ -1152,7 +1155,8 @@ impl Directory {
         Ok((record, keys))
     }
 
-    /// The keys of this directory, every cycle, in file order.
+    /// The keys of this directory, every cycle, in the order of the key list (a name's
+    /// cycles newest first, as ROOT lists them).
     pub fn keys(&self) -> impl Iterator<Item = KeyInfo<'_>> {
         self.keys.iter().map(KeyInfo)
     }
@@ -1692,6 +1696,37 @@ mod tests {
         file.add_diagnostics(some(streamer::MAX_DIAGNOSTICS + 5));
         assert!(file.diagnostics_full());
         assert_eq!(file.diagnostics().len(), streamer::MAX_DIAGNOSTICS);
+    }
+
+    /// Without a cycle, the highest is found, wherever it is in the list;
+    /// of keys of one cycle, the first in the list, as ROOT finds it.
+    #[test]
+    fn the_highest_cycle_is_found_in_any_order() {
+        use crate::core::key::KeyForm;
+        let key = |cycle: i16, at: u64| {
+            let at = FileOffset::new(at);
+            KeyHeader::for_record(
+                KeyForm::ByPosition,
+                at,
+                at,
+                "TNamed",
+                "a",
+                "",
+                0,
+                0,
+                cycle,
+                crate::Datime::REPRODUCIBLE,
+            )
+            .expect("key")
+        };
+        let list = KeyList::new(vec![key(1, 100), key(3, 200), key(2, 300), key(3, 400)]);
+        let at = |cycle| list.find("a", cycle).map(|k| k.seek_key.get());
+        assert_eq!(at(None), Some(200));
+        assert_eq!(at(Some(3)), Some(200));
+        assert_eq!(at(Some(2)), Some(300));
+        assert_eq!(at(Some(1)), Some(100));
+        assert_eq!(at(Some(4)), None);
+        assert_eq!(list.find("b", None).map(|k| k.cycle), None);
     }
 
     #[test]

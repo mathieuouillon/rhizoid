@@ -126,7 +126,8 @@ assert_eq!(file.get::<Named>("note;7").unwrap_err().kind(), ErrorKind::NotFound)
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Writing a name twice keeps both, as ROOT does.
+Writing a name twice keeps both, as ROOT does, and lists the newest first, where
+ROOT's `Get` looks.
 
 ## Writing a file
 

@@ -18,7 +18,10 @@ use rhizoid_io::{Directory, DirWriter, File, Result};
 
 /// Copies every object below `from`, except trees and RNTuples.
 fn copy(from: &Directory, to: DirWriter<'_>, copied: &mut usize) -> Result<()> {
-    for key in from.keys() {
+    // The key list has a name's newest cycle first: copied from the end,
+    // each name's cycles are written oldest first, and keep their order.
+    let keys: Vec<_> = from.keys().collect();
+    for key in keys.into_iter().rev() {
         match key.class_name() {
             "TDirectory" | "TDirectoryFile" => {
                 copy(&from.subdir(key.name())?, to.mkdir(key.name())?, copied)?;

@@ -69,6 +69,10 @@ The records of a file tile it exactly. That makes three things possible:
 A directory record holds dates, the offset of its **key list** and a UUID. The key
 list is a record whose data is the number of keys and a copy of each key's header.
 An empty directory written by ROOT has no key list at all.
+The cycles of a name are listed together, the newest first: ROOT's `Get("h")`
+reads the first key of the name in the list, and `TDirectoryFile::AppendKey` puts
+each new cycle before the older ones. rhizoid writes key lists in that order, and
+reads the highest cycle whatever the order.
 
 Opening a file reads the header, the root directory's record and its key list: two
 or three small reads. Subdirectories are read when something asks for them.

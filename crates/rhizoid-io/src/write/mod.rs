@@ -250,12 +250,32 @@ pub(crate) struct DirState {
 }
 
 impl DirState {
-    /// Lists a key.
+    /// Lists a key, in the order ROOT keeps them: a name's cycles together,
+    /// the highest first. ROOT's `Get("h")` reads the first key of the name
+    /// in the list, which `TDirectoryFile::AppendKey` makes the newest by
+    /// putting each new cycle before the older ones; a newer cycle listed
+    /// after an older one would not be what ROOT reads.
     fn list(&mut self, key: KeyHeader) {
-        if !self.names.contains(&key.name) {
+        let at = if self.names.contains(&key.name) {
+            let same = |k: &KeyHeader| k.name == key.name;
+            let cycle = key.cycle.unsigned_abs();
+            let older = (self.keys.iter()).position(|k| same(k) && k.cycle.unsigned_abs() < cycle);
+            // A cycle older than those listed (as `compact` copies them)
+            // goes after them.
+            older.or_else(|| {
+                self.keys
+                    .iter()
+                    .rposition(same)
+                    .map(|i| i.saturating_add(1))
+            })
+        } else {
             self.names.insert(key.name.clone());
+            None
+        };
+        match at {
+            Some(at) => self.keys.insert(at, key),
+            None => self.keys.push(key),
         }
-        self.keys.push(key);
     }
 
     /// Where the directory record is.
@@ -350,8 +370,9 @@ pub(crate) fn check_name(name: &str) -> Result<()> {
 /// The cycle of what is written over `newest`, the newest of its name.
 fn cycle_after(newest: Option<&KeyHeader>) -> Result<i16> {
     newest
-        .map_or(0, |key| key.cycle)
+        .map_or(0, |key| key.cycle.unsigned_abs())
         .checked_add(1)
+        .and_then(|c| i16::try_from(c).ok())
         .ok_or_else(|| Error::limit_exceeded("too many cycles"))
 }
 
@@ -829,14 +850,23 @@ impl WritableFile {
         Ok(())
     }
 
-    /// The key of `name` in a directory, the highest cycle.
+    /// The key of `name` in a directory, the highest cycle (ROOT's "keep"
+    /// cycles are negative); of two of that cycle, the first listed, which
+    /// is the one ROOT and the reader find.
     pub(crate) fn find_key(&self, dir: usize, name: &str) -> Option<&KeyHeader> {
         let dir = &self.dirs[dir];
         if !dir.names.contains(name) {
             return None;
         }
-        let keys = dir.keys.iter().filter(|k| k.name == name);
-        keys.max_by_key(|k| k.cycle)
+        let mut keys = dir.keys.iter().filter(|k| k.name == name);
+        let first = keys.next()?;
+        Some(keys.fold(first, |newest, k| {
+            if k.cycle.unsigned_abs() > newest.cycle.unsigned_abs() {
+                k
+            } else {
+                newest
+            }
+        }))
     }
 
     /// The path of a directory from the root, for messages.
@@ -881,9 +911,10 @@ impl WritableFile {
     }
 
     /// Replaces a key by the one just written, which goes on from it: what
-    /// the old one lists is kept.
+    /// the old one lists is kept. The new key is the newest cycle of its
+    /// name, which is listed before the older ones, not last.
     pub(crate) fn continue_key(&mut self, dir: usize, old: &KeyHeader) {
-        let at = self.dirs[dir].keys.last().map(|k| k.seek_key);
+        let at = self.find_key(dir, &old.name).map(|k| k.seek_key);
         if let (Some(u), Some(at)) = (self.update.as_mut(), at) {
             u.continued.push((at, old.clone()));
         }
@@ -1898,4 +1929,70 @@ fn empty_tlist() -> Result<Vec<u8>> {
 /// checksum.
 fn same_description(a: &StreamerInfo, b: &StreamerInfo) -> bool {
     a.is_same_version(b) && a.checksum() == b.checksum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(name: &str, cycle: i16) -> KeyHeader {
+        let at = FileOffset::new(100);
+        KeyHeader::for_record(
+            KeyForm::ByPosition,
+            at,
+            at,
+            "TNamed",
+            name,
+            "",
+            0,
+            0,
+            cycle,
+            Datime::REPRODUCIBLE,
+        )
+        .expect("key")
+    }
+
+    fn listed(keys: &[(&str, i16)]) -> Vec<String> {
+        let at = FileOffset::new(100);
+        let record = DirectoryRecord::new(Datime::REPRODUCIBLE, 0, at, at, Uuid::NIL);
+        let mut dir = DirState {
+            name: String::new(),
+            title: String::new(),
+            parent: None,
+            record,
+            key: None,
+            keys: Vec::new(),
+            names: HashSet::new(),
+            dirty: false,
+            new: false,
+            gone: false,
+        };
+        for &(name, cycle) in keys {
+            dir.list(key(name, cycle));
+        }
+        dir.keys
+            .iter()
+            .map(|k| format!("{};{}", k.name, k.cycle))
+            .collect()
+    }
+
+    /// A new cycle goes before the older ones of its name, where ROOT's
+    /// `TDirectoryFile::AppendKey` puts it; other names keep their place.
+    #[test]
+    fn new_cycles_are_listed_before_older_ones() {
+        assert_eq!(
+            listed(&[("a", 1), ("b", 1), ("a", 2), ("c", 1), ("a", 3), ("b", 2)]),
+            ["a;3", "a;2", "a;1", "b;2", "b;1", "c;1"]
+        );
+    }
+
+    /// Cycles listed oldest last (as `compact` copies ROOT's lists) stay
+    /// so, and one listed out of order goes among them by its number.
+    #[test]
+    fn older_cycles_are_listed_after_newer_ones() {
+        assert_eq!(
+            listed(&[("a", 3), ("b", 1), ("a", 1), ("a", 2)]),
+            ["a;3", "a;2", "a;1", "b;1"]
+        );
+    }
 }

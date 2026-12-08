@@ -476,7 +476,8 @@ impl<S: AsyncSource> AsyncFile<S> {
         self.file.is_empty()
     }
 
-    /// The keys of the root directory, every cycle, in file order.
+    /// The keys of the root directory, every cycle, in the order of the key list (a name's
+    /// cycles newest first, as ROOT lists them).
     pub fn keys(&self) -> impl Iterator<Item = KeyInfo<'_>> {
         self.file.keys()
     }
@@ -579,7 +580,8 @@ impl<S: AsyncSource> AsyncDirectory<S> {
         self.dir.path()
     }
 
-    /// The keys of this directory, every cycle, in file order.
+    /// The keys of this directory, every cycle, in the order of the key list (a name's
+    /// cycles newest first, as ROOT lists them).
     pub fn keys(&self) -> impl Iterator<Item = KeyInfo<'_>> {
         self.dir.keys()
     }
