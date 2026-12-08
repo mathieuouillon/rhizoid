@@ -534,7 +534,8 @@ impl Drop for Dir {
     }
 }
 
-/// Copied, updated and (but for trees with baskets in their objects) merged.
+/// Copied, updated and merged: baskets a tree's object keeps are written
+/// as baskets of their own in the merged file, as ROOT's `hadd` does.
 #[test]
 fn files_like_these_are_rewritten() {
     let dir = Dir::new();
@@ -557,8 +558,14 @@ fn files_like_these_are_rewritten() {
     .expect("updated");
     check_all(&copy);
     let merged = dir.0.join("merged.root");
-    let e = rhizoid_io::merge([path("layout"), path("layout")], &merged).expect_err("kept");
-    assert!(e.to_string().contains("in the tree's object"), "{e}");
+    rhizoid_io::merge([path("layout"), path("layout")], &merged).expect("merged");
+    let file = File::open(&merged).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let twice = [all.clone(), all.clone()].concat();
+    for name in ["kept", "saved", "clusters", "friends"] {
+        check_tree(&file, name, &twice);
+    }
+    check_tree(&file, "fast", &[twice.clone(), twice].concat());
     let leaves = [path("leaves"), path("leaves")];
     rhizoid_io::merge(&leaves, &merged).expect("merged");
     let file = File::open(&merged).expect("open");

@@ -1081,7 +1081,7 @@ fn root_reads_extended_trees_and_new_classes() {
 /// A tree of ROOT 3's layout (`TTree` version 5, counts in doubles), as
 /// Geant4's g4tools writes it (scikit-hep-testdata's
 /// `uproot-issue-250.root`, in `RHIZOID_CORPUS`, else skipped), is read,
-/// and neither extended nor added to: as `merge`, update mode refuses it.
+/// and neither extended nor added to: update mode refuses it.
 #[test]
 fn trees_of_root_3_are_not_extended() {
     use rhizoid_io::columnar::{FieldType, Scalar};

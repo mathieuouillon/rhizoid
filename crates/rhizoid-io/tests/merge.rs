@@ -5,11 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::columnar::Column;
+use rhizoid_io::columnar::{Column, Scalars};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, MergeOptions, Repeated, Root, WriteOptions};
+use rhizoid_io::{DynObject, ErrorKind, File, MergeOptions, Repeated, Root, Value, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "MgHit", version = 1)]
@@ -200,7 +200,7 @@ fn what_others_wrote_is_merged() {
     let dir = Dir::new("others");
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let (mut merged, mut columns, mut refused) = (0, 0, Vec::new());
-    for entry in std::fs::read_dir(data).expect("data") {
+    for entry in std::fs::read_dir(&data).expect("data") {
         let path = entry.expect("entry").path();
         if path.extension().is_none_or(|e| e != "root") {
             continue;
@@ -261,6 +261,24 @@ fn what_others_wrote_is_merged() {
     assert!(
         merged > 10 && columns > 100,
         "{merged} {columns} {refused:?}"
+    );
+    // What `hadd` merges is merged: baskets in another file or in a tree's
+    // object, blobs in several keys.
+    for name in [
+        "root_unread_elsewhere.root",
+        "root_in_memory.root",
+        "root_odd_layout.root",
+        "root_ntuple_chunked.root",
+    ] {
+        assert!(!refused.iter().any(|r| r.contains(name)), "{refused:?}");
+    }
+    let references = data.join("root_tree_references.root");
+    let references = references.display();
+    assert!(
+        refused.contains(&format!(
+            "{references}: a tree with a branch of references (in key `t`, in file `{references}`)"
+        )),
+        "{refused:?}"
     );
 }
 
@@ -446,4 +464,367 @@ fn a_copy_is_the_first_cycle() {
         file.tree("t").expect("tree").len(),
         from.tree("t;2").expect("tree").len()
     );
+}
+
+/// What ROOT reads of a file, a line per tree and `RNTuple` (the last
+/// cycle of each key): its entries, then, for each leaf of numbers, how
+/// many values it has and their sum; for an `RNTuple`, every entry read,
+/// and the same of its fields of numbers and of lists of floats.
+/// `None` without `RHIZOID_ROOT`.
+fn root_sums(dir: &Dir, path: &Path) -> Option<Vec<String>> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let script = dir.path("root_sums.C");
+    std::fs::write(
+        &script,
+        r#"#include <ROOT/RNTupleReader.hxx>
+#include <RVersion.h>
+#include <TFile.h>
+#include <TKey.h>
+#include <TLeaf.h>
+#include <TTree.h>
+#include <cstdio>
+#include <string>
+#include <vector>
+// ROOT 6.34 has the RNTuple classes in ROOT::Experimental, later versions
+// in ROOT.
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
+namespace RNT = ROOT::Experimental;
+#else
+namespace RNT = ROOT;
+#endif
+void root_sums(const char *p) {
+  TFile f(p);
+  TIter keys(f.GetListOfKeys());
+  TKey *key;
+  while ((key = (TKey *)keys())) {
+    if (key->GetCycle() != f.GetKey(key->GetName())->GetCycle()) continue;
+    if (std::string(key->GetClassName()) == "ROOT::RNTuple") {
+      auto r = RNT::RNTupleReader::Open(key->GetName(), p);
+      printf("SUMS %s %llu", key->GetName(), (unsigned long long)r->GetNEntries());
+      for (unsigned long long i = 0; i < r->GetNEntries(); ++i) r->LoadEntry(i);
+      // The fields of numbers and of lists of floats, as `Draw` sums a tree's.
+      const auto &d = r->GetDescriptor();
+      for (const auto &field : d.GetTopLevelFields()) {
+        std::string name = field.GetFieldName(), type = field.GetTypeName();
+        long n = 0;
+        double s = 0;
+        if (type == "std::int32_t") {
+          auto v = r->GetView<int>(name);
+          for (unsigned long long i = 0; i < r->GetNEntries(); ++i) { s += v(i); ++n; }
+        } else if (type == "float") {
+          auto v = r->GetView<float>(name);
+          for (unsigned long long i = 0; i < r->GetNEntries(); ++i) { s += v(i); ++n; }
+        } else if (type == "std::vector<float>") {
+          auto v = r->GetView<std::vector<float>>(name);
+          for (unsigned long long i = 0; i < r->GetNEntries(); ++i)
+            for (float x : v(i)) { s += x; ++n; }
+        } else {
+          continue;
+        }
+        printf(" %s %ld %.17g", name.c_str(), n, s);
+      }
+      printf("\n");
+      continue;
+    }
+    TTree *t = dynamic_cast<TTree *>(key->ReadObj());
+    if (!t) continue;
+    printf("SUMS %s %lld", t->GetName(), t->GetEntries());
+    TIter leaves(t->GetListOfLeaves());
+    TLeaf *l;
+    while ((l = (TLeaf *)leaves())) {
+      if (l->InheritsFrom("TLeafC") || l->InheritsFrom("TLeafElement")) continue;
+      t->Draw(l->GetFullName(), "", "goff");
+      double s = 0;
+      for (Long64_t i = 0; i < t->GetSelectedRows(); ++i) s += t->GetV1()[i];
+      printf(" %s %lld %.17g", l->GetName(), t->GetSelectedRows(), s);
+    }
+    printf("\n");
+  }
+}
+"#,
+    )
+    .expect("macro");
+    let run = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert!(
+        !stderr.contains("Error") && !stderr.contains("Warning"),
+        "{}: {stderr}",
+        path.display()
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    Some(
+        stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("SUMS "))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Checks that ROOT reads in `merged` what it reads in `alone`, `times`
+/// over: as many entries and values, and sums as large; but in the trees
+/// named `skip`.
+fn root_reads_times(dir: &Dir, (alone, merged): (&Path, &Path), times: u32, skip: &[&str]) {
+    let (Some(alone), Some(merged)) = (root_sums(dir, alone), root_sums(dir, merged)) else {
+        return;
+    };
+    assert_eq!(alone.len(), merged.len(), "{alone:?} {merged:?}");
+    for (a, m) in alone.iter().zip(&merged) {
+        let (a, m): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), m.split(' ').collect());
+        assert_eq!(a.len(), m.len(), "{a:?} {m:?}");
+        assert_eq!(a[0], m[0]);
+        if skip.contains(&a[0]) {
+            continue;
+        }
+        let count = |s: &str| s.parse::<u64>().expect("a count");
+        assert_eq!(count(a[1]) * u64::from(times), count(m[1]), "{a:?} {m:?}");
+        for (a, m) in a[2..].chunks(3).zip(m[2..].chunks(3)) {
+            assert_eq!(a[0], m[0]);
+            assert_eq!(count(a[1]) * u64::from(times), count(m[1]), "{a:?} {m:?}");
+            let sum = |s: &str| s.parse::<f64>().expect("a sum");
+            let (want, got) = (sum(a[2]) * f64::from(times), sum(m[2]));
+            assert!(
+                (want - got).abs() <= 1e-9 * want.abs().max(1.0),
+                "{a:?} {m:?}"
+            );
+        }
+    }
+}
+
+/// What ROOT's `hadd` merges and rhizoid once refused: a branch whose
+/// baskets are in another file (`TBranch::SetFile`), trees saved with
+/// baskets in their objects, and `RNTuple` blobs in several keys. The
+/// merged file holds all of it: in a directory of its own, rhizoid reads
+/// every value twice, no branch names another file, and ROOT reads what it
+/// reads of each fixture, twice.
+#[test]
+fn what_hadd_merges_is_merged() {
+    let dir = Dir::new("hadd");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    for name in [
+        "root_unread_elsewhere.root",
+        "root_in_memory.root",
+        "root_odd_layout.root",
+        "root_ntuple_chunked.root",
+    ] {
+        // Of the trees whose offsets are made from counts, ROOT reads some
+        // `y` of the fixture itself as other values than were written (see
+        // `offsets_from_counts` in `tests/odd.rs`), which depend on where
+        // baskets end: their values are compared by rhizoid only.
+        let skip: &[&str] = if name == "root_odd_layout.root" {
+            &["features"]
+        } else {
+            &[]
+        };
+        let from = data.join(name);
+        let to = dir.path(name);
+        rhizoid_io::merge([&from, &from], &to).expect(name);
+        let (alone, merged) = (
+            File::open(&from).expect("open"),
+            File::open(&to).expect("open"),
+        );
+        assert!(merged.check().expect("check").is_ok(), "{name}");
+        for key in alone.keys() {
+            if let Ok(tree) = alone.tree(key.name()) {
+                let all = merged.tree(key.name()).expect("tree");
+                assert_eq!(all.len(), 2 * tree.len(), "{name}");
+                for branch in tree.readable_branches() {
+                    let b = branch.unique_name();
+                    let (one, two) = (tree.read(b, ..).expect(b), all.read(b, ..).expect(b));
+                    let n = one.len();
+                    for i in 0..2 * n {
+                        let (x, y) = (format!("{:?}", two.get(i)), format!("{:?}", one.get(i % n)));
+                        assert_eq!(x, y, "{name} {b} {i}");
+                    }
+                }
+                let object = merged.get_dyn(key.name()).expect("tree object");
+                let text = format!("{object:?}");
+                assert!(
+                    !text.contains("_baskets.root"),
+                    "{name}: another file is named"
+                );
+            }
+        }
+        root_reads_times(&dir, (&from, &to), 2, skip);
+        // With a file whose baskets are all ordinary ones, in either order.
+        for (order, out) in [([&from, &to], "ft"), ([&to, &from], "tf")] {
+            let thrice = dir.path(&format!("{out}_{name}"));
+            rhizoid_io::merge(order, &thrice).expect(name);
+            let file = File::open(&thrice).expect("open");
+            assert!(file.check().expect("check").is_ok(), "{name}");
+            for key in alone.keys() {
+                if let Ok(tree) = alone.tree(key.name()) {
+                    let all = file.tree(key.name()).expect("tree");
+                    assert_eq!(all.len(), 3 * tree.len(), "{name}");
+                    for branch in tree.readable_branches() {
+                        let b = branch.unique_name();
+                        let (one, three) = (tree.read(b, ..).expect(b), all.read(b, ..).expect(b));
+                        let n = one.len();
+                        for i in 0..3 * n {
+                            let (x, y) = (
+                                format!("{:?}", three.get(i)),
+                                format!("{:?}", one.get(i % n)),
+                            );
+                            assert_eq!(x, y, "{name} {b} {i}");
+                        }
+                    }
+                }
+            }
+            root_reads_times(&dir, (&from, &thrice), 3, skip);
+        }
+    }
+}
+
+/// `RNTuple`s whose blobs are in keys of other sizes merge, in either
+/// order, into keys of ROOT's default size, as `hadd` writes them: a blob
+/// that was in several keys is in one.
+#[test]
+fn rntuples_of_other_keys_merge() {
+    let dir = Dir::new("keys");
+    let rows: Vec<(i32, Vec<f32>)> = (0..6)
+        .map(|e| {
+            (
+                e,
+                (0..1000)
+                    .map(|k| f32::from(u16::try_from(e * k % 997).expect("small")))
+                    .collect(),
+            )
+        })
+        .collect();
+    let write = |name: &str, max_key: u64| {
+        let path = dir.path(name);
+        rhizoid_io::create(&path, |f| {
+            let options = RNTupleOptions::new()
+                .column_names(["n", "x"])
+                .compression(rhizoid_io::Compression::NONE)
+                .page_bytes(4096)
+                .max_key_size(max_key);
+            let mut w = f.rntuple_with::<(i32, Vec<f32>)>("nt", options)?;
+            w.extend(&rows)?;
+            w.finish()
+        })
+        .expect("write");
+        path
+    };
+    let (small, large) = (write("small.root", 1024), write("large.root", 1 << 30));
+    for (order, name) in [([&small, &large], "sl.root"), ([&large, &small], "ls.root")] {
+        let to = dir.path(name);
+        rhizoid_io::merge(order, &to).expect("merged");
+        let file = File::open(&to).expect("open");
+        assert!(file.check().expect("check").is_ok(), "{name}");
+        let read: Vec<(i32, Vec<f32>)> = file
+            .rntuple("nt")
+            .expect("nt")
+            .rows_of::<(i32, Vec<f32>)>(["n", "x"])
+            .expect("rows")
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(read, [rows.clone(), rows.clone()].concat(), "{name}");
+        assert_eq!(max_key_size(&file), Some(1 << 30), "{name}");
+        root_reads_times(&dir, (&small, &to), 2, &[]);
+    }
+    // A compacted file keeps its own size of keys.
+    let compacted = dir.path("compacted.root");
+    rhizoid_io::compact(&small, &compacted).expect("compacted");
+    assert_eq!(
+        max_key_size(&File::open(&compacted).expect("open")),
+        Some(1024)
+    );
+    root_reads_times(&dir, (&small, &compacted), 1, &[]);
+}
+
+/// The largest key an `RNTuple` `nt`'s anchor allows.
+fn max_key_size(file: &File) -> Option<u64> {
+    let anchor = file.get_dyn("nt").expect("anchor");
+    match anchor.get("fMaxKeySize")? {
+        Value::U64(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Trees of ROOT 3's layout, as Geant4's g4tools writes them (counts in
+/// doubles, basket places in 32 bits, an empty basket in the tree's
+/// object), merge, and keep that layout (scikit-hep-testdata's files, in
+/// `RHIZOID_CORPUS`, else skipped). ROOT's `hadd` merges them too.
+#[test]
+fn trees_of_g4tools_merge() {
+    let Some(corpus) = std::env::var_os("RHIZOID_CORPUS") else {
+        return;
+    };
+    let dir = Dir::new("g4tools");
+    for name in ["uproot-issue-250.root", "uproot-from-geant4.root"] {
+        let from = Path::new(&corpus).join(name);
+        if !from.exists() {
+            continue;
+        }
+        let (merged_to, compacted_to) = (dir.path(name), dir.path(&format!("c_{name}")));
+        rhizoid_io::merge([&from, &from], &merged_to).expect(name);
+        rhizoid_io::compact(&from, &compacted_to).expect(name);
+        let alone = File::open(&from).expect("open");
+        for (to, times) in [(&merged_to, 2_usize), (&compacted_to, 1)] {
+            let out = File::open(to).expect("open");
+            assert!(out.check().expect("check").is_ok(), "{name}");
+            for key in alone.keys().filter(|k| k.class_name() == "TTree") {
+                let (tree, all) = (
+                    alone.tree(key.name()).expect("tree"),
+                    out.tree(key.name()).expect("tree"),
+                );
+                assert_eq!(
+                    usize::try_from(all.len()).expect("small"),
+                    times * usize::try_from(tree.len()).expect("small"),
+                    "{name}"
+                );
+                for branch in tree.readable_branches() {
+                    let b = branch.unique_name();
+                    let (one, read) = (tree.read(b, ..).expect(b), all.read(b, ..).expect(b));
+                    let n = one.len();
+                    assert_eq!(read.len(), times * n, "{b}");
+                    for i in 0..times * n {
+                        let (x, y) = (
+                            format!("{:?}", read.get(i)),
+                            format!("{:?}", one.get(i % n)),
+                        );
+                        assert_eq!(x, y, "{name} {b} {i}");
+                    }
+                }
+                // The layout is kept: counts in doubles, tables in 32 bits.
+                let object = out.get_dyn(key.name()).expect("tree object");
+                assert!(
+                    matches!(object.get("fEntries"), Some(Value::F64(_))),
+                    "{name}"
+                );
+                let mut tables = 0;
+                in_32_bits(&object, &mut tables);
+                assert!(tables > 0, "{name}");
+            }
+            root_reads_times(&dir, (&from, to), u32::try_from(times).expect("small"), &[]);
+        }
+    }
+}
+
+/// Checks that the branches under `o` keep their basket tables in 32
+/// bits, counting them in `tables`.
+fn in_32_bits(o: &DynObject, tables: &mut usize) {
+    let branches = o
+        .get("fBranches")
+        .and_then(Value::as_object)
+        .and_then(|a| a.get("fObjects"))
+        .and_then(Value::as_list)
+        .unwrap_or_default();
+    for branch in branches.iter().filter_map(Value::as_object) {
+        for member in ["fBasketSeek", "fBasketEntry"] {
+            assert!(
+                matches!(branch.get(member), Some(Value::Array(Scalars::I32(_)))),
+                "{member}: {:?}",
+                branch.get(member)
+            );
+        }
+        *tables += 1;
+        in_32_bits(branch, tables);
+    }
 }

@@ -26,7 +26,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | `std::forward_list`, collections of pointers, `std::unique_ptr` | yes |
 | `TTree`: flat, split, unsplit, leaf lists | yes |
 | Unsplit objects of ROOT's classes (`TBranchObject`), `TClonesArray` | yes |
-| Trees saved with baskets still in memory (`AutoSave`) | yes; `merge` and extending refuse them |
+| Trees saved with baskets still in memory (`AutoSave`) | yes; `merge` writes those baskets as baskets of their own, as `hadd` does; `compact` keeps them in the tree's object; extending refuses them |
 | Arrays counted by a member, of objects, pointers or strings (`TH2Poly`, `TSpline3`, `TPie`, ROOT 5's `TFormula`) | yes |
 | Objects that several pointers refer to, or that refer to an object around them (a `TH2Poly`'s bins, a pointer repeated, a geometry's volumes and nodes, `TGeoManager`) | yes, as `Value::Ref`; written back as ROOT wrote them. Nested up to 256 deep, 64 on `wasm32`, where nEXO's geometry (72 deep) and EDepSim's (88) do not read |
 | Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
@@ -34,8 +34,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Objects and pointers in split collections (`std::vector<Track>` with a `TLorentzVector` or a `Hit*` member) | yes |
 | Collections of pointers split by class (`TBranchSTL`) | yes |
 | Split `TClonesArray`s of ROOT 3 and 4 (`TBranchClones`) | no |
-| Files of Geant4's g4tools (`TList` v4, trees of ROOT 3's layout with counts as doubles) | yes; `merge` and update refuse their trees |
-| Branches with their baskets in another file (`TBranch::SetFile`) | yes, when it is named next to the tree's file (and stays in its directory), of a file opened by a path or a URL; an absolute path, a URL or a name with `..` only in the directories and URL prefixes `ReadOptions::basket_files` allows ([untrusted files](../guides/untrusted-files.md#files-a-tree-names)). The name is taken from the tree's directory, without `$VARIABLE` or `~` expanded; `merge` and `compact` refuse them |
+| Files of Geant4's g4tools (`TList` v4, trees of ROOT 3's layout with counts as doubles) | yes; `merge` and `compact` keep their trees' layout; update refuses them |
+| Branches with their baskets in another file (`TBranch::SetFile`) | yes, when it is named next to the tree's file (and stays in its directory), of a file opened by a path or a URL; an absolute path, a URL or a name with `..` only in the directories and URL prefixes `ReadOptions::basket_files` allows ([untrusted files](../guides/untrusted-files.md#files-a-tree-names)). The name is taken from the tree's directory, without `$VARIABLE` or `~` expanded; `merge` and `compact` copy those baskets into the new file, as `hadd` does, reading the other file as `MergeOptions::read` and `CompactOptions::read` allow |
 | STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
 | A leaf list counted by other branches | yes |
 | `TChain` | yes: `Chain`, and `RNTupleChain` |
@@ -81,7 +81,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Owned<T>` |
 | RNTuples: floats in fewer bits (half precision, truncated, quantized) | yes: `RNTupleOptions::float_precision` |
 | RNTuples: attribute sets | not from scratch (ROOT's writing API for them is a prototype). `compact` and `copy_from` copy them. `merge` makes one set of each name, as `hadd` does; sets of other fields are refused, and a set that a file lacks still counts that file's entries, which ROOT 6.42 does not. An update keeps them, and does not extend an RNTuple that has some |
-| RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `merge` and `compact` refuse them |
+| RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `compact` writes them again in as many keys, `merge` in keys of ROOT's default size (1 GiB), as `hadd` does |
 | Updates: objects, directories, trees, RNTuples | yes, of files of ROOT and uproot too |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
 | Several cycles of a name | yes, listed newest first as ROOT lists them, so that ROOT's `Get("h")` reads the newest |

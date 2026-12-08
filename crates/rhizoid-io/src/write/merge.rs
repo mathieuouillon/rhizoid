@@ -7,20 +7,20 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::compact::{Mover, rewrite_anchor};
+use super::compact::{Mover, like, rewrite_anchor, tree_entries};
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::ObjectIndex;
 use crate::compress::Compression;
 use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
 use crate::core::names;
-use crate::file::{Directory, File, split_cycle};
+use crate::file::{Directory, File, ReadOptions, split_cycle};
 use crate::ntuple::format;
 use crate::ntuple::pages::kind;
+use crate::ntuple::write::MAX_KEY_SIZE;
 use crate::streamer::{DynObject, Scalars, Value, deeper};
 use crate::tree::stored::{
-    StoredBasket, basket_tables, check_whole, cluster_ranges, int, ints, stored_baskets,
-    stored_ranges, text,
+    StoredBasket, basket_tables, cluster_ranges, int, stored_baskets, stored_ranges, text,
 };
 
 /// What to do about an object, not a tree or an `RNTuple`, that several files
@@ -43,6 +43,7 @@ pub enum Repeated {
 #[derive(Clone, Debug, Default)]
 pub struct MergeOptions {
     repeated: Repeated,
+    read: ReadOptions,
 }
 
 impl MergeOptions {
@@ -57,6 +58,16 @@ impl MergeOptions {
     #[must_use]
     pub fn repeated(mut self, repeated: Repeated) -> Self {
         self.repeated = repeated;
+        self
+    }
+
+    /// How the files are read: their limits, and the places that the files
+    /// their trees' branches keep baskets in may be read from
+    /// ([`ReadOptions::basket_files`]); the default ones by default. Those
+    /// baskets are copied into the merged file.
+    #[must_use]
+    pub fn read(mut self, options: ReadOptions) -> Self {
+        self.read = options;
         self
     }
 
@@ -87,7 +98,7 @@ impl MergeOptions {
             let mut merge: Option<Merge> = None;
             for path in &from {
                 let in_file = |e: Error| e.with_context(Context::file(path));
-                let file = File::open(path)?;
+                let file = self.read.clone().open(path)?;
                 let merge = match &mut merge {
                     Some(merge) => merge,
                     None => merge.insert(Merge::new(&file, self.clone(), &mut *create)?),
@@ -111,6 +122,14 @@ impl MergeOptions {
 /// the `_rangeStart` pages of attribute sets, so this is fast, and what is
 /// stored keeps its bytes. Only the last cycle of a
 /// name is merged. A tree's index is left out.
+///
+/// The merged file holds all its data, as ROOT's `hadd` writes it: baskets
+/// that a branch keeps in another file (`TBranch::SetFile`) are copied into
+/// it ([`MergeOptions::read`] says where that file may be read from), and
+/// those a tree's object keeps, saved before they were written (`AutoSave`),
+/// become baskets of their own. Trees of ROOT 3's layout, as Geant4's
+/// g4tools writes them, keep it. An `RNTuple`'s blobs are in keys of
+/// ROOT's default size (1 GiB), whatever the files' were.
 ///
 /// An `RNTuple`'s attribute sets are merged as ROOT's `RNTupleMerger`
 /// (`hadd`) merges them: one set of each name, in the order they come, its
@@ -145,11 +164,15 @@ impl MergeOptions {
 /// differ (ROOT merges such attribute sets into one of all their fields); `AlreadyExists` for an object
 /// that several files have; `ClassMismatch` for a name that stands for
 /// different things; `Unsupported` for what [`compact`](super::compact)
-/// refuses, a tree that keeps baskets in itself, an `RNTuple` whose schema
-/// was extended, an attribute set whose `_rangeStart` is not one column of
+/// refuses, a tree with a branch of references, a branch with fewer entries
+/// than its tree, an `RNTuple` whose schema was extended or with suppressed
+/// columns, an attribute set whose `_rangeStart` is not one column of
 /// 64-bit integers, and classes that the files describe differently under
 /// one version; `UnsupportedVersion` for an attribute set of a schema
-/// version other than 1.x. On an error `to` is as it was.
+/// version other than 1.x; `Malformed` and `LimitExceeded` as for
+/// [`compact`](super::compact); the errors of opening a file that a branch
+/// keeps its baskets in ([`BasketFiles`](crate::BasketFiles)). On an error
+/// `to` is as it was.
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,
@@ -177,7 +200,8 @@ struct Ntuple {
     entries: u64,
     /// How many elements each column has.
     elements: Vec<u64>,
-    /// The most bytes a key holds, the first file's: its anchor's.
+    /// The most bytes a key of the merged one holds: ROOT's default, as
+    /// `hadd` writes it, whatever the files' are.
     max_key: u64,
     /// Its attribute sets, in the order they came.
     sets: Vec<MergedSet>,
@@ -204,17 +228,13 @@ struct Opened {
 }
 
 impl Opened {
-    /// Reads what the anchor `object` names, of an `RNTuple` to add to
-    /// `all`, the same of the files before.
-    fn new(mover: &mut Mover<'_>, object: Vec<u8>, all: Option<&Ntuple>) -> Result<Self> {
+    /// Reads what the anchor `object` names, of an `RNTuple` to add to the
+    /// same of the files before.
+    fn new(mover: &mut Mover, object: Vec<u8>) -> Result<Self> {
         let anchor = format::Anchor::decode(&object)?;
+        // Blobs are read in the keys of this file's anchor, and written in
+        // keys of ROOT's default size, as `hadd` writes them.
         mover.max_key = anchor.max_key_size;
-        // Blobs fit the keys of the first file's anchor, the merged one's.
-        if all.is_some_and(|all| all.max_key != anchor.max_key_size) {
-            return Err(Error::unsupported(
-                "RNTuples of other largest keys than those in the files before",
-            ));
-        }
         let header = mover.envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)?;
         let (_, checksum) = format::envelope(&header, format::HEADER)?;
         let schema = format::schema_bytes(&header)?.to_vec();
@@ -234,16 +254,16 @@ impl Opened {
     }
 
     /// The merged `RNTuple` of which it is the first: its header copied.
-    fn start(&self, out: &mut WritableFile, mover: &mut Mover<'_>, at: usize) -> Result<Ntuple> {
+    fn start(&self, out: &mut WritableFile, mover: &mut Mover, at: usize) -> Result<Ntuple> {
         Ok(Ntuple {
-            seek_header: mover.header(out, at, &self.anchor)?,
+            seek_header: mover.header(out, at, &self.anchor, MAX_KEY_SIZE)?,
             anchor: self.object.clone(),
             checksum: self.checksum,
             schema: self.schema.clone(),
             groups: Vec::new(),
             entries: 0,
             elements: Vec::new(),
-            max_key: self.anchor.max_key_size,
+            max_key: MAX_KEY_SIZE,
             sets: Vec::new(),
         })
     }
@@ -287,7 +307,7 @@ impl Merge {
         self.directory(&mut mover, &file.root(), 0)
     }
 
-    fn directory(&mut self, mover: &mut Mover<'_>, dir: &Directory, at: usize) -> Result<()> {
+    fn directory(&mut self, mover: &mut Mover, dir: &Directory, at: usize) -> Result<()> {
         let mut last: HashMap<&str, &KeyHeader> = HashMap::new();
         for key in dir.raw_keys() {
             let kept = last.entry(key.name.as_str()).or_insert(key);
@@ -312,7 +332,7 @@ impl Merge {
 
     fn key(
         &mut self,
-        mover: &mut Mover<'_>,
+        mover: &mut Mover,
         dir: &Directory,
         key: &KeyHeader,
         at: usize,
@@ -363,7 +383,7 @@ impl Merge {
                 _ => Item::Tree(Box::new(tree)),
             }
         } else {
-            self.object(mover, key, at, found.as_ref())?
+            self.object(mover, dir, key, at, found.as_ref())?
         };
         if new && matches!(item, Item::Tree(_) | Item::RNTuple(_)) {
             self.order.push(place.clone());
@@ -375,7 +395,8 @@ impl Merge {
     /// Copies an object, unless it is not to be kept again.
     fn object(
         &mut self,
-        mover: &mut Mover<'_>,
+        mover: &mut Mover,
+        dir: &Directory,
         key: &KeyHeader,
         at: usize,
         found: Option<&Item>,
@@ -397,50 +418,23 @@ impl Merge {
             }
         }
         let cycle = self.out.next_cycle(at, &key.name)?;
-        let copied = mover.key(&mut self.out, key, at, cycle)?;
+        let copied = mover.key(&mut self.out, dir, key, at, cycle)?;
         self.out.list_key(at, copied);
         Ok(Item::Object(hash))
     }
 
-    /// A tree whose baskets are copied: its object, with their new places.
+    /// A tree whose baskets are copied: its object, listing them where they
+    /// went (see [`Mover::tree_baskets`]).
     fn tree(
         &mut self,
-        mover: &mut Mover<'_>,
+        mover: &mut Mover,
         dir: &Directory,
         key: &KeyHeader,
         at: usize,
     ) -> Result<DynObject> {
         let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
-        let entries = tree.get("fEntries").and_then(Value::as_i64);
-        let entries =
-            entries.ok_or_else(|| Error::unsupported("a tree of an old version of ROOT"))?;
-        if tree.get("fBranchRef").is_some_and(|b| !b.is_null()) {
-            return Err(Error::unsupported("a tree with a branch of references"));
-        }
-        let mut seeks = Vec::new();
-        each_branch(&mut tree, &mut |branch| {
-            for basket in check_whole(branch, entries)? {
-                let seek = u64::try_from(basket.seek)
-                    .ok()
-                    .filter(|&s| mover.is_record(s));
-                seeks.push(seek.ok_or_else(|| {
-                    Error::unsupported("a tree with a basket where this file has no record")
-                })?);
-            }
-            Ok(())
-        })?;
-        let places = mover.records(&mut self.out, at, &seeks)?;
-        each_branch(&mut tree, &mut |branch| {
-            let n = stored_baskets(branch)?.len();
-            let mut table = ints(branch, "fBasketSeek");
-            for place in table.iter_mut().take(n) {
-                let to = u64::try_from(*place).ok().and_then(|s| places.get(&s));
-                let to = to.and_then(|&to| i64::try_from(to).ok());
-                *place = to.ok_or_else(|| Error::malformed("a basket that was not copied"))?;
-            }
-            branch.set("fBasketSeek", Scalars::I64(table));
-            Ok(())
-        })?;
+        let entries = tree_entries(&tree)?;
+        mover.tree_baskets(&mut self.out, at, &mut tree, entries)?;
         Ok(tree)
     }
 
@@ -449,13 +443,13 @@ impl Merge {
     /// of the sets of the same names.
     fn ntuple(
         &mut self,
-        mover: &mut Mover<'_>,
+        mover: &mut Mover,
         key: &KeyHeader,
         at: usize,
         ntuple: &mut Option<Box<Ntuple>>,
     ) -> Result<()> {
         let object = mover.file.read_object(key, &key.name)?;
-        let read = Opened::new(mover, object, ntuple.as_deref())?;
+        let read = Opened::new(mover, object)?;
         if let Some(why) = &read.footer.attribute_error {
             return Err(Error::unsupported(format!(
                 "an RNTuple whose attribute sets cannot be read: {why}"
@@ -511,7 +505,12 @@ impl Merge {
                 crate::ntuple::write::footer(set.ntuple.checksum, &set.ntuple.groups, &[])?;
             let written = self.out.append_envelope(dir, &footer, set.ntuple.max_key)?;
             let mut anchor = set.ntuple.anchor;
-            rewrite_anchor(&mut anchor, set.ntuple.seek_header, written)?;
+            rewrite_anchor(
+                &mut anchor,
+                set.ntuple.seek_header,
+                written,
+                set.ntuple.max_key,
+            )?;
             let (offset, nbytes) = self.out.append_attribute_anchor(dir, &set.name, &anchor)?;
             sets.push(format::AttributeSet {
                 version: set.version,
@@ -524,7 +523,7 @@ impl Merge {
         let footer = crate::ntuple::write::footer(ntuple.checksum, &ntuple.groups, &sets)?;
         let written: EnvelopeRecord = self.out.append_envelope(dir, &footer, ntuple.max_key)?;
         let mut anchor = ntuple.anchor;
-        rewrite_anchor(&mut anchor, ntuple.seek_header, written)?;
+        rewrite_anchor(&mut anchor, ntuple.seek_header, written, ntuple.max_key)?;
         // Under a key of its own: that of the first file may be too short
         // for where the file ends now.
         self.out.put_anchor(dir, name, &anchor)
@@ -536,7 +535,7 @@ impl Merge {
 /// written again with each value made larger by the entries it gives.
 fn append_clusters(
     out: &mut WritableFile,
-    mover: &mut Mover<'_>,
+    mover: &mut Mover,
     at: usize,
     all: &mut Ntuple,
     read: &Opened,
@@ -548,7 +547,7 @@ fn append_clusters(
     for group in &read.footer.groups {
         let skip = shift.map(|(column, ..)| column);
         let (mut list, clusters) =
-            mover.page_list(out, at, (group.page_list, read.checksum), skip)?;
+            mover.page_list(out, at, (group.page_list, read.checksum), skip, all.max_key)?;
         // The header it belongs to, then each cluster's first entry and
         // each column's first element.
         super::compact::put(&mut list, 8, &all.checksum.to_le_bytes())?;
@@ -603,7 +602,7 @@ fn append_clusters(
 /// went, and its size.
 fn shifted_page(
     out: &mut WritableFile,
-    mover: &Mover<'_>,
+    mover: &Mover,
     at: usize,
     (page, kind): (&format::Page, u16),
     by: u64,
@@ -625,7 +624,7 @@ fn shifted_page(
     }
     let obj_len =
         u32::try_from(shifted.len()).map_err(|_| Error::limit_exceeded("a page of 4 GiB"))?;
-    let offset = out.append_chunked(at, &blob, obj_len, mover.max_key)?;
+    let offset = out.append_chunked(at, &blob, obj_len, MAX_KEY_SIZE)?;
     Ok((offset, nbytes))
 }
 
@@ -637,7 +636,7 @@ fn shifted_page(
 /// does.
 fn attribute_set(
     out: &mut WritableFile,
-    mover: &mut Mover<'_>,
+    mover: &mut Mover,
     at: usize,
     main: &mut Ntuple,
     set: &format::AttributeSet,
@@ -659,11 +658,7 @@ fn attribute_set(
         u64::from(set.anchor_len),
     )?;
     let i = main.sets.iter().position(|s| s.name == set.name);
-    let read = Opened::new(
-        mover,
-        object,
-        i.and_then(|i| main.sets.get(i)).map(|s| &s.ntuple),
-    )?;
+    let read = Opened::new(mover, object)?;
     if !read.footer.attribute_sets.is_empty() || read.footer.attribute_error.is_some() {
         return Err(Error::malformed("an attribute set with attribute sets"));
     }
@@ -761,7 +756,7 @@ impl WritableFile {
             let sub = self.mkdir_titled(at, &key.name, &key.title)?;
             mover.directory(self, &dir.subdir(&key.name)?, sub)
         } else {
-            let copy = mover.key(self, key, at, 1);
+            let copy = mover.key(self, &dir, key, at, 1);
             copy.map(|copy| self.list_key(at, copy))
         };
         copied.map_err(|e| e.with_context(Context::Key(path.to_owned())))
@@ -781,7 +776,7 @@ impl WritableFile {
     }
 }
 
-fn has(o: &DynObject, member: &str) -> bool {
+pub(super) fn has(o: &DynObject, member: &str) -> bool {
     o.own_members().iter().any(|(name, _)| &**name == member)
 }
 
@@ -800,7 +795,7 @@ const HOLDERS: [&str; 6] = [
 /// Objects nest as deep as the decoder reads them (a damaged tree's
 /// branches, hundreds deep): past a small stack, the walk goes on on a
 /// thread of its own.
-fn each_branch(
+pub(super) fn each_branch(
     o: &mut DynObject,
     f: &mut (dyn FnMut(&mut DynObject) -> Result<()> + Send),
 ) -> Result<()> {
@@ -953,10 +948,12 @@ fn join_baskets(a: &mut DynObject, b: &DynObject, entries: i64) -> Result<()> {
     let total = int(a, "fEntries").saturating_add(int(b, "fEntries"));
     let (bytes, starts, seeks) = basket_tables(&all, (n > 0).then_some(total));
     let number = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    let starts = like(a, "fBasketEntry", starts)?;
+    let seeks = like(a, "fBasketSeek", seeks)?;
     a.set("fMaxBaskets", number(bytes.len()))
         .set("fBasketBytes", Scalars::I32(bytes))
-        .set("fBasketEntry", Scalars::I64(starts))
-        .set("fBasketSeek", Scalars::I64(seeks))
+        .set("fBasketEntry", starts)
+        .set("fBasketSeek", seeks)
         .set("fWriteBasket", number(n));
     for member in ["fEntries", "fEntryNumber", "fTotBytes", "fZipBytes"] {
         let sum = int(a, member).saturating_add(int(b, member));
@@ -1061,7 +1058,7 @@ pub(crate) fn twice(
 mod tests {
     use super::*;
     use crate::core::error::ErrorKind;
-    use crate::tree::stored::items;
+    use crate::tree::stored::{ints, items};
 
     /// The fixture of an `RNTuple` with an attribute set, "runs".
     fn attributes_fixture() -> PathBuf {
@@ -1110,7 +1107,13 @@ mod tests {
             len,
         };
         bytes.extend_from_slice(&new);
-        rewrite_anchor(&mut object, anchor.seek_header, written).expect("anchor");
+        rewrite_anchor(
+            &mut object,
+            anchor.seek_header,
+            written,
+            anchor.max_key_size,
+        )
+        .expect("anchor");
         let at = usize::try_from(at).expect("small");
         bytes[at..at + object.len()].copy_from_slice(&object);
         std::fs::write(to, bytes).expect("write");
@@ -1123,7 +1126,7 @@ mod tests {
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
         let mut mover = Mover::new(&file).expect("mover");
-        Opened::new(&mut mover, object, None).expect("nt").header
+        Opened::new(&mut mover, object).expect("nt").header
     }
 
     /// An attribute set's `_rangeStart` is a field of one column of 64-bit

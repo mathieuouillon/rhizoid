@@ -11,7 +11,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::{BasketFiles, ErrorKind, ReadOptions};
+use rhizoid_io::{BasketFiles, CompactOptions, ErrorKind, File, MergeOptions, ReadOptions};
 
 /// The name ROOT stored: 150 `./`, then the name, 334 bytes.
 fn stored() -> String {
@@ -619,4 +619,54 @@ fn root_reads(tree: &Path, want: &[i32]) {
         .filter_map(|v| v.parse().ok())
         .collect();
     assert_eq!(read, want, "ROOT reads other values");
+}
+
+/// A merge and a compaction read a branch's other file as their
+/// `ReadOptions` allow, and no other: a name with `..` is refused by
+/// default, as reading refuses it. Allowed, its baskets are copied in: the
+/// new file, alone in another directory, holds every value, and its branch
+/// names no other file.
+#[test]
+fn merges_and_compactions_read_other_files_as_allowed() {
+    let tree = fixture().join("trees/root_paths.root");
+    let dir = Scratch::new("merged");
+    let to = dir.0.join("out.root");
+    let refused = format!(
+        "`{}` is not next to this file: rhizoid reads baskets from elsewhere only where \
+         `ReadOptions::basket_files` allows; allow its directory or URL prefix there \
+         (in column `x`, in key `paths`, in file `{}`)",
+        stored(),
+        tree.display()
+    );
+    for e in [
+        rhizoid_io::merge([&tree], &to).expect_err("refused"),
+        rhizoid_io::compact(&tree, &to).expect_err("refused"),
+    ] {
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(e.to_string(), refused);
+    }
+    assert!(!to.exists());
+    let allowed =
+        || ReadOptions::new().basket_files(BasketFiles::new().directory(fixture().join("baskets")));
+    let merged = dir.0.join("merged.root");
+    MergeOptions::new()
+        .read(allowed())
+        .merge([&tree, &tree], &merged)
+        .expect("merged");
+    let compacted = dir.0.join("compacted.root");
+    CompactOptions::new()
+        .read(allowed())
+        .compact(&tree, &compacted)
+        .expect("compacted");
+    for (path, times) in [(&merged, 2), (&compacted, 1)] {
+        let file = File::open(path).expect("open");
+        assert!(file.check().expect("check").is_ok());
+        let object = format!("{:?}", file.get_dyn("paths").expect("tree"));
+        assert!(!object.contains("root_paths_baskets"), "{object}");
+        let tree = file.tree("paths").expect("tree");
+        let x = tree.column::<i32>("x").expect("x");
+        assert_eq!(x.read(..).expect("x"), want_x().repeat(times));
+    }
+    root_reads(&compacted, &want_x());
+    root_reads(&merged, &want_x().repeat(2));
 }

@@ -296,24 +296,12 @@ fn files_of_other_writers_compact() {
         .collect();
     assert!(names.len() >= 15, "{names:?}");
     let mut pairs = Vec::new();
-    let mut refused = Vec::new();
     // The names of those copied, three of `pairs` each.
     let mut compacted = Vec::new();
     for name in &names {
         let (from, to) = (data(name), dir.0.join(name));
         let len = match rhizoid_io::compact(&from, &to) {
             Ok(len) => len,
-            // Refused, as it says.
-            Err(e) if name == "root_unread_elsewhere.root" => {
-                assert!(e.to_string().contains("baskets in another file"), "{e}");
-                refused.push(name.as_str());
-                continue;
-            }
-            Err(e) if name == "root_ntuple_chunked.root" => {
-                assert!(e.to_string().contains("several keys"), "{e}");
-                refused.push(name.as_str());
-                continue;
-            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;
@@ -326,8 +314,13 @@ fn files_of_other_writers_compact() {
         let report = after.check().expect("check");
         assert!(report.is_ok() && report.gaps == 0, "{name}: {report:?}");
         assert_eq!(contents(&after), contents(&before), "{name}");
-        // A few bytes of bookkeeping may differ; the data does not grow.
-        let old_len = std::fs::metadata(&from).expect("metadata").len();
+        // A few bytes of bookkeeping may differ; the data does not grow, but
+        // for the baskets a branch kept in another file, which come in.
+        let mut old_len = std::fs::metadata(&from).expect("metadata").len();
+        if name == "root_unread_elsewhere.root" {
+            let other = data("root_unread_elsewhere_baskets.root");
+            old_len += std::fs::metadata(other).expect("metadata").len();
+        }
         assert!(len < old_len + 2048, "{name}: {len} bytes from {old_len}");
         // Every class description is kept.
         let classes = |file: &File| {
@@ -347,12 +340,6 @@ fn files_of_other_writers_compact() {
         pairs.extend([from.clone(), to, from]);
         compacted.push(name);
     }
-    // These two are refused, not copied without what cannot be copied.
-    refused.sort_unstable();
-    assert_eq!(
-        refused,
-        ["root_ntuple_chunked.root", "root_unread_elsewhere.root"]
-    );
     if let Some(read) = root_reads(&dir.0, &pairs) {
         let mut compared = 0;
         for (read, name) in read.chunks(3).zip(&compacted) {

@@ -14,24 +14,79 @@ use crate::compress::{self, Compression};
 use crate::core::buffer::RBuffer;
 use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result};
 use crate::core::key::KeyHeader;
-use crate::file::{Directory, File};
+use crate::file::{Directory, File, ReadOptions};
 use crate::ntuple::format;
-use crate::streamer::{self, Decoder, Scalar};
+use crate::streamer::{self, Decoder, DynObject, Scalar, Scalars, Value};
+use crate::tree::basket::Basket;
+use crate::tree::stored::{
+    StoredBasket, basket_tables, check_entries, int, ints, items, stored_baskets, text, whole,
+};
+use crate::tree::{BasketRef, Loc, basket_refs};
 use rhizoid_source::FileOffset;
 
-use super::{WritableFile, WriteOptions};
+use super::merge::{each_branch, has};
+use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 
 /// The member of a branch that names its baskets.
 const BASKET_SEEKS: &str = "fBasketSeek";
+
+/// Options for [`compact`].
+#[derive(Clone, Debug, Default)]
+pub struct CompactOptions {
+    read: ReadOptions,
+}
+
+impl CompactOptions {
+    /// The default options.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How the file is read: its limits, and the places that the files its
+    /// trees' branches keep baskets in may be read from
+    /// ([`ReadOptions::basket_files`]); the default ones by default. Those
+    /// baskets are copied into the new file.
+    #[must_use]
+    pub fn read(mut self, options: ReadOptions) -> Self {
+        self.read = options;
+        self
+    }
+
+    /// Copies the file at `from` to `to`; see [`compact`].
+    ///
+    /// # Errors
+    ///
+    /// As [`compact`].
+    pub fn compact(self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
+        let (from, to) = (from.as_ref(), to.as_ref());
+        // It would take the place of the file being read.
+        if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
+            && a == b
+        {
+            return Err(Error::invalid_input(
+                "a file is compacted into another file, not into itself",
+            ));
+        }
+        let file = self.read.open(from)?;
+        let in_file = |e: Error| e.with_context(Context::file(from));
+        super::replace(to, |create| copy(&file, create).map_err(in_file))
+    }
+}
 
 /// Copies the file at `from` to `to` without its free space: the gaps that
 /// removed and replaced objects left, and the records nothing refers to
 /// any more. Returns the length of the new file.
 ///
 /// Objects, trees and `RNTuple`s (with their attribute sets) keep their
-/// names, cycles, titles, times and bytes: data is not decompressed, so this is fast, and the new file
-/// holds what the old one did. `from` is not changed; to replace it, rename
-/// the new file over it.
+/// names, cycles, titles, times and bytes: data is not decompressed, so
+/// this is fast, and the new file holds what the old one did. Two things
+/// are written again, as ROOT's `hadd` writes them: a tree whose branches
+/// keep baskets in another file (`TBranch::SetFile`) has them in the new
+/// file, copied as they are stored ([`CompactOptions::read`] says where
+/// that file may be read from); and an `RNTuple` blob in several keys is
+/// in as many new ones. `from` is not changed; to replace it, rename the
+/// new file over it.
 ///
 /// ```
 /// use rhizoid_io::objects::Named;
@@ -58,26 +113,18 @@ const BASKET_SEEKS: &str = "fBasketSeek";
 ///
 /// # Errors
 ///
-/// `InvalidInput` if `to` is `from`; those of [`File::open`] and of
-/// [`create`](crate::create); `Unsupported` for a tree or an `RNTuple`
-/// whose places in the file cannot all be found (a tree with baskets in
-/// another file, an `RNTuple` whose attribute sets cannot be read) and for
-/// a file that was not closed; `LimitExceeded` for a
-/// record with a short key that would move past 2 GiB. On an error `to` is
-/// as it was.
+/// `InvalidInput` if `to` is `from`; those of [`File::open`], of
+/// [`create`](crate::create), and of opening a file that a branch keeps
+/// its baskets in ([`BasketFiles`](crate::BasketFiles)); `Unsupported`
+/// for an `RNTuple` whose attribute sets cannot be read, for a file that
+/// was not closed, and for a tree that keeps baskets in another file and
+/// has a branch of references or a branch with fewer entries than its
+/// tree; `Malformed` for a tree that names a basket where its file has
+/// none; `LimitExceeded` for a record with a short key, or a basket a tree
+/// of ROOT 3's layout names in 32 bits, that would move past 2 GiB. On an
+/// error `to` is as it was.
 pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
-    let (from, to) = (from.as_ref(), to.as_ref());
-    // It would take the place of the file being read.
-    if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
-        && a == b
-    {
-        return Err(Error::invalid_input(
-            "a file is compacted into another file, not into itself",
-        ));
-    }
-    let file = File::open(from)?;
-    let in_file = |e: Error| e.with_context(Context::file(from));
-    super::replace(to, |create| copy(&file, create).map_err(in_file))
+    CompactOptions::new().compact(from, to)
 }
 
 /// Copies `file` into the file `create` makes with the options given to
@@ -102,18 +149,24 @@ pub(crate) fn copy(
 }
 
 /// A file being copied into another.
-pub(super) struct Mover<'f> {
-    pub(super) file: &'f File,
+pub(super) struct Mover {
+    pub(super) file: File,
     /// Where every record of `file` starts, and its length, in order.
     records: Vec<(u64, u32)>,
     /// Where the records copied so far went, by where they were.
     moved: HashMap<u64, u64>,
+    /// Where the `RNTuple` blobs written again so far went, by where their
+    /// data was.
+    rewritten: HashMap<u64, u64>,
     /// The directories copied or being copied, by where their keys are: a
     /// crafted file may put a directory inside itself.
     entered: HashSet<u64>,
-    /// The most bytes a key of the `RNTuple` being copied holds: a blob in
-    /// several keys names them inside itself, which a copy does not move.
+    /// The most bytes a key of the `RNTuple` being copied holds: a blob
+    /// larger is in several keys, the first naming the others at its end.
     pub(super) max_key: u64,
+    /// The files that branches of its trees keep their baskets in, by the
+    /// name the branches give, opened as `file`'s options allow.
+    beside: HashMap<String, Mover>,
 }
 
 /// Puts `bytes` at `at` in `buffer`.
@@ -125,8 +178,8 @@ pub(super) fn put(buffer: &mut [u8], at: usize, bytes: &[u8]) -> Result<()> {
         .ok_or_else(|| Error::malformed("a place past the end of its object"))
 }
 
-impl<'f> Mover<'f> {
-    pub(super) fn new(file: &'f File) -> Result<Self> {
+impl Mover {
+    pub(super) fn new(file: &File) -> Result<Self> {
         // A file whose keys alone are damaged is copied from what the records
         // say; not one whose records, or class descriptions, are not whole.
         let header = file.header();
@@ -137,11 +190,13 @@ impl<'f> Mover<'f> {
             return Err(super::not_closed());
         }
         Ok(Self {
-            file,
+            file: file.clone(),
             records: file.records()?,
             moved: HashMap::new(),
+            rewritten: HashMap::new(),
             entered: HashSet::new(),
             max_key: 0,
+            beside: HashMap::new(),
         })
     }
 
@@ -170,30 +225,32 @@ impl<'f> Mover<'f> {
                 continue;
             }
             let moved = self
-                .key(out, key, at, key.cycle)
+                .key(out, dir, key, at, key.cycle)
                 .map_err(|e| e.with_context(Context::Key(dir.full_path(&key.name))))?;
             out.list_key(at, moved);
         }
         Ok(())
     }
 
-    /// Copies what a key names, and the records it refers to, into directory
-    /// `at`, as a cycle of its name.
+    /// Copies what a key of `dir` names, and the records it refers to, into
+    /// directory `at`, as a cycle of its name.
     pub(super) fn key(
         &mut self,
         out: &mut WritableFile,
+        dir: &Directory,
         key: &KeyHeader,
         at: usize,
         cycle: i16,
     ) -> Result<KeyHeader> {
-        let key = KeyHeader {
+        let moved = KeyHeader {
             cycle,
             ..key.clone()
         };
         match key.class_name.as_str() {
-            "ROOT::RNTuple" | "ROOT::Experimental::RNTuple" => self.rntuple(out, &key, at),
-            class if self.is_tree(class) => self.tree(out, &key, at),
+            "ROOT::RNTuple" | "ROOT::Experimental::RNTuple" => self.rntuple(out, &moved, at),
+            class if self.is_tree(class) => self.tree(out, dir, key, at, cycle),
             _ => {
+                let key = moved;
                 let (_, moved) = self.record(out, at, key.seek_key.get(), Some(cycle))?;
                 moved
                     .ok_or_else(|| Error::malformed("two keys of a directory name the same record"))
@@ -272,54 +329,30 @@ impl<'f> Mover<'f> {
             .collect()
     }
 
-    /// Copies a tree: its baskets, then its object, with the places of the
-    /// baskets rewritten in it.
-    fn tree(&mut self, out: &mut WritableFile, key: &KeyHeader, dir: usize) -> Result<KeyHeader> {
+    /// Copies a tree, the key `key` of `dir`, into directory `at` as cycle
+    /// `cycle`: its baskets, then its object, with the places of the
+    /// baskets rewritten in it. A tree whose branches keep baskets in
+    /// another file is written again, with those baskets in this one.
+    fn tree(
+        &mut self,
+        out: &mut WritableFile,
+        dir: &Directory,
+        key: &KeyHeader,
+        at: usize,
+        cycle: i16,
+    ) -> Result<KeyHeader> {
+        let moved_key = KeyHeader {
+            cycle,
+            ..key.clone()
+        };
         let mut object = self.file.read_object(key, &key.name)?;
         let set = self.file.streamer_set()?;
         let mut decoder =
             Decoder::new(&set, streamer::builtin(), self.file.on_mismatch()).watching(BASKET_SEEKS);
-        decoder.object(
+        let mut read = decoder.object(
             &mut RBuffer::new(&object, u32::from(key.key_len)),
             &key.class_name,
         )?;
-        // Every branch's array of basket places: 64-bit, big-endian.
-        let mut places = Vec::new();
-        for array in decoder.into_watched() {
-            if array.scalar != Scalar::I64 {
-                return Err(Error::unsupported(
-                    "a tree whose basket places are not 64-bit",
-                ));
-            }
-            places.extend((0..array.len).map(|i| array.at + 8 * i));
-        }
-        let seek_at = |object: &[u8], at: usize| {
-            object
-                .get(at..)
-                .and_then(|rest| rest.first_chunk::<8>())
-                .map(|bytes| u64::from_be_bytes(*bytes))
-                .ok_or_else(|| Error::malformed("a basket place past the end of its tree"))
-        };
-        let mut seeks = Vec::with_capacity(places.len());
-        for &at in &places {
-            seeks.push(seek_at(&object, at)?);
-        }
-        // Zero is no basket: one still in memory, or not written yet.
-        let wanted: Vec<u64> = seeks.iter().copied().filter(|&seek| seek != 0).collect();
-        for &seek in &wanted {
-            if !self.is_record(seek) {
-                return Err(Error::unsupported(format!(
-                    "a tree with a basket at {seek}, where this file has no record \
-                     (baskets in another file?)"
-                )));
-            }
-        }
-        let moved = self.records(out, dir, &wanted)?;
-        for (&at, seek) in places.iter().zip(&seeks) {
-            if let Some(to) = moved.get(seek) {
-                put(&mut object, at, &to.to_be_bytes())?;
-            }
-        }
         // Compressed as it was, whatever the file's own setting is.
         let compression = if key.is_compressed() {
             let stored = self.file.stored_record(key.seek_key, key.nbytes)?;
@@ -330,7 +363,212 @@ impl<'f> Mover<'f> {
         } else {
             Compression::NONE
         };
-        out.copy_object(dir, key, &object, compression)
+        if names_another_file(&mut read)? {
+            let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
+            let entries = tree_entries(&tree)?;
+            self.tree_baskets(out, at, &mut tree, entries)?;
+            let encoded = out.encode_dyn(at, &key.name, &tree, u32::from(key.key_len))?;
+            return out.copy_object(at, &moved_key, &encoded, compression);
+        }
+        // Every branch's array of basket places, big-endian: 64-bit, or
+        // 32-bit in a tree of ROOT 3's layout (Geant4's g4tools writes
+        // them).
+        let mut places = Vec::new();
+        for array in decoder.into_watched() {
+            let width = match array.scalar {
+                Scalar::I64 => 8,
+                Scalar::I32 => 4,
+                _ => {
+                    return Err(Error::unsupported(
+                        "a tree whose basket places are neither 32- nor 64-bit",
+                    ));
+                }
+            };
+            places.extend((0..array.len).map(|i| (array.at + width * i, width)));
+        }
+        let seek_at = |object: &[u8], (at, width): (usize, usize)| {
+            let bytes = object.get(at..).and_then(|rest| rest.get(..width));
+            let seek = match bytes {
+                Some(&[a, b, c, d]) => Some(u64::from(u32::from_be_bytes([a, b, c, d]))),
+                Some(bytes) => bytes.first_chunk::<8>().map(|b| u64::from_be_bytes(*b)),
+                None => None,
+            };
+            seek.ok_or_else(|| Error::malformed("a basket place past the end of its tree"))
+        };
+        let mut seeks = Vec::with_capacity(places.len());
+        for &place in &places {
+            seeks.push(seek_at(&object, place)?);
+        }
+        // Zero is no basket: one still in memory, or not written yet.
+        let wanted: Vec<u64> = seeks.iter().copied().filter(|&seek| seek != 0).collect();
+        for &seek in &wanted {
+            if !self.is_record(seek) {
+                return Err(Error::malformed(format!(
+                    "a tree with a basket at {seek}, where this file has no record"
+                )));
+            }
+        }
+        let moved = self.records(out, at, &wanted)?;
+        for (&(place, width), seek) in places.iter().zip(&seeks) {
+            let Some(&to) = moved.get(seek) else { continue };
+            if width == 4 {
+                let to = i32::try_from(to).map_err(|_| past_32_bits(&key.name))?;
+                put(&mut object, place, &to.to_be_bytes())?;
+            } else {
+                put(&mut object, place, &to.to_be_bytes())?;
+            }
+        }
+        out.copy_object(at, &moved_key, &object, compression)
+    }
+
+    /// Copies the baskets on disk of `plans` into directory `at`: those of
+    /// this file in one sweep, then those of each other file. Returns
+    /// where each went, by the file it was in (`None` for this one).
+    fn copy_planned(
+        &mut self,
+        out: &mut WritableFile,
+        at: usize,
+        plans: &[Plan],
+    ) -> Result<Vec<Moved>> {
+        let mut here = Vec::new();
+        // By the name of the file, with the first branch that names it.
+        let mut there: Vec<(&str, &str, Vec<u64>)> = Vec::new();
+        for plan in plans {
+            match plan {
+                Plan::Places(seeks) => here.extend(seeks),
+                Plan::Listed {
+                    name: branch,
+                    file,
+                    refs,
+                } => {
+                    let seeks = refs.iter().filter_map(|r| match r.loc {
+                        Loc::Disk { seek, .. } => Some(seek.get()),
+                        Loc::Embedded(_) => None,
+                    });
+                    match file.as_deref() {
+                        None => here.extend(seeks),
+                        Some(name) => match there.iter_mut().find(|(n, _, _)| *n == name) {
+                            Some((_, _, all)) => all.extend(seeks),
+                            None => there.push((name, branch, seeks.collect())),
+                        },
+                    }
+                }
+            }
+        }
+        if let Some(seek) = here.iter().find(|&&seek| !self.is_record(seek)) {
+            return Err(Error::malformed(format!(
+                "a tree with a basket at {seek}, where this file has no record"
+            )));
+        }
+        let mut moved = vec![(None, self.records(out, at, &here)?)];
+        for (name, branch, seeks) in there {
+            let in_branch = |e: Error| e.with_context(Context::Column(branch.to_owned()));
+            let other = self.beside(name).map_err(in_branch)?;
+            if let Some(seek) = seeks.iter().find(|&&seek| !other.is_record(seek)) {
+                return Err(Error::malformed(format!(
+                    "a tree with a basket at {seek} of `{name}`, where that file has no record"
+                )));
+            }
+            let records = other.records(out, at, &seeks);
+            let records = records.map_err(|e| e.with_context(Context::File(name.to_owned())))?;
+            moved.push((Some(name.to_owned()), records));
+        }
+        Ok(moved)
+    }
+
+    /// Copies the baskets of every branch of `tree`, a tree of `entries`
+    /// read whole, into directory `at`, and rewrites the branches to list
+    /// them where they went. Baskets of this file, and of the files its
+    /// branches name, are copied as they are stored, and those branches
+    /// name no other file any more. The baskets the tree's object keeps,
+    /// saved before they were written, become baskets of their own,
+    /// compressed as the new file is, as ROOT's `hadd` writes them.
+    pub(super) fn tree_baskets(
+        &mut self,
+        out: &mut WritableFile,
+        at: usize,
+        tree: &mut DynObject,
+        entries: i64,
+    ) -> Result<()> {
+        if tree.get("fBranchRef").is_some_and(|b| !b.is_null()) {
+            return Err(Error::unsupported("a tree with a branch of references"));
+        }
+        let all = u64::try_from(entries)
+            .map_err(|_| Error::malformed(format!("a tree of {entries} entries")))?;
+        let mut plans = Vec::new();
+        each_branch(tree, &mut |branch| {
+            plans.push(Plan::of(branch, entries, all)?);
+            Ok(())
+        })?;
+        let moved = self.copy_planned(out, at, &plans)?;
+        let moved_in = |file: Option<&str>, seek: u64| {
+            moved
+                .iter()
+                .find(|(f, _)| f.as_deref() == file)
+                .and_then(|(_, m)| m.get(&seek).copied())
+                .ok_or_else(|| Error::malformed("a basket that was not copied"))
+        };
+        // What each branch lists now, with the bytes of the baskets written.
+        let mut lists = Vec::with_capacity(plans.len());
+        let mut added = (0_i64, 0_i64);
+        for plan in plans {
+            let list = match plan {
+                Plan::Places(seeks) => {
+                    let to: Result<Vec<u64>> = seeks.iter().map(|&s| moved_in(None, s)).collect();
+                    Listing::Places(to?)
+                }
+                Plan::Listed { name, file, refs } => {
+                    let mut baskets = Vec::with_capacity(refs.len());
+                    let mut bytes = (0_i64, 0_i64);
+                    for r in refs {
+                        let entry = i64::try_from(r.entries.start)
+                            .map_err(|_| Error::malformed("a basket's first entry"))?;
+                        baskets.push(match &r.loc {
+                            Loc::Disk { seek, bytes } => StoredBasket {
+                                nbytes: i32::try_from(*bytes)
+                                    .map_err(|_| Error::malformed("a basket's size"))?,
+                                entry,
+                                seek: i64::try_from(moved_in(file.as_deref(), seek.get())?)
+                                    .map_err(|_| Error::limit_exceeded("file too large"))?,
+                            },
+                            Loc::Embedded(basket) => {
+                                let (record, written) = write_kept(out, at, &name, basket)?;
+                                bytes.0 = bytes.0.saturating_add(written);
+                                bytes.1 = bytes.1.saturating_add(i64::from(record.nbytes));
+                                StoredBasket::new(&record, entry)?
+                            }
+                        });
+                    }
+                    added.0 = added.0.saturating_add(bytes.0);
+                    added.1 = added.1.saturating_add(bytes.1);
+                    Listing::Listed(baskets, bytes)
+                }
+            };
+            lists.push(list);
+        }
+        let mut lists = lists.into_iter();
+        each_branch(tree, &mut |branch| {
+            let list = lists
+                .next()
+                .ok_or_else(|| Error::malformed("a branch that was not read"))?;
+            list.rewrite(branch, entries)
+        })?;
+        add_bytes(tree, added);
+        Ok(())
+    }
+
+    /// The file `name` that a branch keeps its baskets in, opened as this
+    /// file's options allow, once.
+    fn beside(&mut self, name: &str) -> Result<&mut Mover> {
+        if !self.beside.contains_key(name) {
+            let file = self.file.beside(name)?;
+            let mover =
+                Mover::new(&file).map_err(|e| e.with_context(Context::File(name.to_owned())))?;
+            self.beside.insert(name.to_owned(), mover);
+        }
+        self.beside
+            .get_mut(name)
+            .ok_or_else(|| Error::malformed("a file not opened"))
     }
 
     /// Whether a record starts at `offset`.
@@ -341,75 +579,99 @@ impl<'f> Mover<'f> {
         at.is_ok()
     }
 
-    /// Refuses a blob of the `RNTuple` being copied in several keys.
-    fn one_key(&self, nbytes: u64) -> Result<()> {
-        match format::chunks(nbytes, self.max_key)? {
-            None => Ok(()),
-            Some(_) => Err(Error::unsupported(
-                "an RNTuple with a blob in several keys (over its largest key)",
-            )),
+    /// Whether a blob of `nbytes` of the `RNTuple` being copied is copied
+    /// as the record it is in: when it is in one key, and fits one of
+    /// `out_key` bytes.
+    fn is_whole(&self, nbytes: u64, out_key: u64) -> Result<bool> {
+        Ok(format::chunks(nbytes, self.max_key)?.is_none()
+            && format::chunks(nbytes, out_key)?.is_none())
+    }
+
+    /// Copies a blob of `nbytes` at `offset` of the `RNTuple` being copied,
+    /// into keys of at most `out_key` bytes: as the record it is in if it
+    /// is whole, else read from its keys and written again in as many as it
+    /// needs, as ROOT writes it (`ObjLen` `obj_len`). Where its data went.
+    fn blob(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        (offset, nbytes, obj_len): (u64, u64, u32),
+        out_key: u64,
+    ) -> Result<u64> {
+        if self.is_whole(nbytes, out_key)? {
+            return Ok(self.record(out, dir, offset, None)?.0);
         }
+        if let Some(&to) = self.rewritten.get(&offset) {
+            return Ok(to);
+        }
+        let blob = crate::ntuple::read_blob(&self.file, offset, nbytes, self.max_key)?;
+        let to = out.append_chunked(dir, &blob, obj_len, out_key)?;
+        self.rewritten.insert(offset, to);
+        Ok(to)
     }
 
     /// Reads an envelope of `len` bytes stored as `nbytes` at `offset`.
     pub(super) fn envelope(&self, offset: u64, nbytes: u64, len: u64) -> Result<Vec<u8>> {
-        self.one_key(nbytes)?;
         if len > self.file.max_object_bytes() {
             return Err(Error::limit_exceeded(format!(
                 "RNTuple metadata of {len} bytes"
             )));
         }
-        let at = FileOffset::new(offset);
-        let end = at
-            .checked_add(nbytes)
-            .ok_or_else(|| Error::malformed("RNTuple envelope position"))?;
-        let stored = self.file.source().read_at(at..end)?;
+        let stored = crate::ntuple::read_blob(&self.file, offset, nbytes, self.max_key)?;
         if nbytes == len {
-            Ok(stored.to_vec())
+            Ok(stored)
         } else {
             let len = usize::try_from(len).map_err(|_| Error::malformed("envelope length"))?;
             compress::decompress(&stored, len)
         }
     }
 
-    /// Copies the pages of a page list, but those of column `skip`, and
-    /// reads it with their new places.
+    /// Copies the pages of a page list, but those of column `skip`, into
+    /// keys of at most `out_key` bytes, and reads it with their new places.
     pub(super) fn page_list(
         &mut self,
         out: &mut WritableFile,
         dir: usize,
         (link, checksum): (format::EnvLink, u64),
         skip: Option<usize>,
+        out_key: u64,
     ) -> Result<(Vec<u8>, Vec<format::Cluster>)> {
         let mut list = self.envelope(link.locator.offset, link.locator.nbytes, link.len)?;
         let clusters = format::page_list(&list, checksum)?;
-        for page in clusters
-            .iter()
-            .flat_map(|c| &c.columns)
-            .flat_map(|c| &c.pages)
-        {
-            self.one_key(
-                page.locator
-                    .nbytes
-                    .saturating_add(if page.checksum { 8 } else { 0 }),
-            )?;
-        }
-        // A page of no bytes is nowhere.
-        let pages: Vec<format::Locator> = clusters
+        // A page of no bytes is nowhere. A page's blob holds its checksum
+        // after it.
+        let pages: Vec<(format::Locator, u64)> = clusters
             .iter()
             .flat_map(|cluster| cluster.columns.iter().enumerate())
             .filter(|&(i, _)| Some(i) != skip)
             .flat_map(|(_, column)| &column.pages)
-            .map(|page| page.locator)
-            .filter(|locator| locator.nbytes > 0)
+            .filter(|page| page.locator.nbytes > 0)
+            .map(|page| {
+                let checksum = if page.checksum { 8 } else { 0 };
+                (page.locator, page.locator.nbytes.saturating_add(checksum))
+            })
             .collect();
-        let offsets: Vec<u64> = pages.iter().map(|locator| locator.offset).collect();
+        let (mut whole, mut split) = (Vec::new(), Vec::new());
+        for &(locator, nbytes) in &pages {
+            if self.is_whole(nbytes, out_key)? {
+                whole.push(locator);
+            } else {
+                split.push((locator, nbytes));
+            }
+        }
+        let offsets: Vec<u64> = whole.iter().map(|locator| locator.offset).collect();
         let moved = self.records(out, dir, &offsets)?;
-        for locator in &pages {
+        for locator in &whole {
             let to = moved
                 .get(&locator.offset)
                 .ok_or_else(|| Error::malformed("a page that was not copied"))?;
             locator.rewrite(&mut list, *to, locator.nbytes)?;
+        }
+        for (locator, nbytes) in split {
+            let obj_len =
+                u32::try_from(nbytes).map_err(|_| Error::limit_exceeded("an RNTuple page"))?;
+            let to = self.blob(out, dir, (locator.offset, nbytes, obj_len), out_key)?;
+            locator.rewrite(&mut list, to, locator.nbytes)?;
         }
         Ok((list, clusters))
     }
@@ -419,15 +681,11 @@ impl<'f> Mover<'f> {
     pub(super) fn page(&self, page: &format::Page, len: u64) -> Result<Vec<u8>> {
         let nbytes = page.locator.nbytes;
         let stored = nbytes.saturating_add(if page.checksum { 8 } else { 0 });
-        self.one_key(stored)?;
         if len > self.file.max_object_bytes() || stored > self.file.max_object_bytes() {
             return Err(Error::limit_exceeded(format!("a page of {len} bytes")));
         }
-        let at = FileOffset::new(page.locator.offset);
-        let end = at
-            .checked_add(stored)
-            .ok_or_else(|| Error::malformed("a page position"))?;
-        let bytes = self.file.source().read_at(at..end)?;
+        let offset = page.locator.offset;
+        let bytes = crate::ntuple::read_blob(&self.file, offset, stored, self.max_key)?;
         let n = usize::try_from(nbytes).map_err(|_| Error::malformed("a page size"))?;
         let (data, sum) = bytes
             .split_at_checked(n)
@@ -438,8 +696,7 @@ impl<'f> Mover<'f> {
                 != Some(xxhash_rust::xxh3::xxh3_64(data))
         {
             return Err(Error::malformed(format!(
-                "the checksum of the page at {} does not match",
-                page.locator.offset
+                "the checksum of the page at {offset} does not match"
             )));
         }
         let len = usize::try_from(len).map_err(|_| Error::malformed("a page size"))?;
@@ -450,14 +707,19 @@ impl<'f> Mover<'f> {
         }
     }
 
-    /// Copies the header of an `RNTuple`; where it went.
+    /// Copies the header of an `RNTuple` into keys of at most `out_key`
+    /// bytes; where it went.
     pub(super) fn header(
         &mut self,
         out: &mut WritableFile,
         dir: usize,
         anchor: &format::Anchor,
+        out_key: u64,
     ) -> Result<u64> {
-        Ok(self.record(out, dir, anchor.seek_header, None)?.0)
+        let len = u32::try_from(anchor.len_header)
+            .map_err(|_| Error::limit_exceeded("an RNTuple header"))?;
+        let blob = (anchor.seek_header, anchor.nbytes_header, len);
+        self.blob(out, dir, blob, out_key)
     }
 
     /// Copies an `RNTuple`: its header and pages as they are, then its
@@ -522,10 +784,10 @@ impl<'f> Mover<'f> {
         (anchor, checksum): (&format::Anchor, u64),
         (read, mut footer): (&format::Footer, Vec<u8>),
     ) -> Result<()> {
-        let (seek_header, _) = self.record(out, dir, anchor.seek_header, None)?;
+        let seek_header = self.header(out, dir, anchor, self.max_key)?;
         for group in &read.groups {
             let link = group.page_list;
-            let (mut list, _) = self.page_list(out, dir, (link, checksum), None)?;
+            let (mut list, _) = self.page_list(out, dir, (link, checksum), None, self.max_key)?;
             format::reseal(&mut list)?;
             let written = out.append_envelope(dir, &list, self.max_key)?;
             // The link is the envelope's length, then its locator.
@@ -540,7 +802,7 @@ impl<'f> Mover<'f> {
         }
         format::reseal(&mut footer)?;
         let written = out.append_envelope(dir, &footer, self.max_key)?;
-        rewrite_anchor(object, seek_header, written)
+        rewrite_anchor(object, seek_header, written, self.max_key)
     }
 
     /// Copies an attribute set: what its anchor names, then its anchor,
@@ -598,16 +860,253 @@ impl<'f> Mover<'f> {
     }
 }
 
-/// Rewrites an anchor to name where its header and footer are now.
+/// What a branch's baskets become, read from it before any is copied.
+enum Plan {
+    /// Baskets of this file alone, the first so many of its table, there:
+    /// only where they are changes.
+    Places(Vec<u64>),
+    /// Baskets listed again: on disk, in this file or in `file`, and kept
+    /// in the tree's object.
+    Listed {
+        name: String,
+        file: Option<String>,
+        refs: Vec<BasketRef>,
+    },
+}
+
+impl Plan {
+    /// The plan of a branch of a tree of `entries`, `all` as a count.
+    fn of(branch: &DynObject, entries: i64, all: u64) -> Result<Self> {
+        let name = text(branch, "fName");
+        let file = text(branch, "fFileName");
+        let kept = items(branch, "fBaskets").iter().any(|b| !b.is_null());
+        if file.is_empty() && !kept {
+            let baskets = stored_baskets(branch)?;
+            check_entries(branch, !baskets.is_empty(), entries)?;
+            let seeks = baskets.iter().map(|b| {
+                u64::try_from(b.seek).map_err(|_| {
+                    Error::malformed(format!("branch `{name}` has a basket at {}", b.seek))
+                })
+            });
+            return Ok(Self::Places(seeks.collect::<Result<_>>()?));
+        }
+        let in_branch = |e: Error| e.with_context(Context::Column(name.to_owned()));
+        let refs = basket_refs(branch, all).map_err(in_branch)?;
+        check_entries(branch, !refs.is_empty(), entries)?;
+        // Of a branch whose entries are not all in baskets, the rest
+        // would be lost.
+        if let Some(last) = refs.last()
+            && last.entries.end != all
+        {
+            return Err(Error::unsupported(format!(
+                "branch `{name}` has baskets for {} entries of the tree's {entries}",
+                last.entries.end
+            )));
+        }
+        Ok(Self::Listed {
+            name: name.to_owned(),
+            file: (!file.is_empty()).then(|| file.to_owned()),
+            refs,
+        })
+    }
+}
+
+/// Where the baskets of a file went: `None` for the file compacted or
+/// merged, else the name a branch gives the other.
+type Moved = (Option<String>, HashMap<u64, u64>);
+
+/// What a branch lists once its baskets are copied.
+enum Listing {
+    /// Where the first so many of its table went.
+    Places(Vec<u64>),
+    /// Its baskets, and the bytes of those written: unpacked (key and
+    /// object, as ROOT counts `fTotBytes`), and stored.
+    Listed(Vec<StoredBasket>, (i64, i64)),
+}
+
+impl Listing {
+    /// Rewrites the branch, of a tree of `entries`, to list its baskets
+    /// so: in this file, none kept in the tree's object.
+    fn rewrite(self, branch: &mut DynObject, entries: i64) -> Result<()> {
+        match self {
+            Self::Places(to) => {
+                let mut table = ints(branch, BASKET_SEEKS);
+                for (place, to) in table.iter_mut().zip(to) {
+                    *place =
+                        i64::try_from(to).map_err(|_| Error::limit_exceeded("file too large"))?;
+                }
+                let table = like(branch, BASKET_SEEKS, table)?;
+                branch.set(BASKET_SEEKS, table);
+            }
+            Self::Listed(baskets, added) => {
+                let n = baskets.len();
+                let (bytes, starts, seeks) = basket_tables(&baskets, (n > 0).then_some(entries));
+                let number = |n: usize| {
+                    i32::try_from(n).map_err(|_| Error::limit_exceeded("too many baskets"))
+                };
+                let (max, written) = (number(bytes.len())?, number(n)?);
+                let starts = like(branch, "fBasketEntry", starts)?;
+                let seeks = like(branch, BASKET_SEEKS, seeks)?;
+                branch
+                    .set("fMaxBaskets", max)
+                    .set("fBasketBytes", Scalars::I32(bytes))
+                    .set("fBasketEntry", starts)
+                    .set(BASKET_SEEKS, seeks)
+                    .set("fWriteBasket", written);
+                if has(branch, "fFileName") {
+                    branch.set("fFileName", "");
+                }
+                // A slot for each basket, and one more, none of them in
+                // memory.
+                if let Some(Value::Object(list)) = branch.get("fBaskets").cloned() {
+                    let mut list = *list;
+                    let slots = if n > 0 { n + 1 } else { 0 };
+                    list.set("fObjects", Value::List(vec![Value::Null; slots]));
+                    branch.set("fBaskets", Value::Object(Box::new(list)));
+                }
+                add_bytes(branch, added);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An array for a branch's table `member`, of the integers it has: of 32
+/// bits in a tree of ROOT 3's layout, which `values` must fit.
+pub(super) fn like(branch: &DynObject, member: &str, values: Vec<i64>) -> Result<Scalars> {
+    if !matches!(branch.get(member), Some(Value::Array(Scalars::I32(_)))) {
+        return Ok(Scalars::I64(values));
+    }
+    let narrow = values.into_iter().map(|v| {
+        i32::try_from(v).map_err(|_| {
+            Error::limit_exceeded(format!(
+                "branch `{}` keeps {member} in 32 bits, as trees of ROOT 3's layout do, \
+                 and {v} does not fit",
+                text(branch, "fName")
+            ))
+        })
+    });
+    Ok(Scalars::I32(narrow.collect::<Result<_>>()?))
+}
+
+/// Adds the bytes of baskets written, unpacked and stored, to what a tree
+/// or a branch counts of them.
+fn add_bytes(o: &mut DynObject, (unpacked, stored): (i64, i64)) {
+    for (member, more) in [("fTotBytes", unpacked), ("fZipBytes", stored)] {
+        if more != 0 && has(o, member) {
+            let sum = int(o, member).saturating_add(more);
+            o.set(member, sum);
+        }
+    }
+}
+
+/// Writes a basket that a tree's object keeps, of branch `branch`, as a
+/// basket of its own in directory `at`, as ROOT does: under the key it was
+/// kept with, its name, title and length, which what entries refer to
+/// counts from. Returns it, and its bytes unpacked.
+fn write_kept(
+    out: &mut WritableFile,
+    at: usize,
+    branch: &str,
+    basket: &Basket,
+) -> Result<(BasketRecord, i64)> {
+    let refused = |why: &str| {
+        Error::unsupported(format!(
+            "branch `{branch}` keeps a basket in the tree's object {why}, which is not \
+             written again"
+        ))
+    };
+    if basket.displacements.is_some() {
+        return Err(refused("whose entries were moved in it (`fDisplacement`)"));
+    }
+    let key = basket
+        .key
+        .as_deref()
+        .ok_or_else(|| Error::malformed("a basket kept in a tree's object without its key"))?;
+    let starts = match &basket.offsets {
+        Some(offsets) => {
+            let starts = offsets.get(..basket.entries);
+            Some((starts.ok_or_else(|| Error::malformed("entry offsets"))?, 0))
+        }
+        None => None,
+    };
+    let compression = out.compression_setting_value();
+    let prepare = |io_bits: Option<u8>| {
+        let names = (
+            key.name.as_str(),
+            key.title.as_str(),
+            key.is_large(),
+            io_bits,
+        );
+        PreparedBasket::new(names, &basket.data, starts, compression)
+    };
+    let mut prepared = prepare(None)?;
+    // ROOT's key ends with the byte of `fIOBits` (`TIOFeatures`), or one
+    // of padding: it is kept, and the key as long.
+    if basket.io_bits == Some(0) {
+        return Err(refused(
+            "whose entry offsets are made from counts, but whose `fIOBits` do not say how",
+        ));
+    }
+    let io_bits = (usize::from(prepared.key_len()) + 1 == basket.key_len)
+        .then_some(basket.io_bits.unwrap_or(0));
+    if io_bits.is_some() {
+        prepared = prepare(io_bits)?;
+    } else if basket.io_bits.is_some() {
+        return Err(refused(
+            "whose entry offsets are made from counts, under an odd key",
+        ));
+    }
+    if starts.is_some() && usize::from(prepared.key_len()) != basket.key_len {
+        return Err(refused("with more in its key than rhizoid writes there"));
+    }
+    let count = |n: usize| i32::try_from(n).map_err(|_| Error::malformed("a basket's entries"));
+    let shape = (count(basket.entries)?, count(basket.entry_size)?);
+    let record = out.place_basket((at, &key.name, &key.title), &prepared, shape)?;
+    let unpacked = i64::from(record.key_len) + i64::from(record.obj_len);
+    Ok((record, unpacked))
+}
+
+/// Whether a branch of a tree, read whole, keeps its baskets in another
+/// file.
+fn names_another_file(tree: &mut DynObject) -> Result<bool> {
+    let mut found = false;
+    each_branch(tree, &mut |branch| {
+        found |= !text(branch, "fFileName").is_empty();
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// How many entries a tree has: an integer, or a whole double in trees of
+/// ROOT 3's layout.
+pub(super) fn tree_entries(tree: &DynObject) -> Result<i64> {
+    let entries = tree.get("fEntries").and_then(whole);
+    entries.ok_or_else(|| Error::unsupported("a tree that does not say how many entries it has"))
+}
+
+/// The error of a tree whose basket places are 32-bit, and whose baskets
+/// would move past 2 GiB.
+fn past_32_bits(tree: &str) -> Error {
+    Error::limit_exceeded(format!(
+        "tree `{tree}` keeps its basket places in 32 bits, as trees of ROOT 3's layout do, \
+         and a basket would move past 2 GiB"
+    ))
+}
+
+/// Rewrites an anchor to name where its header and footer are now, and
+/// the most bytes its keys hold.
 pub(super) fn rewrite_anchor(
     object: &mut [u8],
     seek_header: u64,
     footer: super::EnvelopeRecord,
+    max_key: u64,
 ) -> Result<()> {
-    // Six big-endian numbers after its versions, then the checksum of
+    // Seven big-endian numbers after its versions, then the checksum of
     // everything after the byte count and class version.
     let field = |i: usize| 14 + 8 * i;
     put(object, field(0), &seek_header.to_be_bytes())?;
+    put(object, field(6), &max_key.to_be_bytes())?;
     put(object, field(3), &footer.offset.to_be_bytes())?;
     put(object, field(4), &footer.nbytes.to_be_bytes())?;
     put(object, field(5), &footer.len.to_be_bytes())?;
@@ -631,7 +1130,7 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
         let most = 1 << 20;
         let limits = crate::ReadLimits::default().max_object_bytes(most);
-        let file = crate::ReadOptions::default()
+        let file = ReadOptions::default()
             .limits(limits)
             .open(path)
             .expect("open");
@@ -647,5 +1146,141 @@ mod tests {
         };
         assert_ne!(kind(most), ErrorKind::LimitExceeded);
         assert_eq!(kind(most + 1), ErrorKind::LimitExceeded);
+    }
+
+    /// A tree's first branch that keeps a basket in its object, and that
+    /// basket, of `root_in_memory.root`.
+    fn kept_basket() -> Option<(String, Basket)> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_in_memory.root"
+        );
+        let file = File::open(path).expect("open");
+        for key in file.keys() {
+            let Ok(mut tree) = file.get_dyn(key.name()) else {
+                continue;
+            };
+            let mut found = None;
+            each_branch(&mut tree, &mut |branch| {
+                for item in items(branch, "fBaskets") {
+                    if let (None, Value::Opaque { bytes, .. }) = (&found, item) {
+                        let basket = crate::tree::basket::decode_embedded(bytes)?;
+                        found = Some((text(branch, "fName").to_owned(), basket));
+                    }
+                }
+                Ok(())
+            })
+            .expect("branches");
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// What a basket kept in a tree's object cannot be written as is
+    /// refused, with why.
+    #[test]
+    fn kept_baskets_rhizoid_cannot_write_are_refused() {
+        let (branch, basket) = kept_basket().expect("a basket kept in a tree's object");
+        let mut out = WritableFile::to_sink(
+            Box::new(crate::io::MemorySink::new()),
+            "out.root",
+            WriteOptions::default(),
+        )
+        .expect("out");
+        let mut message = |basket: &Basket| {
+            write_kept(&mut out, 0, &branch, basket)
+                .map(drop)
+                .expect_err("refused")
+                .to_string()
+        };
+        let why = |why: &str| {
+            format!(
+                "branch `{branch}` keeps a basket in the tree's object {why}, which is not \
+                 written again"
+            )
+        };
+        let moved = Basket {
+            displacements: Some(vec![0]),
+            ..basket.clone()
+        };
+        assert_eq!(
+            message(&moved),
+            why("whose entries were moved in it (`fDisplacement`)")
+        );
+        let unsaid = Basket {
+            io_bits: Some(0),
+            ..basket.clone()
+        };
+        assert_eq!(
+            message(&unsaid),
+            why("whose entry offsets are made from counts, but whose `fIOBits` do not say how")
+        );
+        let odd = Basket {
+            io_bits: Some(1),
+            key_len: basket.key_len + 2,
+            ..basket.clone()
+        };
+        assert_eq!(
+            message(&odd),
+            why("whose entry offsets are made from counts, under an odd key")
+        );
+        let keyless = Basket {
+            key: None,
+            ..basket.clone()
+        };
+        assert_eq!(
+            message(&keyless),
+            "a basket kept in a tree's object without its key"
+        );
+    }
+
+    /// A branch of a tree of ROOT 3's layout keeps its tables in 32 bits:
+    /// what does not fit is refused, with where.
+    #[test]
+    fn tables_of_32_bits_take_what_fits() {
+        let mut branch = DynObject::new("TBranch");
+        branch
+            .set("fName", "x")
+            .set("fBasketSeek", Value::Array(Scalars::I32(vec![100])));
+        assert_eq!(
+            like(&branch, "fBasketSeek", vec![1 << 20]).expect("fits"),
+            Scalars::I32(vec![1 << 20])
+        );
+        let e = like(&branch, "fBasketSeek", vec![1 << 31]).expect_err("past 32 bits");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+        assert_eq!(
+            e.to_string(),
+            "branch `x` keeps fBasketSeek in 32 bits, as trees of ROOT 3's layout do, \
+             and 2147483648 does not fit"
+        );
+        let mut wide = DynObject::new("TBranch");
+        wide.set("fBasketSeek", Value::Array(Scalars::I64(vec![100])));
+        assert_eq!(
+            like(&wide, "fBasketSeek", vec![1 << 31]).expect("wide"),
+            Scalars::I64(vec![1 << 31])
+        );
+    }
+
+    /// A branch whose baskets in another file hold fewer entries than its
+    /// tree is refused: the rest would be lost.
+    #[test]
+    fn branches_of_fewer_entries_elsewhere_are_refused() {
+        let mut branch = DynObject::new("TBranch");
+        branch
+            .set("fName", "x")
+            .set("fFileName", "other.root")
+            .set("fEntries", 5_i64)
+            .set("fWriteBasket", 1_i32)
+            .set("fBasketBytes", Value::Array(Scalars::I32(vec![10, 0])))
+            .set("fBasketEntry", Value::Array(Scalars::I64(vec![0, 3])))
+            .set("fBasketSeek", Value::Array(Scalars::I64(vec![100, 0])));
+        let e = Plan::of(&branch, 5, 5).map(drop).expect_err("fewer");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            "branch `x` has baskets for 3 entries of the tree's 5"
+        );
     }
 }

@@ -463,8 +463,14 @@ impl<'a> Entries<'a> {
             });
             lo = hi;
         }
-        let prepare =
-            |cut: &Cut<'a>| PreparedBasket::new((branch, tree), cut.data, cut.starts, compression);
+        let prepare = |cut: &Cut<'a>| {
+            PreparedBasket::new(
+                (branch, tree, true, None),
+                cut.data,
+                cut.starts,
+                compression,
+            )
+        };
         // Uncompressed, an object is a copy: one at a time.
         let window = if compression.algorithm().is_some() {
             crate::par_window()

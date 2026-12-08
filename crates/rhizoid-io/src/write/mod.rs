@@ -21,9 +21,9 @@ use std::sync::Arc;
 use rhizoid_source::{FileOffset, WriteAt};
 
 pub use columns::ColumnWriter;
-pub use compact::compact;
 #[cfg(feature = "_fuzz")]
 pub(crate) use compact::copy;
+pub use compact::{CompactOptions, compact};
 #[cfg(feature = "_fuzz")]
 pub(crate) use merge::twice;
 pub use merge::{MergeOptions, Repeated, merge};
@@ -68,6 +68,14 @@ pub(crate) struct EnvelopeRecord {
 /// the file: of nothing but its branch's and tree's names, so that many
 /// are made at once.
 pub(crate) struct PreparedBasket<'a> {
+    /// Whether its key has 8-byte offsets, as the baskets written here
+    /// have; one a tree's object kept may have a short key.
+    large: bool,
+    /// The byte of `fIOBits` its key ends with, as ROOT gives baskets one
+    /// (a byte more, of padding, when they have no feature); none in those
+    /// written here. Of features, its entry offsets are made from counts,
+    /// and not stored.
+    io_bits: Option<u8>,
     key_len: u16,
     obj_len: u32,
     /// `fLast`: where its entries end, counted from the key's start.
@@ -80,17 +88,19 @@ impl<'a> PreparedBasket<'a> {
     /// The entries and, for entries of variable size, their offsets
     /// (`starts`, less the first of them `base`; counted from the key's
     /// start; the last is written as 0, as ROOT does: readers take the end
-    /// from `fLast`), compressed.
+    /// from `fLast`), compressed, under a key named `branch` and titled
+    /// `tree`, `large` or not, its key ending with a byte of `fIOBits` or
+    /// not.
     pub(crate) fn new(
-        (branch, tree): (&str, &str),
+        (branch, tree, large, io_bits): (&str, &str, bool, Option<u8>),
         data: &'a [u8],
         starts: Option<(&[usize], usize)>,
         compression: Compression,
     ) -> Result<Self> {
         let too_large = || Error::limit_exceeded("basket too large");
-        let key_len = u16::try_from(KeyHeader::encoded_len("TBasket", branch, tree, true))
+        let key_len = u16::try_from(KeyHeader::encoded_len("TBasket", branch, tree, large))
             .ok()
-            .and_then(|k| k.checked_add(BASKET_HEADER_LEN))
+            .and_then(|k| k.checked_add(BASKET_HEADER_LEN + u16::from(io_bits.is_some())))
             .ok_or_else(|| {
                 Error::limit_exceeded("a name, a title and a class too long for a key")
             })?;
@@ -116,12 +126,19 @@ impl<'a> PreparedBasket<'a> {
         let obj_len = u32::try_from(object.len()).map_err(|_| too_large())?;
         let compressed = compress::compress_basket(compression, &object)?;
         Ok(Self {
+            large,
+            io_bits,
             key_len,
             obj_len,
             last,
             object,
             compressed,
         })
+    }
+
+    /// The length of its key, the basket's header included.
+    pub(crate) fn key_len(&self) -> u16 {
+        self.key_len
     }
 
     /// The bytes stored after its key.
@@ -1482,6 +1499,8 @@ impl WritableFile {
     ) -> Result<BasketRecord> {
         let too_large = || Error::limit_exceeded("basket too large");
         let PreparedBasket {
+            large,
+            io_bits,
             key_len,
             obj_len,
             last,
@@ -1489,8 +1508,20 @@ impl WritableFile {
         } = *prepared;
         let stored = prepared.stored();
         let data_len = u32::try_from(stored.len()).map_err(|_| too_large())?;
+        // What a basket holds counts from its key's start: a short key
+        // cannot grow past 2 GiB.
+        if !large && self.end.is_large() {
+            return Err(Error::limit_exceeded(format!(
+                "a basket of branch `{branch}` has a short key, and cannot be written past 2 GiB"
+            )));
+        }
+        let form = if large {
+            KeyForm::AlwaysLarge
+        } else {
+            KeyForm::ByPosition
+        };
         let mut key = KeyHeader::for_record(
-            KeyForm::AlwaysLarge,
+            form,
             self.end,
             self.dirs[dir].record.seek_dir,
             "TBasket",
@@ -1509,10 +1540,26 @@ impl WritableFile {
         key.encode(&mut w)?;
         w.write_i16(3);
         w.write_i32(BASKET_SIZE);
-        w.write_i32(nev_buf_size);
+        match io_bits {
+            // A negative size announces the features.
+            Some(bits) if bits != 0 => {
+                w.write_i32(nev_buf_size.checked_neg().ok_or_else(too_large)?);
+                w.write_u8(bits);
+            }
+            _ => w.write_i32(nev_buf_size),
+        }
         w.write_i32(nev_buf);
         w.write_i32(last);
-        w.write_u8(0);
+        // ROOT's flag of a basket's header: 80 for offsets made from counts.
+        w.write_u8(if matches!(io_bits, Some(bits) if bits != 0) {
+            80
+        } else {
+            0
+        });
+        // Of no feature, the byte is padding at the key's end.
+        if io_bits == Some(0) {
+            w.write_u8(0);
+        }
         debug_assert_eq!(w.len(), usize::from(key_len), "basket key length");
         w.write_bytes(stored);
         let seek = self.end;
@@ -1544,9 +1591,27 @@ impl WritableFile {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let key_len = KeyHeader::encoded_len(class, name, title, self.end.is_large());
-        let mut w = WBuffer::with_origin(u32::try_from(key_len).map_err(|_| {
-            Error::limit_exceeded("a name, a title and a class too long for a key")
-        })?);
+        let key_len = u32::try_from(key_len)
+            .map_err(|_| Error::limit_exceeded("a name, a title and a class too long for a key"))?;
+        let encoded = self.encode_dyn(dir, name, object, key_len)?;
+        let compression = self.options.compression;
+        let key = self.append_record(dir, class, name, title, &encoded, compression, cycle)?;
+        self.dirs[dir].list(key);
+        self.dirs[dir].dirty = true;
+        Ok(())
+    }
+
+    /// Encodes `object`, the object of a key `key_len` bytes long to be
+    /// named `name` in directory `dir`, and takes the class descriptions
+    /// it uses.
+    pub(crate) fn encode_dyn(
+        &mut self,
+        dir: usize,
+        name: &str,
+        object: &DynObject,
+        key_len: u32,
+    ) -> Result<Vec<u8>> {
+        let mut w = WBuffer::with_origin(key_len);
         let mut encoder = Encoder::new(streamer::builtin());
         encoder
             .top(&mut w, object)
@@ -1577,12 +1642,7 @@ impl WritableFile {
         {
             self.sources.push(s);
         }
-        let compression = self.options.compression;
-        let key =
-            self.append_record(dir, class, name, title, &w.into_inner(), compression, cycle)?;
-        self.dirs[dir].list(key);
-        self.dirs[dir].dirty = true;
-        Ok(())
+        Ok(w.into_inner())
     }
 
     /// Writes a record and returns its key: at the end of the file or, in
