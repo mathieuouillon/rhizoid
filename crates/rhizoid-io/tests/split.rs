@@ -17,6 +17,8 @@ use rhizoid_io::{ErrorKind, File, Root};
 
 mod support;
 
+use support::aclic::{BuildDir, user_classes};
+
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) }`
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -343,69 +345,17 @@ fn what_cannot_be_split_yet_is_refused() {
     .expect("write");
 }
 
-/// One ROOT at a time: tests run in parallel, and `ACLiC` compiles the macro
-/// into the same build folder.
-static ACLIC: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn root_user(root: &str, action: &str, file: &Path) -> String {
-    let _one = ACLIC
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/user_classes.C");
-    // Per process: other test runs may be compiling the same macro.
-    let build = std::env::temp_dir().join(format!("rhizoid-aclic-user-{}", std::process::id()));
-    std::fs::create_dir_all(&build).expect("build dir");
-    let out = std::process::Command::new(root)
-        .args(["-b", "-q", "-l", "-e"])
-        .arg(format!(
-            "gSystem->SetBuildDir(\"{}\", true);",
-            build.display()
-        ))
-        .arg("-e")
-        .arg(format!(".L {}+", script.display()))
-        .arg("-e")
-        .arg(format!("user_{action}(\"{}\");", file.display()))
-        .output()
-        .expect("run root");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "ROOT failed on {}: {stderr}",
-        file.display()
-    );
-    for line in stdout.lines().chain(stderr.lines()) {
-        assert!(
-            !(line.contains("Error in <") || line.contains("Warning in <")),
-            "ROOT complained reading {}: {line}",
-            file.display()
-        );
-    }
-    assert!(
-        action == "tree_write" || stdout.contains("FILE recovered 0"),
-        "{stdout}"
-    );
-    let mut kept = String::new();
-    for l in stdout
-        .lines()
-        .filter(|l| !l.starts_with("Processing") && !l.starts_with("Info in <TUnixSystem::ACLiC>"))
-    {
-        kept.push_str(l);
-        kept.push('\n');
-    }
-    kept
-}
-
 #[test]
 fn root_reads_our_split_tree_as_its_own() {
     let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
         return;
     };
+    let build = BuildDir::new("split-own");
     let path = out("root.root");
     write(&path, &rows());
-    let theirs = root_user(&root, "tree_dump", &data("root_user_tree.root"));
+    let theirs = user_classes(&root, &build, "tree_dump", &data("root_user_tree.root"));
     assert!(theirs.contains("hits/4/3 id 43"), "{theirs}");
-    assert_eq!(root_user(&root, "tree_dump", &path), theirs);
+    assert_eq!(user_classes(&root, &build, "tree_dump", &path), theirs);
     // Several clusters: several baskets per branch.
     let clustered = out("root_clustered.root");
     write_with(
@@ -413,7 +363,7 @@ fn root_reads_our_split_tree_as_its_own() {
         &rows(),
         rhizoid_io::tree::TreeOptions::default().cluster_entries(2),
     );
-    assert_eq!(root_user(&root, "tree_dump", &clustered), theirs);
+    assert_eq!(user_classes(&root, &build, "tree_dump", &clustered), theirs);
     // Several baskets per branch in one cluster.
     for limit in [1, 12, 40] {
         let cut = out("root_cut.root");
@@ -430,7 +380,11 @@ fn root_reads_our_split_tree_as_its_own() {
                 .clusters(),
             std::slice::from_ref(&(0..5))
         );
-        assert_eq!(root_user(&root, "tree_dump", &cut), theirs, "{limit}");
+        assert_eq!(
+            user_classes(&root, &build, "tree_dump", &cut),
+            theirs,
+            "{limit}"
+        );
     }
 }
 
@@ -440,8 +394,9 @@ fn we_read_the_split_tree_this_root_writes() {
     let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
         return;
     };
+    let build = BuildDir::new("split-made");
     let path = out("made.root");
-    root_user(&root, "tree_write", &path);
+    user_classes(&root, &build, "tree_write", &path);
     assert_eq!(read(&path), rows());
 }
 
@@ -567,8 +522,9 @@ fn split_trees_are_extended() {
     support::accounting::check_byte_totals(&path, "t");
 
     if let Ok(root) = std::env::var("RHIZOID_ROOT") {
-        let theirs = root_user(&root, "tree_dump", &data("root_user_tree.root"));
-        assert_eq!(root_user(&root, "tree_dump", &path), theirs);
+        let build = BuildDir::new("split-extended");
+        let theirs = user_classes(&root, &build, "tree_dump", &data("root_user_tree.root"));
+        assert_eq!(user_classes(&root, &build, "tree_dump", &path), theirs);
     }
     if let Ok(python) = std::env::var("RHIZOID_ORACLE_PYTHON") {
         assert_eq!(
