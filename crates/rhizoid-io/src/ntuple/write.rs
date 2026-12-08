@@ -457,7 +457,8 @@ fn f32_to_half(value: f32) -> u16 {
         |v: u16, guard: u32, sticky: bool| v + u16::from(guard == 1 && (sticky || v & 1 == 1));
     if abs >= 0x7F80_0000 {
         let nan = if abs > 0x7F80_0000 {
-            0x200 | ((abs >> 13) & 0x3FF) as u16
+            // Quiet: bit 9 set, the payload's other top bits kept.
+            0x200 | ((abs >> 13) & 0x1FF) as u16
         } else {
             0
         };

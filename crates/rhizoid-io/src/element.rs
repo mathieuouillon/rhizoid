@@ -1047,10 +1047,13 @@ impl Fields {
                 let name = class.as_deref().unwrap_or(&name);
                 T::from_column(column).map_err(|e| {
                     let e = e.with_context(Context::member(name, owner.as_str()));
-                    if path.len() > 1 && !base {
-                        in_a_base(e, name, &owner, &self.class)
-                    } else {
+                    // A member found in a base gets a hint that it is the
+                    // base's (none when it is the record's own); a base
+                    // field gets none.
+                    if base {
                         e
+                    } else {
+                        in_a_base(e, name, &owner, &self.class)
                     }
                 })?
             }
