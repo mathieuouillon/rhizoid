@@ -228,9 +228,17 @@ describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
 `RooRefArray`, `RooWorkspace::CodeRepo`), each at the versions its source
 documents, and of KM3NeT's DAQ classes, with and without their namespace
 (`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
-`JDAQSummaryFrame`), of STAR's `StIOEvent`, and of the `SmartRef` of nEXO's
-and JUNO's (`nEXO::SmartRef`, `JM::SmartRef`), each as the experiment's own
-source writes it. `THashTable`, `TOrdCollection` and `TSortedList` read as
+`JDAQSummaryFrame`), of STAR's `StIOEvent`, `StTree` and `StBranch`, and of
+the `SmartRef` of nEXO's and JUNO's (`nEXO::SmartRef`, `JM::SmartRef`), each
+as the experiment's own source writes it. STAR's tables, ROOT 5's `TTable`s
+(every `St_<struct>` class the file does not describe, and `TGenericTable`),
+read as `TTable::Streamer` writes them: each is an object of its class with
+its `TDataSet`, `fN` (rows allocated), `fMaxIndex` (rows filled), `fSize`
+(bytes of a row in memory), `descriptor` (its `TTableDescriptor`, or a
+`Value::Ref` to the one an earlier table of the class in the key holds) and
+`fTable`, a list of rows. A row is an object of the C structure
+(`g2t_tpc_hit_st`), a member for each column of the descriptor: a number, or
+an array for a column of dimensions; `char` arrays stay arrays of `i8`. `THashTable`, `TOrdCollection` and `TSortedList` read as
 the collections they stream as. `TDatime`, `TBits` and `TMatrixTSym` are read
 by rhizoid's own decoding, not by `Decoders`: no decoder is needed for them.
 

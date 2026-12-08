@@ -41,13 +41,8 @@ second way to do something. What rhizoid supports today is in
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
-   - STAR's tables, inside the `StIOEvent`s of `uproot-issue-418.root`:
-     the `St_*` classes, `TTable`s of ROOT 5 (`TTable::Streamer` and
-     `TTableDescriptor`, `misc/table` of ROOT 5 and early ROOT 6), and the
-     `StTree` (`StTree` and `StBranch` of star-sw's `St_base`, with
-     rootcint's generated streamers). The sources are public.
    - `CalibrationCoefficient` (`uproot-issue-861.root`, version 5): CAEN's
-     CoMPASS writes it, not STAR; its source is not public.
+     CoMPASS writes it; its source is not public.
    - MGDO's `MGTRun` (a key, version 2, not described) and `MGTEvent` (a
      tree's objects, described at version 9, but its hand-written
      `Streamer` writes something else) in `uproot-issue-607.root`: MGDO's
