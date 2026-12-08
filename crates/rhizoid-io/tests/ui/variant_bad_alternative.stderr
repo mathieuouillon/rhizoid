@@ -4,7 +4,7 @@ error[E0277]: `Rc<f32>` cannot be stored in a file
 6 |     Shared(std::rc::Rc<f32>),
   |            ^^^ the trait `rhizoid_io::Element` is not implemented for `Rc<f32>`
   |
-  = note: numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`
+  = note: numbers, `bool` and their atomics, `String`, `Bitset<N>`, and `Vec`, `[T; N]`, `Option`, `Owned`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`
   = help: the following other types implement trait `rhizoid_io::Element`:
             BTreeMap<K, V>
             BTreeSet<T>
@@ -25,7 +25,7 @@ error[E0277]: `Rc<f32>` cannot be stored in a file
 6 |     Shared(std::rc::Rc<f32>),
   |            ^^^ the trait `rhizoid_io::Element` is not implemented for `Rc<f32>`
   |
-  = note: numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`
+  = note: numbers, `bool` and their atomics, `String`, `Bitset<N>`, and `Vec`, `[T; N]`, `Option`, `Owned`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`
   = help: the following other types implement trait `rhizoid_io::Element`:
             BTreeMap<K, V>
             BTreeSet<T>

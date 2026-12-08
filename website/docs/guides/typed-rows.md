@@ -53,6 +53,9 @@ time underneath, so iterating is not one read per entry.
 | `Vec<String>`, `Vec<Vec<String>>` | collections of strings | a branch of `std::vector<std::string>` (or of vectors of them), kept whole | `std::vector<std::string>`, … |
 | `Vec<[T; N]>` of numbers | a variable array of arrays | `x[n_x][N]/F` behind a counter | `std::vector<std::array<T,N>>` |
 | `Option<T>` | a `std::optional` of an RNTuple, or any `T` | no | `std::optional<T>` |
+| `Owned<T>` (`columnar`) | a `std::unique_ptr` or a `std::optional` of an RNTuple, or any `T` | no | `std::unique_ptr<T>` |
+| `AtomicBool`, `AtomicI8` … `AtomicU64` | a number, a `std::atomic` | no | `std::atomic<bool>`, `std::atomic<std::int32_t>`, … |
+| `Bitset<N>` (`columnar`) | a `std::bitset<N>`, a fixed array of `bool` | no | `std::bitset<N>` |
 | `BTreeMap<K, V>`, `HashMap<K, V>` | a map | a split `std::map`, `std::unordered_map` | `std::map<K,V>`, `std::unordered_map<K,V>` |
 | `BTreeSet<T>`, `HashSet<T>` | a set, or a list | a branch of `std::set`, `std::unordered_set`, kept whole | `std::set<T>`, `std::unordered_set<T>` |
 | `(A, B)` | a pair | a split `std::pair` | `std::pair<A,B>` |

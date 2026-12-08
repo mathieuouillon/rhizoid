@@ -57,7 +57,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | | Status |
 |---|---|
 | Histograms, profiles, graphs, strings | yes |
-| `TF1` | only one that was read |
+| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it |
+| `TF1` not built | functions defined in C++ code, ROOT's shortcuts (`gaus`, `polN`, …: write them out), `NSUM` and `CONV` compositions |
 | Dynamic objects | any class with a known description |
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
@@ -77,7 +78,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: records of user classes, and vectors of them | yes |
 | RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
-| RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
+| RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Owned<T>` |
 | RNTuples: floats in fewer bits (half precision, truncated, quantized) | yes: `RNTupleOptions::float_precision` |
 | RNTuples: attribute sets | not from scratch (ROOT's writing API for them is a prototype). `compact` and `copy_from` copy them. `merge` makes one set of each name, as `hadd` does; sets of other fields are refused, and a set that a file lacks still counts that file's entries, which ROOT 6.42 does not. An update keeps them, and does not extend an RNTuple that has some |
 | RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `merge` and `compact` refuse them |
@@ -86,6 +87,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Several cycles of a name | yes, listed newest first as ROOT lists them, so that ROOT's `Get("h")` reads the newest |
 | Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
 | Two layouts of a class at one version | no, but in an RNTuple: ROOT keeps one description |
+| A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty |
+| A class of ROOT's in another layout at ROOT's version | no: ROOT reads its own classes in its layout |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
 
 ## Compression

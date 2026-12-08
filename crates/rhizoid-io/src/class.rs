@@ -108,10 +108,15 @@ fn tuple(ty: &FieldType, items: &[FieldType]) -> Option<Record> {
 /// lays it out backwards it knows no description by the checksum.
 pub(crate) fn holds_tuple(ty: &FieldType) -> bool {
     match ty {
-        FieldType::Scalar(_) | FieldType::String | FieldType::Any => false,
+        FieldType::Scalar(_)
+        | FieldType::Atomic(_)
+        | FieldType::Bitset(_)
+        | FieldType::String
+        | FieldType::Any => false,
         FieldType::Array { item, .. }
         | FieldType::Vec(item)
         | FieldType::Optional(item)
+        | FieldType::Owned(item)
         | FieldType::Set { item, .. } => holds_tuple(item),
         FieldType::Map { key, value, .. } => holds_tuple(key) || holds_tuple(value),
         FieldType::Tuple(items) => items.len() != 2 || items.iter().any(holds_tuple),
@@ -298,10 +303,15 @@ pub(crate) fn infos(ty: &FieldType, pairs: bool, out: &mut Vec<Arc<StreamerInfo>
         Ok::<_, Error>(())
     };
     match ty {
-        FieldType::Scalar(_) | FieldType::String | FieldType::Any => Ok(()),
+        FieldType::Scalar(_)
+        | FieldType::Atomic(_)
+        | FieldType::Bitset(_)
+        | FieldType::String
+        | FieldType::Any => Ok(()),
         FieldType::Array { item, .. }
         | FieldType::Vec(item)
         | FieldType::Optional(item)
+        | FieldType::Owned(item)
         | FieldType::Set { item, .. } => infos(item, pairs, out),
         FieldType::Map { key, value, .. } => {
             if pairs && let Some(record) = pair(key, value) {
@@ -367,6 +377,67 @@ pub(crate) fn two_layouts(first: &StreamerInfo, other: &StreamerInfo) -> Error {
     ))
 }
 
+/// The error of a class that has as its own member what another of its
+/// descriptions, `known` (this file's, or ROOT's if `roots`), has in a base.
+#[cold]
+pub(crate) fn base_as_members(
+    info: &StreamerInfo,
+    member: &StreamerElement,
+    base: &str,
+    known: &StreamerInfo,
+    roots: bool,
+) -> Error {
+    let (whose, why) = if roots {
+        ("ROOT's", "to ROOT, that is another layout of its own class")
+    } else {
+        (
+            "this file's",
+            "without the class's dictionary, ROOT reads the objects of one of the two layouts \
+             empty",
+        )
+    };
+    let model = match base {
+        "TObject" => " (`rhizoid_io::objects::Object`)",
+        "TNamed" => " (`rhizoid_io::objects::Named`)",
+        _ => "",
+    };
+    Error::unsupported(format!(
+        "class {} version {} has `{}: {}` as a member of its own, where {whose} description \
+         of version {} has it in its base {base}: {why}; model the base as a field of class \
+         {base} marked `#[root(base)]`{model}, not as its members",
+        info.class_name(),
+        info.class_version(),
+        member.name(),
+        member.full_type(),
+        known.class_version(),
+    ))
+}
+
+/// The error of a class of ROOT's described otherwise at its version.
+#[cold]
+pub(crate) fn not_roots_layout(
+    roots: &StreamerInfo,
+    other: &StreamerInfo,
+    is_class: &dyn Fn(&str) -> bool,
+) -> Error {
+    let (a, b) = roots.first_difference(other, is_class).unwrap_or_default();
+    let member = |el: Option<&StreamerElement>| {
+        el.map_or_else(
+            || String::from("no such member"),
+            |el| format!("`{}: {}`", el.name(), el.full_type()),
+        )
+    };
+    Error::unsupported(format!(
+        "class {} version {} is ROOT's, laid out otherwise here: {} in ROOT's, {} here; ROOT \
+         reads its own classes in its layout: lay it out as ROOT does, or give it another \
+         `class` name",
+        roots.class_name(),
+        roots.class_version(),
+        member(a),
+        member(b),
+    ))
+}
+
 /// The error of objects read with two layouts of a class at one version,
 /// written to one file where not all of them can say which.
 #[cold]
@@ -388,7 +459,7 @@ pub(crate) fn descriptions(ty: &FieldType) -> Result<Arc<StreamerSet>> {
     let mut all = Vec::new();
     infos(ty, true, &mut all)?;
     check_layouts(&all)?;
-    Ok(Arc::new(StreamerSet::from_arcs(all)))
+    Ok(Arc::new(StreamerSet::made(all)))
 }
 
 /// The version and the checksum an `RNTuple` names a record's class with:

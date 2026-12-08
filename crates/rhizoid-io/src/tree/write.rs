@@ -658,6 +658,11 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
         FieldType::Variant(_) => {
             return unsupported("a tree has no branch for a std::variant");
         }
+        FieldType::Atomic(_) => return unsupported("a tree has no branch for a std::atomic"),
+        FieldType::Bitset(_) => return unsupported("a tree has no branch for a std::bitset"),
+        FieldType::Owned(_) => {
+            return unsupported("a tree has no branch for a std::unique_ptr");
+        }
         FieldType::Any => {
             return Err(Error::unsupported("a `Value` is read, and not written"));
         }
@@ -1818,6 +1823,19 @@ mod tests {
         };
         let variant = FieldType::Variant(vec![FieldType::Scalar(Scalar::I32)]);
         assert!(why(&variant).contains("std::variant"), "{}", why(&variant));
+        assert_eq!(
+            why(&FieldType::Bitset(3)),
+            "a tree has no branch for a std::bitset; write it to an RNTuple"
+        );
+        assert_eq!(
+            why(&FieldType::Atomic(Scalar::I32)),
+            "a tree has no branch for a std::atomic; write it to an RNTuple"
+        );
+        let pointer = FieldType::Owned(Box::new(FieldType::Scalar(Scalar::I32)));
+        assert_eq!(
+            why(&pointer),
+            "a tree has no branch for a std::unique_ptr; write it to an RNTuple"
+        );
         assert!(
             why(&FieldType::Any).contains("is read, and not written"),
             "{}",
