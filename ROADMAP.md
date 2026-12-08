@@ -56,10 +56,7 @@ second way to do something. What rhizoid supports today is in
    cannot set `ReadOptions::other_files` either, so from a shell only
    the files a tree names next to its own are read (of baskets and of
    friends).
-8. **Objects of a tree branch whose class the file describes once.**
-   They read, but cannot be written back ("no description is known");
-   objects of a class with two layouts can.
-9. **Class versions for records with collections of `std::atomic`,
+8. **Class versions for records with collections of `std::atomic`,
    `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
    a member that is an array, vector, set, map, pair or tuple of these,
    or an optional value or pointer of one of them or of an enum
@@ -69,16 +66,16 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: safety
 
-10. **Refuse a base added or removed between class versions.** ROOT
-    6.42, without the class's dictionary, reads one of two versions
-    empty or wrong when one derives from a base and the other does not,
-    even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
-    from `TObject` reads v1 as `0 0`). rhizoid refuses only the layouts
-    where a base's members clash with the class's own.
+9. **Refuse a base added or removed between class versions.** ROOT
+   6.42, without the class's dictionary, reads one of two versions
+   empty or wrong when one derives from a base and the other does not,
+   even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
+   from `TObject` reads v1 as `0 0`). rhizoid refuses only the layouts
+   where a base's members clash with the class's own.
 
 ## Dependencies
 
-11. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+10. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.

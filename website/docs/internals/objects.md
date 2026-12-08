@@ -95,7 +95,8 @@ object around it is refused there.
 Writing is the mirror: an object is matched to a description by member name and
 encoded element by element. Descriptions come from, in order:
 
-1. the file the object was read from, so an unknown class survives a copy;
+1. the file the object was read from, by a key or a tree's branch, so an unknown class
+   survives a copy;
 2. the type's own, for derived classes;
 3. the ones embedded in the crate, captured from files ROOT 6.42 wrote.
 
