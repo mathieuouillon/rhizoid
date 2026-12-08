@@ -1,6 +1,7 @@
-//! What XRootD's own client finds in the environment: the variables and
-//! default files of the grid, read only by `XrootdOptions::from_env`, and
-//! the files of credentials, read only if their owner alone can.
+//! What XRootD's own client, and libdcap's, find in the environment: the
+//! variables and default files of the grid, read only by
+//! `XrootdOptions::from_env` and `DcapOptions::from_env`, and the files of
+//! credentials, read only if their owner alone can.
 //!
 //! The lookup takes the variables as a function, so that each order and
 //! each error is tested without changing the process's environment.
@@ -10,6 +11,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 /// The most bytes of a token file.
+#[cfg(feature = "xrootd")]
 const MAX_TOKEN: u64 = 64 << 10;
 
 /// The user's effective id: what names the grid's default files
@@ -97,6 +99,7 @@ pub(super) fn read_private(
 }
 
 /// What the environment names, as XRootD's client finds it.
+#[cfg(feature = "xrootd")]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Found {
     /// A bearer token (`ztn`).
@@ -123,6 +126,7 @@ pub(super) struct Found {
 ///
 /// A file or directory a variable names must be there; a default one may
 /// not be.
+#[cfg(feature = "xrootd")]
 pub(super) fn lookup(
     var: &dyn Fn(&str) -> Option<OsString>,
     uid: Option<u32>,
@@ -135,6 +139,7 @@ pub(super) const GRID_CERTIFICATES: &str = "/etc/grid-security/certificates";
 
 /// [`lookup`], with the default places of `/tmp` and of the authorities
 /// given (for tests).
+#[cfg(feature = "xrootd")]
 fn lookup_in(
     var: &dyn Fn(&str) -> Option<OsString>,
     uid: Option<u32>,
@@ -190,13 +195,16 @@ fn lookup_in(
         }
     }
 
-    // The authorities.
-    if let Some((name, dir)) = named(&["XrdSecGSICADIR", "X509_CERT_DIR"]) {
-        check_dir(&dir, name, &format!("correct {name}, or unset it"))?;
-        found.cert_dir = Some(dir);
-    } else if grid.is_dir() {
-        found.cert_dir = Some(grid.to_owned());
-    }
+    let (cert_dir, proxy) = grid_in(
+        var,
+        uid,
+        &["XrdSecGSICADIR", "X509_CERT_DIR"],
+        &["XrdSecGSIUSERPROXY", "X509_USER_PROXY"],
+        tmp,
+        grid,
+    )?;
+    found.cert_dir = cert_dir;
+    found.proxy = proxy;
     if let Some((name, file)) = named(&["X509_CERT_FILE"]) {
         if !file.exists() {
             return Err(missing(
@@ -209,8 +217,63 @@ fn lookup_in(
         found.cert_file = Some(file);
     }
 
+    Ok(found)
+}
+
+/// The grid's authorities and proxy, where the variables `dir_vars` and
+/// `proxy_vars` (the first set of each) name them, else in the default
+/// places: `/etc/grid-security/certificates` when it is there, and
+/// `/tmp/x509up_u<uid>` when it is there and is not a link.
+#[cfg(feature = "dcap-gsi")]
+pub(super) fn grid(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    uid: Option<u32>,
+    dir_vars: &[&'static str],
+    proxy_vars: &[&'static str],
+) -> io::Result<(Option<PathBuf>, Option<PathBuf>)> {
+    grid_in(
+        var,
+        uid,
+        dir_vars,
+        proxy_vars,
+        Path::new("/tmp"),
+        Path::new(GRID_CERTIFICATES),
+    )
+}
+
+/// [`grid`], with the default places of `/tmp` and of the authorities
+/// given (for tests).
+pub(super) fn grid_in(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    uid: Option<u32>,
+    dir_vars: &[&'static str],
+    proxy_vars: &[&'static str],
+    tmp: &Path,
+    grid: &Path,
+) -> io::Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty());
+    let named = |names: &[&'static str]| {
+        names
+            .iter()
+            .find_map(|name| set(name).map(|v| (*name, PathBuf::from(v))))
+    };
+    let missing = |what: &str, path: &Path, name: &str, todo: &str| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{what} {} ({name}) does not exist: {todo}", path.display()),
+        )
+    };
+    let mut found = (None, None);
+
+    // The authorities.
+    if let Some((name, dir)) = named(dir_vars) {
+        check_dir(&dir, name, &format!("correct {name}, or unset it"))?;
+        found.0 = Some(dir);
+    } else if grid.is_dir() {
+        found.0 = Some(grid.to_owned());
+    }
     // The proxy.
-    if let Some((name, path)) = named(&["XrdSecGSIUSERPROXY", "X509_USER_PROXY"]) {
+    if let Some((name, path)) = named(proxy_vars) {
         if !path.exists() {
             return Err(missing(
                 "the proxy",
@@ -219,7 +282,7 @@ fn lookup_in(
                 "make one with voms-proxy-init or grid-proxy-init, or correct the variable",
             ));
         }
-        found.proxy = Some(path);
+        found.1 = Some(path);
     } else if let Some(uid) = uid {
         let path = tmp.join(format!("x509up_u{uid}"));
         match std::fs::symlink_metadata(&path) {
@@ -234,7 +297,7 @@ fn lookup_in(
                     ),
                 ));
             }
-            Ok(_) => found.proxy = Some(path),
+            Ok(_) => found.1 = Some(path),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(io::Error::new(
@@ -275,7 +338,7 @@ pub(super) fn check_dir(dir: &Path, name: &str, todo: &str) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "xrootd"))]
 mod tests {
     use std::collections::HashMap;
 

@@ -12,15 +12,21 @@ second way to do something. What rhizoid supports today is in
    server that asks for a delegated proxy (`kXGS_pxyreq`) or for signed
    requests (`kXR_sigver`) is refused, and so are user certificates that
    are not proxies and keys other than RSA.
-2. **dcap with authentication** (`gsidcap://`, `ssldcap://`,
-   `krbdcap://`). Plain `dcap://` works today; these are refused, naming
-   what to use instead. The client sends no uid or gid either, so a door
-   that maps users by them sees nobody.
+2. **dcap with Kerberos** (`krbdcap://`). `dcap://` and `gsidcap://`
+   work today; `krbdcap://` is refused, naming what to use instead: it
+   needs a GSSAPI client that reads the user's Kerberos credentials
+   cache, and there is no maintained one in pure Rust (sspi-rs reads no
+   ccache; krb5-rs is not released). `ssldcap://` and `telnetdcap://`
+   (passwords) are refused too and not planned: dCache has no door for
+   the first, and libdcap's sends a password without checking the
+   server. `gsidcap://` delegates no proxy, which a door that needs one
+   to reach other storage would want.
 
 ## Reading: what is tested only against stand-ins
 
-3. **dcap against a real dCache.** It is tested against a mock door and
-   pool written from libdcap's and dCache's sources, not against dCache:
+3. **dcap against a real dCache.** It is tested, `gsidcap://` too,
+   against a mock door and pool written from libdcap's and dCache's
+   sources, not against dCache:
    the local ROOT has no dCache support to compare with. A vector read
    that comes back short ends in a timeout, where a real door may say
    more. There is no async source and no fuzz target for it yet.
