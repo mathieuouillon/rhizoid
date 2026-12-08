@@ -139,15 +139,27 @@ All notable changes, per release.
   xmax)` then `SetParameters` make, which ROOT compiles when it reads it
   (checked against ROOT 6.42: `Eval`, parameters and names as built).
   Parameters are `[0]`, `[1]`, … or `[name]`, their values in ROOT's order
-  (`par_names`). rhizoid does not evaluate it. Refused, saying why: an empty
-  expression, values not one per parameter, `xmin` not below `xmax`, a
-  variable other than x, ROOT's shortcuts that add parameters (`gaus`,
-  `polN`, …: write them out), ranges of parameters, linear parts, lambda
-  expressions and numbered parameters with a leading zero, among others.
-  New on every `Function1`: `set_parameters`, `set_par_errors`,
-  `par_limits` and `set_par_limits`, `npx` and `set_npx`, `saved` and
-  `set_saved` (values saved from the function, given by the caller), `set_fit`, `set_title`; a function read is written back with
-  them.
+  (`par_names`). rhizoid does not evaluate it. ROOT's shortcuts (`gaus`,
+  `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`,
+  normalized, numbered, `xgaus`, `gaus[x]`) are expanded and named as ROOT
+  6.42 expands them, byte for byte; so are powers (`x^2` is stored
+  `TMath::Sq(x)`), linear parts (`x ++ sin(x)`, with ROOT's linear-fit
+  parts) and convolutions (`CONV(f,g)`, a `TF1Convolution`). Refused,
+  saying why: an empty expression, values not one per parameter, `xmin` not
+  below `xmax`, a variable other than x, a shortcut ROOT would expand into
+  something else or misname (`polar`, `pol1+pol10`, `gaus(2)` alone), `NSUM`
+  (its terms' integrals need evaluating them), ranges of parameters, linear
+  parts with parameters or powers, lambda expressions and numbered
+  parameters with a leading zero, among others. New on every `Function1`:
+  `set_parameters`, `set_par_errors`, `par_limits` and `set_par_limits`,
+  `npx` and `set_npx`, `saved` and `set_saved` (values saved from the
+  function, given by the caller), `set_fit`, `set_title`; a function read is
+  written back with them.
+- **A `TF1` of sampled points**: `Function1::sampled(name, values, xmin,
+  xmax)` writes a function of values at evenly spaced points alone, as ROOT
+  writes a function defined in C++ code, which ROOT draws and evaluates by
+  interpolating them (checked against ROOT 6.42's `Eval`). Functions
+  defined in C++ code are not built: ROOT needs their code.
 - **`merge`, `compact` and `copy_from` carry `RNTuple` attribute sets**
   (format 1.0.1, experimental in ROOT 6.42), where they refused them.
   `compact` and `copy_from` copy them as they are. `merge` makes one set of
