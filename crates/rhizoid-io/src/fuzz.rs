@@ -104,8 +104,8 @@ pub fn gsi_answer(data: &[u8]) {
     crate::io::xrootd_gsi::fuzz_answer(data);
 }
 
-/// The Zstandard match finder: the first byte picks the level, and the
-/// rest is compressed and read back.
+/// The Zstandard encoder: the first byte picks the level, and the rest
+/// is compressed and read back.
 pub fn zstd_levels(data: &[u8]) {
     if let Some((level, block)) = data.split_first() {
         crate::compress::fuzz_zstd(level % 9 + 1, block);
@@ -174,7 +174,7 @@ mod tests {
         assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
-    /// The match finder's target, on every run: bytes of little and of
+    /// The Zstandard encoder's target, on every run: bytes of little and of
     /// much repetition, at the level their first byte picks.
     #[test]
     fn what_zstandard_compresses_reads_back() {

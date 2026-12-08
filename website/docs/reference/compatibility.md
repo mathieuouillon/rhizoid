@@ -98,7 +98,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | zlib (`ZL`) | yes | yes |
 | LZMA (`XZ`) | yes | yes |
 | LZ4 (`L4`) | yes | yes |
-| Zstandard (`ZS`) | yes | yes |
+| Zstandard (`ZS`) | yes | yes, at ROOT's levels (the library's 2 to 18), as small as ROOT's within 0.2 % |
 | ROOT's old algorithm (`CS`) | yes | yes |
 
 ## Remote

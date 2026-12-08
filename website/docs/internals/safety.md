@@ -10,7 +10,9 @@ file's size does not justify.
 ## Layers of defence
 
 1. **The language.** `#![forbid(unsafe_code)]` in every crate. A bug can give a wrong
-   answer or an error, not memory corruption.
+   answer or an error, not memory corruption. Of the codecs, zlib-rs (zlib, both ways)
+   and structured-zstd (Zstandard, writing only) use `unsafe` inside; Zstandard is
+   read by ruzstd, and the `zstd_levels` fuzz target runs the encoder every night.
 2. **The cursor.** Every read is bounds-checked and returns a `Result`.
 3. **Lints.** `unwrap`, `panic!`, `todo!`, and casts that may truncate, wrap or lose a
    sign are denied in the whole workspace.

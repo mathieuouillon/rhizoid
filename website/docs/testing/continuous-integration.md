@@ -15,7 +15,7 @@ About three and a half minutes.
 | `fuzz-regressions` | past findings, replayed as the fuzzer ran them; the targets compile |
 | `corpus` | about 40 MB of real files against uproot, over HTTP too |
 | `root` | ROOT 6.42, both directions; ROOT opens every fixture |
-| `msrv` | Rust 1.89 compiles it |
+| `msrv` | Rust 1.92 compiles it |
 | `wasm` | clippy, build and tests under Node |
 | `supply-chain` | licences and advisories of every dependency (`cargo-deny`) |
 | `semver` | what breaks in the API since the last tag, listed without failing until the crates are published (`cargo-semver-checks`) |

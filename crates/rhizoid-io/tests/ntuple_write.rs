@@ -576,6 +576,49 @@ fn root_reads_a_large_ntuple() {
     assert!(rest == expected_dump(&rows), "ROOT read other values");
 }
 
+/// Pages in Zstandard at each of ROOT's levels, 501 to 509 (the library's
+/// 2 to 18): ROOT reads every value, and uproot reads what it reads from
+/// the same `RNTuple` uncompressed.
+#[test]
+fn root_and_uproot_read_zstd_pages_at_every_level() {
+    let root = std::env::var("RHIZOID_ROOT").ok();
+    let python = std::env::var("RHIZOID_ORACLE_PYTHON").ok();
+    if root.is_none() && python.is_none() {
+        return;
+    }
+    let rows: Vec<Every> = (0..30_000).map(row).collect();
+    let plain = out("zstd_none.root");
+    write_every(
+        &plain,
+        &rows,
+        RNTupleOptions::default().compression(rhizoid_io::Compression::NONE),
+    );
+    let theirs = python.as_deref().map(|p| uproot(p, &plain));
+    for level in 1..=9 {
+        let path = out(&format!("zstd_{level}.root"));
+        let zstd = rhizoid_io::Compression::new(rhizoid_io::Algorithm::Zstd, level).expect("level");
+        write_every(&path, &rows, RNTupleOptions::default().compression(zstd));
+        let size = |p: &Path| std::fs::metadata(p).expect("size").len();
+        assert!(
+            size(&path) < size(&plain) / 2,
+            "level {level}: not compressed"
+        );
+        if let Some(root) = &root {
+            let (_, rest) = split_clusters(&root_dump(root, &path));
+            assert!(
+                rest == expected_dump(&rows),
+                "level {level}: ROOT read other values"
+            );
+        }
+        if let (Some(python), Some(theirs)) = (&python, &theirs) {
+            assert!(
+                uproot(python, &path) == *theirs,
+                "level {level}: uproot read other values"
+            );
+        }
+    }
+}
+
 /// `finish` writes the `RNTuple` then, not when the file closes; `entries`
 /// counts the entries filled.
 #[test]

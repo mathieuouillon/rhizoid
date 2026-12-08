@@ -1,4 +1,4 @@
-//! The Zstandard match finder: what it compresses, at every level, reads
+//! The Zstandard encoder: what it compresses, at every level, reads
 //! back as it was.
 #![no_main]
 

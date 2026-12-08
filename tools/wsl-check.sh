@@ -47,8 +47,8 @@ cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async --test
 step "docs"
 RUSTDOCFLAGS="-D warnings" cargo doc -q --workspace --no-deps --all-features
 step "MSRV"
-cargo +1.89 check -q --workspace --all-targets
-cargo +1.89 check -q -p rhizoid-io --features async,http
+cargo +1.92 check -q --workspace --all-targets
+cargo +1.92 check -q -p rhizoid-io --features async,http
 
 step "ROOT smoke test"
 out=$(mktemp -d)

@@ -21,6 +21,7 @@ flate2.workspace = true
 zlib-rs.workspace = true
 lz4_flex.workspace = true
 ruzstd.workspace = true
+structured-zstd.workspace = true
 lzma-rust2.workspace = true
 xxhash-rust.workspace = true
 rayon = { workspace = true, optional = true }
@@ -38,7 +39,6 @@ rustix = { version = "1.1", optional = true, default-features = false, features 
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = { version = "0.7", optional = true }
-zstd = { version = "0.13", optional = true, default-features = false }
 # GSI (X.509 proxies) for XRootD logins, all RustCrypto, pure Rust.
 rsa = { version = "0.10", optional = true, default-features = false, features = ["std", "encoding", "hazmat", "pkcs1v15"] }
 x509-cert = { version = "0.3", optional = true, default-features = false, features = ["std", "pem"] }
@@ -58,7 +58,7 @@ futures-timer = { version = "3.0", optional = true, features = ["wasm-bindgen"] 
 
 # docs.rs shows every feature but the fuzz targets' own, as CI's documentation does.
 [package.metadata.docs.rs]
-features = ["derive", "async", "rayon", "http", "xrootd", "xrootd-tls", "xrootd-gsi", "dcap", "zstd-c"]
+features = ["derive", "async", "rayon", "http", "xrootd", "xrootd-tls", "xrootd-gsi", "dcap"]
 
 [features]
 default = ["derive"]
@@ -99,10 +99,6 @@ xrootd-gsi = [
 ## Remote files over dCache's own protocol (`dcap://`): `io::DcapSource`,
 ## pure Rust over TCP, no new dependency; without authentication.
 dcap = []
-## Zstandard written by the C library (the `zstd` crate), at the levels
-## ROOT asks it for: files as small as ROOT's own, for a C dependency.
-## Without it the encoder is pure Rust, and files are 10 to 25 % larger.
-zstd-c = ["dep:zstd"]
 ## Entry points for the fuzz targets in `fuzz/` (not part of the API).
 _fuzz = []
 

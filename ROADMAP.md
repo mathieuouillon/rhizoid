@@ -81,18 +81,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Dependencies
 
-14. **Zstandard in pure Rust at ROOT's levels, then no `zstd-c`.** Reading
-    is pure Rust (`ruzstd`). Writing is too by default, with `ruzstd` and
-    rhizoid's own match finder (`compress/matcher.rs`), but files are 10 to
-    25 % larger than ROOT's; the `zstd-c` feature uses the C library to
-    match them. [`structured-zstd`](https://crates.io/crates/structured-zstd),
-    a fork of `ruzstd`, has every standard level, numbered as the C
-    library's. Benchmark it against `zstd-c` on rhizoid's baskets and
-    pages: size, write speed, and that ROOT and uproot read what it writes.
-    If it comes within a few percent, write with it, and remove `zstd-c`
-    and the match finder: one way to write Zstandard, and no C dependency.
-    If not, keep the gap documented.
-15. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+14. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.

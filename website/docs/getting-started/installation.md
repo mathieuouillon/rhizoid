@@ -13,7 +13,7 @@ rhizoid is not on crates.io yet. Depend on a tag of the repository:
 rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.6.0" }
 ```
 
-It needs **Rust 1.89** or later, and nothing else: no ROOT, no C or C++
+It needs **Rust 1.92** or later, and nothing else: no ROOT, no C or C++
 compiler, no system library. Every codec is Rust too.
 
 ### Features

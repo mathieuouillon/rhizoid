@@ -12,10 +12,7 @@
 //! | LZ4, 4xx | `L4` 1 | XXH64 of the block (big-endian, seed 0), then an LZ4 block |
 //! | Zstandard, 5xx | `ZS` 1 | zstd frame |
 //!
-//! Every codec is pure Rust, decoded and encoded; with the `zstd-c`
-//! feature, Zstandard is encoded by the C library.
-
-mod matcher;
+//! Every codec is pure Rust, decoded and encoded.
 
 use std::io::{Read, Write};
 
@@ -96,11 +93,9 @@ impl Compression {
     /// Zstandard at level `L` (1–9), checked at compile time. ROOT's
     /// recommended general-purpose setting is level 5 (505).
     ///
-    /// Higher levels search harder for repeats, in pure Rust: level 1
-    /// compresses about as well as the C library's own level 1, and the
-    /// levels from 5 up about as well as its level 3 to 5. ROOT's level 5
-    /// is the C library's 10, which makes smaller files: the `zstd-c`
-    /// feature writes with that library, at those levels.
+    /// As in ROOT, level `L` is the Zstandard library's level `2 L`; the
+    /// encoder is pure Rust, and its files are as small as ROOT's: within
+    /// 0.2 % on the baskets and pages of the test corpus.
     pub const fn zstd<const L: u8>() -> Self {
         const { assert!(L >= 1 && L <= 9, "zstd level must be in 1..=9") };
         Self {
@@ -347,8 +342,7 @@ fn xz_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
 /// If what comes back is not `block`: the fuzz target's finding.
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_zstd(level: u8, block: &[u8]) {
-    // The pure-Rust encoder, whatever writes the files of this build.
-    let frame = matcher::compress(block, level);
+    let frame = zstd_encode(block, level);
     let mut back = Vec::new();
     let decoded = zstd_decode(&frame, block.len(), &mut back);
     assert!(decoded.is_ok(), "level {level}: {decoded:?}");
@@ -454,20 +448,11 @@ fn lzma_encode(block: &[u8], level: u8) -> Result<Vec<u8>> {
     enc.finish().map_err(Error::from)
 }
 
-/// A zstd frame. ruzstd writes it, with matches found as hard as `level`
-/// says.
-#[cfg(not(feature = "zstd-c"))]
+/// A zstd frame at the Zstandard level ROOT asks for: twice ROOT's
+/// (`R__zipZSTD`), so 2 to 18.
 fn zstd_encode(block: &[u8], level: u8) -> Vec<u8> {
-    matcher::compress(block, level)
-}
-
-/// A zstd frame, from the C library at the level ROOT asks it for: twice
-/// ROOT's (`R__zipZSTD`). If the library refuses, which it has no reason
-/// to, the pure-Rust encoder writes the frame.
-#[cfg(feature = "zstd-c")]
-fn zstd_encode(block: &[u8], level: u8) -> Vec<u8> {
-    zstd::bulk::compress(block, 2 * i32::from(level))
-        .unwrap_or_else(|_| matcher::compress(block, level))
+    let level = structured_zstd::encoding::CompressionLevel::Level(2 * i32::from(level));
+    structured_zstd::encoding::compress_slice_to_vec(block, level)
 }
 
 fn lz4_encode(block: &[u8]) -> Vec<u8> {
@@ -487,6 +472,70 @@ mod tests {
         (0..n)
             .map(|i| u8::try_from(i % 7).unwrap_or(0) * 3)
             .collect()
+    }
+
+    /// Bytes that look like a tree's: counters and slowly changing values,
+    /// with no two stretches quite alike.
+    fn tree_like(len: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_u32;
+        (0..len / 8)
+            .flat_map(|i| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let count = u32::try_from(i / 3).expect("small");
+                let noise = (state >> 20) & 0xFF;
+                [count.to_be_bytes(), (1000 + noise).to_be_bytes()].concat()
+            })
+            .collect()
+    }
+
+    fn zstd_round_trip(input: &[u8], level: u8) -> Vec<u8> {
+        let frame = zstd_encode(input, level);
+        let mut back = Vec::new();
+        zstd_decode(&frame, input.len(), &mut back).expect("decodes");
+        assert_eq!(back, input, "level {level}: {} bytes", input.len());
+        frame
+    }
+
+    /// Every level, on inputs from nothing to several Zstandard blocks
+    /// (128 KiB each), reads back with ruzstd.
+    #[test]
+    fn zstd_round_trips_at_every_level() {
+        let inputs = [
+            Vec::new(),
+            vec![7],
+            b"abc".to_vec(),
+            vec![0; 300_000],
+            tree_like(2_000_000),
+            (0..=255).cycle().take(70_000).collect(),
+        ];
+        for level in 1..=9 {
+            for input in &inputs {
+                zstd_round_trip(input, level);
+            }
+        }
+    }
+
+    /// ROOT's levels are the library's 2 to 18: higher ones search harder.
+    #[test]
+    fn higher_zstd_levels_compress_more() {
+        let input = tree_like(400_000);
+        let [one, five, nine] = [1, 5, 9].map(|l| zstd_round_trip(&input, l).len());
+        assert!(five < one, "{five} vs {one}");
+        assert!(nine < five, "{nine} vs {five}");
+    }
+
+    /// The largest block ROOT's header holds, at the deepest level, and a
+    /// second block after it.
+    #[test]
+    fn largest_zstd_blocks_round_trip() {
+        let data = tree_like(MAX_BLOCK + 4097);
+        let stored = compress_basket(Compression::zstd::<9>(), &data)
+            .expect("ok")
+            .expect("smaller");
+        let second =
+            usize::from(stored[3]) | usize::from(stored[4]) << 8 | usize::from(stored[5]) << 16;
+        assert_eq!(&stored[HEADER + second..][..2], b"ZS", "two blocks");
+        assert_eq!(decompress(&stored, data.len()).expect("decompress"), data);
     }
 
     #[test]

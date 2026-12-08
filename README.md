@@ -9,7 +9,7 @@
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmathieuouillon%2Frhizoid%2Fbadges%2Fcoverage.json)](https://github.com/mathieuouillon/rhizoid/actions/workflows/ci.yml?query=branch%3Amain)
 [![Version](https://img.shields.io/github/v/tag/mathieuouillon/rhizoid?filter=v*&label=version)](CHANGELOG.md)
 [![Docs](https://img.shields.io/badge/docs-website-informational)](https://mathieuouillon.github.io/rhizoid/)
-[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
+[![Rust 1.92+](https://img.shields.io/badge/rust-1.92%2B-orange)](Cargo.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success)](SECURITY.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -74,8 +74,8 @@ unreleased. The command line:
 cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizoid-cli
 ```
 
-Features of `rhizoid-io`, all pure Rust but `zstd-c` and `xrootd-tls` (rustls
-with aws-lc-rs, which is C and assembly):
+Features of `rhizoid-io`, all pure Rust but `xrootd-tls` (rustls with
+aws-lc-rs, which is C and assembly):
 
 | Feature | Adds |
 |---|---|
@@ -87,9 +87,8 @@ with aws-lc-rs, which is C and assembly):
 | `dcap` | files over dCache's own protocol (`dcap://`), without authentication |
 | `async` | `File::open_async` and streams of batches; builds for WASM |
 | `rayon` | batches read, and baskets and pages (de)compressed, in parallel |
-| `zstd-c` | Zstandard written by the C library, for files as small as ROOT's |
 
-Minimum supported Rust version: 1.89.
+Minimum supported Rust version: 1.92.
 
 ## Quick start
 

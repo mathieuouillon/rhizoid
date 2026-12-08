@@ -21,7 +21,7 @@ push: no breaking change in a minor release. (Version 1.1.0 renamed the data mod
 was the exception.) `rhizoid-object-store` follows the major versions of
 `object_store`.
 
-Every rhizoid crate needs Rust 1.89. Raising that is a minor release.
+Every rhizoid crate needs Rust 1.92. Raising that is a minor release.
 
 The [changelog](https://github.com/mathieuouillon/rhizoid/blob/main/CHANGELOG.md) lists
 what each version changed.

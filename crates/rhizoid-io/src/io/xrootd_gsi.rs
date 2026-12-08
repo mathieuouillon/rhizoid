@@ -1987,7 +1987,7 @@ pub(super) fn fuzz_parsers(data: &[u8]) {
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_answer(data: &[u8]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/xrootd-6.2.1");
-    let now = Duration::from_secs(1_800_000_000);
+    let now = Duration::from_hours(500_000);
     let Ok(pem) = std::fs::read(dir.join("proxy.pem")) else {
         return;
     };
@@ -2469,7 +2469,7 @@ LqdF4mTwW+9NN0QKs48kEL1O9E3wdinofbWBPK2T/aiigA==
 
     /// A fixed time, 2027-01-15, when every test certificate is valid.
     fn now() -> Duration {
-        Duration::from_secs(1_800_000_000)
+        Duration::from_hours(500_000)
     }
 
     /// A directory removed when the test ends, passed or not.

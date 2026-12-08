@@ -728,6 +728,57 @@ fn root_reads_a_large_tree() {
     assert!(rest == expected_dump(&rows), "ROOT read other values");
 }
 
+/// Zstandard at each of ROOT's levels, 501 to 509 (the library's 2 to 18),
+/// on 30 000 rows: ROOT reads every
+/// value, and uproot reads what it reads from the same tree uncompressed.
+#[test]
+fn root_and_uproot_read_zstd_at_every_level() {
+    let root = std::env::var("RHIZOID_ROOT").ok();
+    let python = std::env::var("RHIZOID_ORACLE_PYTHON").ok();
+    if root.is_none() && python.is_none() {
+        return;
+    }
+    let rows: Vec<Every> = (0..30_000).map(row).collect();
+    let write = |path: &Path, compression: Compression| {
+        WriteOptions::default()
+            .compression(compression)
+            .create(path)
+            .expect("open")
+            .scope(|f| {
+                let mut t = f.tree::<Every>("t")?;
+                t.extend(&rows)?;
+                t.finish()
+            })
+            .expect("write");
+    };
+    let plain = out("zstd_none.root");
+    write(&plain, Compression::NONE);
+    let theirs = python.as_deref().map(|p| uproot(p, &plain));
+    for level in 1..=9 {
+        let path = out(&format!("zstd_{level}.root"));
+        let zstd = Compression::new(rhizoid_io::Algorithm::Zstd, level).expect("level");
+        write(&path, zstd);
+        let size = |p: &Path| std::fs::metadata(p).expect("size").len();
+        assert!(
+            size(&path) < size(&plain) / 2,
+            "level {level}: not compressed"
+        );
+        if let Some(root) = &root {
+            let (_, rest) = split_clusters(&root_dump(root, &path));
+            assert!(
+                rest == expected_dump(&rows),
+                "level {level}: ROOT read other values"
+            );
+        }
+        if let (Some(python), Some(theirs)) = (&python, &theirs) {
+            assert!(
+                uproot(python, &path) == *theirs,
+                "level {level}: uproot read other values"
+            );
+        }
+    }
+}
+
 /// A branch's part of a cluster is cut into baskets of a bounded size; the
 /// cluster stays one, and every row reads back, whole or by range.
 #[test]

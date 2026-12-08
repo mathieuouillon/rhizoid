@@ -44,5 +44,5 @@ updates:
       actions:
         patterns: ["*"]
     ignore:
-      # Its version is the Rust toolchain's: 1.89 is the minimum supported.
+      # Its version is the Rust toolchain's: 1.92 is the minimum supported.
       - dependency-name: dtolnay/rust-toolchain
