@@ -233,6 +233,9 @@ All notable changes, per release.
 
 Reading:
 
+- Of two keys of one name and cycle, `get` reads the first in the key
+  list, as ROOT does; it read the last. A name without a cycle is still
+  its highest cycle, wherever it is in the list.
 - **A class described with two layouts at one version is read with the
   layout each object was written with.** Files written by two builds of a
   class without a `ClassDef` (merged, or updated) describe both at version
@@ -362,6 +365,14 @@ Reading:
 
 Writing:
 
+- **ROOT reads the newest cycle of a name in files rhizoid writes.** A
+  directory listed its keys oldest first, and ROOT's `Get("h")` takes the
+  first key of the name in the list: after two `put`s of one name, or an
+  update adding a cycle, ROOT read `h;1` and ROOT's `ls` showed it as the
+  current cycle. Keys are now listed as ROOT keeps them, a name's cycles
+  together and the newest first, in new files, updates (of ROOT's files
+  too), subdirectories, `compact` and `merge`. `keys()` gives them in that
+  order.
 - A typed object whose own member has the name of a member of its base
   (`fId` in a class and in its base) was written with the base's member
   set to the class's value, and the class's own missing. Each is written

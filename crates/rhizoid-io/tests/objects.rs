@@ -132,14 +132,15 @@ fn written_objects_read_back() {
         .keys()
         .map(|k| format!("{};{} {}", k.name(), k.cycle(), k.class_name()))
         .collect();
+    // A new cycle is listed before the older one, as ROOT lists it.
     assert_eq!(
         keys,
         [
             "h_pt;1 TH1D",
             "h_eta_phi;1 TH2F",
+            "counts;2 TH1I",
             "counts;1 TH1I",
-            "note;1 TObjString",
-            "counts;2 TH1I"
+            "note;1 TObjString"
         ]
     );
     assert_eq!(
