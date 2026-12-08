@@ -198,8 +198,9 @@ impl<'f> DirWriter<'f> {
     /// (`"h;1"`); of a directory, all cycles are.
     ///
     /// Nothing is decompressed and compressed again: baskets, pages and
-    /// objects keep their bytes, so this is fast. The descriptions of the
-    /// classes of `from` come with it.
+    /// objects keep their bytes, so this is fast. An `RNTuple` comes with
+    /// its attribute sets, and the descriptions of the classes of `from`
+    /// come with it.
     ///
     /// ```
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-copy-{}", std::process::id()));

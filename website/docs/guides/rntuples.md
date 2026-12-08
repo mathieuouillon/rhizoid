@@ -171,6 +171,12 @@ experimental. `RNTuple::attribute_sets` names them, and `RNTuple::attributes`
 reads one: its fields are `_rangeStart` and `_rangeLen`, the entries an entry
 is of, and the set's own under `_userData`.
 
+`compact` and `copy_from` copy them with their `RNTuple`. `merge` makes one set of
+each name, as ROOT's `hadd` does, the ranges of each file's entries moved past the
+entries of the files before it (a set that a file lacks still counts that file's
+entries, which ROOT 6.42 does not). rhizoid does not write new attribute sets: ROOT's
+API for writing them is a prototype that may change.
+
 ```rust,no_run
 use rhizoid_io::File;
 use rhizoid_io::columnar::Column;

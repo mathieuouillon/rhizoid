@@ -475,7 +475,9 @@ The 6.42 values were printed by the §6 run.
 **Other RNTuple features at 6.42:**
 - **Still experimental** (§6): `ROOT::Experimental::RNTupleImporter` (TTree→RNTuple) and
   `ROOT::Experimental::RNTupleInspector`.
-- **Moved out of experimental in 6.42:** attributes and SoA I/O (RN 6.42).
+- **Moved out of experimental in 6.42:** attributes and SoA I/O (RN 6.42). Yet ROOT 6.42 warns, on
+  reading and writing them, that attribute sets are experimental and may not be readable later,
+  and marks `RNTupleAttrWriting.hxx` as a prototype that may change without notice.
 - **Merging** through `hadd`, `TFileMerger` or `RNTupleMerger` is "now considered stable" `[6.42]`. It was
   added in 6.32 (RN 6.32, 6.42).
 
