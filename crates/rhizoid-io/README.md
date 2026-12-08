@@ -82,6 +82,8 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
   Rust over TCP: anonymous or `unix` login, redirects, vector reads.
 - `xrootd-tls`: XRootD over TLS (`roots://`) and logins by bearer token
   (`ztn`), with rustls.
+- `dcap`: files over dCache's own protocol (`File::open_url` with
+  `dcap://`), in pure Rust over TCP, without authentication.
 - `zstd-c`: Zstandard written by the C library at ROOT's levels, for files
   as small as ROOT's; the only feature that is not pure Rust.
 - `async`: `File::open_async` and streams of batches; builds for WASM.

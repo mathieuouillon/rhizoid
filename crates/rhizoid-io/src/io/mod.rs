@@ -2,13 +2,16 @@
 //! `rhizoid-source`), adapters that make remote reads cheap
 //! ([`Coalesce`], [`ReadCache`]), and remote sources: HTTP(S) with the
 //! `http` feature ([`HttpSource`], [`HttpPool`]), XRootD (`root://`) with
-//! the `xrootd` feature ([`XrootdSource`]).
+//! the `xrootd` feature ([`XrootdSource`]), dCache's dcap (`dcap://`) with
+//! the `dcap` feature ([`DcapSource`]).
 //!
 //! Adapters compose: a remote file is typically read through
 //! `ReadCache<Coalesce<HttpSource>>`, which [`HttpSource::open`] builds.
 
 mod cache;
 mod coalesce;
+#[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
+mod dcap;
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http;
 #[cfg(all(feature = "http", feature = "async"))]
@@ -35,6 +38,8 @@ pub use rhizoid_source::{AsyncReadAt, FileOffset, LocalAsyncReadAt, ReadAt, Writ
 
 pub use cache::ReadCache;
 pub use coalesce::{Coalesce, CoalesceOptions};
+#[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
+pub use dcap::{DcapOptions, DcapSource};
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 pub use http::{HttpPool, HttpSource};
 #[cfg(all(feature = "http", feature = "async"))]

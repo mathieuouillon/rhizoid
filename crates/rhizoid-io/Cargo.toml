@@ -44,7 +44,7 @@ futures-timer = { version = "3.0", optional = true, features = ["wasm-bindgen"] 
 
 # docs.rs shows every feature but the fuzz targets' own, as CI's documentation does.
 [package.metadata.docs.rs]
-features = ["derive", "async", "rayon", "http", "xrootd", "xrootd-tls", "zstd-c"]
+features = ["derive", "async", "rayon", "http", "xrootd", "xrootd-tls", "dcap", "zstd-c"]
 
 [features]
 default = ["derive"]
@@ -65,6 +65,9 @@ xrootd = []
 ## login (`ztn`, which needs TLS): rustls, with the platform's certificates
 ## unless you give others.
 xrootd-tls = ["xrootd", "dep:rustls", "dep:rustls-platform-verifier"]
+## Remote files over dCache's own protocol (`dcap://`): `io::DcapSource`,
+## pure Rust over TCP, no new dependency; without authentication.
+dcap = []
 ## Zstandard written by the C library (the `zstd` crate), at the levels
 ## ROOT asks it for: files as small as ROOT's own, for a C dependency.
 ## Without it the encoder is pure Rust, and files are 10 to 25 % larger.

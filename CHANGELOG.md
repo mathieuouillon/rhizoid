@@ -97,6 +97,16 @@ All notable changes, per release.
   ones) and `geometry` (a `TGeoManager`'s volumes and nodes, through
   references), and the cookbook pages "Read a geometry" and "Read a class
   the file does not describe".
+- **`dcap://` files**, dCache's own protocol, with the new `dcap` feature
+  (off by default, no new dependency): `io::DcapSource` and `DcapOptions`,
+  and `File::open_url`. Written in Rust from the protocol, without
+  authentication: the door is asked to open the file, the pool it names is
+  read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
+  bounded, transient failures retried on a new session. Tested against a
+  test server written from the protocol, not yet against a real dCache.
+  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
+  and `dcache://` are refused, each saying what to use instead. The
+  command line reads `dcap://` too.
 
 ### Changed
 

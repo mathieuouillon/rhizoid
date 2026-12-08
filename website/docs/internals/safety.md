@@ -42,6 +42,7 @@ file's size does not justify.
 | A free gap | at least its 4-byte marker; gaps that touch are one step | `check`, recovery |
 | A read whose size the file gives | the file's length, checked before the source is asked | every record |
 | XRootD control answers | 256 KiB; waits: 10, of 60 s at most | XRootD client |
+| dcap answers | door lines: 4096 bytes, 64 while one answer is awaited; pool replies: 128 KiB; data blocks: what is left of the request | dcap client |
 | Directories listed by `rhizoid ls -r` | 256 deep, none twice in a path | command |
 
 Every number is far above what ROOT writes. Meeting one gives `LimitExceeded` (or
