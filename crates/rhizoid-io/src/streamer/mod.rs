@@ -30,8 +30,8 @@ pub(crate) use decode::{
 pub(crate) use encode::{Encoder, REFERENCE, Used};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};
 pub(crate) use info::{
-    Compare, Fallback, Said, Scalar, StreamerSet, append_to_list, decode_list, decode_rules,
-    encode_list, read_with, where_they_differ,
+    Fallback, Said, Scalar, StreamerSet, append_to_list, decode_list, decode_rules, encode_list,
+    read_with, where_they_differ,
 };
 pub(crate) use stack::deeper;
 #[cfg(all(test, not(target_arch = "wasm32")))]

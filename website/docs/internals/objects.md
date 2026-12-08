@@ -129,10 +129,12 @@ says its own; otherwise they are refused, and are written to separate files.
 
 Before anything is written, its descriptions are compared with each other and with those
 that readers will use for that version: the first in the file, then those of this session.
-The comparison is of what is **stored**: members in order, their kinds, array lengths and
-counters, and types by meaning (`long` and `Long64_t`, `list` and `vector`), since checksums
-cover the spelling. A base is compared by name only, as its part of an object says its own
-version.
+The comparison is the one reading makes, of what is **stored**: members in order, their
+kinds, array lengths, and types by meaning (`long` and `Long64_t`, `list` and `vector`, an
+enum of any name), since checksums cover the spelling; not their names, which are not
+stored. A base is compared by name only, as its part of an object says its own version. So
+descriptions that differ only so are one layout, written beside each other, and read with
+the first.
 
 That is not true of a collection stored *member-wise*, which says a base's version nowhere.
 `merge` and `copy_from`, which copy bytes they have not looked into, therefore require equal

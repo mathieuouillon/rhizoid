@@ -362,3 +362,50 @@ fn objects_that_do_not_say_their_layout_are_not_written_beside_others() {
     );
     std::fs::remove_file(&path).ok();
 }
+
+/// A `Track` of layout one, its members named otherwise.
+#[cfg(feature = "derive")]
+#[derive(rhizoid_io::Root)]
+#[root(class = "Track", version = 1)]
+struct Renamed {
+    #[root(rename = "fNumber")]
+    number: i32,
+    #[root(rename = "fMomentum")]
+    momentum: f32,
+}
+
+/// Descriptions of the same bytes are one layout when writing, as when
+/// reading: a `Track` whose members are named otherwise is written beside
+/// one of layout one, and both read with the first description.
+#[cfg(feature = "derive")]
+#[test]
+fn members_named_otherwise_are_one_layout_when_writing() {
+    let file = File::open(data("root_layouts.root")).expect("open");
+    let path = temp("renamed");
+    rhizoid_io::create(&path, |f| {
+        f.put("track1", &file.get_dyn("track1")?)?;
+        f.put(
+            "renamed",
+            &Renamed {
+                number: 3,
+                momentum: 4.5,
+            },
+        )
+    })
+    .expect("one layout");
+    let back = File::open(&path).expect("open");
+    let mut ours = String::new();
+    line(
+        &mut ours,
+        "track1",
+        &back.get_dyn("track1").expect("track1"),
+    );
+    line(
+        &mut ours,
+        "renamed",
+        &back.get_dyn("renamed").expect("renamed"),
+    );
+    let first = root_lines(&["track1".to_owned()]);
+    assert_eq!(ours, format!("{first}renamed fId:int=3 fPt:float=4.5\n"));
+    std::fs::remove_file(&path).ok();
+}

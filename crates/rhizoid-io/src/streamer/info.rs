@@ -1146,15 +1146,6 @@ fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
             .all(|(a, b)| is_same_type(a, b, is_class))
 }
 
-/// How two descriptions are compared.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Compare {
-    /// Their members, by name: what a writer's objects are matched to.
-    Members,
-    /// The bytes of their objects alone: what a reader reads.
-    Bytes,
-}
-
 /// The description of one version of a class (`TStreamerInfo`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamerInfo {
@@ -1196,19 +1187,13 @@ impl StreamerInfo {
         self.class_name() == other.class_name() && self.class_version == other.class_version
     }
 
-    /// Whether objects of this version and of `other` are the same bytes:
-    /// the same members, of the same types, in the same order. `is_class`
+    /// Whether objects of this description and of `other` are the same
+    /// bytes: one layout, for reading and writing alike. Members may be
+    /// named otherwise, enums too, STL types spelled otherwise, and an
+    /// object member be `kObject` in one and `kAny` in the other. `is_class`
     /// says which names are of classes: the others may be of enums.
     pub(crate) fn is_laid_out_as(&self, other: &Self, is_class: &dyn Fn(&str) -> bool) -> bool {
-        self.first_difference(other, is_class, Compare::Members)
-            .is_none()
-    }
-
-    /// Whether objects of this description and of `other` are the same
-    /// bytes, whatever the members are named.
-    pub(crate) fn is_same_bytes(&self, other: &Self, is_class: &dyn Fn(&str) -> bool) -> bool {
-        self.first_difference(other, is_class, Compare::Bytes)
-            .is_none()
+        self.first_difference(other, is_class).is_none()
     }
 
     /// Where the layouts first differ: the member of each, if it has one.
@@ -1216,34 +1201,24 @@ impl StreamerInfo {
         &'a self,
         other: &'a Self,
         is_class: &dyn Fn(&str) -> bool,
-        compare: Compare,
     ) -> Option<(Option<&'a StreamerElement>, Option<&'a StreamerElement>)> {
         use ElementKind as Kind;
         let same = |a: &str, b: &str| is_same_type(a, b, is_class);
-        let bytes = compare == Compare::Bytes;
+        // Names are not stored: members are matched by place.
         let alike = |a: &StreamerElement, b: &StreamerElement| {
             let same_type = || same(&a.type_name, &b.type_name);
-            (bytes || a.name() == b.name())
-                && a.array_length.max(1) == b.array_length.max(1)
+            a.array_length.max(1) == b.array_length.max(1)
                 && match (&a.kind, &b.kind) {
                     // A base's part says its own version.
                     (Kind::Base { .. }, Kind::Base { .. }) => true,
-                    (Kind::Stl { .. }, Kind::Stl { .. }) => same_type(),
-                    // `kObject` and `kAny` stream an object alike.
-                    (Kind::Object | Kind::ObjectAny, Kind::Object | Kind::ObjectAny) if bytes => {
-                        same_type()
-                    }
+                    // `kObject` and `kAny` stream an object alike; a loop is
+                    // counted by a member that may be named otherwise.
+                    (Kind::Stl { .. }, Kind::Stl { .. })
+                    | (Kind::Object | Kind::ObjectAny, Kind::Object | Kind::ObjectAny)
+                    | (Kind::Loop { .. }, Kind::Loop { .. }) => same_type(),
                     // Counted by members named otherwise.
-                    (Kind::VarArray { scalar: x, .. }, Kind::VarArray { scalar: y, .. })
-                        if bytes =>
-                    {
-                        x == y
-                    }
-                    (Kind::Loop { .. }, Kind::Loop { .. }) if bytes => same_type(),
-                    (
-                        Kind::Object | Kind::ObjectAny | Kind::ObjectPointer | Kind::Loop { .. },
-                        kind,
-                    ) => a.kind == *kind && same_type(),
+                    (Kind::VarArray { scalar: x, .. }, Kind::VarArray { scalar: y, .. }) => x == y,
+                    (Kind::ObjectPointer, kind) => a.kind == *kind && same_type(),
                     (kind, other) => kind == other,
                 }
         };
@@ -1728,9 +1703,7 @@ fn cannot_tell_layout(
     said: Said,
     is_class: &dyn Fn(&str) -> bool,
 ) -> Error {
-    let (a, b) = first
-        .first_difference(other, is_class, Compare::Bytes)
-        .unwrap_or_default();
+    let (a, b) = first.first_difference(other, is_class).unwrap_or_default();
     Error::unsupported(format!(
         "class {} version {} is described with two layouts (checksums {:#010x} and {:#010x}), \
          {}, and {}, so rhizoid cannot tell which this object was written with: it is not \
@@ -1899,7 +1872,7 @@ impl StreamerSet {
                         self.infos.get(j).is_some_and(|other| {
                             other.class_version == info.class_version
                                 && other.checksum != info.checksum
-                                && !info.is_same_bytes(other, &is_class)
+                                && !info.is_laid_out_as(other, &is_class)
                         })
                     });
                     if let Some(slot) = out.get_mut(i) {
@@ -2034,9 +2007,8 @@ mod tests {
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
-    /// Two members are laid out alike only with the same kind and type: a
-    /// `kObject` member is neither a `kAny` one of the same class nor one
-    /// of another class.
+    /// Two object members are laid out alike when of the same class: a
+    /// `kObject` member as a `kAny` one, not as one of another class.
     #[test]
     fn members_are_alike_by_kind_and_type() {
         let info =
@@ -2046,7 +2018,7 @@ mod tests {
         let any = info(StreamerElement::new_object("fX", "Hit", 8, false));
         let other = info(StreamerElement::new_object("fX", "Other", 8, true));
         assert!(object.is_laid_out_as(&object, &is_class));
-        assert!(!object.is_laid_out_as(&any, &is_class));
+        assert!(object.is_laid_out_as(&any, &is_class));
         assert!(!object.is_laid_out_as(&other, &is_class));
     }
 
