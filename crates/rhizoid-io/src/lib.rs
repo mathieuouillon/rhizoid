@@ -104,7 +104,11 @@
 //! - `xrootd-tls`: XRootD over TLS (`roots://`, and servers that require
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
-//!   GSI and Kerberos are `Unsupported`.
+//! - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy, the server's
+//!   certificate checked against the grid's authorities, in pure Rust:
+//!   `io::XrootdOptions::x509_proxy`, `io::XrootdOptions::x509_cert_dir`,
+//!   `io::XrootdOptions::from_env`. RSA proxies; no delegation or signed
+//!   requests; Kerberos is `Unsupported`. See the remote-files guide.
 //! - `dcap`: files over dCache's own protocol (`dcap://`) —
 //!   `File::open_url`, `io::DcapSource`, `io::DcapOptions`: the protocol in
 //!   pure Rust over TCP, no new dependency, without authentication.

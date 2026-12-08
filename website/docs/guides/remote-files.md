@@ -88,8 +88,8 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 - Redirections (EOS managers send clients to storage nodes) and waits are
   followed.
 - Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
-- Anonymous and `unix` logins. GSI and Kerberos are refused with an `Unsupported`
-  error.
+- Anonymous and `unix` logins; bearer tokens with `xrootd-tls` and GSI with
+  `xrootd-gsi` (below). Kerberos is refused with an `Unsupported` error.
 
 ### TLS and tokens
 
@@ -109,30 +109,113 @@ let file = rhizoid_io::File::from_source(source)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Without `token`, the token is looked for where XRootD's own client looks: the
-`BEARER_TOKEN` variable, the file `BEARER_TOKEN_FILE` names, then `bt_u<uid>` in
-`XDG_RUNTIME_DIR` and in `/tmp`. A token file that others can read is refused.
+`XrootdOptions::default()` reads nothing of the environment. To find the
+credentials where XRootD's own client looks, start from
+`XrootdOptions::from_env()`, which looks once, when it is called, and keeps what
+it finds in the options (the `rhizoid` command does this):
+
+| | Looked for in, in order |
+|---|---|
+| The bearer token | `BEARER_TOKEN`; the file `BEARER_TOKEN_FILE` names; `bt_u<uid>` in `XDG_RUNTIME_DIR`, then in `/tmp` |
+| The grid's authorities | `XrdSecGSICADIR`; `X509_CERT_DIR`; `/etc/grid-security/certificates` if it is there |
+| A bundle of authorities for TLS | `X509_CERT_FILE` |
+| The X.509 proxy (GSI) | `XrdSecGSIUSERPROXY`; `X509_USER_PROXY`; `/tmp/x509up_u<uid>` if it is there |
+
+`<uid>` is the user's effective id (on Unix). A file or directory that a variable
+names must be there, or `from_env` is an error (`NotFound`); a default place may
+be empty. A token or proxy file must be the user's own, a file, and readable by no
+one else, or it is refused (`PermissionDenied`); so is a link at
+`/tmp/x509up_u<uid>`.
 
 Certificates are checked with the operating system's trusted roots. Grid sites are
-often signed by authorities it does not know (IGTF). As XRootD's own client does,
-a `roots://` URL then trusts what `X509_CERT_FILE` (a bundle) or `X509_CERT_DIR` (a
-directory such as `/etc/grid-security/certificates`) names, when either is set. To
-say it in the program:
+often signed by authorities it does not know (IGTF). The grid's directory of
+authorities (`XrootdOptions::x509_cert_dir`, such as
+`/etc/grid-security/certificates`) is then trusted instead, with its revocation
+lists (`<hash>.r0`): a revoked or out-of-date one fails the connection. A list of
+version 1 (without extensions) cannot be read for TLS, and is an error; the
+grid's are of version 2. `XrootdOptions::tls` comes before the directory, for
+TLS only:
 
 | | Trusts |
 |---|---|
 | `TlsConfig::platform()` | the operating system's roots |
 | `TlsConfig::from_pem(bytes)`, `from_pem_file(path)` | the certificates of a PEM bundle, and no other |
-| `TlsConfig::from_ca_dir(dir)` | the `*.pem` and `*.0`–`*.9` files of a directory |
-| `TlsConfig::from_env()` | what the variables name, else the operating system's: the default |
 | `TlsConfig::new(config)` | whatever your `rustls::ClientConfig` does |
-
-Give it with `XrootdOptions::tls`. Revocation lists (`*.r0`) are not read.
 
 An XRootD server may send its own certificate and none of the chain above it, as
 `eospublic.cern.ch` does: then the intermediate authority must be among those
 trusted, with the root. A grid certificate directory holds both. A
 certificate that does not check is an error, and nothing is sent.
+
+### GSI (X.509 proxies)
+
+With the `xrootd-gsi` feature, a server that asks for GSI (`XrdSecgsi`, the grid's
+X.509 login) is logged in to with your proxy, in pure Rust (RustCrypto; no OpenSSL,
+no Globus):
+
+```rust,no_run
+use rhizoid_io::io::{XrootdOptions, XrootdSource};
+
+# #[cfg(feature = "xrootd-gsi")] {
+// voms-proxy-init --voms cms   (or grid-proxy-init) made the proxy.
+let options = XrootdOptions::default()
+    .x509_proxy("/tmp/x509up_u1000")
+    .x509_cert_dir("/etc/grid-security/certificates");
+let source = XrootdSource::with("root://storage.example.org//store/run.root", options)?;
+let file = rhizoid_io::File::from_source(source)?;
+# let _ = file;
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`XrootdOptions::from_env()` finds both where XRootD's client does (above).
+
+- The login is chosen in a fixed order, whatever order the server lists its
+  protocols in: a bearer token (`ztn`) when one is given and offered, then `gsi`
+  when a proxy is given and offered, then `unix`. XRootD's own client follows the
+  server's order. A server that takes none of these is an `Unsupported` error
+  that says what to give.
+- A proxy given with no directory of authorities, or one that cannot be used
+  (expired, readable by others, not a proxy), is an error: the login does not
+  fall back to `unix` then.
+- The proxy is a PEM file of certificates (the proxy, then the user's certificate)
+  and an unencrypted RSA key, as `voms-proxy-init` writes it. Its first
+  certificate must be a proxy (RFC 3820, or the older `CN=proxy` form), issued
+  by the user's certificate that follows it, each checked by its signature. A
+  certificate and key that are not a proxy (`~/.globus/usercert.pem`) are not
+  used: make a proxy from them first.
+- The server's certificate is checked before the proxy's chain or any signature
+  is sent (the first message holds the authority's hash and a random tag only).
+  It must be valid now; name the host connected to (its alternative names, names
+  or addresses, or else XRootD's common name `host/<name>`); allow `serverAuth`
+  and signing when it says what its key is for; have no critical extension not
+  understood here; and be issued, through authorities of the directory (found by
+  their OpenSSL hash, `<hash>.0`, `.1`...), by a root of it. Each authority must
+  be valid now and allowed to sign certificates (its key usage and path length).
+  Signatures are RSA with SHA-256, SHA-384 or SHA-512 (not SHA-1), keys at least
+  2048 bits; a root's signature of itself does not count.
+- Each authority's revocation lists (`<hash>.r0`, `.r1`...) are read when there
+  are some: one signed by the authority, allowed to sign lists, up to date and
+  complete must not revoke the certificate below it. An out-of-date list is an
+  error that says to run `fetch-crl`; a delta list is refused.
+- A certificate that does not check is a `PermissionDenied` error; there is no
+  option to skip the check.
+- The server's Diffie-Hellman value and its signature of the client's random tag
+  are checked with its key; the session key that encrypts the proxy's chain is
+  AES-128. Servers older than GSI version 10400 (XRootD 4.6), which do not sign
+  their Diffie-Hellman value, and groups under 2048 bits are refused.
+- GSI authenticates the login only. Without `roots://` the data is not
+  encrypted, and someone in the path can change it, or strip `gsi` from the
+  server's offer so that another login is used. Use `roots://` (feature
+  `xrootd-tls`) when that matters.
+- Not supported: certificates and keys that are not a proxy; delegating the
+  proxy to the server (a server that asks for it is an `Unsupported` error);
+  signed requests (`kXR_sigver`: a server that requires them, `sec.level`,
+  refuses with an error of its own); keys other than RSA; Kerberos (`krb5`).
+- Tested against a mock server written from XRootD's sources, against an
+  exchange recorded between XRootD 6.2.1's own client and server, and once
+  against an XRootD 6.2.1 server (reads by gsi alone). Not yet against EOS or
+  dCache.
 
 ## dCache (`dcap://`)
 

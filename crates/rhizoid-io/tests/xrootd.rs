@@ -2,7 +2,7 @@
 //! with `async`, `AsyncXrootdSource`) as it does locally, against a test
 //! server that speaks the XRootD protocol (`support/xrootd_server.rs`):
 //! vector reads, responses in parts, a manager's redirect with a token,
-//! `unix` authentication, waits and asynchronous answers, transient
+//! `unix` and GSI authentication, waits and asynchronous answers, transient
 //! faults retried on a new connection, and what is refused (other
 //! authentication, TLS, missing files, directories, a file that changed).
 //!
@@ -260,14 +260,64 @@ fn logins_authenticate_with_unix_or_refuse() {
         ["reader", "rhizoid"]
     );
     *server.behaviour.auth.lock().expect("auth") = Auth::GsiOnly;
+    // What is supported, and what to do for ztn and gsi, by the features.
+    let supported = match (cfg!(feature = "xrootd-tls"), cfg!(feature = "xrootd-gsi")) {
+        (true, true) => "unix, ztn and gsi are",
+        (true, false) => "unix and ztn are",
+        (false, true) => "unix and gsi are",
+        (false, false) => "unix is",
+    };
+    let ztn = if cfg!(feature = "xrootd-tls") {
+        "no bearer token was given for ztn: name it with XrootdOptions::token, or start from \
+         XrootdOptions::from_env()"
+    } else {
+        "ztn (bearer tokens) needs rhizoid-io's `xrootd-tls` feature"
+    };
+    let gsi = if cfg!(feature = "xrootd-gsi") {
+        "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy, or start \
+         from XrootdOptions::from_env() (make one with voms-proxy-init or grid-proxy-init)"
+    } else {
+        "gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature"
+    };
+    // No proxy given (or the feature missing): said so.
     let e = XrootdSource::with(&url, fast()).expect_err("gsi");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
-    assert!(e.to_string().contains("gsi"), "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "127.0.0.1:{} requires authentication by gsi; {supported} supported; {gsi}",
+            server.port()
+        )
+    );
+    // With it, a proxy named that is not there (named, so that this
+    // machine's own proxy is not looked for).
+    #[cfg(feature = "xrootd-gsi")]
+    {
+        let missing = std::env::temp_dir().join("rhizoid-no-such-proxy");
+        let e = XrootdSource::with(&url, fast().x509_proxy(&missing)).expect_err("gsi");
+        assert_eq!(e.kind(), ErrorKind::NotFound);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to 127.0.0.1:{}: the proxy {} (XrootdOptions::x509_proxy) does not \
+                 exist: make one with voms-proxy-init or grid-proxy-init",
+                server.port(),
+                missing.display()
+            )
+        );
+    }
     // A token, where none is to be had (and TLS is not built in).
     *server.behaviour.auth.lock().expect("auth") = Auth::Ztn;
     let e = XrootdSource::with(&url, fast().token("")).expect_err("ztn");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
-    assert!(e.to_string().contains("ztn"), "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "127.0.0.1:{} requires authentication by gsi, ztn; {supported} supported; {ztn}; \
+             {gsi}",
+            server.port()
+        )
+    );
     *server.behaviour.auth.lock().expect("auth") = Auth::None;
     // TLS, without the feature for it: refused, and said so.
     #[cfg(not(feature = "xrootd-tls"))]
@@ -275,7 +325,13 @@ fn logins_authenticate_with_unix_or_refuse() {
         server.behaviour.tls_required.store(true, Ordering::Relaxed);
         let e = XrootdSource::with(&url, fast()).expect_err("tls");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
-        assert!(e.to_string().contains("xrootd-tls"), "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "127.0.0.1:{} requires TLS, which needs rhizoid-io's `xrootd-tls` feature",
+                server.port()
+            )
+        );
         let e = XrootdSource::new(&url.replace("root://", "roots://")).expect_err("roots");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
     }
@@ -426,7 +482,27 @@ mod tls {
         assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
         let e = XrootdSource::with(&url, options.token("")).expect_err("none");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
-        assert!(e.to_string().contains("no bearer token"), "{e}");
+        let supported = if cfg!(feature = "xrootd-gsi") {
+            "unix, ztn and gsi are"
+        } else {
+            "unix and ztn are"
+        };
+        let gsi = if cfg!(feature = "xrootd-gsi") {
+            "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy, or \
+             start from XrootdOptions::from_env() (make one with voms-proxy-init or \
+             grid-proxy-init)"
+        } else {
+            "gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature"
+        };
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "127.0.0.1:{} requires authentication by gsi, ztn; {supported} supported; no \
+                 bearer token was given for ztn: name it with XrootdOptions::token, or start \
+                 from XrootdOptions::from_env(); {gsi}",
+                server.port()
+            )
+        );
     }
 
     #[cfg(feature = "async")]
@@ -459,8 +535,9 @@ mod tls {
         assert_eq!(*server.behaviour.tokens.lock().expect("tokens"), [TOKEN]);
     }
 
-    /// Authorities given as PEM, as a bundle file and as a directory of
-    /// certificates: the server signed by one is trusted, another is not.
+    /// Authorities given as PEM, as a bundle file and as the grid's
+    /// directory (`x509_cert_dir`): the server signed by one is trusted,
+    /// another is not.
     #[test]
     fn authorities_are_read_from_pem_files_and_directories() {
         let server = server();
@@ -478,7 +555,6 @@ mod tls {
         std::fs::write(good.join("5fca1cb1.0"), &pem).expect("ca");
         std::fs::write(good.join("other.pem"), &other).expect("another ca");
         std::fs::write(good.join("5fca1cb1.signing_policy"), "access_id_CA").expect("policy");
-        std::fs::write(good.join("5fca1cb1.r0"), "not a certificate").expect("crl");
         std::fs::write(good.join("broken.pem"), "-----BEGIN CERTIFICATE-----\n!!\n").expect("junk");
         std::fs::write(bad.join("other.pem"), &other).expect("another ca");
         std::fs::write(empty.join("notes.txt"), &pem).expect("not a certificate file");
@@ -488,35 +564,380 @@ mod tls {
         let name = "uproot_trees.root";
         let url = server.url(name).replace("root://", "roots://");
         let local = fingerprint(&File::open(data(name)).expect("local"));
-        for config in [
-            TlsConfig::from_pem(pem.as_bytes()).expect("pem"),
-            TlsConfig::from_pem_file(&bundle).expect("bundle"),
-            TlsConfig::from_ca_dir(&good).expect("directory"),
+        for options in [
+            fast().tls(TlsConfig::from_pem(pem.as_bytes()).expect("pem")),
+            fast().tls(TlsConfig::from_pem_file(&bundle).expect("bundle")),
+            fast().x509_cert_dir(&good),
+            // `tls` comes before the grid's directory.
+            fast()
+                .x509_cert_dir(&bad)
+                .tls(TlsConfig::from_pem(pem.as_bytes()).expect("pem")),
         ] {
-            let src = XrootdSource::with(&url, fast().tls(config)).expect("trusted");
+            let src = XrootdSource::with(&url, options).expect("trusted");
             assert_eq!(fingerprint(&open(src)), local);
         }
-        for config in [
-            TlsConfig::from_pem(other.as_bytes()).expect("pem"),
-            TlsConfig::from_ca_dir(&bad).expect("directory"),
+        for options in [
+            fast().tls(TlsConfig::from_pem(other.as_bytes()).expect("pem")),
+            fast().x509_cert_dir(&bad),
         ] {
-            let err = XrootdSource::with(&url, fast().tls(config)).expect_err("not trusted");
+            let err = XrootdSource::with(&url, options).expect_err("not trusted");
             assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
         }
+        let err = XrootdSource::with(&url, fast().x509_cert_dir(&empty)).expect_err("empty");
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "no certificate in the directory of trusted authorities {}: install the grid's \
+                 (IGTF) there, or name another with XrootdOptions::x509_cert_dir",
+                empty.display()
+            )
+        );
+        // A revocation list that cannot be read is an error, not one less.
+        std::fs::write(good.join("5fca1cb1.r0"), "-----BEGIN X509 CRL-----\n!!\n").expect("crl");
+        let err = XrootdSource::with(&url, fast().x509_cert_dir(&good)).expect_err("crl");
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the revocation list {} is not PEM that can be read: update it (fetch-crl), or \
+                 remove it",
+                good.join("5fca1cb1.r0").display()
+            )
+        );
+        // A list of version 1 (no extensions), which webpki does not read,
+        // where GSI does.
+        std::fs::copy(data("gsi/checks/crl-none.pem"), good.join("5fca1cb1.r0")).expect("crl");
+        let err = XrootdSource::with(&url, fast().x509_cert_dir(&good)).expect_err("v1");
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the authorities of {} cannot be used for TLS: provided CRL could not be \
+                 parsed: ParseError (a revocation list of version 1, without extensions, is not \
+                 read for TLS): update them (fetch-crl), or give TLS its own with \
+                 XrootdOptions::tls",
+                good.display()
+            )
+        );
 
         // Nothing to trust is an error, not a configuration that trusts
         // nothing.
         for err in [
             TlsConfig::from_pem(b"no certificate here").expect_err("no PEM"),
-            TlsConfig::from_ca_dir(&empty).expect_err("no certificate file"),
             TlsConfig::from_pem(b"-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----\n")
                 .expect_err("not base64"),
         ] {
             assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
         }
         assert!(TlsConfig::from_pem_file(dir.join("missing.pem")).is_err());
-        assert!(TlsConfig::from_ca_dir(dir.join("missing")).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// Logins by GSI (feature `xrootd-gsi`), against the server side of
+/// `support/gsi_server.rs`: an X.509 proxy, the server's certificate
+/// checked against a directory of authorities.
+#[cfg(feature = "xrootd-gsi")]
+mod gsi {
+    use std::sync::Arc;
+
+    use support::gsi_server::{Fault, Pki, ServerCert};
+
+    use super::*;
+
+    fn gsi_server(pki: &Pki) -> Server {
+        let server = server();
+        *server.behaviour.auth.lock().expect("auth") = Auth::Gsi;
+        *server.behaviour.gsi.lock().expect("gsi") = Some(Arc::clone(&pki.server));
+        server
+    }
+
+    fn options(pki: &Pki) -> XrootdOptions {
+        fast()
+            .x509_proxy(&pki.proxy)
+            .x509_cert_dir(&pki.authorities)
+    }
+
+    #[test]
+    fn files_read_after_a_gsi_login() {
+        for (name, cert, version, padded, host) in [
+            ("cn", ServerCert::CommonName, 10_700, true, "127.0.0.1"),
+            ("san", ServerCert::AltName, 10_700, true, "localhost"),
+            ("sub", ServerCert::Intermediate, 10_700, true, "127.0.0.1"),
+            // Before 10700, random tags are signed as they are.
+            ("old", ServerCert::CommonName, 10_400, true, "127.0.0.1"),
+            // Secrets without their leading zeros.
+            ("nopad", ServerCert::CommonName, 10_700, false, "127.0.0.1"),
+        ] {
+            let pki = Pki::with(name, cert, false, version, Fault::None, padded);
+            let server = gsi_server(&pki);
+            let file = "uproot_hists.root";
+            let url = format!("root://{host}:{}//{file}", server.port());
+            let src = XrootdSource::with(&url, options(&pki)).expect("gsi");
+            let local = File::open(data(file)).expect("local");
+            assert_eq!(fingerprint(&open(src)), fingerprint(&local), "{name}");
+            assert_eq!(
+                *server.behaviour.gsi_users.lock().expect("users"),
+                [pki.user.as_str()],
+                "{name}"
+            );
+            // The buckets sent: the request, its main buffer, the
+            // certificate, its main buffer. The outer ones are in the
+            // order `xrdfs` 6.2.1 sends them (see the recorded exchange).
+            assert_eq!(
+                *pki.server.received.lock().expect("received"),
+                [
+                    (1000, vec![3000, 3014, 3023, 3019, 3001]),
+                    (1000, vec![3006]),
+                    (1001, vec![3000, 3001, 3025, 3026, 3005, 3004]),
+                    (1001, vec![3007, 3022, 3006]),
+                ],
+                "{name}"
+            );
+        }
+    }
+
+    /// The error of logging in with `pki`'s credentials to a server that
+    /// has them.
+    fn refused(pki: &Pki) -> (std::io::Error, String) {
+        let server = gsi_server(pki);
+        let url = server.url("uproot_hists.root");
+        let e = XrootdSource::with(&url, options(pki)).expect_err("refused");
+        assert!(
+            server.behaviour.gsi_users.lock().expect("users").is_empty(),
+            "logged in"
+        );
+        (e, format!("GSI login to 127.0.0.1:{}", server.port()))
+    }
+
+    #[test]
+    fn servers_that_cannot_be_trusted_are_refused() {
+        let pki = Pki::new("untrusted", ServerCert::Untrusted, false);
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the signature of C=CH, O=rhizoid tests, CN=xrootd/127.0.0.1 does not \
+                 check with the key of C=CH, O=rhizoid tests, CN=rhizoid test CA in {}",
+                pki.authorities.display()
+            )
+        );
+
+        let pki = Pki::new("other-host", ServerCert::OtherHost, false);
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the server's certificate (C=CH, O=rhizoid tests, \
+                 CN=xrootd/eos.example.org) is not for 127.0.0.1: it names eos.example.org; \
+                 open the file by a name the certificate holds"
+            )
+        );
+
+        let pki = Pki::new("expired", ServerCert::Expired, false);
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the server's certificate (C=CH, O=rhizoid tests, CN=xrootd/127.0.0.1) \
+                 expired on 2020-01-01T00:00:00Z: check this computer's clock, or tell the \
+                 server's administrators"
+            )
+        );
+
+        // A server that signs with a key that is not its certificate's.
+        let pki = Pki::with(
+            "wrong-key",
+            ServerCert::CommonName,
+            false,
+            10_700,
+            Fault::WrongKey,
+            true,
+        );
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!("{at}: the server's Diffie-Hellman value is not signed by the server's key")
+        );
+
+        // A "tag" of the server's choosing is not signed.
+        let pki = Pki::with(
+            "long-tag",
+            ServerCert::CommonName,
+            false,
+            10_700,
+            Fault::LongTag,
+            true,
+        );
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!("{at}: the server's random tag is not 8 characters of [a-zA-Z0-9./]")
+        );
+
+        // An authority's directory that is not there.
+        let pki = Pki::new("no-dir", ServerCert::CommonName, false);
+        std::fs::remove_dir_all(&pki.authorities).expect("remove");
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the directory of trusted authorities {} (XrootdOptions::x509_cert_dir) \
+                 does not exist: name one that is there",
+                pki.authorities.display()
+            )
+        );
+    }
+
+    #[test]
+    fn proxies_that_cannot_be_used_are_refused() {
+        let pki = Pki::new("proxy-expired", ServerCert::CommonName, true);
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the proxy {}: its certificate (C=CH, O=rhizoid tests, CN=Test User, \
+                 CN=1234567890) expired on 2020-01-01T00:00:00Z: renew it with voms-proxy-init \
+                 or grid-proxy-init",
+                pki.proxy.display()
+            )
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let pki = Pki::new("proxy-open", ServerCert::CommonName, false);
+            std::fs::set_permissions(&pki.proxy, std::fs::Permissions::from_mode(0o644))
+                .expect("chmod");
+            let (e, at) = refused(&pki);
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "{at}: the proxy {} can be read by others: it is not used (chmod 600 it)",
+                    pki.proxy.display()
+                )
+            );
+        }
+
+        // A file with the user's certificate only.
+        let pki = Pki::new("proxy-alone", ServerCert::CommonName, false);
+        let text = std::fs::read_to_string(&pki.proxy).expect("read");
+        let end = text.rfind("-----BEGIN CERTIFICATE-----").expect("user's");
+        support::gsi_server::write_private(&pki.proxy, &text.as_bytes()[..end]);
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the proxy {}: the file holds the proxy without the user's certificate, \
+                 which issued it: make a new proxy with voms-proxy-init or grid-proxy-init",
+                pki.proxy.display()
+            )
+        );
+
+        // A proxy named and not there.
+        let pki = Pki::new("proxy-missing", ServerCert::CommonName, false);
+        std::fs::remove_file(&pki.proxy).expect("remove");
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the proxy {} (XrootdOptions::x509_proxy) does not exist: make one with \
+                 voms-proxy-init or grid-proxy-init",
+                pki.proxy.display()
+            )
+        );
+    }
+
+    /// Through `File::open_url`, the kinds stay: a proxy that is not
+    /// there, a server that is not trusted.
+    #[test]
+    fn open_url_keeps_the_kinds_of_gsi_errors() {
+        let pki = Pki::new("open-url", ServerCert::Untrusted, false);
+        let server = gsi_server(&pki);
+        let url = server.url("uproot_hists.root");
+        let open = |options: XrootdOptions| {
+            rhizoid_io::ReadOptions::new()
+                .xrootd(options)
+                .open_url(&url)
+                .expect_err("refused")
+                .kind()
+        };
+        assert_eq!(open(options(&pki)), rhizoid_io::ErrorKind::PermissionDenied);
+        let missing = pki.dir.join("no-such-proxy");
+        assert_eq!(
+            open(options(&pki).x509_proxy(missing)),
+            rhizoid_io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn server_certificates_are_checked_up_to_a_root() {
+        let server = "C=CH, O=rhizoid tests, CN=xrootd/127.0.0.1";
+        let sub = "C=CH, O=rhizoid tests, CN=rhizoid test sub CA";
+        let root = "C=CH, O=rhizoid tests, CN=rhizoid test CA";
+        for (name, cert, expected) in [
+            (
+                "san-other",
+                ServerCert::AltNameOtherHost,
+                format!(
+                    "the server's certificate ({server}) is not for 127.0.0.1: it names \
+                     eos.example.org; open the file by a name the certificate holds"
+                ),
+            ),
+            (
+                "authority",
+                ServerCert::Authority,
+                format!("the server's certificate ({server}) is an authority's, not a host's"),
+            ),
+            (
+                "not-ca",
+                ServerCert::IssuerNotCa,
+                format!("{sub} in {{dir}} is not a certificate authority"),
+            ),
+            (
+                "no-cert-sign",
+                ServerCert::IssuerNoCertSign,
+                format!("{sub} in {{dir}} may not sign certificates (its key usage)"),
+            ),
+            (
+                "path-len",
+                ServerCert::PathTooLong,
+                format!(
+                    "{root} in {{dir}} allows fewer authorities below it than the chain of \
+                     {server} has"
+                ),
+            ),
+            (
+                "revoked",
+                ServerCert::Revoked,
+                format!(
+                    "the certificate of {server} is revoked (the revocation list \
+                     {{list}}): it is not trusted"
+                ),
+            ),
+        ] {
+            let pki = Pki::new(name, cert, false);
+            let (e, at) = refused(&pki);
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{name}: {e}");
+            let expected = expected
+                .replace("{dir}", &pki.authorities.display().to_string())
+                .replace(
+                    "{list}",
+                    &pki.authorities.join("601068e3.r0").display().to_string(),
+                );
+            assert_eq!(e.to_string(), format!("{at}: {expected}"), "{name}");
+        }
     }
 }
 
@@ -949,6 +1370,39 @@ fn a_real_server_serves_every_fixture() {
     assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
     let e = XrootdSource::new(&base).expect_err("a directory");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+}
+
+/// A real xrootd server that only takes gsi (`RHIZOID_GSI_SERVER` names a
+/// directory of it holding the fixtures): the proxy and the authorities are
+/// found as the CLI finds them, by `XrootdOptions::from_env`
+/// (`X509_USER_PROXY`, `X509_CERT_DIR`), and every fixture reads as locally.
+#[cfg(feature = "xrootd-gsi")]
+#[test]
+fn a_real_gsi_server_serves_every_fixture() {
+    let Some(base) = std::env::var("RHIZOID_GSI_SERVER").ok() else {
+        return;
+    };
+    let base = base.trim_end_matches('/');
+    let options = XrootdOptions::from_env().expect("the grid's credentials");
+    for name in REAL_FIXTURES {
+        let url = format!("{base}/{name}");
+        if std::fs::metadata(data(name)).is_err() {
+            continue;
+        }
+        let src = XrootdSource::with(&url, options.clone()).expect("a gsi login");
+        let bytes = std::fs::read(data(name)).expect("fixture");
+        let len = u64::try_from(bytes.len()).expect("len");
+        assert_eq!(
+            &src.read_at(at(0..len)).expect("all")[..],
+            &bytes[..],
+            "{name}"
+        );
+        assert_eq!(
+            fingerprint(&open(src)),
+            fingerprint(&File::open(data(name)).expect("local")),
+            "{name}"
+        );
+    }
 }
 
 /// A public file from CERN Open Data (CMS `NanoAOD`, 19 MB), opened through

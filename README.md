@@ -74,7 +74,8 @@ unreleased. The command line:
 cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizoid-cli
 ```
 
-Features of `rhizoid-io`, all pure Rust but `zstd-c`:
+Features of `rhizoid-io`, all pure Rust but `zstd-c` and `xrootd-tls` (rustls
+with aws-lc-rs, which is C and assembly):
 
 | Feature | Adds |
 |---|---|
@@ -82,6 +83,7 @@ Features of `rhizoid-io`, all pure Rust but `zstd-c`:
 | `http` | files over HTTP(S) |
 | `xrootd` | files over XRootD (`root://`): redirects, vector reads |
 | `xrootd-tls` | XRootD over TLS (`roots://`) and token logins |
+| `xrootd-gsi` | XRootD logins by GSI, with an X.509 proxy |
 | `dcap` | files over dCache's own protocol (`dcap://`), without authentication |
 | `async` | `File::open_async` and streams of batches; builds for WASM |
 | `rayon` | batches read, and baskets and pages (de)compressed, in parallel |

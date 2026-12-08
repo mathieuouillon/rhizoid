@@ -325,7 +325,7 @@ fn directories_that_are_not_there_say_so() {
     let inside = absent.join("root_paths_baskets.root");
     let tree = tree_naming(&dir.0.join("trees/t.root"), inside.to_str().expect("utf-8"));
     let e = read_x(options(), &tree).expect_err("not there");
-    assert_eq!(e.kind(), ErrorKind::Io, "{e}");
+    assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
     assert!(
         e.to_string()
             .starts_with(&format!("cannot open `{}`: ", inside.display())),

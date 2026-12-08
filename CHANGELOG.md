@@ -6,6 +6,22 @@ All notable changes, per release.
 
 ### Breaking
 
+- **The library reads no environment for XRootD.** `XrootdOptions::default()`
+  has no token, no proxy and trusts the operating system's roots;
+  `XrootdOptions::from_env()` looks, once, where XRootD's own client does
+  (`BEARER_TOKEN`, `BEARER_TOKEN_FILE`, `bt_u<uid>`; `XrdSecGSICADIR`,
+  `X509_CERT_DIR`, `/etc/grid-security/certificates`; `X509_CERT_FILE`;
+  `XrdSecGSIUSERPROXY`, `X509_USER_PROXY`, `/tmp/x509up_u<uid>`) and keeps
+  what it finds in the options. The `rhizoid` command starts from it.
+  `TlsConfig::from_env` and `TlsConfig::from_ca_dir` are gone: the grid's
+  directory is `XrootdOptions::x509_cert_dir`, trusted by TLS (with its
+  revocation lists) unless `XrootdOptions::tls` is given, and by GSI.
+- **Errors keep their kind through `File`.** An `io::Error` of kind
+  `NotFound`, `PermissionDenied`, `Unsupported` or `InvalidInput` (a source
+  that is not there, credentials or a server refused, a login not supported)
+  is now an `Error` of the same kind, where it was `Io`.
+  `ErrorKind::PermissionDenied` is new.
+
 - **A writer dropped before `finish` writes nothing.** A `TreeWriter`,
   `RNTupleWriter` or `ColumnWriter` dropped unfinished was finished when the
   file closed, out of sight. Now the file's `finish` fails (`InvalidInput`),
@@ -31,6 +47,20 @@ All notable changes, per release.
 
 ### Added
 
+- **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
+  RustCrypto): a server that asks for GSI is logged in to with the X.509
+  proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
+  proxy must be one (RFC 3820 or the older form), the user's own and
+  readable by no one else. The server's certificate is checked first
+  against the grid's authorities (`XrootdOptions::x509_cert_dir`), with
+  their revocation lists, and must name the host: SHA-2 signatures, RSA keys
+  of 2048 bits or more, no critical extension not understood. Logins go in
+  the order token, gsi, unix, whatever the server's. Not supported:
+  certificates that are not proxies, delegation of the proxy, signed
+  requests, keys other than RSA, servers older than GSI version 10400
+  (XRootD 4.6), Kerberos. GSI does not protect the data: use `roots://`.
+  Tested against a mock server, an exchange recorded with XRootD 6.2.1, and
+  once against an XRootD 6.2.1 server; not yet against EOS or dCache.
 - **`DynObject::layout_checksum`**: the checksum of the layout an object
   was read with, when its file describes its class with two layouts at its
   version; it is written with that layout again.

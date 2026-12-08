@@ -97,6 +97,13 @@ pub fn xrootd_responses(data: &[u8]) {
     crate::io::xrootd::fuzz_stream(data);
 }
 
+/// The GSI client's checks of a server's answers: certificates, chains,
+/// signatures, Diffie-Hellman values, buffers.
+#[cfg(all(feature = "xrootd-gsi", not(target_arch = "wasm32")))]
+pub fn gsi_answer(data: &[u8]) {
+    crate::io::xrootd_gsi::fuzz_answer(data);
+}
+
 /// The Zstandard match finder: the first byte picks the level, and the
 /// rest is compressed and read back.
 pub fn zstd_levels(data: &[u8]) {

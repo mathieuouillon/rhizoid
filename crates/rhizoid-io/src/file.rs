@@ -113,6 +113,8 @@ pub struct ReadOptions {
     strictness: Strictness,
     limits: ReadLimits,
     decoders: Arc<streamer::Decoders>,
+    #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+    xrootd: Option<crate::io::XrootdOptions>,
     basket_files: BasketFiles,
 }
 
@@ -204,11 +206,15 @@ impl ReadOptions {
                 .map(|file| file.located(url))
                 .context(Context::File(url.to_owned())),
             #[cfg(feature = "xrootd")]
-            "root" | "xroot" | "roots" | "xroots" => crate::io::XrootdSource::open(url)
-                .map_err(Error::from)
-                .and_then(|source| self.open_source(source))
-                .map(|file| file.located(url))
-                .context(Context::File(url.to_owned())),
+            "root" | "xroot" | "roots" | "xroots" => match &self.xrootd {
+                Some(options) => crate::io::XrootdSource::with(url, options.clone())
+                    .map(|source| crate::io::ReadCache::new(crate::io::Coalesce::new(source))),
+                None => crate::io::XrootdSource::open(url),
+            }
+            .map_err(Error::from)
+            .and_then(|source| self.open_source(source))
+            .map(|file| file.located(url))
+            .context(Context::File(url.to_owned())),
             #[cfg(feature = "dcap")]
             "dcap" => crate::io::DcapSource::open(url)
                 .map_err(Error::from)
@@ -289,6 +295,18 @@ impl ReadOptions {
     #[must_use]
     pub fn decoders(mut self, decoders: impl Into<Arc<streamer::Decoders>>) -> Self {
         self.decoders = decoders.into();
+        self
+    }
+
+    /// How `root://` URLs are opened (feature `xrootd`): retries, timeouts
+    /// and credentials, such as
+    /// [`XrootdOptions::from_env`](crate::io::XrootdOptions::from_env)
+    /// finds. The files a tree's baskets are in are opened with them too.
+    /// The default is [`XrootdOptions::default`](crate::io::XrootdOptions).
+    #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn xrootd(mut self, options: crate::io::XrootdOptions) -> Self {
+        self.xrootd = Some(options);
         self
     }
 

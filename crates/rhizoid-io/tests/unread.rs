@@ -484,7 +484,7 @@ fn baskets_in_another_file_that_is_not_found() {
         .expect("tree")
         .read("x", ..)
         .expect_err("not there");
-    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Io, "{e}");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound, "{e}");
     assert!(
         e.to_string().contains("root_unread_elsewhere_baskets.root"),
         "{e}"

@@ -392,5 +392,5 @@ fn a_file_is_not_compacted_into_itself() {
 
     let err = rhizoid_io::compact(dir.0.join("missing.root"), dir.0.join("out.root"))
         .expect_err("no such file");
-    assert_eq!(err.kind(), ErrorKind::Io);
+    assert_eq!(err.kind(), ErrorKind::NotFound);
 }

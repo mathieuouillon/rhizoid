@@ -164,6 +164,18 @@ fn open_file(path: &std::path::Path) -> Result<File> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '+')
     {
+        // The grid's credentials, for XRootD only: found where XRootD's
+        // own client finds them.
+        if matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "root" | "xroot" | "roots" | "xroots"
+        ) {
+            let options = rhizoid_io::io::XrootdOptions::from_env()
+                .context("the grid's credentials in the environment")?;
+            return Ok(rhizoid_io::ReadOptions::new()
+                .xrootd(options)
+                .open_url(&s)?);
+        }
         return Ok(File::open_url(&s)?);
     }
     Ok(File::open(path)?)
