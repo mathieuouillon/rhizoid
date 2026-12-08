@@ -23,7 +23,7 @@ Wherever a command takes a `FILE`, it takes a path or a URL (`https://…`,
 | `rhizoid streamers FILE [-c class]` | class descriptions |
 | `rhizoid new FILE [--reproducible]` | write an empty file |
 | `rhizoid compact FROM TO` | copy a file without the free space its updates left |
-| `rhizoid merge TO FROM…` | the trees and RNTuples of several files as one of each, without decompressing them; `--repeated first` or `cycles` for other objects that several have |
+| `rhizoid merge TO FROM…` | the trees and RNTuples of several files as one of each, their data copied without decompressing it; `--repeated first` or `cycles` for other objects that several have |
 
 ## Looking around
 

@@ -24,7 +24,7 @@
 //! ```
 
 pub(crate) mod format;
-mod pages;
+pub(crate) mod pages;
 pub(crate) mod write;
 
 pub use write::{FloatPrecision, RNTupleOptions, RNTupleWriter};

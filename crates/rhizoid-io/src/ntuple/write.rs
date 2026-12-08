@@ -20,7 +20,7 @@ mod schema;
 use core::fmt;
 use std::borrow::Borrow;
 
-use super::format::{COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
+use super::format::{AttributeSet, COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
 use super::pages::kind;
 use crate::IfExists;
 use crate::class;
@@ -530,6 +530,37 @@ fn encode_page(kind: u16, width: usize, le: &[u8]) -> Vec<u8> {
             _ => planes(le.as_chunks::<8>().0),
         },
     }
+}
+
+/// The page of `n` 64-bit unsigned integers of column type `kind`
+/// (`UInt64` or `SplitUInt64`), uncompressed in `raw`, each made larger by
+/// `shift`: what a merge does to the entry numbers an attribute set's
+/// `_rangeStart` gives. `None` for another column type.
+pub(crate) fn shifted_page(kind: u16, raw: &[u8], n: usize, shift: u64) -> Result<Option<Vec<u8>>> {
+    if !matches!(kind, kind::UINT64 | kind::SPLIT_UINT64) {
+        return Ok(None);
+    }
+    let super::pages::Decoded::Values(crate::streamer::Scalars::U64(values)) =
+        super::pages::decode(kind, 64, None, raw, n)?
+    else {
+        return Err(Error::malformed(
+            "a page of 64-bit integers decoded to other values",
+        ));
+    };
+    let mut le = Vec::with_capacity(values.len() * 8);
+    for v in values {
+        let v = v
+            .checked_add(shift)
+            .ok_or_else(|| Error::limit_exceeded("an entry number past 2^64"))?;
+        le.extend_from_slice(&v.to_le_bytes());
+    }
+    // `encode_page` splits every column of eight bytes: it is of the
+    // column types this writer writes, which `UInt64` is not.
+    Ok(Some(if kind == kind::UINT64 {
+        le
+    } else {
+        encode_page(kind, 8, &le)
+    }))
 }
 
 /// The byte-plane split: byte `b` of element `i` goes to `b·n + i`. A plane
@@ -1126,7 +1157,7 @@ impl NTupleState {
         });
         let footer = file.append_envelope(
             self.dir,
-            &footer(self.header_checksum, &groups)?,
+            &footer(self.header_checksum, &groups, &[])?,
             self.options.max_key_size,
         )?;
 
@@ -1142,8 +1173,13 @@ impl NTupleState {
     }
 }
 
-/// A footer envelope, of no schema extension and no attribute set.
-pub(crate) fn footer(header_checksum: u64, groups: &[ClusterGroup]) -> Result<Vec<u8>> {
+/// A footer envelope, of no schema extension, linking to the attribute
+/// sets `sets` (whose locators are of their anchors' objects).
+pub(crate) fn footer(
+    header_checksum: u64,
+    groups: &[ClusterGroup],
+    sets: &[AttributeSet],
+) -> Result<Vec<u8>> {
     let mut b = Le::default();
     b.u64(0); // feature flags
     b.u64(header_checksum);
@@ -1163,7 +1199,15 @@ pub(crate) fn footer(header_checksum: u64, groups: &[ClusterGroup]) -> Result<Ve
             b.locator(g.page_list.locator.nbytes, g.page_list.locator.offset)
         })
     })?;
-    b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?; // attribute sets
+    b.list(sets.iter(), |b, set| {
+        b.record(|b| {
+            b.u16(set.version.0);
+            b.u16(set.version.1);
+            b.u32(set.anchor_len);
+            b.locator(set.locator.nbytes, set.locator.offset)?;
+            b.string(&set.name)
+        })
+    })?;
     Ok(Le::envelope(FOOTER, &b.0))
 }
 
@@ -1359,11 +1403,40 @@ impl<R: Row> Drop for RNTupleWriter<'_, R> {
 mod tests {
     use super::*;
 
+    /// Entry numbers moved by a merge read back moved, split or not; those
+    /// moved past 2^64 are refused, and other column types are not moved.
+    #[test]
+    fn entry_numbers_are_moved() {
+        let le: Vec<u8> = [1_u64, 2, 300]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        for (kind, page) in [
+            (kind::UINT64, le.clone()),
+            (kind::SPLIT_UINT64, encode_page(kind::SPLIT_UINT64, 8, &le)),
+        ] {
+            let moved = shifted_page(kind, &page, 3, 10)
+                .expect("moved")
+                .expect("u64");
+            let read = decode(kind, 64, None, &moved, 3).expect("decode");
+            assert_eq!(read, Decoded::Values(Scalars::U64(vec![11, 12, 310])));
+            let e = shifted_page(kind, &page, 3, u64::MAX).expect_err("past 2^64");
+            assert_eq!(
+                (e.kind(), e.to_string()),
+                (
+                    crate::ErrorKind::LimitExceeded,
+                    "an entry number past 2^64".to_owned()
+                )
+            );
+        }
+        assert_eq!(shifted_page(kind::INT64, &le, 3, 10).expect("int64"), None);
+    }
+
     /// A footer whose attribute sets cannot be read, of a locator of an
     /// unknown type, still gives its cluster groups; why, it keeps.
     #[test]
     fn footers_of_unreadable_attribute_sets_read() {
-        let good = footer(7, &[]).expect("footer");
+        let good = footer(7, &[], &[]).expect("footer");
         // Its body, without the list of attribute sets (12 bytes, empty).
         let mut body = Le(good[8..good.len() - 8 - 12].to_vec());
         body.list([()].into_iter(), |b, ()| {

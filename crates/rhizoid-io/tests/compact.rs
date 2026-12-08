@@ -314,11 +314,6 @@ fn files_of_other_writers_compact() {
                 refused.push(name.as_str());
                 continue;
             }
-            Err(e) if name == "root_ntuple_attributes.root" => {
-                assert!(e.to_string().contains("attribute sets"), "{e}");
-                refused.push(name.as_str());
-                continue;
-            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;
@@ -352,15 +347,11 @@ fn files_of_other_writers_compact() {
         pairs.extend([from.clone(), to, from]);
         compacted.push(name);
     }
-    // These three are refused, not copied without what cannot be copied.
+    // These two are refused, not copied without what cannot be copied.
     refused.sort_unstable();
     assert_eq!(
         refused,
-        [
-            "root_ntuple_attributes.root",
-            "root_ntuple_chunked.root",
-            "root_unread_elsewhere.root"
-        ]
+        ["root_ntuple_chunked.root", "root_unread_elsewhere.root"]
     );
     if let Some(read) = root_reads(&dir.0, &pairs) {
         let mut compared = 0;
