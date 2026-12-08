@@ -492,8 +492,9 @@ fn baskets_in_another_file_that_is_not_found() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A file names the other file its baskets are in, so it may not name a
-/// place other than next to it: an absolute path or `..` is refused.
+/// A file names the other file its baskets are in, so by default it may
+/// not name a place other than next to it: an absolute path or `..` is
+/// refused (`tests/basket_files.rs` allows them).
 #[test]
 fn baskets_only_next_to_the_file() {
     let source =
@@ -519,9 +520,13 @@ fn baskets_only_next_to_the_file() {
         let tree = file.tree("elsewhere").expect("tree");
         let e = tree.read("x", ..).expect_err("elsewhere");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
-        assert!(
-            e.to_string().contains("not a name next to this file"),
-            "{e}"
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "`{}` is not a name next to this file: rhizoid opens only those, unless \
+                 `ReadOptions::basket_files` allows the place it names (in column `x`, in key `elsewhere`)",
+                String::from_utf8_lossy(other)
+            )
         );
         assert!(tree.read("y", ..).is_ok());
     }

@@ -219,6 +219,10 @@ jobs:
             case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_odd_objects.root | root_custom_streamers.root | root_holders.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
+          # A tree whose branch names its baskets' file with `..`, in a directory
+          # of its own: ROOT takes that name from the tree's directory only when
+          # the tree's path is absolute (from the current directory otherwise).
+          root -b -q -l "tools/root_smoke.C(\"$PWD/crates/rhizoid-io/tests/data/paths/trees/root_paths.root\")"
 
   msrv:
     runs-on: ubuntu-latest

@@ -44,6 +44,32 @@ decides how much that is: read in
 [batches](selections-and-batches.md) rather than with `..`, check
 `tree.len()` first, and give the work a time limit if it serves strangers.
 
+## Files a tree names
+
+A branch can keep its baskets in another file (ROOT's `TBranch::SetFile`), which
+the tree names. rhizoid reads that file when it is named next to the tree's file,
+in its directory or below. An absolute path, a URL, or a name with `..` would let
+a file make the reader open any file or reach any host, so those are refused unless
+`ReadOptions::basket_files` allows where they lead:
+
+```rust
+use rhizoid_io::{BasketFiles, ReadOptions};
+
+let options = ReadOptions::new().basket_files(
+    BasketFiles::new()
+        .directory("/data/run3")                    // and below it
+        .url_prefix("root://eos.example//data/run3"), // and below it
+);
+# let _ = options;
+```
+
+A path is checked once its `.` and `..` are resolved, and again once the file
+system has resolved its symbolic links: a link in an allowed directory to a file
+outside is refused. A URL is checked once its `.` and `..` segments are resolved,
+and must continue the prefix at a `/`; it is opened as `ReadOptions::open_url`
+opens one (features `http`, `xrootd`). The error of a file refused names it, the
+branch and the option.
+
 ## What is checked
 
 - Every length, count and offset against the bytes that are really there, before

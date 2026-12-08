@@ -22,6 +22,13 @@ All notable changes, per release.
 
 ### Added
 
+- **`ReadOptions::basket_files`** and `BasketFiles`: a branch whose baskets
+  are in another file named by an absolute path, a URL or a name with `..`
+  is read when that file is in a directory, or under a URL prefix, the
+  caller allows. Paths are checked with their `..` and symbolic links
+  resolved; URLs with their `..` resolved, and opened as `open_url` opens
+  them. By default nothing changes: only files named next to the tree's are
+  read, and the error for another now names the option.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new
