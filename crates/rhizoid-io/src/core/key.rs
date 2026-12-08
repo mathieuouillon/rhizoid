@@ -7,7 +7,7 @@ use super::error::{Error, Result};
 use super::time::Datime;
 
 /// Key versions above this store 8-byte offsets.
-const LARGE_KEY: i16 = 1000;
+pub(crate) const LARGE_KEY: i16 = 1000;
 /// The `TKey` class version ROOT writes.
 pub(crate) const KEY_VERSION: i16 = 4;
 /// The 8-byte `SeekPdir` word carries a process-ID offset in its high bits.
@@ -67,7 +67,8 @@ impl KeyHeader {
         let large = version > LARGE_KEY;
         let seek_key = r.read_seek(large)?;
         let (seek_pdir, pid_offset) = if large {
-            let raw = r.read_seek(true)?.get();
+            // The process count fills the top 16 bits, the sign's included.
+            let raw = r.read_u64()?;
             let pid =
                 u16::try_from(raw >> PID_SHIFT).map_err(|_| Error::malformed("bad pid offset"))?;
             (FileOffset::new(raw & PID_MASK), pid)
@@ -179,8 +180,10 @@ impl KeyHeader {
         w.write_i16(self.cycle);
         w.write_seek(self.seek_key, large)?;
         if large {
-            let pdir = self.seek_pdir.get() | (u64::from(self.pid_offset) << PID_SHIFT);
-            w.write_seek(FileOffset::new(pdir), true)?;
+            if self.seek_pdir.get() > PID_MASK {
+                return Err(Error::limit_exceeded("a directory past 256 TiB"));
+            }
+            w.write_u64(self.seek_pdir.get() | (u64::from(self.pid_offset) << PID_SHIFT));
         } else {
             w.write_seek(self.seek_pdir, false)?;
         }

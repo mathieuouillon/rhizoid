@@ -745,12 +745,19 @@ impl WritableFile {
 
     /// Copies a record of another file as it is stored, key and data, to
     /// the end of this one, as a record of directory `dir`: only where it
-    /// is, and where its directory is, change. Returns its new key.
+    /// is, where its directory is, and the numbers of the processes its
+    /// references name, made larger by `pid_offset` in its key, change.
+    /// Returns its new key.
+    ///
+    /// A short key has no room for that number (ROOT would make it long,
+    /// moving what follows it, which a basket counts from its start): it is
+    /// left as it is. Readers do not use it in a basket, ROOT included.
     pub(crate) fn copy_record(
         &mut self,
         dir: usize,
         mut record: Vec<u8>,
         cycle: Option<i16>,
+        pid_offset: u16,
     ) -> Result<KeyHeader> {
         let key = KeyHeader::decode(&mut crate::core::buffer::RBuffer::new(&record, 0))?;
         if usize::try_from(key.nbytes).ok() != Some(record.len()) {
@@ -762,6 +769,11 @@ impl WritableFile {
         }
         let mut key = self.moved_key(dir, &key)?;
         key.cycle = cycle.unwrap_or(key.cycle);
+        if key.is_large() {
+            key.pid_offset = key.pid_offset.checked_add(pid_offset).ok_or_else(|| {
+                Error::limit_exceeded("more than 65535 processes (`TProcessID`s) in one file")
+            })?;
+        }
         let mut w = WBuffer::new();
         key.encode(&mut w)?;
         let header = w.into_inner();
@@ -2055,6 +2067,47 @@ mod tests {
         assert_eq!(
             listed(&[("a", 3), ("b", 1), ("a", 1), ("a", 2)]),
             ["a;3", "a;2", "a;1", "b;1"]
+        );
+    }
+
+    /// A copied record's key counts the processes written before its
+    /// file's in a long key; a short key, with no room for it, is kept.
+    #[test]
+    fn copied_records_count_the_processes_before() {
+        let mut out = WritableFile::to_sink(Box::new(Vec::new()), "t.root", WriteOptions::new())
+            .expect("file");
+        let record = |form, pid_offset| {
+            let at = FileOffset::new(100);
+            let mut key = KeyHeader::for_record(
+                form,
+                at,
+                at,
+                "TBasket",
+                "x",
+                "t",
+                4,
+                4,
+                1,
+                Datime::REPRODUCIBLE,
+            )
+            .expect("key");
+            key.pid_offset = pid_offset;
+            let mut w = WBuffer::new();
+            key.encode(&mut w).expect("encode");
+            w.write_bytes(&[1, 2, 3, 4]);
+            w.into_inner()
+        };
+        let long = out.copy_record(0, record(KeyForm::AlwaysLarge, 2), None, 3);
+        assert_eq!(long.expect("long").pid_offset, 5);
+        let short = out.copy_record(0, record(KeyForm::ByPosition, 0), None, 3);
+        assert_eq!(short.expect("short").pid_offset, 0);
+        let e = out
+            .copy_record(0, record(KeyForm::AlwaysLarge, u16::MAX), None, 1)
+            .expect_err("too many");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+        assert_eq!(
+            e.to_string(),
+            "more than 65535 processes (`TProcessID`s) in one file"
         );
     }
 }

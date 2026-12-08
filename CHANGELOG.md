@@ -117,8 +117,36 @@ All notable changes, per release.
     places in 32 bits) merge and compact, and keep their layout.
 
   ROOT reads every merged and compacted fixture with the values it reads
-  in the originals. Still refused: a tree with a `TBranchRef`, a branch
-  with fewer entries than its tree, an `RNTuple` with an extended schema.
+  in the originals.
+- **`merge` and `compact` take what they refused**, as `hadd` writes it:
+  - a tree with a table of references (`TBranchRef`): the table's baskets
+    are copied as the others; each tree brings its file's processes
+    (`TProcessID`s), written again as `ProcessID0`, `ProcessID1`, … after
+    those before, and a basket's long key says how many those were (its
+    pid offset; a short key has no room for it, and no reader uses it in a
+    basket). A tree with a table after one without is refused: `hadd`
+    writes a table that ROOT finds for no entry; so is one after a tree
+    whose table is short, a tree without one coming before;
+  - a branch with fewer entries than its tree (filled alone): they stay
+    the tree's first. Merged before a file that adds entries, it is
+    refused, saying why: `hadd` merges it so that ROOT reads values past
+    its last basket;
+  - an `RNTuple` whose schema was extended: the first file's extension is
+    kept, and each file's entries before its fields were added read as
+    zeros and empty, files that added them at other entries included.
+    (`hadd` writes zeros for those, as many as entries for an array of
+    several values, which ROOT 6.42 then aborts on.)
+- **`rhizoid --other-files DIR_OR_URL`**, on every command, once for each
+  place: the directories and URL prefixes that the files a tree names
+  (of baskets and of friends) may be read from, as `OtherFiles` allows
+  them; `compact` and `merge` read those baskets so. An XRootD prefix
+  takes the grid's credentials from the environment; a `file:` URL is
+  refused, saying to give the directory as a path. An error about a file
+  not allowed says the flag to use.
+- **`compact` takes a tree with a table of references, and branches with
+  fewer entries than their tree**; still refused: a tree with a table
+  whose baskets are in another file that has processes (ROOT finds those
+  the references name there, and they are not copied).
 - **Files on an XRootD server are updated in place**:
   `XrootdSink::update(url)`, or `UpdateOptions::update_xrootd(url,
   xrootd_options)`. The file is opened for update (`kXR_open_updt`), read and

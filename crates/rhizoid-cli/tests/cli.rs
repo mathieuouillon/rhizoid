@@ -366,3 +366,84 @@ fn scan_leaves_out_branches_switched_off() {
     let off = fails(&["scan", &format!("{copy}:copy"), "-b", "v.fZ"]);
     assert!(off.contains("none of the tree's 5 entries"), "{off}");
 }
+
+/// `--other-files` says where else the files a tree names may be read
+/// from: without it, a branch whose baskets are named with `..` is refused;
+/// with the directory, it reads, and `compact` copies those baskets in.
+#[test]
+fn other_files_allow_baskets_named_elsewhere() {
+    let tree = data("paths/trees/root_paths.root");
+    let baskets = data("paths/baskets");
+    let target = format!("{tree}:paths");
+    let scan = ["scan", target.as_str(), "-b", "x", "-n", "2"];
+    // The name the tree gives, from its directory.
+    let named = format!("{}../baskets/root_paths_baskets.root", "./".repeat(150));
+    let refused = |context: &str| {
+        format!(
+            "`{named}` is not next to this file: rhizoid reads the files a tree names from \
+             elsewhere only where `ReadOptions::other_files` allows; allow its directory or \
+             URL prefix there (in column `x`, in key `paths`{context})\n\
+             rhizoid: from the command line, allow a directory or a URL prefix with \
+             `--other-files DIR_OR_URL`\n"
+        )
+    };
+    assert_eq!(fails(&scan), format!("rhizoid: {}", refused("")));
+    // A `file:` URL is a directory, given as a path.
+    assert_eq!(
+        fails(&["--other-files", "file:///data", "ls", tree.as_str()]),
+        "rhizoid: `--other-files file:///data`: give a directory as a path (`/data`), \
+         not as a URL\n"
+    );
+    let mut allowed = vec!["--other-files", baskets.as_str()];
+    allowed.extend(scan);
+    let out = ok(&allowed);
+    assert!(out.contains("-11") && out.contains("-6"), "{out}");
+    // The flag is the command's, after it too.
+    let after = ok(&[
+        "scan",
+        target.as_str(),
+        "-b",
+        "x",
+        "-n",
+        "2",
+        "--other-files",
+        baskets.as_str(),
+    ]);
+    assert_eq!(after, out);
+
+    let dir = std::env::temp_dir().join(format!("rhizoid-cli-other-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let to = dir.join("compacted.root");
+    let to = to.to_string_lossy();
+    let in_file = format!(", in file `{tree}`");
+    assert_eq!(
+        fails(&["compact", tree.as_str(), &to]),
+        format!("rhizoid: {}", refused(&in_file))
+    );
+    ok(&[
+        "compact",
+        "--other-files",
+        baskets.as_str(),
+        tree.as_str(),
+        &to,
+    ]);
+    // The copy holds those baskets: it reads with no place allowed.
+    let copied = format!("{to}:paths");
+    assert_eq!(ok(&["scan", &copied, "-b", "x", "-n", "2"]), out);
+    let merged = dir.join("merged.root");
+    let merged = merged.to_string_lossy();
+    assert_eq!(
+        fails(&["merge", &merged, tree.as_str()]),
+        format!("rhizoid: cannot merge into {merged}: {}", refused(&in_file))
+    );
+    ok(&[
+        "merge",
+        "--other-files",
+        baskets.as_str(),
+        &merged,
+        tree.as_str(),
+    ]);
+    let merged = format!("{merged}:paths");
+    assert_eq!(ok(&["scan", &merged, "-b", "x", "-n", "2"]), out);
+    std::fs::remove_dir_all(&dir).ok();
+}

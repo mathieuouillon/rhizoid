@@ -50,13 +50,7 @@ second way to do something. What rhizoid supports today is in
    its API for them a prototype. `merge` also refuses sets of one name
    with other fields, which `hadd` merges into one set of all their
    fields; that needs every column of the set written again.
-7. **`merge` and `compact` of what they still refuse:** a tree with a
-   branch of references (`fBranchRef`), a branch with fewer entries than
-   its tree, and an RNTuple with an extended schema. The command line
-   cannot set `ReadOptions::other_files` either, so from a shell only
-   the files a tree names next to its own are read (of baskets and of
-   friends).
-8. **Class versions for records with collections of `std::atomic`,
+7. **Class versions for records with collections of `std::atomic`,
    `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
    a member that is an array, vector, set, map, pair or tuple of these,
    or an optional value or pointer of one of them or of an enum
@@ -66,7 +60,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Dependencies
 
-9. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+8. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
    aws-lc-rs, which is C and assembly; so the command line is built
    without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
    log in by GSI. A pure-Rust crypto provider for rustls would let it.

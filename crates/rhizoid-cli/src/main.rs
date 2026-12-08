@@ -16,6 +16,43 @@ use rhizoid_io::{DynObject, File, Value, WriteOptions};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Where else the files a tree names may be read from: those its
+    /// branches keep baskets in, and those its friends are in. A directory,
+    /// or a URL prefix (`root://host//data`, `https://host/data`); give it
+    /// again for each. Without it, only files named next to the tree's are
+    /// read.
+    #[arg(long, global = true, value_name = "DIR_OR_URL")]
+    other_files: Vec<String>,
+}
+
+impl Cli {
+    /// How files are read: from the places `--other-files` gives, with the
+    /// grid's credentials when one of them is an XRootD URL.
+    fn read_options(&self) -> Result<rhizoid_io::ReadOptions> {
+        let mut places = rhizoid_io::OtherFiles::new();
+        let mut xrootd = false;
+        for place in &self.other_files {
+            if let Some(path) = place.strip_prefix("file:") {
+                anyhow::bail!(
+                    "`--other-files {place}`: give a directory as a path (`{}`), not as a URL",
+                    path.trim_start_matches("//")
+                );
+            }
+            places = if is_url(place) {
+                xrootd |= is_xrootd(place);
+                places.url_prefix(place)
+            } else {
+                places.directory(place)
+            };
+        }
+        let read = rhizoid_io::ReadOptions::new().other_files(places);
+        if !xrootd {
+            return Ok(read);
+        }
+        let options = rhizoid_io::io::XrootdOptions::from_env()
+            .context("the grid's credentials in the environment")?;
+        Ok(read.xrootd(options))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -127,7 +164,16 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "rhizoid: {}", chain(&e));
+            let text = chain(&e);
+            let _ = writeln!(err, "rhizoid: {text}");
+            // rhizoid-io names its option; here it is a flag.
+            if text.contains("`ReadOptions::other_files`") {
+                let _ = writeln!(
+                    err,
+                    "rhizoid: from the command line, allow a directory or a URL prefix with \
+                     `--other-files DIR_OR_URL`"
+                );
+            }
             ExitCode::FAILURE
         }
     }
@@ -151,34 +197,45 @@ fn chain(e: &anyhow::Error) -> String {
     out
 }
 
-/// Opens a local path or a URL: `http(s)://`, `dav(s)://`, `root://`
-/// (XRootD), `dcap://` (dCache), `file://`; another scheme is refused with what to use instead.
-fn open_file(path: &std::path::Path) -> Result<File> {
-    let s = path.to_string_lossy();
-    if s.starts_with("file:") {
-        return Ok(File::open_url(&s)?);
-    }
-    if let Some((scheme, _)) = s.split_once("://")
-        && !scheme.is_empty()
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '+')
-    {
-        // The grid's credentials, for XRootD only: found where XRootD's
-        // own client finds them.
-        if matches!(
+/// Whether `s` is a URL: a scheme of letters, digits and `+`, then `://`.
+fn is_url(s: &str) -> bool {
+    s.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '+')
+    })
+}
+
+/// Whether a URL is one of XRootD.
+fn is_xrootd(s: &str) -> bool {
+    s.split_once("://").is_some_and(|(scheme, _)| {
+        matches!(
             scheme.to_ascii_lowercase().as_str(),
             "root" | "xroot" | "roots" | "xroots"
-        ) {
+        )
+    })
+}
+
+/// Opens a local path or a URL: `http(s)://`, `dav(s)://`, `root://`
+/// (XRootD), `dcap://` (dCache), `file://`; another scheme is refused with
+/// what to use instead. The files a tree names are read as `read` allows.
+fn open_file(path: &std::path::Path, read: &rhizoid_io::ReadOptions) -> Result<File> {
+    let s = path.to_string_lossy();
+    if s.starts_with("file:") {
+        return Ok(read.clone().open_url(&s)?);
+    }
+    if is_url(&s) {
+        // The grid's credentials, for XRootD only: found where XRootD's
+        // own client finds them.
+        if is_xrootd(&s) {
             let options = rhizoid_io::io::XrootdOptions::from_env()
                 .context("the grid's credentials in the environment")?;
-            return Ok(rhizoid_io::ReadOptions::new()
-                .xrootd(options)
-                .open_url(&s)?);
+            return Ok(read.clone().xrootd(options).open_url(&s)?);
         }
-        return Ok(File::open_url(&s)?);
+        return Ok(read.clone().open_url(&s)?);
     }
-    Ok(File::open(path)?)
+    Ok(read.clone().open(path)?)
 }
 
 /// The file a target names, and the path in it.
@@ -190,6 +247,7 @@ fn split_target(target: &str) -> (PathBuf, String) {
 #[expect(clippy::too_many_lines, reason = "one arm per command")]
 fn run(cli: Cli) -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
+    let read = &cli.read_options()?;
     match cli.command {
         Command::Ls {
             target,
@@ -197,7 +255,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             recursive,
         } => {
             let (path, dir) = split_target(&target);
-            let file = open_file(&path)?;
+            let file = open_file(&path, read)?;
             for d in file.diagnostics() {
                 writeln!(std::io::stderr().lock(), "warning: {d}")?;
             }
@@ -205,7 +263,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             list(&mut out, &root, long, recursive, &mut Vec::new())?;
         }
         Command::Check { file: path } => {
-            let file = open_file(&path)?;
+            let file = open_file(&path, read)?;
             for d in file.diagnostics() {
                 writeln!(out, "warning: {d}")?;
             }
@@ -232,7 +290,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             writeln!(out, "OK")?;
         }
         Command::Header { file: path } => {
-            let file = open_file(&path)?;
+            let file = open_file(&path, read)?;
             let h = file.header();
             writeln!(out, "name         {}", file.name())?;
             writeln!(out, "title        {}", file.title())?;
@@ -248,17 +306,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             writeln!(out, "free list    {}", h.seek_free())?;
             writeln!(out, "compression  {}", h.compression_setting())?;
         }
-        Command::Dump { target, full } => dump_object(&mut out, &target, full)?,
-        Command::Tree { target } => show_tree(&mut out, &target)?,
-        Command::Rntuple { target } => show_rntuple(&mut out, &target)?,
+        Command::Dump { target, full } => dump_object(&mut out, &target, full, read)?,
+        Command::Tree { target } => show_tree(&mut out, &target, read)?,
+        Command::Rntuple { target } => show_rntuple(&mut out, &target, read)?,
         Command::Scan {
             target,
             branches,
             start,
             count,
-        } => scan(&mut out, &target, branches, start, count)?,
+        } => scan(&mut out, &target, branches, (start, count), read)?,
         Command::Streamers { file: path, class } => {
-            let file = open_file(&path)?;
+            let file = open_file(&path, read)?;
             for info in file.streamer_infos()? {
                 if class.as_deref().is_none_or(|c| c == info.class_name()) {
                     writeln!(out, "{info}")?;
@@ -279,7 +337,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let before = std::fs::metadata(&from)
                 .with_context(|| format!("cannot open {}", from.display()))?
                 .len();
-            let after = rhizoid_io::compact(&from, &to)?;
+            let after = rhizoid_io::CompactOptions::new()
+                .read(read.clone())
+                .compact(&from, &to)?;
             writeln!(out, "wrote {}: {after} bytes, from {before}", to.display())?;
         }
         Command::Merge { to, from, repeated } => {
@@ -288,7 +348,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Repeated::First => rhizoid_io::Repeated::First,
                 Repeated::Cycles => rhizoid_io::Repeated::Cycles,
             };
-            let options = rhizoid_io::MergeOptions::new().repeated(repeated);
+            let options = rhizoid_io::MergeOptions::new()
+                .repeated(repeated)
+                .read(read.clone());
             let len = options
                 .merge(&from, &to)
                 .with_context(|| format!("cannot merge into {}", to.display()))?;
@@ -351,10 +413,15 @@ fn list(
     Ok(())
 }
 
-fn dump_object(out: &mut impl Write, target: &str, full: bool) -> Result<()> {
+fn dump_object(
+    out: &mut impl Write,
+    target: &str,
+    full: bool,
+    read: &rhizoid_io::ReadOptions,
+) -> Result<()> {
     let (path, object) = split_target(target);
     anyhow::ensure!(!object.is_empty(), "give the object as FILE:path");
-    let file = open_file(&path)?;
+    let file = open_file(&path, read)?;
     match file.get::<Value>(&object)? {
         Value::Object(obj) => dump(out, &obj, full, 0)?,
         // An object rhizoid cannot decode, a collection, a string.
@@ -366,15 +433,15 @@ fn dump_object(out: &mut impl Write, target: &str, full: bool) -> Result<()> {
     Ok(())
 }
 
-fn open_tree(target: &str) -> Result<rhizoid_io::Tree> {
+fn open_tree(target: &str, read: &rhizoid_io::ReadOptions) -> Result<rhizoid_io::Tree> {
     let (path, name) = split_target(target);
     anyhow::ensure!(!name.is_empty(), "give the tree as FILE:path");
-    let file = open_file(&path)?;
+    let file = open_file(&path, read)?;
     Ok(file.tree(&name)?)
 }
 
-fn show_tree(out: &mut impl Write, target: &str) -> Result<()> {
-    let tree = open_tree(target)?;
+fn show_tree(out: &mut impl Write, target: &str, read: &rhizoid_io::ReadOptions) -> Result<()> {
+    let tree = open_tree(target, read)?;
     writeln!(
         out,
         "{} \"{}\": {} entries, {} clusters",
@@ -403,10 +470,10 @@ fn describe_field(rows: &mut Vec<[String; 3]>, f: &rhizoid_io::ntuple::Field<'_>
     }
 }
 
-fn show_rntuple(out: &mut impl Write, target: &str) -> Result<()> {
+fn show_rntuple(out: &mut impl Write, target: &str, read: &rhizoid_io::ReadOptions) -> Result<()> {
     let (path, name) = split_target(target);
     anyhow::ensure!(!name.is_empty(), "give the RNTuple as FILE:path");
-    let nt = open_file(&path)?.rntuple(&name)?;
+    let nt = open_file(&path, read)?.rntuple(&name)?;
     let version = nt.format_version().map(|v| v.to_string()).join(".");
     writeln!(
         out,
@@ -432,12 +499,12 @@ fn scan(
     out: &mut impl Write,
     target: &str,
     branches: Vec<String>,
-    start: u64,
-    count: u64,
+    (start, count): (u64, u64),
+    read: &rhizoid_io::ReadOptions,
 ) -> Result<()> {
     let (path, name) = split_target(target);
     anyhow::ensure!(!name.is_empty(), "give the tree or RNTuple as FILE:path");
-    let file = open_file(&path)?;
+    let file = open_file(&path, read)?;
     let is_ntuple = file.keys().any(|k| {
         k.name() == name.split(';').next().unwrap_or_default() && k.class_name() == "ROOT::RNTuple"
     });
