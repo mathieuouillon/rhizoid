@@ -186,7 +186,8 @@ impl Decoders {
 
     /// The decoders built in: those of ROOT's classes the file does not
     /// describe as they are written, and of experiments' classes whose
-    /// layouts their own readers document. Every file is read with them.
+    /// layouts their own sources or readers document. Every file is read
+    /// with them.
     pub fn builtin() -> &'static Self {
         static SET: OnceLock<Decoders> = OnceLock::new();
         SET.get_or_init(super::known::decoders)
@@ -250,6 +251,7 @@ pub(crate) trait Nested {
     fn value(&mut self, r: &mut RBuffer<'_>, type_name: &str) -> Result<Value>;
     fn finish(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, class: &str) -> Result<()>;
     fn note(&mut self, r: &RBuffer<'_>, message: String);
+    fn pid_offset(&self) -> u16;
 }
 
 macro_rules! reads {
@@ -439,6 +441,13 @@ impl ObjectReader<'_> {
             )));
         };
         Ok(Value::Array(super::read_array(&mut self.r, s, n)?))
+    }
+
+    /// The `fPidOffset` of the key the object is read from
+    /// (`TBuffer::GetPidOffset`), 0 where there is none. A streamer that
+    /// reads a process-ID index adds it, as `TRef::Streamer` does.
+    pub fn pid_offset(&self) -> u16 {
+        self.d.pid_offset()
     }
 
     /// Notes an irregularity, which [`File::diagnostics`](crate::File::diagnostics)
@@ -893,6 +902,90 @@ mod tests {
             .map(|m| f.get(m).and_then(Value::as_i64));
         assert_eq!(got, [1, 2, 3, 4, 5].map(Some));
         assert_eq!(f.get("rates"), Some(&Value::Array(Scalars::U8(rates))));
+    }
+
+    /// nEXO's and JUNO's `SmartRef`: no version, a `TObject`, the process
+    /// ID's index (offset by the key's), the entry. STAR's `StIOEvent`: a
+    /// version without a byte count, a `TObject`, the object it holds
+    /// behind a pointer.
+    #[test]
+    fn experiments_references_and_events() {
+        let set = none();
+        let tobject = [0, 1, 0, 0, 0, 6, 3, 0, 0, 0];
+        let smart_ref = be(&[&tobject, &[0, 1], &7_i64.to_be_bytes()]);
+        for class in ["nEXO::SmartRef", "JM::SmartRef"] {
+            let r = builtin_read(&set, &smart_ref, class);
+            assert_eq!((r.class(), r.version()), (class, 2));
+            let got = ["fUniqueID", "fPID", "m_entry"].map(|m| r.get(m).and_then(Value::as_i64));
+            assert_eq!(got, [Some(6), Some(1), Some(7)]);
+        }
+        // Referenced (kIsReferenced): the `TObject`'s own index, then the
+        // reference's; both offset by the key's, wrapping as `UShort_t`.
+        let referenced = be(&[
+            &[0, 1, 0, 0, 0, 6, 3, 0, 0, 0x10, 0, 5],
+            &[0xff, 0xff],
+            &7_i64.to_be_bytes(),
+        ]);
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).pid_offset(3);
+        let mut bytes = RBuffer::new(&referenced, 0);
+        let r = d.object(&mut bytes, "nEXO::SmartRef").expect("a SmartRef");
+        assert_eq!(bytes.remaining(), 0);
+        let own: Vec<_> = r
+            .members()
+            .map(|(n, v)| (n.to_owned(), v.clone()))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                ("fPID".to_owned(), Value::U16(2)),
+                ("m_entry".to_owned(), Value::I64(7))
+            ]
+        );
+        let base = &r.bases()[0];
+        assert_eq!(base.get("fPID"), Some(&Value::U16(8)));
+        // Short by a byte: an error of the class, not a panic.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &smart_ref[..19],
+            "nEXO::SmartRef",
+        );
+        let e = v.expect_err("short");
+        assert_eq!(
+            e.to_string(),
+            "unexpected end of buffer (needed 8, had 7) (in class nEXO::SmartRef)"
+        );
+
+        let event = be(&[&[0, 1], &tobject, &[0, 0, 0, 0]]);
+        let e = builtin_read(&set, &event, "StIOEvent");
+        assert_eq!((e.class(), e.version()), ("StIOEvent", 1));
+        assert_eq!(e.get("fUniqueID").and_then(Value::as_i64), Some(6));
+        assert_eq!(e.get("fObj"), Some(&Value::Null));
+        // Cut inside the pointer: an error of the class.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &be(&[&[0, 1], &tobject, &[0, 0]]),
+            "StIOEvent",
+        );
+        assert_eq!(
+            v.expect_err("short").to_string(),
+            "unexpected end of buffer (needed 4, had 2) (in class StIOEvent)"
+        );
+        // Of a version STAR did not write: declined, not misread.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &be(&[&[0, 2], &tobject, &[0, 0, 0, 0]]),
+            "StIOEvent",
+        );
+        assert_eq!(
+            v.expect_err("version 2").to_string(),
+            "no description of class StIOEvent version 2 (in class StIOEvent)"
+        );
     }
 
     #[test]

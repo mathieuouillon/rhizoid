@@ -202,11 +202,13 @@ let point = file.get_dyn("point")?;
 
 The reader has the numbers ROOT writes (big-endian), strings, headers
 (`read_header`, then `finish` to check the byte count; that of a header the object
-starts with is checked anyway), and the objects inside (`read_object`,
+starts with is checked anyway), the objects inside (`read_object`,
 `read_whole`, `read_pointer`, `read_value`), read as their own decoders or
-descriptions say. Where the object's end is known, the reader ends there. Where
-an object is expected (a base, an `RNTuple` field, `read_object`), a decoder must
-return `Value::Object`. An `Arc<Decoders>` can be shared by several options.
+descriptions say, and the key's process-ID offset (`pid_offset`), which a
+streamer that reads a process-ID index adds, as `TRef`'s does. Where the
+object's end is known, the reader ends there. Where an object is expected
+(a base, an `RNTuple` field, `read_object`), a decoder must return
+`Value::Object`. An `Arc<Decoders>` can be shared by several options.
 
 `register_versions` limits a decoder to some versions of its class, read ahead
 from the object's header: a class whose streamer writes no version first is
@@ -226,7 +228,9 @@ describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
 `RooRefArray`, `RooWorkspace::CodeRepo`), each at the versions its source
 documents, and of KM3NeT's DAQ classes, with and without their namespace
 (`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
-`JDAQSummaryFrame`). `THashTable`, `TOrdCollection` and `TSortedList` read as
+`JDAQSummaryFrame`), of STAR's `StIOEvent`, and of the `SmartRef` of nEXO's
+and JUNO's (`nEXO::SmartRef`, `JM::SmartRef`), each as the experiment's own
+source writes it. `THashTable`, `TOrdCollection` and `TSortedList` read as
 the collections they stream as. `TDatime`, `TBits` and `TMatrixTSym` are read
 by rhizoid's own decoding, not by `Decoders`: no decoder is needed for them.
 

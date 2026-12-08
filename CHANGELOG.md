@@ -225,8 +225,16 @@ All notable changes, per release.
   `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
   `RooRefArray`, `RooWorkspace::CodeRepo`; and KM3NeT's DAQ classes, with
   and without their namespace (`JDAQPreamble`, `JDAQHit`,
-  `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`).
-  `THashTable`, `TOrdCollection` and `TSortedList` read as the collections
+  `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`);
+  and, as the experiments' own streamers write them, which the files do not
+  describe, STAR's `StIOEvent` (`St_base`, version 1), read as its
+  `TObject` and `fObj`, the object it holds, and the `SmartRef` of nEXO and
+  JUNO (`nEXO::SmartRef`, `JM::SmartRef`, of JUNO's `EDMUtil`, which nEXO's
+  offline software shares), read as its `TObject`, `fPID` and `m_entry`.
+  nEXO's event headers and navigators (scikit-hep-testdata's
+  `uproot-issue475.root`, `uproot-issue475b.root`) read whole; the tables
+  a STAR event holds (`TTable`s of ROOT 5) and its `StTree` are still kept
+  as their bytes. `THashTable`, `TOrdCollection` and `TSortedList` read as the collections
   they stream as (`TCollection`'s and `TList`'s streamers); `TQObject` is
   read and written as the nothing its streamer writes, so pads are written.
 - Collections of classes of templates with hand-written streamers
@@ -300,6 +308,8 @@ All notable changes, per release.
   could not be reached (`References::not_searched`, its file or tree not
   there or its place not allowed) is the new status `noted`, listed apart
   in the summary, not a failure.
+- **`ObjectReader::pid_offset`**: the key's process-ID offset, which a
+  decoder that reads a process-ID index adds, as `TRef::Streamer` does.
 
 ### Changed
 
@@ -448,7 +458,7 @@ Reading:
   reference to it (`Value::Ref`); null, said so, where a decoder of a
   hand-written streamer reads the key's object as another value.
 - The object of a key of a class the file does not describe (`MGTRun`,
-  `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
+  `CalibrationCoefficient`, …), or of a hand-written streamer
   rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as
   its bytes (`Value::Opaque`), with a diagnostic, as a member of one is;
   `get_dyn` and typed models still refuse it, saying why.

@@ -24,7 +24,11 @@ pub(super) fn decoders() -> Decoders {
         .register_versions("RooRealVar", 1..=10, roo_real_var)
         .register_versions("RooAbsBinning", 1..=2, roo_abs_binning)
         .register_versions("RooRefArray", 1..=1, roo_ref_array)
-        .register_versions("RooWorkspace::CodeRepo", 1..=2, roo_code_repo);
+        .register_versions("RooWorkspace::CodeRepo", 1..=2, roo_code_repo)
+        .register_versions("StIOEvent", 1..=1, st_io_event)
+        // Its streamer writes no version.
+        .register("nEXO::SmartRef", smart_ref)
+        .register("JM::SmartRef", smart_ref);
     // KM3NeT's classes are named with their namespace, and without it
     // (older files). Their streamers write no version.
     for (class, read) in [
@@ -415,4 +419,47 @@ fn jdaq_summary_frame(r: &mut ObjectReader<'_>) -> Result<Value> {
             .with_base(status)
             .with("rates", rates),
     ))
+}
+
+// ---- STAR -------------------------------------------------------------------
+//
+// As STAR's own source writes them: `star-bnl/star-sw` on GitHub, at
+// 1ef9aae.
+
+/// `StIOEvent::Streamer` (`StRoot/St_base/StTree.cxx`, `ClassDef(StIOEvent,1)`,
+/// linked `StIOEvent-`), which the file does not describe: a version
+/// (`WriteVersion`, without a byte count), its `TObject`, then `fObj`, the
+/// object it holds, behind a pointer.
+fn st_io_event(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let tobject = r.read_object("TObject")?;
+    let held = r.read_pointer()?;
+    r.finish(h)?;
+    Ok(object(
+        named(r, h.version).with_base(tobject).with("fObj", held),
+    ))
+}
+
+// ---- nEXO and JUNO ------------------------------------------------------------
+//
+// `SmartRef`, of the SNiPER-based offline software of JUNO (namespace `JM`)
+// and of nEXO (namespace `nEXO`), whose own source is not public: as JUNO's
+// `SmartRef::Streamer` writes it (DataModel/EDMUtil/src/SmartRef.cc of
+// junosw J23.1.0-rc2, as copied to github.com/cyc0818/JUNO at ea1eb1d).
+// nEXO's objects in scikit-hep-testdata's `uproot-issue475.root` are so
+// written: 20 bytes each, as that streamer writes them, where the file's
+// description of the class, of version 2 as JUNO's `ClassDef`, says 18.
+
+/// `SmartRef::Streamer`: no version; its `TObject`; the index of the
+/// process ID of the object referred to (`UShort_t`, offset by the key's,
+/// as `TRef`'s is), `fPID`; `Long64_t m_entry`, the entry of that object.
+fn smart_ref(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let tobject = r.read_object("TObject")?;
+    let pid = r.read_u16()?.wrapping_add(r.pid_offset());
+    let entry = r.read_i64()?;
+    let mut o = named(r, 2).with_base(tobject);
+    // Its own members: `with` would set a referenced base's `fPID` instead.
+    o.push_member("fPID", Value::U16(pid));
+    o.push_member("m_entry", Value::I64(entry));
+    Ok(object(o))
 }

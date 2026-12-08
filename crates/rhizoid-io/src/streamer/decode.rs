@@ -2389,6 +2389,9 @@ impl Nested for Decoder<'_> {
     fn note(&mut self, r: &RBuffer<'_>, message: String) {
         Decoder::note(self, r, message);
     }
+    fn pid_offset(&self) -> u16 {
+        self.pid_offset
+    }
 }
 
 /// The start of a hand-written collection: its header, the object with its

@@ -6,12 +6,13 @@
 //!   streamer of its own and loop members. Expected values are what the
 //!   macro wrote, as ROOT reads them back.
 //! - Files of scikit-hep-testdata, in `RHIZOID_CORPUS` (or its `streamers`
-//!   directory, where `tests/cross/fetch_corpus.py` puts them); skipped
-//!   when absent, unless `RHIZOID_CORPUS_REQUIRED` is set. The `KM3NeT`
+//!   or `geometries` directory, where `tests/cross/fetch_corpus.py` puts
+//!   them); skipped when absent, unless `RHIZOID_CORPUS_REQUIRED` is set. The `KM3NeT`
 //!   values are what `tests/cross/uproot_km3net.py` prints: uproot reading
 //!   with the layouts of `KM3NeT`'s own readers (km3io, KM3io.jl). The
-//!   others are ROOT's (`TTime`, `RooFitResult`) or uproot's
-//!   (`TMatrixTSym`).
+//!   others are ROOT's (`TTime`, `RooFitResult`), uproot's
+//!   (`TMatrixTSym`), or, for STAR's and nEXO's, those of the bytes, as
+//!   ROOT 6.42 dumps them and the keys' names say.
 
 use std::path::{Path, PathBuf};
 
@@ -28,9 +29,13 @@ fn fixture() -> PathBuf {
 fn find(name: &str) -> Option<PathBuf> {
     let found = std::env::var("RHIZOID_CORPUS").ok().and_then(|dir| {
         let dir = PathBuf::from(dir);
-        [dir.join("streamers").join(name), dir.join(name)]
-            .into_iter()
-            .find(|p| p.exists())
+        [
+            dir.join("streamers").join(name),
+            dir.join("geometries").join(name),
+            dir.join(name),
+        ]
+        .into_iter()
+        .find(|p| p.exists())
     });
     assert!(
         found.is_some() || std::env::var_os("RHIZOID_CORPUS_REQUIRED").is_none(),
@@ -842,4 +847,88 @@ fn symmetric_matrices_in_vectors() {
     // Symmetric: the first column is the first row.
     let column: Vec<f64> = (0..6).map(|i| elements[6 * i]).collect();
     assert_eq!(column, row);
+}
+
+/// STAR's `StIOEvent`s: the event of a branch, a list holding the event's
+/// header (`StEvtHddr`, which the file describes) and STAR's tables, and
+/// the tree of branches. The header holds the run and event of its key's
+/// name (`<branch>.<run>.<event>`). The unique IDs are what STAR's
+/// `StIO::Write` sets, its key's `StUKey::GetSum`. The tables (`TTable`s)
+/// and the tree (`StTree`) are kept as their bytes, with a diagnostic each.
+#[test]
+fn star_io_events() {
+    let Some(path) = find("uproot-issue-418.root") else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    let event = file
+        .get_dyn("geantBranch.0000000123.0000000322")
+        .expect("an StIOEvent");
+    assert_eq!((event.class(), event.version()), ("StIOEvent", 1));
+    assert_eq!(int(&event, "fUniqueID"), 313);
+    let held = object(event.get("fObj").expect("fObj"));
+    assert_eq!(held.class(), "TList");
+    let items = list(held.get("fObjects").expect("fObjects"));
+    assert_eq!(items.len(), 17);
+    let header = object(&items[0]);
+    assert_eq!(header.class(), "StEvtHddr");
+    assert_eq!(text(header, "fName"), "RunEvent");
+    assert_eq!(int(header, "mRunNumber"), 123);
+    assert_eq!(int(header, "mEventNumber"), 322);
+    assert_eq!(text(header, "mEventType"), "pythia.");
+    let tables: Vec<&str> = items[1..]
+        .iter()
+        .map(|v| match v {
+            Value::Opaque { class, .. } => class.as_str(),
+            other => unreachable!("a table kept as its bytes: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        tables[..3],
+        ["St_g2t_event", "St_particle", "St_g2t_vertex"]
+    );
+    let tree = file.get_dyn("bfcTree.0000002000").expect("an StIOEvent");
+    assert_eq!((tree.class(), tree.version()), ("StIOEvent", 1));
+    assert_eq!(int(&tree, "fUniqueID"), 2000);
+    assert!(
+        matches!(tree.get("fObj"), Some(Value::Opaque { class, .. }) if class == "StTree"),
+        "{tree:?}"
+    );
+}
+
+/// nEXO's `SmartRef`s, 20 bytes each as JUNO's `SmartRef::Streamer`
+/// writes them (a `TObject`, the process ID's index, the entry): as the
+/// member of the headers of each event, and behind the pointers of the
+/// event navigator. Each refers to the entry of the same event; the
+/// values are those of the baskets' bytes, as ROOT 6.42 dumps them (ROOT,
+/// without nEXO's library, reads 18 bytes of each and misreads them).
+#[test]
+fn nexo_smart_refs() {
+    let Some(path) = find("uproot-issue475.root") else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    let fields = |o: &DynObject| {
+        assert_eq!((o.class(), o.version()), ("nEXO::SmartRef", 2));
+        (int(o, "fUniqueID"), int(o, "fPID"), int(o, "m_entry"))
+    };
+    for (tree, first_id) in [("Event/Sim/SimHeader", 2), ("Event/Elec/ElecHeader", 4)] {
+        let tree = file.tree(tree).expect("tree");
+        let refs = values(&tree, "m_event");
+        assert_eq!(refs.len(), 10);
+        for (e, r) in (0_i64..).zip(&refs) {
+            assert_eq!(fields(object(r)), (first_id + 4 * e, 0, e), "entry {e}");
+        }
+        for header in values(&tree, tree.branches()[0].name()) {
+            assert!(!has_opaque(&header), "{header:?}");
+        }
+    }
+    let navigator = file.tree("Meta/navigator").expect("navigator");
+    for (e, refs) in (0_i64..).zip(&values(&navigator, "m_refs")) {
+        let refs = list(refs);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(fields(object(&refs[0])), (1 + 4 * e, 0, e), "entry {e}");
+        assert_eq!(fields(object(&refs[1])), (3 + 4 * e, 0, e), "entry {e}");
+    }
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
 }
