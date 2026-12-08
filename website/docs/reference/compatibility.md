@@ -46,7 +46,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | yes, as none or one value an entry |
-| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys (`File::references`), and of a tree's entry, in the branches its `TBranchRef` names for that entry (`Tree::references`), or in values read (`References::from_values`); not to other entries, as ROOT; not into friend trees; a referenced object's split `fBits` reads |
+| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys (`File::references`), and of a tree's entry, in the branches its `TBranchRef` names for that entry (`Tree::references`), or in values read (`References::from_values`); within the entry only, as ROOT's `TBranchRef` (no object from another entry, where ROOT may give one still in memory); not into friend trees' tables; a referenced object's split `fBits` reads |
 | RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
 | RNTuple: merged parts of other column representations (feature flag 0) | yes |
 | RNTuple: pages and envelopes larger than a key, in several keys | yes |

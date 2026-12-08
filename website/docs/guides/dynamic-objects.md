@@ -252,11 +252,25 @@ name, and finds those a `TRef` or a `TRefArray` refers to.
 In a tree written with `TTree::BranchRef`, a table of references (the
 `TBranchRef`) says, entry by entry, which branches hold the objects the
 entry's references name. `Tree::references(entry)` reads that entry of the
-table, then the branches it names at that entry, and collects their objects.
-As in ROOT, a reference is followed within its entry only: one to an object
-of another entry finds none (ROOT says so too: `TBranchRef` reads the entry
-the reference was read from). In a tree without a table, read the branch
-that holds the objects and collect them with `References::from_values`.
+table, then each branch it names at that entry only, as whole objects (a
+split branch with all its sub-branches, as `Tree::column::<Value>` reads
+it), and collects their objects.
+
+A reference is followed within its entry only. ROOT reads only the table of
+the reference's entry too, but then gives whatever object it has in memory
+with that ID: one read from another entry earlier, or one since overwritten
+by a later entry's. rhizoid gives no object. If the writer reset the object
+count each entry (`TProcessID::SetObjectCount`, as ROOT advises for large
+trees), unique IDs repeat from entry to entry, and a reference to an object
+of another entry finds this entry's object with the same ID. The tables of
+friend trees are not searched.
+
+Each call fetches and decompresses the baskets that hold the entry, of the
+table and of each branch it names, and keeps nothing: a loop over all
+entries decompresses each basket once per entry it holds.
+
+In a tree without a table, read the branches that hold the objects as
+whole objects and collect them with `References::from_values`.
 
 ```rust,no_run
 use rhizoid_io::File;
