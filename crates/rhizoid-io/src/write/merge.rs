@@ -16,6 +16,7 @@ use crate::core::key::KeyHeader;
 use crate::core::names;
 use crate::file::{Directory, File, ReadOptions, split_cycle};
 use crate::ntuple::format;
+use crate::ntuple::pages::kind;
 use crate::ntuple::write::MAX_KEY_SIZE;
 use crate::streamer::{DynObject, Scalars, Value, deeper};
 use crate::tree::stored::{
@@ -117,8 +118,9 @@ impl MergeOptions {
 /// have is refused, unless it is the same in all of them
 /// ([`MergeOptions::repeated`] says otherwise). Returns the length of `to`.
 ///
-/// Nothing is decompressed but the objects that list baskets and pages, so
-/// this is fast, and what is stored keeps its bytes. Only the last cycle of a
+/// Nothing is decompressed but the objects that list baskets and pages, and
+/// the `_rangeStart` pages of attribute sets, so this is fast, and what is
+/// stored keeps its bytes. Only the last cycle of a
 /// name is merged. A tree's index is left out.
 ///
 /// The merged file holds all its data, as ROOT's `hadd` writes it: baskets
@@ -128,6 +130,13 @@ impl MergeOptions {
 /// become baskets of their own. Trees of ROOT 3's layout, as Geant4's
 /// g4tools writes them, keep it. An `RNTuple`'s blobs are in keys of
 /// ROOT's default size (1 GiB), whatever the files' were.
+///
+/// An `RNTuple`'s attribute sets are merged as ROOT's `RNTupleMerger`
+/// (`hadd`) merges them: one set of each name, in the order they come, its
+/// entries those of the files in order, each `_rangeStart` moved by the
+/// entries of the files before its own. Those pages are written again; the
+/// others are copied. A set that a file lacks still counts that file's
+/// entries, which ROOT 6.42 does not.
 ///
 /// ```
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-merge-{}", std::process::id()));
@@ -150,14 +159,17 @@ impl MergeOptions {
 ///
 /// # Errors
 ///
-/// `InvalidInput` for no file, if `to` is one of them, and for trees or
-/// `RNTuple`s whose branches or fields differ; `AlreadyExists` for an object
+/// `InvalidInput` for no file, if `to` is one of them, and for trees,
+/// `RNTuple`s or attribute sets of one name whose branches or fields
+/// differ (ROOT merges such attribute sets into one of all their fields); `AlreadyExists` for an object
 /// that several files have; `ClassMismatch` for a name that stands for
 /// different things; `Unsupported` for what [`compact`](super::compact)
 /// refuses, a tree with a branch of references, a branch with fewer entries
 /// than its tree, an `RNTuple` whose schema was extended or with suppressed
-/// columns, and classes that the files describe differently under one
-/// version; `Malformed` and `LimitExceeded` as for
+/// columns, an attribute set whose `_rangeStart` is not one column of
+/// 64-bit integers, and classes that the files describe differently under
+/// one version; `UnsupportedVersion` for an attribute set of a schema
+/// version other than 1.x; `Malformed` and `LimitExceeded` as for
 /// [`compact`](super::compact); the errors of opening a file that a branch
 /// keeps its baskets in ([`BasketFiles`](crate::BasketFiles)). On an error
 /// `to` is as it was.
@@ -191,6 +203,70 @@ struct Ntuple {
     /// The most bytes a key of the merged one holds: ROOT's default, as
     /// `hadd` writes it, whatever the files' are.
     max_key: u64,
+    /// Its attribute sets, in the order they came.
+    sets: Vec<MergedSet>,
+}
+
+/// An attribute set being merged: an `RNTuple` of its own.
+struct MergedSet {
+    name: String,
+    /// Its schema version, of the first file that has it.
+    version: (u16, u16),
+    /// Its column of `_rangeStart`, and that column's type.
+    range_start: (usize, u16),
+    ntuple: Ntuple,
+}
+
+/// An `RNTuple` of a file being added: its anchor, header and footer.
+struct Opened {
+    object: Vec<u8>,
+    anchor: format::Anchor,
+    header: Vec<u8>,
+    checksum: u64,
+    schema: Vec<u8>,
+    footer: format::Footer,
+}
+
+impl Opened {
+    /// Reads what the anchor `object` names, of an `RNTuple` to add to the
+    /// same of the files before.
+    fn new(mover: &mut Mover, object: Vec<u8>) -> Result<Self> {
+        let anchor = format::Anchor::decode(&object)?;
+        // Blobs are read in the keys of this file's anchor, and written in
+        // keys of ROOT's default size, as `hadd` writes them.
+        mover.max_key = anchor.max_key_size;
+        let header = mover.envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)?;
+        let (_, checksum) = format::envelope(&header, format::HEADER)?;
+        let schema = format::schema_bytes(&header)?.to_vec();
+        let footer = mover.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
+        let footer = format::Footer::decode(&footer, checksum)?;
+        if footer.extension != format::Schema::default() {
+            return Err(Error::unsupported("an RNTuple whose schema was extended"));
+        }
+        Ok(Self {
+            object,
+            anchor,
+            header,
+            checksum,
+            schema,
+            footer,
+        })
+    }
+
+    /// The merged `RNTuple` of which it is the first: its header copied.
+    fn start(&self, out: &mut WritableFile, mover: &mut Mover, at: usize) -> Result<Ntuple> {
+        Ok(Ntuple {
+            seek_header: mover.header(out, at, &self.anchor, MAX_KEY_SIZE)?,
+            anchor: self.object.clone(),
+            checksum: self.checksum,
+            schema: self.schema.clone(),
+            groups: Vec::new(),
+            entries: 0,
+            elements: Vec::new(),
+            max_key: MAX_KEY_SIZE,
+            sets: Vec::new(),
+        })
+    }
 }
 
 struct Merge {
@@ -363,7 +439,8 @@ impl Merge {
     }
 
     /// Adds the clusters of an `RNTuple`, whose pages are copied, to those
-    /// of the files before.
+    /// of the files before, and the entries of its attribute sets to those
+    /// of the sets of the same names.
     fn ntuple(
         &mut self,
         mover: &mut Mover,
@@ -372,84 +449,37 @@ impl Merge {
         ntuple: &mut Option<Box<Ntuple>>,
     ) -> Result<()> {
         let object = mover.file.read_object(key, &key.name)?;
-        let anchor = format::Anchor::decode(&object)?;
-        // Blobs are read in the keys of this file's anchor, and written in
-        // keys of ROOT's default size, as `hadd` writes them.
-        mover.max_key = anchor.max_key_size;
-        let header = mover.envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)?;
-        let (_, checksum) = format::envelope(&header, format::HEADER)?;
-        let schema = format::schema_bytes(&header)?.to_vec();
-        let footer = mover.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
-        let footer = format::Footer::decode(&footer, checksum)?;
-        if !footer.attribute_sets.is_empty() || footer.attribute_error.is_some() {
-            return Err(Error::unsupported("an RNTuple with attribute sets"));
-        }
-        if footer.extension != format::Schema::default() {
-            return Err(Error::unsupported("an RNTuple whose schema was extended"));
+        let read = Opened::new(mover, object)?;
+        if let Some(why) = &read.footer.attribute_error {
+            return Err(Error::unsupported(format!(
+                "an RNTuple whose attribute sets cannot be read: {why}"
+            )));
         }
         let all = match ntuple {
-            Some(all) if all.schema != schema => {
+            Some(all) if all.schema != read.schema => {
                 return Err(Error::invalid_input(
                     "the fields or columns of the RNTuple are not those in the files before"
                         .to_owned(),
                 ));
             }
             Some(all) => all,
-            None => ntuple.insert(Box::new(Ntuple {
-                seek_header: mover.header(&mut self.out, at, &anchor, MAX_KEY_SIZE)?,
-                anchor: object,
-                checksum,
-                schema,
-                groups: Vec::new(),
-                entries: 0,
-                elements: Vec::new(),
-                max_key: MAX_KEY_SIZE,
-            })),
+            None => ntuple.insert(Box::new(read.start(&mut self.out, mover, at)?)),
         };
-        let before = (all.entries, all.elements.clone());
-        let too_many = || Error::limit_exceeded("too many entries");
-        for group in &footer.groups {
-            let link = (group.page_list, checksum);
-            let (mut list, clusters) = mover.page_list(&mut self.out, at, link, all.max_key)?;
-            // The header it belongs to, then each cluster's first entry and
-            // each column's first element.
-            super::compact::put(&mut list, 8, &all.checksum.to_le_bytes())?;
-            for cluster in &clusters {
-                let first = before.0.checked_add(cluster.first_entry);
-                let first = first.ok_or_else(too_many)?;
-                super::compact::put(&mut list, cluster.at, &first.to_le_bytes())?;
-                all.entries = all.entries.max(first.saturating_add(cluster.entries));
-                if all.elements.len() < cluster.columns.len() {
-                    all.elements.resize(cluster.columns.len(), 0);
-                }
-                for (i, (column, total)) in
-                    cluster.columns.iter().zip(&mut all.elements).enumerate()
-                {
-                    let Some(first) = column.first_element else {
-                        return Err(Error::unsupported("an RNTuple with suppressed columns"));
-                    };
-                    let shift = before.1.get(i).copied().unwrap_or(0);
-                    let first = shift.checked_add(first).ok_or_else(too_many)?;
-                    let stored = i64::try_from(first).map_err(|_| too_many())?;
-                    super::compact::put(&mut list, column.at, &stored.to_le_bytes())?;
-                    let own: u64 = column.pages.iter().map(|p| p.elements).sum();
-                    *total = (*total).max(first.saturating_add(own));
-                }
+        // The entries of the files before: where those of this one start,
+        // which its attribute sets' ranges count from.
+        let before = all.entries;
+        append_clusters(&mut self.out, mover, at, all, &read, None)?;
+        let sets = &read.footer.attribute_sets;
+        for (i, set) in sets.iter().enumerate() {
+            let in_set =
+                |e: Error| e.with_context(Context::Key(format!("{}/{}", key.name, set.name)));
+            if sets
+                .get(..i)
+                .is_some_and(|s| s.iter().any(|s| s.name == set.name))
+            {
+                return Err(in_set(Error::malformed("two attribute sets of this name")));
             }
-            format::reseal(&mut list)?;
-            let written = self.out.append_envelope(at, &list, all.max_key)?;
-            all.groups.push(format::ClusterGroup {
-                first_entry: before
-                    .0
-                    .checked_add(group.first_entry)
-                    .ok_or_else(too_many)?,
-                entries: group.entries,
-                num_clusters: group.num_clusters,
-                page_list: format::EnvLink {
-                    len: written.len,
-                    locator: format::Locator::new(written.offset, written.nbytes),
-                },
-            });
+            attribute_set(&mut self.out, mover, at, all, set, before).map_err(in_set)?;
         }
         Ok(())
     }
@@ -467,13 +497,228 @@ impl Merge {
     }
 
     fn write_ntuple(&mut self, dir: usize, name: &str, ntuple: Ntuple) -> Result<()> {
-        let footer = crate::ntuple::write::footer(ntuple.checksum, &ntuple.groups)?;
+        // Its attribute sets first, as ROOT writes them: its footer links
+        // to their anchors.
+        let mut sets = Vec::with_capacity(ntuple.sets.len());
+        for set in ntuple.sets {
+            let footer =
+                crate::ntuple::write::footer(set.ntuple.checksum, &set.ntuple.groups, &[])?;
+            let written = self.out.append_envelope(dir, &footer, set.ntuple.max_key)?;
+            let mut anchor = set.ntuple.anchor;
+            rewrite_anchor(
+                &mut anchor,
+                set.ntuple.seek_header,
+                written,
+                set.ntuple.max_key,
+            )?;
+            let (offset, nbytes) = self.out.append_attribute_anchor(dir, &set.name, &anchor)?;
+            sets.push(format::AttributeSet {
+                version: set.version,
+                anchor_len: u32::try_from(anchor.len())
+                    .map_err(|_| Error::limit_exceeded("an attribute anchor of 4 GiB or more"))?,
+                locator: format::Locator::new(offset, nbytes),
+                name: set.name,
+            });
+        }
+        let footer = crate::ntuple::write::footer(ntuple.checksum, &ntuple.groups, &sets)?;
         let written: EnvelopeRecord = self.out.append_envelope(dir, &footer, ntuple.max_key)?;
         let mut anchor = ntuple.anchor;
         rewrite_anchor(&mut anchor, ntuple.seek_header, written, ntuple.max_key)?;
         // Under a key of its own: that of the first file may be too short
         // for where the file ends now.
         self.out.put_anchor(dir, name, &anchor)
+    }
+}
+
+/// Adds the clusters of `read` to those of `all`, the same `RNTuple` of
+/// the files before: their pages copied, or, of the column `shift` names,
+/// written again with each value made larger by the entries it gives.
+fn append_clusters(
+    out: &mut WritableFile,
+    mover: &mut Mover,
+    at: usize,
+    all: &mut Ntuple,
+    read: &Opened,
+    shift: Option<(usize, u16, u64)>,
+) -> Result<()> {
+    let before = (all.entries, all.elements.clone());
+    let too_many = || Error::limit_exceeded("too many entries");
+    let shift = shift.filter(|&(.., by)| by > 0);
+    for group in &read.footer.groups {
+        let skip = shift.map(|(column, ..)| column);
+        let (mut list, clusters) =
+            mover.page_list(out, at, (group.page_list, read.checksum), skip, all.max_key)?;
+        // The header it belongs to, then each cluster's first entry and
+        // each column's first element.
+        super::compact::put(&mut list, 8, &all.checksum.to_le_bytes())?;
+        for cluster in &clusters {
+            let first = before.0.checked_add(cluster.first_entry);
+            let first = first.ok_or_else(too_many)?;
+            super::compact::put(&mut list, cluster.at, &first.to_le_bytes())?;
+            all.entries = all.entries.max(first.saturating_add(cluster.entries));
+            if all.elements.len() < cluster.columns.len() {
+                all.elements.resize(cluster.columns.len(), 0);
+            }
+            for (i, (column, total)) in cluster.columns.iter().zip(&mut all.elements).enumerate() {
+                let Some(first) = column.first_element else {
+                    return Err(Error::unsupported("an RNTuple with suppressed columns"));
+                };
+                let shift = before.1.get(i).copied().unwrap_or(0);
+                let first = shift.checked_add(first).ok_or_else(too_many)?;
+                let stored = i64::try_from(first).map_err(|_| too_many())?;
+                super::compact::put(&mut list, column.at, &stored.to_le_bytes())?;
+                let own: u64 = column.pages.iter().map(|p| p.elements).sum();
+                *total = (*total).max(first.saturating_add(own));
+            }
+            if let Some((column, kind, by)) = shift {
+                let pages = cluster.columns.get(column).map(|c| c.pages.as_slice());
+                // A page of no entries is nowhere, as in a copy.
+                for page in pages.unwrap_or_default().iter().filter(|p| p.elements > 0) {
+                    let (offset, nbytes) = shifted_page(out, mover, at, (page, kind), by)?;
+                    page.locator.rewrite(&mut list, offset, nbytes)?;
+                }
+            }
+        }
+        format::reseal(&mut list)?;
+        let written = out.append_envelope(at, &list, all.max_key)?;
+        all.groups.push(format::ClusterGroup {
+            first_entry: before
+                .0
+                .checked_add(group.first_entry)
+                .ok_or_else(too_many)?,
+            entries: group.entries,
+            num_clusters: group.num_clusters,
+            page_list: format::EnvLink {
+                len: written.len,
+                locator: format::Locator::new(written.offset, written.nbytes),
+            },
+        });
+    }
+    Ok(())
+}
+
+/// Writes again a page of 64-bit entry numbers of column type `kind`, each
+/// made larger by `by`, compressed as the file's setting says. Where it
+/// went, and its size.
+fn shifted_page(
+    out: &mut WritableFile,
+    mover: &Mover,
+    at: usize,
+    (page, kind): (&format::Page, u16),
+    by: u64,
+) -> Result<(u64, u64)> {
+    let n = usize::try_from(page.elements).map_err(|_| Error::malformed("a page's elements"))?;
+    let len = page
+        .elements
+        .checked_mul(8)
+        .ok_or_else(|| Error::malformed(format!("a page of {} elements", page.elements)))?;
+    let raw = mover.page(page, len)?;
+    let shifted = crate::ntuple::write::shifted_page(kind, &raw, n, by)?
+        .ok_or_else(|| Error::unsupported("entry numbers of another type than 64-bit integers"))?;
+    let stored = crate::compress::compress_basket(out.compression_setting_value(), &shifted)?;
+    let mut blob = stored.unwrap_or_else(|| shifted.clone());
+    let nbytes = blob.len() as u64;
+    if page.checksum {
+        let sum = xxhash_rust::xxh3::xxh3_64(&blob);
+        blob.extend_from_slice(&sum.to_le_bytes());
+    }
+    let obj_len =
+        u32::try_from(shifted.len()).map_err(|_| Error::limit_exceeded("a page of 4 GiB"))?;
+    let offset = out.append_chunked(at, &blob, obj_len, MAX_KEY_SIZE)?;
+    Ok((offset, nbytes))
+}
+
+/// Adds the entries of attribute set `set`, of an `RNTuple` of a file
+/// being added, to those of the set of its name in `main`, the `RNTuple`
+/// merged so far (a new set if none before had it). Its ranges are of the
+/// entries of this file, which start after `before` of the files before:
+/// each `_rangeStart` is made larger by that, as ROOT's `RNTupleMerger`
+/// does.
+fn attribute_set(
+    out: &mut WritableFile,
+    mover: &mut Mover,
+    at: usize,
+    main: &mut Ntuple,
+    set: &format::AttributeSet,
+    before: u64,
+) -> Result<()> {
+    if set.version.0 != 1 {
+        return Err(Error::new(
+            crate::ErrorKind::UnsupportedVersion,
+            format!(
+                "an attribute set of schema version {}.{}: rhizoid merges 1.x only",
+                set.version.0, set.version.1
+            ),
+        ));
+    }
+    let main_key = mover.max_key;
+    let object = mover.envelope(
+        set.locator.offset,
+        set.locator.nbytes,
+        u64::from(set.anchor_len),
+    )?;
+    let i = main.sets.iter().position(|s| s.name == set.name);
+    let read = Opened::new(mover, object)?;
+    if !read.footer.attribute_sets.is_empty() || read.footer.attribute_error.is_some() {
+        return Err(Error::malformed("an attribute set with attribute sets"));
+    }
+    let merged = match i.and_then(|i| main.sets.get_mut(i)) {
+        Some(merged) if merged.ntuple.schema != read.schema => {
+            return Err(Error::invalid_input(
+                "the attribute set has other fields or columns than in the files before \
+                 (ROOT's `hadd` merges such sets into one of all their fields; this merge does not)",
+            ));
+        }
+        Some(merged) => merged,
+        None => {
+            let range_start = range_start(&read.header)?;
+            main.sets.push(MergedSet {
+                name: set.name.clone(),
+                version: set.version,
+                range_start,
+                ntuple: read.start(out, mover, at)?,
+            });
+            main.sets
+                .last_mut()
+                .ok_or_else(|| Error::malformed("an attribute set not kept"))?
+        }
+    };
+    let (column, kind) = merged.range_start;
+    append_clusters(
+        out,
+        mover,
+        at,
+        &mut merged.ntuple,
+        &read,
+        Some((column, kind, before)),
+    )?;
+    mover.max_key = main_key;
+    Ok(())
+}
+
+/// The column of an attribute set's `_rangeStart`, the first entry of the
+/// range each of its entries is of, and that column's type.
+fn range_start(header: &[u8]) -> Result<(usize, u16)> {
+    let header = format::Header::decode(header)?;
+    let fields = &header.schema.fields;
+    let field = fields
+        .iter()
+        .enumerate()
+        .position(|(i, f)| f.name == "_rangeStart" && usize::try_from(f.parent).ok() == Some(i));
+    let field = field.ok_or_else(|| Error::malformed("an attribute set without `_rangeStart`"))?;
+    let mut columns = header
+        .schema
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| usize::try_from(c.field).ok() == Some(field));
+    match (columns.next(), columns.next()) {
+        (Some((i, c)), None) if matches!(c.kind, kind::UINT64 | kind::SPLIT_UINT64) => {
+            Ok((i, c.kind))
+        }
+        _ => Err(Error::unsupported(
+            "an attribute set whose `_rangeStart` is not one column of 64-bit integers",
+        )),
     }
 }
 
@@ -812,7 +1057,256 @@ pub(crate) fn twice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
     use crate::tree::stored::{ints, items};
+
+    /// The fixture of an `RNTuple` with an attribute set, "runs".
+    fn attributes_fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_attributes.root")
+    }
+
+    /// The fixture's bytes with the footer of `nt` linking to the attribute
+    /// sets `edit` makes of its own (and of where `nt`'s anchor object is,
+    /// and its size), then `then` done to that footer: the new footer at
+    /// the end of the file, uncompressed. Written to `to`.
+    fn with_sets(
+        to: &Path,
+        edit: impl Fn(&[format::AttributeSet], (u64, u64)) -> Vec<format::AttributeSet>,
+        then: impl Fn(&mut Vec<u8>, u64),
+    ) {
+        let path = attributes_fixture();
+        let file = File::open(&path).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let mut object = file.read_object(key, "nt").expect("anchor");
+        assert_eq!(
+            key.nbytes - u32::from(key.key_len),
+            key.obj_len,
+            "stored as it is"
+        );
+        let at = key.seek_key.get() + u64::from(key.key_len);
+        let anchor = format::Anchor::decode(&object).expect("anchor");
+        let mover = Mover::new(&file).expect("mover");
+        let header = mover
+            .envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)
+            .expect("header");
+        let (_, checksum) = format::envelope(&header, format::HEADER).expect("header");
+        let footer = mover
+            .envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)
+            .expect("footer");
+        let footer = format::Footer::decode(&footer, checksum).expect("footer");
+        let sets = edit(&footer.attribute_sets, (at, object.len() as u64));
+        let mut new =
+            crate::ntuple::write::footer(checksum, &footer.groups, &sets).expect("footer");
+        then(&mut new, checksum);
+        let mut bytes = std::fs::read(&path).expect("read");
+        let len = new.len() as u64;
+        let written = EnvelopeRecord {
+            offset: bytes.len() as u64,
+            nbytes: len,
+            len,
+        };
+        bytes.extend_from_slice(&new);
+        rewrite_anchor(
+            &mut object,
+            anchor.seek_header,
+            written,
+            anchor.max_key_size,
+        )
+        .expect("anchor");
+        let at = usize::try_from(at).expect("small");
+        bytes[at..at + object.len()].copy_from_slice(&object);
+        std::fs::write(to, bytes).expect("write");
+    }
+
+    /// The header of `nt` in the file at `path`.
+    fn header_of(path: &Path) -> Vec<u8> {
+        let file = File::open(path).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let object = file.read_object(key, "nt").expect("anchor");
+        let mut mover = Mover::new(&file).expect("mover");
+        Opened::new(&mut mover, object).expect("nt").header
+    }
+
+    /// An attribute set's `_rangeStart` is a field of one column of 64-bit
+    /// unsigned integers; another is refused, saying so.
+    #[test]
+    fn range_starts_are_columns_of_64_bit_integers() {
+        let e = range_start(&header_of(&attributes_fixture())).expect_err("none");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Malformed,
+                "an attribute set without `_rangeStart`".to_owned()
+            )
+        );
+        let path =
+            std::env::temp_dir().join(format!("rhizoid-range-start-{}.root", std::process::id()));
+        crate::create(&path, |f| {
+            f.put_rntuple(
+                "nt",
+                [("_rangeStart", crate::columnar::Column::from(vec![1_i64]))],
+            )
+        })
+        .expect("write");
+        let e = range_start(&header_of(&path)).expect_err("signed");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Unsupported,
+                "an attribute set whose `_rangeStart` is not one column of 64-bit integers"
+                    .to_owned()
+            )
+        );
+        crate::create(&path, |f| {
+            f.put_rntuple(
+                "nt",
+                [("_rangeStart", crate::columnar::Column::from(vec![1_u64]))],
+            )
+        })
+        .expect("write");
+        assert_eq!(
+            range_start(&header_of(&path)).expect("u64"),
+            (0, kind::SPLIT_UINT64)
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The fixture's attribute set "runs", as its footer links to it.
+    fn with_runs() -> format::AttributeSet {
+        let file = File::open(attributes_fixture()).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let object = file.read_object(key, "nt").expect("anchor");
+        let anchor = format::Anchor::decode(&object).expect("anchor");
+        let mover = Mover::new(&file).expect("mover");
+        let header = mover
+            .envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)
+            .expect("header");
+        let (_, checksum) = format::envelope(&header, format::HEADER).expect("header");
+        let footer = mover
+            .envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)
+            .expect("footer");
+        let footer = format::Footer::decode(&footer, checksum).expect("footer");
+        footer.attribute_sets.into_iter().next().expect("runs")
+    }
+
+    /// The message of the error `merge` and `compact` give for the file
+    /// at `from`, if `kind`.
+    fn refusals(from: &Path, kind: ErrorKind) -> (String, String) {
+        let to = from.with_extension("out.root");
+        let merged = merge([from], &to).expect_err("merge");
+        let compacted = crate::compact(from, &to).expect_err("compact");
+        assert_eq!(
+            (merged.kind(), compacted.kind()),
+            (kind, kind),
+            "{merged} / {compacted}"
+        );
+        (merged.to_string(), compacted.to_string())
+    }
+
+    /// Attribute sets that cannot be merged or copied are refused, each
+    /// saying why: two of one name, of a schema version not known, one
+    /// with sets of its own (here, `nt` itself), one whose anchor is not a
+    /// key's object, and a list that cannot be read.
+    #[test]
+    fn attribute_sets_that_cannot_be_carried_are_refused() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-merge-sets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let from = dir.join("sets.root");
+        let in_file = format!("in file `{}`", from.display());
+        let none = |_: &mut Vec<u8>, _| {};
+
+        with_sets(&from, |sets, _| [sets, sets].concat(), none);
+        let e = merge([&from], dir.join("out.root")).expect_err("two");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            format!("two attribute sets of this name (in key `nt/runs`, {in_file})")
+        );
+
+        with_sets(
+            &from,
+            |sets, _| {
+                sets.iter()
+                    .map(|s| format::AttributeSet {
+                        version: (2, 0),
+                        ..s.clone()
+                    })
+                    .collect()
+            },
+            none,
+        );
+        let e = merge([&from], dir.join("out.root")).expect_err("version");
+        assert_eq!(e.kind(), ErrorKind::UnsupportedVersion);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "an attribute set of schema version 2.0: rhizoid merges 1.x only \
+                 (in key `nt/runs`, {in_file})"
+            )
+        );
+
+        let itself = |sets: &[format::AttributeSet], (at, len): (u64, u64)| {
+            let set = sets.first().expect("runs");
+            vec![format::AttributeSet {
+                anchor_len: u32::try_from(len).expect("small"),
+                locator: format::Locator::new(at, len),
+                ..set.clone()
+            }]
+        };
+        with_sets(&from, itself, none);
+        let (merged, compacted) = refusals(&from, ErrorKind::Malformed);
+        let want = format!("an attribute set with attribute sets (in key `nt/runs`, {in_file})");
+        assert_eq!(
+            (merged.as_str(), compacted.as_str()),
+            (want.as_str(), want.as_str())
+        );
+
+        let shifted = |sets: &[format::AttributeSet], _| {
+            let set = sets.first().expect("runs");
+            let locator = format::Locator::new(set.locator.offset + 1, set.locator.nbytes - 1);
+            vec![format::AttributeSet {
+                locator,
+                ..set.clone()
+            }]
+        };
+        with_sets(&from, shifted, none);
+        let e = crate::compact(&from, dir.join("out.root")).expect_err("not a key");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        let runs = with_runs();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "an attribute anchor of {} bytes at {} that is not the object of a key \
+                 (in key `nt/runs`, {in_file})",
+                runs.locator.nbytes - 1,
+                runs.locator.offset + 1
+            )
+        );
+
+        // A locator of a type of ROOT's object stores, which a file does
+        // not have.
+        let unknown = |footer: &mut Vec<u8>, checksum| {
+            let read = format::Footer::decode(footer, checksum).expect("footer");
+            let at = read.attribute_sets.first().expect("runs").locator.at;
+            let kind_2 = -((2_i32 << 24) | 0xC);
+            footer[at..at + 4].copy_from_slice(&kind_2.to_le_bytes());
+            format::reseal(footer).expect("reseal");
+        };
+        with_sets(&from, |sets, _| sets.to_vec(), unknown);
+        let (merged, compacted) = refusals(&from, ErrorKind::Unsupported);
+        let want = format!(
+            "an RNTuple whose attribute sets cannot be read: \
+             RNTuple locator type 2 (object stores, …) (in key `nt`, {in_file})"
+        );
+        assert_eq!(
+            (merged.as_str(), compacted.as_str()),
+            (want.as_str(), want.as_str())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// Lists `levels` deep, each inside the one before, the innermost,
     /// with `baskets`, a branch's part with baskets (of none).

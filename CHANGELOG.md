@@ -44,6 +44,18 @@ All notable changes, per release.
   a `TClonesArray` streamed member by member, and the items of a collection
   that say only their version. Descriptions that lay out the same bytes (a
   member renamed, an enum named otherwise) are one layout.
+- **A class written with the members of a base as its own is refused**
+  (`Unsupported`), at any version, where the file (as it was, or what was
+  written or copied into it) or ROOT's description has the class with that
+  base: a struct named like `TParameter<double>` with `fUniqueID` as a field,
+  or like a class deriving from `TNamed` with `fName`. Without the class's
+  dictionary, ROOT reads the objects of one of the two layouts empty. The
+  message names the member and the base, and says to model the base as a
+  `#[root(base)]` field. Objects read from files are written as they are.
+  Keys, trees and the classes of `RNTuple`s are checked.
+- **A class of ROOT's written in another layout at ROOT's version is
+  refused** (`Unsupported`), naming where the layouts differ: ROOT reads its
+  own classes in its layout.
 
 ### Added
 
@@ -67,9 +79,33 @@ All notable changes, per release.
 
   ROOT reads every merged and compacted fixture with the values it reads
   in the originals. Still refused: a tree with a `TBranchRef`, a branch
-  with fewer entries than its tree, an `RNTuple` with attribute sets or an
-  extended schema.
+  with fewer entries than its tree, an `RNTuple` with an extended schema.
 
+- **A `TF1` built from a formula**: `Function1::new(name, expression, xmin,
+  xmax, parameters)` writes the `TF1` that `TF1(name, expression, xmin,
+  xmax)` then `SetParameters` make, which ROOT compiles when it reads it
+  (checked against ROOT 6.42: `Eval`, parameters and names as built).
+  Parameters are `[0]`, `[1]`, … or `[name]`, their values in ROOT's order
+  (`par_names`). rhizoid does not evaluate it. Refused, saying why: an empty
+  expression, values not one per parameter, `xmin` not below `xmax`, a
+  variable other than x, ROOT's shortcuts that add parameters (`gaus`,
+  `polN`, …: write them out), ranges of parameters, linear parts, lambda
+  expressions and numbered parameters with a leading zero, among others.
+  New on every `Function1`: `set_parameters`, `set_par_errors`,
+  `par_limits` and `set_par_limits`, `npx` and `set_npx`, `saved` and
+  `set_saved` (values saved from the function, given by the caller), `set_fit`, `set_title`; a function read is written back with
+  them.
+- **`merge`, `compact` and `copy_from` carry `RNTuple` attribute sets**
+  (format 1.0.1, experimental in ROOT 6.42), where they refused them.
+  `compact` and `copy_from` copy them as they are. `merge` makes one set of
+  each name, as ROOT's `RNTupleMerger` (`hadd`) does: its entries in the
+  order of the files, each `_rangeStart` moved by the entries of the files
+  before its own (its pages written again; the others copied as they are).
+  A set that a file in the middle lacks still counts that file's entries,
+  which ROOT 6.42 does not. Sets of one name but other fields are refused
+  (`InvalidInput`), where `hadd` merges them into one of all their fields.
+  Writing attribute sets from scratch is not supported: ROOT 6.42 marks its
+  API for it a prototype that may change without notice.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
   proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
@@ -153,6 +189,14 @@ All notable changes, per release.
   the index of its process ID, offset by its key's as ROOT does. References
   to other entries, which ROOT follows through a tree's `TBranchRef`, are
   not followed.
+- **`std::atomic<T>`, `std::bitset<N>` and `std::unique_ptr<T>` fields
+  are written to RNTuples**, record for record as ROOT 6.42 writes them
+  (`tests/cross/root_ntuple_std.C`), bitsets of any `N` and null pointers
+  too. In a row: `AtomicBool`, `AtomicI8` … `AtomicU64`, and the new
+  `columnar::Bitset<N>` and `columnar::Owned<T>` (none or one `T`, as an
+  `Option<Box<T>>`). As columns: `FieldType::Atomic` (of floats too),
+  `FieldType::Bitset` and `FieldType::Owned`. Trees refuse them, saying
+  which.
 - `RNTupleOptions::float_precision` and `FloatPrecision`: a `float` field
   in fewer bits, in half precision, truncated or quantized, as ROOT's
   `SetHalfPrecision`, `SetTruncated` and `SetQuantized`. ROOT reads them.
@@ -184,6 +228,16 @@ All notable changes, per release.
   command line reads `dcap://` too.
 
 ### Changed
+
+- `Field::field_type` says `Bitset<N>`, `AtomicI32` (`FieldType::Atomic`)
+  and `Owned<T>` (`FieldType::Owned`) for `std::bitset<N>`,
+  `std::atomic<T>` and `std::unique_ptr<T>` fields, where it said
+  `[bool; N]`, `T` and `Vec<T>`. They still read as `[bool; N]`, their
+  number and `Jagged<T>`.
+- `#[derive(Root)]` refuses a type that holds itself (`Owned<Self>`,
+  `Vec<Self>`) at compile time: its field type had no end, and making it
+  overflowed the stack. Two types that hold each other are not caught yet,
+  and still overflow it.
 
 - **A file a tree keeps baskets in must stay where it is named.** A name
   next to the tree's file that is a symbolic link out of the tree's
@@ -387,7 +441,7 @@ Writing:
   first. Each is written once, itself.
 - Extending an `RNTuple` with attribute sets dropped them, and an update
   could write over their blobs. An update keeps them, and refuses to extend
-  it; `merge` and `compact` refuse it, as they did.
+  it.
 - An update kept only the first key of an `RNTuple` blob in several, and
   could write over the others. It keeps them all. `compact` and `merge`
   copied such a blob as if it were one key; they refuse it, as `merge` does

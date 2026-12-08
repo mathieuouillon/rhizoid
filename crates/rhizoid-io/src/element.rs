@@ -23,20 +23,30 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::class;
-use crate::columnar::{Column, FieldType, NativeType, Record, Strings, other_kind, widens};
+use crate::columnar::{
+    Bitset, Column, FieldType, NativeType, Owned, Record, Strings, other_kind, widens,
+};
 use crate::core::error::{Context, Error, Result};
 use crate::objects::{Named, Object};
 use crate::streamer::{DynObject, FromDyn, RootClass, Scalar, Scalars, StreamerInfo, ToDyn, Value};
 
 /// What a file can store: numbers, `bool`, `String`, `Vec`, arrays,
 /// `Option`, maps, sets and tuples of elements, and the structs and enums
-/// that derive [`Root`](macro@crate::Root).
+/// that derive [`Root`](macro@crate::Root). An `RNTuple` also stores the
+/// atomics of numbers and `bool` (`AtomicI32` is a `std::atomic<int>`),
+/// a [`Bitset<N>`] (a `std::bitset<N>`) and an [`Owned<T>`] (a
+/// `std::unique_ptr<T>`).
+///
+/// A file's fields nest to an end: a type that holds itself has no field.
+/// `#[derive(Root)]` refuses one that names itself; two types that hold
+/// each other are not caught, and making their [`FieldType`] overflows
+/// the stack.
 ///
 /// A `Vec` also reads a `TClonesArray` that is not split into branches; a
 /// `Vec` of `Option`s, one with empty slots.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be stored in a file",
-    note = "numbers, `bool`, `String`, and `Vec`, `[T; N]`, `Option`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`"
+    note = "numbers, `bool` and their atomics, `String`, `Bitset<N>`, and `Vec`, `[T; N]`, `Option`, `Owned`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`"
 )]
 pub trait Element: Sized {
     /// The columnar buffer entries of this type are pushed into.
@@ -146,6 +156,7 @@ pub(crate) fn keeps_references(t: &FieldType) -> bool {
         FieldType::Any => true,
         FieldType::Vec(item)
         | FieldType::Optional(item)
+        | FieldType::Owned(item)
         | FieldType::Array { item, .. }
         | FieldType::Set { item, .. } => keeps_references(item),
         FieldType::Map { key, value, .. } => keeps_references(key) || keeps_references(value),
@@ -330,6 +341,172 @@ scalar_elements!(
     f32 => F32, narrowed;
     f64 => F64, |v| v.as_f64().ok_or_else(|| mismatch("a number", v));
 );
+
+// Atomics: the value each holds when it is pushed.
+
+/// A vector of the values of atomics. Not part of the API.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct AtomicBuilder<T>(ScalarBuilder<T>);
+
+impl<T> Default for AtomicBuilder<T> {
+    fn default() -> Self {
+        Self(ScalarBuilder::default())
+    }
+}
+
+macro_rules! atomic_elements {
+    ($($(#[$cfg:meta])* $atomic:ident => $t:ty, $v:ident;)*) => {$(
+        $(#[$cfg])*
+        impl Builder for AtomicBuilder<$t> {
+            type Item = core::sync::atomic::$atomic;
+            fn push(&mut self, item: &Self::Item) {
+                // Its value now: writing orders nothing else.
+                self.0.push(&item.load(core::sync::atomic::Ordering::Relaxed));
+            }
+            fn len(&self) -> usize {
+                self.0.len()
+            }
+            fn bytes(&self) -> usize {
+                self.0.bytes()
+            }
+            fn take(&mut self) -> Column {
+                self.0.take()
+            }
+        }
+
+        $(#[$cfg])*
+        impl Element for core::sync::atomic::$atomic {
+            type Builder = AtomicBuilder<$t>;
+            fn field_type() -> FieldType {
+                FieldType::Atomic(Scalar::$v)
+            }
+            fn from_column(column: Column) -> Result<Vec<Self>> {
+                Ok(<$t>::from_column(column)?.into_iter().map(Self::new).collect())
+            }
+            fn to_value(&self) -> Value {
+                Value::$v(self.load(core::sync::atomic::Ordering::Relaxed))
+            }
+            fn from_value(value: &Value) -> Result<Self> {
+                <$t>::from_value(value).map(Self::new)
+            }
+            fn missing() -> Self {
+                Self::new(<$t>::default())
+            }
+        }
+    )*};
+}
+
+atomic_elements!(
+    AtomicBool => bool, Bool;
+    AtomicI8 => i8, I8;
+    AtomicU8 => u8, U8;
+    AtomicI16 => i16, I16;
+    AtomicU16 => u16, U16;
+    AtomicI32 => i32, I32;
+    AtomicU32 => u32, U32;
+    #[cfg(target_has_atomic = "64")] AtomicI64 => i64, I64;
+    #[cfg(target_has_atomic = "64")] AtomicU64 => u64, U64;
+);
+
+// Owned values: an optional value, behind a pointer.
+
+/// A buffer of owned values. Not part of the API.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct OwnedBuilder<T: Element>(Lists<T::Builder>);
+
+impl<T: Element> Default for OwnedBuilder<T> {
+    fn default() -> Self {
+        Self(Lists::default())
+    }
+}
+
+impl<T: Element> Builder for OwnedBuilder<T> {
+    type Item = Owned<T>;
+    fn push(&mut self, item: &Owned<T>) {
+        if let Some(value) = &item.0 {
+            self.0.items.push(value);
+        }
+        self.0.end();
+    }
+    fn len(&self) -> usize {
+        self.0.ends.len()
+    }
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+    fn take(&mut self) -> Column {
+        self.0.take()
+    }
+}
+
+/// An owned value is an optional one (a list of none or one) that C++
+/// holds through a pointer.
+impl<T: Element> Element for Owned<T> {
+    type Builder = OwnedBuilder<T>;
+    fn field_type() -> FieldType {
+        FieldType::Owned(Box::new(T::field_type()))
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        let values = Option::<T>::from_column(column)?;
+        Ok(values.into_iter().map(|v| Owned(v.map(Box::new))).collect())
+    }
+    fn to_value(&self) -> Value {
+        self.0.as_deref().map_or(Value::Null, T::to_value)
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        Ok(Owned(Option::<T>::from_value(value)?.map(Box::new)))
+    }
+    fn missing() -> Self {
+        Owned(None)
+    }
+}
+
+// Bitsets.
+
+/// A buffer of bitsets. Not part of the API.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct BitsetBuilder<const N: usize>(ArrayBuilder<bool, N>);
+
+impl<const N: usize> Builder for BitsetBuilder<N> {
+    type Item = Bitset<N>;
+    fn push(&mut self, item: &Bitset<N>) {
+        self.0.push(&item.0);
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+    fn take(&mut self) -> Column {
+        self.0.take()
+    }
+}
+
+impl<const N: usize> Element for Bitset<N> {
+    type Builder = BitsetBuilder<N>;
+    fn field_type() -> FieldType {
+        FieldType::Bitset(N)
+    }
+    fn from_column(column: Column) -> Result<Vec<Self>> {
+        Ok(<[bool; N]>::from_column(column)?
+            .into_iter()
+            .map(Bitset)
+            .collect())
+    }
+    fn to_value(&self) -> Value {
+        self.0.to_value()
+    }
+    fn from_value(value: &Value) -> Result<Self> {
+        <[bool; N]>::from_value(value).map(Bitset)
+    }
+    fn missing() -> Self {
+        Self::default()
+    }
+}
 
 // Strings.
 

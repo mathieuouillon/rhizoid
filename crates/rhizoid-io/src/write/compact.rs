@@ -78,14 +78,15 @@ impl CompactOptions {
 /// removed and replaced objects left, and the records nothing refers to
 /// any more. Returns the length of the new file.
 ///
-/// Objects, trees and `RNTuple`s keep their names, cycles, titles, times
-/// and bytes: data is not decompressed, so this is fast, and the new file
-/// holds what the old one did. Two things are written again, as ROOT's
-/// `hadd` writes them: a tree whose branches keep baskets in another file
-/// (`TBranch::SetFile`) has them in the new file, copied as they are
-/// stored ([`CompactOptions::read`] says where that file may be read
-/// from); and an `RNTuple` blob in several keys is in as many new ones.
-/// `from` is not changed; to replace it, rename the new file over it.
+/// Objects, trees and `RNTuple`s (with their attribute sets) keep their
+/// names, cycles, titles, times and bytes: data is not decompressed, so
+/// this is fast, and the new file holds what the old one did. Two things
+/// are written again, as ROOT's `hadd` writes them: a tree whose branches
+/// keep baskets in another file (`TBranch::SetFile`) has them in the new
+/// file, copied as they are stored ([`CompactOptions::read`] says where
+/// that file may be read from); and an `RNTuple` blob in several keys is
+/// in as many new ones. `from` is not changed; to replace it, rename the
+/// new file over it.
 ///
 /// ```
 /// use rhizoid_io::objects::Named;
@@ -115,9 +116,10 @@ impl CompactOptions {
 /// `InvalidInput` if `to` is `from`; those of [`File::open`], of
 /// [`create`](crate::create), and of opening a file that a branch keeps
 /// its baskets in ([`BasketFiles`](crate::BasketFiles)); `Unsupported`
-/// for an `RNTuple` with attribute sets, for a file that was not closed,
-/// and for a tree that keeps baskets in another file and has a branch of
-/// references or a branch with fewer entries than its tree; `Malformed` for a tree that names a basket where its file has
+/// for an `RNTuple` whose attribute sets cannot be read, for a file that
+/// was not closed, and for a tree that keeps baskets in another file and
+/// has a branch of references or a branch with fewer entries than its
+/// tree; `Malformed` for a tree that names a basket where its file has
 /// none; `LimitExceeded` for a record with a short key, or a basket a tree
 /// of ROOT 3's layout names in 32 bits, that would move past 2 GiB. On an
 /// error `to` is as it was.
@@ -624,13 +626,14 @@ impl Mover {
         }
     }
 
-    /// Copies the pages of a page list into keys of at most `out_key`
-    /// bytes, and reads it with their new places.
+    /// Copies the pages of a page list, but those of column `skip`, into
+    /// keys of at most `out_key` bytes, and reads it with their new places.
     pub(super) fn page_list(
         &mut self,
         out: &mut WritableFile,
         dir: usize,
         (link, checksum): (format::EnvLink, u64),
+        skip: Option<usize>,
         out_key: u64,
     ) -> Result<(Vec<u8>, Vec<format::Cluster>)> {
         let mut list = self.envelope(link.locator.offset, link.locator.nbytes, link.len)?;
@@ -639,8 +642,9 @@ impl Mover {
         // after it.
         let pages: Vec<(format::Locator, u64)> = clusters
             .iter()
-            .flat_map(|cluster| &cluster.columns)
-            .flat_map(|column| &column.pages)
+            .flat_map(|cluster| cluster.columns.iter().enumerate())
+            .filter(|&(i, _)| Some(i) != skip)
+            .flat_map(|(_, column)| &column.pages)
             .filter(|page| page.locator.nbytes > 0)
             .map(|page| {
                 let checksum = if page.checksum { 8 } else { 0 };
@@ -672,6 +676,37 @@ impl Mover {
         Ok((list, clusters))
     }
 
+    /// The bytes of a page of `len` bytes unpacked, checked against its
+    /// checksum when it has one, and decompressed.
+    pub(super) fn page(&self, page: &format::Page, len: u64) -> Result<Vec<u8>> {
+        let nbytes = page.locator.nbytes;
+        let stored = nbytes.saturating_add(if page.checksum { 8 } else { 0 });
+        if len > self.file.max_object_bytes() || stored > self.file.max_object_bytes() {
+            return Err(Error::limit_exceeded(format!("a page of {len} bytes")));
+        }
+        let offset = page.locator.offset;
+        let bytes = crate::ntuple::read_blob(&self.file, offset, stored, self.max_key)?;
+        let n = usize::try_from(nbytes).map_err(|_| Error::malformed("a page size"))?;
+        let (data, sum) = bytes
+            .split_at_checked(n)
+            .ok_or_else(|| Error::unexpected_eof(format!("a page of {nbytes} bytes")))?;
+        if page.checksum
+            && crate::CHECKSUMS
+            && sum.first_chunk::<8>().map(|s| u64::from_le_bytes(*s))
+                != Some(xxhash_rust::xxh3::xxh3_64(data))
+        {
+            return Err(Error::malformed(format!(
+                "the checksum of the page at {offset} does not match"
+            )));
+        }
+        let len = usize::try_from(len).map_err(|_| Error::malformed("a page size"))?;
+        if data.len() >= len {
+            Ok(data.get(..len).unwrap_or_default().to_vec())
+        } else {
+            compress::decompress(data, len)
+        }
+    }
+
     /// Copies the header of an `RNTuple` into keys of at most `out_key`
     /// bytes; where it went.
     pub(super) fn header(
@@ -688,8 +723,8 @@ impl Mover {
     }
 
     /// Copies an `RNTuple`: its header and pages as they are, then its
-    /// page lists, its footer and its anchor, each naming where what it
-    /// refers to went.
+    /// page lists, its attribute sets, its footer and its anchor, each
+    /// naming where what it refers to went.
     fn rntuple(
         &mut self,
         out: &mut WritableFile,
@@ -697,21 +732,62 @@ impl Mover {
         dir: usize,
     ) -> Result<KeyHeader> {
         let mut object = self.file.read_object(key, &key.name)?;
-        let anchor = format::Anchor::decode(&object)?;
+        self.ntuple_of(out, dir, &mut object, Some(&key.name))?;
+        out.copy_object(dir, key, &object, Compression::NONE)
+    }
+
+    /// Copies what the anchor `object` names, and rewrites it to name where
+    /// that went. `name` is the `RNTuple`'s, for one that may have attribute
+    /// sets; `None` for an attribute set, which has none.
+    fn ntuple_of(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        object: &mut [u8],
+        name: Option<&str>,
+    ) -> Result<()> {
+        let anchor = format::Anchor::decode(object)?;
         self.max_key = anchor.max_key_size;
         let header = self.envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)?;
         let (_, checksum) = format::envelope(&header, format::HEADER)?;
         let mut footer =
             self.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
         let read = format::Footer::decode(&footer, checksum)?;
-        if !read.attribute_sets.is_empty() || read.attribute_error.is_some() {
-            return Err(Error::unsupported("an RNTuple with attribute sets"));
+        if let Some(why) = &read.attribute_error {
+            return Err(Error::unsupported(format!(
+                "an RNTuple whose attribute sets cannot be read: {why}"
+            )));
         }
-        let seek_header = self.header(out, dir, &anchor, self.max_key)?;
+        if !read.attribute_sets.is_empty() {
+            let Some(name) = name else {
+                return Err(Error::malformed("an attribute set with attribute sets"));
+            };
+            // ROOT writes them before the footer that links to them.
+            for set in &read.attribute_sets {
+                let (offset, nbytes) = self
+                    .attribute_set(out, dir, set)
+                    .map_err(|e| e.with_context(Context::Key(format!("{name}/{}", set.name))))?;
+                set.locator.rewrite(&mut footer, offset, nbytes)?;
+            }
+            self.max_key = anchor.max_key_size;
+        }
+        self.ntuple_parts(out, dir, object, (&anchor, checksum), (&read, footer))
+    }
 
+    /// Copies the header and the page lists of an `RNTuple` whose footer,
+    /// `read` from `footer`, was, writes its footer, and rewrites its anchor.
+    fn ntuple_parts(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        object: &mut [u8],
+        (anchor, checksum): (&format::Anchor, u64),
+        (read, mut footer): (&format::Footer, Vec<u8>),
+    ) -> Result<()> {
+        let seek_header = self.header(out, dir, anchor, self.max_key)?;
         for group in &read.groups {
             let link = group.page_list;
-            let (mut list, _) = self.page_list(out, dir, (link, checksum), self.max_key)?;
+            let (mut list, _) = self.page_list(out, dir, (link, checksum), None, self.max_key)?;
             format::reseal(&mut list)?;
             let written = out.append_envelope(dir, &list, self.max_key)?;
             // The link is the envelope's length, then its locator.
@@ -726,9 +802,61 @@ impl Mover {
         }
         format::reseal(&mut footer)?;
         let written = out.append_envelope(dir, &footer, self.max_key)?;
+        rewrite_anchor(object, seek_header, written, self.max_key)
+    }
 
-        rewrite_anchor(&mut object, seek_header, written, self.max_key)?;
-        out.copy_object(dir, key, &object, Compression::NONE)
+    /// Copies an attribute set: what its anchor names, then its anchor,
+    /// under a key like the one it had, that no directory lists. Where its
+    /// anchor's object is now, and its size.
+    fn attribute_set(
+        &mut self,
+        out: &mut WritableFile,
+        dir: usize,
+        set: &format::AttributeSet,
+    ) -> Result<(u64, u64)> {
+        let offset = set.locator.offset;
+        let (start, nbytes) = self
+            .records
+            .partition_point(|&(start, _)| start <= offset)
+            .checked_sub(1)
+            .and_then(|i| self.records.get(i).copied())
+            .ok_or_else(|| {
+                Error::malformed(format!("an attribute anchor at {offset}, in no record"))
+            })?;
+        let stored = self.file.stored_record(FileOffset::new(start), nbytes)?;
+        let key = KeyHeader::decode(&mut RBuffer::new(&stored, 0))?;
+        let data = stored.get(usize::from(key.key_len)..).unwrap_or_default();
+        if start.checked_add(u64::from(key.key_len)) != Some(offset)
+            || data.len() as u64 != set.locator.nbytes
+        {
+            return Err(Error::unsupported(format!(
+                "an attribute anchor of {} bytes at {offset} that is not the object of a key",
+                set.locator.nbytes
+            )));
+        }
+        let len = u64::from(set.anchor_len);
+        if len > self.file.max_object_bytes() {
+            return Err(Error::limit_exceeded(format!(
+                "an attribute anchor of {len} bytes"
+            )));
+        }
+        let mut object = if data.len() as u64 == len {
+            data.to_vec()
+        } else {
+            let len = usize::try_from(len).map_err(|_| Error::malformed("an anchor length"))?;
+            compress::decompress(data, len)?
+        };
+        self.ntuple_of(out, dir, &mut object, None)?;
+        // Compressed as it was, whatever the file's own setting is.
+        let compression = if data.len() as u64 == len {
+            Compression::NONE
+        } else {
+            compress::setting_of(data).unwrap_or_else(|| out.compression_setting_value())
+        };
+        let moved = out.copy_object(dir, &key, &object, compression)?;
+        let at = moved.seek_key.get() + u64::from(moved.key_len);
+        let data = moved.nbytes.saturating_sub(u32::from(moved.key_len));
+        Ok((at, u64::from(data)))
     }
 }
 

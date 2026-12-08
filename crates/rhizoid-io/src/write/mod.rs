@@ -1105,7 +1105,10 @@ impl WritableFile {
             // only what is described here or in the file is a class.
             !split || sets.any(|set| set.describes(name)) || infos.any(|i| i.class_name() == name)
         };
+        let source = keys.and_then(|used| used.source.as_ref());
+        let read = |i: &Arc<StreamerInfo>| self.is_read(old.as_ref(), source.map(AsRef::as_ref), i);
         for info in infos {
+            self.check_made(old.as_ref(), infos, info, &read)?;
             let differs = |i: &&Arc<StreamerInfo>| {
                 !Arc::ptr_eq(i, info) && !i.is_laid_out_as(info, &is_class)
             };
@@ -1129,7 +1132,6 @@ impl WritableFile {
                 continue;
             }
             // Read with one of two layouts of its file.
-            let source = keys.and_then(|used| used.source.as_ref());
             let read = source
                 .into_iter()
                 .chain(&self.sources)
@@ -1139,6 +1141,126 @@ impl WritableFile {
             } else {
                 class::two_layouts(first, info)
             });
+        }
+        Ok(())
+    }
+
+    /// Whether a description is one of a file (this one as it was, one
+    /// objects were read or copied from, `source`) or ROOT's, and not made
+    /// here from a type. A type's objects carry its descriptions too, in
+    /// a set that says it was made.
+    fn is_read(
+        &self,
+        old: Option<&Arc<StreamerSet>>,
+        source: Option<&StreamerSet>,
+        info: &Arc<StreamerInfo>,
+    ) -> bool {
+        let builtin = streamer::builtin().iter();
+        let old = old.map(AsRef::as_ref);
+        let sources = self.sources.iter().map(AsRef::as_ref);
+        let sets = old.into_iter().chain(source).chain(sources);
+        sets.filter(|set| !set.is_made())
+            .flat_map(StreamerSet::iter)
+            .chain(builtin)
+            .any(|i| Arc::ptr_eq(i, info))
+    }
+
+    /// Refuses a description made here (not read from a file) that ROOT
+    /// would take for another layout of its class: one at the version of a
+    /// class of ROOT's own that lays it out otherwise, and one that has as
+    /// its own member what another description of its class, at any version,
+    /// has in a base it does not derive from: in this file (as it was,
+    /// written, copied or in an `RNTuple` here, or `more`, written with
+    /// it), or ROOT's. A description made here earlier is refused the same
+    /// way when `info`, read from a file, has that base. Descriptions read
+    /// from files are ROOT's own layouts, and are written as they are; one
+    /// read with its members flat beside one made with the base is not
+    /// refused, as nothing made here says which is meant.
+    fn check_made(
+        &self,
+        old: Option<&Arc<StreamerSet>>,
+        more: &[Arc<StreamerInfo>],
+        info: &Arc<StreamerInfo>,
+        read: &dyn Fn(&Arc<StreamerInfo>) -> bool,
+    ) -> Result<()> {
+        let builtin = streamer::builtin();
+        let made = !read(info);
+        let file = || {
+            let old = old.into_iter().flat_map(|set| set.iter());
+            old.chain(&self.infos).chain(&self.records).chain(more)
+        };
+        let of_class =
+            |i: &&Arc<StreamerInfo>| i.class_name() == info.class_name() && !Arc::ptr_eq(i, info);
+        // Those of the file to compare with: all for one made here, else
+        // those made here.
+        let mut known = file()
+            .filter(of_class)
+            .filter(|k| made || !read(k))
+            .peekable();
+        if known.peek().is_none() && !made {
+            return Ok(());
+        }
+        let in_class = |class: &str, member: &str| {
+            let all = || file().chain(builtin.iter());
+            // Each class once: bases of damaged files may loop.
+            let mut seen: Vec<&str> = Vec::new();
+            let mut todo = vec![class];
+            while let Some(class) = todo.pop() {
+                if seen.contains(&class) {
+                    continue;
+                }
+                seen.push(class);
+                for el in all()
+                    .filter(|i| i.class_name() == class)
+                    .flat_map(|i| i.elements())
+                {
+                    if el.is_base() {
+                        todo.push(el.name());
+                    } else if el.name() == member {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        for known in known {
+            if made && let Some((member, base)) = info.base_as_members(known, &in_class) {
+                return Err(class::base_as_members(info, member, base, known, false));
+            }
+            if !read(known)
+                && let Some((member, base)) = known.base_as_members(info, &in_class)
+            {
+                return Err(class::base_as_members(known, member, base, info, false));
+            }
+        }
+        if !made {
+            return Ok(());
+        }
+        for roots in builtin.iter().filter(of_class) {
+            if let Some((member, base)) = info.base_as_members(roots, &in_class) {
+                return Err(class::base_as_members(info, member, base, roots, true));
+            }
+        }
+        // A class of ROOT's own at its version: ROOT reads it in its layout.
+        // Its members' classes are ROOT's, or of the file.
+        let described =
+            |name: &str| builtin.describes(name) || file().any(|i| i.class_name() == name);
+        let roots = builtin.get(info.class_name(), info.class_version());
+        if let Some(roots) = roots.filter(|r| !r.is_laid_out_as(info, &described)) {
+            return Err(class::not_roots_layout(roots, info, &described));
+        }
+        Ok(())
+    }
+
+    /// Refuses descriptions of the records of an `RNTuple` that ROOT would
+    /// take for other layouts of their classes: see [`Self::check_made`].
+    /// The `RNTuple` is read by its own fields, but they are written for
+    /// keys and trees.
+    pub(crate) fn check_records(&self, infos: &[Arc<StreamerInfo>]) -> Result<()> {
+        let old = self.old_infos()?;
+        let read = |i: &Arc<StreamerInfo>| self.is_read(old.as_ref(), None, i);
+        for info in infos {
+            self.check_made(old.as_ref(), infos, info, &read)?;
         }
         Ok(())
     }
@@ -1163,7 +1285,18 @@ impl WritableFile {
     /// layout of this file whose objects say theirs too.
     pub(super) fn check_copied(&self, set: &StreamerSet) -> Result<()> {
         let old = self.old_infos()?;
+        let read = |i: &Arc<StreamerInfo>| self.is_read(old.as_ref(), Some(set), i);
+        // What is copied is compared with descriptions made here, if any.
+        let made = self.infos.iter().chain(&self.records).any(|i| !read(i));
+        let theirs: Vec<Arc<StreamerInfo>> = if made {
+            set.iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
         for info in set.iter() {
+            if made {
+                self.check_made(old.as_ref(), &theirs, info, &read)?;
+            }
             let mut ours = self
                 .described(old.as_ref(), info)
                 .filter(|i| i.checksum() != info.checksum())
@@ -1305,6 +1438,21 @@ impl WritableFile {
         self.dirs[dir].list(key);
         self.dirs[dir].dirty = true;
         Ok(())
+    }
+
+    /// Writes the anchor of an attribute set named `name`, as ROOT does: a
+    /// `ROOT::RNTuple` record of directory `dir` that no key list names.
+    /// Where its object starts, and its size.
+    pub(crate) fn append_attribute_anchor(
+        &mut self,
+        dir: usize,
+        name: &str,
+        anchor: &[u8],
+    ) -> Result<(u64, u64)> {
+        let key =
+            self.append_record(dir, "ROOT::RNTuple", name, "", anchor, Compression::NONE, 1)?;
+        let data = key.nbytes.saturating_sub(u32::from(key.key_len));
+        Ok((key.seek_key.get() + u64::from(key.key_len), u64::from(data)))
     }
 
     pub(super) fn next_cycle(&self, dir: usize, name: &str) -> Result<i16> {

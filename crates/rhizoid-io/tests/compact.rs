@@ -296,19 +296,12 @@ fn files_of_other_writers_compact() {
         .collect();
     assert!(names.len() >= 15, "{names:?}");
     let mut pairs = Vec::new();
-    let mut refused = Vec::new();
     // The names of those copied, three of `pairs` each.
     let mut compacted = Vec::new();
     for name in &names {
         let (from, to) = (data(name), dir.0.join(name));
         let len = match rhizoid_io::compact(&from, &to) {
             Ok(len) => len,
-            // Refused, as it says.
-            Err(e) if name == "root_ntuple_attributes.root" => {
-                assert!(e.to_string().contains("attribute sets"), "{e}");
-                refused.push(name.as_str());
-                continue;
-            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;
@@ -347,8 +340,6 @@ fn files_of_other_writers_compact() {
         pairs.extend([from.clone(), to, from]);
         compacted.push(name);
     }
-    // This one is refused, not copied without what cannot be copied.
-    assert_eq!(refused, ["root_ntuple_attributes.root"]);
     if let Some(read) = root_reads(&dir.0, &pairs) {
         let mut compared = 0;
         for (read, name) in read.chunks(3).zip(&compacted) {

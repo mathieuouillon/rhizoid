@@ -60,7 +60,8 @@ important to know what it leaves out:
   [decoder](guides/dynamic-objects.md#classes-with-hand-written-streamers):
   built in for ROOT's common ones and KM3NeT's, one you register for yours,
   else as [opaque members](guides/dynamic-objects.md#opaque-members).
-- **It does not evaluate `TF1` formulas.** They read and write as data.
+- **It does not evaluate `TF1` formulas.** They read and write as data; ROOT
+  compiles a formula written by rhizoid when it reads it.
 - **It does not log in to XRootD servers** with Kerberos. Anonymous and `unix`
   logins, TLS, bearer tokens and GSI with an X.509 proxy work
   ([remote files](guides/remote-files.md#gsi-x509-proxies)).

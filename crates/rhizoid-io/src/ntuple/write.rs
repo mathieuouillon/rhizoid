@@ -10,14 +10,17 @@
 //! Fields: numbers and `bool` (one column each, split encodings as ROOT
 //! chooses them), `std::array<T, N>` (`[T; N]`), `std::vector<T>`
 //! (`Vec<T>`, an offset column and the items), `std::string` (offsets and
-//! characters).
+//! characters), `std::bitset<N>` (`N` bits of one column), `std::atomic<T>`
+//! (no column, its number the sub-field `_0`), `std::unique_ptr<T>` (an
+//! offset column, as `std::optional<T>`), and the records, variants,
+//! maps, sets and tuples of `schema`.
 
 mod schema;
 
 use core::fmt;
 use std::borrow::Borrow;
 
-use super::format::{COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
+use super::format::{AttributeSet, COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
 use super::pages::kind;
 use crate::IfExists;
 use crate::class;
@@ -529,6 +532,37 @@ fn encode_page(kind: u16, width: usize, le: &[u8]) -> Vec<u8> {
     }
 }
 
+/// The page of `n` 64-bit unsigned integers of column type `kind`
+/// (`UInt64` or `SplitUInt64`), uncompressed in `raw`, each made larger by
+/// `shift`: what a merge does to the entry numbers an attribute set's
+/// `_rangeStart` gives. `None` for another column type.
+pub(crate) fn shifted_page(kind: u16, raw: &[u8], n: usize, shift: u64) -> Result<Option<Vec<u8>>> {
+    if !matches!(kind, kind::UINT64 | kind::SPLIT_UINT64) {
+        return Ok(None);
+    }
+    let super::pages::Decoded::Values(crate::streamer::Scalars::U64(values)) =
+        super::pages::decode(kind, 64, None, raw, n)?
+    else {
+        return Err(Error::malformed(
+            "a page of 64-bit integers decoded to other values",
+        ));
+    };
+    let mut le = Vec::with_capacity(values.len() * 8);
+    for v in values {
+        let v = v
+            .checked_add(shift)
+            .ok_or_else(|| Error::limit_exceeded("an entry number past 2^64"))?;
+        le.extend_from_slice(&v.to_le_bytes());
+    }
+    // `encode_page` splits every column of eight bytes: it is of the
+    // column types this writer writes, which `UInt64` is not.
+    Ok(Some(if kind == kind::UINT64 {
+        le
+    } else {
+        encode_page(kind, 8, &le)
+    }))
+}
+
 /// The byte-plane split: byte `b` of element `i` goes to `b·n + i`. A plane
 /// at a time, of elements of a fixed size, so that the loop is vectorised:
 /// this is much of the time of writing a column.
@@ -747,6 +781,7 @@ impl NTupleState {
         let types: Vec<&FieldType> = fields.iter().map(|(_, ty)| ty).collect();
         let infos = class::known_infos(&types, false);
         target.with(|f| {
+            f.of_key(dir, name, f.check_records(&infos))?;
             let state = Self::new(f, name, options, fields, dir);
             let state = f.of_key(dir, name, state)?;
             f.open_name(dir, name);
@@ -1123,7 +1158,7 @@ impl NTupleState {
         });
         let footer = file.append_envelope(
             self.dir,
-            &footer(self.header_checksum, &groups)?,
+            &footer(self.header_checksum, &groups, &[])?,
             self.options.max_key_size,
         )?;
 
@@ -1139,8 +1174,13 @@ impl NTupleState {
     }
 }
 
-/// A footer envelope, of no schema extension and no attribute set.
-pub(crate) fn footer(header_checksum: u64, groups: &[ClusterGroup]) -> Result<Vec<u8>> {
+/// A footer envelope, of no schema extension, linking to the attribute
+/// sets `sets` (whose locators are of their anchors' objects).
+pub(crate) fn footer(
+    header_checksum: u64,
+    groups: &[ClusterGroup],
+    sets: &[AttributeSet],
+) -> Result<Vec<u8>> {
     let mut b = Le::default();
     b.u64(0); // feature flags
     b.u64(header_checksum);
@@ -1160,7 +1200,15 @@ pub(crate) fn footer(header_checksum: u64, groups: &[ClusterGroup]) -> Result<Ve
             b.locator(g.page_list.locator.nbytes, g.page_list.locator.offset)
         })
     })?;
-    b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?; // attribute sets
+    b.list(sets.iter(), |b, set| {
+        b.record(|b| {
+            b.u16(set.version.0);
+            b.u16(set.version.1);
+            b.u32(set.anchor_len);
+            b.locator(set.locator.nbytes, set.locator.offset)?;
+            b.string(&set.name)
+        })
+    })?;
     Ok(Le::envelope(FOOTER, &b.0))
 }
 
@@ -1356,11 +1404,40 @@ impl<R: Row> Drop for RNTupleWriter<'_, R> {
 mod tests {
     use super::*;
 
+    /// Entry numbers moved by a merge read back moved, split or not; those
+    /// moved past 2^64 are refused, and other column types are not moved.
+    #[test]
+    fn entry_numbers_are_moved() {
+        let le: Vec<u8> = [1_u64, 2, 300]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        for (kind, page) in [
+            (kind::UINT64, le.clone()),
+            (kind::SPLIT_UINT64, encode_page(kind::SPLIT_UINT64, 8, &le)),
+        ] {
+            let moved = shifted_page(kind, &page, 3, 10)
+                .expect("moved")
+                .expect("u64");
+            let read = decode(kind, 64, None, &moved, 3).expect("decode");
+            assert_eq!(read, Decoded::Values(Scalars::U64(vec![11, 12, 310])));
+            let e = shifted_page(kind, &page, 3, u64::MAX).expect_err("past 2^64");
+            assert_eq!(
+                (e.kind(), e.to_string()),
+                (
+                    crate::ErrorKind::LimitExceeded,
+                    "an entry number past 2^64".to_owned()
+                )
+            );
+        }
+        assert_eq!(shifted_page(kind::INT64, &le, 3, 10).expect("int64"), None);
+    }
+
     /// A footer whose attribute sets cannot be read, of a locator of an
     /// unknown type, still gives its cluster groups; why, it keeps.
     #[test]
     fn footers_of_unreadable_attribute_sets_read() {
-        let good = footer(7, &[]).expect("footer");
+        let good = footer(7, &[], &[]).expect("footer");
         // Its body, without the list of attribute sets (12 bytes, empty).
         let mut body = Le(good[8..good.len() - 8 - 12].to_vec());
         body.list([()].into_iter(), |b, ()| {
@@ -1672,6 +1749,39 @@ mod tests {
         }
     }
 
+    fn data(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(name)
+    }
+
+    /// The metadata is ROOT's, record for record: anchor version, every
+    /// field and column of the header, the footer, and the clusters' pages
+    /// (but where they are and how large they came out).
+    fn same_meta(ours: &Meta, theirs: &Meta) {
+        assert_eq!(ours.anchor.version, theirs.anchor.version);
+        assert_eq!(ours.anchor.max_key_size, theirs.anchor.max_key_size);
+        assert_eq!(ours.header.name, theirs.header.name);
+        assert_eq!(ours.header.description, theirs.header.description);
+        assert_eq!(ours.header.schema.fields, theirs.header.schema.fields);
+        assert_eq!(ours.header.schema.columns, theirs.header.schema.columns);
+        assert_eq!(ours.header.schema, theirs.header.schema);
+        assert_eq!(ours.footer.extension, theirs.footer.extension);
+        assert_eq!(ours.footer.groups.len(), theirs.footer.groups.len());
+        assert_eq!(ours.clusters.len(), theirs.clusters.len());
+        for (a, b) in ours.clusters.iter().zip(&theirs.clusters) {
+            assert_eq!((a.first_entry, a.entries), (b.first_entry, b.entries));
+            assert_eq!(a.columns.len(), b.columns.len());
+            for (i, (x, y)) in a.columns.iter().zip(&b.columns).enumerate() {
+                assert_eq!(x.first_element, y.first_element, "column {i}");
+                let shape = |c: &crate::ntuple::format::ColumnPages| -> Vec<(u64, bool)> {
+                    c.pages.iter().map(|p| (p.elements, p.checksum)).collect()
+                };
+                assert_eq!(shape(x), shape(y), "column {i}");
+            }
+        }
+    }
+
     type Every = (
         bool,
         i8,
@@ -1722,10 +1832,7 @@ mod tests {
         )
     }
 
-    /// The metadata is ROOT 6.42's for the same fields and entries, record
-    /// for record: anchor version, every field and column of the header,
-    /// the footer, and the clusters' pages (but where they are and how
-    /// large they came out).
+    /// The metadata is ROOT 6.42's for the same fields and entries.
     #[test]
     fn metadata_matches_roots() {
         let dir = std::env::temp_dir().join(format!("rhizoid-nt-meta-{}", std::process::id()));
@@ -1745,30 +1852,68 @@ mod tests {
             w.finish()
         })
         .expect("write");
-        let theirs = meta(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple.root"),
-        );
-        let ours = meta(&path);
-        assert_eq!(ours.anchor.version, theirs.anchor.version);
-        assert_eq!(ours.anchor.max_key_size, theirs.anchor.max_key_size);
-        assert_eq!(ours.header.name, theirs.header.name);
-        assert_eq!(ours.header.description, theirs.header.description);
-        assert_eq!(ours.header.schema.fields, theirs.header.schema.fields);
-        assert_eq!(ours.header.schema.columns, theirs.header.schema.columns);
-        assert_eq!(ours.header.schema, theirs.header.schema);
-        assert_eq!(ours.footer.extension, theirs.footer.extension);
-        assert_eq!(ours.footer.groups.len(), theirs.footer.groups.len());
-        assert_eq!(ours.clusters.len(), theirs.clusters.len());
-        for (a, b) in ours.clusters.iter().zip(&theirs.clusters) {
-            assert_eq!((a.first_entry, a.entries), (b.first_entry, b.entries));
-            assert_eq!(a.columns.len(), b.columns.len());
-            for (i, (x, y)) in a.columns.iter().zip(&b.columns).enumerate() {
-                assert_eq!(x.first_element, y.first_element, "column {i}");
-                let shape = |c: &crate::ntuple::format::ColumnPages| -> Vec<(u64, bool)> {
-                    c.pages.iter().map(|p| (p.elements, p.checksum)).collect()
-                };
-                assert_eq!(shape(x), shape(y), "column {i}");
+        same_meta(&meta(&path), &meta(&data("root_ntuple.root")));
+    }
+
+    /// The fields of `tests/cross/root_ntuple_std.C`.
+    type Std = (
+        core::sync::atomic::AtomicI32,
+        core::sync::atomic::AtomicBool,
+        crate::columnar::Bitset<12>,
+        crate::columnar::Bitset<70>,
+        crate::columnar::Bitset<128>,
+        crate::columnar::Owned<f32>,
+        crate::columnar::Owned<String>,
+        Vec<crate::columnar::Bitset<5>>,
+        crate::columnar::Owned<Vec<f32>>,
+    );
+
+    /// The bits of `value`, the lowest first.
+    fn bits<const N: usize>(value: usize) -> crate::columnar::Bitset<N> {
+        crate::columnar::Bitset(core::array::from_fn(|k| value >> k & 1 == 1))
+    }
+
+    /// Entry `i` of `root_ntuple_std.C`.
+    #[expect(clippy::cast_precision_loss, reason = "small integers")]
+    fn std_entry(i: usize) -> Std {
+        let int = i32::try_from(i).expect("small");
+        (
+            core::sync::atomic::AtomicI32::new(7 * int - 50),
+            core::sync::atomic::AtomicBool::new(i % 2 == 1),
+            bits(0x801 + i),
+            crate::columnar::Bitset(core::array::from_fn(|k| (k + i).is_multiple_of(3))),
+            crate::columnar::Bitset(core::array::from_fn(|k| (k * 5 + i) % 11 < 3)),
+            crate::columnar::Owned((i % 3 != 1).then(|| Box::new(0.5 * i as f32))),
+            crate::columnar::Owned((!i.is_multiple_of(4)).then(|| Box::new(format!("n{i}")))),
+            (0..i % 3).map(|j| bits(i + j)).collect(),
+            crate::columnar::Owned(
+                (i % 2 == 1)
+                    .then(|| Box::new((0..(i / 2) % 3).map(|j| 0.25 * (i + j) as f32).collect())),
+            ),
+        )
+    }
+
+    /// `std::atomic`, `std::bitset` and `std::unique_ptr` fields are what
+    /// ROOT 6.42 writes for the same entries, record for record.
+    #[test]
+    fn std_metadata_matches_roots() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-std-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("ours.root");
+        crate::create(&path, |f| {
+            let mut w = f.rntuple_with::<Std>(
+                "t",
+                RNTupleOptions::new().column_names([
+                    "count", "on", "flags", "wide", "words", "hit", "label", "sets", "hits",
+                ]),
+            )?;
+            for i in 0..20 {
+                w.fill(std_entry(i))?;
             }
-        }
+            w.finish()
+        })
+        .expect("write");
+        same_meta(&meta(&path), &meta(&data("root_ntuple_std.root")));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

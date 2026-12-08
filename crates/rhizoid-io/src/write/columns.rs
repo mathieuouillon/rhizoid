@@ -4,7 +4,7 @@
 use core::fmt;
 
 use super::WritableFile;
-use crate::columnar::{Batch, Column, FieldType, Scalars, decoded};
+use crate::columnar::{Batch, Column, FieldType, Scalar, Scalars, decoded};
 use crate::core::error::{Context, Error, Result};
 use crate::element::RowField;
 use crate::ntuple::RNTupleOptions;
@@ -107,16 +107,21 @@ impl State {
 
 /// Whether a column holds what a field of this type does, to any depth.
 fn holds(ty: &FieldType, column: &Column) -> bool {
-    let number = |ty: &FieldType, values: &Scalars| matches!(ty, FieldType::Scalar(s) if decoded(*s) == values.scalar());
+    let number = |ty: &FieldType, values: &Scalars| matches!(ty, FieldType::Scalar(s) | FieldType::Atomic(s) if decoded(*s) == values.scalar());
     // An optional value is none or one.
-    if let (FieldType::Optional(_), Column::Jagged { offsets, .. } | Column::List { offsets, .. }) =
-        (ty, column)
+    if let (
+        FieldType::Optional(_) | FieldType::Owned(_),
+        Column::Jagged { offsets, .. } | Column::List { offsets, .. },
+    ) = (ty, column)
         && offsets.windows(2).any(|w| w[1] - w[0] > 1)
     {
         return false;
     }
     match (ty, column) {
-        (FieldType::Scalar(_), Column::Values(values)) => number(ty, values),
+        (FieldType::Scalar(_) | FieldType::Atomic(_), Column::Values(values)) => number(ty, values),
+        (FieldType::Bitset(len), Column::Fixed { len: n, values }) => {
+            len == n && values.scalar() == Scalar::Bool
+        }
         (FieldType::String, Column::Strings(_)) => true,
         (FieldType::Array { len, item }, Column::Fixed { len: n, values }) => {
             len == n && number(item, values)
@@ -125,17 +130,26 @@ fn holds(ty: &FieldType, column: &Column) -> bool {
             len == n && holds(item, items)
         }
         (
-            FieldType::Vec(item) | FieldType::Optional(item) | FieldType::Set { item, .. },
+            FieldType::Vec(item)
+            | FieldType::Optional(item)
+            | FieldType::Owned(item)
+            | FieldType::Set { item, .. },
             Column::Jagged { offsets, values },
         ) => match &**item {
             // Arrays in lists, as a branch of several dimensions reads.
             FieldType::Array { len, item } => {
                 number(item, values) && offsets.iter().all(|o| o.is_multiple_of(*len))
             }
+            FieldType::Bitset(len) => {
+                values.scalar() == Scalar::Bool && offsets.iter().all(|o| o.is_multiple_of(*len))
+            }
             item => number(item, values),
         },
         (
-            FieldType::Vec(item) | FieldType::Optional(item) | FieldType::Set { item, .. },
+            FieldType::Vec(item)
+            | FieldType::Optional(item)
+            | FieldType::Owned(item)
+            | FieldType::Set { item, .. },
             Column::List { items, .. },
         ) => holds(item, items),
         (FieldType::Map { key, value, .. }, Column::List { items, .. }) => match &**items {

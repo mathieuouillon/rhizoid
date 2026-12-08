@@ -304,14 +304,15 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
 - Objects keep their names, cycles, titles and times, and the file its class
   descriptions. Records that no key refers to any more are left behind, with the
   free space.
-- Files of ROOT and of uproot compact too, Geant4's g4tools' included. A tree
-  whose branches keep baskets in another file (`TBranch::SetFile`) has them in the
-  new file, as `hadd` writes it: the other file is read as `CompactOptions::read`
-  allows ([files a tree names](untrusted-files.md#files-a-tree-names)). An
-  `RNTuple` blob in several keys is written again in as many. Refused
-  (`Unsupported`): an `RNTuple` with attribute sets, and a tree with baskets in
-  another file that also has a `TBranchRef` or a branch with fewer entries than
-  the tree. From a shell, only files next to the tree's file are read.
+- Files of ROOT and of uproot compact too, Geant4's g4tools' included, and
+  `RNTuple`s with their attribute sets. A tree whose branches keep baskets in
+  another file (`TBranch::SetFile`) has them in the new file, as `hadd` writes it:
+  the other file is read as `CompactOptions::read` allows
+  ([files a tree names](untrusted-files.md#files-a-tree-names)). An `RNTuple`
+  blob in several keys is written again in as many. Refused (`Unsupported`): a
+  tree with baskets in another file that also has a `TBranchRef` or a branch with
+  fewer entries than the tree. From a shell, only files next to the tree's file
+  are read.
 
 From a shell: `rhizoid compact run.root run.compact.root`.
 
