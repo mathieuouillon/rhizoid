@@ -104,7 +104,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | HTTP, HTTPS; WebDAV (`dav://`, `davs://`); `file://` | yes |
 | XRootD, anonymous or `unix` | yes |
 | XRootD over TLS (`roots://`), bearer tokens (`ztn`) | with the `xrootd-tls` feature |
-| XRootD with GSI, Kerberos | no |
+| XRootD with GSI (X.509 proxies) | with the `xrootd-gsi` feature; RSA keys; no delegation, no signed requests |
+| XRootD with Kerberos | no |
 | S3, GCS, Azure | with `rhizoid-object-store` |
 | Writing to S3, GCS, Azure | new files, with `rhizoid-object-store` |
 | Writing over XRootD | new files: `io::XrootdSink` |

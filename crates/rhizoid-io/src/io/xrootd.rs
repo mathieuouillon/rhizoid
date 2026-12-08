@@ -18,8 +18,9 @@
 //!   backoff, from the URL first given. The file must not change while it
 //!   is read: a reopened file must have the size and modification time
 //!   seen at first.
-//! - Authentication: none, `unix`, or a bearer token (`ztn`). GSI and
-//!   Kerberos are `Unsupported`.
+//! - Authentication: none, `unix`, a bearer token (`ztn`), or an X.509
+//!   proxy (`gsi`, feature `xrootd-gsi`, see `xrootd_gsi`). Kerberos is
+//!   `Unsupported`.
 //! - TLS (feature `xrootd-tls`): for `roots://`, for a server that says to
 //!   (`kXR_gotoTLS`) or requires it further on, and for a login by token.
 //!   It starts after the `kXR_protocol` answer, which is in the clear;
@@ -59,6 +60,10 @@ pub struct XrootdOptions {
     pub(super) token: Option<String>,
     #[cfg(feature = "xrootd-tls")]
     pub(super) tls: Option<super::xrootd_tls::TlsConfig>,
+    #[cfg(feature = "xrootd-gsi")]
+    pub(super) x509_proxy: Option<std::path::PathBuf>,
+    #[cfg(feature = "xrootd-gsi")]
+    pub(super) x509_cert_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for XrootdOptions {
@@ -74,6 +79,10 @@ impl Default for XrootdOptions {
             token: None,
             #[cfg(feature = "xrootd-tls")]
             tls: None,
+            #[cfg(feature = "xrootd-gsi")]
+            x509_proxy: None,
+            #[cfg(feature = "xrootd-gsi")]
+            x509_cert_dir: None,
         }
     }
 }
@@ -138,6 +147,31 @@ impl XrootdOptions {
         self.tls = Some(config);
         self
     }
+
+    /// The X.509 proxy to log in with where a server asks for GSI (feature
+    /// `xrootd-gsi`): a file of certificates and a key in PEM, as
+    /// `voms-proxy-init` writes it, readable by its owner only. The default
+    /// is to look where XRootD's own client does: the file
+    /// `XrdSecGSIUSERPROXY` or else `X509_USER_PROXY` names (an error when
+    /// it is not there), else `/tmp/x509up_u<uid>`.
+    #[cfg(feature = "xrootd-gsi")]
+    #[must_use]
+    pub fn x509_proxy(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.x509_proxy = Some(path.into());
+        self
+    }
+
+    /// The directory of the authorities trusted to sign a GSI server's
+    /// certificate (feature `xrootd-gsi`), with their revocation lists, as
+    /// grid sites install them: `<hash>.0`, `<hash>.r0`. The default is
+    /// what `XrdSecGSICADIR` or `X509_CERT_DIR` names, else
+    /// `/etc/grid-security/certificates`.
+    #[cfg(feature = "xrootd-gsi")]
+    #[must_use]
+    pub fn x509_cert_dir(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.x509_cert_dir = Some(path.into());
+        self
+    }
 }
 
 /// The bearer token to log in with: the one given, or the one found where
@@ -190,7 +224,7 @@ fn find_token(options: &XrootdOptions) -> io::Result<Option<String>> {
 /// The user's id, as the owner of the directories that are the user's own:
 /// what names the token files XRootD's client looks for.
 #[cfg(unix)]
-fn user_id() -> Option<u32> {
+pub(super) fn user_id() -> Option<u32> {
     use std::os::unix::fs::MetadataExt as _;
     ["XDG_RUNTIME_DIR", "HOME"]
         .iter()
@@ -200,13 +234,13 @@ fn user_id() -> Option<u32> {
 }
 
 #[cfg(not(unix))]
-fn user_id() -> Option<u32> {
+pub(super) fn user_id() -> Option<u32> {
     None
 }
 
 /// Whether only its owner can read a token file, as XRootD requires.
 #[cfg(unix)]
-fn private(path: &std::path::Path) -> bool {
+pub(super) fn private(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     // Nothing for the group, nothing for the others.
     std::fs::metadata(path).is_ok_and(|m| {
@@ -216,7 +250,7 @@ fn private(path: &std::path::Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn private(_: &std::path::Path) -> bool {
+pub(super) fn private(_: &std::path::Path) -> bool {
     true
 }
 
@@ -812,7 +846,7 @@ enum Login {
 
 /// Logs in, authenticating when the server asks for it: with a bearer
 /// token (`ztn`) where there is one and the connection is encrypted, else
-/// with `unix`.
+/// with an X.509 proxy (`gsi`) where there is one, else with `unix`.
 fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login, Failure> {
     let user = url.user.as_deref().unwrap_or("rhizoid");
     let pid = std::process::id();
@@ -821,8 +855,13 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
     if protocols.is_empty() {
         return Ok(Login::Done);
     }
-    let offers = |name: &str| protocols.iter().any(|p| p == name);
-    if offers("ztn")
+    let offer = |name: &str| {
+        protocols
+            .iter()
+            .find(|(p, _)| p == name)
+            .map(|(_, params)| params.as_str())
+    };
+    if offer("ztn").is_some()
         && cfg!(feature = "xrootd-tls")
         && let Some(token) = find_token(options).map_err(Failure::Fatal)?
     {
@@ -835,24 +874,150 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
         return call(conn, url, options, |sid| request(sid).unwrap_or_default())
             .map(|_| Login::Done);
     }
-    if !offers("unix") {
-        let hint = if offers("ztn") && cfg!(feature = "xrootd-tls") {
-            "; no bearer token was found for ztn (XrootdOptions::token, BEARER_TOKEN)"
-        } else if offers("ztn") {
-            "; ztn (tokens) needs rhizoid-io's `xrootd-tls` feature"
-        } else {
-            ""
+    #[cfg(feature = "xrootd-gsi")]
+    let mut no_proxy = Vec::new();
+    #[cfg(feature = "xrootd-gsi")]
+    if let Some(params) = offer("gsi") {
+        let found = super::xrootd_gsi::find_proxy(options.x509_proxy.as_deref()).map_err(|e| {
+            Failure::Fatal(io::Error::new(
+                e.kind(),
+                format!("GSI login to {}: {e}", url.endpoint()),
+            ))
+        })?;
+        match found {
+            Ok(proxy) => {
+                return login_gsi(conn, url, options, params, &proxy).map(|()| Login::Done);
+            }
+            Err(looked) => no_proxy = looked,
+        }
+    }
+    if offer("unix").is_none() {
+        let mut hints = Vec::new();
+        if offer("ztn").is_some() {
+            hints.push(if cfg!(feature = "xrootd-tls") {
+                "no bearer token was found for ztn (XrootdOptions::token, BEARER_TOKEN)".to_owned()
+            } else {
+                "ztn (bearer tokens) needs rhizoid-io's `xrootd-tls` feature".to_owned()
+            });
+        }
+        if offer("gsi").is_some() {
+            #[cfg(feature = "xrootd-gsi")]
+            hints.push(format!(
+                "no X.509 proxy was found for gsi{}: make one with voms-proxy-init or \
+                 grid-proxy-init, or name it with XrootdOptions::x509_proxy",
+                if no_proxy.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (looked at {})", no_proxy.join(", "))
+                }
+            ));
+            #[cfg(not(feature = "xrootd-gsi"))]
+            hints.push("gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature".to_owned());
+        }
+        let hint: String = hints.iter().fold(String::new(), |mut all, h| {
+            all.push_str("; ");
+            all.push_str(h);
+            all
+        });
+        let supported = match (cfg!(feature = "xrootd-tls"), cfg!(feature = "xrootd-gsi")) {
+            (true, true) => "unix, ztn and gsi are",
+            (true, false) => "unix and ztn are",
+            (false, true) => "unix and gsi are",
+            (false, false) => "unix is",
         };
         return Err(Failure::Fatal(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "{} requires authentication by {}; unix and ztn (tokens) are supported{hint}",
+                "{} requires authentication by {}; {supported} supported{hint}",
                 url.endpoint(),
-                protocols.join(", ")
+                protocols
+                    .iter()
+                    .map(|(p, _)| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         )));
     }
     call(conn, url, options, |sid| proto::auth_unix(sid, user)).map(|_| Login::Done)
+}
+
+/// How a server answers a `kXR_auth`.
+#[cfg(feature = "xrootd-gsi")]
+enum AuthAnswer {
+    Done,
+    /// `kXR_authmore`: the protocol's next message.
+    More(Vec<u8>),
+}
+
+/// One `kXR_auth` of protocol `name`, waits honoured.
+#[cfg(feature = "xrootd-gsi")]
+fn auth(
+    conn: &Connection,
+    url: &Url,
+    options: &XrootdOptions,
+    name: &str,
+    credentials: &[u8],
+) -> Result<AuthAnswer, Failure> {
+    for _ in 0..=MAX_WAITS {
+        let ticket = conn
+            .submit(MAX_CONTROL_BODY, |sid| proto::auth(sid, name, credentials))
+            .map_err(transport)?;
+        let reply = ticket.wait(options.timeout).map_err(transport)?;
+        if reply.status == proto::AUTHMORE {
+            return Ok(AuthAnswer::More(reply.body));
+        }
+        match proto::classify(reply.status, reply.body, url) {
+            Outcome::Done(_) => return Ok(AuthAnswer::Done),
+            Outcome::Wait(d) => std::thread::sleep(d),
+            other => return Err(outcome_failure(other)),
+        }
+    }
+    Err(outcome_failure(Outcome::Wait(Duration::ZERO)))
+}
+
+/// Logs in by GSI with the proxy at `proxy`: the server's certificate is
+/// checked against the trusted authorities, then the proxy's chain is sent
+/// (see `xrootd_gsi`).
+#[cfg(feature = "xrootd-gsi")]
+fn login_gsi(
+    conn: &Connection,
+    url: &Url,
+    options: &XrootdOptions,
+    params: &str,
+    proxy: &std::path::Path,
+) -> Result<(), Failure> {
+    use super::xrootd_gsi::{Handshake, Offer, Proxy, find_authorities};
+    let context = |e: io::Error| {
+        Failure::Fatal(io::Error::new(
+            e.kind(),
+            format!("GSI login to {}: {e}", url.endpoint()),
+        ))
+    };
+    let offer = Offer::parse(params).map_err(context)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let proxy = Proxy::load(proxy, now).map_err(context)?;
+    let authorities = find_authorities(options.x509_cert_dir.as_deref()).map_err(context)?;
+    let (handshake, first) =
+        Handshake::start(&url.host, url.user.as_deref(), offer, proxy, authorities)
+            .map_err(context)?;
+    let fatal = |what: &str| {
+        Failure::Fatal(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("GSI login to {}: {what}", url.endpoint()),
+        ))
+    };
+    let AuthAnswer::More(answer) = auth(conn, url, options, "gsi", &first)? else {
+        return Err(fatal(
+            "the server ends the login before it shows its certificate",
+        ));
+    };
+    let second = handshake.answer(&answer).map_err(context)?;
+    match auth(conn, url, options, "gsi", &second)? {
+        AuthAnswer::Done => Ok(()),
+        AuthAnswer::More(third) => Err(context(super::xrootd_gsi::after_certificate(&third))),
+    }
 }
 
 /// Connects to `start` and logs in, then does what `open` does there,

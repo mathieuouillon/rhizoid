@@ -24,6 +24,8 @@ mod stats;
 pub(crate) mod xrootd;
 #[cfg(all(feature = "xrootd", feature = "async", not(target_arch = "wasm32")))]
 mod xrootd_async;
+#[cfg(all(feature = "xrootd-gsi", not(target_arch = "wasm32")))]
+mod xrootd_gsi;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd_proto;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]

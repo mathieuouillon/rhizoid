@@ -22,6 +22,19 @@ All notable changes, per release.
 
 ### Added
 
+- **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
+  RustCrypto: `rsa`, `x509-cert`, `aes`, `cbc`, `sha1`, `sha2`,
+  `crypto-bigint`, `getrandom`): a server that asks for GSI is logged in to
+  with the user's X.509 proxy (`XrootdOptions::x509_proxy`, else
+  `XrdSecGSIUSERPROXY`, `X509_USER_PROXY`, `/tmp/x509up_u<uid>`). The
+  server's certificate is checked first against the grid's authorities
+  (`XrootdOptions::x509_cert_dir`, else `XrdSecGSICADIR`, `X509_CERT_DIR`,
+  `/etc/grid-security/certificates`), with their revocation lists, and must
+  name the host. RSA keys only; no delegation of the proxy, no signed
+  requests; servers older than GSI version 10400 (XRootD 4.6) and
+  Diffie-Hellman groups under 2048 bits are refused. Without the
+  feature, the error for a server that requires GSI names it. Kerberos stays
+  unsupported.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new

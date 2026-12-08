@@ -2,8 +2,9 @@
 //! (`XProtocol.hh`): handshake, `kXR_protocol`, `kXR_login`, `kXR_auth`
 //! (`unix`), `kXR_open`, `kXR_stat`, `kXR_read`, `kXR_readv`, `kXR_close`.
 //! Switchable behaviours: a manager that redirects opens to a data server
-//! with a token, authentication required (`unix`, or a bearer token by
-//! `ztn`), TLS offered or required (feature `xrootd-tls`), and injected
+//! with a token, authentication required (`unix`, a bearer token by
+//! `ztn`, or an X.509 proxy by `gsi`, feature `xrootd-gsi`, with
+//! `gsi_server.rs`), TLS offered or required (feature `xrootd-tls`), and injected
 //! faults (waits, asynchronous answers, transient errors, dropped
 //! connections, stalls, redirects while reading, a file that changes).
 
@@ -19,6 +20,7 @@ use std::time::Duration;
 const OK: u16 = 0;
 const OKSOFAR: u16 = 4000;
 const ATTN: u16 = 4001;
+const AUTHMORE: u16 = 4002;
 const ERROR: u16 = 4003;
 const REDIRECT: u16 = 4004;
 const WAIT: u16 = 4005;
@@ -33,6 +35,8 @@ pub(crate) enum Auth {
     GsiOnly,
     /// A bearer token ([`TOKEN`]), by `ztn`: over TLS only.
     Ztn,
+    /// An X.509 proxy, by `gsi` ([`Behaviour::gsi`]), or `unix`.
+    Gsi,
 }
 
 /// The bearer token the server takes.
@@ -103,6 +107,11 @@ pub(crate) struct Behaviour {
     pub(crate) tls_sessions: AtomicU64,
     /// Tokens received by `kXR_auth`.
     pub(crate) tokens: Mutex<Vec<String>>,
+    /// The server's side of GSI, for [`Auth::Gsi`].
+    #[cfg(feature = "xrootd-gsi")]
+    pub(crate) gsi: Mutex<Option<Arc<super::gsi_server::GsiServer>>>,
+    /// The subjects of the users logged in by GSI.
+    pub(crate) gsi_users: Mutex<Vec<String>>,
     /// Redirect every open to this port (with `?token=secret`).
     pub(crate) redirect_to: AtomicU16,
     /// Refuse opens without `token=secret` in the CGI.
@@ -308,6 +317,8 @@ fn serve(
     let mut open: HashMap<[u8; 4], (String, u64)> = HashMap::new();
     let mut next_fh = 1u32;
     let mut logged_in = false;
+    #[cfg(feature = "xrootd-gsi")]
+    let mut gsi_state: Option<super::gsi_server::State> = None;
     loop {
         let mut h = [0u8; 24];
         if stream.read_exact(&mut h).is_err() {
@@ -408,6 +419,15 @@ fn serve(
                     Auth::Ztn => {
                         body.extend_from_slice(b"&P=gsi,v:10400,c:ssl&P=ztn,TLS:0:4096:\0");
                     }
+                    Auth::Gsi => {
+                        #[cfg(feature = "xrootd-gsi")]
+                        let version = lock(&b.gsi).as_ref().map_or(10_700, |g| g.version);
+                        #[cfg(not(feature = "xrootd-gsi"))]
+                        let version = 10_700;
+                        body.extend_from_slice(
+                            format!("&P=gsi,v:{version},c:ssl,ca:601068e3&P=unix\0").as_bytes(),
+                        );
+                    }
                 }
                 frame(sid, OK, &body)
             }
@@ -431,6 +451,28 @@ fn serve(
                     }
                 } else {
                     error(sid, 3030, "malformed ztn credentials")
+                }
+            }
+            // `gsi`: two messages, as `gsi_server.rs` answers them.
+            #[cfg(feature = "xrootd-gsi")]
+            3000 if &params[12..] == b"gsi\0" => {
+                let server = lock(&b.gsi).clone().expect("a GSI server");
+                match gsi_state.take() {
+                    None => match super::gsi_server::certreq(&server, &data) {
+                        Ok((answer, state)) => {
+                            gsi_state = Some(state);
+                            frame(sid, AUTHMORE, &answer)
+                        }
+                        Err(e) => error(sid, 3030, &e),
+                    },
+                    Some(state) => match super::gsi_server::cert(&server, &state, &data) {
+                        Ok(user) => {
+                            lock(&b.gsi_users).push(user);
+                            logged_in = true;
+                            frame(sid, OK, &[])
+                        }
+                        Err(e) => error(sid, 3030, &e),
+                    },
                 }
             }
             3000 => {

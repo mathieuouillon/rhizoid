@@ -124,12 +124,10 @@ pub(super) fn login(sid: StreamId, pid: u32, user: &str) -> Vec<u8> {
 
 /// `kXR_auth` with the `unix` protocol's credentials: `unix\0user\0`.
 pub(super) fn auth_unix(sid: StreamId, user: &str) -> Vec<u8> {
-    let mut p = [0u8; 16];
-    p[12..].copy_from_slice(b"unix");
     let mut cred = b"unix\0".to_vec();
     cred.extend_from_slice(user.as_bytes());
     cred.push(0);
-    frame(sid, AUTH, p, &cred)
+    auth(sid, "unix", &cred)
 }
 
 /// `kXR_open` for reading, asking for the file's stat (`kXR_retstat`).
@@ -287,19 +285,18 @@ pub(super) fn check_protocol(body: &[u8]) -> io::Result<Tls> {
 pub(super) fn auth_ztn(sid: StreamId, token: &str) -> io::Result<Vec<u8>> {
     let len = u16::try_from(token.len() + 1)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the token is too long"))?;
-    let mut p = [0u8; 16];
-    p[12..].copy_from_slice(b"ztn\0");
     let mut cred = b"ztn\0\0T\0\0".to_vec();
     cred.extend_from_slice(&len.to_be_bytes());
     cred.extend_from_slice(token.as_bytes());
     cred.push(0);
-    Ok(frame(sid, AUTH, p, &cred))
+    Ok(auth(sid, "ztn", &cred))
 }
 
-/// The security protocols a `kXR_login` answer asks for: the body is a
-/// 16-byte session id, then, when authentication is required, a token
-/// such as `&P=unix&P=gsi,v:10000,...`. Empty when none is required.
-pub(super) fn login_protocols(body: &[u8]) -> io::Result<Vec<String>> {
+/// The security protocols a `kXR_login` answer asks for, each with its
+/// parameters: the body is a 16-byte session id, then, when
+/// authentication is required, a token such as
+/// `&P=unix&P=gsi,v:10000,c:ssl`. Empty when none is required.
+pub(super) fn login_protocols(body: &[u8]) -> io::Result<Vec<(String, String)>> {
     let sec = body
         .get(16..)
         .ok_or_else(|| invalid("short kXR_login response"))?;
@@ -307,9 +304,22 @@ pub(super) fn login_protocols(body: &[u8]) -> io::Result<Vec<String>> {
     Ok(sec
         .split('&')
         .filter_map(|p| p.strip_prefix("P="))
-        .map(|p| p.split(',').next().unwrap_or_default().to_owned())
-        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (name, params) = p.split_once(',').unwrap_or((p, ""));
+            (name.to_owned(), params.to_owned())
+        })
+        .filter(|(name, _)| !name.is_empty())
         .collect())
+}
+
+/// `kXR_auth` with credentials of protocol `name` (at most 4 bytes, NUL
+/// padded).
+pub(super) fn auth(sid: StreamId, name: &str, credentials: &[u8]) -> Vec<u8> {
+    let mut p = [0u8; 16];
+    for (d, s) in p[12..].iter_mut().zip(name.bytes()) {
+        *d = s;
+    }
+    frame(sid, AUTH, p, credentials)
 }
 
 /// A `kXR_error` body: code and message.
@@ -734,6 +744,8 @@ pub(crate) fn fuzz_parsers(data: &[u8]) {
     for status in [OK, WAIT, REDIRECT, ERROR, AUTHMORE, 1] {
         let _ = classify(status, data.to_vec(), &current);
     }
+    #[cfg(feature = "xrootd-gsi")]
+    super::xrootd_gsi::fuzz_parsers(data);
 }
 
 #[cfg(test)]
@@ -995,9 +1007,15 @@ mod tests {
             .is_err()
         );
         let mut login = vec![0u8; 16];
-        assert_eq!(login_protocols(&login).expect("none"), Vec::<String>::new());
+        assert_eq!(login_protocols(&login).expect("none"), []);
         login.extend_from_slice(b"&P=gsi,v:10000,c:ssl&P=unix\0");
-        assert_eq!(login_protocols(&login).expect("sec"), ["gsi", "unix"]);
+        assert_eq!(
+            login_protocols(&login).expect("sec"),
+            [
+                ("gsi".to_owned(), "v:10000,c:ssl".to_owned()),
+                ("unix".to_owned(), String::new())
+            ]
+        );
         assert!(login_protocols(&[0; 3]).is_err());
     }
 

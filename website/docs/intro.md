@@ -61,9 +61,9 @@ important to know what it leaves out:
   built in for ROOT's common ones and KM3NeT's, one you register for yours,
   else as [opaque members](guides/dynamic-objects.md#opaque-members).
 - **It does not evaluate `TF1` formulas.** They read and write as data.
-- **It does not log in to XRootD servers** with GSI (X.509) or Kerberos. Anonymous and
-  `unix` logins, TLS and bearer tokens work
-  ([remote files](guides/remote-files.md#tls-and-tokens)).
+- **It does not log in to XRootD servers** with Kerberos. Anonymous and `unix`
+  logins, TLS, bearer tokens and GSI with an X.509 proxy work
+  ([remote files](guides/remote-files.md#gsi-x509-proxies)).
 
 ## Why trust it
 

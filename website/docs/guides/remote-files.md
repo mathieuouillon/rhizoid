@@ -86,8 +86,8 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 - Redirections (EOS managers send clients to storage nodes) and waits are
   followed.
 - Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
-- Anonymous and `unix` logins. GSI and Kerberos are refused with an `Unsupported`
-  error.
+- Anonymous and `unix` logins; bearer tokens with `xrootd-tls` and GSI with
+  `xrootd-gsi` (below). Kerberos is refused with an `Unsupported` error.
 
 ### TLS and tokens
 
@@ -131,6 +131,68 @@ An XRootD server may send its own certificate and none of the chain above it, as
 `eospublic.cern.ch` does: then the intermediate authority must be among those
 trusted, with the root. A grid certificate directory holds both. A
 certificate that does not check is an error, and nothing is sent.
+
+### GSI (X.509 proxies)
+
+With the `xrootd-gsi` feature, a server that asks for GSI (`XrdSecgsi`, the grid's
+X.509 login) is logged in to with your proxy, in pure Rust (RustCrypto; no OpenSSL,
+no Globus):
+
+```rust,no_run
+use rhizoid_io::io::{XrootdOptions, XrootdSource};
+
+# #[cfg(feature = "xrootd-gsi")] {
+// voms-proxy-init --voms cms   (or grid-proxy-init) made the proxy.
+let options = XrootdOptions::default()
+    .x509_proxy("/tmp/x509up_u1000")
+    .x509_cert_dir("/etc/grid-security/certificates");
+let source = XrootdSource::with("root://storage.example.org//store/run.root", options)?;
+let file = rhizoid_io::File::from_source(source)?;
+# let _ = file;
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Without them, the files are found where XRootD's own client looks:
+
+| | Looked for in, in order |
+|---|---|
+| The proxy | `XrootdOptions::x509_proxy`; the files `XrdSecGSIUSERPROXY` and `X509_USER_PROXY` name; `/tmp/x509up_u<uid>` |
+| The trusted authorities | `XrootdOptions::x509_cert_dir`; the directories `XrdSecGSICADIR` and `X509_CERT_DIR` name; `/etc/grid-security/certificates` |
+
+- GSI is tried only when the server asks for it, and only when a proxy is found.
+  When none is, a server that also takes `unix` is logged in to by `unix`; one that
+  does not is an `Unsupported` error that lists where the proxy was looked for. A
+  bearer token, when there is one, comes first. A proxy named (by the option or a
+  variable) that is not there is an error, and so is a proxy found without its
+  authorities' directory: the login does not fall back to `unix` then.
+- The proxy is a PEM file of certificates (the proxy, then the user's certificate)
+  and an unencrypted RSA key, as `voms-proxy-init` writes it. One others can read,
+  or that has expired, is refused. A certificate and key that are not a proxy
+  (`~/.globus/usercert.pem`) are not used: make a proxy from them first.
+- The server's certificate is checked before anything is sent: it must be valid
+  now, name the host connected to (its alternative names, or XRootD's common name
+  `host/<name>`), and be issued, through authorities of the directory (found by
+  their OpenSSL hash, `<hash>.0`), by a root of it, each allowed to sign
+  certificates (its key usage and path length). Each authority's revocation list
+  (`<hash>.r0`) is read when there is one. The alternative names, when there are
+  some, are the only names that count; a certificate that is an authority's is not
+  a host's. A certificate that does not check is a `PermissionDenied` error; there
+  is no option to skip the check.
+- The authorities of GSI and those of TLS (`roots://`, above) are set apart:
+  `x509_cert_dir` for the first, `tls` for the second. A grid site's directory
+  serves both: name it twice. TLS does not read the revocation lists.
+- The server's Diffie-Hellman value and its signature of the client's random tag
+  are checked with its key; the session key that encrypts the proxy's chain is
+  AES-128. Servers older than GSI version 10400 (XRootD 4.6), which do not sign
+  their Diffie-Hellman value, and groups under 2048 bits are refused.
+- The proxy is not delegated to the server: a server that asks for it is an
+  `Unsupported` error. Requests are not signed (`kXR_sigver`): a server that
+  requires it (`sec.level`) refuses them with an error of its own.
+- RSA keys only, for the proxy, the server and the authorities' signatures (SHA-1
+  and SHA-2 digests).
+
+Kerberos (`krb5`) is not supported.
 
 ## Writing
 
