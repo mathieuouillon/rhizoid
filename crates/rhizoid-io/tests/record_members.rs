@@ -191,20 +191,7 @@ fn descriptions_are_root_s() {
             assert!(all.next().is_none(), "{class} described once");
             one.clone()
         };
-        let (ours, theirs) = (find(&ours), find(&theirs));
-        if class == "Hit" {
-            // ROOT says the checksum of a `TObject` base in its element
-            // (`fBaseCheckSum`); rhizoid does not, for any class.
-            assert_eq!(ours.checksum(), theirs.checksum(), "{class}");
-            let names = |i: &rhizoid_io::streamer::StreamerInfo| {
-                let e = i.elements().iter();
-                e.map(|e| (e.name().to_owned(), e.type_code()))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(names(&ours), names(&theirs), "{class}");
-        } else {
-            assert_eq!(ours, theirs, "{class}");
-        }
+        assert_eq!(find(&ours), find(&theirs), "{class}");
     }
 }
 

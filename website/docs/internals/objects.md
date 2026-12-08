@@ -157,4 +157,6 @@ they are.
 ROOT identifies a class layout by a checksum over the class name, its bases and its
 members. rhizoid computes the same one from a description, and a test compares it
 with the checksum ROOT stored for every class of every ROOT 6 file at hand. That is
-what lets ROOT read a derived Rust class without a warning.
+what lets ROOT read a derived Rust class without a warning. rhizoid's descriptions also
+say, in each base's element, the checksum of the base they were computed with
+(`fBaseCheckSum`), as ROOT's do.

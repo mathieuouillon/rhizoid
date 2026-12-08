@@ -1050,7 +1050,9 @@ impl StreamerElement {
 
 impl StreamerInfo {
     /// The description of a user class, with its checksum computed from
-    /// it (`base_checksum` gives the checksums of the bases).
+    /// it: `base_checksum` gives each base's checksum, which the base's
+    /// element also says (`fBaseCheckSum`, in `fMaxIndex[1]`; 0 for a base
+    /// it gives none of), as ROOT's do.
     pub(crate) fn new_class(
         format_version: i16,
         class: &str,
@@ -1071,14 +1073,34 @@ impl StreamerInfo {
             class_version: version,
             elements,
         };
-        info.checksum = info.compute_checksum(base_checksum);
+        info.checksum = info.compute_checksum(&base_checksum);
+        for el in &mut info.elements {
+            if el.class == ElementClass::Base {
+                let sum = base_checksum(el.name(), el.base_version).unwrap_or(0);
+                el.max_index[1] = sum.cast_signed();
+            }
+        }
         info
     }
 
     /// The description with `elements` in place of those its checksum was
     /// computed from: ROOT hashes some members by their type, and stores
-    /// another element for them, or none (a `std::unique_ptr`).
-    pub(crate) fn storing(mut self, elements: Vec<StreamerElement>) -> Self {
+    /// another element for them, or none (a `std::unique_ptr`). Each base
+    /// in `elements` takes the checksum (`fBaseCheckSum`) of the base of
+    /// that name in the description.
+    pub(crate) fn storing(mut self, mut elements: Vec<StreamerElement>) -> Self {
+        for el in elements
+            .iter_mut()
+            .filter(|e| e.class == ElementClass::Base)
+        {
+            let said = self
+                .elements
+                .iter()
+                .find(|old| old.class == ElementClass::Base && old.name() == el.name());
+            if let Some(old) = said {
+                el.max_index[1] = old.max_index[1];
+            }
+        }
         self.elements = elements;
         self
     }
@@ -2082,6 +2104,48 @@ mod tests {
         let names: Vec<_> = read.iter().map(StreamerInfo::class_name).collect();
         assert_eq!(names, ["A", "B"]);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    /// A base's element says the checksum the class's was computed with
+    /// (`fBaseCheckSum`, in `fMaxIndex[1]`), and keeps it through
+    /// `storing` and a round trip. A base that says 0 says none (no file
+    /// at hand has one: this stands for an older ROOT's), and an element of
+    /// version 2 has no `fBaseVersion`.
+    #[test]
+    fn bases_say_their_checksums() {
+        let class = |sum: Option<u32>| {
+            let elements = vec![
+                StreamerElement::new_base("Base", 2, ""),
+                StreamerElement::new_scalar("fB", Scalar::F32),
+            ];
+            let stored = elements.clone();
+            StreamerInfo::new_class(9, "Derived", 1, elements, move |name, version| {
+                (name == "Base" && version == 2).then_some(sum).flatten()
+            })
+            .storing(stored)
+        };
+        let round_trip = |info: &StreamerInfo| {
+            let bytes = encode_list(&[info], 60).expect("encode");
+            let (read, diagnostics) = decode_list(&bytes, 60).expect("decode");
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            read.into_iter().next().expect("one")
+        };
+        let said = class(Some(0x7399_2b7b));
+        assert_eq!(said.elements()[0].base_checksum(), Some(0x7399_2b7b));
+        assert_eq!(said.elements()[1].base_checksum(), None);
+        let read = round_trip(&said);
+        assert_eq!(read, said);
+        assert_eq!(read.elements()[0].base_checksum(), Some(0x7399_2b7b));
+        assert_eq!(read.elements()[0].kind(), &ElementKind::Base { version: 2 });
+        assert_eq!(class(None).elements()[0].base_checksum(), None);
+        let mut zero = class(Some(0x7399_2b7b));
+        zero.elements[0].max_index[1] = 0;
+        assert_eq!(round_trip(&zero).elements()[0].base_checksum(), None);
+        let mut old = class(Some(0x7399_2b7b));
+        old.elements[0].version = 2;
+        let read = round_trip(&old);
+        assert_eq!(read.elements()[0].base_checksum(), Some(0x7399_2b7b));
+        assert_eq!(read.elements()[0].kind(), &ElementKind::Base { version: 0 });
     }
 
     /// Two object members are laid out alike when of the same class: a
