@@ -57,7 +57,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | | Status |
 |---|---|
 | Histograms, profiles, graphs, strings | yes |
-| `TF1` | only one that was read |
+| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it |
+| `TF1` not built | functions defined in C++ code, ROOT's shortcuts (`gaus`, `polN`, …: write them out), `NSUM` and `CONV` compositions |
 | Dynamic objects | any class with a known description |
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |

@@ -47,6 +47,20 @@ All notable changes, per release.
 
 ### Added
 
+- **A `TF1` built from a formula**: `Function1::new(name, expression, xmin,
+  xmax, parameters)` writes the `TF1` that `TF1(name, expression, xmin,
+  xmax)` then `SetParameters` make, which ROOT compiles when it reads it
+  (checked against ROOT 6.42: `Eval`, parameters and names as built).
+  Parameters are `[0]`, `[1]`, … or `[name]`, their values in ROOT's order
+  (`par_names`). rhizoid does not evaluate it. Refused, saying why: an empty
+  expression, values not one per parameter, `xmin` not below `xmax`, a
+  variable other than x, ROOT's shortcuts that add parameters (`gaus`,
+  `polN`, …: write them out), ranges of parameters, linear parts, lambda
+  expressions and numbered parameters with a leading zero, among others.
+  New on every `Function1`: `set_parameters`, `set_par_errors`,
+  `par_limits` and `set_par_limits`, `npx` and `set_npx`, `saved` and
+  `set_saved` (values saved from the function, given by the caller), `set_fit`, `set_title`; a function read is written back with
+  them.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
   proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
