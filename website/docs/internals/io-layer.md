@@ -59,6 +59,15 @@ many reads. Partial answers, redirections, waits and asynchronous answers are st
 of that demultiplexer. Parsing is in a module without I/O, which is what a fuzz target
 feeds with arbitrary bytes.
 
+## dcap
+
+dCache's protocol has two connections: a text control line to a door, which opens the
+file and names the pool that holds it, and a binary data connection to that pool. A
+data connection answers one request at a time, so there is no reader thread: a read
+holds the session, sends its command, and reads the acknowledgement, the blocks and the
+end before the next read starts. A session that failed in the middle of an answer is
+closed, and the next read opens a new one from the door.
+
 ## Async {#async}
 
 There is no second decoder. The async API runs the **sync** code against a source

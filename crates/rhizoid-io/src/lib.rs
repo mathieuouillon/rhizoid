@@ -239,7 +239,7 @@ mod site_doctests {
     struct OtherObjects;
     #[doc = include_str!("../../../website/docs/guides/reading-trees.md")]
     struct ReadingTrees;
-    #[cfg(all(feature = "http", feature = "xrootd"))]
+    #[cfg(all(feature = "http", feature = "xrootd", feature = "dcap"))]
     #[doc = include_str!("../../../website/docs/guides/remote-files.md")]
     struct RemoteFiles;
     #[doc = include_str!("../../../website/docs/guides/rntuples.md")]

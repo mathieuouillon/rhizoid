@@ -25,6 +25,7 @@ compiler, no system library. Every codec is Rust too.
 | `async` | no | `File::open_async`, async trees and `RNTuple`s, streams of batches | `futures-*` |
 | `http` | no | `https://` files, `File::open_url` | `reqwest` with rustls |
 | `xrootd` | no | `root://` files | nothing: it is written in this crate |
+| `dcap` | no | dCache's `dcap://` files | nothing: it is written in this crate |
 
 ```toml title="Cargo.toml"
 [dependencies.rhizoid-io]

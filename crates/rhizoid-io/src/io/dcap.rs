@@ -1,0 +1,985 @@
+//! A `dcap://` source: dCache's own protocol (dcap) over TCP, in pure Rust
+//! (no `libdcap`), as libdcap's client speaks it to a dCache door and pool.
+//!
+//! - The door's control line is text, one command per line: `<session>
+//!   <command> <who> <verb> <arguments…>`. The client says `hello`, the
+//!   door answers `welcome`; the client asks to `open` the file for
+//!   reading, and the door answers `connect <host> <port> <challenge>`:
+//!   the pool that holds the file waits there (dcap's passive mode, the
+//!   one dCache's pools use), or `failed <code> "<message>" [errno]`.
+//! - The client connects to the pool, sends its session number and the
+//!   challenge, then binary commands, every integer big-endian and every
+//!   command preceded by its length: `IOCMD_SEEK` to the end gives the
+//!   size; `IOCMD_SEEK_READ` reads one range, `IOCMD_READV` several (at
+//!   most 1024 at once, as libdcap sends). The pool acknowledges each
+//!   command (`IOCMD_ACK`), sends the bytes as blocks with their length,
+//!   and ends with `IOCMD_FIN`.
+//! - Every answer is checked against the request: the command it answers,
+//!   each block's length against what is left to send, the total. Lines
+//!   are at most 4096 bytes, replies at most 128 KiB, and a door that
+//!   answers with other lines than the one awaited is given 64 of them.
+//! - One request at a time on one connection: reads from many threads take
+//!   turns. Transient failures (connection lost, a timeout, a pool error,
+//!   a door that asks to retry) are retried on a new session, from the
+//!   door, with exponential backoff. The file must not change meanwhile: a
+//!   reopened file must have the size seen at first.
+//! - Unauthenticated only: `gsidcap://` and libdcap's other tunnels
+//!   (`ssldcap://`, `krbdcap://`, `telnetdcap://`) are refused by
+//!   `File::open_url`. No thread is started; dropping the source closes
+//!   its two connections, which dCache takes as the end of the transfer.
+
+use std::fmt::Write as _;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::ops::Range;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use bytes::{Bytes, BytesMut};
+use rhizoid_source::{FileOffset, ReadAt};
+
+use super::{Coalesce, ReadCache};
+
+/// The door's port of `dcap://` URLs that name none (libdcap's
+/// `DEFAULT_DOOR_PORT`).
+const DEFAULT_PORT: u16 = 22125;
+/// The session of this client on its control line: one file per line.
+const SESSION: i32 = 1;
+/// The longest control line read (libdcap's `MAXLINELEN`).
+const MAX_LINE: usize = 4096;
+/// Lines read while one answer is awaited before giving up.
+const MAX_LINES: usize = 64;
+/// The longest acknowledgement read: three integers and a message.
+const MAX_REPLY: i32 = 128 << 10;
+/// The most ranges in one `IOCMD_READV` (libdcap's `IOV_MAX`).
+const MAX_READV: usize = 1024;
+/// The most bytes asked by one range of a request.
+const MAX_PIECE: u64 = 8 << 20;
+/// The most bytes asked by one request.
+const MAX_REQUEST: u64 = 16 << 20;
+
+// Data channel commands and replies (`dcap_protocol.h`).
+const IOCMD_SEEK: i32 = 3;
+const IOCMD_ACK: i32 = 6;
+const IOCMD_FIN: i32 = 7;
+const IOCMD_DATA: i32 = 8;
+const IOCMD_SEEK_READ: i32 = 11;
+const IOCMD_READV: i32 = 13;
+const IOCMD_SEEK_SET: i32 = 0;
+const IOCMD_SEEK_END: i32 = 2;
+
+/// How a dcap source connects, waits and retries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DcapOptions {
+    retries: u32,
+    backoff: Duration,
+    timeout: Duration,
+}
+
+impl Default for DcapOptions {
+    /// 3 retries from 100 ms, a 60 s timeout.
+    fn default() -> Self {
+        Self {
+            retries: 3,
+            backoff: Duration::from_millis(100),
+            timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+impl DcapOptions {
+    /// Retries after a transient failure. The default is 3.
+    #[must_use]
+    pub fn retries(mut self, n: u32) -> Self {
+        self.retries = n;
+        self
+    }
+
+    /// The first wait before a retry, doubled each time. The default is
+    /// 100 ms.
+    #[must_use]
+    pub fn backoff(mut self, first: Duration) -> Self {
+        self.backoff = first;
+        self
+    }
+
+    /// How long to wait to connect, for each line of the door and for each
+    /// piece of an answer of the pool, at least 1 ms. A file staged from
+    /// tape is opened when it is on disk: give the door the time that
+    /// takes. The default is 60 s.
+    #[must_use]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+}
+
+/// A `dcap://host[:port]/path` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Url {
+    host: String,
+    port: u16,
+    /// What follows the host's `/`, as given.
+    path: String,
+}
+
+impl Url {
+    fn parse(url: &str) -> io::Result<Self> {
+        let bad = |why: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{url:?} is not a dcap URL, dcap://host[:port]/path: {why}"),
+            )
+        };
+        let rest = url
+            .split_once("://")
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("dcap"))
+            .map(|(_, rest)| rest)
+            .ok_or_else(|| bad("the scheme is not dcap"))?;
+        let (authority, path) = rest.split_once('/').ok_or_else(|| bad("no path"))?;
+        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+            let (host, after) = v6.split_once(']').ok_or_else(|| bad("no `]`"))?;
+            (host, after.strip_prefix(':'))
+        } else {
+            match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            }
+        };
+        if host.is_empty() {
+            return Err(bad("no door: name its host"));
+        }
+        let port = match port {
+            None => DEFAULT_PORT,
+            Some(p) => p
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p != 0)
+                .ok_or_else(|| bad("the port is not a number from 1 to 65535"))?,
+        };
+        if path.is_empty() {
+            return Err(bad("no path"));
+        }
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+            path: path.to_owned(),
+        })
+    }
+
+    /// `host` as it is written in a URL: an IPv6 address in brackets.
+    fn host_in_url(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        }
+    }
+
+    /// The door: `host:port`, for connecting and for messages.
+    fn endpoint(&self) -> String {
+        format!("{}:{}", self.host_in_url(), self.port)
+    }
+
+    /// The file as the `open` command names it, as libdcap does: the URL
+    /// without the port, the path percent-encoded but for letters, digits,
+    /// `-_.~/` (so it is one token of the line).
+    fn to_open(&self) -> String {
+        let mut path = String::with_capacity(self.path.len());
+        for b in self.path.bytes() {
+            if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
+                path.push(char::from(b));
+            } else {
+                let _ = write!(path, "%{b:02X}");
+            }
+        }
+        format!("dcap://{}/{path}", self.host_in_url())
+    }
+}
+
+/// Why an attempt failed: for good, or for now.
+#[derive(Debug)]
+enum Failure {
+    Fatal(io::Error),
+    Retry(io::Error),
+}
+
+/// A socket error: data the client refused is for good, the rest (a lost
+/// connection, a timeout) for now.
+fn transport(e: io::Error) -> Failure {
+    match e.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::OutOfMemory => Failure::Fatal(e),
+        _ => Failure::Retry(e),
+    }
+}
+
+fn invalid(message: String) -> Failure {
+    Failure::Fatal(io::Error::new(io::ErrorKind::InvalidData, message))
+}
+
+/// Connects to `endpoint`, trying each of its addresses.
+fn connect(endpoint: &str, what: &str, timeout: Duration) -> Result<TcpStream, Failure> {
+    let addrs = endpoint.to_socket_addrs().map_err(|e| {
+        Failure::Retry(io::Error::new(
+            e.kind(),
+            format!("cannot find the dcap {what} {endpoint}: {e}"),
+        ))
+    })?;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => {
+                stream.set_nodelay(true).map_err(transport)?;
+                stream.set_read_timeout(Some(timeout)).map_err(transport)?;
+                stream.set_write_timeout(Some(timeout)).map_err(transport)?;
+                return Ok(stream);
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(Failure::Retry(io::Error::new(
+        last.kind(),
+        format!("cannot connect to the dcap {what} {endpoint}: {last}"),
+    )))
+}
+
+/// A timeout says how long was waited; other socket errors pass.
+fn waited(e: &io::Error, who: &str, timeout: Duration) -> io::Error {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    ) {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("no answer from the dcap {who} within {timeout:?}"),
+        )
+    } else {
+        io::Error::new(e.kind(), format!("the dcap {who}: {e}"))
+    }
+}
+
+/// The words of a control line: split at blanks, but for what is between
+/// double quotes, which are taken away.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            ' ' | '\t' | '\r' | '\n' if !quoted => out.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    out.extend(word);
+    out
+}
+
+/// An answer of the door: `<session> <command> <who> <verb> <arguments…>`.
+#[derive(Debug)]
+struct Line {
+    verb: String,
+    args: Vec<String>,
+    text: String,
+}
+
+/// The door's control line.
+#[derive(Debug)]
+struct Door {
+    reader: BufReader<TcpStream>,
+    endpoint: String,
+    timeout: Duration,
+}
+
+impl Door {
+    fn send(&mut self, line: &str) -> Result<(), Failure> {
+        self.reader
+            .get_mut()
+            .write_all(line.as_bytes())
+            .map_err(|e| transport(waited(&e, &format!("door {}", self.endpoint), self.timeout)))
+    }
+
+    /// Reads one line, at most [`MAX_LINE`] bytes.
+    fn line(&mut self) -> Result<String, Failure> {
+        let mut buf = Vec::new();
+        let limit = u64::try_from(MAX_LINE).unwrap_or(u64::MAX);
+        (&mut self.reader)
+            .take(limit)
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| transport(waited(&e, &format!("door {}", self.endpoint), self.timeout)))?;
+        if buf.last() != Some(&b'\n') {
+            return Err(if buf.len() >= MAX_LINE {
+                invalid(format!(
+                    "the dcap door {} sent a line longer than {MAX_LINE} bytes",
+                    self.endpoint
+                ))
+            } else {
+                Failure::Retry(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("the dcap door {} closed the connection", self.endpoint),
+                ))
+            });
+        }
+        Ok(String::from_utf8_lossy(&buf).trim_end().to_owned())
+    }
+
+    /// The next line of `session` whose verb is one of `verbs`; others
+    /// (comments, other sessions, verbs libdcap passes over too) are passed
+    /// over, [`MAX_LINES`] at most.
+    fn answer(&mut self, session: i32, to: &str, verbs: &[&str]) -> Result<Line, Failure> {
+        for _ in 0..MAX_LINES {
+            let text = self.line()?;
+            let mut w = words(&text).into_iter();
+            let (Some(s), Some(_command), Some(_who), Some(verb)) =
+                (w.next(), w.next(), w.next(), w.next())
+            else {
+                continue;
+            };
+            if s.parse::<i32>().ok() != Some(session) || !verbs.contains(&verb.as_str()) {
+                continue;
+            }
+            return Ok(Line {
+                verb,
+                args: w.collect(),
+                text,
+            });
+        }
+        Err(invalid(format!(
+            "the dcap door {} sent {MAX_LINES} lines and no answer to `{to}`",
+            self.endpoint
+        )))
+    }
+}
+
+/// The pool's data connection.
+#[derive(Debug)]
+struct Pool {
+    reader: BufReader<TcpStream>,
+    endpoint: String,
+    timeout: Duration,
+}
+
+/// What `IOCMD_ACK` and `IOCMD_FIN` say: success, and what follows.
+#[derive(Debug)]
+struct Reply {
+    code: i32,
+    rest: Vec<u8>,
+}
+
+fn command_name(cmd: i32) -> &'static str {
+    match cmd {
+        IOCMD_SEEK => "seek",
+        IOCMD_SEEK_READ => "read",
+        IOCMD_READV => "vector read",
+        _ => "command",
+    }
+}
+
+impl Pool {
+    fn io(&self, e: io::Error) -> Failure {
+        transport(waited(&e, &format!("pool {}", self.endpoint), self.timeout))
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        self.reader
+            .get_mut()
+            .write_all(bytes)
+            .map_err(|e| self.io(e))
+    }
+
+    fn int(&mut self) -> Result<i32, Failure> {
+        let mut b = [0u8; 4];
+        self.reader.read_exact(&mut b).map_err(|e| self.io(e))?;
+        Ok(i32::from_be_bytes(b))
+    }
+
+    /// One reply block: its length, then that many bytes, the first four
+    /// its code.
+    fn reply(&mut self) -> Result<Reply, Failure> {
+        let len = self.int()?;
+        if !(4..=MAX_REPLY).contains(&len) {
+            return Err(invalid(format!(
+                "the dcap pool {} sent a reply of {len} bytes (from 4 to {MAX_REPLY})",
+                self.endpoint
+            )));
+        }
+        let mut body = vec![0u8; usize::try_from(len).unwrap_or(0)];
+        self.reader.read_exact(&mut body).map_err(|e| self.io(e))?;
+        let Some((code, rest)) = body.split_first_chunk::<4>() else {
+            return Err(invalid(format!(
+                "the dcap pool {} sent an empty reply",
+                self.endpoint
+            )));
+        };
+        Ok(Reply {
+            code: i32::from_be_bytes(*code),
+            rest: rest.to_vec(),
+        })
+    }
+
+    /// The `IOCMD_ACK` (`want`) or `IOCMD_FIN` of `cmd`; what follows its
+    /// three integers.
+    fn status(&mut self, want: i32, cmd: i32) -> Result<Vec<u8>, Failure> {
+        let what = command_name(cmd);
+        let r = self.reply()?;
+        let field = |i: usize| {
+            r.rest
+                .get(i * 4..i * 4 + 4)
+                .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                .map(i32::from_be_bytes)
+        };
+        let (Some(answers), Some(result)) = (field(0), field(1)) else {
+            return Err(invalid(format!(
+                "the dcap pool {} sent a reply of {} bytes to a {what}, too short",
+                self.endpoint,
+                r.rest.len() + 4
+            )));
+        };
+        if r.code != want || answers != cmd {
+            return Err(invalid(format!(
+                "the dcap pool {} answered a {what} with code {} to command {answers}, \
+                 not {want} to {cmd}",
+                self.endpoint, r.code
+            )));
+        }
+        let rest = r.rest.get(8..).unwrap_or_default();
+        if result != 0 {
+            // A message in Java's `writeUTF`: a 16-bit length, then the text.
+            let text = rest
+                .split_first_chunk::<2>()
+                .map(|(n, text)| {
+                    let n = usize::from(u16::from_be_bytes(*n));
+                    String::from_utf8_lossy(text.get(..n).unwrap_or(text))
+                })
+                .unwrap_or_default();
+            return Err(Failure::Retry(io::Error::other(format!(
+                "the dcap pool {} failed the {what}: {text} (error {result})",
+                self.endpoint
+            ))));
+        }
+        Ok(rest.to_vec())
+    }
+
+    /// The `IOCMD_DATA` that starts the bytes.
+    fn data_header(&mut self, cmd: i32) -> Result<(), Failure> {
+        let r = self.reply()?;
+        if r.code != IOCMD_DATA {
+            return Err(invalid(format!(
+                "the dcap pool {} sent code {} where the data of a {} starts",
+                self.endpoint,
+                r.code,
+                command_name(cmd)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Fills `out` with blocks; with `terminated`, then reads the end of the
+    /// blocks (`-1`), which a vector read does not send.
+    fn blocks(&mut self, out: &mut [u8], terminated: bool, cmd: i32) -> Result<(), Failure> {
+        let mut filled = 0;
+        // Every turn fills one byte or more, or returns.
+        loop {
+            if filled == out.len() && !terminated {
+                return Ok(());
+            }
+            let n = self.int()?;
+            if n == -1 {
+                if !terminated || filled != out.len() {
+                    return Err(invalid(format!(
+                        "the dcap pool {} sent {filled} of the {} bytes of a {}",
+                        self.endpoint,
+                        out.len(),
+                        command_name(cmd)
+                    )));
+                }
+                return Ok(());
+            }
+            let left = out.len() - filled;
+            let size = usize::try_from(n).ok().filter(|&s| s > 0 && s <= left);
+            let Some(size) = size else {
+                return Err(invalid(format!(
+                    "the dcap pool {} sent a block of {n} bytes, with {left} left to send",
+                    self.endpoint
+                )));
+            };
+            let end = filled + size;
+            if let Some(block) = out.get_mut(filled..end) {
+                self.reader.read_exact(block).map_err(|e| self.io(e))?;
+            }
+            filled = end;
+        }
+    }
+
+    /// The size of the file: a seek to its end.
+    fn size(&mut self) -> Result<u64, Failure> {
+        let mut cmd = Vec::with_capacity(20);
+        cmd.extend_from_slice(&16_i32.to_be_bytes());
+        cmd.extend_from_slice(&IOCMD_SEEK.to_be_bytes());
+        cmd.extend_from_slice(&0_i64.to_be_bytes());
+        cmd.extend_from_slice(&IOCMD_SEEK_END.to_be_bytes());
+        self.send(&cmd)?;
+        let rest = self.status(IOCMD_ACK, IOCMD_SEEK)?;
+        let at = rest
+            .get(..8)
+            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+            .map(i64::from_be_bytes);
+        at.and_then(|at| u64::try_from(at).ok()).ok_or_else(|| {
+            invalid(format!(
+                "the dcap pool {} gave no size of the file: {at:?}",
+                self.endpoint
+            ))
+        })
+    }
+
+    /// Reads `pieces` (offset, length) in one request.
+    fn read(&mut self, pieces: &[(u64, usize)]) -> Result<Vec<Bytes>, Failure> {
+        let total = pieces.iter().map(|p| p.1).sum();
+        let mut buf = BytesMut::zeroed(total);
+        let too_big = || io::Error::new(io::ErrorKind::InvalidInput, "a range too large");
+        if let [(at, len)] = pieces {
+            let at = i64::try_from(*at).map_err(|_| Failure::Fatal(too_big()))?;
+            let len = i64::try_from(*len).map_err(|_| Failure::Fatal(too_big()))?;
+            let mut cmd = Vec::with_capacity(28);
+            cmd.extend_from_slice(&24_i32.to_be_bytes());
+            cmd.extend_from_slice(&IOCMD_SEEK_READ.to_be_bytes());
+            cmd.extend_from_slice(&at.to_be_bytes());
+            cmd.extend_from_slice(&IOCMD_SEEK_SET.to_be_bytes());
+            cmd.extend_from_slice(&len.to_be_bytes());
+            self.send(&cmd)?;
+            self.status(IOCMD_ACK, IOCMD_SEEK_READ)?;
+            self.data_header(IOCMD_SEEK_READ)?;
+            self.blocks(&mut buf, true, IOCMD_SEEK_READ)?;
+            self.status(IOCMD_FIN, IOCMD_SEEK_READ)?;
+        } else {
+            let count = i32::try_from(pieces.len()).map_err(|_| Failure::Fatal(too_big()))?;
+            let mut cmd = Vec::with_capacity(12 + 12 * pieces.len());
+            cmd.extend_from_slice(&(8 + 12 * count).to_be_bytes());
+            cmd.extend_from_slice(&IOCMD_READV.to_be_bytes());
+            cmd.extend_from_slice(&count.to_be_bytes());
+            for &(at, len) in pieces {
+                let at = i64::try_from(at).map_err(|_| Failure::Fatal(too_big()))?;
+                let len = i32::try_from(len).map_err(|_| Failure::Fatal(too_big()))?;
+                cmd.extend_from_slice(&at.to_be_bytes());
+                cmd.extend_from_slice(&len.to_be_bytes());
+            }
+            self.send(&cmd)?;
+            self.status(IOCMD_ACK, IOCMD_READV)?;
+            self.data_header(IOCMD_READV)?;
+            self.blocks(&mut buf, false, IOCMD_READV)?;
+            self.status(IOCMD_FIN, IOCMD_READV)?;
+        }
+        let mut buf = buf.freeze();
+        Ok(pieces.iter().map(|p| buf.split_to(p.1)).collect())
+    }
+}
+
+/// A file open on a pool, with the door's line it was opened on. Dropped,
+/// it closes both connections.
+#[derive(Debug)]
+struct Session {
+    /// Held open: the door ends the transfer when it closes.
+    _door: Door,
+    pool: Pool,
+    len: u64,
+}
+
+/// Says hello to the door, opens the file and connects to its pool.
+fn open_session(url: &Url, options: &DcapOptions) -> Result<Session, Failure> {
+    let endpoint = url.endpoint();
+    let stream = connect(&endpoint, "door", options.timeout)?;
+    let mut door = Door {
+        reader: BufReader::new(stream),
+        endpoint: endpoint.clone(),
+        timeout: options.timeout,
+    };
+    // As libdcap 2.47 says it: version 2.47.12, and who we are.
+    door.send(&format!(
+        "0 0 client hello 0 0 2 47 12 \"rhizoid-{}\" -pid={}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    ))?;
+    let hello = door.answer(0, "hello", &["welcome", "reject", "failed"])?;
+    if hello.verb != "welcome" {
+        return Err(Failure::Fatal(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "the dcap door {endpoint} did not welcome the client: {}",
+                hello.text
+            ),
+        )));
+    }
+    let target = url.to_open();
+    // Read only; the pool waits for the client (`-passive`).
+    door.send(&format!(
+        "{SESSION} 0 client open \"{target}\" r 0.0.0.0 0 -timeout={} -passive\n",
+        options.timeout.as_secs().max(1)
+    ))?;
+    let (host, port, challenge) = open_answer(&mut door, url)?;
+    let pool_endpoint = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let stream = connect(&pool_endpoint, "pool", options.timeout)?;
+    let mut pool = Pool {
+        reader: BufReader::new(stream),
+        endpoint: pool_endpoint,
+        timeout: options.timeout,
+    };
+    let challenge_len = i32::try_from(challenge.len()).unwrap_or(i32::MAX);
+    let mut hello = Vec::with_capacity(8 + challenge.len());
+    hello.extend_from_slice(&SESSION.to_be_bytes());
+    hello.extend_from_slice(&challenge_len.to_be_bytes());
+    hello.extend_from_slice(challenge.as_bytes());
+    pool.send(&hello)?;
+    let len = pool.size()?;
+    Ok(Session {
+        _door: door,
+        pool,
+        len,
+    })
+}
+
+/// The door's answer to `open`: the pool to connect to, with its challenge.
+fn open_answer(door: &mut Door, url: &Url) -> Result<(String, u16, String), Failure> {
+    let endpoint = door.endpoint.clone();
+    let line = door.answer(
+        SESSION,
+        "open",
+        &["connect", "failed", "retry", "byebye", "shutdown"],
+    )?;
+    let arg = |i: usize| line.args.get(i).map(String::as_str);
+    match line.verb.as_str() {
+        "connect" => {
+            let port = arg(1).and_then(|p| p.parse::<u16>().ok());
+            match (arg(0), port, arg(2)) {
+                (Some(host), Some(port), Some(challenge)) if port != 0 => {
+                    Ok((host.to_owned(), port, challenge.to_owned()))
+                }
+                _ => Err(invalid(format!(
+                    "the dcap door {endpoint} named no pool to connect to: {}",
+                    line.text
+                ))),
+            }
+        }
+        "failed" => {
+            let code = arg(0).unwrap_or("?");
+            let message = arg(1).unwrap_or("");
+            let errno = arg(2);
+            let kind = match errno {
+                Some("ENOENT") => io::ErrorKind::NotFound,
+                Some("EACCES" | "EPERM") => io::ErrorKind::PermissionDenied,
+                Some("EISDIR") => io::ErrorKind::InvalidInput,
+                _ => io::ErrorKind::Other,
+            };
+            let errno = errno.map(|e| format!(", {e}")).unwrap_or_default();
+            Err(Failure::Fatal(io::Error::new(
+                kind,
+                format!(
+                    "the dcap door {endpoint} cannot open /{}: {message} (error {code}{errno})",
+                    url.path
+                ),
+            )))
+        }
+        "retry" | "byebye" | "shutdown" => Err(Failure::Retry(io::Error::other(format!(
+            "the dcap door {endpoint} asked to try again: {}",
+            line.text
+        )))),
+        _ => Err(invalid(format!(
+            "the dcap door {endpoint} answered `open` with: {}",
+            line.text
+        ))),
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `attempt` until it succeeds, fails for good, or the retries of
+/// `options` run out, waiting longer each time.
+fn retrying<T>(
+    options: &DcapOptions,
+    url: &str,
+    mut attempt: impl FnMut() -> Result<T, Failure>,
+) -> io::Result<T> {
+    let mut wait = options.backoff;
+    let mut n = 0;
+    loop {
+        match attempt() {
+            Ok(v) => return Ok(v),
+            Err(Failure::Fatal(e)) => return Err(e),
+            Err(Failure::Retry(e)) if n == options.retries => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("{e} (after {n} retries) for {url}"),
+                ));
+            }
+            Err(Failure::Retry(_)) => {
+                n += 1;
+                std::thread::sleep(wait);
+                wait = wait.saturating_mul(2);
+            }
+        }
+    }
+}
+
+/// A file served by a dCache door over dcap (`dcap://`), read with
+/// `IOCMD_SEEK_READ` and `IOCMD_READV` on one pool connection.
+///
+/// Open it with [`DcapSource::open`] for remote use: coalesced ranges and
+/// a cache of the head and metadata, as for HTTP and XRootD.
+#[derive(Debug)]
+pub struct DcapSource {
+    url: Url,
+    given: String,
+    options: DcapOptions,
+    len: u64,
+    /// The open session; none after a failure, until the next read.
+    session: Mutex<Option<Session>>,
+}
+
+impl DcapSource {
+    /// Opens `url` (`dcap://host[:port]/path`, port 22125 by default) with
+    /// the default options. This connects to the door and to the pool that
+    /// holds the file, and keeps both connections until the source is
+    /// dropped.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` if the URL is not a `dcap://` URL with a host and a
+    /// path; `NotFound`, `PermissionDenied` or another kind when the door
+    /// refuses to open the file (its message is in the error); network
+    /// errors after the retries.
+    pub fn new(url: &str) -> io::Result<Self> {
+        Self::with(url, DcapOptions::default())
+    }
+
+    /// Opens `url` with options.
+    ///
+    /// # Errors
+    ///
+    /// As [`DcapSource::new`].
+    pub fn with(url: &str, options: DcapOptions) -> io::Result<Self> {
+        let parsed = Url::parse(url)?;
+        let session = retrying(&options, url, || open_session(&parsed, &options))?;
+        Ok(Self {
+            url: parsed,
+            given: url.to_owned(),
+            options,
+            len: session.len,
+            session: Mutex::new(Some(session)),
+        })
+    }
+
+    /// `url` as remote files are best read: coalesced reads (bounded, see
+    /// [`Coalesce`]) and a cache of the head and recent metadata reads.
+    ///
+    /// # Errors
+    ///
+    /// As [`DcapSource::new`].
+    pub fn open(url: &str) -> io::Result<ReadCache<Coalesce<Self>>> {
+        Ok(ReadCache::new(Coalesce::new(Self::new(url)?)))
+    }
+
+    /// The URL, as given.
+    pub fn url(&self) -> &str {
+        &self.given
+    }
+
+    /// Reads `pieces` in one request on the session, opening one first if
+    /// there is none. After a failure the session is closed: what it was
+    /// in the middle of is not known.
+    fn attempt(&self, pieces: &[(u64, usize)]) -> Result<Vec<Bytes>, Failure> {
+        let mut slot = lock(&self.session);
+        if slot.is_none() {
+            let session = open_session(&self.url, &self.options)?;
+            if session.len != self.len {
+                return Err(Failure::Fatal(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "{} changed on the server while it was read ({} bytes, was {})",
+                        self.given, session.len, self.len
+                    ),
+                )));
+            }
+            *slot = Some(session);
+        }
+        let Some(session) = slot.as_mut() else {
+            return Err(Failure::Retry(io::Error::other("no session")));
+        };
+        let done = session.pool.read(pieces);
+        if done.is_err() {
+            *slot = None;
+        }
+        done
+    }
+}
+
+/// The requests that read some ranges.
+#[derive(Debug)]
+struct Plan {
+    /// Pieces (offset, length) read by one request each.
+    requests: Vec<Vec<(u64, usize)>>,
+    /// For each range, its pieces, by their number in request order.
+    owners: Vec<Range<usize>>,
+}
+
+/// Splits `ranges` into pieces of at most [`MAX_PIECE`] bytes, and the
+/// pieces into requests of at most [`MAX_READV`] pieces and
+/// [`MAX_REQUEST`] bytes.
+fn plan(ranges: &[Range<u64>]) -> io::Result<Plan> {
+    let mut requests: Vec<Vec<(u64, usize)>> = Vec::new();
+    let mut owners = Vec::with_capacity(ranges.len());
+    let (mut pieces, mut bytes) = (0usize, 0u64);
+    for r in ranges {
+        let first = pieces;
+        let mut at = r.start;
+        while at < r.end {
+            let len = (r.end - at).min(MAX_PIECE);
+            let fits = requests
+                .last()
+                .is_some_and(|q| q.len() < MAX_READV && bytes + len <= MAX_REQUEST);
+            if !fits {
+                requests.push(Vec::new());
+                bytes = 0;
+            }
+            let size = usize::try_from(len).map_err(|_| io::Error::other("a range too large"))?;
+            if let Some(q) = requests.last_mut() {
+                q.push((at, size));
+            }
+            bytes += len;
+            pieces += 1;
+            at += len;
+        }
+        owners.push(first..pieces);
+    }
+    Ok(Plan { requests, owners })
+}
+
+impl ReadAt for DcapSource {
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.len)
+    }
+
+    fn read_at(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
+        let mut out = self.read_ranges(std::slice::from_ref(&range))?;
+        out.pop().ok_or_else(|| io::Error::other("no bytes read"))
+    }
+
+    fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> io::Result<Vec<Bytes>> {
+        let rs: Vec<Range<u64>> = ranges
+            .iter()
+            .map(|r| r.start.get()..r.end.get().max(r.start.get()))
+            .collect();
+        if let Some(r) = rs.iter().find(|r| r.end > self.len) {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("{r:?} is beyond the {} bytes of {}", self.len, self.given),
+            ));
+        }
+        let Plan { requests, owners } = plan(&rs)?;
+        let mut pieces = Vec::new();
+        for request in &requests {
+            pieces.extend(retrying(&self.options, &self.given, || {
+                self.attempt(request)
+            })?);
+        }
+        owners
+            .into_iter()
+            .map(|own| match pieces.get(own.clone()) {
+                Some([]) => Ok(Bytes::new()),
+                Some([one]) => Ok(one.clone()),
+                Some(many) => {
+                    let mut out = BytesMut::new();
+                    for p in many {
+                        out.extend_from_slice(p);
+                    }
+                    Ok(out.freeze())
+                }
+                None => Err(io::Error::other("a piece was not read")),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_parse_as_libdcap_reads_them() {
+        let u =
+            Url::parse("dcap://door.example.org/pnfs/example.org/data/run 1.root").expect("url");
+        assert_eq!(u.endpoint(), "door.example.org:22125");
+        assert_eq!(
+            u.to_open(),
+            "dcap://door.example.org/pnfs/example.org/data/run%201.root"
+        );
+        let u = Url::parse("DCAP://[::1]:3000//pnfs/f\"x\u{e9}.root").expect("v6");
+        assert_eq!(u.endpoint(), "[::1]:3000");
+        assert_eq!(u.to_open(), "dcap://[::1]//pnfs/f%22x%C3%A9.root");
+        for (url, why) in [
+            ("root://h//f", "the scheme is not dcap"),
+            ("dcap://h", "no path"),
+            ("dcap://h/", "no path"),
+            ("dcap:///pnfs/f", "no door: name its host"),
+            ("dcap://h:0/f", "the port is not a number from 1 to 65535"),
+            ("dcap://h:x/f", "the port is not a number from 1 to 65535"),
+            ("dcap://[::1/f", "no `]`"),
+        ] {
+            let e = Url::parse(url).expect_err(url);
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                e.to_string(),
+                format!("{url:?} is not a dcap URL, dcap://host[:port]/path: {why}")
+            );
+        }
+    }
+
+    #[test]
+    fn lines_split_into_words_with_quotes() {
+        assert_eq!(
+            words("1 0 client failed 2 \"no such  file\" ENOENT\r\n"),
+            ["1", "0", "client", "failed", "2", "no such  file", "ENOENT"]
+        );
+        assert_eq!(words("  a \"\" b"), ["a", "", "b"]);
+        assert_eq!(words("x\"y z\"w"), ["xy zw"]);
+        assert!(words(" \t ").is_empty());
+    }
+
+    #[test]
+    fn plans_split_large_ranges_and_batch_small_ones() {
+        let Plan { requests, owners } =
+            plan(&[0..10, 5..5, 20..(20 + 3 * MAX_PIECE)]).expect("plan");
+        let sizes: Vec<Vec<usize>> = requests
+            .iter()
+            .map(|q| q.iter().map(|p| p.1).collect())
+            .collect();
+        let piece = usize::try_from(MAX_PIECE).expect("piece");
+        assert_eq!(sizes, [vec![10, piece], vec![piece, piece]]);
+        assert_eq!(owners, [0..1, 1..1, 1..4]);
+        let many: Vec<Range<u64>> = (0..2500u64).map(|i| i * 10..i * 10 + 5).collect();
+        let Plan { requests, owners } = plan(&many).expect("plan");
+        assert_eq!(
+            requests.iter().map(Vec::len).collect::<Vec<_>>(),
+            [1024, 1024, 452]
+        );
+        assert_eq!(owners.len(), 2500);
+    }
+
+    #[test]
+    fn options_keep_what_they_are_given() {
+        let o = DcapOptions::default()
+            .retries(7)
+            .backoff(Duration::from_millis(5))
+            .timeout(Duration::ZERO);
+        assert_eq!(o.retries, 7);
+        assert_eq!(o.backoff, Duration::from_millis(5));
+        assert_eq!(o.timeout, Duration::from_millis(1));
+    }
+}

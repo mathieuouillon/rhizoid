@@ -48,6 +48,8 @@ jobs:
           RHIZOID_UI=1 cargo test --workspace --all-features
           # XRootD as it is built without TLS: what it then refuses.
           cargo test -p rhizoid-io --features xrootd,async --test xrootd
+          # dcap:// without its feature: refused, naming it.
+          cargo test -p rhizoid-io --features xrootd --test dcap
       - run: cargo doc --workspace --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
