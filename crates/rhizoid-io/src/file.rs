@@ -1590,20 +1590,22 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
 /// not UTF-8, is kept as it is.
 #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
 fn percent_decoded(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        let hex = bytes
-            .get(i + 1..i + 3)
+    let mut out = Vec::with_capacity(path.len());
+    // What is left to decode: shorter at every step.
+    let mut rest = path.as_bytes();
+    while let [b, tail @ ..] = rest {
+        // Two hex digits, no sign.
+        let hex = tail
+            .get(..2)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
             .and_then(|h| std::str::from_utf8(h).ok())
             .and_then(|h| u8::from_str_radix(h, 16).ok());
-        if let (b'%', Some(v)) = (b, hex) {
+        if let (b'%', Some(v), Some(after)) = (b, hex, tail.get(2..)) {
             out.push(v);
-            i += 3;
+            rest = after;
         } else {
-            out.push(b);
-            i += 1;
+            out.push(*b);
+            rest = tail;
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| path.to_owned())

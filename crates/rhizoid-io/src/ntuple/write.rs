@@ -988,19 +988,23 @@ impl NTupleState {
         compressed: &[Vec<u8>],
     ) -> Result<Vec<(u64, u64)>> {
         let max_key = self.options.max_key_size;
+        // The pages of each blob, and its size: a page joins the blob before
+        // it if both fit in a key.
+        let mut blobs: Vec<(usize, u64)> = Vec::new();
+        for p in compressed {
+            let stored = p.len() as u64 + 8;
+            match blobs.last_mut() {
+                Some((n, size)) if *size + stored <= max_key => {
+                    *n += 1;
+                    *size += stored;
+                }
+                _ => blobs.push((1, stored)),
+            }
+        }
         let mut placed = Vec::with_capacity(pages.len());
         let mut start = 0;
-        while start < compressed.len() {
-            let mut end = start;
-            let mut size = 0_u64;
-            while let Some(p) = compressed.get(end) {
-                let stored = p.len() as u64 + 8;
-                if end > start && size + stored > max_key {
-                    break;
-                }
-                size += stored;
-                end += 1;
-            }
+        for (n, size) in blobs {
+            let end = start + n;
             let mut blob = Vec::with_capacity(usize::try_from(size).map_err(|_| too_large())?);
             let mut offsets = Vec::with_capacity(end - start);
             for p in &compressed[start..end] {
