@@ -140,6 +140,13 @@ assert_eq!(file.get::<HitV2>("new")?, HitV2 { id: 2, e: 0.5 });
 
 - Two structs that happen to share a name are two classes: name one of them with
   `class = "cal::Hit"`.
+- A base is a `base` field at every version: the members of a base written as the
+  struct's own, where the file or ROOT has the class with that base, are refused
+  ([below](#reading-other-versions)). Other versions may move, add, remove or retype
+  members.
+- A class of ROOT's (`TAttLine`, `TParameter<double>`, …) at a version ROOT describes
+  must have ROOT's layout: another is refused, as ROOT reads its own classes in its
+  layout.
 - The layout is what is stored, not how it is spelled: `std::vector<long>` in a file of
   ROOT and `Vec<i64>` are one, `Double32_t` and `f64` are two.
 - A tree has one version of a class: write two trees, or an `RNTuple`.
@@ -196,10 +203,13 @@ assert_eq!((new.cut, new.channels, new.comment.as_str()), (12.5, 64, ""));
 So a field may read a member of a base: `#[root(rename = "fName")] name: String` in a
 model of `TGeoVolume`, whose `fName` is in `TNamed`. A field of a type the member does
 not convert to fails, the message naming the base: `rename` the field if it is meant
-for another member. Written, that field is a member of the struct's own class: another
-layout than ROOT's, so the struct's checksum is not ROOT's, and ROOT cannot read the
-object as its class. To write ROOT's layout, give the struct its bases with `base`
-fields, each a class with its own `base` fields down to `Object` or `Named`.
+for another member. Written, that field would be a member of the struct's own class:
+another layout than ROOT's. Writing it is refused, at any version, where the file (as
+it was, or what was written or copied into it) or ROOT's own description has the class
+with that base: without the class's dictionary, ROOT reads the objects of one of the
+two layouts empty. The message names the member and the base. To write ROOT's layout,
+give the struct its bases with `base` fields, each a class with its own `base` fields
+down to `Object` or `Named`.
 
 ## In trees {#in-trees}
 
