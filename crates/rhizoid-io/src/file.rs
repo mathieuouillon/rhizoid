@@ -1612,20 +1612,22 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
 /// not UTF-8, is kept as it is.
 #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
 fn percent_decoded(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        let hex = bytes
-            .get(i + 1..i + 3)
+    let mut out = Vec::with_capacity(path.len());
+    // What is left to decode: shorter at every step.
+    let mut rest = path.as_bytes();
+    while let [b, tail @ ..] = rest {
+        // Two hex digits, no sign.
+        let hex = tail
+            .get(..2)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
             .and_then(|h| std::str::from_utf8(h).ok())
             .and_then(|h| u8::from_str_radix(h, 16).ok());
-        if let (b'%', Some(v)) = (b, hex) {
+        if let (b'%', Some(v), Some(after)) = (b, hex, tail.get(2..)) {
             out.push(v);
-            i += 3;
+            rest = after;
         } else {
-            out.push(b);
-            i += 1;
+            out.push(*b);
+            rest = tail;
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| path.to_owned())
@@ -1634,6 +1636,27 @@ fn percent_decoded(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `%XX` escapes are decoded; a `%` not followed by two hex digits, or
+    /// escapes that are not UTF-8, are kept as they are.
+    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    #[test]
+    fn percent_escapes_decode_in_file_urls() {
+        for (path, decoded) in [
+            ("/data/run.root", "/data/run.root"),
+            ("/my%20data/run%201.root", "/my data/run 1.root"),
+            ("%41%42c", "ABc"),
+            ("/a%2", "/a%2"),
+            ("/a%zz%41", "/a%zzA"),
+            ("%", "%"),
+            ("/a%+5", "/a%+5"),
+            ("100%", "100%"),
+            ("/caf%C3%A9", "/caf\u{e9}"),
+            ("/bad%FF", "/bad%FF"),
+        ] {
+            assert_eq!(percent_decoded(path), decoded, "{path}");
+        }
+    }
 
     /// A file keeps so many diagnostics, and says when it is full.
     #[test]

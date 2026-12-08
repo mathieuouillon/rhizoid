@@ -633,6 +633,62 @@ fn ntuples_are_extended() {
     }
 }
 
+/// A copy of the file at `path` whose `RNTuple` anchor says its keys may be
+/// as large as `max` bytes.
+fn with_max_key_size(path: &Path, max: u64) -> PathBuf {
+    let mut bytes = std::fs::read(path).expect("read");
+    // The anchor: its byte count, class version 2 and epoch 1.
+    let start = bytes
+        .windows(8)
+        .position(|w| w == [0x40, 0, 0, 0x42, 0, 2, 0, 1])
+        .expect("an anchor");
+    let anchor = &mut bytes[start..start + 78];
+    anchor[62..70].copy_from_slice(&max.to_be_bytes());
+    let sum = xxhash_rust::xxh3::xxh3_64(&anchor[6..70]);
+    anchor[70..].copy_from_slice(&sum.to_be_bytes());
+    let copy = out(&format!("keys-of-{max}.root"));
+    std::fs::write(&copy, bytes).expect("write");
+    copy
+}
+
+/// An `RNTuple` of keys up to 2^31 - 1 - 2^16 bytes is extended, its keys
+/// as large; one of larger keys is refused, as a key's size is a signed
+/// 32-bit number.
+#[test]
+fn ntuples_of_keys_up_to_2_gib_are_extended() {
+    let path = out("large-keys.root");
+    let all = rows();
+    write_every(&path, &all[..2], RNTupleOptions::default());
+    let extend = |path: &Path| {
+        rhizoid_io::update(path, |f| {
+            let mut w = f.rntuple_with::<Every>(
+                "t",
+                RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+            )?;
+            w.extend(&all[2..4])?;
+            w.finish()
+        })
+    };
+    let largest = (1 << 31) - 1 - (1 << 16);
+    let fits = with_max_key_size(&path, largest);
+    extend(&fits).expect("extend");
+    assert_eq!(read_every(&fits), all[..4]);
+    let anchor = File::open(&fits)
+        .expect("open")
+        .get_dyn("t")
+        .expect("anchor");
+    assert_eq!(
+        anchor.get("fMaxKeySize"),
+        Some(&rhizoid_io::Value::U64(largest))
+    );
+    let e = extend(&with_max_key_size(&path, largest + 1)).expect_err("too large");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        e.to_string(),
+        "RNTuple `t` of keys of up to 2147418112 bytes (in key `t`)"
+    );
+}
+
 /// Pages are written with their checksums, and a damaged page is refused
 /// on reading.
 #[test]
@@ -1047,6 +1103,46 @@ fn floats_are_written_in_fewer_bits() {
     })
     .expect_err("another range");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+}
+
+/// A quantized range takes bounds finite as floats, the first below the
+/// second, as ROOT does: a range from 0 or from a subnormal float is
+/// written; one of a bound past the floats' range or not a number, empty
+/// or reversed is refused, saying why.
+#[test]
+fn quantized_ranges_take_finite_bounds_in_order() {
+    use rhizoid_io::ntuple::FloatPrecision;
+    let write = |min: f64, max: f64| {
+        let options = RNTupleOptions::new()
+            .column_names(["q"])
+            .float_precision("q", FloatPrecision::Quantized { min, max, bits: 8 });
+        rhizoid_io::create(out("quantized-range.root"), |f| {
+            let mut w = f.rntuple_with::<(f32,)>("nt", options)?;
+            w.fill((0.5,))?;
+            w.finish()
+        })
+    };
+    let subnormal = f64::from(f32::from_bits(1));
+    for min in [0.0, subnormal] {
+        write(min, 1.0).expect("a range from 0 or a subnormal float");
+    }
+    for (min, max, said) in [
+        (-1e39, 1.0, "-inf to 1"),
+        (f64::NAN, 1.0, "NaN to 1"),
+        (0.0, 1e39, "0 to inf"),
+        (1.0, 1.0, "1 to 1"),
+        (1.0, 0.5, "1 to 0.5"),
+    ] {
+        let e = write(min, max).expect_err(said);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "quantized floats of {said}: the bounds must be finite floats, the first \
+                 below the second (in column `q`, in key `nt`)"
+            )
+        );
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    }
 }
 
 /// ROOT reads our floats in fewer bits as we read them, and stores the same

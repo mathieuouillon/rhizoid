@@ -72,7 +72,8 @@ pub enum FloatPrecision {
     },
     /// Each float of `min` to `max` as one of `2^bits` evenly spaced values,
     /// `bits` 1 to 32 (`Real32Quant`, as `SetQuantized`). `min` and `max`
-    /// are taken as floats; a value outside them is an error when written.
+    /// are taken as floats; each must be finite as a float, and `min` below
+    /// `max`, as ROOT asks. A value outside them is an error when written.
     Quantized {
         /// The least value.
         min: f64,
@@ -104,11 +105,17 @@ impl FloatPrecision {
                     return bad(format!("quantized floats of {bits} bits, not 1 to 32"));
                 }
                 // As floats, as ROOT takes them.
-                let (min, max) = (f64::from(narrow(min)), f64::from(narrow(max)));
-                // ROOT refuses a bound of a subnormal float.
+                let (low, high) = (narrow(min), narrow(max));
+                let (min, max) = (f64::from(low), f64::from(high));
+                // ROOT checks that the bounds are 0 or normal as doubles,
+                // which a subnormal float is: so they must be finite. It
+                // would divide by an empty range.
                 let fit = |x: f64| x == 0.0 || x.is_normal();
                 if !(fit(min) && fit(max) && min < max) {
-                    return bad(format!("quantized floats of {min} to {max}"));
+                    return bad(format!(
+                        "quantized floats of {low} to {high}: the bounds must be finite \
+                         floats, the first below the second"
+                    ));
                 }
                 Ok((kind::REAL32_QUANT, u16::from(bits), Some((min, max))))
             }
@@ -457,7 +464,8 @@ fn f32_to_half(value: f32) -> u16 {
         |v: u16, guard: u32, sticky: bool| v + u16::from(guard == 1 && (sticky || v & 1 == 1));
     if abs >= 0x7F80_0000 {
         let nan = if abs > 0x7F80_0000 {
-            0x200 | ((abs >> 13) & 0x3FF) as u16
+            // Quiet: bit 9 set, the payload's other top bits kept.
+            0x200 | ((abs >> 13) & 0x1FF) as u16
         } else {
             0
         };
@@ -988,19 +996,23 @@ impl NTupleState {
         compressed: &[Vec<u8>],
     ) -> Result<Vec<(u64, u64)>> {
         let max_key = self.options.max_key_size;
+        // The pages of each blob, and its size: a page joins the blob before
+        // it if both fit in a key.
+        let mut blobs: Vec<(usize, u64)> = Vec::new();
+        for p in compressed {
+            let stored = p.len() as u64 + 8;
+            match blobs.last_mut() {
+                Some((n, size)) if *size + stored <= max_key => {
+                    *n += 1;
+                    *size += stored;
+                }
+                _ => blobs.push((1, stored)),
+            }
+        }
         let mut placed = Vec::with_capacity(pages.len());
         let mut start = 0;
-        while start < compressed.len() {
-            let mut end = start;
-            let mut size = 0_u64;
-            while let Some(p) = compressed.get(end) {
-                let stored = p.len() as u64 + 8;
-                if end > start && size + stored > max_key {
-                    break;
-                }
-                size += stored;
-                end += 1;
-            }
+        for (n, size) in blobs {
+            let end = start + n;
             let mut blob = Vec::with_capacity(usize::try_from(size).map_err(|_| too_large())?);
             let mut offsets = Vec::with_capacity(end - start);
             for p in &compressed[start..end] {
@@ -1393,6 +1405,39 @@ mod tests {
         assert!(half_to_f32(f32_to_half(f32::NAN)).is_nan());
     }
 
+    /// Between subnormal halves, floats round to the nearest, ties to even;
+    /// a NaN stays a quiet NaN that keeps the top of its payload and sign,
+    /// as ROOT 6.42's `FloatToHalf` gives them (checked with ROOT).
+    #[test]
+    fn subnormal_halves_and_nans_round_as_root_does() {
+        // Multiples of the smallest half, 2^-24.
+        let tiny = |k: f32| k * 2.0_f32.powi(-24);
+        for (value, half) in [
+            (tiny(0.5), 0x0000),
+            (tiny(0.75), 0x0001),
+            (tiny(2.25), 0x0002),
+            (tiny(2.5), 0x0002),
+            (tiny(2.75), 0x0003),
+            (tiny(3.5), 0x0004),
+            (-tiny(3.5), 0x8004),
+            (tiny(1000.5), 0x03E8),
+            (tiny(1001.5), 0x03EA),
+        ] {
+            assert_eq!(f32_to_half(value), half, "{value:e}");
+        }
+        for (bits, half) in [
+            (0x7FC0_0000_u32, 0x7E00_u16),
+            (0x7FC0_0001, 0x7E00),
+            (0x7FFF_FFFF, 0x7FFF),
+            (0x7F80_0001, 0x7E00),
+            (0x7F80_2000, 0x7E01),
+            (0x7FFF_E000, 0x7FFF),
+            (0xFFC0_0000, 0xFE00),
+        ] {
+            assert_eq!(f32_to_half(f32::from_bits(bits)), half, "{bits:#010x}");
+        }
+    }
+
     /// Packed bits read back as they were, of every width.
     #[test]
     fn packed_bits_read_back() {
@@ -1453,6 +1498,41 @@ mod tests {
             );
             assert!(*last <= per_page);
             assert_eq!(counts.iter().sum::<u64>(), n, "kind {}", c.kind);
+        }
+    }
+
+    /// Pages share a key while they fit in it: eight pages of 120 bytes,
+    /// each with its checksum of 8, fill a key of 1024 exactly; the ninth
+    /// starts the next.
+    #[test]
+    fn pages_share_a_key_while_they_fit() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("keys.root");
+        let f = crate::FileWriter::create(&path).expect("create");
+        let options = RNTupleOptions::new()
+            .column_names(["x"])
+            .compression(Compression::NONE)
+            .page_bytes(120)
+            .max_key_size(1024);
+        let mut w = f.rntuple_with::<(f64,)>("t", options).expect("rntuple");
+        for i in 0..360_u32 {
+            w.fill((f64::from(i),)).expect("fill");
+        }
+        w.finish().expect("finish");
+        f.finish().expect("close");
+        let m = meta(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        let pages = &m.clusters[0].columns[0].pages;
+        let at: Vec<u64> = pages.iter().map(|p| p.locator.offset).collect();
+        assert_eq!(at.len(), 24, "{at:?}");
+        let steps: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        for (i, step) in steps.iter().enumerate() {
+            if i % 8 == 7 {
+                assert!(*step > 128, "a new key: {steps:?}");
+            } else {
+                assert_eq!(*step, 128, "{steps:?}");
+            }
         }
     }
 

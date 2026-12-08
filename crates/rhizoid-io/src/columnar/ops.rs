@@ -624,6 +624,33 @@ mod tests {
         assert!(whole.into_values(&limited(100_000)).is_ok());
     }
 
+    /// Records made values are counted before they are made: the entries,
+    /// each object with its class name, each member with its name.
+    #[test]
+    fn records_are_counted_with_their_names() {
+        let spent = std::cell::RefCell::new(Vec::new());
+        let records = Column::Struct {
+            name: "Rec".into(),
+            len: 2,
+            fields: vec![("x".into(), Column::Values(Scalars::I32(vec![1, 2])))],
+        };
+        let budget = |n: usize| {
+            spent.borrow_mut().push(n);
+            Ok(())
+        };
+        assert_eq!(records.into_values(&budget).expect("values").len(), 2);
+        let value = size_of::<Value>();
+        assert_eq!(
+            *spent.borrow(),
+            [
+                2 * value,
+                2 * (size_of::<DynObject>() + 3),
+                2 * (size_of::<(std::sync::Arc<str>, Value)>() + 1),
+                2 * value,
+            ]
+        );
+    }
+
     #[test]
     fn values_are_what_the_columns_hold() {
         let values = every().values();
