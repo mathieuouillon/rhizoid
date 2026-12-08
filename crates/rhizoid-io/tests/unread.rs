@@ -433,7 +433,7 @@ fn collections_of_pointers() {
         unreachable!("objects")
     };
     let path = std::env::temp_dir().join(format!(
-        "rhizoid-unread-pointers-{}.root",
+        "rhizoid-unread-stl-written-{}.root",
         std::process::id()
     ));
     let written: Vec<&Value> = [&read[1], &read[2]]
