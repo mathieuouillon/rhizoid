@@ -170,41 +170,105 @@ assert_eq!(File::open("decay.root")?.get::<Function1>("decay")?.parameters(), [2
 
 // What ROOT would refuse, or what rhizoid cannot check, is refused.
 assert!(Function1::new("bad", "[0]*x+[1]", 0.0, 1.0, vec![1.0]).is_err()); // two parameters
-assert!(Function1::new("bad", "gaus", 0.0, 1.0, vec![1.0, 0.0, 1.0]).is_err()); // write it out
 assert!(Function1::new("bad", "x", 1.0, 0.0, vec![]).is_err()); // xmin not below xmax
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-rhizoid checks what it can without parsing the expression, and refuses, saying
-why:
+ROOT's shortcuts are expanded as ROOT 6.42 expands them, with the parameters
+they add, so that the file holds what ROOT writes for the same expression:
+`gaus`, `expo`, `landau`, `crystalball`, `breitwigner`, `cheb0` to `cheb10`,
+`polN`; normalized with an `n` (`gausn`, `landaun`, `crystalballn`); the number
+of their first parameter in parentheses (`gaus(0)+expo(3)`); as `xgaus`,
+`xpol2` or `gaus[x]`. A shortcut alone names its parameters as ROOT does
+(`gaus`: `Constant`, `Mean`, `Sigma`; `expo`: `Constant`, `Slope`); in a sum
+they are numbered. Linear parts, `1 ++ x ++ x*x`, are kept as ROOT keeps them
+for linear fits: the sum of the parts, each multiplied by a parameter, and each
+part a formula of its own. `CONV(f,g)` is the convolution of two functions,
+each an expression (`CONV(expo, gaus)`), with the parameters of both (the
+second's `Constant` dropped when both have one); ROOT computes it when it
+evaluates it.
+
+```rust
+use rhizoid_io::objects::Function1;
+
+let peak = Function1::new("peak", "gaus(0) + pol1(3)", -2.0, 2.0, vec![2.0, 0.5, 0.75, 1.0, -0.25])?;
+assert_eq!(peak.par_names(), ["p0", "p1", "p2", "p3", "p4"]);
+assert_eq!(
+    peak.formula(),
+    "[p0]*exp(-0.5*((x-[p1])/[p2])*((x-[p1])/[p2]))+([p3]+[p4]*x)"
+);
+let fit = Function1::new("fit", "1 ++ x ++ x*x", -1.0, 3.0, vec![0.5, -1.0, 2.0])?;
+assert_eq!(fit.formula(), "([p0]*(1))+([p1]*(x))+([p2]*(x*x))");
+let smeared = Function1::new("smeared", "CONV(expo, gaus)", 0.0, 5.0, vec![1.0, -0.5, 0.0, 0.25])?;
+assert_eq!(smeared.par_names(), ["Constant", "Slope", "Mean", "Sigma"]);
+# Ok::<(), rhizoid_io::Error>(())
+```
+
+rhizoid rewrites the expression as ROOT does, without compiling it, and
+refuses, saying why:
 
 - an empty expression;
 - values that are not one per parameter;
 - a domain whose `xmin` is not below `xmax`, or not finite;
-- a variable other than x (`y`, `z`, `t`, `x[1]`): a `TF1` has one;
-- ROOT's shortcuts that bring parameters of their own (`gaus`, `expo`,
-  `landau`, `crystalball`, `breitwigner`, `pol`, `cheb`, also inside a longer
-  name such as `polar`, where ROOT replaces them too; `CONV`, `NSUM`): write
-  them out with their parameters in brackets, as `TFormula::GetExpFormula`
-  shows them;
-- ranges of parameters (`[0..2]`), linear parts (`++`), lambda expressions
-  (`[](double *x, double *p) {…}`), parameter names with `**` or `--` (which
-  ROOT rewrites), and numbered parameters with a leading zero (`[01]`).
+- a variable other than x (`y`, `z`, `t`, `x[1]`, `xygaus`): a `TF1` has one;
+- a shortcut ROOT would turn into a different function, or leave as it is: inside a longer name where ROOT still replaces it (`polar`, `mygaus`),
+  `pol1` next to `pol10` (ROOT replaces `pol1` in both), with arguments
+  (`gaus(x,[0],[1],[2])`, `pol2(x,0)`), a normalized form ROOT does not have
+  or cannot compile (`expon`, `breitwignern`), `cheb11` and beyond, next to
+  `++`, or after a parameter whose name has a shortcut's in it (`[pole]`);
+- a shortcut alone numbered from other than 0 (`gaus(2)`): ROOT names its
+  parameters as if it were, and complains when it reads it;
+- linear parts with parameters of their own (`x ++ [0]*x`) or a power
+  (`x ++ x^2`, which ROOT 6.42 splits);
+- `NSUM(…)`: ROOT stores the integral of each term over the range, which only
+  evaluating the terms gives; write the sum as a formula;
+- `CONV` or `NSUM` inside a longer expression (`2*CONV(f,g)`): ROOT reads
+  `CONV` only as the whole expression; `CONV` with other than two functions;
+- ranges of parameters (`[0..2]`), lambda expressions
+  (`[](double *x, double *p) {…}`), parameter names with `**`, `--`, `++` or `^`
+  or `@` (which ROOT rewrites), and numbered parameters with a leading zero
+  (`[01]`).
 
 An expression that is not valid C++, or calls a function ROOT does not know,
 is an error in ROOT, when ROOT reads the function.
 
-`formula()` is the expression as stored: without spaces, numbered parameters
-named (`[p0]*x+[p1]`). ROOT rewrites some of it further (`x^2` is
-`TMath::Sq(x)`). The title is the expression as given, until `set_title`.
+`formula()` is the expression as ROOT stores it: without spaces, shortcuts
+expanded, numbered parameters named (`[p0]*x+[p1]`), powers as functions
+(`x^2` is `TMath::Sq(x)`, `x^3` is `pow(x,3)`). It is empty for a convolution
+and for sampled points; the title keeps the expression as given, until
+`set_title`.
 
 `set_saved(values, xmin, xmax)` saves values from the function (`fSave`), as
 `TF1::Save` saves them: `values` at evenly spaced x from `xmin` to `xmax`.
-`saved()` gives them as stored, with `xmin` and `xmax` at the end. ROOT draws and evaluates a function defined in
-C++ code from them; a formula, from its formula. You give them: rhizoid does
-not compute them.
+`saved()` gives them as stored, with `xmin` and `xmax` at the end. ROOT draws
+and evaluates a function defined in C++ code, or of sampled points, from them;
+a formula, from its formula. You give them: rhizoid does not compute them.
+
+### A function of sampled points
+
+`Function1::sampled(name, values, xmin, xmax)` is a function of values alone,
+at evenly spaced x from `xmin` to `xmax`: what ROOT writes for a function
+defined in C++ code, without the code. ROOT draws and evaluates it from them,
+interpolating linearly between two points, and gives 0 outside the range. It
+has no formula and no parameters. Its `npx` is one less than the number of
+values, at least 4 and at most 10 000 000; ROOT evaluates it from the values
+whatever `npx` is.
+
+```rust
+use rhizoid_io::objects::Function1;
+
+// In ROOT: `response->Eval(0.5)` is 2, between the first two values.
+let response = Function1::sampled("response", vec![1.0, 3.0, 2.0], 0.0, 2.0)?;
+assert_eq!(response.saved(), [1.0, 3.0, 2.0, 0.0, 2.0]);
+# Ok::<(), rhizoid_io::Error>(())
+```
+
+A function defined in C++ code (`TF1("f", myfunction, 0, 1, 2)`) cannot be
+built: ROOT needs the code to evaluate it, and a file holds only its
+parameters and the values saved from it. Read from a file, it is written back
+as it was, with the parameters and saved values set on it.
 
 ## Strings and names
 

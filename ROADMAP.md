@@ -45,34 +45,26 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: what ROOT writes and rhizoid does not
 
-8. **`TF1`s that a formula alone does not make.** `Function1::new`
-   writes a function from a formula of x and named or numbered
-   parameters. Refused today, saying what to write instead: ROOT's
-   shortcuts that add parameters (`gaus`, `expo`, `polN`, …), `NSUM` and
-   `CONV`, ranges of parameters, linear parts and lambdas. Functions
-   defined in C++ code are only written back, never built; nor is a
-   function of sampled points only, which ROOT would draw and evaluate
-   from its saved values.
-9. **RNTuple attribute sets from scratch.** `merge`, `compact` and
+8. **RNTuple attribute sets from scratch.** `merge`, `compact` and
    `copy_from` carry them, but none can be written new: ROOT 6.42 marks
    its API for them a prototype. `merge` also refuses sets of one name
    with other fields, which `hadd` merges into one set of all their
    fields; that needs every column of the set written again.
-10. **`merge` and `compact` of what they still refuse:** a tree with a
-    branch of references (`fBranchRef`), a branch with fewer entries than
-    its tree, and an RNTuple with an extended schema. The command line
-    cannot set `ReadOptions::basket_files` either, so from a shell only
-    basket files next to the tree's file are read.
-11. **Objects of a tree branch whose class the file describes once.**
+9. **`merge` and `compact` of what they still refuse:** a tree with a
+   branch of references (`fBranchRef`), a branch with fewer entries than
+   its tree, and an RNTuple with an extended schema. The command line
+   cannot set `ReadOptions::basket_files` either, so from a shell only
+   basket files next to the tree's file are read.
+10. **Objects of a tree branch whose class the file describes once.**
     They read, but cannot be written back ("no description is known");
     objects of a class with two layouts can.
-12. **Class versions for records with `std::optional`, `std::atomic`,
+11. **Class versions for records with `std::optional`, `std::atomic`,
     `std::bitset` or `std::unique_ptr` members.** They are written in
     RNTuples with no class version or checksum.
 
 ## Writing: safety
 
-13. **Refuse a class whose base the file has as members.** Writing a
+12. **Refuse a class whose base the file has as members.** Writing a
     struct with a base's members as its own fields is refused when the
     file, or rhizoid, has them in that base. The reverse is not: when the
     file already has the members flattened, a struct that models the
@@ -81,7 +73,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Dependencies
 
-14. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+13. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.
@@ -92,3 +84,8 @@ second way to do something. What rhizoid supports today is in
 - RNTuples of ROOT's experimental releases (format 0.x).
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.
+- Building a `TF1` defined in C++ code: ROOT needs the code to evaluate
+  it, and a file holds only its parameters and saved values. Read, it is
+  written back; `Function1::sampled` writes values alone.
+- Building an `NSUM` `TF1`: ROOT stores the integral of each term over the
+  range, which only evaluating the terms gives.

@@ -57,8 +57,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | | Status |
 |---|---|
 | Histograms, profiles, graphs, strings | yes |
-| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it |
-| `TF1` not built | functions defined in C++ code, ROOT's shortcuts (`gaus`, `polN`, …: write them out), `NSUM` and `CONV` compositions |
+| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it: ROOT's shortcuts (`gaus`, `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`) expanded and named as ROOT 6.42 does, linear parts (`++`) and convolutions (`CONV(f,g)`) included; built from sampled points alone (`Function1::sampled`), which ROOT interpolates |
+| `TF1` not built | functions defined in C++ code (ROOT needs the code); `NSUM` (ROOT stores integrals of its terms, which only evaluating them gives); shortcuts ROOT expands into a different function, or not at all |
 | Dynamic objects | any class with a known description |
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
