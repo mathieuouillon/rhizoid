@@ -318,6 +318,15 @@ All notable changes, per release.
 
 ### Changed
 
+- **The refusals of a base written as members, and the reverse, say how
+  ROOT reads such files right**: with the dictionary of the layout with the
+  base (with that of the other, ROOT loses the base's members).
+- The docs say what ROOT 6.42 misreads without a class's dictionary: an
+  older version whose members lie elsewhere in the newest (a member or a
+  base added, removed or changed before them), ROOT's own files included,
+  as `TStreamerInfo::BuildOld` reads it at the places of its own layout.
+  rhizoid writes those as ROOT does; with either version's dictionary ROOT
+  reads them right.
 - **Rust 1.92 is needed** (1.89 before), for structured-zstd.
 - **A commit that fails says how far it went.** Its error ends with what
   the file then holds: not committed (it reads as it was), not known (it
