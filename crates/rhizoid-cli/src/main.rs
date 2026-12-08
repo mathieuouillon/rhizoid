@@ -152,7 +152,7 @@ fn chain(e: &anyhow::Error) -> String {
 }
 
 /// Opens a local path or a URL: `http(s)://`, `dav(s)://`, `root://`
-/// (XRootD), `file://`; another scheme is refused with what to use instead.
+/// (XRootD), `dcap://` (dCache), `file://`; another scheme is refused with what to use instead.
 fn open_file(path: &std::path::Path) -> Result<File> {
     let s = path.to_string_lossy();
     if s.starts_with("file:") {

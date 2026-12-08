@@ -165,7 +165,10 @@ impl ReadOptions {
     /// # Errors
     ///
     /// As [`File::open_url`].
-    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
     pub fn open_url(self, url: &str) -> Result<File> {
         // A local path, as ROOT takes `file:`: `file:/p`, `file:///p`,
         // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
@@ -218,6 +221,12 @@ impl ReadOptions {
                 .and_then(|source| self.open_source(source))
                 .map(|file| file.located(url))
                 .context(Context::File(url.to_owned())),
+            #[cfg(feature = "dcap")]
+            "dcap" => crate::io::DcapSource::open(url)
+                .map_err(Error::from)
+                .and_then(|source| self.open_source(source))
+                .map(|file| file.located(url))
+                .context(Context::File(url.to_owned())),
             #[cfg(not(feature = "http"))]
             "http" | "https" | "dav" | "davs" => Err(Error::unsupported(
                 "http(s):// and dav(s):// URLs need rhizoid-io's `http` feature",
@@ -232,16 +241,40 @@ impl ReadOptions {
                      (`ObjectStoreSource::from_url`, then `File::from_source`)"
                 )))
             }
-            "dcap" | "dcaps" | "gsidcap" | "dcache" => Err(Error::unsupported(format!(
-                "{url:?}: dCache's own protocol is not read; dCache serves files over \
-                 root:// and https:// too"
+            #[cfg(not(feature = "dcap"))]
+            "dcap" => Err(Error::unsupported(
+                "dcap:// URLs need rhizoid-io's `dcap` feature",
+            )),
+            // libdcap's tunnels: a prefix to `dcap` names a library that
+            // authenticates or encrypts the connections.
+            "gsidcap" | "ssldcap" | "krbdcap" | "telnetdcap" => {
+                let what = match scheme.as_str() {
+                    "gsidcap" => "dcap with GSI authentication (an X.509 proxy)",
+                    "ssldcap" => "dcap over TLS with a password",
+                    "krbdcap" => "dcap with Kerberos authentication",
+                    _ => "dcap with a password (libdcap's telnet tunnel)",
+                };
+                Err(Error::unsupported(format!(
+                    "{url:?}: {what} is not read, only plain dcap://; read the file over \
+                     dcap:// if the door takes it without authentication, or over root:// \
+                     or https://"
+                )))
+            }
+            "dcaps" => Err(Error::unsupported(format!(
+                "{url:?}: dCache's client has no dcaps://; its dcap over TLS is \
+                 ssldcap://, which is not read; read the file over dcap://, root:// or \
+                 https://"
+            ))),
+            "dcache" => Err(Error::unsupported(format!(
+                "{url:?}: dcache: names a file of a mounted dCache namespace, whose door \
+                 libdcap finds there; name the door instead: dcap://host:22125/pnfs/…"
             ))),
             "rootd" | "rootk" | "rootug" | "rootup" => Err(Error::unsupported(format!(
                 "{url:?}: ROOT's own file daemon, which ROOT no longer has; \
                  open the file over root:// (XRootD)"
             ))),
             _ => Err(Error::unsupported(format!(
-                "not a URL rhizoid can open (file, http, https, dav, davs, root): {url:?}"
+                "not a URL rhizoid can open (file, http, https, dav, davs, root, dcap): {url:?}"
             ))),
         }
     }
@@ -410,13 +443,20 @@ impl File {
     /// - `http://` and `https://` (feature `http`):
     ///   [`HttpSource::open`](crate::io::HttpSource::open);
     /// - `root://` and `xroot://`, as `root://host[:port]//path` (feature
-    ///   `xrootd`): [`XrootdSource::open`](crate::io::XrootdSource::open).
+    ///   `xrootd`): [`XrootdSource::open`](crate::io::XrootdSource::open);
+    /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`):
+    ///   [`DcapSource::open`](crate::io::DcapSource::open).
     ///
     /// # Errors
     ///
     /// As [`File::open`], plus network errors; `Unsupported` for a scheme
-    /// whose feature is not enabled, or another scheme.
-    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    /// whose feature is not enabled, or another scheme: dcap with
+    /// authentication (`gsidcap://` and the like) is refused, naming what to
+    /// use instead.
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
     pub fn open_url(url: &str) -> Result<Self> {
         ReadOptions::new().open_url(url)
     }
@@ -1601,7 +1641,10 @@ fn is_url(location: &str) -> bool {
 
 /// Opens a path or, with a remote feature, a URL.
 fn open_any(options: ReadOptions, location: &str) -> Result<File> {
-    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
     if is_url(location) {
         return options.open_url(location);
     }
@@ -1610,7 +1653,10 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
 
 /// A URL's path with its `%XX` escapes decoded; one that is not a byte, or
 /// not UTF-8, is kept as it is.
-#[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "http", feature = "xrootd", feature = "dcap"),
+    not(target_arch = "wasm32")
+))]
 fn percent_decoded(path: &str) -> String {
     let mut out = Vec::with_capacity(path.len());
     // What is left to decode: shorter at every step.
@@ -1639,7 +1685,10 @@ mod tests {
 
     /// `%XX` escapes are decoded; a `%` not followed by two hex digits, or
     /// escapes that are not UTF-8, are kept as they are.
-    #[cfg(all(any(feature = "http", feature = "xrootd"), not(target_arch = "wasm32")))]
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
     #[test]
     fn percent_escapes_decode_in_file_urls() {
         for (path, decoded) in [
