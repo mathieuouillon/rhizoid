@@ -88,7 +88,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Several cycles of a name | yes, listed newest first as ROOT lists them, so that ROOT's `Get("h")` reads the newest |
 | Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
 | Two layouts of a class at one version | no, but in an RNTuple: ROOT keeps one description |
-| A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty |
+| Versions of a class whose members sit at other places (a member or a base added, removed or changed) | yes, as ROOT writes them. Without the class's dictionary, ROOT 6.42 reads an older version wrong where a member it shares with the newest lies elsewhere in it, ROOT's own files included: it lays the class out as its newest version, and reads the older one's members at the places of the older layout (`TStreamerInfo::BuildOld`). With the dictionary of either version, it reads both right |
+| A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty; with the dictionary of the layout without the base, it loses the base's members of the other. With the dictionary of the layout with the base, it reads both right |
 | A class with a base, where the file has the class with that base's members as its own | no, at any version, for the same reason |
 | A class of ROOT's in another layout at ROOT's version | no: ROOT reads its own classes in its layout |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |

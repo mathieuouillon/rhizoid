@@ -72,18 +72,9 @@ second way to do something. What rhizoid supports today is in
     is written in RNTuples with no class version or checksum: rhizoid has
     no ROOT name for these types yet.
 
-## Writing: safety
-
-12. **Refuse a base added or removed between class versions.** ROOT
-    6.42, without the class's dictionary, reads one of two versions
-    empty or wrong when one derives from a base and the other does not,
-    even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
-    from `TObject` reads v1 as `0 0`). rhizoid refuses only the layouts
-    where a base's members clash with the class's own.
-
 ## Dependencies
 
-13. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+12. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.
