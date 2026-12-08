@@ -586,6 +586,10 @@ fn write_every_class(f: &FileWriter, longs: bool) -> rhizoid_io::Result<()> {
     )?;
     ga.set_y_range(-5.0, 50.0);
     f.put("ga", &ga)?;
+    let mut fit = Function1::new("fit", "[norm]*exp(-x/[tau])", 0.0, 5.0, vec![2.0, 1.5])?;
+    fit.set_par_errors(vec![0.25, 0.125])?;
+    fit.set_fit(12.5, 9);
+    f.put("fit", &fit)?;
     f.put("named", &Named::new("named", "a TNamed"))?;
     f.put("s", &StringObject::new("written by rhizoid"))
 }
@@ -603,7 +607,7 @@ fn root_reads_our_objects() {
     compare("written by rhizoid", &theirs, &ours);
     assert_eq!(
         theirs.keys().filter(|(_, f)| f == "class").count(),
-        if longs { 26 } else { 23 },
+        if longs { 27 } else { 24 },
         "ROOT lists every object"
     );
 }
@@ -616,7 +620,7 @@ fn our_objects_read_back() {
     rhizoid_io::create(&path, |f| write_every_class(f, true)).expect("write");
     let file = File::open(&path).expect("open");
     let dump = our_dump(&file);
-    assert_eq!(dump.keys().filter(|(_, f)| f == "class").count(), 26);
+    assert_eq!(dump.keys().filter(|(_, f)| f == "class").count(), 27);
     assert!(file.check().expect("check").is_ok());
 }
 
@@ -697,4 +701,167 @@ fn root_reads_root_objects_we_rewrite() {
         }
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// What `root_functions.C` prints: `(function, field)` → the rest.
+fn root_functions(root: &str, file: &Path) -> BTreeMap<(String, String), String> {
+    let out = run_root(root, "root_functions.C", file);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "ROOT failed: {stderr}");
+    for line in stdout.lines().chain(stderr.lines()) {
+        assert!(
+            !(line.contains("Error in <") || line.contains("Warning in <")),
+            "ROOT complained reading our functions: {line}"
+        );
+    }
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let (name, field) = (parts.next()?, parts.next()?);
+            Some((
+                (name.to_owned(), field.to_owned()),
+                parts.next().unwrap_or_default().to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// What a function built should give at x.
+type Expected = fn(f64) -> f64;
+
+/// Functions built from formulas, each with what it should give at x.
+fn built_functions() -> Vec<(Function1, Expected)> {
+    let mut cases: Vec<(Function1, Expected)> = Vec::new();
+    let line = Function1::new("straight", "[0]*x+[1]", -1.0, 7.0, vec![1.5, -0.25]).expect("line");
+    cases.push((line, |x| 1.5 * x - 0.25));
+    // Named parameters, in ROOT's order (norm, tau), spaces, everything set.
+    let mut decay = Function1::new(
+        "decay",
+        "[norm] * exp(-x / [tau])",
+        0.0,
+        5.0,
+        vec![2.0, 1.5],
+    )
+    .expect("decay");
+    decay.set_title("a decay");
+    decay.set_par_errors(vec![0.25, 0.125]).expect("errors");
+    decay
+        .set_par_limits(vec![0.0, 0.5], vec![10.0, 3.0])
+        .expect("limits");
+    decay.set_npx(200).expect("npx");
+    decay.set_fit(12.5, 9);
+    cases.push((decay, |x| 2.0 * (-x / 1.5).exp()));
+    // A constant: a formula of no variable.
+    let constant = Function1::new("constant", "[0]", 0.0, 1.0, vec![4.25]).expect("constant");
+    cases.push((constant, |_| 4.25));
+    // `[2]` makes three parameters; the middle one is not used.
+    let gap = Function1::new("gap", "[0]+[2]*x", 0.0, 2.0, vec![1.0, 99.0, 3.0]).expect("gap");
+    cases.push((gap, |x| 1.0 + 3.0 * x));
+    // An operator ROOT rewrites (`^`), a C++ function, and saved values.
+    let mut peak = Function1::new(
+        "peak",
+        "[c]*TMath::Gaus(x,[mu],[s])+x^2*[a]",
+        -2.0,
+        2.0,
+        vec![0.5, 3.0, 0.25, 1.0],
+    )
+    .expect("peak");
+    peak.set_saved(vec![10.0, 20.0, 30.0, 40.0, 50.0], -2.0, 2.0)
+        .expect("saved");
+    cases.push((peak, |x| {
+        0.5 * x * x + 3.0 * (-0.5 * ((x - 0.25) / 1.0_f64).powi(2)).exp()
+    }));
+    // ROOT's own, read and changed: its new values in ROOT's TFormula.
+    let mut read: Function1 = File::open(data("root_hists.root"))
+        .expect("open")
+        .get("line")
+        .expect("line");
+    read.set_parameters(vec![2.0, 3.0]).expect("values");
+    read.set_npx(50).expect("npx");
+    read.set_title("changed");
+    read.set_par_limits(vec![0.0, 1.0], vec![5.0, 4.0])
+        .expect("limits");
+    read.set_saved(vec![1.0, 2.0, 3.0, 4.0, 5.0], -1.0, 7.0)
+        .expect("saved");
+    cases.push((read, |x| 2.0 * x + 3.0));
+    cases
+}
+
+/// Functions built from formulas read in ROOT as built: ROOT compiles
+/// them, and they evaluate to what the formula says, with the parameters,
+/// names, errors, limits and saved values given.
+#[test]
+fn root_evaluates_functions_we_build() {
+    let Some(root) = root() else { return };
+    let dir = TempDir::new("functions");
+    let path = dir.0.join("functions.root");
+    let cases = built_functions();
+    rhizoid_io::create(&path, |f| {
+        for (func, _) in &cases {
+            f.put(func.name(), func)?;
+        }
+        Ok::<(), rhizoid_io::Error>(())
+    })
+    .expect("write");
+
+    let theirs = root_functions(&root, &path);
+    let get = |name: &str, field: &str| -> &str {
+        theirs
+            .get(&(name.to_owned(), field.to_owned()))
+            .expect("a fact ROOT reports of every function")
+    };
+    let floats = |s: &str| -> Vec<f64> {
+        s.split_whitespace()
+            .map(|x| x.parse().expect("a float"))
+            .collect()
+    };
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0);
+    for (func, expected) in &cases {
+        let name = func.name();
+        let (lo, hi) = func.domain();
+        let xs: Vec<f64> = (0..=4)
+            .map(|i| lo + f64::from(i) * (hi - lo) / 4.0)
+            .collect();
+        let eval = floats(get(name, "eval"));
+        assert_eq!(eval.len(), 5, "{name}");
+        for (x, y) in xs.iter().zip(&eval) {
+            assert!(
+                close(*y, expected(*x)),
+                "{name}({x}): ROOT {y}, expected {}",
+                expected(*x)
+            );
+        }
+        assert_eq!(floats(get(name, "parameters")), func.parameters(), "{name}");
+        assert_eq!(get(name, "parnames"), func.par_names().join(" "), "{name}");
+        assert_eq!(floats(get(name, "parerrors")), func.par_errors(), "{name}");
+        let (min, max) = func.par_limits();
+        let limits: Vec<f64> = min.iter().zip(max).flat_map(|(a, b)| [*a, *b]).collect();
+        assert_eq!(floats(get(name, "parlimits")), limits, "{name}");
+        assert_eq!(get(name, "npx"), func.npx().to_string(), "{name}");
+        assert_eq!(get(name, "title"), func.title(), "{name}");
+        assert_eq!(
+            floats(get(name, "fit")),
+            [func.chisquare(), f64::from(func.ndf())],
+            "{name}"
+        );
+        // ROOT rewrites `^` when it reads the formula.
+        if !func.formula().contains('^') {
+            assert_eq!(get(name, "formula"), func.formula(), "{name}");
+        }
+        // ROOT interpolates the saved values (at the points they were
+        // saved at, here), and has none of the others.
+        let save = floats(get(name, "save"));
+        let saved = func.saved();
+        let want = saved
+            .get(..saved.len().saturating_sub(2))
+            .unwrap_or_default();
+        let want = if want.is_empty() { &[0.0; 5][..] } else { want };
+        assert_eq!(save.len(), want.len(), "{name}");
+        for (got, want) in save.iter().zip(want) {
+            assert!(close(*got, *want), "{name} saved: ROOT {got}, given {want}");
+        }
+    }
+    assert!(get("peak", "formula").contains("TMath::Sq"));
 }
