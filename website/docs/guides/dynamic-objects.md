@@ -287,7 +287,8 @@ tables and of each branch they name (the friends' too, even when the tree's
 table places every object), and keeps nothing but the friends it opened: a
 loop over all entries decompresses each basket once per entry it holds.
 
-In a tree without a table, read the branches that hold the objects as
+`Tree::has_reference_table` says whether a tree has a table. In a tree
+without one, read the branches that hold the objects as
 whole objects and collect them with `References::from_values`.
 
 ```rust,no_run
