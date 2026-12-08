@@ -234,10 +234,16 @@ pub(crate) enum Target {
 /// the places `places` allows. `Unsupported` for a name not allowed, and
 /// for a name next to a tree's file that is nowhere (`here` is `None`).
 pub(crate) fn locate(places: &BasketFiles, here: Option<&str>, name: &str) -> Result<Target> {
+    // Under a tree read by URL, a name's parts are split at `/` alone, on
+    // every system: a `\` is then one more byte the URL check refuses.
     let next_to = !is_url(name)
-        && Path::new(name)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
+        && if here.is_some_and(is_url) {
+            !name.starts_with('/') && name.split('/').all(|part| part != "..")
+        } else {
+            Path::new(name)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+        };
     if !next_to && places.is_empty() {
         return Err(Error::unsupported(format!(
             "`{name}` is not next to this file: rhizoid reads baskets from elsewhere only \
