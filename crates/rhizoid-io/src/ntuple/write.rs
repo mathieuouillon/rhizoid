@@ -1158,7 +1158,7 @@ impl NTupleState {
         });
         let footer = file.append_envelope(
             self.dir,
-            &footer(self.header_checksum, &groups, &[])?,
+            &footer(self.header_checksum, &groups, &[], &[])?,
             self.options.max_key_size,
         )?;
 
@@ -1174,23 +1174,29 @@ impl NTupleState {
     }
 }
 
-/// A footer envelope, of no schema extension, linking to the attribute
-/// sets `sets` (whose locators are of their anchors' objects).
+/// A footer envelope linking to the attribute sets `sets` (whose locators
+/// are of their anchors' objects), with the schema extension `extension`,
+/// a record as a footer stores it: none if it is empty.
 pub(crate) fn footer(
     header_checksum: u64,
     groups: &[ClusterGroup],
     sets: &[AttributeSet],
+    extension: &[u8],
 ) -> Result<Vec<u8>> {
     let mut b = Le::default();
     b.u64(0); // feature flags
     b.u64(header_checksum);
-    b.record(|b| {
-        // The schema extension: nothing added after the header.
-        for _ in 0..4 {
-            b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?;
-        }
-        Ok(())
-    })?;
+    if extension.is_empty() {
+        b.record(|b| {
+            // The schema extension: nothing added after the header.
+            for _ in 0..4 {
+                b.list(core::iter::empty::<()>(), |_, ()| Ok(()))?;
+            }
+            Ok(())
+        })?;
+    } else {
+        b.0.extend_from_slice(extension);
+    }
     b.list(groups.iter(), |b, g| {
         b.record(|b| {
             b.u64(g.first_entry);
@@ -1437,7 +1443,7 @@ mod tests {
     /// unknown type, still gives its cluster groups; why, it keeps.
     #[test]
     fn footers_of_unreadable_attribute_sets_read() {
-        let good = footer(7, &[], &[]).expect("footer");
+        let good = footer(7, &[], &[], &[]).expect("footer");
         // Its body, without the list of attribute sets (12 bytes, empty).
         let mut body = Le(good[8..good.len() - 8 - 12].to_vec());
         body.list([()].into_iter(), |b, ()| {

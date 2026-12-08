@@ -187,6 +187,22 @@ pub(crate) fn check_whole(branch: &DynObject, entries: i64) -> Result<Vec<Stored
     Ok(baskets)
 }
 
+/// Checks that a branch, which has baskets or none, has no more entries
+/// than its tree: fewer are those of the tree's first entries, the rest of
+/// them having none (a branch filled alone, `TBranch::Fill`).
+pub(crate) fn check_not_more(branch: &DynObject, has_baskets: bool, entries: i64) -> Result<()> {
+    let holds = objects(branch, "fBranches").next().is_some();
+    let counted = branch.get("fEntries").and_then(whole);
+    if (has_baskets || !holds) && counted.is_none_or(|n| n > entries || n < 0) {
+        return Err(Error::unsupported(format!(
+            "branch `{}` has {} entries of the tree's {entries}",
+            text(branch, "fName"),
+            int(branch, "fEntries")
+        )));
+    }
+    Ok(())
+}
+
 /// Checks that a branch, which has baskets or none, has as many entries as
 /// its tree.
 pub(crate) fn check_entries(branch: &DynObject, has_baskets: bool, entries: i64) -> Result<()> {

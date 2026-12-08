@@ -86,6 +86,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
 | Several cycles of a name | yes, listed newest first as ROOT lists them, so that ROOT's `Get("h")` reads the newest |
 | Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
+| Merging trees with a table of references (`TBranchRef`), branches with fewer entries than their tree, RNTuples whose schema was extended | yes, as `hadd` merges them: each tree brings its file's `TProcessID`s; extended fields read as zeros and empty before they were added (where `hadd` writes zero pages that ROOT 6.42 aborts on for some fields). Refused where `hadd` writes what ROOT misreads: a table after a tree without one, a short branch (a short table included) before more entries |
 | Two layouts of a class at one version | no, but in an RNTuple: ROOT keeps one description |
 | A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty |
 | A class of ROOT's in another layout at ROOT's version | no: ROOT reads its own classes in its layout |

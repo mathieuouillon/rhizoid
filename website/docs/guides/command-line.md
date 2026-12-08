@@ -25,6 +25,13 @@ Wherever a command takes a `FILE`, it takes a path or a URL (`https://…`,
 | `rhizoid compact FROM TO` | copy a file without the free space its updates left |
 | `rhizoid merge TO FROM…` | the trees and RNTuples of several files as one of each, their data copied without decompressing it; `--repeated first` or `cycles` for other objects that several have |
 
+Every command takes `--other-files DIR_OR_URL`, once for each place: a directory, or a URL
+prefix (`root://host//data`), that the files a tree names (of baskets and of friends) may
+be read from besides the tree's own directory, as `OtherFiles` allows them
+([files a tree names](untrusted-files.md#files-a-tree-names)). `compact` and `merge` copy
+those baskets into the file they write. An XRootD prefix takes the grid's credentials from
+the environment, as an XRootD file does; a directory is given as a path, not a `file:` URL.
+
 ## Looking around
 
 ```text
