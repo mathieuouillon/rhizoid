@@ -20,42 +20,36 @@ use rhizoid_io::File;
 /// Schemes of dCache that are not read say why, and what to use.
 #[test]
 fn other_dcap_schemes_say_what_to_use() {
-    let tail = "is not read, only plain dcap://; read the file over dcap:// if the door \
-                takes it without authentication, or over root:// or https://";
+    let tail = "read the file over gsidcap://, dcap:// if the door takes it without \
+                authentication, or root:// or https://";
     let cases = [
-        (
-            "gsidcap://door.example.org:22128/pnfs/run.root",
-            format!(
-                "\"gsidcap://door.example.org:22128/pnfs/run.root\": dcap with GSI \
-                 authentication (an X.509 proxy) {tail}"
-            ),
-        ),
         (
             "ssldcap://door.example.org/pnfs/run.root",
             format!(
                 "\"ssldcap://door.example.org/pnfs/run.root\": dcap over TLS with a password \
-                 {tail}"
+                 (libdcap's ssl tunnel) is not read: dCache has no door for it (its dcap doors \
+                 are plain, password, Kerberos and GSI); {tail}"
             ),
         ),
         (
             "krbdcap://door.example.org/pnfs/run.root",
-            format!(
-                "\"krbdcap://door.example.org/pnfs/run.root\": dcap with Kerberos \
-                 authentication {tail}"
-            ),
+            "\"krbdcap://door.example.org/pnfs/run.root\": dcap with Kerberos authentication \
+             is not read: it needs Kerberos (GSSAPI), which has no maintained pure-Rust \
+             client; read the file over gsidcap://, dcap:// if the door takes it without \
+             authentication, or root:// or https://"
+                .to_owned(),
         ),
         (
             "telnetdcap://door.example.org/pnfs/run.root",
             format!(
                 "\"telnetdcap://door.example.org/pnfs/run.root\": dcap with a password \
-                 (libdcap's telnet tunnel) {tail}"
+                 (libdcap's telnet tunnel) is not read; {tail}"
             ),
         ),
         (
             "dcaps://door.example.org/pnfs/run.root",
-            "\"dcaps://door.example.org/pnfs/run.root\": dCache's client has no dcaps://; its \
-             dcap over TLS is ssldcap://, which is not read; read the file over dcap://, \
-             root:// or https://"
+            "\"dcaps://door.example.org/pnfs/run.root\": dCache's client has no dcaps://; read \
+             the file over gsidcap://, dcap://, root:// or https://"
                 .to_owned(),
         ),
         (
@@ -71,6 +65,21 @@ fn other_dcap_schemes_say_what_to_use() {
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{url}");
         assert_eq!(e.to_string(), says, "{url}");
     }
+}
+
+/// Without `dcap-gsi`, a `gsidcap://` URL names the features it needs.
+#[cfg(not(feature = "dcap-gsi"))]
+#[test]
+fn gsidcap_urls_name_their_feature() {
+    let url = "gsidcap://door.example.org/pnfs/run.root";
+    let e = File::open_url(url).expect_err("no feature");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
+    let says = if cfg!(feature = "dcap") {
+        format!("{url:?}: gsidcap:// needs rhizoid-io's `dcap-gsi` feature (in file `{url}`)")
+    } else {
+        "gsidcap:// URLs need rhizoid-io's `dcap-gsi` feature".to_owned()
+    };
+    assert_eq!(e.to_string(), says);
 }
 
 /// Without the `dcap` feature, a `dcap://` URL names it.
@@ -220,6 +229,31 @@ mod served {
         server.check();
     }
 
+    /// What the client says to the door of `scheme`, as libdcap says it
+    /// (`sayHello`, `ascii_open_conversation`): its version, the user's id,
+    /// its process's and the group's id (on Unix), then a passive open of
+    /// the file, named by its URL without the port, and the user's id.
+    pub(super) fn said(scheme: &str) -> [String; 2] {
+        #[cfg(unix)]
+        let (uid, gid) = (
+            format!(" -uid={}", rustix::process::getuid().as_raw().cast_signed()),
+            format!(" -gid={}", rustix::process::getgid().as_raw().cast_signed()),
+        );
+        #[cfg(not(unix))]
+        let (uid, gid) = (String::new(), String::new());
+        [
+            format!(
+                "0 0 client hello 0 0 2 47 12 \"rhizoid-{}\"{uid} -pid={}{gid}",
+                env!("CARGO_PKG_VERSION"),
+                std::process::id()
+            ),
+            format!(
+                "1 0 client open \"{scheme}://127.0.0.1/my%20run%20%231.root\" r 0.0.0.0 0 \
+                 -timeout=10 -passive{uid}"
+            ),
+        ]
+    }
+
     /// What the client says to the door: libdcap's hello and a passive open
     /// of the file, named by its URL without the port.
     #[test]
@@ -229,19 +263,7 @@ mod served {
         assert_eq!(src.len().expect("len"), 10);
         assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
         let lines = server.behaviour.lines.lock().expect("lines").clone();
-        assert_eq!(
-            lines,
-            [
-                format!(
-                    "0 0 client hello 0 0 2 47 12 \"rhizoid-{}\" -pid={}",
-                    env!("CARGO_PKG_VERSION"),
-                    std::process::id()
-                ),
-                "1 0 client open \"dcap://127.0.0.1/my%20run%20%231.root\" r 0.0.0.0 0 \
-                 -timeout=10 -passive"
-                    .to_owned(),
-            ]
-        );
+        assert_eq!(lines, said("dcap"));
         server.check();
     }
 
@@ -492,7 +514,7 @@ mod served {
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         assert_eq!(
             e.to_string(),
-            "\"dcap:///pnfs/f.root\" is not a dcap URL, dcap://host[:port]/path: no door: \
+            "\"dcap:///pnfs/f.root\" is not a dcap URL, [gsi]dcap://host[:port]/path: no door: \
              name its host"
         );
         server.check();
@@ -695,5 +717,284 @@ mod served {
         // As it was before, it reads again.
         assert_eq!(&src.read_at(one).expect("again")[..], &bytes[100..300]);
         server.check();
+    }
+}
+
+/// `gsidcap://` (feature `dcap-gsi`), against the test door made a GSI
+/// door (`support/dcap_server.rs`), with the authority, proxy and host
+/// certificates of `support/gsi_server.rs`.
+#[cfg(feature = "dcap-gsi")]
+mod gsi {
+    use std::io::ErrorKind;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use rhizoid_io::io::{DcapOptions, DcapSource, FileOffset, ReadAt};
+
+    use super::served::said;
+    use super::support::dcap_server::{Fault, Server, gsi::decode};
+    use super::support::gsi_server::{GsiServer, Pki, ServerCert};
+
+    const NAME: &str = "my run #1.root";
+
+    fn door(pki: &Pki) -> Server {
+        let tree =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_tree.root");
+        Server::start_gsi(
+            vec![
+                (NAME.to_owned(), b"0123456789".to_vec()),
+                (
+                    "root_tree.root".to_owned(),
+                    std::fs::read(tree).expect("fixture"),
+                ),
+            ],
+            pki.server.cert_pem(),
+            &GsiServer::key_pem(),
+        )
+    }
+
+    fn options(pki: &Pki) -> DcapOptions {
+        DcapOptions::default()
+            .backoff(Duration::from_millis(1))
+            .timeout(Duration::from_secs(10))
+            .x509_proxy(&pki.proxy)
+            .x509_cert_dir(&pki.authorities)
+    }
+
+    fn at(r: std::ops::Range<u64>) -> std::ops::Range<FileOffset> {
+        FileOffset::new(r.start)..FileOffset::new(r.end)
+    }
+
+    /// The certificates of a PEM file, in DER.
+    fn certificates(path: &std::path::Path) -> Vec<Vec<u8>> {
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject as _;
+        CertificateDer::pem_file_iter(path)
+            .expect("PEM")
+            .map(|c| c.expect("certificate").to_vec())
+            .collect()
+    }
+
+    /// The door is spoken to as through libdcap's GSI tunnel: TLS in `enc`
+    /// lines, the proxy's chain shown, no delegation, then the same lines
+    /// as on a plain door, each a token of its own (the door checks the
+    /// framing).
+    #[test]
+    fn files_are_read_through_gsi() {
+        let pki = Pki::new("dcap-read", ServerCert::CommonName, false);
+        let server = door(&pki);
+        let src = DcapSource::with(&server.url(NAME), options(&pki)).expect("open");
+        assert_eq!(src.len().expect("len"), 10);
+        assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
+        let lines = server.behaviour.lines.lock().expect("lines").clone();
+        assert_eq!(lines, said("gsidcap"));
+        // The proxy, then the user's certificate, which issued it.
+        let chains = server
+            .behaviour
+            .client_chains
+            .lock()
+            .expect("chains")
+            .clone();
+        assert_eq!(chains, [certificates(&pki.proxy)]);
+        assert_eq!(chains[0].len(), 2);
+        // The first token is a TLS record of the handshake (22), version
+        // 3.x, holding a ClientHello (1).
+        let tokens = server.behaviour.tokens.lock().expect("tokens").clone();
+        let first = decode(&tokens[0]).expect("base64");
+        assert_eq!((first[0], first[1], first[5]), (22, 3, 1));
+        server.check();
+
+        // Through `File::open_url`, with the options given.
+        let file = rhizoid_io::ReadOptions::new()
+            .dcap(options(&pki))
+            .open_url(&server.url("root_tree.root"))
+            .expect("a ROOT file over gsidcap://");
+        assert!(file.keys().next().is_some());
+        assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 2);
+        server.check();
+    }
+
+    /// What the client refuses of the door's certificate ends the login,
+    /// without a retry.
+    #[test]
+    fn doors_that_are_not_trusted_are_refused() {
+        for kind in [
+            ServerCert::OtherHost,
+            ServerCert::Untrusted,
+            ServerCert::Expired,
+        ] {
+            let pki = Pki::new(&format!("dcap-{kind:?}"), kind, false);
+            let says = match kind {
+                ServerCert::OtherHost => "the server's certificate (C=CH, O=rhizoid tests, \
+                                          CN=xrootd/eos.example.org) is not for 127.0.0.1: it \
+                                          names eos.example.org; open the file by a name the \
+                                          certificate holds"
+                    .to_owned(),
+                ServerCert::Untrusted => format!(
+                    "the signature of C=CH, O=rhizoid tests, CN=xrootd/127.0.0.1 does not check \
+                     with the key of C=CH, O=rhizoid tests, CN=rhizoid test CA in {}",
+                    pki.authorities.display()
+                ),
+                _ => "the server's certificate (C=CH, O=rhizoid tests, CN=xrootd/127.0.0.1) \
+                      expired on 2020-01-01T00:00:00Z: check this computer's clock, or tell the \
+                      server's administrators"
+                    .to_owned(),
+            };
+            let server = door(&pki);
+            let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("refused");
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{kind:?}: {e}");
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "GSI login to the dcap door 127.0.0.1:{}: {says}",
+                    server.port
+                ),
+                "{kind:?}"
+            );
+            assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    /// Without a proxy or authorities, nothing is sent; a door that does
+    /// not speak GSI is named.
+    #[test]
+    fn logins_without_what_they_need_say_what_to_do() {
+        let pki = Pki::new("dcap-missing", ServerCert::CommonName, false);
+        let server = door(&pki);
+        let door = format!("127.0.0.1:{}", server.port);
+        let url = server.url(NAME);
+        let fast = DcapOptions::default()
+            .backoff(Duration::from_millis(1))
+            .timeout(Duration::from_secs(10));
+        let e = DcapSource::with(&url, fast.clone()).expect_err("no proxy");
+        assert_eq!(e.kind(), ErrorKind::NotFound);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to the dcap door {door}: no X.509 proxy was given: name it with \
+                 DcapOptions::x509_proxy, or start from DcapOptions::from_env() (make one with \
+                 voms-proxy-init or grid-proxy-init)"
+            )
+        );
+        let e = DcapSource::with(&url, fast.x509_proxy(&pki.proxy)).expect_err("no authorities");
+        assert_eq!(e.kind(), ErrorKind::NotFound);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to the dcap door {door}: no directory of trusted authorities was \
+                 given: name it with DcapOptions::x509_cert_dir, or install the grid's (IGTF) \
+                 in /etc/grid-security/certificates and start from DcapOptions::from_env()"
+            )
+        );
+
+        // A door that refuses the proxy says so once the handshake is done,
+        // as TLS 1.3 does: refused, not retried.
+        server
+            .behaviour
+            .refuse_client
+            .store(true, Ordering::Relaxed);
+        let e = DcapSource::with(&url, options(&pki)).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the dcap door {door}: it ended TLS (UnknownCA): check that the proxy is valid \
+                 (voms-proxy-info) and that the door trusts its authority"
+            )
+        );
+        assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 1);
+        server
+            .behaviour
+            .refuse_client
+            .store(false, Ordering::Relaxed);
+
+        server.behaviour.fail(Fault::NotGsi, 1);
+        let e = DcapSource::with(&url, options(&pki)).expect_err("not GSI");
+        assert_eq!(e.kind(), ErrorKind::InvalidData);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to the dcap door {door}: the door sent \"0 0 server welcome 2 47\" \
+                 where a GSI token (`enc <base64>`) was expected: is it a gsidcap door?"
+            )
+        );
+        // The proxy and the authorities are read before the door is called:
+        // the door saw the two last attempts only, none retried.
+        assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 2);
+        server.check();
+    }
+
+    /// dCache refuses a proxy by closing the connection, without an alert:
+    /// that is a refusal, not a lost line to retry.
+    #[test]
+    fn doors_that_close_on_the_proxy_refuse_it() {
+        let pki = Pki::new("dcap-silent", ServerCert::CommonName, false);
+        let server = door(&pki);
+        server
+            .behaviour
+            .refuse_client
+            .store(true, Ordering::Relaxed);
+        server.behaviour.fail(Fault::GsiSilentRefusal, usize::MAX);
+        let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+        assert!(
+            e.to_string().ends_with(
+                "it closed the connection after the TLS handshake, before answering: it \
+                 refused the login; check that the proxy is valid (voms-proxy-info) and that \
+                 the door trusts its authority"
+            ),
+            "{e}"
+        );
+        assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 1);
+        server.check();
+    }
+
+    /// Tokens the door breaks are named, and not retried; tokens that are
+    /// empty or cut records in two are read as dCache may send them.
+    #[test]
+    fn the_doors_tokens_are_checked() {
+        let pki = Pki::new("dcap-tokens", ServerCert::CommonName, false);
+        let server = door(&pki);
+        let door = format!("127.0.0.1:{}", server.port);
+        for (fault, says) in [
+            (
+                Fault::GsiBadBase64,
+                "the door sent a GSI token that is not base64".to_owned(),
+            ),
+            (
+                Fault::GsiLongToken,
+                format!("a GSI token line longer than {} bytes", 1 << 20),
+            ),
+        ] {
+            let before = server.behaviour.sessions.load(Ordering::Relaxed);
+            server.behaviour.fail(fault, 1);
+            let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("broken");
+            assert_eq!(e.kind(), ErrorKind::InvalidData, "{fault:?}: {e}");
+            assert_eq!(
+                e.to_string(),
+                format!("GSI login to the dcap door {door}: {says}"),
+                "{fault:?}"
+            );
+            assert_eq!(
+                server.behaviour.sessions.load(Ordering::Relaxed),
+                before + 1,
+                "{fault:?}"
+            );
+        }
+
+        server.behaviour.fail(Fault::GsiFragmented, usize::MAX);
+        let src = DcapSource::with(&server.url(NAME), options(&pki)).expect("fragmented");
+        assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
+        server.check();
+    }
+
+    /// An expired proxy is refused before the door is called.
+    #[test]
+    fn expired_proxies_are_refused() {
+        let pki = Pki::new("dcap-expired-proxy", ServerCert::CommonName, true);
+        let server = door(&pki);
+        let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("expired");
+        assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 0, "{e}");
+        assert!(e.to_string().contains("expired"), "{e}");
     }
 }

@@ -79,6 +79,18 @@ All notable changes, per release.
 
 ### Added
 
+- **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
+  logs the client in by GSI, as dCache's GSI door and libdcap's GSI tunnel
+  speak it (TLS, its records in `enc <base64>` lines, no delegation). The
+  proxy and the authorities are `DcapOptions::x509_proxy` and
+  `DcapOptions::x509_cert_dir`, or what `DcapOptions::from_env()` finds
+  where libdcap does (`X509_USER_PROXY`, `/tmp/x509up_u<uid>`,
+  `X509_CERT_DIR`, `/etc/grid-security/certificates`); the door's
+  certificate is checked as XRootD's GSI login checks a server's, by the
+  same code. `ReadOptions::dcap` gives `File::open_url` the options for
+  `dcap://` and `gsidcap://`. TLS is rustls's, with aws-lc-rs (C and
+  assembly), as for `xrootd-tls`. Tested against a test door written from
+  dCache's and libdcap's sources, not yet against a real dCache.
 - **A codec's panic is an error, not a crash.** Compressing or decompressing a
   block runs the codec (zlib-rs, lzma-rust2, lz4_flex, structured-zstd, ruzstd)
   under `catch_unwind`; a panic in it is returned as `Decompress`, or as the new
@@ -266,15 +278,20 @@ All notable changes, per release.
   references), and the cookbook pages "Read a geometry" and "Read a class
   the file does not describe".
 - **`dcap://` files**, dCache's own protocol, with the new `dcap` feature
-  (off by default, no new dependency): `io::DcapSource` and `DcapOptions`,
+  (off by default; on Unix, rustix for the user's ids): `io::DcapSource`
+  and `DcapOptions`,
   and `File::open_url`. Written in Rust from the protocol, without
   authentication: the door is asked to open the file, the pool it names is
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
   bounded, transient failures retried on a new session. Tested against a
   test server written from the protocol, not yet against a real dCache.
-  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
-  and `dcache://` are refused, each saying what to use instead. The
-  command line reads `dcap://` too.
+  `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
+  `dcache://` are refused, each saying what to use instead: Kerberos needs
+  a GSSAPI client, of which there is no maintained one in pure Rust, and
+  dCache has no door for `ssldcap://`. The client says who it is as
+  libdcap does: its process id and, on Unix, the user's and group's ids
+  (`-uid`, `-gid`), which a door uses as the owner of what is written. The
+  command line reads `dcap://` too (not `gsidcap://`).
 - **Project:** the nightly follows the references of the corpus's trees.
   `examples/measure.rs` calls `Tree::references` on the first
   `MEASURE_REF_ENTRIES` entries (100 by default) of every tree with a table
