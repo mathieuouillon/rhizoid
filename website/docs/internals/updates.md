@@ -64,9 +64,10 @@ Until the header is written, nothing the file refers to has changed. An update t
 ends before that gives back the bytes it appended, and a `copy_on_write` update removes
 its copy, which has the original's permissions from the moment it holds data. That is
 `FileWriter::abort`, which returns an error if it cannot be done; `update` calls it when
-its closure returns an error, and so does a commit that fails before writing the header. A `FileWriter` dropped
-uncommitted (a panic, say) is undone in its `Drop`, as a last resort, where an error
-cannot be reported.
+its closure returns an error, and so does a commit that fails before writing the header. A `FileWriter` of a local
+file dropped uncommitted (a panic, say) is undone in its `Drop`, as a last resort, where
+an error cannot be reported. One of a sink, or over XRootD, is not: nothing is written
+from a `Drop`, and the file reads as it was, with bytes past its end.
 
 ## What it relies on
 
@@ -88,9 +89,11 @@ the commit write: it is done or not. Whether the server's storage then keeps it
 whole on a crash is the storage's guarantee, as for a local disk. There is no
 `copy_on_write`, and no undo from `Drop`.
 
-The error of a commit that fails says how far it went: before the header write,
-not committed (and undone); from the header write until the root directory
-record is synced, not known; afterwards, committed.
+The error of a commit that fails says how far it went: until the root directory
+record is written, not committed (and undone, if the header was not written
+yet); from that write until its sync, not known; afterwards, committed. Last,
+the file is closed (`WriteAt::close`, `kXR_close`), and a close that fails is an
+error too: storage that settles a file when it is closed (EOS) needs it.
 
 ## Locks
 

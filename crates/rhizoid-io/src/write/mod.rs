@@ -1682,9 +1682,11 @@ impl WritableFile {
         let flushed = self.sink.flush();
         self.named(flushed)?;
         match self.sink.sync() {
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(()),
-            synced => self.named(synced),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+            synced => self.named(synced)?,
         }
+        let closed = self.sink.close();
+        self.named(closed)
     }
 
     /// Writes the free list at the end of the file: `segments`, then one

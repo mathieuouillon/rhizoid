@@ -22,9 +22,10 @@ const MAX_WRITE: usize = 8 << 20;
 /// ([`update`](Self::update)).
 ///
 /// A new file replaces one of the same path, and its directories are made.
-/// It is open on the server from the start, and is closed when the sink is
-/// dropped, which the writer does when it is finished: a file left
-/// unfinished stays on the server, not a file to read.
+/// It is open on the server from the start, and is closed by the writer's
+/// `finish`, which reports an error closing it; a sink dropped otherwise
+/// closes it then: a file left unfinished stays on the server, not a file
+/// to read.
 ///
 /// ```no_run
 /// use rhizoid_io::io::XrootdSink;
@@ -36,10 +37,11 @@ const MAX_WRITE: usize = 8 << 20;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
-/// Logins are those of [`XrootdSource`](super::XrootdSource): `unix`, or
-/// a bearer token over TLS. A write that fails is not tried again on
-/// another connection: the server's file is then of unknown content, and
-/// the error says so.
+/// Logins are those of [`XrootdSource`](super::XrootdSource): `unix`, a
+/// bearer token over TLS, or an X.509 proxy (`xrootd-gsi`). A write that
+/// fails is not tried again on another connection: a new file is then of
+/// unknown content, and the error says so; an update says how far it went
+/// (see [`UpdateOptions::update_xrootd`](crate::UpdateOptions::update_xrootd)).
 pub struct XrootdSink {
     /// `None` once closed. An update reads the file on it too.
     conn: Option<Arc<Connection>>,
@@ -101,10 +103,12 @@ impl XrootdSink {
         url: &str,
         options: XrootdOptions,
     ) -> io::Result<(Self, UpdateReader)> {
-        let start = Url::parse(url)?;
-        // Opening is safe to try again: nothing is written yet.
-        let (conn, fh, len, at) = retrying(&options, &start, || {
-            opened(&start, &options, |conn, url| {
+        let asked = Url::parse(url)?;
+        // Opening is safe to try again: nothing is written yet. (An open
+        // whose answer was lost may hold the file a while: the next is
+        // then refused, as the file is open for writing.)
+        let (conn, fh, len, at) = retrying(&options, &asked, || {
+            opened(&asked, &options, |conn, url| {
                 let path = url.open_path();
                 let body = call(&conn, url, &options, |sid| proto::open_update(sid, &path))?;
                 let (fh, stat) = proto::parse_open(&body).map_err(Failure::Fatal)?;
@@ -225,6 +229,17 @@ impl WriteAt for XrootdSink {
         self.request("syncing", |sid| proto::sync(sid, fh))
     }
 
+    /// `kXR_close`, its answer waited for: a server may settle the file
+    /// (its size, its replicas, its checksum) only then.
+    fn close(&mut self) -> io::Result<()> {
+        let fh = self.fh;
+        let closed = self.request("closing", |sid| proto::close(sid, fh));
+        if let Some(conn) = self.conn.take() {
+            conn.shutdown();
+        }
+        closed
+    }
+
     /// `kXR_truncate`: the file is `len` bytes long on the server.
     fn set_len(&mut self, len: u64) -> io::Result<()> {
         let fh = self.fh;
@@ -293,8 +308,9 @@ impl ReadAt for UpdateReader {
 
 impl Drop for XrootdSink {
     fn drop(&mut self) {
-        // A server may make the file what it is only when it is closed, so
-        // the answer is waited for; there is no one to tell of an error.
+        // A sink not closed by its writer (dropped unfinished): a server may
+        // make the file what it is only when it is closed, so the answer is
+        // waited for; there is no one to tell of an error.
         if let Some(conn) = self.conn.take() {
             let fh = self.fh;
             if let Ok(ticket) = conn.submit(MAX_CONTROL_BODY, |sid| proto::close(sid, fh)) {

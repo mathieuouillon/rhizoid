@@ -1127,9 +1127,9 @@ fn a_url_is_not_a_path_to_update() {
     );
     assert!(
         message.ends_with(
-            "; a URL is not a path. A file on an XRootD server (`root://`) is updated with \
+            "; a URL is not a path: a file on an XRootD server (`root://`) is updated with \
              `XrootdSink::update`; one on an HTTP server cannot be, as HTTP has no standard way \
-             to write part of a file"
+             to write part of a file (copy it here, update it, and send it back)"
         ),
         "{e}"
     );
@@ -1148,5 +1148,11 @@ fn an_http_sink_does_not_update() {
         .update_in(original, Box::new(sink))
         .expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
-    assert!(e.to_string().contains("`HttpSink`"), "{e}");
+    assert_eq!(
+        e.to_string(),
+        "update needs a sink that writes into the file in place, and can give it its size back \
+         (`WriteAt::set_len`): one that sends whole files, such as `HttpSink` or an object \
+         store's, would replace the file with what the update wrote; a file on an XRootD server \
+         is updated with `XrootdSink::update`"
+    );
 }

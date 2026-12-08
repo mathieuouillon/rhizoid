@@ -13,52 +13,6 @@ All notable changes, per release.
   update opens, before anything is written: one that sends whole files,
   such as `HttpSink` or an object store's, would have replaced the file with
   what the update wrote. `Vec<u8>`, `std::fs::File` and `MemorySink` have it.
-- **A commit that fails says how far it went.** Its error ends with "the
-  update was not committed: the file reads as it was", "it is not known
-  whether the update was committed: the file reads as it was or as
-  updated, whole either way", or "the update was committed" (and only free
-  space was not listed); an abort that cannot give the file its size back
-  says the file still reads as it was.
-
-- **The library reads no environment for XRootD.** `XrootdOptions::default()`
-  has no token, no proxy and trusts the operating system's roots;
-  `XrootdOptions::from_env()` looks, once, where XRootD's own client does
-  (`BEARER_TOKEN`, `BEARER_TOKEN_FILE`, `bt_u<uid>`; `XrdSecGSICADIR`,
-  `X509_CERT_DIR`, `/etc/grid-security/certificates`; `X509_CERT_FILE`;
-  `XrdSecGSIUSERPROXY`, `X509_USER_PROXY`, `/tmp/x509up_u<uid>`) and keeps
-  what it finds in the options. The `rhizoid` command starts from it.
-  `TlsConfig::from_env` and `TlsConfig::from_ca_dir` are gone: the grid's
-  directory is `XrootdOptions::x509_cert_dir`, trusted by TLS (with its
-  revocation lists) unless `XrootdOptions::tls` is given, and by GSI.
-- **Errors keep their kind through `File`.** An `io::Error` of kind
-  `NotFound`, `PermissionDenied`, `Unsupported` or `InvalidInput` (a source
-  that is not there, credentials or a server refused, a login not supported)
-  is now an `Error` of the same kind, where it was `Io`.
-  `ErrorKind::PermissionDenied` is new.
-
-- **A writer dropped before `finish` writes nothing.** A `TreeWriter`,
-  `RNTupleWriter` or `ColumnWriter` dropped unfinished was finished when the
-  file closed, out of sight. Now the file's `finish` fails (`InvalidInput`),
-  naming each such writer: "the writer of `events` was dropped before
-  `finish` …". Their names stay taken, and the error for one says so. Call
-  `finish` on every writer. The writers are `#[must_use]`.
-- **Dropped writers and failed bodies leave a new file not closed.** When a
-  writer was dropped before `finish`, or the closure of `create` or `scope`
-  returns an error, a new file is no longer completed: it is left "not
-  closed", nothing is synced (an `ObjectStoreSink` uploads nothing), and
-  `File::open` recovers what was finished, with a diagnostic. An update is
-  not committed. `put_tree` and `put_rntuple` that fail leave their name
-  free.
-- **An object of a class described with two layouts at its version is
-  refused when nothing says which it was written with** (`Unsupported`),
-  naming both layouts and where they differ. It was read with one of the
-  descriptions, as ROOT reads it (with the first, and a warning), so the
-  objects of the other layout read wrongly. Such an object is one with a
-  version alone: a key or member of a class with a `ClassDef`, an object of
-  a `TClonesArray` streamed member by member, and the items of a collection
-  that say only their version. Descriptions that lay out the same bytes (a
-  member renamed, an enum named otherwise) are one layout.
-
 ### Added
 
 - **Files on an XRootD server are updated in place**:
@@ -191,6 +145,14 @@ All notable changes, per release.
 
 ### Changed
 
+- **A commit that fails says how far it went.** Its error ends with what
+  the file then holds: not committed (it reads as it was), not known (it
+  reads as it was or as updated, whole either way), or committed. An abort
+  that cannot give the file its size back says the file still reads as it
+  was.
+- **Writers close their sink.** The new `WriteAt::close` (default: nothing)
+  is called once, last, by `finish`: `XrootdSink` sends `kXR_close` there
+  and reports its error, which its `Drop` could not.
 - **A file a tree keeps baskets in must stay where it is named.** A name
   next to the tree's file that is a symbolic link out of the tree's
   directory is refused, unless `ReadOptions::basket_files` allows where it

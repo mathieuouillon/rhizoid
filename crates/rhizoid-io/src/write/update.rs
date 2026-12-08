@@ -109,7 +109,9 @@ impl UpdateOptions {
     }
 
     /// Updates a file read through `source` and written through `sink`,
-    /// which must be the same bytes (an in-memory file, a test double).
+    /// which must be the same bytes (an in-memory file, a test double):
+    /// the sink is given the length of the source when the update opens,
+    /// so a sink longer than the source loses its end.
     /// The sink must support [`WriteAt::sync`], and [`WriteAt::set_len`],
     /// which gives the file its size back when the update is aborted.
     /// Nothing is locked, and `copy_on_write` does not apply.
@@ -357,10 +359,12 @@ pub(super) fn open_in(
                 "update needs a sink that writes into the file in place, and can give it its \
                  size back (`WriteAt::set_len`): one that sends whole files, such as \
                  `HttpSink` or an object store's, would replace the file with what the update \
-                 wrote. A file on an XRootD server is updated with `XrootdSink::update`",
+                 wrote; a file on an XRootD server is updated with `XrootdSink::update`",
             );
         }
-        Error::from(e)
+        Error::from(e).hinting(format!(
+            "giving the sink the file's size of {len} bytes, opening the update"
+        ))
     })?;
     let mut file = open_sink(reader, sink, options, false)?;
     if let Some(u) = file.update.as_mut() {
@@ -380,8 +384,8 @@ fn open_xrootd(
     if options.copy_on_write {
         return Err(in_file(Error::unsupported(
             "`copy_on_write` updates a copy of a local file, then renames it over the \
-             original; a file on an XRootD server is updated in place. To update a copy, copy \
-             the file here, update it, and write it back with `XrootdSink::create`",
+             original; a file on an XRootD server is updated in place (to update a copy, copy \
+             the file here, update it, and write it back with `XrootdSink::create`)",
         )));
     }
     let (sink, source) = crate::io::xrootd_sink::XrootdSink::open_update(url, xrootd)
@@ -451,9 +455,9 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
 fn not_a_url(path: &Path, e: Error) -> Error {
     if path.to_str().is_some_and(|p| p.contains("://")) {
         return e.hinting(
-            "a URL is not a path. A file on an XRootD server (`root://`) is updated with \
+            "a URL is not a path: a file on an XRootD server (`root://`) is updated with \
              `XrootdSink::update`; one on an HTTP server cannot be, as HTTP has no standard way \
-             to write part of a file",
+             to write part of a file (copy it here, update it, and send it back)",
         );
     }
     e
@@ -758,6 +762,8 @@ enum Stage {
     Committing,
     /// The update is in the file.
     Committed,
+    /// The update is in the file, synced, and the file was being closed.
+    Closing,
     /// The copy of a `copy_on_write` update was renamed over the file, and
     /// the rename was not synced.
     Renamed,
@@ -775,6 +781,10 @@ impl Stage {
             Self::Committed => {
                 "the update was committed; only what it replaced is not all listed as free \
                  space, which later updates then leave unused (`compact` gets it back)"
+            }
+            Self::Closing => {
+                "the update was committed and synced; closing the file failed, which storage \
+                 that settles a file when it is closed needs: open it again to check"
             }
             Self::Renamed => {
                 "the update was committed, its copy renamed over the file; the directory was \
@@ -806,11 +816,15 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
         }
     }
     if !file.dirs[0].dirty {
-        // Nothing was added: the file stays as it is.
-        if let Some(u) = file.update.as_mut() {
-            u.undo = None;
+        // Nothing was added: the file stays as it is, and what was
+        // appended (a directory made, then removed) goes.
+        if let Some(len) = file.update.as_mut().and_then(|u| u.undo.take()) {
+            let cut = file.sink.set_len(len);
+            file.named(cut)?;
         }
-        return finish_rename(file, stage);
+        finish_rename(file, stage)?;
+        let closed = file.sink.close();
+        return file.named(closed);
     }
 
     // PREPARE 1–2: every changed subdirectory that existed moves: reserve
@@ -937,20 +951,23 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
     // COMMIT 7: the header, then 8: the root directory record. From here
     // on the file keeps what was appended to it, whatever happens.
     // A copy is committed by its rename: until then the file is as it was.
+    // Under the new header the file still reads as it was: the root
+    // directory record is the commit.
     let in_place = file.update.as_ref().is_some_and(|u| u.rename.is_none());
+    let header = file.header(seek_free, nbytes_free, seek_info, nbytes_info, nfree)?;
+    let mut w = WBuffer::new();
+    file.dirs[0].record.encode(&mut w)?;
+    let (record, at) = (w.into_inner(), file.dirs[0].record_at()?);
+    // A header that may be written points at what was appended: it stays.
     if let Some(u) = file.update.as_mut() {
         u.undo = None;
     }
-    let header = file.header(seek_free, nbytes_free, seek_info, nbytes_info, nfree)?;
+    file.write_out(FileOffset::new(0), &header)?;
+    sync(file)?;
     if in_place {
         *stage = Stage::Committing;
     }
-    file.write_out(FileOffset::new(0), &header)?;
-    sync(file)?;
-    let mut w = WBuffer::new();
-    file.dirs[0].record.encode(&mut w)?;
-    let at = file.dirs[0].record_at()?;
-    file.write_out(at, &w.into_inner())?;
+    file.write_out(at, &record)?;
     sync(file)?;
     if in_place {
         *stage = Stage::Committed;
@@ -958,7 +975,10 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
 
     // AFTER 9: what this session made garbage is free.
     release(file, &free, seek_info, nbytes_info, commit_list)?;
-    finish_rename(file, stage)
+    finish_rename(file, stage)?;
+    *stage = Stage::Closing;
+    let closed = file.sink.close();
+    file.named(closed)
 }
 
 /// Where directory `d` is (or will be, once committed).
@@ -1392,7 +1412,7 @@ mod tests {
             e.to_string(),
             "update needs a sink that writes into the file in place, and can give it its size \
              back (`WriteAt::set_len`): one that sends whole files, such as `HttpSink` or an \
-             object store's, would replace the file with what the update wrote. A file on an \
+             object store's, would replace the file with what the update wrote; a file on an \
              XRootD server is updated with `XrootdSink::update`"
         );
         assert_eq!(sink.bytes(), bytes, "untouched");

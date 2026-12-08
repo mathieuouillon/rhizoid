@@ -176,6 +176,11 @@ pub(crate) struct Behaviour {
     /// Close the connection on the next write at an offset in this range:
     /// before writing it (`false`), or after, without answering (`true`).
     pub(crate) drop_write_at: Mutex<Option<(std::ops::Range<u64>, bool)>>,
+    /// After a write at an offset in this range, answer the next write
+    /// with "no space left".
+    pub(crate) full_after_write_at: Mutex<Option<std::ops::Range<u64>>>,
+    /// Answer closes with an error (the file is closed all the same).
+    pub(crate) fail_close: AtomicBool,
     pub(crate) truncates: AtomicU64,
     /// Who has each file open: readers, and whether a writer.
     pub(crate) held: Mutex<HashMap<String, (usize, bool)>>,
@@ -285,7 +290,8 @@ fn hold(b: &Behaviour, path: &str, writing: bool) -> Result<(), String> {
     }
     if writing && *readers > 0 {
         return Err(format!(
-            "Output file {path} is already opened by {readers} reader; open denied."
+            "Output file {path} is already opened by {readers} reader{}; open denied.",
+            if *readers == 1 { "" } else { "s" }
         ));
     }
     if writing {
@@ -638,7 +644,10 @@ fn serve(
                 b.stats.fetch_add(1, Ordering::Relaxed);
                 let fh: [u8; 4] = params[12..].try_into().expect("fh");
                 match open.get(&fh) {
-                    Some((_, size, _)) => {
+                    // As a server does: the size the file has now.
+                    Some((path, _, _)) => {
+                        let size = content(&lock(&b.written), files, path).len() as u64
+                            + b.size_skew.load(Ordering::Relaxed);
                         frame(sid, OK, format!("42 {size} 16 1700000000\0").as_bytes())
                     }
                     None => error(sid, 3004, "file not open"),
@@ -727,6 +736,12 @@ fn serve(
                             file.resize(offset + data.len(), 0);
                         }
                         file[offset..offset + data.len()].copy_from_slice(&data);
+                        let mut after = lock(&b.full_after_write_at);
+                        if after.as_ref().is_some_and(|r| r.contains(&(offset as u64))) {
+                            *after = None;
+                            b.full_next.store(1, Ordering::Relaxed);
+                        }
+                        drop(after);
                         if drop_here == Some(true) {
                             stream.shutdown()?;
                             return Ok(());
@@ -763,7 +778,11 @@ fn serve(
                 if let Some((path, _, writing)) = open.remove(&fh) {
                     release(b, &path, writing);
                 }
-                frame(sid, OK, &[])
+                if b.fail_close.load(Ordering::Relaxed) {
+                    error(sid, 3007, "close failed")
+                } else {
+                    frame(sid, OK, &[])
+                }
             }
             _ => error(sid, 3013, "unsupported request"),
         };

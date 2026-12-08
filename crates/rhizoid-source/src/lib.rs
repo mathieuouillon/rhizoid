@@ -454,6 +454,19 @@ pub trait WriteAt: Send {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Ends the writing of a file that is complete: a sink that holds a
+    /// file open on a server closes it, and says whether the server took
+    /// it. Writers call it once, last, after `sync`; the sink is not
+    /// written to afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error of the underlying sink. Nothing to do, and `Ok`, by
+    /// default.
+    fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Makes the sink `len` bytes long: what is past it goes, and a sink
     /// that is shorter is extended with zeros. Update mode needs it, to
     /// give the file its length back when an update is aborted; it calls
@@ -798,9 +811,9 @@ mod tests {
         v.flush().expect("flush");
         v.sync().expect("sync");
         assert_eq!(v, [0, 0, b'a', b'b']);
-        v.set_len(3).expect("shorter");
+        WriteAt::set_len(&mut v, 3).expect("shorter");
         assert_eq!(v, [0, 0, b'a']);
-        v.set_len(5).expect("longer");
+        WriteAt::set_len(&mut v, 5).expect("longer");
         assert_eq!(v, [0, 0, b'a', 0, 0]);
         // A sink without a durability barrier refuses `sync`, and one that
         // cannot be cut, `set_len`.

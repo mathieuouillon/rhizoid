@@ -119,9 +119,9 @@ mod tests {
         writer.sync().expect("sync");
         assert_eq!(sink.len(), 9);
         assert_eq!(sink.to_vec(), b"abXYef\0\0z");
+        assert_eq!(format!("{sink:?}"), "MemorySink { bytes: 9 }");
         writer.set_len(4).expect("cut");
         assert_eq!(sink.to_vec(), b"abXY");
-        assert_eq!(format!("{sink:?}"), "MemorySink { bytes: 9 }");
     }
 
     #[test]
