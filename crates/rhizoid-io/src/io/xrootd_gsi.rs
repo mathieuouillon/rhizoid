@@ -2779,7 +2779,11 @@ RdhBHBMcNQ59OBKeCQIDAQAB
         let (dir, authorities) = authorities_of(files);
         match authorities.verify(&checked(leaf), now) {
             Ok(_) => "ok".to_owned(),
-            Err(e) => e.to_string().replace(&dir.0.display().to_string(), "DIR"),
+            // `DIR/`, as on Unix, whatever the system's separator.
+            Err(e) => e
+                .to_string()
+                .replace(&dir.0.display().to_string(), "DIR")
+                .replace("DIR\\", "DIR/"),
         }
     }
 
