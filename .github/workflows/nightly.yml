@@ -19,8 +19,10 @@
 #   more refused or kept undecoded than tools/real-files.txt allows, and
 #   their values the same as uproot reads (tests/corpus.rs);
 # - measure: every key, branch and RNTuple field of every scikit-hep-testdata
-#   file, each file in a process of its own: nothing not ok beyond what
-#   tools/measure-allow.tsv lists, no panic, no crash (examples/measure.rs);
+#   file, and the references of the first 100 entries of each tree with a
+#   table of references, each file in a process of its own: nothing not ok
+#   beyond what tools/measure-allow.tsv lists, no panic, no crash
+#   (examples/measure.rs);
 #   the item list is kept as an artifact.
 name: nightly
 
@@ -86,7 +88,7 @@ jobs:
             # themselves: ROOT reads it, then crashes deleting them; nor the
             # second layout of root_layouts.root, which it misreads.
             case "$f" in
-              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root | *root_holders.root | *root_layouts.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_record_members.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root | *root_holders.root | *root_layouts.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
@@ -323,9 +325,10 @@ jobs:
             { echo '```'; cat real-rntuples-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # The whole scikit-hep-testdata corpus, everything in it read, each file
-  # in a process of its own: an item not ok that tools/measure-allow.tsv
-  # does not list fails the job, and a panic or a crash always does.
+  # The whole scikit-hep-testdata corpus, everything in it read, and the
+  # references of trees that have a table of them followed, each file in a
+  # process of its own: an item not ok that tools/measure-allow.tsv does not
+  # list fails the job, and a panic or a crash always does.
   measure:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -333,6 +336,7 @@ jobs:
       # The version tools/measure-allow.tsv was made from.
       SKHEP_TESTDATA: "0.6.9"
       MEASURE_TIMEOUT: "120"
+      MEASURE_REF_ENTRIES: "100"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

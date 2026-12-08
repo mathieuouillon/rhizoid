@@ -128,11 +128,15 @@ names are found as uproot finds them, and the paths are uproot's keys; each read
 own values, counted by the counts ROOT refers to, through columns, rows, readers and
 whole objects.
 
-### `derive.rs`, `ui.rs`
+### `derive.rs`, `record_members.rs`, `ui.rs`
 
 - `derive.rs`: descriptions equal those ROOT makes for the C++ twins, checksum included;
   ROOT's objects read; ours are read by ROOT with its dictionary; newer versions read
   older objects; rows of trees and RNTuples.
+- `record_members.rs`: RNTuples of classes with `std::atomic`, `std::bitset`,
+  `std::unique_ptr` and `std::optional` members: the descriptions stored beside them
+  equal ROOT's; ROOT, with the classes' dictionary, prints the same of ours as of its own
+  (descriptions, field versions and checksums, entries), and no warning.
 - `ui.rs`: 17 mistakes that must not compile, each with its message: a bad version, a
   counter that is not earlier, a generic class, a writer that outlives its file, a writer
   used after `finish`, a row of the wrong type…
@@ -170,7 +174,10 @@ directory handle of one file refused by another.
 - `dcap.rs`: a dCache written for the tests from the protocol, a door and its pools:
   single and vector reads in blocks, what the client says to the door, lost
   connections, stalls and pool errors retried, broken answers reported, refused
-  schemes and their messages.
+  schemes and their messages. With `dcap-gsi`, the door is a GSI door: TLS in
+  `enc` lines, a client certificate required, the delegation byte and the framing
+  of each line checked; doors whose certificates are for another host, untrusted
+  or expired are refused, as is a door that refuses the proxy.
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 
@@ -202,13 +209,16 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |
 | `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
+| `root_layouts.root`, `root_layout_once.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), and once (the first alone) |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
+| `root_flat_hit.root` | ROOT, `root_flat_hit.C` | a class with the members of its base `TObject` as its own: a class written with the base beside it is refused |
 | `root_members.root` | ROOT, `root_members.C` | rare members |
 | `root_codecs.root` | ROOT, `root_codecs.C` | every codec |
 | `root_dirs.root` | ROOT, `root_dirs.C` | nested and empty directories |
 | `root_ntuple.root`, `root_ntuple_packed.root`, `root_ntuple_types.root` | ROOT | RNTuples |
 | `root_ntuple_merged.root` | ROOT, `root_ntuple_merged.C` | equal pages of an RNTuple, stored once |
 | `root_ntuple_std.root` | ROOT, `root_ntuple_std.C` | `std::atomic`, `std::bitset` (of 5, 12, 70 and 128 bits) and `std::unique_ptr` fields, null ones too: what rhizoid writes for them is compared with it record for record |
+| `root_record_members.root` | ROOT, `root_record_members.C` (ACLiC) | an RNTuple of classes with `std::atomic`, `std::bitset` and `std::unique_ptr` members (of a number, a class, a `TObject`, a vector), and the description of one with `std::optional`s: rhizoid's descriptions of them are compared with ROOT's, element by element. `root_record_checksums.C` prints the checksums the unit tests compare with |
 | `root_cycles.root` | ROOT, `root_cycles.C` | two cycles of a tree, on the same baskets |
 | `uproot_*.root` | uproot | histograms, trees, RNTuples |
 

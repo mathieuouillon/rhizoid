@@ -502,6 +502,7 @@ void read_refs(const char *path) {
 #[test]
 fn references_of_a_tree_entry_report_what_is_wrong() {
     let none = open("uproot_trees").tree("events").expect("events");
+    assert!(!none.has_reference_table());
     let e = none.references(u64::MAX).expect_err("no table");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound);
     assert_eq!(
@@ -512,6 +513,7 @@ fn references_of_a_tree_entry_report_what_is_wrong() {
          `events`)"
     );
     let tree = open("root_tree_references").tree("t").expect("t");
+    assert!(tree.has_reference_table());
     let e = tree.references(3).expect_err("past");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput);
     assert_eq!(

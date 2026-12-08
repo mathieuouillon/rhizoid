@@ -57,8 +57,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | | Status |
 |---|---|
 | Histograms, profiles, graphs, strings | yes |
-| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it |
-| `TF1` not built | functions defined in C++ code, ROOT's shortcuts (`gaus`, `polN`, …: write them out), `NSUM` and `CONV` compositions |
+| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it: ROOT's shortcuts (`gaus`, `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`) expanded and named as ROOT 6.42 does, linear parts (`++`) and convolutions (`CONV(f,g)`) included; built from sampled points alone (`Function1::sampled`), which ROOT interpolates |
+| `TF1` not built | functions defined in C++ code (ROOT needs the code); `NSUM` (ROOT stores integrals of its terms, which only evaluating them gives); shortcuts ROOT expands into a different function, or not at all |
 | Dynamic objects | any class with a known description |
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
@@ -76,6 +76,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
 | RNTuples: records of user classes, and vectors of them | yes |
+| RNTuples: a record's class version and checksum, as ROOT's dictionary gives them | yes, members of `std::atomic`, `std::bitset`, `std::optional` and `std::unique_ptr` included; not for collections of these (`Vec<Owned<T>>`). ROOT 6.42 refuses a field of a class with a `std::optional` member |
 | RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
 | RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Owned<T>` |
@@ -88,7 +89,9 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Merging files, copying from one to another | yes: `merge`, `copy_from`, without decompressing. Histograms are not added; classes must be described alike |
 | Merging trees with a table of references (`TBranchRef`), branches with fewer entries than their tree, RNTuples whose schema was extended | yes, as `hadd` merges them: each tree brings its file's `TProcessID`s; extended fields read as zeros and empty before they were added (where `hadd` writes zero pages that ROOT 6.42 aborts on for some fields). Refused where `hadd` writes what ROOT misreads: a table after a tree without one, a short branch (a short table included) before more entries |
 | Two layouts of a class at one version | no, but in an RNTuple: ROOT keeps one description |
-| A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty |
+| Versions of a class whose members sit at other places (a member or a base added, removed or changed) | yes, as ROOT writes them. Without the class's dictionary, ROOT 6.42 reads an older version wrong where a member it shares with the newest lies elsewhere in it, ROOT's own files included: it lays the class out as its newest version, and reads the older one's members at the places of the older layout (`TStreamerInfo::BuildOld`). With the dictionary of either version, it reads both right |
+| A class with the members of a base as its own, where the file or ROOT has the class with that base | no, at any version: without the class's dictionary, ROOT reads the objects of one of the two layouts empty; with the dictionary of the layout without the base, it loses the base's members of the other. With the dictionary of the layout with the base, it reads both right |
+| A class with a base, where the file has the class with that base's members as its own | no, at any version, for the same reason |
 | A class of ROOT's in another layout at ROOT's version | no: ROOT reads its own classes in its layout |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
 
@@ -118,5 +121,6 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Updating a remote file in place over XRootD | yes: `io::XrootdSink::update`; not `copy_on_write`; tested against XRootD 6.2.1, not yet EOS; dCache does not let a file be changed |
 | Updating a remote file in place over HTTP(S), WebDAV | no: HTTP has no standard way to write part of a file |
 | dCache's own protocol (`dcap://`), without authentication | with the `dcap` feature; tested against a test server written from the protocol, not yet against a real dCache |
-| dcap with authentication (`gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead |
+| dcap with GSI (`gsidcap://`), with an X.509 proxy | with the `dcap-gsi` feature: the door's line by GSI over TLS, as dCache's GSI door speaks it; no delegation; tested against a test door written from dCache's and libdcap's sources, not yet against a real dCache |
+| dcap with Kerberos or a password (`krbdcap://`, `ssldcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead. Kerberos needs a GSSAPI client, of which there is no maintained one in pure Rust; dCache has no door for `ssldcap://` |
 | ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |

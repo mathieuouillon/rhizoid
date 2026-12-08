@@ -1610,7 +1610,7 @@ impl TreeState {
         let dir = target.dir;
         // The descriptions of the classes split go into the StreamerInfo.
         let types: Vec<&FieldType> = fields.iter().map(|f| &f.ty).collect();
-        let infos = class::known_infos(&types, true);
+        let infos = class::known_infos(&types, class::Holder::Streamer);
         target.with(|f| {
             let state = Self::new(name, options, fields, dir)
                 .and_then(|state| state.placed(f, name, &infos));
