@@ -276,7 +276,8 @@ use to you:
   stand for, as text (`"pt*pt"`): rhizoid does not evaluate them.
 - `tree.friends()` names the trees added with `TTree::AddFriend`, and the file each is
   in. A friend is a tree of as many entries: open it, and read both over the same
-  entries.
+  entries. `tree.references(entry)` opens the friends itself, to search their
+  tables of references as ROOT does.
 - `tree.index()` is the index built with `TTree::BuildIndex`:
   `index.entry(run, event)` is the entry that holds them.
 

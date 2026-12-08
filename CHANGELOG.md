@@ -164,14 +164,15 @@ All notable changes, per release.
 - **`DynObject::layout_checksum`**: the checksum of the layout an object
   was read with, when its file describes its class with two layouts at its
   version; it is written with that layout again.
-- **`ReadOptions::basket_files`** and `BasketFiles`: branches whose baskets
+- **`ReadOptions::other_files`** and `OtherFiles`: branches whose baskets
   are in another file (`TBranch::SetFile`) are read, since 1.6.0, when it is
   named next to the tree's file. Now a file named by an absolute path, a URL
   or a name with `..` is read too, when it is in a directory, or under a URL
   prefix, that the caller allows. Paths are checked with their `..` and
   symbolic links resolved; URLs with their `..` resolved, and with no byte a
   server may read as another path. A URL opens as `open_url` opens one. The
-  error for any other name now names the option.
+  error for any other name now names the option. The files of friend trees
+  that `Tree::references` opens are allowed the same way.
 - **`Tree::references(entry)`** collects the objects that the references
   of one entry of a tree can name: the tree's table of references
   (`TBranchRef`, made by `TTree::BranchRef`) names the branches that hold
@@ -182,6 +183,12 @@ All notable changes, per release.
   basket once per entry it holds. A tree without a table is `NotFound`, an
   entry past the tree's `InvalidInput`, a damaged table `Malformed`; each
   names the tree, and those about one entry of the table name the entry.
+  The tables of the tree's friends are searched too, as ROOT's
+  `TBranchRef` searches them, after the tree's own: a friend in another
+  file is opened next to the tree's, or where `ReadOptions::other_files`
+  allows, once per tree, and stays open while the tree lives. A friend that
+  cannot be opened or searched does not fail the call: its error, which
+  names it and says what to do, is in `References::not_searched`.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new
@@ -293,7 +300,7 @@ All notable changes, per release.
 
 - **A file a tree keeps baskets in must stay where it is named.** A name
   next to the tree's file that is a symbolic link out of the tree's
-  directory is refused, unless `ReadOptions::basket_files` allows where it
+  directory is refused, unless `ReadOptions::other_files` allows where it
   leads; so is a file that is not a regular file (a pipe, a device). Next to
   a tree read by URL, a name with a `%`, `;`, `#`, `\`, `?` or a control
   character is refused; its spaces and non-ASCII characters are sent

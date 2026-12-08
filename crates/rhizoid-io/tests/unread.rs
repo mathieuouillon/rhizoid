@@ -494,7 +494,7 @@ fn baskets_in_another_file_that_is_not_found() {
 
 /// A file names the other file its baskets are in, so by default it may
 /// not name a place other than next to it: an absolute path or `..` is
-/// refused (`tests/basket_files.rs` allows them).
+/// refused (`tests/other_files.rs` allows them).
 #[test]
 fn baskets_only_next_to_the_file() {
     let source =
@@ -523,8 +523,8 @@ fn baskets_only_next_to_the_file() {
         assert_eq!(
             e.to_string(),
             format!(
-                "`{}` is not next to this file: rhizoid reads baskets from elsewhere only \
-                 where `ReadOptions::basket_files` allows; allow its directory or URL prefix \
+                "`{}` is not next to this file: rhizoid reads the files a tree names from elsewhere only \
+                 where `ReadOptions::other_files` allows; allow its directory or URL prefix \
                  there (in column `x`, in key `elsewhere`)",
                 String::from_utf8_lossy(other)
             )

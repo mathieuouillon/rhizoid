@@ -25,6 +25,7 @@ pub(crate) mod basket;
 mod lists;
 mod objects;
 mod ref_table;
+pub(crate) use self::ref_table::{EntryTable, process_ids};
 pub(crate) mod stored;
 #[cfg(feature = "_fuzz")]
 pub(crate) use objects::fuzz_build;
@@ -83,11 +84,14 @@ struct Inner {
     names: OnceLock<Names>,
     /// The other files branches keep their baskets in, opened.
     beside: Mutex<HashMap<String, File>>,
+    /// The friend trees, opened, by their place in `friends`.
+    friend_trees: Mutex<HashMap<usize, Tree>>,
 }
 
 /// A tree read beside another, entry for entry (`TTree::AddFriend`): where
-/// the tree says its friend is. rhizoid does not open it: read both trees,
-/// over the same entries.
+/// the tree says its friend is. [`Tree::references`] opens it, to search
+/// its table of references as ROOT does; to read its branches, open it
+/// ([`File::tree`]) and read both trees over the same entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Friend {
     name: String,
@@ -1422,6 +1426,7 @@ impl Tree {
                 stats: Stats::default(),
                 names: OnceLock::new(),
                 beside: Mutex::default(),
+                friend_trees: Mutex::default(),
             }),
         })
     }
@@ -2051,7 +2056,35 @@ impl Tree {
         }
     }
 
-    /// The file `name` that a branch keeps its baskets in, opened once.
+    /// The tree's friend at `at` in [`friends`](Self::friends), opened
+    /// once: in the tree's file, or in the file it names, opened as the
+    /// files of baskets are ([`OtherFiles`](crate::OtherFiles)).
+    pub(crate) fn friend_tree(&self, at: usize) -> Result<Tree> {
+        let mut opened = self
+            .inner
+            .friend_trees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(tree) = opened.get(&at) {
+            return Ok(tree.clone());
+        }
+        let Some(friend) = self.inner.friends.get(at) else {
+            return Err(Error::invalid_input(format!(
+                "the tree has {} friends, and no friend {at}",
+                self.inner.friends.len()
+            )));
+        };
+        let tree = match friend.file() {
+            Some(name) => self.beside(name)?,
+            None => self.file.clone(),
+        }
+        .tree(friend.tree())?;
+        opened.insert(at, tree.clone());
+        Ok(tree)
+    }
+
+    /// The file `name` that a branch keeps its baskets in, or a friend is
+    /// in, opened once.
     fn beside(&self, name: &str) -> Result<File> {
         let mut opened = self
             .inner
