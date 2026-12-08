@@ -3,17 +3,18 @@
 //! reference names (`kIsReferenced`) and writes, after its `fBits`, the
 //! index of its process ID among the file's (`fPID` of its `TObject`
 //! base). [`File::references`] collects those of the objects in the file's
-//! keys; [`References::from_values`] those of values read, as a tree's
-//! entry. A tree's split branches keep its objects' unique IDs, not their
-//! process IDs: there, an object a reference names is found by its unique
-//! ID alone, among those marked referenced. References to other entries,
-//! which ROOT follows through the tree's `TBranchRef`, are not followed.
+//! keys; [`Tree::references`] those of a tree's entry, in the branches its
+//! table of references (`TBranchRef`) names; [`References::from_values`]
+//! those of values read. A tree's split branches keep its objects' unique
+//! IDs, not their process IDs: there, an object a reference names is found
+//! by its unique ID alone, among those marked referenced.
 
 use std::collections::HashMap;
 
 use crate::core::error::{ErrorKind, Result};
 use crate::file::File;
 use crate::streamer::value::{DynObject, Value};
+use crate::tree::Tree;
 
 /// The bits of a unique ID that name the object: ROOT keeps the process
 /// in the top byte.
@@ -32,8 +33,9 @@ pub struct References {
 }
 
 impl References {
-    /// The objects in `values` that references name, as the values of a
-    /// tree's entry: a branch of the objects, read whole.
+    /// The objects in `values` that references name: of an entry of a tree
+    /// without a table of references, the values of the branch that holds
+    /// them, read whole.
     pub fn from_values<'a>(values: impl IntoIterator<Item = &'a Value>) -> Self {
         let mut out = Self::default();
         for value in values {
@@ -195,6 +197,33 @@ impl File {
                     Err(e) if e.kind() == ErrorKind::Unsupported => {}
                     Err(e) => return Err(e),
                 }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Tree {
+    /// The objects that the references of entry `entry` can refer to, as
+    /// ROOT finds them: the tree's table of references (`TBranchRef`, made
+    /// by `TTree::BranchRef`) names, for each entry, the branches that hold
+    /// the objects its references name, and those branches are read at
+    /// that entry, whole. As in ROOT, a reference to an object of another
+    /// entry is not followed: [`References::get`] finds no object for it.
+    /// Each call reads the table's entry and those branches' entries.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if the tree has no table of references; `InvalidInput`
+    /// if `entry` is past the tree's entries; `Malformed` if the table is
+    /// damaged, or names a branch the tree does not have; and the errors of
+    /// reading the branches it names.
+    pub fn references(&self, entry: u64) -> Result<References> {
+        let mut out = References::default();
+        for branch in self.referenced_branches(entry)? {
+            let values = self.column::<Value>(&branch)?.read(entry..=entry)?;
+            for value in &values {
+                out.add_value(value);
             }
         }
         Ok(out)

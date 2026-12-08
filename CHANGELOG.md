@@ -22,6 +22,13 @@ All notable changes, per release.
 
 ### Added
 
+- **`Tree::references(entry)`** follows the references of a tree's entry
+  as ROOT does: the tree's table of references (`TBranchRef`, made by
+  `TTree::BranchRef`) names the branches that hold the objects they refer
+  to, and those branches are read at that entry. A reference to an object
+  of another entry finds none, as in ROOT. A tree without a table is a
+  `NotFound` error, an entry past the tree's `InvalidInput`, a damaged table
+  `Malformed`, naming the entry.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new

@@ -24,6 +24,7 @@
 mod basket;
 mod lists;
 mod objects;
+mod ref_table;
 pub(crate) mod stored;
 #[cfg(feature = "_fuzz")]
 pub(crate) use objects::fuzz_build;
@@ -75,6 +76,8 @@ struct Inner {
     aliases: Vec<(String, String)>,
     friends: Vec<Friend>,
     index: Option<TreeIndex>,
+    /// Its table of references (`TBranchRef`), if it has one.
+    refs: Option<Result<ref_table::RefTable>>,
     stats: Stats,
     /// Where each branch is, by name: a path of indices.
     names: OnceLock<Names>,
@@ -1301,6 +1304,7 @@ impl Tree {
         let mut said = Vec::new();
         name_branches(&mut branches, &mut said);
         file.add_diagnostics(said);
+        let refs = ref_table::RefTable::of(tree, &index, &branches);
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
         let aliases = stored::resolved(tree, "fAliases", &index)
@@ -1341,6 +1345,7 @@ impl Tree {
                 aliases,
                 friends,
                 index,
+                refs,
                 stats: Stats::default(),
                 names: OnceLock::new(),
                 beside: Mutex::default(),
