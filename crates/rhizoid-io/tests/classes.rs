@@ -3,7 +3,7 @@
 //! and from one without them, by rhizoid's built-in descriptions. Every
 //! value the macro wrote is read back from both.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::{Column, Scalars};
 use rhizoid_io::{Datime, DynObject, File, Value};
@@ -11,6 +11,27 @@ use rhizoid_io::{Datime, DynObject, File, Value};
 fn open(name: &str) -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/{name}.root"));
     File::open(path).expect("open")
+}
+
+/// A directory of files a test writes, removed when it is dropped, even
+/// when the test fails.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("rhizoid-classes-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&p).expect("temp dir");
+        Self(p)
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
 }
 
 fn num(o: &DynObject, name: &str) -> f64 {
@@ -362,6 +383,143 @@ fn a_streamer_info_record_of_no_bytes_is_not_read() {
     let file = File::from_source(bytes).expect("open");
     assert_eq!(file.schema_rules().expect("rules"), Vec::<String>::new());
     assert_eq!(file.streamer_infos().expect("infos").len(), 0);
+}
+
+/// The objects references name, of values built by hand: by process ID
+/// and unique ID; marked referenced, without a process ID, by unique ID
+/// alone; inside bases and members too. Unique IDs of no object (0, but
+/// for the process's top byte) name none.
+#[test]
+fn references_find_objects_by_their_ids() {
+    let tobject = |uid: u32, bits: u32, pid: Option<u16>| {
+        let mut o = DynObject::new("TObject")
+            .with("fUniqueID", uid)
+            .with("fBits", bits);
+        if let Some(pid) = pid {
+            o.set("fPID", pid);
+        }
+        o
+    };
+    let named = |name: &str, base: DynObject| {
+        Value::from(DynObject::new("TNamed").with_base(base).with("fName", name))
+    };
+    let held = DynObject::new("Holder")
+        .with_base(DynObject::new("Base").with("fInner", named("held", tobject(13, 0, Some(2)))));
+    let values = [
+        named("a", tobject(5, 0, Some(2))),
+        named("zero", tobject(0x0100_0000, 0, Some(2))),
+        Value::from(tobject(7, 0, Some(2))),
+        named("b", tobject(0x0100_0009, 0x10, None)),
+        named("unmarked", tobject(11, 0, None)),
+        named("no id", tobject(0x0100_0000, 0x10, None)),
+        Value::from(held),
+    ];
+    let refs = rhizoid_io::References::from_values(&values);
+    let name = |o: Option<&DynObject>| o.map(|o| o.str("fName").unwrap_or(o.class()).to_owned());
+    assert_eq!(name(refs.find(2, 5)), Some("a".to_owned()));
+    assert_eq!(name(refs.find(2, 0x0300_0005)), Some("a".to_owned()));
+    assert_eq!(name(refs.find(2, 7)), Some("TObject".to_owned()));
+    assert_eq!(name(refs.find(4, 0x0300_0009)), Some("b".to_owned()));
+    assert_eq!(name(refs.find(2, 13)), Some("held".to_owned()));
+    assert_eq!(name(refs.find(2, 0)), None);
+    assert_eq!(name(refs.find(2, 0x0100_0000)), None);
+    assert_eq!(name(refs.find(0, 11)), None);
+    assert_eq!(refs.len(), 5);
+    assert!(!refs.is_empty());
+    let one = rhizoid_io::References::from_values(&values[..1]);
+    assert_eq!((one.len(), one.is_empty()), (1, false));
+    let none = rhizoid_io::References::from_values(&values[4..6]);
+    assert_eq!((none.len(), none.is_empty()), (0, true));
+}
+
+/// A file's references are those of the last cycle of each name: of a
+/// referenced `a` written again as an object no reference names, none.
+#[test]
+fn references_are_of_the_last_cycle() {
+    let file = open("root_references");
+    let dir = TempDir::new("ref-cycles");
+    let path = dir.path("cycles.root");
+    rhizoid_io::create(&path, |f| {
+        f.copy_from(&file, "a")?;
+        f.put("a", &DynObject::new("TNamed").with("fName", "plain"))
+    })
+    .expect("write");
+    let back = File::open(&path).expect("open");
+    let cycles: Vec<u16> = back.keys().map(|k| k.cycle()).collect();
+    let first = back.get::<Value>("a;1").expect("a;1");
+    assert_eq!(rhizoid_io::References::from_values([&first]).len(), 1);
+    let refs = back.references().expect("references");
+    assert!(refs.is_empty(), "{cycles:?}: {refs:?}");
+}
+
+/// Keys of STL collections and strings take nothing from a file's
+/// references, and do not stop them.
+#[test]
+fn references_pass_over_collection_keys() {
+    for name in ["root_odd_objects", "root_member_wise"] {
+        let refs = open(name).references();
+        assert!(refs.is_ok_and(|r| r.is_empty()), "{name}");
+    }
+}
+
+/// A reference to an object in an STL collection
+/// (`tests/cross/root_stl_references.C`): a `TRef` to the second of a
+/// `std::vector<TNamed*>`, another key, names it.
+#[test]
+fn references_find_objects_in_stl_collections() {
+    let file = open("root_stl_references");
+    let refs = file.references().expect("references");
+    assert_eq!(refs.len(), 1);
+    let r#ref = file.get_dyn("ref").expect("ref");
+    let found = refs.get(&r#ref).and_then(|o| o.str("fName").ok());
+    assert_eq!(found, Some("b"));
+}
+
+/// A key of no name (`root_odd_layout.root` has one) is read for
+/// references as any other: it has no path, but a name and a cycle.
+#[test]
+fn references_read_keys_of_no_name() {
+    let file = open("root_odd_layout");
+    assert!(file.keys().any(|k| k.name().is_empty()));
+    assert!(file.references().is_ok_and(|r| r.is_empty()));
+}
+
+/// An object of a class the file does not describe is passed over; a
+/// damaged one is an error.
+#[test]
+fn references_pass_over_unknown_classes_and_report_damage() {
+    let dir = TempDir::new("ref-unknown");
+    let path = dir.path("unknown.root");
+    let named = DynObject::new("TNamed").with("fName", "a name to damage");
+    rhizoid_io::create(&path, |f| f.put("u", &named)).expect("write");
+    let bytes = std::fs::read(&path).expect("read");
+    let patched = |from: &[u8], to: &[u8]| {
+        let mut out = bytes.clone();
+        let mut found = Vec::new();
+        for at in 0..=out.len() - from.len() {
+            if &out[at..at + from.len()] == from {
+                out[at..at + to.len()].copy_from_slice(to);
+                found.push(at);
+            }
+        }
+        assert!(!found.is_empty(), "{from:?} not found");
+        (File::from_source(out).expect("open"), found[0])
+    };
+    // The key's class, in its header and in the list of keys.
+    let (unknown, _) = patched(b"\x06TNamed\x01u", b"\x06TNamex\x01u");
+    assert!(unknown.references().expect("passed over").is_empty());
+    // The name's length, past the object's end. The offset is in the
+    // object, after the length's byte: the file's name, before it, varies.
+    let (damaged, at) = patched(b"\x10a name to damage", b"\x7f");
+    let e = damaged.references().expect_err("damaged");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "unexpected end of buffer (needed 127, had 17) (at offset {:#x}, in class \
+             TNamed, in key `u;1`)",
+            at + 1
+        )
+    );
 }
 
 /// A class with a schema rule (`tests/cross/root_rules.C`): ROOT embeds the

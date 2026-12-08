@@ -29,16 +29,19 @@ pub(crate) struct Basket {
     pub(crate) displacements: Option<Vec<u32>>,
 }
 
-/// Reads the displacements after the entry offsets, if any: a count, then
-/// as many positions.
+/// Reads the displacements after the entry offsets, if any: a count, no
+/// fewer than the entries, then one position for each entry.
 fn displacements(r: &mut RBuffer<'_>, entries: usize) -> Result<Option<Vec<u32>>> {
     if r.remaining() < 4 || entries == 0 {
         return Ok(None);
     }
     let n = r.read_count("displacement count")?;
     if n < entries || n.saturating_mul(4) > r.remaining() {
+        let of = if entries == 1 { "entry" } else { "entries" };
         return Err(Error::malformed(format!(
-            "basket of {entries} entries has {n} displacements"
+            "a basket of {entries} {of} lists {n} displacements in {} bytes, where it needs one \
+             of 4 bytes for each entry: the file is damaged",
+            r.remaining()
         )));
     }
     (0..entries)
@@ -642,5 +645,38 @@ pub(super) mod tests {
         let mut r = RBuffer::new(&bytes, 0);
         let at = entry_offsets(&mut r, 3, 300, 10, true).expect("steps");
         assert_eq!(at, [0, 120, 270, 300]);
+    }
+
+    /// Displacements follow the entry offsets when four bytes or more are
+    /// left: a count, no fewer than the entries, then one for each entry.
+    #[test]
+    fn displacements_are_one_per_entry() {
+        let read = |bytes: &[u8], entries| displacements(&mut RBuffer::new(bytes, 0), entries);
+        // Fewer than four bytes, or no entries: none.
+        assert_eq!(read(&[0, 0, 1], 1).expect("short"), None);
+        assert_eq!(read(&[0, 0, 0, 1, 0, 0, 0, 7], 0).expect("no entry"), None);
+        // A count of two, for two entries, or for one: one each.
+        let two = [0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 1, 0];
+        assert_eq!(read(&two, 2).expect("two"), Some(vec![7, 0x100]));
+        assert_eq!(read(&two, 1).expect("one"), Some(vec![7]));
+        // Fewer than the entries, or more than the bytes hold.
+        let one = [0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 1, 0];
+        for (bytes, entries, message) in [
+            (
+                &one[..],
+                2,
+                "a basket of 2 entries lists 1 displacements in 8 bytes, where it needs one of 4 \
+                 bytes for each entry: the file is damaged",
+            ),
+            (
+                &one[..4],
+                1,
+                "a basket of 1 entry lists 1 displacements in 0 bytes, where it needs one of 4 \
+                 bytes for each entry: the file is damaged",
+            ),
+        ] {
+            let e = read(bytes, entries).expect_err("too few");
+            assert_eq!(e.to_string(), message);
+        }
     }
 }

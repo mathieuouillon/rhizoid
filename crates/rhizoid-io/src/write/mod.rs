@@ -81,13 +81,9 @@ impl<'a> PreparedBasket<'a> {
     /// (`starts`, less the first of them `base`; counted from the key's
     /// start; the last is written as 0, as ROOT does: readers take the end
     /// from `fLast`), compressed.
-    ///
-    /// `map_refs` are the tags in `data` that name a place in their entry,
-    /// and where that entry starts: they are made to count from the key's
-    /// start, as ROOT reads them.
     pub(crate) fn new(
         (branch, tree): (&str, &str),
-        (data, map_refs): (&'a [u8], &[(usize, usize)]),
+        data: &'a [u8],
         starts: Option<(&[usize], usize)>,
         compression: Compression,
     ) -> Result<Self> {
@@ -99,28 +95,13 @@ impl<'a> PreparedBasket<'a> {
                 Error::limit_exceeded("a name, a title and a class too long for a key")
             })?;
         let last = i32::try_from(usize::from(key_len) + data.len()).map_err(|_| too_large())?;
-        let data: Cow<'a, [u8]> = if map_refs.is_empty() {
-            Cow::Borrowed(data)
-        } else {
-            let mut moved = data.to_vec();
-            for &(at, entry) in map_refs {
-                let by = u32::try_from(usize::from(key_len) + entry).map_err(|_| too_large())?;
-                let slot = moved
-                    .get_mut(at..at + 4)
-                    .ok_or_else(|| Error::malformed("a tag outside its entry"))?;
-                let tag = u32::from_be_bytes(<[u8; 4]>::try_from(&*slot).unwrap_or_default());
-                let tag = tag.checked_add(by).ok_or_else(too_large)?;
-                slot.copy_from_slice(&tag.to_be_bytes());
-            }
-            Cow::Owned(moved)
-        };
         // Entries of one size are the object as they are; others are
         // followed by their offsets.
         let object = match starts {
-            None => data,
+            None => Cow::Borrowed(data),
             Some((starts, base)) => {
                 let mut object = Vec::with_capacity(data.len() + 4 * (starts.len() + 2));
-                object.extend_from_slice(&data);
+                object.extend_from_slice(data);
                 let n = i32::try_from(starts.len() + 1).map_err(|_| too_large())?;
                 object.extend_from_slice(&n.to_be_bytes());
                 for &s in starts {
@@ -141,12 +122,6 @@ impl<'a> PreparedBasket<'a> {
             object,
             compressed,
         })
-    }
-
-    /// Its key's length, and its object: the entries, then their offsets.
-    #[cfg(test)]
-    pub(crate) fn laid_out(&self) -> (u16, &[u8]) {
-        (self.key_len, &self.object)
     }
 
     /// The bytes stored after its key.

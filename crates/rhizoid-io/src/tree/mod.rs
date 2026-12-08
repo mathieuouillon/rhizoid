@@ -1630,7 +1630,7 @@ impl Tree {
         // is none): only an empty selection (`5..` of 5) reads, and any
         // other says why not.
         let runs = selection.resolve(self.len()).map_err(context)?;
-        if runs.iter().any(|r| r.start < r.end) {
+        if !runs.is_empty() {
             return Err(self.none_held(branch));
         }
         Ok(Vec::new())
@@ -1676,16 +1676,13 @@ impl Tree {
     /// Reads the entries of `runs` (sorted, disjoint, within the branch):
     /// only the baskets some run touches are fetched.
     pub(crate) fn read_runs(&self, branch: &Branch, runs: &[Range<u64>]) -> Result<Column> {
-        if self.holds_none_of(branch) && runs.iter().any(|r| r.start < r.end) {
+        if self.holds_none_of(branch) && !runs.is_empty() {
             return Err(self.none_held(branch));
         }
         // Nothing to decode: a branch of no entries reads as empty, whether
         // or not its type can be read (as uproot reads KM3NeT's empty
         // `JDAQSuperFrame.buffer`, of a class with a hand-written streamer).
-        if branch.holds_no_entries()
-            && runs.iter().all(Range::is_empty)
-            && branch.interpretation.is_err()
-        {
+        if branch.holds_no_entries() && runs.is_empty() && branch.interpretation.is_err() {
             return Ok(Column::Objects(Vec::new()));
         }
         if branch.class == "TBranchSTL" {
@@ -2032,17 +2029,24 @@ impl Tree {
         records: &mut std::vec::IntoIter<bytes::Bytes>,
     ) -> Result<Vec<(&'b BasketRef, Result<DecodedBasket>)>> {
         let (most, limit) = (crate::par_window(), self.file.max_object_bytes());
-        let mut jobs = Vec::new();
-        let mut held = 0_u64;
+        // What a basket holds decompressed, by its record's key.
+        let size = |b: &BasketRef, records: &std::vec::IntoIter<bytes::Bytes>| match b.loc {
+            Loc::Disk { .. } => records
+                .as_slice()
+                .first()
+                .map_or(0, |r| basket::declared_len(r)),
+            Loc::Embedded(_) => 0,
+        };
+        // The first always: every window takes one, and the reading ends.
+        let Some((&first, more)) = rest.split_first() else {
+            return Ok(Vec::new());
+        };
+        let mut held = size(first, records);
+        let mut jobs = vec![(first, Self::record_of(first, records)?)];
+        *rest = more;
         while let Some((&b, more)) = rest.split_first() {
-            let size = match b.loc {
-                Loc::Disk { .. } => records
-                    .as_slice()
-                    .first()
-                    .map_or(0, |r| basket::declared_len(r)),
-                Loc::Embedded(_) => 0,
-            };
-            if !jobs.is_empty() && (jobs.len() >= most || held.saturating_add(size) > limit) {
+            let size = size(b, records);
+            if jobs.len() >= most || held.saturating_add(size) > limit {
                 break;
             }
             held = held.saturating_add(size);
@@ -3648,6 +3652,45 @@ mod tests {
         }
     }
 
+    /// The tree `name` of the fixture `fixture`, its branches changed by
+    /// `change` before any is looked up.
+    pub(crate) fn reshaped(fixture: &str, name: &str, change: impl FnOnce(&mut [Branch])) -> Tree {
+        let path = format!("{}/tests/data/{fixture}.root", env!("CARGO_MANIFEST_DIR"));
+        let mut tree = File::open(path).expect("open").tree(name).expect("tree");
+        let inner = Arc::get_mut(&mut tree.inner).expect("the only handle");
+        change(&mut inner.branches);
+        tree
+    }
+
+    /// Changes `b` and every branch in it.
+    pub(crate) fn every(b: &mut Branch, change: &mut impl FnMut(&mut Branch)) {
+        change(b);
+        for c in &mut b.branches {
+            every(c, change);
+        }
+    }
+
+    /// The top-level branch `name`.
+    pub(crate) fn top<'b>(branches: &'b mut [Branch], name: &str) -> &'b mut Branch {
+        branches
+            .iter_mut()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| unreachable!("no branch {name}"))
+    }
+
+    /// A group none of whose members reads stands for no column; it is not
+    /// refused as one whose members hold none of the entries.
+    #[test]
+    fn groups_of_no_readable_member_stand_for_no_column() {
+        let tree = reshaped("root_user_tree", "t", |branches| {
+            every(top(branches, "event."), &mut |b| {
+                b.interpretation = Err("not read".to_owned());
+            });
+        });
+        let columns = crate::read::Readable::expand(&tree, "event.").expect("a group");
+        assert!(columns.is_empty(), "{columns:?}");
+    }
+
     /// A branch holds nothing when neither it nor any in it has an entry
     /// or a basket: its type need not be read.
     #[test]
@@ -3666,6 +3709,39 @@ mod tests {
         let mut kept = empty("k");
         kept.baskets.push(basket());
         assert!(!kept.holds_no_entries());
+    }
+
+    /// Branches and leaves compare by what they hold: where the tree's key
+    /// had them, and the branch counting them, are bookkeeping.
+    #[test]
+    fn branches_compare_by_what_they_hold() {
+        let leaf = |at: u8| Leaf {
+            name: "x".to_owned(),
+            title: "x[n]/F".to_owned(),
+            class: "TLeafF".to_owned(),
+            len: 1,
+            unsigned: false,
+            is_counter: false,
+            named: false,
+            count: Some("n".to_owned()),
+            refs: LeafRefs {
+                at: Some(u32::from(at)),
+                count_at: Some(u32::from(at) + 1),
+                count_branch: Some(vec![usize::from(at)]),
+            },
+        };
+        let branch = |at: u8| {
+            let mut b = bare("x", "TBranch");
+            b.leaves.push(leaf(at));
+            b.at = Seen(Some(u32::from(at)));
+            b.count2_at = Seen(Some(u32::from(at) + 2));
+            b
+        };
+        assert_eq!(leaf(10), leaf(20));
+        assert_eq!(branch(10), branch(20));
+        let mut other = branch(10);
+        other.entries = 2;
+        assert_ne!(other, branch(10));
     }
 
     /// A `TBranchObject` reads its objects whole, but split it is a group
@@ -3855,13 +3931,26 @@ mod tests {
         slots: &[usize],
         embedded: &[u8],
     ) -> Result<Vec<Range<u64>>> {
+        refs_kept_as("TBasket", entries, starts, seeks, written, slots, embedded)
+    }
+
+    /// As [`refs_at`], the tree object's baskets kept as objects of `class`.
+    fn refs_kept_as(
+        class: &str,
+        entries: u64,
+        starts: &[i64],
+        seeks: &[i64],
+        written: i32,
+        slots: &[usize],
+        embedded: &[u8],
+    ) -> Result<Vec<Range<u64>>> {
         let n = starts.len();
         let last = slots.iter().max().map_or(0, |&s| s + 1);
         let kept = (0..last)
             .map(|slot| {
                 if slots.contains(&slot) {
                     Value::Opaque {
-                        class: "TBasket".to_owned(),
+                        class: class.to_owned(),
                         bytes: embedded.to_vec(),
                     }
                 } else {
@@ -3958,6 +4047,17 @@ mod tests {
         assert_eq!(got, [0..4, 4..7]);
     }
 
+    /// Only `TBasket`s of the tree object are baskets: an object of another
+    /// class kept there is not read as one.
+    #[test]
+    fn only_tbaskets_in_the_tree_object_are_baskets() {
+        let embedded = basket::tests::embedded(4, &[0; 12], None);
+        let got = refs_kept_as("TBasket", 7, &[0, 4], &[1000, 0], 1, &[1], &embedded);
+        assert_eq!(got.expect("baskets"), [0..4, 4..7]);
+        let got = refs_kept_as("TObjString", 7, &[0, 4], &[1000, 0], 1, &[1], &embedded);
+        assert_eq!(got.expect("baskets"), [Range { start: 0, end: 4 }]);
+    }
+
     /// Baskets on disk that hold every entry: what the tree object holds
     /// after them starts past the last entry and is not decoded
     /// (uproot-issue413 has baskets there that do not).
@@ -3984,16 +4084,7 @@ mod tests {
             key_len: 0,
             displacements: None,
         };
-        let mut cx = DecodeCx {
-            set: Arc::default(),
-            decoders: Arc::default(),
-            on_mismatch: OnMismatch::Fail,
-            diagnostics: Vec::new(),
-            counts: VecDeque::new(),
-            outside: HashMap::new(),
-            left: 1000,
-            names: HashSet::new(),
-        };
+        let mut cx = bare_cx();
         let codec = Codec::Elements {
             item: "string".to_owned(),
         };
@@ -4003,6 +4094,85 @@ mod tests {
         assert_eq!(entry(0), Value::List(Vec::new()));
         let text = |s: &str| Value::String(s.to_owned());
         assert_eq!(entry(1), Value::List(vec![text("ab"), text("")]));
+    }
+
+    /// A context for decoding entries, of no class descriptions but the
+    /// built-in ones.
+    fn bare_cx() -> DecodeCx {
+        DecodeCx {
+            set: Arc::default(),
+            decoders: Arc::default(),
+            on_mismatch: OnMismatch::Fail,
+            diagnostics: Vec::new(),
+            counts: VecDeque::new(),
+            outside: HashMap::new(),
+            left: 1000,
+            names: HashSet::new(),
+        }
+    }
+
+    /// A basket of one empty entry.
+    fn one_empty_entry() -> basket::Basket {
+        basket::Basket {
+            entries: 1,
+            offsets: Some(vec![0, 0]),
+            data: bytes::Bytes::new(),
+            entry_size: 0,
+            uncompressed: 0,
+            key_len: 0,
+            displacements: None,
+        }
+    }
+
+    /// An empty entry of an object, or of a value behind its header, is
+    /// null: some writers store nothing for a member.
+    #[test]
+    fn empty_entries_of_objects_are_null() {
+        let basket = one_empty_entry();
+        let named = || "TNamed".to_owned();
+        for codec in [
+            Codec::Object(named()),
+            Codec::Embedded(named()),
+            Codec::Streamed {
+                class: named(),
+                named: false,
+            },
+            Codec::Pointer,
+        ] {
+            let v = decode_entry(&basket, 0, &codec, None, &mut bare_cx());
+            assert_eq!(v.expect("null"), Value::Null, "{codec:?}");
+        }
+        let parsed = streamer::CppType::parse("vector<int>");
+        let typed = Codec::Typed("vector<int>".to_owned());
+        let v = decode_entry(&basket, 0, &typed, Some(&parsed), &mut bare_cx());
+        assert_eq!(v.expect("null"), Value::Null);
+    }
+
+    /// The objects of a `T* a; //[n]` member of each element of a split
+    /// collection: an entry of no bytes holds none, as its counts say;
+    /// counts of some are refused.
+    #[test]
+    fn nested_loops_of_no_bytes_hold_no_objects() {
+        let basket = one_empty_entry();
+        let codec = Codec::NestedLoop {
+            element: Box::new(streamer::StreamerElement::new_scalar("fHits", Scalar::I32)),
+            counts: "fN".to_owned(),
+        };
+        let entry = |counts: Vec<usize>| {
+            let mut cx = bare_cx();
+            cx.counts.push_back(counts);
+            decode_entry(&basket, 0, &codec, None, &mut cx)
+        };
+        let none = Value::List(Vec::new());
+        assert_eq!(
+            entry(vec![0, 0]).expect("none"),
+            Value::List(vec![none.clone(), none])
+        );
+        let e = entry(vec![0, 2]).expect_err("some");
+        assert_eq!(
+            e.to_string(),
+            "no bytes for the objects of fHits, which its counts say there are"
+        );
     }
 
     /// Jagged values of every on-disk size, a packed `Float16_t`'s 3 bytes
@@ -4064,13 +4234,7 @@ mod tests {
         );
         let mut cx = DecodeCx {
             set: Arc::new(StreamerSet::new(vec![pair])),
-            decoders: Arc::default(),
-            on_mismatch: OnMismatch::Fail,
-            diagnostics: Vec::new(),
-            counts: VecDeque::new(),
-            outside: HashMap::new(),
-            left: 1000,
-            names: HashSet::new(),
+            ..bare_cx()
         };
         let mut entry = |class: &str, data: &[u8]| {
             let basket = basket::Basket {
@@ -4153,6 +4317,27 @@ mod tests {
         assert_eq!(branches[1].branches[1].index, [1, 1]);
     }
 
+    /// The counts of an array of each item are its sibling's, though a
+    /// branch in it has the name too.
+    #[test]
+    fn counts_of_arrays_are_their_siblings() {
+        let mut v = bare("fV", "TBranchElement");
+        v.codec = Codec::NestedVar {
+            scalar: Scalar::F32,
+            counts: "fN".to_owned(),
+        };
+        v.branches.push(bare("fN", "TBranchElement"));
+        let mut p = bare("p", "TBranchElement");
+        p.branches = vec![bare("fN", "TBranchElement"), v];
+        let mut branches = vec![p];
+        name_branches(&mut branches, &mut Vec::new());
+        assert_eq!(branches[0].branches[1].branches[0].unique_name(), "p/fV/fN");
+        let Codec::NestedVar { counts, .. } = &branches[0].branches[1].codec else {
+            unreachable!("not an array")
+        };
+        assert_eq!(counts, "fN");
+    }
+
     /// A branch of `name` holding `subs`.
     fn holding(name: &str, subs: Vec<Branch>) -> Branch {
         let mut b = bare(name, "TBranchElement");
@@ -4231,13 +4416,16 @@ mod tests {
             holding("p2", vec![bare("y", "TBranch"), bare("y", "TBranch")]),
             bare("z", "TBranch"),
             bare("z", "TBranch"),
+            holding("p3", vec![bare("v.w", "TBranch"), bare("v.w", "TBranch")]),
         ];
         let mut said = Vec::new();
         name_branches(&mut branches, &mut said);
         assert_eq!(branches[0].branches[1].unique_name(), "p/C::x");
         assert_eq!(branches[1].branches[1].unique_name(), "p2/y#2");
         assert_eq!(branches[3].unique_name(), "z#2");
-        assert_eq!(said.len(), 3, "{said:?}");
+        // A member's name, of no class: numbered too.
+        assert_eq!(branches[4].branches[1].unique_name(), "p3/v.w#2");
+        assert_eq!(said.len(), 4, "{said:?}");
         assert!(
             said.iter().any(|d| d
                 .to_string()

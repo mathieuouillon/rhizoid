@@ -7,6 +7,7 @@
 #if ROOT_VERSION_CODE >= ROOT_VERSION(6, 34, 0)
 #include <ROOT/RNTupleReader.hxx>
 #endif
+#include <TClass.h>
 #include <TFile.h>
 #include <TKey.h>
 #include <TSystem.h>
@@ -52,6 +53,13 @@ void root_smoke(const char *path)
          ++skipped;
          continue;
 #endif
+      } else if (auto c = TClass::GetClass(cls.c_str()); c && !c->IsTObject()) {
+         // A key of a class that is no TObject, such as a std::vector:
+         // ReadObj would take it for one.
+         if (!key->ReadObjectAny(c)) {
+            printf("ROOT cannot read %s in %s\n", key->GetName(), path);
+            gSystem->Exit(1);
+         }
       } else {
          TObject *obj = key->ReadObj();
          if (!obj) {

@@ -551,3 +551,59 @@ impl<'i, 'v> Expander<'i, 'v> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::error::ErrorKind;
+
+    /// An index is empty only of a value whose objects have no id.
+    #[test]
+    fn indices_of_objects_without_ids_are_empty() {
+        assert!(DynObject::new("A").index().is_empty());
+        let with_id = DynObject::new("A").with("b", DynObject::new("B").with_id(3));
+        assert!(!with_id.index().is_empty());
+        assert_eq!(with_id.index().len(), 1);
+    }
+
+    /// Copies of what references name may take 64 MiB, whatever the size
+    /// of the value they are in: many references to an object of a few
+    /// bytes expand.
+    #[test]
+    fn small_values_expand_to_many_copies() {
+        let big = DynObject::new("Big")
+            .with("s", "x".repeat(20_000))
+            .with_id(1);
+        let refs = Value::List((0..200).map(|_| ObjectRef::new(1, "Big").into()).collect());
+        let holder = DynObject::new("Holder").with("big", big).with("refs", refs);
+        let copies = holder.expanded().expect("within 64 MiB");
+        let items = copies.get("refs").and_then(Value::as_list).expect("refs");
+        assert_eq!(items.len(), 200);
+        assert!(items.iter().all(|i| i.as_object().is_some()));
+    }
+
+    /// Copies are charged their objects, their members' names and values,
+    /// to the byte: what is allowed, and not a byte more.
+    #[test]
+    fn copies_are_charged_to_the_byte() {
+        let o = DynObject::new("Abc").with("xy", 1_i32);
+        let index = o.index();
+        let cost = size_of::<DynObject>()
+            + "Abc".len()
+            + size_of::<(String, Value)>()
+            + "xy".len()
+            + size_of::<Value>();
+        let copy = |most: usize| {
+            let mut x = Expander::new(&index, 0);
+            x.most = most;
+            x.object(&o).map(|_| x.spent)
+        };
+        assert_eq!(copy(cost).expect("within"), cost);
+        let e = copy(cost - 1).expect_err("a byte more");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        assert_eq!(
+            e.to_string(),
+            "references expand to copies too large: read the value as it is"
+        );
+    }
+}

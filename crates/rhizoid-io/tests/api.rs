@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::io::{FileOffset, ReadAt};
 use rhizoid_io::objects::{Axis, Graph, Hist1, Named};
+use rhizoid_io::read::EntrySelection;
+use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Root, Strictness, WriteOptions};
 
 struct TempDir(PathBuf);
@@ -256,6 +258,79 @@ fn read_limits_bound_what_a_read_decodes_to() {
     }
 }
 
+#[derive(Root)]
+struct Zero {
+    x: f64,
+}
+
+/// A tree of `n` zeros, in clusters of `cluster`, a basket each.
+fn zeros(dir: &TempDir, n: usize, cluster: u64) -> PathBuf {
+    let path = dir.path(&format!("zeros{n}.root"));
+    rhizoid_io::create(&path, |f| {
+        let options = TreeOptions::new()
+            .cluster_entries(cluster)
+            .basket_bytes(1 << 20);
+        let mut t = f.tree_with::<Zero>("t", options)?;
+        t.extend((0..n).map(|_| Zero { x: 0.0 }))?;
+        t.finish()
+    })
+    .expect("write");
+    path
+}
+
+/// A basket larger than the object limit is refused, and the read ends
+/// with it.
+#[test]
+fn baskets_past_the_object_limit_are_refused() {
+    let dir = TempDir::new("big-basket");
+    // One basket of 160 000 bytes.
+    let path = zeros(&dir, 20_000, 20_000);
+    let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(100_000));
+    let tree = tight.open(&path).expect("open").tree("t").expect("tree");
+    // 0xe2 is where a file's first record is: the basket, written before
+    // anything else, after the header and the key of the file itself.
+    assert_eq!(
+        tree.read("x", ..).expect_err("too large").to_string(),
+        "basket of 160000 bytes exceeds the 100000-byte limit \
+         (at offset 0xe2, in column `x`, in key `t`)"
+    );
+}
+
+/// A read spends its budget once for each basket it decodes, however many
+/// runs it takes from it: a run that starts where a basket ends, or ends
+/// where one starts, takes nothing from it.
+#[test]
+fn a_read_spends_its_budget_once_per_basket() {
+    let dir = TempDir::new("spent");
+    // Eight baskets of 400 000 bytes, in a file of some kB: one read may
+    // decode eight times the object limit plus 64 times the file's size.
+    let path = zeros(&dir, 400_000, 50_000);
+    let tight = || ReadOptions::default().limits(ReadLimits::default().max_object_bytes(400_000));
+    let file = tight().open(&path).expect("open");
+    assert!(file.len() < 20_000, "{}", file.len());
+    let tree = file.tree("t").expect("tree");
+    let first = EntrySelection::from_ranges((0..8).map(|k| k * 50_000..k * 50_000 + 1));
+    assert_eq!(tree.read("x", first).expect("first of each").len(), 8);
+    let last = EntrySelection::from_ranges((1..=8).map(|k| k * 50_000 - 1..k * 50_000));
+    assert_eq!(tree.read("x", last).expect("last of each").len(), 8);
+    // Twelve baskets are more.
+    let path = zeros(&dir, 600_000, 50_000);
+    let file = tight().open(&path).expect("open");
+    assert!(file.len() < 20_000, "{}", file.len());
+    let e = file
+        .tree("t")
+        .expect("tree")
+        .read("x", ..)
+        .expect_err("twelve");
+    assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+    // 0x11e8 is where the first basket past the budget is.
+    assert_eq!(
+        e.to_string(),
+        "the read decodes to more than the limits allow: read fewer entries at a time \
+         (at offset 0x11e8, in column `x`, in key `t`)"
+    );
+}
+
 #[test]
 fn empty_writers_and_edge_strings_round_trip() {
     #[derive(Root, Clone, Debug, PartialEq)]
@@ -350,10 +425,7 @@ fn handles_are_shared_across_threads() {
     let dir = TempDir::new("threads");
     let path = dir.path("threads.root");
     rhizoid_io::create(&path, |f| {
-        let mut t = f.tree_with::<Event>(
-            "t",
-            rhizoid_io::tree::TreeOptions::default().cluster_entries(500),
-        )?;
+        let mut t = f.tree_with::<Event>("t", TreeOptions::default().cluster_entries(500))?;
         t.extend(events(5_000))?;
         t.finish()
     })

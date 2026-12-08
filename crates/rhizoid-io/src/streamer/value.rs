@@ -896,4 +896,35 @@ mod tests {
             ErrorKind::TypeMismatch
         );
     }
+
+    /// Objects nested far deeper than a small thread's stack holds of a
+    /// recursive drop are dropped: through members, bases, and lists.
+    #[test]
+    fn deep_objects_drop_on_a_small_stack() {
+        const DEEP: usize = 20_000;
+        let mut members = DynObject::new("Leaf");
+        let mut bases = DynObject::new("Leaf");
+        let mut lists = DynObject::new("Leaf");
+        for _ in 0..DEEP {
+            members = DynObject::new("Node").with("next", members);
+            bases = DynObject::new("Node").with_base(bases);
+            lists = DynObject::new("Node").with("next", Value::List(vec![lists.into()]));
+        }
+        crate::streamer::on_small_stack(move || drop((members, bases, lists)));
+    }
+
+    /// A value of another type than asked for says what it is; a
+    /// reference, how to follow it.
+    #[test]
+    fn mismatches_say_what_was_found() {
+        let e = f64::try_from(&Value::from("x")).expect_err("a string");
+        assert_eq!(e.to_string(), "expected a number, found string");
+        let r = Value::Ref(ObjectRef::new(3, "TPie"));
+        let e = f64::try_from(&r).expect_err("a reference");
+        assert_eq!(
+            e.to_string(),
+            "expected a number, found a reference (→ TPie #3): `expanded()` copies the objects \
+             referred to in place"
+        );
+    }
 }

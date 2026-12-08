@@ -1279,6 +1279,16 @@ impl Directory {
         }
     }
 
+    /// What the key `name;cycle` of this directory holds, as
+    /// [`value`](Self::value) reads it, without the reason an object was
+    /// kept as bytes. For [`File::references`], which reads every key: by
+    /// name and cycle, not by path, a key of any name is read, an empty
+    /// one too; and the value is not copied, as `get::<Value>` would.
+    pub(crate) fn stored(&self, name: &str, cycle: u16) -> Result<Value> {
+        self.key_value(name, Some(cycle), &format!("{name};{cycle}"), true)
+            .map(|(value, _)| value)
+    }
+
     /// What a key holds: an object, or an STL collection. An object this
     /// version cannot decode (of a class the file does not describe, or
     /// of a hand-written streamer) is kept as its bytes, as a member is,
@@ -1306,15 +1316,27 @@ impl Directory {
             Some((dir, name)) => (self.subdir(dir)?, name),
             None => (self.clone(), path),
         };
-        let full = dir.full_path(name);
         let (base, cycle) = split_cycle(name)?;
-        let key = dir.key(base, cycle).ok_or_else(|| dir.missing(name))?.0;
+        dir.key_value(base, cycle, name, decoders)
+    }
+
+    /// What the key `name` (of `cycle`, else the last) holds, `path` as
+    /// the caller named it; see [`value`](Self::value).
+    fn key_value(
+        &self,
+        name: &str,
+        cycle: Option<u16>,
+        path: &str,
+        decoders: bool,
+    ) -> Result<(Value, Option<Kept>)> {
+        let full = self.full_path(path);
+        let key = self.key(name, cycle).ok_or_else(|| self.missing(path))?.0;
         if key.is_directory() {
             return Err(Error::invalid_path(format!(
                 "`{full}` is a directory: `file.root().subdir(…)` opens it"
             )));
         }
-        let file = &dir.file;
+        let file = &self.file;
         let data = file.read_object(key, &full)?;
         let set = file.streamer_set()?;
         let registered = file.decoders();
