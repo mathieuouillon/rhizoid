@@ -70,12 +70,18 @@ a field says it holds (`field_type()`). It prints as the Rust type: `Vec<f32>`. 
 | `Array { len, item }` | `std::array` | of numbers | yes |
 | `Vec(item)` | `std::vector` | of anything in this column, and arrays of numbers | yes |
 | `Optional(item)` | `std::optional` | no | yes |
+| `OptionalBox(item)` | `std::unique_ptr`; its column is an `Optional`'s | no | yes |
+| `Atomic(scalar)` | `std::atomic` of a number or `bool`; its column is the number's | no | yes |
+| `Bitset(n)` | `std::bitset<n>`; its column is a `Column::Fixed` of `n` `bool`s each, bit 0 first | no | yes |
 | `Set { item, ordered }` | `std::set`, `std::unordered_set` | yes | yes |
 | `Map { key, value, ordered }` | `std::map`, `std::unordered_map` | yes | yes |
 | `Tuple(items)` | `std::pair`, `std::tuple` | yes | yes |
 | `Record(record)` | a class | yes | yes |
 | `Variant(items)` | `std::variant` | no | yes |
 | `Any` | any object | read only | read only |
+
+An atomic prints as Rust names it (`AtomicI32`); one of a float, which Rust lacks, as
+`Atomic<f64>`, and is written from columns only: no row type is one.
 
 As a `Value`, an entry of a map or a `std::pair` is an object of two members: in a tree,
 of class `pair<K,V>` with `first` and `second`, as ROOT names them; in an RNTuple, of

@@ -77,7 +77,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: records of user classes, and vectors of them | yes |
 | RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
-| RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
+| RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Option<Box<T>>` |
 | RNTuples: floats in fewer bits (half precision, truncated, quantized) | yes: `RNTupleOptions::float_precision` |
 | RNTuples: attribute sets | no; an update keeps them, and does not extend an RNTuple that has some; `merge` and `compact` refuse one |
 | RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `merge` and `compact` refuse them |

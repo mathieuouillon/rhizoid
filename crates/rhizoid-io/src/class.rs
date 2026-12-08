@@ -108,10 +108,15 @@ fn tuple(ty: &FieldType, items: &[FieldType]) -> Option<Record> {
 /// lays it out backwards it knows no description by the checksum.
 pub(crate) fn holds_tuple(ty: &FieldType) -> bool {
     match ty {
-        FieldType::Scalar(_) | FieldType::String | FieldType::Any => false,
+        FieldType::Scalar(_)
+        | FieldType::Atomic(_)
+        | FieldType::Bitset(_)
+        | FieldType::String
+        | FieldType::Any => false,
         FieldType::Array { item, .. }
         | FieldType::Vec(item)
         | FieldType::Optional(item)
+        | FieldType::OptionalBox(item)
         | FieldType::Set { item, .. } => holds_tuple(item),
         FieldType::Map { key, value, .. } => holds_tuple(key) || holds_tuple(value),
         FieldType::Tuple(items) => items.len() != 2 || items.iter().any(holds_tuple),
@@ -298,10 +303,15 @@ pub(crate) fn infos(ty: &FieldType, pairs: bool, out: &mut Vec<Arc<StreamerInfo>
         Ok::<_, Error>(())
     };
     match ty {
-        FieldType::Scalar(_) | FieldType::String | FieldType::Any => Ok(()),
+        FieldType::Scalar(_)
+        | FieldType::Atomic(_)
+        | FieldType::Bitset(_)
+        | FieldType::String
+        | FieldType::Any => Ok(()),
         FieldType::Array { item, .. }
         | FieldType::Vec(item)
         | FieldType::Optional(item)
+        | FieldType::OptionalBox(item)
         | FieldType::Set { item, .. } => infos(item, pairs, out),
         FieldType::Map { key, value, .. } => {
             if pairs && let Some(record) = pair(key, value) {

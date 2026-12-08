@@ -45,6 +45,18 @@ pub enum FieldType {
     Vec(Box<FieldType>),
     /// None or one (`std::optional<T>`).
     Optional(Box<FieldType>),
+    /// None or one, owned through a pointer (`std::unique_ptr<T>`): an
+    /// `Option<Box<T>>`. Its column is an [`Optional`](Self::Optional)'s.
+    /// Written to `RNTuple`s only.
+    OptionalBox(Box<FieldType>),
+    /// A number or a `bool` that threads load and store whole
+    /// (`std::atomic<T>`): `AtomicI32`, … Its column is the number's.
+    /// Written to `RNTuple`s only.
+    Atomic(Scalar),
+    /// So many bits (`std::bitset<N>`): a [`Bitset<N>`]. Its column is
+    /// [`Column::Fixed`] of `N` `bool`s each, bit 0 first. Written to
+    /// `RNTuple`s only.
+    Bitset(usize),
     /// A set (`std::set<T>`, or `std::unordered_set<T>` when not ordered).
     Set {
         /// Of what.
@@ -70,6 +82,49 @@ pub enum FieldType {
     Variant(Vec<FieldType>),
     /// An object decoded by its class's description: read, not written.
     Any,
+}
+
+/// `N` bits (`std::bitset<N>`): bit `i` is `self.0[i]`. A row's field
+/// of this type is written as a `std::bitset<N>`, where `[bool; N]` is a
+/// `std::array<bool, N>`; either reads both.
+///
+/// ```
+/// use std::sync::atomic::AtomicU32;
+/// use rhizoid_io::Root;
+/// use rhizoid_io::columnar::Bitset;
+/// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-bitset-{}", std::process::id()));
+/// # std::fs::create_dir_all(&dir)?;
+/// # let path = dir.join("hits.root");
+///
+/// // std::atomic<std::uint32_t>, std::bitset<70>, std::unique_ptr<float>.
+/// #[derive(Root)]
+/// struct Hit {
+///     seen: AtomicU32,
+///     wires: Bitset<70>,
+///     time: Option<Box<f32>>,
+/// }
+///
+/// let mut wires = [false; 70];
+/// wires[69] = true;
+/// rhizoid_io::create(&path, |f| {
+///     let mut w = f.rntuple::<Hit>("hits")?;
+///     w.fill(Hit { seen: AtomicU32::new(2), wires: Bitset(wires), time: None })?;
+///     w.finish()
+/// })?;
+///
+/// let ntuple = rhizoid_io::File::open(&path)?.rntuple("hits")?;
+/// let hit = ntuple.rows::<Hit>()?.next().expect("one hit")?;
+/// assert_eq!((hit.wires, hit.time), (Bitset(wires), None));
+/// # std::fs::remove_dir_all(&dir).ok();
+/// # Ok::<(), rhizoid_io::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Bitset<const N: usize>(pub [bool; N]);
+
+impl<const N: usize> Default for Bitset<N> {
+    fn default() -> Self {
+        Self([false; N])
+    }
 }
 
 /// A record type: a struct of named members, or a class.
@@ -207,10 +262,10 @@ impl FieldType {
     /// numbers of any or a fixed length.
     pub(crate) fn is_flat(&self) -> bool {
         match self {
-            Self::Scalar(_) | Self::String => true,
+            Self::Scalar(_) | Self::Atomic(_) | Self::Bitset(_) | Self::String => true,
             Self::Array { item, .. } => matches!(**item, Self::Scalar(_)),
             Self::Vec(item) => match &**item {
-                Self::Scalar(_) => true,
+                Self::Scalar(_) | Self::Atomic(_) | Self::Bitset(_) => true,
                 Self::Array { item, .. } => matches!(**item, Self::Scalar(_)),
                 _ => false,
             },
@@ -221,7 +276,10 @@ impl FieldType {
     /// How many lists deep it is.
     pub(crate) fn levels(&self) -> usize {
         match self {
-            Self::Vec(item) | Self::Set { item, .. } | Self::Optional(item) => 1 + item.levels(),
+            Self::Vec(item)
+            | Self::Set { item, .. }
+            | Self::Optional(item)
+            | Self::OptionalBox(item) => 1 + item.levels(),
             Self::Map { .. } => 1,
             Self::Array { item, .. } => item.levels(),
             _ => 0,
@@ -233,6 +291,10 @@ impl FieldType {
         let same = |a: &Self, b: Scalar| matches!(a, Self::Scalar(s) if widens(b, *s));
         match (self, i) {
             (Self::Scalar(_), Interpretation::Primitive(s)) => same(self, *s),
+            (Self::Atomic(item), Interpretation::Primitive(s)) => widens(*s, *item),
+            (Self::Bitset(len), Interpretation::FixedArray { scalar, len: n }) => {
+                len == n && *scalar == Scalar::Bool
+            }
             (Self::String, Interpretation::Strings)
             | (Self::Any, Interpretation::Objects { .. }) => true,
             (Self::Array { len, item }, Interpretation::FixedArray { scalar, len: n }) => {
@@ -243,9 +305,9 @@ impl FieldType {
                 item => same(item, *scalar),
             },
             // A value that every entry has, read as one they may not have.
-            (Self::Optional(item), i) if item.reads(i) => true,
+            (Self::Optional(item) | Self::OptionalBox(item), i) if item.reads(i) => true,
             (
-                Self::Optional(item) | Self::Set { item, .. },
+                Self::Optional(item) | Self::OptionalBox(item) | Self::Set { item, .. },
                 Interpretation::Jagged { scalar, .. },
             ) => same(item, *scalar),
             // A list of arrays is flat in a tree, and nested in an RNTuple.
@@ -274,6 +336,14 @@ impl fmt::Display for FieldType {
             Self::Array { len, item } => write!(f, "[{item}; {len}]"),
             Self::Vec(item) => write!(f, "Vec<{item}>"),
             Self::Optional(item) => write!(f, "Option<{item}>"),
+            Self::OptionalBox(item) => write!(f, "Option<Box<{item}>>"),
+            Self::Atomic(s) => match decoded(*s) {
+                // Rust has no atomic float.
+                s @ (Scalar::F32 | Scalar::F64) => write!(f, "Atomic<{}>", scalar_name(s)),
+                Scalar::Bool => f.write_str("AtomicBool"),
+                s => write!(f, "Atomic{}", scalar_name(s).to_uppercase()),
+            },
+            Self::Bitset(len) => write!(f, "Bitset<{len}>"),
             Self::Set { item, ordered } => {
                 write!(
                     f,

@@ -1,0 +1,11 @@
+error: a type in a ROOT file cannot hold itself: its fields would nest without end
+ --> tests/ui/holds_itself.rs:6:22
+  |
+6 |     next: Option<Box<Node>>,
+  |                      ^^^^
+
+error: a type in a ROOT file cannot hold itself: its fields would nest without end
+  --> tests/ui/holds_itself.rs:12:16
+   |
+12 |     Branch(Vec<Self>),
+   |                ^^^^
