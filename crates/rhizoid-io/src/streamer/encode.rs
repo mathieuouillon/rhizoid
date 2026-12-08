@@ -262,7 +262,9 @@ impl<'s> Encoder<'s> {
     }
 
     /// The description to write `obj` with: the one it was read with (from
-    /// its file's descriptions, else the crate's), else the newest known.
+    /// its file's descriptions, else the crate's; of a class described with
+    /// two layouts at its version, the one of its checksum), else the
+    /// newest known.
     fn info(&self, obj: &DynObject) -> Option<Arc<StreamerInfo>> {
         fn exact<'a>(
             s: &'a StreamerSet,
@@ -273,6 +275,14 @@ impl<'s> Encoder<'s> {
         }
         let (class, version) = (obj.class(), i32::from(obj.version()));
         let source = self.source.as_deref();
+        let layout = |s: &'_ StreamerSet| {
+            obj.layout()
+                .and_then(|sum| s.with_checksum(class, sum))
+                .cloned()
+        };
+        if let Some(info) = source.and_then(layout).or_else(|| layout(self.set)) {
+            return Some(info);
+        }
         source
             .and_then(|s| exact(s, class, version))
             .or_else(|| exact(self.set, class, version))
@@ -348,16 +358,21 @@ impl<'s> Encoder<'s> {
             })
         })?;
         self.note_used(class);
-        if !self
-            .infos
-            .iter()
-            .any(|i| i.class_name() == class && i.class_version() == info.class_version())
-        {
+        if !self.infos.iter().any(|i| {
+            i.class_name() == class
+                && i.class_version() == info.class_version()
+                && i.checksum() == info.checksum()
+        }) {
             self.infos.push(Arc::clone(&info));
         }
         let version = i16::try_from(info.class_version())
             .map_err(|_| Error::limit_exceeded("class version out of range"))?;
-        let s = if version <= 1 && (FOREIGN.contains(&class) || class.starts_with("pair<")) {
+        // An object of one of two layouts of its class says which, as an
+        // object of a class without a ClassDef does: ROOT reads it with the
+        // description of that checksum.
+        let s = if obj.layout().is_some()
+            || (version <= 1 && (FOREIGN.contains(&class) || class.starts_with("pair<")))
+        {
             let s = begin_object(w, 0);
             w.write_u32(info.checksum());
             s

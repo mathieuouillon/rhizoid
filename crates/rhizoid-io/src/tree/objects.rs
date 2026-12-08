@@ -6,7 +6,7 @@
 use core::ops::Range;
 use std::collections::{HashMap, VecDeque};
 
-use super::{Branch, Tree};
+use super::{Branch, ElementInfo, Tree};
 use crate::columnar::{Column, Interpretation, budget_of};
 use crate::core::error::{Diagnostic, DiagnosticKind, Error, Result};
 use crate::streamer::{DynObject, ElementKind, Scalars, StreamerInfo, StreamerSet, Value};
@@ -205,7 +205,7 @@ impl Tree {
         Ok(match e.kind {
             // A base part or an embedded object: named by the owner's element.
             1 | 2 => {
-                let owner = info(set, &e.class_name, e.class_version)?;
+                let owner = info(set, e)?;
                 let el = b.member_in(e, &owner).ok_or_else(|| {
                     Error::unsupported(format!("no member {} in {}", e.id, e.class_name))
                 })?;
@@ -225,7 +225,7 @@ impl Tree {
             .element
             .as_ref()
             .ok_or_else(|| Error::unsupported("not a split branch"))?;
-        let owner = info(set, &e.class_name, e.class_version)?;
+        let owner = info(set, e)?;
         b.member_in(e, &owner)
             .map(|el| (el.name().to_owned(), el.type_code()))
             .ok_or_else(|| Error::unsupported(format!("no member {} in {}", e.id, e.class_name)))
@@ -293,8 +293,10 @@ impl Tree {
             .element
             .as_ref()
             .ok_or_else(|| Error::unsupported("not a split branch"))?;
-        let item = info(set, &e.clones_name, 0)
-            .map_err(|_| Error::unsupported(format!("no description of {}", e.clones_name)))?;
+        let layouts = Layouts::of_branches(set, &b.branches);
+        let item = layouts
+            .get(&e.clones_name)?
+            .ok_or_else(|| Error::unsupported(format!("no description of {}", e.clones_name)))?;
         let mut offsets = vec![0];
         let mut total = 0_usize;
         if let Column::Values(counts) = self.read_runs(b, runs)? {
@@ -326,7 +328,7 @@ impl Tree {
                 .as_ref()
                 .ok_or_else(|| Error::unsupported("not a split branch"))?;
             let (name, code) = Self::member(c, set)?;
-            let owner = info(set, &ce.class_name, ce.class_version)?;
+            let owner = info(set, ce)?;
             let kind = owner
                 .elements()
                 .iter()
@@ -370,7 +372,9 @@ impl Tree {
         if members.is_empty() {
             self.bound(total)?;
         }
-        let items = build(&item, set, &mut members, "", total, 0, &mut { MAX_PARTS })?;
+        let items = build(&item, &layouts, &mut members, "", total, 0, &mut {
+            MAX_PARTS
+        })?;
         Ok(Column::List {
             offsets,
             items: Box::new(items),
@@ -446,12 +450,16 @@ impl Tree {
 const MAX_BASES: usize = 64;
 const MAX_PARTS: usize = 4096;
 
-/// A class's description: `version`, else the newest.
-fn info(set: &StreamerSet, class: &str, version: i32) -> Result<std::sync::Arc<StreamerInfo>> {
-    set.get(class, version)
-        .or_else(|| set.latest(class))
-        .cloned()
-        .ok_or_else(|| Error::unsupported(format!("no description of class {class}")))
+/// The description of the class a branch's element is of: of its version
+/// and checksum, else the newest.
+fn info(set: &StreamerSet, e: &ElementInfo) -> Result<std::sync::Arc<StreamerInfo>> {
+    let class = &e.class_name;
+    match set.layout(class, e.class_version, e.checksum)? {
+        Some(info) => Some(info),
+        None => set.newest_layout(class, e.checksum)?,
+    }
+    .cloned()
+    .ok_or_else(|| Error::unsupported(format!("no description of class {class}")))
 }
 
 /// The columns of the members of the objects of a collection, by the object
@@ -471,12 +479,49 @@ fn within(branch: &str, collection: &str, member: &str) -> String {
     within.trim_end_matches('.').to_owned()
 }
 
+/// The descriptions the records of a split collection are built with: of
+/// each class, the layout its branches say they were written with, else
+/// the newest.
+struct Layouts<'s> {
+    set: &'s StreamerSet,
+    /// The version and checksum of the class of each member's branch.
+    said: HashMap<String, (i32, Option<u32>)>,
+}
+
+impl<'s> Layouts<'s> {
+    /// What `branches`, and theirs, say.
+    fn of_branches(set: &'s StreamerSet, branches: &[Branch]) -> Self {
+        let mut said = HashMap::new();
+        let mut stack: Vec<&Branch> = branches.iter().collect();
+        while let Some(b) = stack.pop() {
+            if let Some(e) = &b.element {
+                said.entry(e.class_name.clone())
+                    .or_insert((e.class_version, e.checksum));
+            }
+            stack.extend(&b.branches);
+        }
+        Self { set, said }
+    }
+
+    /// The description of `class`.
+    fn get(&self, class: &str) -> Result<Option<std::sync::Arc<StreamerInfo>>> {
+        let found = match self.said.get(class) {
+            Some(&(version, checksum)) => match self.set.layout(class, version, checksum)? {
+                Some(info) => Some(info),
+                None => self.set.newest_layout(class, checksum)?,
+            },
+            None => self.set.newest_layout(class, None)?,
+        };
+        Ok(found.cloned())
+    }
+}
+
 /// `len` records of `info`'s class from the columns of its members, its
 /// bases and the objects in it built the same way; `within` is the object
 /// it is in those of the collection.
 fn build(
     info: &StreamerInfo,
-    set: &StreamerSet,
+    layouts: &Layouts<'_>,
     members: &mut Members,
     within: &str,
     len: usize,
@@ -505,8 +550,8 @@ fn build(
             if let Some(column) = members.remove(&key) {
                 fields.push((format!(":_{bases}"), column));
                 bases += 1;
-            } else if let Some(base) = set.latest(el.name()) {
-                let part = build(base, set, members, within, len, depth + 1, parts)?;
+            } else if let Some(base) = layouts.get(el.name())? {
+                let part = build(&base, layouts, members, within, len, depth + 1, parts)?;
                 fields.push((format!(":_{bases}"), part));
                 bases += 1;
             }
@@ -531,9 +576,9 @@ fn build(
         };
         if matches!(el.kind(), ElementKind::Object | ElementKind::ObjectAny)
             && members.keys().any(|(path, _, _)| is_in(path))
-            && let Some(class) = set.latest(el.class_name())
+            && let Some(class) = layouts.get(el.class_name())?
         {
-            let part = build(class, set, members, &inner, len, depth + 1, parts)?;
+            let part = build(&class, layouts, members, &inner, len, depth + 1, parts)?;
             fields.push((el.name().to_owned(), part));
         }
     }
@@ -558,7 +603,8 @@ pub(crate) fn fuzz_build(set: &StreamerSet, class: &str, budget: u64) {
             ((String::new(), c.to_owned(), n.to_owned()), column)
         })
         .collect();
-    if let Ok(column) = build(info, set, &mut members, "", 1, 0, &mut { MAX_PARTS })
+    let layouts = Layouts::of_branches(set, &[]);
+    if let Ok(column) = build(info, &layouts, &mut members, "", 1, 0, &mut { MAX_PARTS })
         && let Ok(values) = column.into_values(&budget_of(budget))
     {
         let takes: usize = values
@@ -673,9 +719,15 @@ mod tests {
         ]);
         let read = |name: &str| {
             let info = set.latest(name).expect("described").clone();
-            build(&info, &set, &mut HashMap::new(), "", 3, 0, &mut {
-                MAX_PARTS
-            })
+            build(
+                &info,
+                &Layouts::of_branches(&set, &[]),
+                &mut HashMap::new(),
+                "",
+                3,
+                0,
+                &mut { MAX_PARTS },
+            )
         };
         for name in ["A", "C"] {
             let e = read(name).expect_err("no end");
@@ -694,9 +746,15 @@ mod tests {
             let last = StreamerInfo::new_class(9, &format!("N{n}"), 1, Vec::new(), |_, _| None);
             let set = StreamerSet::new(classes.chain([last]).collect());
             let info = set.latest("N0").expect("described").clone();
-            build(&info, &set, &mut HashMap::new(), "", 3, 0, &mut {
-                MAX_PARTS
-            })
+            build(
+                &info,
+                &Layouts::of_branches(&set, &[]),
+                &mut HashMap::new(),
+                "",
+                3,
+                0,
+                &mut { MAX_PARTS },
+            )
         };
         assert!(chain(MAX_BASES).is_ok());
         assert!(chain(MAX_BASES + 1).is_err());
@@ -709,9 +767,15 @@ mod tests {
         });
         let set = StreamerSet::new(wide.collect());
         let info = set.latest("W0").expect("described").clone();
-        let e = build(&info, &set, &mut HashMap::new(), "", 3, 0, &mut {
-            MAX_PARTS
-        });
+        let e = build(
+            &info,
+            &Layouts::of_branches(&set, &[]),
+            &mut HashMap::new(),
+            "",
+            3,
+            0,
+            &mut { MAX_PARTS },
+        );
         assert_eq!(e.expect_err("too many").kind(), ErrorKind::LimitExceeded);
     }
 
@@ -778,7 +842,8 @@ mod tests {
         let key = (String::new(), "D".to_owned(), "B1".to_owned());
         let mut members = HashMap::from([(key, own.clone())]);
         let info = set.latest("D").expect("described").clone();
-        let got = build(&info, &set, &mut members, "", 3, 0, &mut { MAX_PARTS });
+        let layouts = Layouts::of_branches(&set, &[]);
+        let got = build(&info, &layouts, &mut members, "", 3, 0, &mut { MAX_PARTS });
         let b2 = Column::Struct {
             name: "B2".to_owned(),
             len: 3,

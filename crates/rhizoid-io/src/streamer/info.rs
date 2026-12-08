@@ -1556,6 +1556,41 @@ pub(crate) fn append_to_list(old: &[u8], infos: &[&StreamerInfo], origin: u32) -
     Ok(w.into_inner())
 }
 
+/// Whether objects of `a` and `b` are other bytes: other members, or of
+/// other types, or in another order.
+fn differ(a: &StreamerInfo, b: &StreamerInfo) -> bool {
+    !a.is_laid_out_as(b, &|_| true)
+}
+
+/// The error for an object of a class described with two layouts at its
+/// version, when nothing tells which it was written with.
+#[cold]
+fn two_layouts(first: &StreamerInfo, other: &StreamerInfo, checksum: Option<u32>) -> Error {
+    let member = |el: Option<&StreamerElement>| {
+        el.map_or_else(
+            || String::from("no such member"),
+            |el| format!("`{}: {}`", el.name(), el.full_type()),
+        )
+    };
+    let (a, b) = first.first_difference(other, &|_| true).unwrap_or_default();
+    let said = match checksum {
+        Some(sum) => format!("its object says checksum {sum:#010x}, which neither has"),
+        None => "its object does not say which it was written with".to_owned(),
+    };
+    Error::unsupported(format!(
+        "class {} version {} is described with two layouts, of checksum {:#010x} \
+         with {} and of checksum {:#010x} with {}, and {said}: it is not read, as \
+         it would read wrongly with the other; ROOT reads it right only with the \
+         class's dictionary of the layout it was written with",
+        first.class_name(),
+        first.class_version,
+        first.checksum,
+        member(a),
+        other.checksum,
+        member(b),
+    ))
+}
+
 /// Class descriptions indexed by class name and version.
 #[derive(Debug, Default)]
 pub(crate) struct StreamerSet {
@@ -1656,12 +1691,79 @@ impl StreamerSet {
             .find(|info| info.class_version == version)
     }
 
-    /// The highest version of `class` described.
-    pub(crate) fn latest(&self, class: &str) -> Option<&Arc<StreamerInfo>> {
-        self.indices(class)?
-            .iter()
+    /// The description an object of `class` was written with: of `version`,
+    /// told apart by `checksum`, when the object or its branch says one,
+    /// from the other layouts the class may have at that version (files
+    /// written by two builds of a class without a `ClassDef` have two at
+    /// version 1). The description of that checksum, of any version: an
+    /// object of such a class says version 0.
+    ///
+    /// `None` if `class` is not described at `version`. An error if it has
+    /// two layouts there and nothing tells which the object was written
+    /// with: it would read wrongly with the other, so it is not read.
+    pub(crate) fn layout(
+        &self,
+        class: &str,
+        version: i32,
+        checksum: Option<u32>,
+    ) -> Result<Option<&Arc<StreamerInfo>>> {
+        if let Some(info) = checksum.and_then(|sum| self.with_checksum(class, sum)) {
+            return Ok(Some(info));
+        }
+        let mut at = self
+            .indices(class)
+            .into_iter()
+            .flatten()
             .filter_map(|&i| self.infos.get(i))
-            .max_by_key(|info| info.class_version)
+            .filter(|info| info.class_version == version);
+        let Some(first) = at.next() else {
+            return Ok(None);
+        };
+        match at.find(|other| other.checksum != first.checksum && differ(first, other)) {
+            None => Ok(Some(first)),
+            Some(other) => Err(two_layouts(first, other, checksum)),
+        }
+    }
+
+    /// Whether `info`'s class is described with another layout at its
+    /// version too: what its objects need to say when they are written.
+    pub(crate) fn has_twin(&self, info: &StreamerInfo) -> bool {
+        self.indices(info.class_name())
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| self.infos.get(i))
+            .any(|other| {
+                other.class_version == info.class_version
+                    && other.checksum != info.checksum
+                    && differ(info, other)
+            })
+    }
+
+    /// [`layout`](Self::layout) at the newest version `class` is described
+    /// at: what an object that says no version it has described is read
+    /// with.
+    pub(crate) fn newest_layout(
+        &self,
+        class: &str,
+        checksum: Option<u32>,
+    ) -> Result<Option<&Arc<StreamerInfo>>> {
+        match self.latest(class) {
+            Some(info) => self.layout(class, info.class_version, checksum),
+            None => Ok(None),
+        }
+    }
+
+    /// The highest version of `class` described (of two layouts at it, the
+    /// first).
+    pub(crate) fn latest(&self, class: &str) -> Option<&Arc<StreamerInfo>> {
+        let infos = || {
+            self.indices(class)
+                .into_iter()
+                .flatten()
+                .filter_map(|&i| self.infos.get(i))
+        };
+        let version = infos().map(|info| info.class_version).max()?;
+        infos().find(|info| info.class_version == version)
     }
 
     /// The description, of any class, with this checksum: how a collection
@@ -1881,6 +1983,73 @@ mod tests {
 
     fn element(class: ElementClass, code: i32, name: &str, type_name: &str) -> StreamerElement {
         StreamerElement::blank(class, 4, name, code, 0, type_name).done()
+    }
+
+    /// Of two layouts of a class at one version, an object is read with
+    /// the one of its checksum, and is refused if it says none of them.
+    #[test]
+    fn layouts_are_told_apart_by_their_checksums() {
+        let track = |version, members: &[(&str, Scalar)]| {
+            let members = members
+                .iter()
+                .map(|&(name, s)| StreamerElement::new_scalar(name, s))
+                .collect();
+            StreamerInfo::new_class(9, "Track", version, members, |_, _| None)
+        };
+        let one = track(2, &[("fId", Scalar::I32), ("fPt", Scalar::F32)]);
+        let two = track(2, &[("fPt", Scalar::F64), ("fId", Scalar::I32)]);
+        let (a, b) = (one.checksum(), two.checksum());
+        assert_ne!(a, b);
+        let set = StreamerSet::new(vec![one.clone(), two, track(3, &[])]);
+        let found = |sum| set.layout("Track", 2, sum).map(|i| i.map(|i| i.checksum()));
+        assert_eq!(found(Some(a)).expect("one"), Some(a));
+        assert_eq!(found(Some(b)).expect("two"), Some(b));
+        // Of any version: an object of a class without a ClassDef says 0.
+        assert_eq!(
+            set.layout("Track", 0, Some(b))
+                .expect("two")
+                .map(|i| i.checksum()),
+            Some(b)
+        );
+        assert_eq!(
+            set.layout("Track", 3, None)
+                .expect("one layout")
+                .map(|i| i.class_version()),
+            Some(3)
+        );
+        assert!(set.layout("Track", 4, None).expect("none").is_none());
+        let message = |sum| found(sum).expect_err("two layouts").to_string();
+        assert_eq!(
+            message(None),
+            format!(
+                "class Track version 2 is described with two layouts, of checksum {a:#010x} \
+                 with `fId: int` and of checksum {b:#010x} with `fPt: double`, and its object \
+                 does not say which it was written with: it is not read, as it would read \
+                 wrongly with the other; ROOT reads it right only with the class's dictionary \
+                 of the layout it was written with"
+            )
+        );
+        assert!(
+            message(Some(7))
+                .contains("and its object says checksum 0x00000007, which neither has:"),
+            "{}",
+            message(Some(7))
+        );
+        assert_eq!(
+            set.layout("Track", 2, None).expect_err("two").kind(),
+            ErrorKind::Unsupported
+        );
+        assert!(set.has_twin(&one));
+        // Two copies of one description are one layout.
+        let copies = StreamerSet::new(vec![one.clone(), one.clone()]);
+        assert_eq!(
+            copies
+                .layout("Track", 2, None)
+                .expect("one")
+                .map(|i| i.checksum()),
+            Some(a)
+        );
+        assert!(!copies.has_twin(&one));
     }
 
     /// `Bool_t` members stored as `kUChar` report `kBool`, as ROOT does.

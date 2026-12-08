@@ -399,9 +399,16 @@ struct ElementInfo {
     streamer_type: i32,
     class_name: String,
     class_version: i32,
+    /// `fCheckSum`: which layout of its class the branch was written with,
+    /// when the class has two at its version.
+    checksum: Option<u32>,
     /// The element class of a split collection (`fClonesName`).
     clones_name: String,
 }
+
+/// The description of a class a branch was written with, by its name,
+/// version and checksum, if it has one ([`StreamerSet::layout`]).
+type Infos<'a> = dyn Fn(&str, i32, Option<u32>) -> Result<Option<Arc<StreamerInfo>>> + 'a;
 
 /// A leaf of a leaf list.
 #[derive(Clone, Debug, PartialEq)]
@@ -436,7 +443,11 @@ enum LeafField {
 enum Codec {
     /// The members of an object without its header (an unsplit top-level
     /// object, `fType` 0 with `fID` −1).
-    Members { class: String, version: i16 },
+    Members {
+        class: String,
+        version: i16,
+        checksum: Option<u32>,
+    },
     /// The values the interpretation says, after `header` bytes per entry
     /// (10 for `vector<T>`, 6 for `std::string`, 1 for `//[fN]` arrays).
     Plain { header: usize },
@@ -726,6 +737,11 @@ impl Branch {
                     streamer_type: int("fStreamerType")?,
                     class_name: obj.str("fClassName")?.to_owned(),
                     class_version: int("fClassVersion")?,
+                    checksum: obj
+                        .get("fCheckSum")
+                        .map(u32::try_from)
+                        .transpose()?
+                        .filter(|&sum| sum != 0),
                     clones_name: obj.str("fClonesName").unwrap_or_default().to_owned(),
                 })
             } else {
@@ -769,7 +785,7 @@ impl Branch {
     }
 
     /// Works out how to read this branch and its sub-branches.
-    fn resolve(&mut self, infos: &dyn Fn(&str, i32) -> Option<Arc<StreamerInfo>>) {
+    fn resolve(&mut self, infos: &Infos<'_>) {
         if self.class == "TBranchSTL" || self.empty_before {
             for b in &mut self.branches {
                 b.empty_before = true;
@@ -821,7 +837,7 @@ impl Branch {
 
     fn interpret_element(
         &self,
-        infos: &dyn Fn(&str, i32) -> Option<Arc<StreamerInfo>>,
+        infos: &Infos<'_>,
     ) -> core::result::Result<(Interpretation, Codec), String> {
         let Some(e) = &self.element else {
             return Err("missing element information".to_owned());
@@ -845,14 +861,21 @@ impl Branch {
         }
         if e.kind == -1 || e.id < 0 {
             // A whole object per entry (custom streamer, or not split).
-            return Ok(whole(&e.class_name, e.kind == -1, e.class_version));
+            return Ok(whole(
+                &e.class_name,
+                e.kind == -1,
+                e.class_version,
+                e.checksum,
+            ));
         }
-        let info = infos(&e.class_name, e.class_version.abs()).ok_or_else(|| {
-            format!(
-                "no description of class {} version {}",
-                e.class_name, e.class_version
-            )
-        })?;
+        let info = infos(&e.class_name, e.class_version.abs(), e.checksum)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "no description of class {} version {}",
+                    e.class_name, e.class_version
+                )
+            })?;
         let el = self
             .member_in(e, &info)
             .ok_or_else(|| format!("class {} has no member {}", e.class_name, e.id))?;
@@ -954,7 +977,7 @@ impl Branch {
                     0
                 }),
             ),
-            (ElementKind::Stl { .. }, false) => whole(&el.read_type(), false, 0),
+            (ElementKind::Stl { .. }, false) => whole(&el.read_type(), false, 0, None),
             (ElementKind::Object | ElementKind::ObjectAny | ElementKind::Base { .. }, false) => {
                 let class = if matches!(el.kind(), ElementKind::Base { .. }) {
                     el.name()
@@ -1288,12 +1311,19 @@ impl Tree {
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
-        let infos = |class: &str, version: i32| {
-            set.get(class, version)
-                .or_else(|| streamer::builtin().get(class, version))
-                .or_else(|| set.latest(class))
-                .or_else(|| streamer::builtin().latest(class))
-                .cloned()
+        let builtin = streamer::builtin();
+        let infos = |class: &str, version: i32, checksum: Option<u32>| {
+            let found = match set.layout(class, version, checksum)? {
+                Some(info) => Some(info),
+                None => match builtin.layout(class, version, checksum)? {
+                    Some(info) => Some(info),
+                    None => match set.newest_layout(class, checksum)? {
+                        Some(info) => Some(info),
+                        None => builtin.newest_layout(class, checksum)?,
+                    },
+                },
+            };
+            Ok(found.cloned())
         };
         for b in &mut branches {
             b.resolve(&infos);
@@ -2225,7 +2255,12 @@ impl DecodeCx {
 }
 
 /// A whole object or collection per entry, by type name.
-fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec) {
+fn whole(
+    type_name: &str,
+    custom: bool,
+    version: i32,
+    checksum: Option<u32>,
+) -> (Interpretation, Codec) {
     let t = type_name.trim().trim_start_matches("std::");
     if matches!(t, "string" | "TString") {
         // `std::string` written by the collection machinery has a header.
@@ -2267,7 +2302,11 @@ fn whole(type_name: &str, custom: bool, version: i32) -> (Interpretation, Codec)
             Interpretation::Objects {
                 class: class.clone(),
             },
-            Codec::Members { class, version },
+            Codec::Members {
+                class,
+                version,
+                checksum,
+            },
         )
     }
 }
@@ -2973,7 +3012,11 @@ fn decode_entry(
         }
         // A collection of a class the file does not describe says so in its
         // header; other objects are their members.
-        Codec::Members { class, version } => members(&mut decoder, &mut reader, class, *version)?,
+        Codec::Members {
+            class,
+            version,
+            checksum,
+        } => members(&mut decoder, &mut reader, class, *version, *checksum)?,
         Codec::LeafList(fields) => decode_leaf_list(&mut reader, fields, &mut cx.outside)?,
         Codec::NestedVar { scalar, .. } => {
             let counts = cx
@@ -3046,6 +3089,7 @@ fn members(
     reader: &mut RBuffer<'_>,
     class: &str,
     version: i16,
+    checksum: Option<u32>,
 ) -> Result<Value> {
     Ok(match decoder.undescribed_collection(reader, class)? {
         Some(items) => items,
@@ -3055,7 +3099,9 @@ fn members(
             decoder.value_of(reader, &streamer::CppType::parse(class), true)?
         }
         // The entry's object is mapped first.
-        None => Value::Object(Box::new(decoder.own_members(reader, class, version)?)),
+        None => Value::Object(Box::new(
+            decoder.own_members(reader, class, version, checksum)?,
+        )),
     })
 }
 
@@ -3638,6 +3684,7 @@ mod tests {
             streamer_type: -1,
             class_name: "Event".to_owned(),
             class_version: 1,
+            checksum: None,
             clones_name: "Hit".to_owned(),
         }
     }
@@ -3833,13 +3880,13 @@ mod tests {
             "pair<edm::Hash<1>,edm::ParameterSetBlob>",
             "KeyedContainer<A,B<C> >",
         ] {
-            let (_, codec) = whole(class, false, 11);
+            let (_, codec) = whole(class, false, 11, None);
             assert!(
                 matches!(codec, Codec::Members { version: 11, .. }),
                 "{class}"
             );
         }
-        let (_, codec) = whole("map<int,Thing>", false, 6);
+        let (_, codec) = whole("map<int,Thing>", false, 6, None);
         assert!(matches!(codec, Codec::Typed(_)));
     }
 
@@ -4249,6 +4296,7 @@ mod tests {
             let codec = Codec::Members {
                 class: class.to_owned(),
                 version: 1,
+                checksum: None,
             };
             decode_entry(&basket, 0, &codec, None, &mut cx)
         };
@@ -4277,6 +4325,7 @@ mod tests {
                 streamer_type: 0,
                 class_name: class.to_owned(),
                 class_version: 1,
+                checksum: None,
                 clones_name: String::new(),
             });
             b
@@ -4407,6 +4456,7 @@ mod tests {
                 streamer_type: 0,
                 class_name: "C".to_owned(),
                 class_version: 1,
+                checksum: None,
                 clones_name: String::new(),
             });
             b
@@ -4534,6 +4584,7 @@ mod tests {
             streamer_type: 0,
             class_name: "C".to_owned(),
             class_version: 1,
+            checksum: None,
             clones_name: String::new(),
         });
         branches[0].branches[1] = x;
@@ -4618,7 +4669,7 @@ mod tests {
             let deep = nested_branches(limit, true);
             let mut branches = vec![build(&deep).expect("as deep as the limit")];
             for b in &mut branches {
-                b.resolve(&|_, _| None);
+                b.resolve(&|_, _, _| Ok(None));
             }
             name_branches(&mut branches, &mut Vec::new());
             let mut deepest = &branches[0];

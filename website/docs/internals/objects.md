@@ -105,7 +105,12 @@ does. A file rhizoid wrote is self-describing.
 ### One layout a version
 
 Objects say the version of their class, not its layout, so a file with two layouts of one
-version cannot be read. Before anything is written, its descriptions are compared with each
+version cannot be read: of a class with a ClassDef, rhizoid refuses such an object, naming
+both layouts. Objects of a class without one are the exception: they write a version 0 and
+the checksum of their layout, and a branch records its class's checksum (`fCheckSum`), so
+ROOT, and rhizoid, read each with its own. Files written by two builds of such a class have
+both, at version 1. An object read from one of them is written back with its layout and its
+checksum. Before anything is written, its descriptions are compared with each
 other and with those that readers will use for that version: the first in the file, then
 those of this session. The comparison is of what is **stored**: members in order, their
 kinds, array lengths and counters, and types by meaning (`long` and `Long64_t`, `list` and

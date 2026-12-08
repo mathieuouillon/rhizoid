@@ -76,6 +76,9 @@ struct Kept {
     source: Source,
     /// Whether a decoder of a hand-written streamer read it.
     decoded: bool,
+    /// The checksum of the layout it was read with, of a class described
+    /// with two at its version: what it is written with again.
+    layout: Option<u32>,
 }
 
 impl PartialEq for Bookkeeping {
@@ -94,6 +97,7 @@ impl Bookkeeping {
             Box::new(Kept {
                 source: Source::None,
                 decoded: false,
+                layout: None,
             })
         })
     }
@@ -195,6 +199,18 @@ impl DynObject {
     /// Whether a decoder of a hand-written streamer read the object.
     pub(crate) fn is_decoded(&self) -> bool {
         self.source.0.as_ref().is_some_and(|b| b.decoded)
+    }
+
+    /// Notes the checksum of the layout the object was read with, of a
+    /// class described with two at its version.
+    pub(crate) fn set_layout(&mut self, checksum: u32) {
+        self.source.get().layout = Some(checksum);
+    }
+
+    /// The checksum of the layout the object was read with, if its class
+    /// is described with two at its version.
+    pub(crate) fn layout(&self) -> Option<u32> {
+        self.source.0.as_ref().and_then(|b| b.layout)
     }
 
     /// The descriptions of the file the object was read from.

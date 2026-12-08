@@ -143,6 +143,18 @@ All notable changes, per release.
 
 Reading:
 
+- **A class described with two layouts at one version is read with the
+  layout each object was written with.** Files written by two builds of a
+  class without a ClassDef (merged, or updated) describe both at version 1;
+  every object was read with the first, so objects of the other read
+  wrongly, without an error. Now an object that says its layout's checksum
+  (one of such a class, after a version 0), or whose branch does
+  (`fCheckSum`), is read with that layout, in keys, members, collections
+  and trees, as ROOT reads it with its dictionary. An object that says
+  none, of a class whose two layouts differ, is refused (`Unsupported`),
+  naming both checksums and the first member they differ in. Such an
+  object written back keeps its layout and says its checksum, as ROOT
+  writes it.
 - A pointed-to object whose byte count ended inside its own class tag, in
   a damaged file, overflowed a subtraction and panicked once the object
   could not be decoded (found by fuzzing). Such a tag is `Malformed`,

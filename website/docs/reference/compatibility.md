@@ -50,7 +50,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
 | RNTuple: merged parts of other column representations (feature flag 0) | yes |
 | RNTuple: pages and envelopes larger than a key, in several keys | yes |
-| Files with several layouts of a class at one version | with the first, as they are described: objects of another may read wrongly |
+| Files with several layouts of a class at one version | yes, each object with the layout its checksum, or its branch's, says (classes without a ClassDef); refused, naming both layouts, where nothing says which |
 
 ## Writing
 
