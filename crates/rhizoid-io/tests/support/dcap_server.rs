@@ -831,7 +831,18 @@ pub(crate) mod gsi {
             }
             // An alert to the client, or the next flight.
             flush(&mut conn, &mut out).ok()?;
-            processed.ok()?;
+            if processed.is_err() {
+                // Close as a door does after an alert: stop writing, then
+                // read what the client still sends until it closes. Closing
+                // with unread data would reset the connection, which may
+                // drop the alert before the client reads it.
+                let _ = out.shutdown(std::net::Shutdown::Write);
+                let _ = lines
+                    .get_ref()
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let _ = io::copy(&mut lines, &mut io::sink());
+                return None;
+            }
         }
         if let Some(chain) = conn.peer_certificates() {
             b.client_chains
