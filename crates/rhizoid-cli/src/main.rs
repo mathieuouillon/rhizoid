@@ -96,8 +96,8 @@ enum Command {
         /// Where to write the copy.
         to: PathBuf,
     },
-    /// Merge files: their trees and `RNTuple`s become one of each, without
-    /// being decompressed.
+    /// Merge files: their trees and `RNTuple`s become one of each, their data
+    /// copied without being decompressed.
     Merge {
         /// The file to write.
         to: PathBuf,

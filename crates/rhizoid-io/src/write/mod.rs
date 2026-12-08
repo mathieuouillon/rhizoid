@@ -1423,6 +1423,21 @@ impl WritableFile {
         Ok(())
     }
 
+    /// Writes the anchor of an attribute set named `name`, as ROOT does: a
+    /// `ROOT::RNTuple` record of directory `dir` that no key list names.
+    /// Where its object starts, and its size.
+    pub(crate) fn append_attribute_anchor(
+        &mut self,
+        dir: usize,
+        name: &str,
+        anchor: &[u8],
+    ) -> Result<(u64, u64)> {
+        let key =
+            self.append_record(dir, "ROOT::RNTuple", name, "", anchor, Compression::NONE, 1)?;
+        let data = key.nbytes.saturating_sub(u32::from(key.key_len));
+        Ok((key.seek_key.get() + u64::from(key.key_len), u64::from(data)))
+    }
+
     pub(super) fn next_cycle(&self, dir: usize, name: &str) -> Result<i16> {
         cycle_after(self.find_key(dir, name))
     }
