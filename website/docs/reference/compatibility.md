@@ -35,7 +35,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Collections of pointers split by class (`TBranchSTL`) | yes |
 | Split `TClonesArray`s of ROOT 3 and 4 (`TBranchClones`) | no |
 | Files of Geant4's g4tools (`TList` v4, trees of ROOT 3's layout with counts as doubles) | yes; `merge` and update refuse their trees |
-| Branches with their baskets in another file (`TBranch::SetFile`) | yes, when it is named next to the tree's file (not an absolute path, a URL or `..`), of a file opened by a path or a URL; `merge` and `compact` refuse them |
+| Branches with their baskets in another file (`TBranch::SetFile`) | yes, when it is named next to the tree's file (and stays in its directory), of a file opened by a path or a URL; an absolute path, a URL or a name with `..` only in the directories and URL prefixes `ReadOptions::basket_files` allows ([untrusted files](../guides/untrusted-files.md#files-a-tree-names)). The name is taken from the tree's directory, without `$VARIABLE` or `~` expanded; `merge` and `compact` refuse them |
 | STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
 | A leaf list counted by other branches | yes |
 | `TChain` | yes: `Chain`, and `RNTupleChain` |

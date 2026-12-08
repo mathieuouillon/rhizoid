@@ -2,11 +2,12 @@
 
 use core::fmt;
 use std::collections::HashMap;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
+use crate::basket_files::{BasketFiles, Target, is_url, lexically_resolved, locate};
 use crate::compress;
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment, decode_free_list, decode_key_list};
@@ -112,6 +113,7 @@ pub struct ReadOptions {
     strictness: Strictness,
     limits: ReadLimits,
     decoders: Arc<streamer::Decoders>,
+    basket_files: BasketFiles,
 }
 
 impl ReadOptions {
@@ -142,9 +144,12 @@ impl ReadOptions {
         })?;
         let file =
             File::from_arc(Arc::new(f), self).map_err(|e| e.with_context(Context::file(path)))?;
-        // A path that is no string is nowhere others can be found next to.
-        Ok(match path.to_str() {
-            Some(path) => file.located(path),
+        // Others are found next to it, from where it is now: a later
+        // change of the current directory changes nothing. A path that is
+        // no string is nowhere.
+        let here = std::path::absolute(path).map(|p| lexically_resolved(&p));
+        Ok(match here.as_deref().ok().and_then(Path::to_str) {
+            Some(here) => file.located(here),
             None => file,
         })
     }
@@ -174,24 +179,7 @@ impl ReadOptions {
         // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
         // and `file://C:/p`.
         if let Some(rest) = url.strip_prefix("file:") {
-            let drive = |p: &str| {
-                let b = p.as_bytes();
-                b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-            };
-            let path = match rest.strip_prefix("//") {
-                None => rest,
-                Some(r) if r.starts_with('/') => r,
-                Some(r) if drive(r) => r,
-                Some(r) => r
-                    .strip_prefix("localhost")
-                    .filter(|p| p.starts_with('/'))
-                    .ok_or_else(|| {
-                        Error::unsupported(format!("{url:?}: a file of another host"))
-                    })?,
-            };
-            // `/C:/p` is `C:/p`.
-            let path = path.strip_prefix('/').filter(|p| drive(p)).unwrap_or(path);
-            return self.open(percent_decoded(path));
+            return self.open(crate::basket_files::file_url_path(url, rest)?);
         }
         let scheme = url
             .split_once("://")
@@ -301,6 +289,17 @@ impl ReadOptions {
     #[must_use]
     pub fn decoders(mut self, decoders: impl Into<Arc<streamer::Decoders>>) -> Self {
         self.decoders = decoders.into();
+        self
+    }
+
+    /// Reads the baskets a tree keeps in another file named by an absolute
+    /// path, a URL or a name with `..`, when that file is in one of the
+    /// places `places` allows; the default allows none, and reads only the
+    /// files named next to the tree's. See [`BasketFiles`]. The files a
+    /// tree's baskets are in are opened with these options too.
+    #[must_use]
+    pub fn basket_files(mut self, places: BasketFiles) -> Self {
+        self.basket_files = places;
         self
     }
 }
@@ -621,46 +620,23 @@ impl File {
         self
     }
 
-    /// The file `name` next to this one, opened with its options: in this
-    /// file's directory, or below it. A file says what it names, so it
-    /// names no other place: an absolute path, a URL or `..` is refused.
-    ///
-    /// `Unsupported` for those, and for a file opened from a source, which
-    /// is nowhere.
+    /// The file `name` that a branch of a tree of this file keeps its
+    /// baskets in, opened with this file's options, where the options'
+    /// [`BasketFiles`] allow (see there).
     pub(crate) fn beside(&self, name: &str) -> Result<File> {
-        let relative = Path::new(name)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
-        if is_url(name) || !relative {
-            return Err(Error::unsupported(format!(
-                "`{name}` is not a name next to this file: rhizoid opens only those"
-            )));
-        }
-        let here = self
-            .inner
-            .location
-            .get()
-            .map(String::as_str)
-            .ok_or_else(|| {
-                Error::unsupported(format!(
-                    "`{name}` is next to this file, which was not opened by a path or a URL"
-                ))
-            })?;
+        let here = self.inner.location.get().map(String::as_str);
         let options = self.inner.options.clone();
-        if is_url(here) {
-            // In place of the last part of the URL's path; its query stays.
-            let (path, query) = here
-                .split_once('?')
-                .map_or((here, None), |(p, q)| (p, Some(q)));
-            let base = path.rsplit_once('/').map_or(path, |(dir, _)| dir);
-            let url = match query {
-                Some(query) => format!("{base}/{name}?{query}"),
-                None => format!("{base}/{name}"),
-            };
-            return open_any(options, &url);
+        match locate(&options.basket_files, here, name)? {
+            Target::Local(file, path) => {
+                let file = File::from_arc(Arc::new(file), options)
+                    .map_err(|e| e.with_context(Context::file(&path)))?;
+                Ok(match path.to_str() {
+                    Some(path) => file.located(path),
+                    None => file,
+                })
+            }
+            Target::Url(url) => open_any(options, &url),
         }
-        let path = Path::new(here).parent().unwrap_or(Path::new("")).join(name);
-        options.open(path)
     }
 
     pub(crate) fn max_object_bytes(&self) -> u64 {
@@ -1634,49 +1610,23 @@ impl fmt::Display for KeyInfo<'_> {
     }
 }
 
-/// Whether a location is a URL (`scheme://…`).
-fn is_url(location: &str) -> bool {
-    location.contains("://")
-}
-
 /// Opens a path or, with a remote feature, a URL.
 fn open_any(options: ReadOptions, location: &str) -> Result<File> {
-    #[cfg(all(
-        any(feature = "http", feature = "xrootd", feature = "dcap"),
-        not(target_arch = "wasm32")
-    ))]
     if is_url(location) {
+        #[cfg(all(
+            any(feature = "http", feature = "xrootd", feature = "dcap"),
+            not(target_arch = "wasm32")
+        ))]
         return options.open_url(location);
+        #[cfg(not(all(
+            any(feature = "http", feature = "xrootd", feature = "dcap"),
+            not(target_arch = "wasm32")
+        )))]
+        return Err(Error::unsupported(format!(
+            "`{location}`: reading a URL needs rhizoid-io's `http`, `xrootd` or `dcap` feature"
+        )));
     }
     options.open(location)
-}
-
-/// A URL's path with its `%XX` escapes decoded; one that is not a byte, or
-/// not UTF-8, is kept as it is.
-#[cfg(all(
-    any(feature = "http", feature = "xrootd", feature = "dcap"),
-    not(target_arch = "wasm32")
-))]
-fn percent_decoded(path: &str) -> String {
-    let mut out = Vec::with_capacity(path.len());
-    // What is left to decode: shorter at every step.
-    let mut rest = path.as_bytes();
-    while let [b, tail @ ..] = rest {
-        // Two hex digits, no sign.
-        let hex = tail
-            .get(..2)
-            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        if let (b'%', Some(v), Some(after)) = (b, hex, tail.get(2..)) {
-            out.push(v);
-            rest = after;
-        } else {
-            out.push(*b);
-            rest = tail;
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| path.to_owned())
 }
 
 #[cfg(test)]
@@ -1691,6 +1641,7 @@ mod tests {
     ))]
     #[test]
     fn percent_escapes_decode_in_file_urls() {
+        use crate::basket_files::percent_decoded;
         for (path, decoded) in [
             ("/data/run.root", "/data/run.root"),
             ("/my%20data/run%201.root", "/my data/run 1.root"),

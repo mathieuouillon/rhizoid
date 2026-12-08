@@ -22,6 +22,14 @@ All notable changes, per release.
 
 ### Added
 
+- **`ReadOptions::basket_files`** and `BasketFiles`: branches whose baskets
+  are in another file (`TBranch::SetFile`) are read, since 1.6.0, when it is
+  named next to the tree's file. Now a file named by an absolute path, a URL
+  or a name with `..` is read too, when it is in a directory, or under a URL
+  prefix, that the caller allows. Paths are checked with their `..` and
+  symbolic links resolved; URLs with their `..` resolved, and with no byte a
+  server may read as another path. A URL opens as `open_url` opens one. The
+  error for any other name now names the option.
 - **`Tree::references(entry)`** collects the objects that the references
   of one entry of a tree can name: the tree's table of references
   (`TBranchRef`, made by `TTree::BranchRef`) names the branches that hold
@@ -111,6 +119,15 @@ All notable changes, per release.
   command line reads `dcap://` too.
 
 ### Changed
+
+- **A file a tree keeps baskets in must stay where it is named.** A name
+  next to the tree's file that is a symbolic link out of the tree's
+  directory is refused, unless `ReadOptions::basket_files` allows where it
+  leads; so is a file that is not a regular file (a pipe, a device). Next to
+  a tree read by URL, a name with a `%`, `;`, `#`, `\`, `?` or a control
+  character is refused; its spaces and non-ASCII characters are sent
+  escaped. A tree's file opened by a
+  relative path finds them from where it was when it was opened.
 
 - Objects of the classes the built-in decoders read (`TChain`'s elements,
   RooFit's, `TCanvas`, `TTime`, …), read with `get_dyn`, are no longer

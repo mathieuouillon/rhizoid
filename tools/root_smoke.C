@@ -66,8 +66,14 @@ void root_smoke(const char *path)
             printf("ROOT cannot read %s in %s\n", key->GetName(), path);
             gSystem->Exit(1);
          }
-         if (auto t = dynamic_cast<TTree *>(obj))
-            t->GetEntry(0);
+         // A tree with branches whose first entry reads nothing (a basket
+         // not found, in another file) fails.
+         auto t = dynamic_cast<TTree *>(obj);
+         if (t && t->GetEntries() > 0 && t->GetListOfBranches()->GetEntries() > 0 &&
+             t->GetEntry(0) <= 0) {
+            printf("ROOT cannot read the first entry of %s in %s\n", key->GetName(), path);
+            gSystem->Exit(1);
+         }
       }
       ++n;
    }
