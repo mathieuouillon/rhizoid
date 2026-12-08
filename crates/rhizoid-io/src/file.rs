@@ -176,7 +176,6 @@ impl ReadOptions {
         any(feature = "http", feature = "xrootd", feature = "dcap"),
         not(target_arch = "wasm32")
     ))]
-    #[expect(clippy::too_many_lines, reason = "one arm per scheme")]
     pub fn open_url(self, url: &str) -> Result<File> {
         // A local path, as ROOT takes `file:`: `file:/p`, `file:///p`,
         // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
