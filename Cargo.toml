@@ -34,7 +34,7 @@ lz4_flex = { version = "0.14", default-features = false, features = ["std", "saf
 ruzstd = "0.9"
 # Zstandard written at the C library's levels. Without its default features:
 # no SIMD kernels (their intrinsics), no command line, no dictionaries.
-structured-zstd = { version = "0.4.4", default-features = false, features = ["std"] }
+structured-zstd = { version = "=0.4.4", default-features = false, features = ["std"] }
 # Without its `optimization` feature, it forbids unsafe code.
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder", "xz"] }
 xxhash-rust = { version = "0.8", features = ["xxh64", "xxh3"] }
