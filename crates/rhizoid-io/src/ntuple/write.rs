@@ -779,7 +779,7 @@ impl NTupleState {
     ) -> Result<Self> {
         let dir = target.dir;
         let types: Vec<&FieldType> = fields.iter().map(|(_, ty)| ty).collect();
-        let infos = class::known_infos(&types, false);
+        let infos = class::known_infos(&types, class::Holder::RNTuple);
         target.with(|f| {
             f.of_key(dir, name, f.check_records(&infos))?;
             let state = Self::new(f, name, options, fields, dir);

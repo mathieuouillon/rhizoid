@@ -484,6 +484,15 @@ Reading:
 
 Writing:
 
+- **Records with `std::atomic`, `std::bitset`, `std::optional` or
+  `std::unique_ptr` members name their class's version and checksum in
+  RNTuples**, as records of other classes did: such a field had version 0
+  and no checksum, and the file no description of the class. Both are now
+  those ROOT 6.42 makes from the class's dictionary
+  (`tests/cross/root_record_members.C`), and ROOT reads them with it as its
+  own, without a warning. ROOT 6.42 itself refuses a field of a class with
+  a `std::optional` member. Collections of these members
+  (`std::vector<std::unique_ptr<T>>`) still have no class version.
 - **ROOT reads the newest cycle of a name in files rhizoid writes.** A
   directory listed its keys oldest first, and ROOT's `Get("h")` takes the
   first key of the name in the list: after two `put`s of one name, or an
