@@ -137,9 +137,11 @@ pub trait Root: Row + RootClass + FromDyn + ToDyn {
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a struct with a member no ROOT class has: an
-    /// `Option`, a map, a set, a tuple or an enum. It is a row and a record
-    /// all the same, and is not written with `put`.
+    /// `Unsupported` for a struct with a member that objects and trees do
+    /// not stream: an `Option`, an `Owned`, an atomic, a bitset, an enum,
+    /// an array of anything but numbers. It is a row and a record all the
+    /// same, and is not written with `put`; in an `RNTuple`, its field
+    /// names the class's version and checksum.
     fn streamer_info() -> Result<Arc<StreamerInfo>> {
         match Self::field_type() {
             FieldType::Record(record) => class::info(&record, class::Holder::Streamer),

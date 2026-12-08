@@ -9,12 +9,12 @@
 //   ... -e 'members_dump("file.root")'
 //
 // members_write writes the RNTuple `t` of three entries (fields `counts`,
-// `wires`, `owner`) and, as ROOT cannot hold a class with a std::optional
-// member in an RNTuple, only the description of `Maybe`.
+// `wires`, `owner`, `pointers`) and, as ROOT cannot hold a class with a
+// std::optional member in an RNTuple, only the description of `Maybe`.
 //
 // members_dump prints what ROOT reads: each class's description in the
 // file (version, checksum, and whether it is the dictionary's), each
-// field's type version and checksum, then every entry.
+// field's type version and checksum, sub-fields too, then every entry.
 
 #include <ROOT/RNTupleModel.hxx>
 #include <ROOT/RNTupleReader.hxx>
@@ -23,24 +23,29 @@
 #include <TClass.h>
 #include <TFile.h>
 #include <TList.h>
+#include <TObject.h>
 #include <TStreamerInfo.h>
 #include <TSystem.h>
 
 #include <atomic>
 #include <bitset>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 // ROOT 6.34 has the RNTuple classes in ROOT::Experimental; later versions
 // in ROOT.
 #if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
 namespace RNT = ROOT::Experimental;
+#define ROOT_ID ROOT::Experimental::DescriptorId_t
 #else
 namespace RNT = ROOT;
+#define ROOT_ID ROOT::DescriptorId_t
 #endif
 
 class Inner {
@@ -49,10 +54,17 @@ public:
    ClassDef(Inner, 3)
 };
 
+class Hit : public TObject {
+public:
+   Int_t fId = 0;
+   ClassDefOverride(Hit, 1)
+};
+
 class Counts {
 public:
-   std::atomic<Int_t> fN{0};
-   std::atomic<Bool_t> fOn{false};
+   Counts() : fN(0), fOn(false) {}
+   std::atomic<Int_t> fN;
+   std::atomic<Bool_t> fOn;
    ClassDef(Counts, 2)
 };
 
@@ -71,11 +83,33 @@ public:
    ClassDef(Owner, 4)
 };
 
+// Pointers to a class deriving from TObject (kObjectP) and to a collection.
+class Pointers {
+public:
+   std::unique_ptr<Hit> fHit;
+   std::unique_ptr<std::vector<Int_t> > fIds;
+   ClassDef(Pointers, 1)
+};
+
 class Maybe {
 public:
    std::optional<Int_t> fMaybe;
+   std::optional<std::pair<Int_t, Float_t> > fPair;
    ClassDef(Maybe, 2)
 };
+
+// Each field under `id`, with its type version and checksum.
+template <typename D>
+static void fields(const D &desc, ROOT_ID id, const std::string &prefix)
+{
+   for (const auto &field : desc.GetFieldIterable(id)) {
+      auto sum = field.GetTypeChecksum();
+      std::string name = prefix + field.GetFieldName();
+      printf("FIELD %s %s version %u checksum %s\n", name.c_str(), field.GetTypeName().c_str(),
+             field.GetTypeVersion(), sum ? Form("0x%08x", *sum) : "none");
+      fields(desc, field.GetId(), name + ".");
+   }
+}
 
 // A descriptor, returned by reference or by pointer.
 template <typename D>
@@ -93,6 +127,7 @@ void members_write(const char *path)
    auto counts = model->MakeField<Counts>("counts");
    auto wires = model->MakeField<Wires>("wires");
    auto owner = model->MakeField<Owner>("owner");
+   auto pointers = model->MakeField<Pointers>("pointers");
    {
       auto writer = RNT::RNTupleWriter::Recreate(std::move(model), "t", path);
       for (int i = 0; i < 3; ++i) {
@@ -113,6 +148,13 @@ void members_write(const char *path)
             owner->fInner->fX = 0.25f * i;
          }
          owner->fId = 100 + i;
+         if (i == 2) {
+            pointers->fHit.reset();
+         } else {
+            pointers->fHit.reset(new Hit());
+            pointers->fHit->fId = 10 + i;
+         }
+         pointers->fIds.reset(new std::vector<Int_t>(i, 7));
          writer->Fill();
       }
    }
@@ -121,10 +163,12 @@ void members_write(const char *path)
    TVirtualStreamerInfo *maybe = TClass::GetClass("Maybe")->GetStreamerInfo();
    TFile f(path, "UPDATE");
    TArrayC *index = f.GetClassIndex();
-   if (maybe->GetNumber() < index->GetSize()) {
-      index->fArray[maybe->GetNumber()] = 2;
-      index->fArray[0] = 1;
+   if (maybe->GetNumber() >= index->GetSize()) {
+      fprintf(stderr, "members_write: no room for the description of Maybe\n");
+      gSystem->Exit(1);
    }
+   index->fArray[maybe->GetNumber()] = 2;
+   index->fArray[0] = 1;
 }
 
 void members_dump(const char *path)
@@ -132,8 +176,8 @@ void members_dump(const char *path)
    setvbuf(stdout, nullptr, _IOLBF, 0);
    {
       TFile f(path);
-      const char *classes[] = {"Inner", "Counts", "Wires", "Owner", "Maybe"};
-      for (int c = 0; c < 5; ++c) {
+      const char *classes[] = {"Inner", "Hit", "Counts", "Wires", "Owner", "Pointers", "Maybe"};
+      for (int c = 0; c < 7; ++c) {
          TClass *cl = TClass::GetClass(classes[c]);
          TIter next(f.GetStreamerInfoList());
          TObject *o;
@@ -148,21 +192,21 @@ void members_dump(const char *path)
    }
    auto reader = RNT::RNTupleReader::Open("t", path);
    const auto &desc = deref(reader->GetDescriptor());
-   for (const auto &field : desc.GetTopLevelFields()) {
-      auto sum = field.GetTypeChecksum();
-      printf("FIELD %s %s version %u checksum %s\n", field.GetFieldName().c_str(), field.GetTypeName().c_str(),
-             field.GetTypeVersion(), sum ? Form("0x%08x", *sum) : "none");
-   }
+   fields(desc, desc.GetFieldZeroId(), "");
    auto counts = reader->GetView<Counts>("counts");
    auto wires = reader->GetView<Wires>("wires");
    auto owner = reader->GetView<Owner>("owner");
+   auto pointers = reader->GetView<Pointers>("pointers");
    for (auto i : reader->GetEntryRange()) {
       const Counts &c = counts(i);
       const Wires &w = wires(i);
       const Owner &o = owner(i);
+      const Pointers &p = pointers(i);
       printf("%llu counts %d %d\n", (unsigned long long)i, (int)c.fN, (int)c.fOn);
       printf("%llu wires %s %s\n", (unsigned long long)i, w.fWires.to_string().c_str(), w.fFew.to_string().c_str());
       printf("%llu owner %s %s %d\n", (unsigned long long)i, o.fTime ? Form("%g", *o.fTime) : "null",
              o.fInner ? Form("%g", o.fInner->fX) : "null", o.fId);
+      printf("%llu pointers %s %s\n", (unsigned long long)i, p.fHit ? Form("%d", p.fHit->fId) : "null",
+             p.fIds ? Form("%zu", p.fIds->size()) : "null");
    }
 }

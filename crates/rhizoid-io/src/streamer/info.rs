@@ -980,6 +980,7 @@ impl StreamerElement {
     /// `std::unique_ptr`: `kObjectP` for classes deriving from `TObject`,
     /// else `kAnyP`.
     pub(crate) fn new_pointer(name: &str, class: &str, tobject: bool) -> Self {
+        // kObjectP (64) and kAnyP (69), at their classes' versions.
         let (kind, version, code) = if tobject {
             (ElementClass::ObjectPointer, 2, 64)
         } else {
@@ -989,9 +990,11 @@ impl StreamerElement {
     }
 
     /// A pointer member to a `std::string`, as ROOT describes a
-    /// `std::unique_ptr<std::string>` (`kSTLp`).
+    /// `std::unique_ptr<std::string>`: `kSTLp` (71) of `ROOT::kSTLstring`
+    /// (365), the size a `std::string`'s, as [`Self::new_std_string`] says
+    /// it (libstdc++'s).
     pub(crate) fn new_string_pointer(name: &str) -> Self {
-        let mut e = Self::blank(ElementClass::StlString, 2, name, 71, 24, "string*");
+        let mut e = Self::blank(ElementClass::StlString, 2, name, 71, 32, "string*");
         e.stl_version = 3;
         e.stl_type = 365;
         e.ctype = 365;

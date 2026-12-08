@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use rhizoid_io::columnar::{Bitset, Owned};
-use rhizoid_io::{File, Root};
+use rhizoid_io::objects::Object;
+use rhizoid_io::{ErrorKind, File, Root};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -27,6 +28,23 @@ fn data(name: &str) -> PathBuf {
 #[root(class = "Inner", version = 3, rename_all = "root")]
 struct Inner {
     x: f32,
+}
+
+/// `class Hit : public TObject { Int_t fId; ClassDefOverride(Hit, 1) };`
+#[derive(Root, Clone, Debug, PartialEq)]
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit {
+    #[root(base)]
+    object: Object,
+    id: i32,
+}
+
+/// `std::unique_ptr<Hit> fHit; std::unique_ptr<std::vector<Int_t> > fIds;`
+#[derive(Root, Clone, Debug, PartialEq)]
+#[root(class = "Pointers", version = 1, rename_all = "root")]
+struct Pointers {
+    hit: Owned<Hit>,
+    ids: Owned<Vec<i32>>,
 }
 
 /// `std::atomic<Int_t> fN; std::atomic<Bool_t> fOn;`
@@ -54,11 +72,13 @@ struct Owner {
     id: i32,
 }
 
-/// `std::optional<Int_t> fMaybe;`, which ROOT 6.42 holds in no `RNTuple`.
+/// `std::optional<Int_t> fMaybe; std::optional<std::pair<Int_t, Float_t> >
+/// fPair;`, which ROOT 6.42 holds in no `RNTuple`.
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Maybe", version = 2, rename_all = "root")]
 struct Maybe {
     maybe: Option<i32>,
+    pair: Option<(i32, f32)>,
 }
 
 #[derive(Root, Debug)]
@@ -66,6 +86,7 @@ struct Entry {
     counts: Counts,
     wires: Wires,
     owner: Owner,
+    pointers: Pointers,
 }
 
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -75,12 +96,12 @@ struct MaybeEntry {
 
 /// The entries `members_write` writes.
 fn entry(i: u8) -> Entry {
-    let i32 = i32::from(i);
+    let n = i32::from(i);
     let k = usize::from(i);
     let x = f32::from(i);
     Entry {
         counts: Counts {
-            n: AtomicI32::new(7 * i32 - 5),
+            n: AtomicI32::new(7 * n - 5),
             on: AtomicBool::new(i % 2 == 1),
         },
         wires: Wires {
@@ -90,7 +111,16 @@ fn entry(i: u8) -> Entry {
         owner: Owner {
             time: Owned((i != 1).then(|| Box::new(1.5 * x))),
             inner: Owned((i != 0).then(|| Box::new(Inner { x: 0.25 * x }))),
-            id: 100 + i32,
+            id: 100 + n,
+        },
+        pointers: Pointers {
+            hit: Owned((i != 2).then(|| {
+                Box::new(Hit {
+                    object: Object::default(),
+                    id: 10 + n,
+                })
+            })),
+            ids: Owned(Some(Box::new(vec![7; k]))),
         },
     }
 }
@@ -125,12 +155,18 @@ fn write_ours(path: &Path) {
         maybe.extend((0..3).map(|i| MaybeEntry {
             maybe: Maybe {
                 maybe: (i != 1).then_some(i),
+                pair: (i == 2).then_some((i, 0.5)),
             },
         }))?;
         maybe.finish()
     })
     .expect("write");
 }
+
+/// The classes of `root_record_members.C`.
+const CLASSES: [&str; 7] = [
+    "Inner", "Hit", "Counts", "Wires", "Owner", "Pointers", "Maybe",
+];
 
 /// The descriptions of the classes stored beside our `RNTuple`s are
 /// ROOT's, element by element, checksum included: the checksum the fields
@@ -148,14 +184,27 @@ fn descriptions_are_root_s() {
         .expect("open")
         .streamer_infos()
         .expect("ROOT's");
-    for class in ["Inner", "Counts", "Wires", "Owner", "Maybe"] {
+    for class in CLASSES {
         let find = |set: &[rhizoid_io::streamer::StreamerInfo]| {
             let mut all = set.iter().filter(|i| i.class_name() == class);
             let one = all.next().expect("described");
             assert!(all.next().is_none(), "{class} described once");
             one.clone()
         };
-        assert_eq!(find(&ours), find(&theirs), "{class}");
+        let (ours, theirs) = (find(&ours), find(&theirs));
+        if class == "Hit" {
+            // ROOT says the checksum of a `TObject` base in its element
+            // (`fBaseCheckSum`); rhizoid does not, for any class.
+            assert_eq!(ours.checksum(), theirs.checksum(), "{class}");
+            let names = |i: &rhizoid_io::streamer::StreamerInfo| {
+                let e = i.elements().iter();
+                e.map(|e| (e.name().to_owned(), e.type_code()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(names(&ours), names(&theirs), "{class}");
+        } else {
+            assert_eq!(ours, theirs, "{class}");
+        }
     }
 }
 
@@ -192,6 +241,17 @@ fn records_read_back() {
             (&written.wires, &written.owner),
             "{i}"
         );
+        assert_eq!(
+            (
+                read.pointers.hit.0.as_ref().map(|h| h.id),
+                &read.pointers.ids
+            ),
+            (
+                written.pointers.hit.0.as_ref().map(|h| h.id),
+                &written.pointers.ids
+            ),
+            "{i}"
+        );
     }
     let maybe: Vec<MaybeEntry> = file
         .rntuple("maybe")
@@ -200,8 +260,43 @@ fn records_read_back() {
         .expect("rows")
         .collect::<rhizoid_io::Result<_>>()
         .expect("read");
-    let values: Vec<Option<i32>> = maybe.iter().map(|m| m.maybe.maybe).collect();
-    assert_eq!(values, [Some(0), None, Some(2)]);
+    let values: Vec<_> = maybe
+        .iter()
+        .map(|m| (m.maybe.maybe, m.maybe.pair))
+        .collect();
+    assert_eq!(
+        values,
+        [(Some(0), None), (None, None), (Some(2), Some((2, 0.5)))]
+    );
+}
+
+/// Objects and trees stream what they hold, and none of these members:
+/// such a class is refused there, naming the member.
+#[test]
+fn objects_and_trees_refuse_them() {
+    let dir = Dir::new("refused");
+    let path = dir.0.join("refused.root");
+    rhizoid_io::create(&path, |f| {
+        let e = f.put("w", &entry(0).wires).expect_err("a bitset");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            "class Wires: a member `fWires` of type Bitset<70> has no ROOT class description \
+             (in class Wires, in key `w`)"
+        );
+        let e = Counts::streamer_info().expect_err("an atomic");
+        assert_eq!(
+            e.to_string(),
+            "class Counts: a member `fN` of type AtomicI32 has no ROOT class description"
+        );
+        Ok::<_, rhizoid_io::Error>(())
+    })
+    .expect("create");
+}
+
+/// A path in a C++ string: `/` for Windows' `\\`.
+fn slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 /// What ROOT, with the classes' dictionary, prints of a file
@@ -212,10 +307,10 @@ fn root_dump(root: &str, build: &Path, file: &Path) -> String {
         .args(["-b", "-q", "-l", "-e"])
         .arg(format!(
             "gSystem->SetBuildDir(\"{}\", true);",
-            build.display()
+            slashes(build)
         ))
         .args(["-e", ".L tests/cross/root_record_members.C+", "-e"])
-        .arg(format!("members_dump(\"{}\");", file.display()))
+        .arg(format!("members_dump(\"{}\");", slashes(file)))
         .current_dir(&repo)
         .output()
         .expect("run root");
@@ -261,9 +356,23 @@ fn root_reads_our_records_as_its_own() {
     let build = dir.0.join("aclic");
     let theirs = root_dump(&root, &build, &data("root_record_members.root"));
     let ours = root_dump(&root, &build, &path);
-    assert!(
-        theirs.contains("FIELD owner Owner version 4 checksum 0x04fa1438"),
-        "{theirs}"
-    );
+    // ROOT's own: each class described as its dictionary has it, and
+    // each field naming its class.
+    for class in CLASSES {
+        assert!(
+            theirs
+                .lines()
+                .any(|l| l.starts_with(&format!("INFO {class} ")) && l.ends_with("dictionary's")),
+            "{class}: {theirs}"
+        );
+    }
+    assert!(!theirs.contains(" other"), "{theirs}");
+    for field in [
+        "FIELD owner Owner version 4 checksum 0x04fa1438",
+        "FIELD owner.fInner._0 Inner version 3 checksum 0x01590a4c",
+        "FIELD pointers.fHit._0 Hit version 1 checksum 0x9eb35983",
+    ] {
+        assert!(theirs.contains(field), "{field}: {theirs}");
+    }
     assert_eq!(ours, theirs);
 }

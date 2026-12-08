@@ -58,8 +58,7 @@ fn size(record: &Record, info: &StreamerInfo) -> i32 {
     info.elements()
         .iter()
         .map(StreamerElement::size)
-        .sum::<i32>()
-        + tobject
+        .fold(tobject, i32::saturating_add)
 }
 
 /// ROOT's name of a type (`vector<vector<float> >`, `map<string,int>`), of
@@ -183,6 +182,8 @@ pub(crate) fn collection(name: &str, ty: &FieldType) -> Option<StreamerElement> 
 /// The bytes and the alignment of an object of a type, as ROOT says them on
 /// a 64-bit Linux machine (`std::string` of libstdc++), if rhizoid knows
 /// them: a class's are those of its members, without a virtual table.
+/// Only the size of a `std::optional` element is made from it: ROOT does
+/// not read that size back, but writes it.
 fn layout(ty: &FieldType) -> Option<(i32, i32)> {
     let up = |size: i32, align: i32| size.checked_add(align - 1).map(|s| s / align * align);
     match ty {
@@ -327,15 +328,20 @@ fn no_description(record: &Record, member: &Member) -> Error {
     ))
 }
 
-/// The element ROOT describes a member of one of the types it does not
-/// stream with, in an `RNTuple`: an object of a class with no dictionary
-/// (`std::atomic`, `std::optional`), a bitset, a pointer
-/// (`std::unique_ptr`), or none (a pointer to a number, which ROOT leaves
-/// out). `Unsupported` where ROOT names no type.
+/// The element ROOT stores, in a class description beside an `RNTuple`,
+/// for a member that rhizoid does not stream: an object of a class with no
+/// dictionary (`std::atomic`, `std::optional`), a bitset, a pointer
+/// (`std::unique_ptr`), or none (a `std::unique_ptr` of a number, which
+/// ROOT leaves out). `Unsupported` for a type rhizoid has no ROOT name for
+/// yet, and for a class in it that has no description.
 fn unstreamed(record: &Record, member: &Member) -> Result<Option<StreamerElement>> {
     let name = member.name.as_str();
     let ty = &member.ty;
     let missing = || no_description(record, member);
+    // The classes held are described too, as ROOT has them beside this one.
+    if let FieldType::Optional(item) | FieldType::Owned(item) = ty {
+        infos(item, Holder::RNTuple, &mut Vec::new())?;
+    }
     Ok(Some(match ty {
         FieldType::Atomic(scalar) => {
             let (_, size, item) = StreamerElement::scalar_info(*scalar);
@@ -370,8 +376,9 @@ fn unstreamed(record: &Record, member: &Member) -> Result<Option<StreamerElement
 
 /// The class description of a record type, for objects in `holder`.
 ///
-/// `Unsupported` for one with a member ROOT has no class member for: a
-/// variant, an optional value outside an `RNTuple`, …
+/// `Unsupported` for one with a member rhizoid does not describe there: a
+/// variant, an atomic, bitset, optional or owned value outside an
+/// `RNTuple`, a collection of these, …
 pub(crate) fn info(record: &Record, holder: Holder) -> Result<Arc<StreamerInfo>> {
     if BASES.iter().any(|(class, _)| *class == record.name) {
         return streamer::builtin()
@@ -718,7 +725,8 @@ mod tests {
     }
 
     /// The checksums ROOT 6.42 gives classes of such members, compiled by
-    /// `ACLiC` (`TClass::GetCheckSum`), and so in an `RNTuple`. Members
+    /// `ACLiC` (`TClass::GetCheckSum`), and so in an `RNTuple`: those
+    /// `tests/cross/root_record_checksums.C` prints. Members
     /// declared `std::atomic<Int_t>` and so on, as rhizoid names numbers.
     #[test]
     fn record_members_have_root_s_checksums() {
@@ -802,12 +810,21 @@ mod tests {
                 "{name}"
             );
             // None of them is streamed.
-            assert!(info(&record, Holder::Streamer).is_err(), "{name}");
+            let ty = &record.members[0].ty;
+            assert_eq!(
+                info(&record, Holder::Streamer)
+                    .map(|_| ())
+                    .expect_err(&name)
+                    .to_string(),
+                format!("class {name}: a member `fM` of type {ty} has no ROOT class description"),
+            );
         }
     }
 
     /// The elements ROOT 6.42 stores for such members: an object of a
-    /// class with no dictionary, a bitset, a pointer, or nothing.
+    /// class with no dictionary, a bitset, a pointer, or nothing
+    /// (`tests/cross/root_record_checksums.C`). A `std::string`'s size is
+    /// libstdc++'s, as for other members, where macOS's ROOT says 24.
     #[test]
     fn record_members_are_described_as_root_does() {
         let object = Record::new("TObject").version(1);
@@ -867,7 +884,7 @@ mod tests {
             (
                 strings,
                 0x80f0_5e48,
-                vec![("fS", 71, "string*", 24), ("fV", 69, "vector<string>*", 8)],
+                vec![("fS", 71, "string*", 32), ("fV", 69, "vector<string>*", 8)],
             ),
             (pointer, 0x3524_22bf, vec![("fM", 64, "Hit*", 8)]),
             (
@@ -892,10 +909,19 @@ mod tests {
         }
     }
 
-    /// What ROOT has no name for, in an `RNTuple` too: the class has no
+    /// What rhizoid has no ROOT name for yet, in an `RNTuple` too, and a
+    /// class held by a pointer that has no description: the class has no
     /// description, and its field no version.
     #[test]
-    fn record_members_root_cannot_name_are_named() {
+    fn record_members_without_description_are_named() {
+        let late = Record::new("Late").member("fV", FieldType::Variant(vec![scalar(Scalar::I32)]));
+        let pointer = holding("Pointer", FieldType::Owned(boxed(FieldType::Record(late))));
+        let e = info(&pointer, Holder::RNTuple).expect_err("no description");
+        assert_eq!(
+            e.to_string(),
+            "class Late: a member `fV` of type a variant of i32 has no ROOT class description"
+        );
+        assert_eq!(field_class(&pointer), None);
         let variant = FieldType::Variant(vec![scalar(Scalar::I32)]);
         let record = holding("Late", FieldType::Optional(boxed(variant)));
         let e = info(&record, Holder::RNTuple).expect_err("no name");
