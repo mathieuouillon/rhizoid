@@ -45,34 +45,43 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: what ROOT writes and rhizoid does not
 
-8. **RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr`.**
-9. **RNTuples: attribute sets** (experimental in ROOT 6.42). Today an
-   update keeps them; `merge` and `compact` refuse them.
-10. **`TF1` built from scratch.** Only a `TF1` that was read can be
-    written back.
-11. **Updating a remote file in place** (XRootD, HTTP). Remote files can
-    only be written new today.
-12. **`merge` and `compact` of what they refuse today:** RNTuples with
-    blobs in several keys, trees with baskets in another file or still in
-    memory (`AutoSave`), trees of g4tools files.
-13. **Objects of a tree branch whose class the file describes once.**
+8. **`TF1`s that a formula alone does not make.** `Function1::new`
+   writes a function from a formula of x and named or numbered
+   parameters. Refused today, saying what to write instead: ROOT's
+   shortcuts that add parameters (`gaus`, `expo`, `polN`, …), `NSUM` and
+   `CONV`, ranges of parameters, linear parts and lambdas. Functions
+   defined in C++ code are only written back, never built; nor is a
+   function of sampled points only, which ROOT would draw and evaluate
+   from its saved values.
+9. **RNTuple attribute sets from scratch.** `merge`, `compact` and
+   `copy_from` carry them, but none can be written new: ROOT 6.42 marks
+   its API for them a prototype. `merge` also refuses sets of one name
+   with other fields, which `hadd` merges into one set of all their
+   fields; that needs every column of the set written again.
+10. **`merge` and `compact` of what they still refuse:** a tree with a
+    branch of references (`fBranchRef`), a branch with fewer entries than
+    its tree, and an RNTuple with an extended schema. The command line
+    cannot set `ReadOptions::basket_files` either, so from a shell only
+    basket files next to the tree's file are read.
+11. **Objects of a tree branch whose class the file describes once.**
     They read, but cannot be written back ("no description is known");
     objects of a class with two layouts can.
+12. **Class versions for records with `std::optional`, `std::atomic`,
+    `std::bitset` or `std::unique_ptr` members.** They are written in
+    RNTuples with no class version or checksum.
 
 ## Writing: safety
 
-14. **Refuse writing a ROOT class in another layout.** A struct deriving
-    `Root` with a flat field writes that field as its own member, where
-    ROOT's class has it in a base. ROOT then reads the file with the
-    wrong layout. Writing such a struct should be an error that says to
-    model the base with `#[root(base)]`, when the file, or rhizoid,
-    already describes the class with another checksum. Two structs whose
-    members differ only by name are one layout, as when reading: they
-    are written side by side and read back with the first.
+13. **Refuse a class whose base the file has as members.** Writing a
+    struct with a base's members as its own fields is refused when the
+    file, or rhizoid, has them in that base. The reverse is not: when the
+    file already has the members flattened, a struct that models the
+    base is written, and ROOT reads one of the two layouts empty. The
+    error needs its own advice there.
 
 ## Dependencies
 
-15. **Zstandard in pure Rust at ROOT's levels, then no `zstd-c`.** Reading
+14. **Zstandard in pure Rust at ROOT's levels, then no `zstd-c`.** Reading
     is pure Rust (`ruzstd`). Writing is too by default, with `ruzstd` and
     rhizoid's own match finder (`compress/matcher.rs`), but files are 10 to
     25 % larger than ROOT's; the `zstd-c` feature uses the C library to
@@ -83,7 +92,7 @@ second way to do something. What rhizoid supports today is in
     If it comes within a few percent, write with it, and remove `zstd-c`
     and the match finder: one way to write Zstandard, and no C dependency.
     If not, keep the gap documented.
-16. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+15. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.
