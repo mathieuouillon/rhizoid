@@ -345,7 +345,7 @@ fn references_name_their_objects() {
         a.base("TObject").and_then(|b| b.get("fPID")),
         Some(&Value::U16(0))
     );
-    // In the tree, by entry.
+    // In the tree, by entry, through its table of references.
     let tree = file.tree("t").expect("t");
     let column = |name: &str| {
         tree.column::<Value>(name)
@@ -353,10 +353,10 @@ fn references_name_their_objects() {
             .read(..)
             .expect(name)
     };
-    let (strings, last, even) = (column("strings"), column("last"), column("even"));
+    let (last, even) = (column("last"), column("even"));
     let text = |o: Option<&DynObject>| o.and_then(|o| o.str("fString").ok()).map(str::to_owned);
     for e in 0..3_usize {
-        let entry = rhizoid_io::References::from_values([&strings[e]]);
+        let entry = tree.references(e as u64).expect("references");
         let last = last[e].as_object().expect("a TRef");
         assert_eq!(text(entry.get(last)), Some(format!("{e}:{e}")));
         let even = even[e].as_object().expect("a TRefArray");
@@ -367,6 +367,213 @@ fn references_name_their_objects() {
             .collect();
         assert_eq!(found, want, "entry {e}");
     }
+}
+
+/// What the references of each entry of a tree with a table of references
+/// name (`tests/cross/root_tree_references.C`), a line per entry of
+/// `entries`: the names of the objects of `all`'s, then of `to_hit`,
+/// `to_named`, `to_split` and `to_previous`; `-` for none, `?` for an
+/// object of no name.
+fn tree_references(tree: &rhizoid_io::Tree, entries: &[u64]) -> Vec<String> {
+    fn name(o: Option<&DynObject>) -> &str {
+        o.map_or("-", |o| o.str("fName").unwrap_or("?"))
+    }
+    let column = |name: &str| {
+        tree.column::<Value>(name)
+            .expect(name)
+            .read(..)
+            .expect(name)
+    };
+    let refs: Vec<Vec<Value>> = ["to_hit", "to_named", "to_split", "to_previous"]
+        .into_iter()
+        .map(column)
+        .collect();
+    let all = column("all");
+    entries
+        .iter()
+        .map(|&e| {
+            let entry = tree.references(e).expect("references");
+            let at = usize::try_from(e).expect("entry");
+            // The objects of the entry's branches marked referenced: the
+            // hits, `named` and `split`; not the previous entry's `named`.
+            assert_eq!(entry.len(), at + 3, "entry {e}");
+            let mut line = e.to_string();
+            for o in entry.get_all(all[at].as_object().expect("a TRefArray")) {
+                line.push('|');
+                line.push_str(name(o));
+            }
+            for column in &refs {
+                line.push('|');
+                line.push_str(name(entry.get(column[at].as_object().expect("a TRef"))));
+            }
+            line
+        })
+        .collect()
+}
+
+/// References in a tree with a table of references
+/// (`tests/cross/root_tree_references.C`) name the objects of other
+/// branches of their entry: of a split `TClonesArray`, of an unsplit
+/// `TNamed`, of a split `TNamed`, whose `fBits` sub-branch the table
+/// names. A reference to an object of another entry names none. With
+/// `RHIZOID_ROOT`, ROOT finds the same objects through its table. It reads
+/// the entries last first: ROOT keeps the objects of an entry read before
+/// in memory, and a reference to one of them would find in its place the
+/// object read there since. ROOT's table reads only the `fBits`
+/// sub-branch of `split`, which leaves the object unread: ROOT reads that
+/// branch whole before following `to_split`.
+#[test]
+fn references_of_a_tree_entry_name_objects_of_other_branches() {
+    let file = open("root_tree_references");
+    let tree = file.tree("t").expect("t");
+    let lines = tree_references(&tree, &[2, 1, 0]);
+    assert_eq!(
+        lines,
+        [
+            "2|hit 2:0|hit 2:2|named 2|-|hit 2:2|named 2|split 2|-",
+            "1|hit 1:0|named 1|-|hit 1:1|named 1|split 1|-",
+            "0|hit 0:0|named 0|hit 0:0|named 0|split 0|-",
+        ]
+    );
+    let Ok(root) = std::env::var("RHIZOID_ROOT") else {
+        return;
+    };
+    let dir = TempDir::new("tree-refs");
+    let script = dir.path("read_refs.C");
+    std::fs::write(
+        &script,
+        r#"const char *name(TObject *o) { return o ? o->GetName() : "-"; }
+void read_refs(const char *path) {
+   TFile *f = TFile::Open(path);
+   TTree *t = (TTree *)f->Get("t");
+   TRef *to_hit = 0, *to_named = 0, *to_split = 0, *to_previous = 0;
+   TRefArray *all = 0;
+   TNamed *split = 0;
+   t->SetBranchAddress("to_hit", &to_hit);
+   t->SetBranchAddress("to_named", &to_named);
+   t->SetBranchAddress("to_split", &to_split);
+   t->SetBranchAddress("to_previous", &to_previous);
+   t->SetBranchAddress("all", &all);
+   t->SetBranchAddress("split", &split);
+   for (Long64_t e = t->GetEntries() - 1; e >= 0; --e) {
+      // Only the references: ROOT reads the branches they name, the
+      // array's first, one reference at a time.
+      t->GetBranch("to_hit")->GetEntry(e);
+      t->GetBranch("to_named")->GetEntry(e);
+      t->GetBranch("to_split")->GetEntry(e);
+      t->GetBranch("to_previous")->GetEntry(e);
+      t->GetBranch("all")->GetEntry(e);
+      TString line = TString::Format("LINE %lld", e);
+      for (int i = 0; i < all->GetEntriesFast(); ++i) {
+         TObject *o = all->At(i);
+         line += TString::Format("|%s", name(o));
+      }
+      TObject *hit = to_hit->GetObject();
+      line += TString::Format("|%s", name(hit));
+      TObject *named = to_named->GetObject();
+      line += TString::Format("|%s", name(named));
+      t->GetBranch("split")->GetEntry(e);
+      TObject *in_split = to_split->GetObject();
+      line += TString::Format("|%s", name(in_split));
+      TObject *previous = to_previous->GetObject();
+      line += TString::Format("|%s", name(previous));
+      printf("%s\n", line.Data());
+   }
+}
+"#,
+    )
+    .expect("script");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_tree_references.root");
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), data.display()))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let theirs: Vec<&str> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("LINE "))
+        .collect();
+    assert_eq!(theirs, lines, "{stdout}");
+}
+
+/// A tree without a table of references, an entry past the tree's, and a
+/// damaged table are errors that say so; the other entries read.
+#[test]
+fn references_of_a_tree_entry_report_what_is_wrong() {
+    let none = open("uproot_trees").tree("events").expect("events");
+    let e = none.references(u64::MAX).expect_err("no table");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound);
+    assert_eq!(
+        e.to_string(),
+        "the tree has no table of references (a `TBranchRef`, made by `TTree::BranchRef`), \
+         so which branch holds the object a reference names is not recorded: read the branch \
+         that holds the objects, and look them up with `References::from_values` (in key \
+         `events`)"
+    );
+    let tree = open("root_tree_references").tree("t").expect("t");
+    let e = tree.references(3).expect_err("past");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput);
+    assert_eq!(
+        e.to_string(),
+        "entry 3 is past the tree's 3 entries: ask for one below 3 (in key `t`)"
+    );
+    // Entry 0 of the table: one process ID, four unique IDs, the first of
+    // no object, then those of `hits`, `named` and `split` (branches 1, 2
+    // and 6 of the table's list, counted from 1, which holds every branch
+    // filled, sub-branches included: 6 is `split`'s `fBits`). Found by its
+    // bytes: the fixture is written uncompressed.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_tree_references.root");
+    let bytes = std::fs::read(path).expect("read");
+    let entry: Vec<u8> = [-1_i32, 4, 0, 1, 2, 6]
+        .iter()
+        .flat_map(|i| i.to_be_bytes())
+        .collect();
+    let at = bytes
+        .windows(entry.len())
+        .position(|w| w == entry.as_slice())
+        .expect("entry 0 of the table, uncompressed");
+    let patched = |int: usize, value: i32| {
+        let mut out = bytes.clone();
+        out[at + 4 * int..at + 4 * int + 4].copy_from_slice(&value.to_be_bytes());
+        File::from_source(out).expect("open").tree("t").expect("t")
+    };
+    let damaged = |int: usize, value: i32| {
+        let e = patched(int, value).references(0).expect_err("damaged");
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::Malformed);
+        e.to_string()
+    };
+    let says = |why: &str| {
+        format!(
+            "entry 0 of the table of references is damaged: {why}: the file is damaged; the \
+             tree's other branches read: read the branch that holds the objects, and look them \
+             up with `References::from_values` (in column `TRefTable`, in key `t`)"
+        )
+    };
+    assert_eq!(
+        damaged(5, 127),
+        says(
+            "it puts unique ID 3 in branch number 127 (counted from 1), and its list holds 13 branches"
+        )
+    );
+    assert_eq!(
+        damaged(5, -5),
+        says("it puts unique ID 3 in branch number -5, which no branch has")
+    );
+    assert_eq!(
+        damaged(1, 9),
+        says("its process ID 0 holds 9 unique IDs, and it ends after 4")
+    );
+    assert_eq!(damaged(1, 3), says("1 integer follows its end"));
+    assert_eq!(
+        damaged(0, -3),
+        says("it holds 3 process IDs, and ends after 1")
+    );
+    // The other entries read as before.
+    assert_eq!(
+        tree_references(&patched(5, 127), &[2, 1]),
+        tree_references(&tree, &[2, 1])
+    );
 }
 
 /// A file whose header gives its `StreamerInfo` record no bytes has no

@@ -121,3 +121,39 @@ fn referenced_elements_of_split_collections_read() {
         names[5]
     );
 }
+
+/// The tree's table of references names the sub-branch of a split object
+/// that holds its `fBits` (`target.fBits`, `targets`): the objects are read
+/// whole, with their top-level branch. As the macro wrote them, `fRef` of
+/// `holder` refers to `target` (titled "title<e>") in even entries, to the
+/// first of `targets` in odd ones that have items, to none in entry 3.
+#[test]
+fn references_follow_the_table_into_split_objects() {
+    let tree = file().tree("t").expect("tree");
+    let holders = tree
+        .column::<Value>("holder")
+        .expect("holder")
+        .read(..)
+        .expect("holder");
+    assert_eq!(holders.len(), 6);
+    for (e, holder) in (0_u64..).zip(&holders) {
+        let r = holder
+            .as_object()
+            .and_then(|h| h.get("fRef"))
+            .and_then(Value::as_object)
+            .expect("fRef");
+        let refs = tree.references(e).expect("references");
+        let found = refs.get(r).map(|o| {
+            (
+                o.str("fName").expect("a name").to_owned(),
+                o.str("fTitle").expect("a title").to_owned(),
+            )
+        });
+        let want = match e {
+            0 | 2 | 4 => Some(("target".to_owned(), format!("title{e}"))),
+            1 | 5 => Some((format!("n{e}.0"), "t".to_owned())),
+            _ => None,
+        };
+        assert_eq!(found, want, "entry {e}");
+    }
+}

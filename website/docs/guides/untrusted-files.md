@@ -44,6 +44,50 @@ decides how much that is: read in
 [batches](selections-and-batches.md) rather than with `..`, check
 `tree.len()` first, and give the work a time limit if it serves strangers.
 
+## Files a tree names
+
+A branch can keep its baskets in another file (ROOT's `TBranch::SetFile`), which
+the tree names. By default, rhizoid reads only a file named next to the tree's
+file, in its directory or below (`baskets.root`, `sub/baskets.root`). An absolute
+path, a URL, or a name with `..` would let a file make the reader open any file or
+reach any host, so those are refused unless `ReadOptions::basket_files` allows
+where they lead:
+
+```rust
+use rhizoid_io::{BasketFiles, ReadOptions};
+
+let options = ReadOptions::new().basket_files(
+    BasketFiles::new()
+        .directory("/data/run3")                      // and below it
+        .url_prefix("root://eos.example//data/run3"), // and below it
+);
+# let _ = options;
+```
+
+- A relative name is taken from the directory of the tree's file, as ROOT does for
+  a tree opened by an absolute path (for a relative one, ROOT takes it from the
+  current directory). rhizoid does not expand `$VARIABLE` or `~` in the name, as
+  ROOT does: such a name is read as it is written.
+- A path is checked as written, its `.` and `..` resolved, then as the file system
+  resolves it, symbolic links followed. A name next to the tree's file is checked
+  the same way against the tree's directory: a symbolic link there that leads out
+  of it is refused, unless it leads into an allowed directory. Only a regular file
+  is read, not a pipe or a device.
+- A URL is checked once its `.` and `..` segments are resolved, and must continue
+  the prefix at a `/`. A URL with a `%`, `;`, `#`, `\`, a space, or a control or
+  non-ASCII character is refused, as is a `..` above its root: a server may read
+  those as another path. A name next to a tree read by URL is refused for a `%`,
+  `;`, `#`, `\`, `?` or a control character; its spaces and non-ASCII characters
+  are sent escaped (`%20`, `%C3%A9`).
+- The file is opened with the same `ReadOptions`, limits included. A URL is opened
+  as `ReadOptions::open_url` opens one, with the default HTTP and XRootD options
+  (features `http`, `xrootd`), and reads the network. A server under an allowed
+  prefix is trusted with its redirections, which may lead anywhere.
+
+When a file is refused, the error names it, the branch, and the option to change.
+It lists the allowed directories and prefixes, and where a symbolic link leads:
+a service that shows errors to the people who send it files shows them these too.
+
 ## What is checked
 
 - Every length, count and offset against the bytes that are really there, before

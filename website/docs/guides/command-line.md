@@ -9,7 +9,7 @@ cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizo
 ```
 
 Wherever a command takes a `FILE`, it takes a path or a URL (`https://…`,
-`root://…`). `FILE:path` names something inside.
+`root://…`, `dcap://…`). `FILE:path` names something inside.
 
 | Command | Does |
 |---|---|

@@ -48,6 +48,8 @@ jobs:
           RHIZOID_UI=1 cargo test --workspace --all-features
           # XRootD as it is built without TLS: what it then refuses.
           cargo test -p rhizoid-io --features xrootd,async --test xrootd
+          # dcap:// without its feature: refused, naming it.
+          cargo test -p rhizoid-io --features xrootd --test dcap
       - run: cargo doc --workspace --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
@@ -218,10 +220,15 @@ jobs:
           # Without a dictionary ROOT reads the second layout of root_layouts.root
           # wrongly, and at times crashes (tests/layouts.rs compares with ROOT's
           # reading through each layout's dictionary).
-          for f in crates/rhizoid-io/tests/data/*.root; do
+          # By absolute paths: ROOT takes the name of a file a tree keeps baskets
+          # in from the tree's directory only then (from the current one else).
+          for f in "$PWD"/crates/rhizoid-io/tests/data/*.root; do
             case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_odd_objects.root | root_custom_streamers.root | root_holders.root | root_layouts.root) continue ;; esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"
           done
+          # A tree whose branch names its baskets' file with `..`, in a directory
+          # of its own.
+          root -b -q -l "tools/root_smoke.C(\"$PWD/crates/rhizoid-io/tests/data/paths/trees/root_paths.root\")"
 
   msrv:
     runs-on: ubuntu-latest

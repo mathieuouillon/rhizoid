@@ -70,12 +70,13 @@ jobs:
           # Not writing_split and merge, which ci.yml runs: without their
           # dictionaries these versions crash on collections of objects that
           # hold strings or lists, in files of their own too.
-          tests="$tests --test tree_strings --test writing --test any_hist --test loops"
+          tests="$tests --test tree_strings --test writing --test any_hist --test loops --test basket_files"
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
           # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
           echo "Root.Stacktrace: no" >> ~/.rootrc
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
-          for f in crates/rhizoid-io/tests/data/*.root; do
+          # By absolute paths, from which ROOT finds the files trees keep baskets in.
+          for f in "$PWD"/crates/rhizoid-io/tests/data/*.root; do
             # These need their dictionaries: ROOT cannot emulate the
             # std::bitset of root_members.root, nor the classes of an RNTuple, nor
             # those of some collections (root_unread.root's pointers and maps of

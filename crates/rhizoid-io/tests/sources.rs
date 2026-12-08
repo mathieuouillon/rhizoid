@@ -414,8 +414,8 @@ fn a_put_that_is_refused_is_an_error() {
 }
 
 /// URLs of other schemes: `file://` is a local path and `dav://` HTTP, as
-/// ROOT takes them; object stores, dCache's own protocol and ROOT's old
-/// file daemon are refused, saying what to use instead.
+/// ROOT takes them; object stores and ROOT's old file daemon are refused,
+/// saying what to use instead (dCache's schemes: `tests/dcap.rs`).
 #[test]
 fn other_schemes_open_or_say_what_to_use() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_references.root");
@@ -446,7 +446,6 @@ fn other_schemes_open_or_say_what_to_use() {
     for (url, says) in [
         ("gs://bucket/run.root", "rhizoid-object-store"),
         ("s3://bucket/run.root", "rhizoid-object-store"),
-        ("dcap://door.example.org/pnfs/run.root", "root://"),
         ("rootd://host.example.org/run.root", "root://"),
         ("gopher://host.example.org/run.root", "not a URL"),
     ] {

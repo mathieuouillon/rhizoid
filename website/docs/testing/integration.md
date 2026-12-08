@@ -153,7 +153,7 @@ The contract: paths and cycles; misuse and its errors; limits; edge values; repr
 output; handles shared across threads; a `Send + Sync` check of every public type; a
 directory handle of one file refused by another.
 
-### `sources.rs`, `asynchronous.rs`, `xrootd.rs`
+### `sources.rs`, `asynchronous.rs`, `xrootd.rs`, `dcap.rs`
 
 - `sources.rs`: every file through every source, HTTP servers with four behaviours;
   injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
@@ -163,6 +163,10 @@ directory handle of one file refused by another.
 - `xrootd.rs`: a server written for the tests that speaks the protocol: vector reads,
   partial answers, redirections with tokens, logins, waits, asynchronous answers, lost
   connections, refusals.
+- `dcap.rs`: a dCache written for the tests from the protocol, a door and its pools:
+  single and vector reads in blocks, what the client says to the door, lost
+  connections, stalls and pool errors retried, broken answers reported, refused
+  schemes and their messages.
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 
