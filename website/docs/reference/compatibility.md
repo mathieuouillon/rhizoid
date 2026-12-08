@@ -57,8 +57,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | | Status |
 |---|---|
 | Histograms, profiles, graphs, strings | yes |
-| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it |
-| `TF1` not built | functions defined in C++ code, ROOT's shortcuts (`gaus`, `polN`, …: write them out), `NSUM` and `CONV` compositions |
+| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it: ROOT's shortcuts (`gaus`, `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`) expanded and named as ROOT 6.42 does, linear parts (`++`) and convolutions (`CONV(f,g)`) included; built from sampled points alone (`Function1::sampled`), which ROOT interpolates |
+| `TF1` not built | functions defined in C++ code (ROOT needs the code); `NSUM` (ROOT stores integrals of its terms, which only evaluating them gives); shortcuts ROOT expands into a different function, or not at all |
 | Dynamic objects | any class with a known description |
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
 | Trees: numbers, fixed and variable arrays, strings | yes |
@@ -120,5 +120,6 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Updating a remote file in place over XRootD | yes: `io::XrootdSink::update`; not `copy_on_write`; tested against XRootD 6.2.1, not yet EOS; dCache does not let a file be changed |
 | Updating a remote file in place over HTTP(S), WebDAV | no: HTTP has no standard way to write part of a file |
 | dCache's own protocol (`dcap://`), without authentication | with the `dcap` feature; tested against a test server written from the protocol, not yet against a real dCache |
-| dcap with authentication (`gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead |
+| dcap with GSI (`gsidcap://`), with an X.509 proxy | with the `dcap-gsi` feature: the door's line by GSI over TLS, as dCache's GSI door speaks it; no delegation; tested against a test door written from dCache's and libdcap's sources, not yet against a real dCache |
+| dcap with Kerberos or a password (`krbdcap://`, `ssldcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead. Kerberos needs a GSSAPI client, of which there is no maintained one in pure Rust; dCache has no door for `ssldcap://` |
 | ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |

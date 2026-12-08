@@ -253,14 +253,61 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
   Lost connections, timeouts, pool errors and doors that ask to retry are retried
   on a new session, with exponential backoff. A file whose size changed is an
   error.
-- Without authentication only. `File::open_url` refuses `gsidcap://` (GSI),
-  `libdcap`'s other tunnels (`ssldcap://`, `krbdcap://`, `telnetdcap://`),
-  `dcaps://` (which `libdcap` does not have) and `dcache:` paths of a mounted
-  namespace, with an `Unsupported` error that says what to use: plain `dcap://`
-  if the door takes it without authentication, `root://` or `https://`, which
-  dCache serves too.
+- The client tells the door its process id and, on Unix, its user's and group's
+  ids, as `libdcap` does: a door uses them as the owner of what is written, never
+  to authorize.
+- `File::open_url` refuses `libdcap`'s Kerberos and password tunnels
+  (`krbdcap://`, `ssldcap://`, `telnetdcap://`), `dcaps://` (which `libdcap` does
+  not have) and `dcache:` paths of a mounted namespace, with an `Unsupported`
+  error that says what to use: `gsidcap://`, plain `dcap://` if the door takes it
+  without authentication, `root://` or `https://`, which dCache serves too.
+  Kerberos needs a GSSAPI client, of which there is no maintained one in pure
+  Rust; dCache has no door for `ssldcap://`.
 - It is tested against a test server written from the protocol (`libdcap`, and
   dCache's door and pool), not yet against a real dCache.
+
+### With GSI (`gsidcap://`)
+
+With the `dcap-gsi` feature, a door that wants a grid certificate is read over
+`gsidcap://` (port 22128 when the URL names none), with an X.509 proxy, as
+`dccp` reads it:
+
+```rust,no_run
+use rhizoid_io::io::DcapOptions;
+use rhizoid_io::ReadOptions;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+// The proxy in X509_USER_PROXY or /tmp/x509up_u<uid>, the authorities in
+// X509_CERT_DIR or /etc/grid-security/certificates.
+let options = DcapOptions::from_env()?;
+let file = ReadOptions::new()
+    .dcap(options)
+    .open_url("gsidcap://door.example.org/pnfs/example.org/run.root")?;
+# drop(file);
+# Ok(())
+# }
+```
+
+- `DcapOptions::default()` reads nothing of the environment and has no proxy:
+  a `gsidcap://` URL needs `from_env()` or `x509_proxy` and `x509_cert_dir`.
+  `ReadOptions::dcap` gives them to `File::open_url`, and to the files a tree's
+  baskets are in; `DcapSource::with` takes them for a source of its own.
+- The door's line is TLS, as dCache's GSI door speaks it: the proxy's chain is
+  the client's certificate, and every TLS record travels in a text line, as
+  `libdcap`'s GSI tunnel sends it. The proxy is not delegated to the door.
+- The door's certificate must be issued through the authorities of
+  `DcapOptions::x509_cert_dir`, be valid, and name the host of the URL. The
+  checks are those of XRootD's GSI login.
+- The door's certificate must name the host of the URL as written: `libdcap`
+  checks the name the door's address resolves to instead, so a door reached by
+  an alias its certificate does not name is refused here.
+- A door that closes the line after the handshake, before answering, refused
+  the proxy (dCache sends no TLS alert): that is `PermissionDenied`, not
+  retried.
+- The proxy's key must be RSA of 2048 bits or more. The proxy file must be the
+  user's own and readable by no one else.
+- Only the door's line is authenticated: the pool's connection is plain, as with
+  `libdcap`, which is what dCache's pools expect.
 
 ## Writing
 

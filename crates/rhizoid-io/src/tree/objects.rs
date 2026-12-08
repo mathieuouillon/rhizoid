@@ -195,14 +195,18 @@ impl Tree {
         if values {
             let budget = budget_of(self.file.read_budget());
             let mut values = column.into_values(&budget)?;
-            // Objects of a class with two layouts keep the one they were
-            // built with, to be written with it again.
-            if let Ok(set) = self.file.streamer_set()
-                && set.iter().any(|i| set.has_other_layout(i))
-            {
-                let layouts = Layouts::of_branches(&set, core::slice::from_ref(b));
+            // Objects keep the file's descriptions, and those of a class
+            // with two layouts the one they were read with, to be written
+            // with them again.
+            if let Ok(set) = self.file.streamer_set() {
                 for value in &mut values {
-                    layouts.keep(value, &set);
+                    super::keep_source(value, &set);
+                }
+                if set.iter().any(|i| set.has_other_layout(i)) {
+                    let layouts = Layouts::of_branches(&set, core::slice::from_ref(b));
+                    for value in &mut values {
+                        layouts.keep(value, &set);
+                    }
                 }
             }
             return Ok(Column::Objects(values));
@@ -454,7 +458,9 @@ impl Tree {
             if entry.iter().any(|left| !left.is_empty()) {
                 return Err(malformed("objects no index points to"));
             }
-            out.push(Value::List(list));
+            let mut value = Value::List(list);
+            super::keep_source(&mut value, &set);
+            out.push(value);
         }
         Ok(Column::Objects(out))
     }
