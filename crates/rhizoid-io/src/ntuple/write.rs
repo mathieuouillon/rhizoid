@@ -551,7 +551,13 @@ pub(crate) fn shifted_page(kind: u16, raw: &[u8], n: usize, shift: u64) -> Resul
             .ok_or_else(|| Error::limit_exceeded("an entry number past 2^64"))?;
         le.extend_from_slice(&v.to_le_bytes());
     }
-    Ok(Some(encode_page(kind, 8, &le)))
+    // `encode_page` splits every column of eight bytes: it is of the
+    // column types this writer writes, which `UInt64` is not.
+    Ok(Some(if kind == kind::UINT64 {
+        le
+    } else {
+        encode_page(kind, 8, &le)
+    }))
 }
 
 /// The byte-plane split: byte `b` of element `i` goes to `b·n + i`. A plane
@@ -1393,6 +1399,35 @@ impl<R: Row> Drop for RNTupleWriter<'_, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Entry numbers moved by a merge read back moved, split or not; those
+    /// moved past 2^64 are refused, and other column types are not moved.
+    #[test]
+    fn entry_numbers_are_moved() {
+        let le: Vec<u8> = [1_u64, 2, 300]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        for (kind, page) in [
+            (kind::UINT64, le.clone()),
+            (kind::SPLIT_UINT64, encode_page(kind::SPLIT_UINT64, 8, &le)),
+        ] {
+            let moved = shifted_page(kind, &page, 3, 10)
+                .expect("moved")
+                .expect("u64");
+            let read = decode(kind, 64, None, &moved, 3).expect("decode");
+            assert_eq!(read, Decoded::Values(Scalars::U64(vec![11, 12, 310])));
+            let e = shifted_page(kind, &page, 3, u64::MAX).expect_err("past 2^64");
+            assert_eq!(
+                (e.kind(), e.to_string()),
+                (
+                    crate::ErrorKind::LimitExceeded,
+                    "an entry number past 2^64".to_owned()
+                )
+            );
+        }
+        assert_eq!(shifted_page(kind::INT64, &le, 3, 10).expect("int64"), None);
+    }
 
     /// A footer whose attribute sets cannot be read, of a locator of an
     /// unknown type, still gives its cluster groups; why, it keeps.

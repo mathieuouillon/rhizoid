@@ -107,15 +107,17 @@ impl MergeOptions {
 /// have is refused, unless it is the same in all of them
 /// ([`MergeOptions::repeated`] says otherwise). Returns the length of `to`.
 ///
-/// Nothing is decompressed but the objects that list baskets and pages, so
-/// this is fast, and what is stored keeps its bytes. Only the last cycle of a
+/// Nothing is decompressed but the objects that list baskets and pages, and
+/// the `_rangeStart` pages of attribute sets, so this is fast, and what is
+/// stored keeps its bytes. Only the last cycle of a
 /// name is merged. A tree's index is left out.
 ///
 /// An `RNTuple`'s attribute sets are merged as ROOT's `RNTupleMerger`
 /// (`hadd`) merges them: one set of each name, in the order they come, its
 /// entries those of the files in order, each `_rangeStart` moved by the
 /// entries of the files before its own. Those pages are written again; the
-/// others are copied.
+/// others are copied. A set that a file lacks still counts that file's
+/// entries, which ROOT 6.42 does not.
 ///
 /// ```
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-merge-{}", std::process::id()));
@@ -139,13 +141,15 @@ impl MergeOptions {
 /// # Errors
 ///
 /// `InvalidInput` for no file, if `to` is one of them, and for trees,
-/// `RNTuple`s or attribute sets of one name whose branches or fields differ
-/// (ROOT merges such attribute sets into one of all their fields); `AlreadyExists` for an object
+/// `RNTuple`s or attribute sets of one name whose branches or fields
+/// differ (ROOT merges such attribute sets into one of all their fields); `AlreadyExists` for an object
 /// that several files have; `ClassMismatch` for a name that stands for
 /// different things; `Unsupported` for what [`compact`](super::compact)
 /// refuses, a tree that keeps baskets in itself, an `RNTuple` whose schema
-/// was extended, and classes that the files describe differently under one
-/// version. On an error `to` is as it was.
+/// was extended, an attribute set whose `_rangeStart` is not one column of
+/// 64-bit integers, and classes that the files describe differently under
+/// one version; `UnsupportedVersion` for an attribute set of a schema
+/// version other than 1.x. On an error `to` is as it was.
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,
@@ -512,7 +516,7 @@ impl Merge {
             sets.push(format::AttributeSet {
                 version: set.version,
                 anchor_len: u32::try_from(anchor.len())
-                    .map_err(|_| Error::malformed("an anchor of 4 GiB"))?,
+                    .map_err(|_| Error::limit_exceeded("an attribute anchor of 4 GiB or more"))?,
                 locator: format::Locator::new(offset, nbytes),
                 name: set.name,
             });
@@ -569,7 +573,8 @@ fn append_clusters(
             }
             if let Some((column, kind, by)) = shift {
                 let pages = cluster.columns.get(column).map(|c| c.pages.as_slice());
-                for page in pages.unwrap_or_default() {
+                // A page of no entries is nowhere, as in a copy.
+                for page in pages.unwrap_or_default().iter().filter(|p| p.elements > 0) {
                     let (offset, nbytes) = shifted_page(out, mover, at, (page, kind), by)?;
                     page.locator.rewrite(&mut list, offset, nbytes)?;
                 }
@@ -642,7 +647,7 @@ fn attribute_set(
         return Err(Error::new(
             crate::ErrorKind::UnsupportedVersion,
             format!(
-                "an attribute set of schema version {}.{} (this version merges 1.x)",
+                "an attribute set of schema version {}.{}: rhizoid merges 1.x only",
                 set.version.0, set.version.1
             ),
         ));
@@ -1055,7 +1060,250 @@ pub(crate) fn twice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
     use crate::tree::stored::items;
+
+    /// The fixture of an `RNTuple` with an attribute set, "runs".
+    fn attributes_fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_attributes.root")
+    }
+
+    /// The fixture's bytes with the footer of `nt` linking to the attribute
+    /// sets `edit` makes of its own (and of where `nt`'s anchor object is,
+    /// and its size), then `then` done to that footer: the new footer at
+    /// the end of the file, uncompressed. Written to `to`.
+    fn with_sets(
+        to: &Path,
+        edit: impl Fn(&[format::AttributeSet], (u64, u64)) -> Vec<format::AttributeSet>,
+        then: impl Fn(&mut Vec<u8>, u64),
+    ) {
+        let path = attributes_fixture();
+        let file = File::open(&path).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let mut object = file.read_object(key, "nt").expect("anchor");
+        assert_eq!(
+            key.nbytes - u32::from(key.key_len),
+            key.obj_len,
+            "stored as it is"
+        );
+        let at = key.seek_key.get() + u64::from(key.key_len);
+        let anchor = format::Anchor::decode(&object).expect("anchor");
+        let mover = Mover::new(&file).expect("mover");
+        let header = mover
+            .envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)
+            .expect("header");
+        let (_, checksum) = format::envelope(&header, format::HEADER).expect("header");
+        let footer = mover
+            .envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)
+            .expect("footer");
+        let footer = format::Footer::decode(&footer, checksum).expect("footer");
+        let sets = edit(&footer.attribute_sets, (at, object.len() as u64));
+        let mut new =
+            crate::ntuple::write::footer(checksum, &footer.groups, &sets).expect("footer");
+        then(&mut new, checksum);
+        let mut bytes = std::fs::read(&path).expect("read");
+        let len = new.len() as u64;
+        let written = EnvelopeRecord {
+            offset: bytes.len() as u64,
+            nbytes: len,
+            len,
+        };
+        bytes.extend_from_slice(&new);
+        rewrite_anchor(&mut object, anchor.seek_header, written).expect("anchor");
+        let at = usize::try_from(at).expect("small");
+        bytes[at..at + object.len()].copy_from_slice(&object);
+        std::fs::write(to, bytes).expect("write");
+    }
+
+    /// The header of `nt` in the file at `path`.
+    fn header_of(path: &Path) -> Vec<u8> {
+        let file = File::open(path).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let object = file.read_object(key, "nt").expect("anchor");
+        let mut mover = Mover::new(&file).expect("mover");
+        Opened::new(&mut mover, object, None).expect("nt").header
+    }
+
+    /// An attribute set's `_rangeStart` is a field of one column of 64-bit
+    /// unsigned integers; another is refused, saying so.
+    #[test]
+    fn range_starts_are_columns_of_64_bit_integers() {
+        let e = range_start(&header_of(&attributes_fixture())).expect_err("none");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Malformed,
+                "an attribute set without `_rangeStart`".to_owned()
+            )
+        );
+        let path =
+            std::env::temp_dir().join(format!("rhizoid-range-start-{}.root", std::process::id()));
+        crate::create(&path, |f| {
+            f.put_rntuple(
+                "nt",
+                [("_rangeStart", crate::columnar::Column::from(vec![1_i64]))],
+            )
+        })
+        .expect("write");
+        let e = range_start(&header_of(&path)).expect_err("signed");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Unsupported,
+                "an attribute set whose `_rangeStart` is not one column of 64-bit integers"
+                    .to_owned()
+            )
+        );
+        crate::create(&path, |f| {
+            f.put_rntuple(
+                "nt",
+                [("_rangeStart", crate::columnar::Column::from(vec![1_u64]))],
+            )
+        })
+        .expect("write");
+        assert_eq!(
+            range_start(&header_of(&path)).expect("u64"),
+            (0, kind::SPLIT_UINT64)
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The fixture's attribute set "runs", as its footer links to it.
+    fn with_runs() -> format::AttributeSet {
+        let file = File::open(attributes_fixture()).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let object = file.read_object(key, "nt").expect("anchor");
+        let anchor = format::Anchor::decode(&object).expect("anchor");
+        let mover = Mover::new(&file).expect("mover");
+        let header = mover
+            .envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)
+            .expect("header");
+        let (_, checksum) = format::envelope(&header, format::HEADER).expect("header");
+        let footer = mover
+            .envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)
+            .expect("footer");
+        let footer = format::Footer::decode(&footer, checksum).expect("footer");
+        footer.attribute_sets.into_iter().next().expect("runs")
+    }
+
+    /// The message of the error `merge` and `compact` give for the file
+    /// at `from`, if `kind`.
+    fn refusals(from: &Path, kind: ErrorKind) -> (String, String) {
+        let to = from.with_extension("out.root");
+        let merged = merge([from], &to).expect_err("merge");
+        let compacted = crate::compact(from, &to).expect_err("compact");
+        assert_eq!(
+            (merged.kind(), compacted.kind()),
+            (kind, kind),
+            "{merged} / {compacted}"
+        );
+        (merged.to_string(), compacted.to_string())
+    }
+
+    /// Attribute sets that cannot be merged or copied are refused, each
+    /// saying why: two of one name, of a schema version not known, one
+    /// with sets of its own (here, `nt` itself), one whose anchor is not a
+    /// key's object, and a list that cannot be read.
+    #[test]
+    fn attribute_sets_that_cannot_be_carried_are_refused() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-merge-sets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let from = dir.join("sets.root");
+        let in_file = format!("in file `{}`", from.display());
+        let none = |_: &mut Vec<u8>, _| {};
+
+        with_sets(&from, |sets, _| [sets, sets].concat(), none);
+        let e = merge([&from], dir.join("out.root")).expect_err("two");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            format!("two attribute sets of this name (in key `nt/runs`, {in_file})")
+        );
+
+        with_sets(
+            &from,
+            |sets, _| {
+                sets.iter()
+                    .map(|s| format::AttributeSet {
+                        version: (2, 0),
+                        ..s.clone()
+                    })
+                    .collect()
+            },
+            none,
+        );
+        let e = merge([&from], dir.join("out.root")).expect_err("version");
+        assert_eq!(e.kind(), ErrorKind::UnsupportedVersion);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "an attribute set of schema version 2.0: rhizoid merges 1.x only \
+                 (in key `nt/runs`, {in_file})"
+            )
+        );
+
+        let itself = |sets: &[format::AttributeSet], (at, len): (u64, u64)| {
+            let set = sets.first().expect("runs");
+            vec![format::AttributeSet {
+                anchor_len: u32::try_from(len).expect("small"),
+                locator: format::Locator::new(at, len),
+                ..set.clone()
+            }]
+        };
+        with_sets(&from, itself, none);
+        let (merged, compacted) = refusals(&from, ErrorKind::Malformed);
+        let want = format!("an attribute set with attribute sets (in key `nt/runs`, {in_file})");
+        assert_eq!(
+            (merged.as_str(), compacted.as_str()),
+            (want.as_str(), want.as_str())
+        );
+
+        let shifted = |sets: &[format::AttributeSet], _| {
+            let set = sets.first().expect("runs");
+            let locator = format::Locator::new(set.locator.offset + 1, set.locator.nbytes - 1);
+            vec![format::AttributeSet {
+                locator,
+                ..set.clone()
+            }]
+        };
+        with_sets(&from, shifted, none);
+        let e = crate::compact(&from, dir.join("out.root")).expect_err("not a key");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        let runs = with_runs();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "an attribute anchor of {} bytes at {} that is not the object of a key \
+                 (in key `nt/runs`, {in_file})",
+                runs.locator.nbytes - 1,
+                runs.locator.offset + 1
+            )
+        );
+
+        // A locator of a type of ROOT's object stores, which a file does
+        // not have.
+        let unknown = |footer: &mut Vec<u8>, checksum| {
+            let read = format::Footer::decode(footer, checksum).expect("footer");
+            let at = read.attribute_sets.first().expect("runs").locator.at;
+            let kind_2 = -((2_i32 << 24) | 0xC);
+            footer[at..at + 4].copy_from_slice(&kind_2.to_le_bytes());
+            format::reseal(footer).expect("reseal");
+        };
+        with_sets(&from, |sets, _| sets.to_vec(), unknown);
+        let (merged, compacted) = refusals(&from, ErrorKind::Unsupported);
+        let want = format!(
+            "an RNTuple whose attribute sets cannot be read: \
+             RNTuple locator type 2 (object stores, …) (in key `nt`, {in_file})"
+        );
+        assert_eq!(
+            (merged.as_str(), compacted.as_str()),
+            (want.as_str(), want.as_str())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// Lists `levels` deep, each inside the one before, the innermost,
     /// with `baskets`, a branch's part with baskets (of none).

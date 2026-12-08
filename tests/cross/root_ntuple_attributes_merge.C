@@ -2,7 +2,7 @@
 // `root_ntuple_attributes.root` (`root_ntuple_attributes.C`), whose `nt`
 // has an `int x` and an attribute set "runs" of a `std::string tag` and an
 // `int run`. The fixtures of `attribute_sets_are_merged` and
-// `attribute_sets_of_other_fields_are_refused` in `tests/merge.rs`.
+// `attribute_sets_of_other_fields_are_refused` in `tests/rntuple.rs`.
 //
 // `two`: `nt` of 4 entries, x 10 to 13; "runs" gives "third" and 3 to
 // entries 0 to 3; a second set, "calib", of a `float scale`, gives 0.5 to

@@ -79,7 +79,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
 | RNTuples: `std::atomic`, `std::bitset`, `std::unique_ptr` | no |
 | RNTuples: floats in fewer bits (half precision, truncated, quantized) | yes: `RNTupleOptions::float_precision` |
-| RNTuples: attribute sets | no, not from scratch (ROOT's API for them is a prototype); `compact` and `copy_from` copy them, `merge` makes one set of each name as `hadd` does (sets of other fields are refused), an update keeps them and does not extend an RNTuple that has some |
+| RNTuples: attribute sets | not from scratch (ROOT's writing API for them is a prototype). `compact` and `copy_from` copy them. `merge` makes one set of each name, as `hadd` does; sets of other fields are refused, and a set that a file lacks still counts that file's entries, which ROOT 6.42 does not. An update keeps them, and does not extend an RNTuple that has some |
 | RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `merge` and `compact` refuse them |
 | Updates: objects, directories, trees, RNTuples | yes, of files of ROOT and uproot too |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |

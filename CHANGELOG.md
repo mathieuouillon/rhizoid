@@ -375,7 +375,7 @@ Writing:
   first. Each is written once, itself.
 - Extending an `RNTuple` with attribute sets dropped them, and an update
   could write over their blobs. An update keeps them, and refuses to extend
-  it; `merge` and `compact` refuse it, as they did.
+  it.
 - An update kept only the first key of an `RNTuple` blob in several, and
   could write over the others. It keeps them all. `compact` and `merge`
   copied such a blob as if it were one key; they refuse it, as `merge` does

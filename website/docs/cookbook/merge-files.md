@@ -40,7 +40,8 @@ From a shell: `rhizoid merge all.root job*.root`.
 - An `RNTuple`'s attribute sets are merged as ROOT's `hadd` merges them: one set of each
   name, whose ranges are moved by the entries of the files before. Sets of one name must
   have the same fields (`InvalidInput`); `hadd` would merge them into one of all their
-  fields.
+  fields. A set that a file lacks still counts that file's entries, which ROOT 6.42's
+  `hadd` does not.
 - A class that two files have at the same version must be described alike in both
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
