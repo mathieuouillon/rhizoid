@@ -42,6 +42,16 @@ From a shell: `rhizoid merge all.root job*.root`.
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
   written then.
 - A tree's index is left out, as it is of the entries of one file.
+- The merged file holds all its data, as ROOT's `hadd` writes it: baskets that a
+  branch keeps in another file (`TBranch::SetFile`) are copied into it, the other file
+  read as `MergeOptions::read` allows
+  ([files a tree names](../guides/untrusted-files.md#files-a-tree-names)); baskets that
+  a tree's object keeps (`AutoSave`, a tree filled in memory) become baskets of their
+  own; an `RNTuple`'s blobs are in keys of ROOT's default size. Trees of Geant4's
+  g4tools merge too, and keep their layout.
+- A tree with a branch of references (`TBranchRef`), a branch with fewer entries than
+  its tree, and an `RNTuple` with attribute sets or an extended schema are refused
+  (`Unsupported`).
 - To read several files as one without writing them, use a
   [chain](../guides/reading-trees.md#chains).
 

@@ -83,6 +83,9 @@ let options = ReadOptions::new().basket_files(
   as `ReadOptions::open_url` opens one, with the default HTTP and XRootD options
   (features `http`, `xrootd`), and reads the network. A server under an allowed
   prefix is trusted with its redirections, which may lead anywhere.
+- `merge` and `compact` copy those baskets into the file they write, and read the
+  other file the same way: `MergeOptions::read` and `CompactOptions::read` take
+  the `ReadOptions`.
 
 When a file is refused, the error names it, the branch, and the option to change.
 It lists the allowed directories and prefixes, and where a symbolic link leads:

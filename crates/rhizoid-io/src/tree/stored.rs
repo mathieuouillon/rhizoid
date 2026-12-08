@@ -183,16 +183,24 @@ pub(crate) fn check_whole(branch: &DynObject, entries: i64) -> Result<Vec<Stored
         )));
     }
     let baskets = stored_baskets(branch)?;
+    check_entries(branch, !baskets.is_empty(), entries)?;
+    Ok(baskets)
+}
+
+/// Checks that a branch, which has baskets or none, has as many entries as
+/// its tree.
+pub(crate) fn check_entries(branch: &DynObject, has_baskets: bool, entries: i64) -> Result<()> {
     // A branch that only holds others may say what it will of entries.
     let holds = objects(branch, "fBranches").next().is_some();
     let counted = branch.get("fEntries").and_then(whole);
-    if (!baskets.is_empty() || !holds) && counted != Some(entries) {
+    if (has_baskets || !holds) && counted != Some(entries) {
         return Err(Error::unsupported(format!(
-            "branch `{name}` has {} entries of the tree's {entries}",
+            "branch `{}` has {} entries of the tree's {entries}",
+            text(branch, "fName"),
             int(branch, "fEntries")
         )));
     }
-    Ok(baskets)
+    Ok(())
 }
 
 /// The same, of a branch and those in it.

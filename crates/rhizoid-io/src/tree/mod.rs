@@ -21,7 +21,7 @@
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
 
-mod basket;
+pub(crate) mod basket;
 mod lists;
 mod objects;
 mod ref_table;
@@ -251,14 +251,14 @@ impl fmt::Debug for Tree {
 
 /// Where a basket is, and which entries it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct BasketRef {
-    loc: Loc,
-    entries: Range<u64>,
+pub(crate) struct BasketRef {
+    pub(crate) loc: Loc,
+    pub(crate) entries: Range<u64>,
 }
 
 /// Where a basket's bytes are.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Loc {
+pub(crate) enum Loc {
     /// A record of its own.
     Disk { seek: FileOffset, bytes: u32 },
     /// Inside the tree object, already decoded (`fBaskets`).
@@ -3286,7 +3286,7 @@ fn empty_first(column: Column, n: usize) -> Result<Column> {
 
 /// The baskets of a branch of so many entries: those on disk, then those
 /// the tree object holds.
-fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
+pub(crate) fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef>> {
     let (bytes, starts, seeks) = (
         i64_array(obj, "fBasketBytes")?,
         i64_array(obj, "fBasketEntry")?,
@@ -4031,6 +4031,8 @@ mod tests {
             uncompressed: data.len(),
             key_len: 0,
             displacements: None,
+            key: None,
+            io_bits: None,
         };
         for with_offsets in [false, true] {
             if with_offsets {
@@ -4224,6 +4226,8 @@ mod tests {
             uncompressed: 10,
             key_len: 0,
             displacements: None,
+            key: None,
+            io_bits: None,
         };
         let mut cx = bare_cx();
         let codec = Codec::Elements {
@@ -4262,6 +4266,8 @@ mod tests {
             uncompressed: 0,
             key_len: 0,
             displacements: None,
+            key: None,
+            io_bits: None,
         }
     }
 
@@ -4336,6 +4342,8 @@ mod tests {
                 uncompressed: 3 * size,
                 key_len: 0,
                 displacements: None,
+                key: None,
+                io_bits: None,
             };
             let (mut offsets, mut values) = (vec![0], None);
             push_jagged(&basket, 0..3, 0, scalar, 1, &mut offsets, &mut values).expect("decode");
@@ -4386,6 +4394,8 @@ mod tests {
                 uncompressed: data.len(),
                 key_len: 0,
                 displacements: None,
+                key: None,
+                io_bits: None,
             };
             let codec = Codec::Members {
                 class: class.to_owned(),

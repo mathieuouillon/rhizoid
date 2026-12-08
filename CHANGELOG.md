@@ -47,6 +47,29 @@ All notable changes, per release.
 
 ### Added
 
+- **`merge` and `compact` take what ROOT's `hadd` merges**, where they
+  refused it:
+  - a branch's baskets in another file (`TBranch::SetFile`) are copied
+    into the new file, as they are stored, and the branch no longer names
+    the other file. That file is read as the `ReadOptions` allow:
+    the new `MergeOptions::read` and `CompactOptions::read` take them
+    (`compact` is `CompactOptions::new().compact`);
+  - `merge` writes the baskets a tree's object keeps (saved by `AutoSave`,
+    or a tree filled in memory) as baskets of their own, under the key ROOT
+    kept them with; `compact` keeps them in the object, as before, unless
+    the tree also keeps baskets in another file;
+  - `RNTuple` blobs in several keys are read whole and written again:
+    `compact` in as many keys, `merge` in keys of ROOT's default size
+    (1 GiB), as `hadd` writes them. `RNTuple`s of keys of other sizes
+    merge;
+  - trees of Geant4's g4tools (ROOT 3's layout: counts as doubles, basket
+    places in 32 bits) merge and compact, and keep their layout.
+
+  ROOT reads every merged and compacted fixture with the values it reads
+  in the originals. Still refused: a tree with a `TBranchRef`, a branch
+  with fewer entries than its tree, an `RNTuple` with attribute sets or an
+  extended schema.
+
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
   proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
