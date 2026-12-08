@@ -64,9 +64,6 @@ second way to do something. What rhizoid supports today is in
    is written in RNTuples with no class version or checksum: rhizoid has
    no ROOT name for these types yet.
 
-## Writing: safety
-
-
 ## Dependencies
 
 9. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
