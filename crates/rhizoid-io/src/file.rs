@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
-use crate::basket_files::{BasketFiles, Target, is_url, lexically_resolved, locate};
 use crate::compress;
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment, decode_free_list, decode_key_list};
@@ -19,6 +18,7 @@ use crate::core::key::KeyHeader;
 use crate::core::names::instead;
 use crate::core::walk::{Step, walk};
 use crate::ntuple::RNTuple;
+use crate::other_files::{OtherFiles, Target, is_url, lexically_resolved, locate};
 use crate::streamer::{
     self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
 };
@@ -115,7 +115,7 @@ pub struct ReadOptions {
     decoders: Arc<streamer::Decoders>,
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
     xrootd: Option<crate::io::XrootdOptions>,
-    basket_files: BasketFiles,
+    other_files: OtherFiles,
 }
 
 impl ReadOptions {
@@ -181,7 +181,7 @@ impl ReadOptions {
         // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
         // and `file://C:/p`.
         if let Some(rest) = url.strip_prefix("file:") {
-            return self.open(crate::basket_files::file_url_path(url, rest)?);
+            return self.open(crate::other_files::file_url_path(url, rest)?);
         }
         let scheme = url
             .split_once("://")
@@ -291,7 +291,7 @@ impl ReadOptions {
     /// before the built-in decoders and the file's class descriptions: for
     /// classes whose hand-written streamers the file does not describe (see
     /// [`Decoders`](crate::streamer::Decoders)). The files a tree's
-    /// baskets are in are read with them too.
+    /// baskets and friends are in are read with them too.
     #[must_use]
     pub fn decoders(mut self, decoders: impl Into<Arc<streamer::Decoders>>) -> Self {
         self.decoders = decoders.into();
@@ -301,8 +301,8 @@ impl ReadOptions {
     /// How `root://` URLs are opened (feature `xrootd`): retries, timeouts
     /// and credentials, such as
     /// [`XrootdOptions::from_env`](crate::io::XrootdOptions::from_env)
-    /// finds. The files a tree's baskets are in are opened with them too.
-    /// The default is [`XrootdOptions::default`](crate::io::XrootdOptions).
+    /// finds. The files a tree's baskets and friends are in are opened with
+    /// them too. The default is [`XrootdOptions::default`](crate::io::XrootdOptions).
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
     #[must_use]
     pub fn xrootd(mut self, options: crate::io::XrootdOptions) -> Self {
@@ -310,14 +310,14 @@ impl ReadOptions {
         self
     }
 
-    /// Reads the baskets a tree keeps in another file named by an absolute
-    /// path, a URL or a name with `..`, when that file is in one of the
-    /// places `places` allows; the default allows none, and reads only the
-    /// files named next to the tree's. See [`BasketFiles`]. The files a
-    /// tree's baskets are in are opened with these options too.
+    /// Reads the other files a tree names (of its baskets, or of its
+    /// friends) by an absolute path, a URL or a name with `..`, when that
+    /// file is in one of the places `places` allows; the default allows
+    /// none, and reads only the files named next to the tree's. See
+    /// [`OtherFiles`]. Those files are opened with these options too.
     #[must_use]
-    pub fn basket_files(mut self, places: BasketFiles) -> Self {
-        self.basket_files = places;
+    pub fn other_files(mut self, places: OtherFiles) -> Self {
+        self.other_files = places;
         self
     }
 }
@@ -641,13 +641,13 @@ impl File {
         self
     }
 
-    /// The file `name` that a branch of a tree of this file keeps its
-    /// baskets in, opened with this file's options, where the options'
-    /// [`BasketFiles`] allow (see there).
+    /// The file `name` that a tree of this file names (of a branch's
+    /// baskets, or of a friend), opened with this file's options, where the
+    /// options' [`OtherFiles`] allow (see there).
     pub(crate) fn beside(&self, name: &str) -> Result<File> {
         let here = self.inner.location.get().map(String::as_str);
         let options = self.inner.options.clone();
-        match locate(&options.basket_files, here, name)? {
+        match locate(&options.other_files, here, name)? {
             Target::Local(file, path) => {
                 let file = File::from_arc(Arc::new(file), options)
                     .map_err(|e| e.with_context(Context::file(&path)))?;
@@ -1663,7 +1663,7 @@ mod tests {
     ))]
     #[test]
     fn percent_escapes_decode_in_file_urls() {
-        use crate::basket_files::percent_decoded;
+        use crate::other_files::percent_decoded;
         for (path, decoded) in [
             ("/data/run.root", "/data/run.root"),
             ("/my%20data/run%201.root", "/my data/run 1.root"),

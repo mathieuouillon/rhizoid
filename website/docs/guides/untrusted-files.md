@@ -47,17 +47,18 @@ decides how much that is: read in
 ## Files a tree names
 
 A branch can keep its baskets in another file (ROOT's `TBranch::SetFile`), which
-the tree names. By default, rhizoid reads only a file named next to the tree's
+the tree names; so can a friend tree (`TTree::AddFriend`), whose file
+`Tree::references` opens. By default, rhizoid reads only a file named next to the tree's
 file, in its directory or below (`baskets.root`, `sub/baskets.root`). An absolute
 path, a URL, or a name with `..` would let a file make the reader open any file or
-reach any host, so those are refused unless `ReadOptions::basket_files` allows
+reach any host, so those are refused unless `ReadOptions::other_files` allows
 where they lead:
 
 ```rust
-use rhizoid_io::{BasketFiles, ReadOptions};
+use rhizoid_io::{OtherFiles, ReadOptions};
 
-let options = ReadOptions::new().basket_files(
-    BasketFiles::new()
+let options = ReadOptions::new().other_files(
+    OtherFiles::new()
         .directory("/data/run3")                      // and below it
         .url_prefix("root://eos.example//data/run3"), // and below it
 );
@@ -66,7 +67,7 @@ let options = ReadOptions::new().basket_files(
 
 - A relative name is taken from the directory of the tree's file, as ROOT does for
   a tree opened by an absolute path (for a relative one, ROOT takes it from the
-  current directory). rhizoid does not expand `$VARIABLE` or `~` in the name, as
+  current directory; a friend's, always from the current directory). rhizoid does not expand `$VARIABLE` or `~` in the name, as
   ROOT does: such a name is read as it is written.
 - A path is checked as written, its `.` and `..` resolved, then as the file system
   resolves it, symbolic links followed. A name next to the tree's file is checked

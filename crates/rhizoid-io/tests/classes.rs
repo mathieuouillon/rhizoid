@@ -576,6 +576,229 @@ fn references_of_a_tree_entry_report_what_is_wrong() {
     );
 }
 
+/// The fixture of references through friend trees
+/// (`tests/cross/root_friend_references.C`): tree `t` of this file, whose
+/// friends are `same` there and `hits` in `root_friend_references_friend.root`.
+fn friend_references() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_friend_references.root")
+}
+
+/// What the references of each entry of `t` (`tests/cross/root_friend_references.C`)
+/// name, a line per entry of `entries`: the names of the objects of `all`'s,
+/// then of `to_hit`, `to_same` and `to_own`; `-` for none.
+fn friend_reference_lines(tree: &rhizoid_io::Tree, entries: &[u64]) -> Vec<String> {
+    fn name(o: Option<&DynObject>) -> &str {
+        o.map_or("-", |o| o.str("fName").unwrap_or("?"))
+    }
+    let column = |name: &str| {
+        tree.column::<Value>(name)
+            .expect(name)
+            .read(..)
+            .expect(name)
+    };
+    let refs: Vec<Vec<Value>> = ["to_hit", "to_same", "to_own"]
+        .into_iter()
+        .map(column)
+        .collect();
+    let all = column("all");
+    entries
+        .iter()
+        .map(|&e| {
+            let entry = tree.references(e).expect("references");
+            let at = usize::try_from(e).expect("entry");
+            // The hits of the entry, in `hits`; `same`; `own`.
+            assert_eq!(entry.len(), at + 3, "entry {e}");
+            let mut line = e.to_string();
+            for o in entry.get_all(all[at].as_object().expect("a TRefArray")) {
+                line.push('|');
+                line.push_str(name(o));
+            }
+            for column in &refs {
+                line.push('|');
+                line.push_str(name(entry.get(column[at].as_object().expect("a TRef"))));
+            }
+            line
+        })
+        .collect()
+}
+
+/// References in a tree name objects of its friends, through the friends'
+/// tables of references: of a split `TClonesArray` in a friend in another
+/// file (aliased `h`), of an unsplit `TNamed` in a friend in the same
+/// file, and of the tree itself. With `RHIZOID_ROOT`, ROOT finds the same
+/// objects. ROOT searches the table it read last, which reading a friend's
+/// branch makes the friend's: the macro reads the reference's branch again
+/// before following each, which makes it the tree's again, as rhizoid
+/// always searches. ROOT takes the friend's file name from the current
+/// directory: the macro runs in the fixture's.
+#[test]
+fn references_of_a_tree_entry_name_objects_of_its_friends() {
+    let file = File::open(friend_references()).expect("open");
+    let tree = file.tree("t").expect("t");
+    let friends: Vec<(&str, &str, Option<&str>)> = tree
+        .friends()
+        .iter()
+        .map(|f| (f.name(), f.tree(), f.file()))
+        .collect();
+    assert_eq!(
+        friends,
+        [
+            ("h", "hits", Some("root_friend_references_friend.root")),
+            ("same", "same", None)
+        ]
+    );
+    let lines = friend_reference_lines(&tree, &[2, 1, 0]);
+    assert_eq!(
+        lines,
+        [
+            "2|hit 2:0|hit 2:2|same 2|own 2|hit 2:2|same 2|own 2",
+            "1|hit 1:0|same 1|own 1|hit 1:1|same 1|own 1",
+            "0|hit 0:0|same 0|own 0|hit 0:0|same 0|own 0",
+        ]
+    );
+    // The friends opened once serve every entry, and the tree's clones.
+    assert_eq!(friend_reference_lines(&tree.clone(), &[1]), lines[1..2]);
+    let Ok(root) = std::env::var("RHIZOID_ROOT") else {
+        return;
+    };
+    let dir = TempDir::new("friend-refs");
+    let script = dir.path("read_friend_refs.C");
+    std::fs::write(
+        &script,
+        r#"const char *name(TObject *o) { return o ? o->GetName() : "-"; }
+void read_friend_refs(const char *path) {
+   TFile *f = TFile::Open(path);
+   TTree *t = (TTree *)f->Get("t");
+   TRef *to_hit = 0, *to_same = 0, *to_own = 0;
+   TRefArray *all = 0;
+   t->SetBranchAddress("to_hit", &to_hit);
+   t->SetBranchAddress("to_same", &to_same);
+   t->SetBranchAddress("to_own", &to_own);
+   t->SetBranchAddress("all", &all);
+   for (Long64_t e = t->GetEntries() - 1; e >= 0; --e) {
+      t->GetBranch("all")->GetEntry(e);
+      TString line = TString::Format("LINE %lld", e);
+      for (int i = 0; i < all->GetEntriesFast(); ++i) {
+         // Reading the reference's branch makes the tree's table current.
+         t->GetBranch("all")->GetEntry(e);
+         TObject *o = all->At(i);
+         line += TString::Format("|%s", name(o));
+      }
+      t->GetBranch("to_hit")->GetEntry(e);
+      TObject *hit = to_hit->GetObject();
+      line += TString::Format("|%s", name(hit));
+      t->GetBranch("to_same")->GetEntry(e);
+      TObject *same = to_same->GetObject();
+      line += TString::Format("|%s", name(same));
+      t->GetBranch("to_own")->GetEntry(e);
+      TObject *own = to_own->GetObject();
+      line += TString::Format("|%s", name(own));
+      printf("%s\n", line.Data());
+   }
+}
+"#,
+    )
+    .expect("script");
+    let data = friend_references();
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), data.display()))
+        .current_dir(data.parent().expect("a directory"))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let theirs: Vec<&str> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("LINE "))
+        .collect();
+    assert_eq!(theirs, lines, "{stdout}");
+}
+
+/// A friend that cannot be opened is an error that names it, and says
+/// what to do: its file not next to the tree's, a tree opened from its
+/// bytes (which is nowhere), and a friend's tree not in its file. ROOT
+/// crashes on the first, when a reference is followed to the friends.
+#[test]
+fn references_of_a_tree_entry_report_a_friend_that_cannot_be_opened() {
+    let dir = TempDir::new("friend-missing");
+    let alone = dir.path("root_friend_references.root");
+    std::fs::copy(friend_references(), &alone).expect("copy");
+    let tree = File::open(&alone).expect("open").tree("t").expect("t");
+    let e = tree.references(0).expect_err("no friend");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound, "{e}");
+    let missing = dir.path("root_friend_references_friend.root");
+    let os = std::fs::File::open(&missing).expect_err("not there");
+    let hint = |file: &str| {
+        format!(
+            "while opening the tree's friend `h` (tree `hits` in {file}), whose table of \
+             references is searched as ROOT searches it: put the friend where the tree names \
+             it, or read the branches that hold the objects, and look them up with \
+             `References::from_values` (in key `t`)"
+        )
+    };
+    let friend = "`root_friend_references_friend.root`";
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "cannot open `{}`: {os}; {}",
+            missing.display(),
+            hint(friend)
+        )
+    );
+    // The tree's other branches read.
+    assert_eq!(
+        tree.column::<Value>("own")
+            .expect("own")
+            .read(..)
+            .expect("own")
+            .len(),
+        3
+    );
+
+    let bytes = std::fs::read(friend_references()).expect("read");
+    let nowhere = File::from_source(bytes.clone())
+        .expect("open")
+        .tree("t")
+        .expect("t");
+    let e = nowhere.references(0).expect_err("nowhere");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "`root_friend_references_friend.root` is next to this file, which was not opened \
+             by a path or a URL; {}",
+            hint(friend)
+        )
+    );
+
+    // The friend's file without its tree: `hits` renamed `hats` in a copy.
+    let other = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_friend_references_friend.root"),
+    )
+    .expect("read");
+    let renamed = replaced(&other, b"hits", b"hats");
+    std::fs::write(&missing, renamed).expect("write");
+    let tree = File::open(&alone).expect("open").tree("t").expect("t");
+    let e = tree.references(0).expect_err("no tree");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound, "{e}");
+    assert!(
+        e.to_string().ends_with(&format!("; {}", hint(friend))),
+        "{e}"
+    );
+}
+
+/// `bytes` with every `from` replaced by `to`, of the same length.
+fn replaced(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while let Some(p) = out[i..].windows(from.len()).position(|w| w == from) {
+        out[i + p..i + p + to.len()].copy_from_slice(to);
+        i += p + from.len();
+    }
+    out
+}
+
 /// A file whose header gives its `StreamerInfo` record no bytes has no
 /// schema rules and no class descriptions: the record is not read.
 #[test]

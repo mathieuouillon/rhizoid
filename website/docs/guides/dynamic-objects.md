@@ -262,12 +262,24 @@ with that ID: one read from another entry earlier, or one since overwritten
 by a later entry's. rhizoid gives no object. If the writer reset the object
 count each entry (`TProcessID::SetObjectCount`, as ROOT advises for large
 trees), unique IDs repeat from entry to entry, and a reference to an object
-of another entry finds this entry's object with the same ID. The tables of
-friend trees are not searched.
+of another entry finds this entry's object with the same ID.
+
+The tables of the tree's friends (`TTree::AddFriend`) are searched too, as
+ROOT searches them for an object the tree's table does not place: each
+friend's table at the same entry, in the order of the friends, then the
+branches it names in the friend tree. The objects the tree's own table
+places come first. A friend's own friends are not searched, nor a friend
+without a table or with fewer entries. A friend in another file is opened
+where the tree names it, as the [files a tree names](untrusted-files.md#files-a-tree-names)
+are: next to the tree's file, or where `ReadOptions::other_files` allows. A
+friend that cannot be opened is an error that names it. ROOT searches the
+table it read last, which reading a friend's branch makes the friend's;
+rhizoid always starts from the tree's.
 
 Each call fetches and decompresses the baskets that hold the entry, of the
-table and of each branch it names, and keeps nothing: a loop over all
-entries decompresses each basket once per entry it holds.
+tables and of each branch they name, and keeps nothing but the friends it
+opened: a loop over all entries decompresses each basket once per entry it
+holds.
 
 In a tree without a table, read the branches that hold the objects as
 whole objects and collect them with `References::from_values`.
