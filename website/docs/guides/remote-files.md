@@ -89,7 +89,18 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
   followed.
 - Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
 - Anonymous and `unix` logins; bearer tokens with `xrootd-tls` and GSI with
-  `xrootd-gsi` (below). Kerberos is refused with an `Unsupported` error.
+  `xrootd-gsi` (below). Kerberos is refused with an `Unsupported` error: no
+  maintained Kerberos client in pure Rust makes the ticket request XRootD's
+  `krb5` sends, and rhizoid binds no C library for it.
+- Signed requests (`kXR_sigver`): a server that requires them (`sec.level`)
+  says so in its first answer, and after the login each request its level
+  names is signed as XRootD's client signs it (SHA-256 of the request, its
+  sequence number, its 24-byte header and its data, a write's data only when
+  the server asks, `kXR_secOData`), encrypted with the GSI session key. After a
+  `unix` or token login there is no key: requests are signed only where the
+  server forces it (`sec.level ... force`), with the bare hash. Without a login
+  nothing is signed, as with XRootD's server. Nothing to set: it follows the
+  server.
 
 ### TLS and tokens
 
@@ -150,8 +161,8 @@ certificate that does not check is an error, and nothing is sent.
 ### GSI (X.509 proxies)
 
 With the `xrootd-gsi` feature, a server that asks for GSI (`XrdSecgsi`, the grid's
-X.509 login) is logged in to with your proxy, in pure Rust (RustCrypto; no OpenSSL,
-no Globus):
+X.509 login) is logged in to with your proxy, or your certificate and key, in pure
+Rust (RustCrypto; no OpenSSL, no Globus):
 
 ```rust,no_run
 use rhizoid_io::io::{XrootdOptions, XrootdSource};
@@ -172,18 +183,24 @@ let file = rhizoid_io::File::from_source(source)?;
 
 - The login is chosen in a fixed order, whatever order the server lists its
   protocols in: a bearer token (`ztn`) when one is given and offered, then `gsi`
-  when a proxy is given and offered, then `unix`. XRootD's own client follows the
+  when a proxy (or a certificate and key) is given and offered, then `unix`. XRootD's own client follows the
   server's order. A server that takes none of these is an `Unsupported` error
   that says what to give.
-- A proxy given with no directory of authorities, or one that cannot be used
-  (expired, readable by others, not a proxy), is an error: the login does not
-  fall back to `unix` then.
+- A proxy, or a certificate and key, given with no directory of authorities, or
+  that cannot be used (expired, readable by others, the wrong kind), is an error:
+  the login does not fall back to `unix` then.
 - The proxy is a PEM file of certificates (the proxy, then the user's certificate)
   and an unencrypted RSA key, as `voms-proxy-init` writes it. Its first
   certificate must be a proxy (RFC 3820, or the older `CN=proxy` form), issued
-  by the user's certificate that follows it, each checked by its signature. A
-  certificate and key that are not a proxy (`~/.globus/usercert.pem`) are not
-  used: make a proxy from them first.
+  by the user's certificate that follows it, each checked by its signature.
+- A certificate and key with an unencrypted key (a service's or a robot's; a
+  personal `~/.globus/userkey.pem` usually has a passphrase, so make a proxy from
+  it instead) log in as they are with `XrootdOptions::x509_cert_and_key(cert,
+  key)`, as XRootD's client does with `XrdSecGSICREATEPROXY=0`, to servers of GSI
+  version 10600 (XRootD 5.6) and later; older ones are refused, saying to use a
+  proxy. The key must be readable by you alone; an encrypted one is refused (no
+  passphrase is asked for). `from_env` does not look for them: XRootD's client makes a proxy from
+  them, which rhizoid does not do.
 - The server's certificate is checked before the proxy's chain or any signature
   is sent (the first message holds the authority's hash and a random tag only).
   It must be valid now; name the host connected to (its alternative names, names
@@ -208,14 +225,32 @@ let file = rhizoid_io::File::from_source(source)?;
   encrypted, and someone in the path can change it, or strip `gsi` from the
   server's offer so that another login is used. Use `roots://` (feature
   `xrootd-tls`) when that matters.
-- Not supported: certificates and keys that are not a proxy; delegating the
-  proxy to the server (a server that asks for it is an `Unsupported` error);
-  signed requests (`kXR_sigver`: a server that requires them, `sec.level`,
-  refuses with an error of its own); keys other than RSA; Kerberos (`krb5`).
-- Tested against a mock server written from XRootD's sources, against an
-  exchange recorded between XRootD 6.2.1's own client and server, and once
-  against an XRootD 6.2.1 server (reads by gsi alone). Not yet against EOS or
-  dCache.
+- Delegation: with `XrootdOptions::delegate_proxy(true)` your proxy is
+  delegated to the GSI servers you log in to, so that they can act as you (a
+  third-party copy, say), as XRootD's client does with
+  `XrdSecGSIDELEGPROXY=1`. The server sends a certificate request for a key of
+  its own, and a new proxy of your proxy is signed for it (RFC 3820, as
+  XRootD's `XrdCryptosslX509SignProxyReq` makes it: your proxy's subject and a
+  number, valid as long as your proxy). Off (the default), it is neither asked
+  for nor offered, and a server that asks all the same is refused with an
+  `Unsupported` error that says how to allow it. A proxy whose path length is 0,
+  which RFC 3820 forbids to sign proxies, makes the login fail when delegation
+  is allowed (XRootD's client would log in without delegating): `xrdgsiproxy
+  init` makes those by default, so give it `-path-length 1`, or use
+  `voms-proxy-init`. A certificate and key are never delegated: a proxy signed
+  by the certificate itself would last as long as it; a server that asks for
+  one is refused.
+- After the login the session key signs requests when the server requires it
+  (above).
+- Not supported: keys other than RSA (XRootD's GSI signs with RSA only, so EC
+  keys do not log in with XRootD's own client either); keys encrypted with a
+  passphrase; sending the proxy's key itself (`kOptsFwdPxy`); Kerberos (`krb5`).
+- Tested against a mock server written from XRootD's sources (which requires
+  signed requests and asks for delegation), against an exchange recorded
+  between XRootD 6.2.1's own client and server, and against an XRootD 6.2.1
+  server: reads and a write at every signing level, a delegated proxy, a
+  certificate and key (`tests/data/gsi/xrootd-6.2.1/signed.sh`). Not yet
+  against EOS or dCache.
 
 ## dCache (`dcap://`)
 

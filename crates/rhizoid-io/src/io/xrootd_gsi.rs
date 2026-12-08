@@ -27,13 +27,27 @@
 //! Before the server's certificate is checked, the client sends only step
 //! 1: the proxy's chain and any signature go after it.
 //!
-//! What is not done: delegating the proxy to the server (`kXGS_pxyreq`),
-//! signed requests, logging in with a certificate and key that are not a
-//! proxy, and servers older than XRootD's protocol version 10400 (XRootD
-//! 4.6), whose Diffie-Hellman values are not signed. The server's
-//! certificate must have an RSA key, and its authorities must sign with RSA
-//! and SHA-2. GSI authenticates the login, not the data: without TLS, the
-//! stream can be changed, or `gsi` stripped from the server's offer.
+//! When the client allows it (`XrootdOptions::delegate_proxy`, which sets
+//! `kOptsDlgPxy` and `kOptsSigReq` in its options, as XRootD's client does
+//! with `XrdSecGSIDELEGPROXY=1`), the server asks for a delegated proxy
+//! after step 3 (`kXGS_pxyreq`; a server set to `-dlgpxy:request` would ask
+//! on `kOptsSigReq` alone, but XRootD 6.2.1 drops that setting when it
+//! reads its configuration): a certificate request, encrypted with the session key,
+//! which the client signs with its proxy's key (`delegate`) and sends back
+//! (`kXGC_sigpxy`). The session key also signs requests (`xrootd_sign`).
+//!
+//! A user's certificate and key log in as they are (not a proxy, no
+//! `kOptsCreatePxy`) with servers from version 10600, as XRootD's client
+//! does with `XrdSecGSICREATEPROXY=0`.
+//!
+//! What is not done: keys other than RSA (GSI signs with raw RSA, which
+//! XRootD's crypto module does with RSA keys only), keys encrypted with a
+//! passphrase, forwarding the proxy's key itself (`kOptsFwdPxy`), and
+//! servers older than XRootD's protocol version 10400 (XRootD 4.6), whose
+//! Diffie-Hellman values are not signed. The server's certificate must
+//! have an RSA key, and its authorities must sign with RSA and SHA-2. GSI
+//! authenticates the login, not the data: without TLS or signed requests,
+//! the stream can be changed, or `gsi` stripped from the server's offer.
 //!
 //! Tested against `tests/support/gsi_server.rs` (written from
 //! `XrdSecProtocolgsi.cc`), and against an exchange recorded between
@@ -45,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use aes::cipher::block_padding::Pkcs7;
-use aes::cipher::{BlockModeEncrypt as _, KeyIvInit as _};
+use aes::cipher::{BlockModeDecrypt as _, BlockModeEncrypt as _, KeyIvInit as _};
 use crypto_bigint::modular::{BoxedMontyForm, BoxedMontyParams};
 use crypto_bigint::{BoxedUint, Odd};
 use rsa::hazmat::rsa_encrypt;
@@ -66,6 +80,8 @@ use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, Subject
 use x509_cert::name::Name;
 use zeroize::{Zeroize as _, Zeroizing};
 
+mod delegate;
+
 // XRootD's values, as its sources (6.2.1, the same in its headers as
 // Homebrew installs them) define them: `XrdSecProtocolgsi.hh`,
 // `XrdSut/XrdSutAux.hh` and `XrdSecgsiRtag.hh`, at the lines given.
@@ -82,10 +98,11 @@ const VERSION_DH_SIGNED: i32 = 10_400;
 const VERSION_RTAG_HASH: i32 = 10_700;
 
 // Steps (`kgsiClientSteps`, `kgsiServerSteps`, XrdSecProtocolgsi.hh:94-109:
-// `kXGC_certreq = 1000` and `kXGC_cert` after it; `kXGS_init = 2000`, then
-// `kXGS_cert` and `kXGS_pxyreq`).
+// `kXGC_certreq = 1000`, then `kXGC_cert` and `kXGC_sigpxy`;
+// `kXGS_init = 2000`, then `kXGS_cert` and `kXGS_pxyreq`).
 const CLIENT_CERTREQ: i32 = 1000;
 const CLIENT_CERT: i32 = 1001;
+const CLIENT_SIGPXY: i32 = 1002;
 const SERVER_CERT: i32 = 2001;
 const SERVER_PXYREQ: i32 = 2002;
 
@@ -95,7 +112,7 @@ const SERVER_PXYREQ: i32 = 2002;
 // `kXRS_cipher` 3005, `kXRS_rtag` 3006, `kXRS_signed_rtag` 3007,
 // `kXRS_user` 3008, `kXRS_message` 3011, `kXRS_version` 3014,
 // `kXRS_clnt_opts` 3019, `kXRS_x509` 3022, `kXRS_issuer_hash` 3023,
-// `kXRS_cipher_alg` 3025, `kXRS_md_alg` 3026).
+// `kXRS_x509_req` 3024, `kXRS_cipher_alg` 3025, `kXRS_md_alg` 3026).
 const END: u32 = 0;
 const INACTIVE: u32 = 1;
 const CRYPTOMOD: u32 = 3000;
@@ -110,6 +127,7 @@ const VERSION_BUCKET: u32 = 3014;
 const CLIENT_OPTIONS: u32 = 3019;
 const X509: u32 = 3022;
 const ISSUER_HASH: u32 = 3023;
+const X509_REQ: u32 = 3024;
 const CIPHER_ALG: u32 = 3025;
 const MD_ALG: u32 = 3026;
 
@@ -117,6 +135,15 @@ const MD_ALG: u32 = 3026;
 /// proxy (at least two certificates), as XRootD's own client does by
 /// default.
 const OPTIONS_PROXY: i32 = 128;
+/// `kOptsDlgPxy` (XrdSecProtocolgsi.hh:113): the client asks the server to
+/// ask for a delegated proxy.
+const OPTIONS_DELEGATE: i32 = 1;
+/// `kOptsSigReq` (XrdSecProtocolgsi.hh:115): the client accepts to sign a
+/// delegated proxy, which a server set to `-dlgpxy:request` then asks for.
+const OPTIONS_SIGN_REQUEST: i32 = 4;
+/// From this version on, a server takes a user's certificate and key
+/// without a proxy (`XrdSecgsiVersCertKey`, XrdSecProtocolgsi.hh:79).
+const VERSION_CERT_KEY: i32 = 10_600;
 /// The only cipher used for the session key.
 const CIPHER_NAME: &str = "aes-128-cbc";
 /// The only digest.
@@ -840,12 +867,15 @@ fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The user's proxy: its certificate chain (the proxy first, then who
-/// issued it up to the user's certificate) and the proxy's key.
+/// What the user logs in with: a proxy and its certificate chain (the
+/// proxy first, then who issued it up to the user's certificate) and the
+/// proxy's key; or the user's certificate and key.
 pub(super) struct Proxy {
     path: PathBuf,
     chain: Vec<Cert>,
     key: PrivateKey,
+    /// The user's own certificate, not a proxy: it is never delegated.
+    user_certificate: bool,
 }
 
 impl fmt::Debug for Proxy {
@@ -861,9 +891,14 @@ impl fmt::Debug for Proxy {
                     .map(|c| Shown(c.subject()).to_string())
                     .collect::<Vec<_>>(),
             )
+            .field("user_certificate", &self.user_certificate)
             .finish_non_exhaustive()
     }
 }
+
+/// What to do about a credential that cannot be used.
+const REMAKE_PROXY: &str = "make a new proxy with voms-proxy-init or grid-proxy-init";
+const CHECK_CERT: &str = "check XrootdOptions::x509_cert_and_key";
 
 impl Proxy {
     /// Reads a proxy file (as `voms-proxy-init` and `grid-proxy-init` write
@@ -888,11 +923,69 @@ impl Proxy {
         Self::parse(path, &bytes, now).map_err(at)
     }
 
+    /// Reads a user's certificate (`usercert.pem`: the certificate, and
+    /// maybe its authorities) and key (`userkey.pem`, not encrypted, the
+    /// user's own and readable by no one else), in PEM.
+    pub(super) fn load_cert_and_key(cert: &Path, key: &Path, now: Duration) -> io::Result<Self> {
+        let missing = |path: &Path, what: &str| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{what} {} (XrootdOptions::x509_cert_and_key) does not exist",
+                    path.display()
+                ),
+            )
+        };
+        let certs = read_small(cert, "the certificate", MAX_FILE)?
+            .ok_or_else(|| missing(cert, "the certificate"))?;
+        let uid = super::xrootd_env::effective_uid();
+        let mut bytes = super::xrootd_env::read_private(key, "the key", MAX_FILE, uid)?
+            .map(Zeroizing::new)
+            .ok_or_else(|| missing(key, "the key"))?;
+        bytes.extend_from_slice(b"\n");
+        bytes.extend_from_slice(&certs);
+        Self::parse_as(cert, &bytes, now, false).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "the certificate {} and key {}: {e}",
+                    cert.display(),
+                    key.display()
+                ),
+            )
+        })
+    }
+
+    fn parse(path: &Path, bytes: &[u8], now: Duration) -> io::Result<Self> {
+        Self::parse_as(path, bytes, now, true)
+    }
+
+    /// Reads a proxy (`proxy`), or a user's certificate and key.
     #[expect(
         clippy::too_many_lines,
         reason = "the checks of a proxy file, in order"
     )]
-    fn parse(path: &Path, bytes: &[u8], now: Duration) -> io::Result<Self> {
+    fn parse_as(path: &Path, bytes: &[u8], now: Duration, proxy: bool) -> io::Result<Self> {
+        let remedy = if proxy { REMAKE_PROXY } else { CHECK_CERT };
+        let passphrase = || {
+            if proxy {
+                invalid(
+                    "the key is encrypted: a proxy's is not (is this the user's key? make a \
+                     proxy with voms-proxy-init or grid-proxy-init)",
+                )
+            } else {
+                unsupported(
+                    "the key is encrypted with a passphrase, which is not asked for: make a \
+                     proxy with voms-proxy-init or grid-proxy-init and log in with it \
+                     (XrootdOptions::x509_proxy)",
+                )
+            }
+        };
+        // OpenSSL's older encrypted keys say so in a header of the block,
+        // which PEM as RFC 7468 has it does not allow: before reading it.
+        if String::from_utf8_lossy(bytes).contains("Proc-Type: 4,ENCRYPTED") {
+            return Err(passphrase());
+        }
         let mut certs = Vec::new();
         let mut key = None;
         for (label, der) in pem_blocks(bytes)? {
@@ -908,34 +1001,35 @@ impl Proxy {
                 }
                 "RSA PRIVATE KEY" => {
                     key = Some(PrivateKey::from_pkcs1_der(&der).map_err(|e| {
-                        invalid(format!(
-                            "the RSA key cannot be read ({e}): make a new proxy with \
-                             voms-proxy-init or grid-proxy-init"
-                        ))
+                        invalid(format!("the RSA key cannot be read ({e}): {remedy}"))
                     })?);
                 }
                 "PRIVATE KEY" => {
                     key = Some(PrivateKey::from_pkcs8_der(&der).map_err(|e| {
                         unsupported(format!(
-                            "the key is not an RSA key that can be read ({e}): only RSA \
-                             proxies are supported"
+                            "the key is not an RSA key that can be read ({e}): GSI signs with \
+                             RSA keys only, as XRootD does"
                         ))
                     })?);
                 }
-                "ENCRYPTED PRIVATE KEY" => {
-                    return Err(invalid(
-                        "the key is encrypted: a proxy's is not (is this the user's key? \
-                         make a proxy with voms-proxy-init or grid-proxy-init)",
+                "EC PRIVATE KEY" => {
+                    return Err(unsupported(
+                        "the key is an elliptic-curve key: GSI signs with RSA keys only, as \
+                         XRootD does (ask your authority for an RSA certificate)",
                     ));
                 }
+                "ENCRYPTED PRIVATE KEY" => return Err(passphrase()),
                 _ => {}
             }
         }
         let key = key.ok_or_else(|| {
-            invalid(
+            invalid(if proxy {
                 "no private key in the file: a proxy holds its key (make one with \
-                 voms-proxy-init or grid-proxy-init)",
-            )
+                 voms-proxy-init or grid-proxy-init)"
+            } else {
+                "no private key in the key file: give the key (userkey.pem) as \
+                 XrootdOptions::x509_cert_and_key's second file"
+            })
         })?;
         let public = key.to_public_key();
         // The proxy is the certificate of the key; then each issuer, by
@@ -944,12 +1038,7 @@ impl Proxy {
         let first = certs
             .iter()
             .position(|c| c.public_key().is_ok_and(|k| k == public))
-            .ok_or_else(|| {
-                invalid(
-                    "no certificate of the file is the key's: make a new proxy with \
-                     voms-proxy-init or grid-proxy-init",
-                )
-            })?;
+            .ok_or_else(|| invalid(format!("no certificate of the file is the key's: {remedy}")))?;
         let mut chain = vec![certs.swap_remove(first)];
         while let Some(last) = chain.last() {
             if last.self_issued() {
@@ -966,7 +1055,7 @@ impl Proxy {
             if !signed {
                 return Err(invalid(format!(
                     "the certificate {} is not signed by the key of {}, which the file holds: \
-                     make a new proxy with voms-proxy-init or grid-proxy-init",
+                     {remedy}",
                     Shown(last.subject()),
                     Shown(next.subject())
                 )));
@@ -975,37 +1064,51 @@ impl Proxy {
         }
         // A proxy, or proxies of proxies, then the user's certificate.
         let proxies = chain.iter().take_while(|c| c.is_proxy()).count();
-        let user = chain.get(proxies);
-        if proxies == 0 || user.is_none_or(|c| c.is_ca() || c.self_issued() || c.is_proxy()) {
-            let lead = chain.first().map(|c| Shown(c.subject()).to_string());
-            return Err(invalid(match (proxies, lead) {
-                (0, Some(lead)) => format!(
-                    "the key's certificate ({lead}) is not a proxy: a user's certificate and \
-                     key are not used as they are (make a proxy with voms-proxy-init or \
-                     grid-proxy-init)"
-                ),
-                _ => "the file holds the proxy without the user's certificate, which issued \
-                      it: make a new proxy with voms-proxy-init or grid-proxy-init"
-                    .to_owned(),
-            }));
+        let lead = chain.first().map(|c| Shown(c.subject()).to_string());
+        if proxy {
+            let user = chain.get(proxies);
+            if proxies == 0 || user.is_none_or(|c| c.is_ca() || c.self_issued() || c.is_proxy()) {
+                return Err(invalid(match (proxies, lead) {
+                    (0, Some(lead)) => format!(
+                        "the key's certificate ({lead}) is not a proxy: give a user's \
+                         certificate and key with XrootdOptions::x509_cert_and_key"
+                    ),
+                    _ => format!(
+                        "the file holds the proxy without the user's certificate, which issued \
+                         it: {REMAKE_PROXY}"
+                    ),
+                }));
+            }
+        } else if proxies > 0 || chain.first().is_none_or(|c| c.is_ca() || c.self_issued()) {
+            return Err(invalid(format!(
+                "the key's certificate ({}) is not a user's: {}",
+                lead.unwrap_or_default(),
+                if proxies > 0 {
+                    "a proxy is given with XrootdOptions::x509_proxy"
+                } else {
+                    "it is an authority's"
+                }
+            )));
         }
+        let renew = if proxy {
+            "renew it with voms-proxy-init or grid-proxy-init"
+        } else {
+            "renew it with your authority"
+        };
         for (i, cert) in chain.iter().enumerate() {
             let whose = if i == 0 {
                 "its certificate"
             } else {
                 "a certificate of its chain"
             };
-            cert.check_time(now, whose).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("{e}: renew it with voms-proxy-init or grid-proxy-init"),
-                )
-            })?;
+            cert.check_time(now, whose)
+                .map_err(|e| io::Error::new(e.kind(), format!("{e}: {renew}")))?;
         }
         Ok(Self {
             path: path.to_owned(),
             chain,
             key,
+            user_certificate: !proxy,
         })
     }
 
@@ -1686,6 +1789,36 @@ fn encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `XrdCryptoCipher::Decrypt` with an IV: the data after the IV, in
+/// AES-128-CBC with PKCS #7 padding.
+fn decrypt(key: &[u8; 16], data: &[u8], what: &str) -> io::Result<Vec<u8>> {
+    let (iv, body) = data
+        .split_first_chunk::<16>()
+        .ok_or_else(|| invalid(format!("{what} is shorter than its IV")))?;
+    cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into())
+        .decrypt_padded_vec::<Pkcs7>(body)
+        .map_err(|_| denied(format!("{what} does not decrypt with the session key")))
+}
+
+/// The session key a GSI login agreed on (AES-128-CBC), which signs
+/// requests (`XrdSecProtocolgsi::Encrypt`). Wiped when dropped.
+pub(super) struct SessionKey(Zeroizing<[u8; 16]>);
+
+impl fmt::Debug for SessionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionKey(..)")
+    }
+}
+
+impl SessionKey {
+    /// `data` encrypted with a new random IV, the IV first.
+    pub(super) fn encrypt(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+        let mut iv = [0u8; 16];
+        random(&mut iv)?;
+        Ok(encrypt(&self.0, &iv, data))
+    }
+}
+
 /// What is signed of a random tag: from version 10700 on, the digest
 /// `SHA-256(context || tag)`, before it the tag (`XrdSecgsiRtagDigest`).
 fn rtag_signed_value(tag: &[u8], version: i32) -> Vec<u8> {
@@ -1716,7 +1849,16 @@ fn rtag_from(bytes: [u8; RTAG_LEN]) -> Vec<u8> {
         .collect()
 }
 
-/// The client's state between the two messages it sends.
+/// What the login agreed on once the server's certificate checked: the
+/// session key, the server's key, and the random tag the client sent last,
+/// which the server signs if it goes on (`kXGS_pxyreq`).
+struct Session {
+    key: SessionKey,
+    server_key: PublicKey,
+    rtag: Vec<u8>,
+}
+
+/// The client's state between the messages it sends.
 pub(super) struct Handshake {
     host: String,
     user: Option<String>,
@@ -1724,8 +1866,12 @@ pub(super) struct Handshake {
     proxy: Proxy,
     authorities: Authorities,
     now: Duration,
+    /// Whether the client signs a delegated proxy if the server asks.
+    delegate: bool,
     /// The random tag sent, which the server must sign.
     rtag: Vec<u8>,
+    /// Once the server's certificate checked.
+    session: Option<Session>,
 }
 
 impl fmt::Debug for Handshake {
@@ -1734,16 +1880,25 @@ impl fmt::Debug for Handshake {
             .field("host", &self.host)
             .field("offer", &self.offer)
             .field("proxy", &self.proxy)
+            .field("delegate", &self.delegate)
             .finish_non_exhaustive()
     }
 }
 
+/// How the client logs in, beyond its credentials: to which host, as
+/// whom, and whether it delegates its proxy when the server asks.
+#[derive(Clone, Debug)]
+pub(super) struct Login<'a> {
+    pub(super) host: &'a str,
+    pub(super) user: Option<&'a str>,
+    pub(super) delegate: bool,
+}
+
 impl Handshake {
-    /// The first message (`kXGC_certreq`), for a server at `host` that
-    /// offers `offer`.
+    /// The first message (`kXGC_certreq`), for a server that offers
+    /// `offer`.
     pub(super) fn start(
-        host: &str,
-        user: Option<&str>,
+        login: &Login<'_>,
         offer: Offer,
         proxy: Proxy,
         authorities: Authorities,
@@ -1751,19 +1906,25 @@ impl Handshake {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
-        Self::start_with(host, user, offer, proxy, authorities, new_rtag()?, now)
+        Self::start_with(login, offer, proxy, authorities, new_rtag()?, now)
     }
 
     /// [`start`](Self::start) with the tag and the time given.
     fn start_with(
-        host: &str,
-        user: Option<&str>,
+        login: &Login<'_>,
         offer: Offer,
         proxy: Proxy,
         authorities: Authorities,
         rtag: Vec<u8>,
         now: Duration,
     ) -> io::Result<(Self, Vec<u8>)> {
+        if proxy.user_certificate && offer.version < VERSION_CERT_KEY {
+            return Err(unsupported(format!(
+                "the server runs GSI version {}, which takes proxies only (a certificate and \
+                 key from {VERSION_CERT_KEY}): log in with a proxy (XrootdOptions::x509_proxy)",
+                offer.version
+            )));
+        }
         let mut main = Buffer::new(CLIENT_CERTREQ);
         main.set(RTAG, rtag.clone());
         let mut out = Buffer::new(CLIENT_CERTREQ);
@@ -1771,16 +1932,28 @@ impl Handshake {
         out.set(CRYPTOMOD, module.as_bytes().to_vec());
         out.set(VERSION_BUCKET, VERSION.to_be_bytes().to_vec());
         out.set(ISSUER_HASH, proxy.issuer_hash()?.into_bytes());
-        out.set(CLIENT_OPTIONS, OPTIONS_PROXY.to_be_bytes().to_vec());
+        let mut options = if proxy.user_certificate {
+            0
+        } else {
+            OPTIONS_PROXY
+        };
+        // Only a proxy is delegated: a proxy signed by the user's own
+        // certificate would last as long as it.
+        if login.delegate && !proxy.user_certificate {
+            options |= OPTIONS_DELEGATE | OPTIONS_SIGN_REQUEST;
+        }
+        out.set(CLIENT_OPTIONS, options.to_be_bytes().to_vec());
         out.set(MAIN, main.serialize());
         let handshake = Self {
-            host: host.to_owned(),
-            user: user.map(str::to_owned),
+            host: login.host.to_owned(),
+            user: login.user.map(str::to_owned),
             offer,
             proxy,
             authorities,
             now,
+            delegate: login.delegate,
             rtag,
+            session: None,
         };
         Ok((handshake, out.serialize()))
     }
@@ -1788,7 +1961,7 @@ impl Handshake {
     /// The second message (`kXGC_cert`), in answer to the server's
     /// `kXGS_cert`; the server's certificate and signatures are checked
     /// first.
-    pub(super) fn answer(&self, server: &[u8]) -> io::Result<Vec<u8>> {
+    pub(super) fn answer(&mut self, server: &[u8]) -> io::Result<Vec<u8>> {
         let mut iv = [0u8; 16];
         random(&mut iv)?;
         let mut exponent = Zeroizing::new([0u8; 64]);
@@ -1796,11 +1969,12 @@ impl Handshake {
         self.answer_with(server, &iv, exponent.as_ref())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the checks and the answer, step by step"
-    )]
-    fn answer_with(&self, server: &[u8], iv: &[u8; 16], exponent: &[u8]) -> io::Result<Vec<u8>> {
+    fn answer_with(
+        &mut self,
+        server: &[u8],
+        iv: &[u8; 16],
+        exponent: &[u8],
+    ) -> io::Result<Vec<u8>> {
         let mut global = Buffer::parse(server)?;
         if global.protocol != "gsi" {
             return Err(invalid(format!(
@@ -1808,19 +1982,12 @@ impl Handshake {
                 global.protocol
             )));
         }
-        match global.step {
-            SERVER_CERT => {}
-            SERVER_PXYREQ => {
-                return Err(unsupported(
-                    "the server asks for a delegated proxy, which is not supported",
-                ));
-            }
-            other => {
-                return Err(invalid(format!(
-                    "the server's GSI answer is step {other}, where {SERVER_CERT} (kXGS_cert) \
-                     was expected"
-                )));
-            }
+        if global.step != SERVER_CERT {
+            return Err(invalid(format!(
+                "the server's GSI answer is step {}, where {SERVER_CERT} (kXGS_cert) was \
+                 expected",
+                global.step
+            )));
         }
         let ciphers =
             String::from_utf8_lossy(global.need(CIPHER_ALG, "list of ciphers")?).into_owned();
@@ -1879,16 +2046,60 @@ impl Handshake {
 
         // The server's main buffer: our tag signed, and one to sign.
         let mut main = Buffer::parse(global.need(MAIN, "main buffer")?)?;
+        self.check_signed_rtag(&main, &self.rtag, &server_key)?;
+        main.remove(SIGNED_RTAG);
+        self.sign_rtag(&mut main)?;
+        main.remove(MESSAGE);
+        main.set(X509, self.proxy.chain_pem()?);
+        if let Some(user) = &self.user {
+            main.set(USER, user.as_bytes().to_vec());
+        }
+        let rtag = new_rtag()?;
+        main.set(RTAG, rtag.clone());
+        main.step = CLIENT_CERT;
+
+        global.remove(X509);
+        global.remove(CIPHER);
+        global.set(CIPHER_ALG, format!("{CIPHER_NAME}#16").into_bytes());
+        global.set(MD_ALG, DIGEST_NAME.as_bytes().to_vec());
+        global.set(
+            MAIN,
+            encrypt(&agreement.key, iv, &Zeroizing::new(main.serialize())),
+        );
+        global.set(CIPHER, self.proxy.sign(&agreement.text)?);
+        global.set(PUBLIC_KEY, self.proxy.public_pem()?);
+        global.step = CLIENT_CERT;
+        self.session = Some(Session {
+            key: SessionKey(agreement.key),
+            server_key,
+            rtag,
+        });
+        Ok(global.serialize())
+    }
+
+    /// Checks that `main` holds `rtag` signed by `server_key`
+    /// (`CheckRtag`).
+    fn check_signed_rtag(
+        &self,
+        main: &Buffer,
+        rtag: &[u8],
+        server_key: &PublicKey,
+    ) -> io::Result<()> {
         let signed = main
             .get(SIGNED_RTAG)
             .ok_or_else(|| invalid("the server's GSI answer does not sign the client's tag"))?;
-        let recovered = recover(&server_key, signed, "the client's random tag")?;
-        if recovered != rtag_signed_value(&self.rtag, self.offer.version) {
+        let recovered = recover(server_key, signed, "the client's random tag")?;
+        if recovered != rtag_signed_value(rtag, self.offer.version) {
             return Err(denied(
                 "the server signs another random tag than the client's: not the server's key",
             ));
         }
-        main.remove(SIGNED_RTAG);
+        Ok(())
+    }
+
+    /// Signs the server's random tag in `main`, if it sent one, in its
+    /// place (`AddSerialized`).
+    fn sign_rtag(&self, main: &mut Buffer) -> io::Result<()> {
         if let Some(tag) = main.get(RTAG) {
             // Only a tag can be signed. A value of the server's choosing,
             // signed without a digest (before version 10700, which a server
@@ -1906,43 +2117,87 @@ impl Handshake {
             main.remove(RTAG);
             main.set(SIGNED_RTAG, signed);
         }
+        Ok(())
+    }
+
+    /// The answer to a server that goes on after the client's certificate,
+    /// where the login was to end: to `kXGS_pxyreq`, the delegated proxy
+    /// (`kXGC_sigpxy`) if the client allows it.
+    pub(super) fn after_certificate(&self, answer: &[u8]) -> io::Result<Vec<u8>> {
+        let mut iv = [0u8; 16];
+        random(&mut iv)?;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        self.after_certificate_with(answer, &iv, now)
+    }
+
+    fn after_certificate_with(
+        &self,
+        answer: &[u8],
+        iv: &[u8; 16],
+        now: Duration,
+    ) -> io::Result<Vec<u8>> {
+        let mut global = Buffer::parse(answer)?;
+        if global.step != SERVER_PXYREQ {
+            return Err(invalid(format!(
+                "the server's GSI answer to the client's certificate is step {}, where the \
+                 login was to end",
+                global.step
+            )));
+        }
+        if !self.delegate {
+            return Err(unsupported(
+                "the server asks for a delegated proxy (kXGS_pxyreq), which is given only when \
+                 allowed: allow it with XrootdOptions::delegate_proxy(true) if the server is \
+                 to act as you",
+            ));
+        }
+        if self.proxy.user_certificate {
+            return Err(unsupported(
+                "the server asks for a delegated proxy (kXGS_pxyreq), and the login is by a \
+                 certificate and key, which are not delegated: log in with a proxy \
+                 (XrootdOptions::x509_proxy) to delegate it",
+            ));
+        }
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| invalid("the server asks for a delegated proxy before the login"))?;
+        let what = "the server's request for a delegated proxy";
+        let main = Zeroizing::new(decrypt(
+            &session.key.0,
+            global.need(MAIN, "main buffer")?,
+            what,
+        )?);
+        let mut main = Buffer::parse(&main)?;
+        self.check_signed_rtag(&main, &session.rtag, &session.server_key)?;
+        main.remove(SIGNED_RTAG);
+        self.sign_rtag(&mut main)?;
+        let request = main
+            .get(X509_REQ)
+            .ok_or_else(|| invalid(format!("{what} holds no certificate request")))?;
+        let delegated = delegate::sign_request(&self.proxy, request, now)?;
+        main.remove(X509_REQ);
         main.remove(MESSAGE);
-        main.set(X509, self.proxy.chain_pem()?);
+        main.set(X509, delegated);
         if let Some(user) = &self.user {
             main.set(USER, user.as_bytes().to_vec());
         }
-        main.set(RTAG, new_rtag()?);
-        main.step = CLIENT_CERT;
-
-        global.remove(X509);
-        global.remove(CIPHER);
-        global.set(CIPHER_ALG, format!("{CIPHER_NAME}#16").into_bytes());
-        global.set(MD_ALG, DIGEST_NAME.as_bytes().to_vec());
+        main.step = CLIENT_SIGPXY;
         global.set(
             MAIN,
-            encrypt(&agreement.key, iv, &Zeroizing::new(main.serialize())),
+            encrypt(&session.key.0, iv, &Zeroizing::new(main.serialize())),
         );
-        global.set(CIPHER, self.proxy.sign(&agreement.text)?);
-        global.set(PUBLIC_KEY, self.proxy.public_pem()?);
-        global.step = CLIENT_CERT;
+        global.step = CLIENT_SIGPXY;
         Ok(global.serialize())
     }
-}
 
-/// Why a server goes on after the client's certificate, where the login
-/// ends: a delegated proxy is asked for (not supported), or a step that
-/// is not XRootD's.
-pub(super) fn after_certificate(answer: &[u8]) -> io::Error {
-    match Buffer::parse(answer) {
-        Ok(buffer) if buffer.step == SERVER_PXYREQ => {
-            unsupported("the server asks for a delegated proxy, which is not supported")
-        }
-        Ok(buffer) => invalid(format!(
-            "the server's GSI answer to the client's certificate is step {}, where the login \
-             was to end",
-            buffer.step
-        )),
-        Err(e) => e,
+    /// The session key, once the login is done.
+    pub(super) fn into_key(self) -> io::Result<SessionKey> {
+        self.session
+            .map(|s| s.key)
+            .ok_or_else(|| invalid("the GSI login ended before the server's certificate"))
     }
 }
 
@@ -1983,7 +2238,7 @@ pub(super) fn fuzz_parsers(data: &[u8]) {
 /// The fuzz target `gsi_answer`: what the client makes of a server's
 /// answer to its first message, with the proxy and the authorities of the
 /// recorded exchange (`tests/data/gsi/xrootd-6.2.1`), then of its answer
-/// to the second.
+/// to the second (a request for a delegated proxy).
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_answer(data: &[u8]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/xrootd-6.2.1");
@@ -1999,12 +2254,17 @@ pub(crate) fn fuzz_answer(data: &[u8]) {
         dir: dir.join("certs"),
     };
     let tag = b"L1fFd7Nq".to_vec();
-    if let Ok((handshake, _)) =
-        Handshake::start_with("localhost", None, offer, proxy, authorities, tag, now)
+    let login = Login {
+        host: "localhost",
+        user: None,
+        delegate: true,
+    };
+    if let Ok((mut handshake, _)) =
+        Handshake::start_with(&login, offer, proxy, authorities, tag, now)
     {
         let _ = handshake.answer_with(data, &[0; 16], &[1; 64]);
+        let _ = handshake.after_certificate_with(data, &[0; 16], now);
     }
-    let _ = after_certificate(data);
 }
 
 #[cfg(test)]
@@ -2113,10 +2373,15 @@ mod tests {
             let authorities = Authorities {
                 dir: dir.join("certs"),
             };
-            Handshake::start_with(host, None, offer, proxy, authorities, tag.to_vec(), now)
+            let login = Login {
+                host,
+                user: None,
+                delegate: false,
+            };
+            Handshake::start_with(&login, offer, proxy, authorities, tag.to_vec(), now)
                 .expect("start")
         };
-        let (handshake, first) = start("localhost", &tag);
+        let (mut handshake, first) = start("localhost", &tag);
         let first = Buffer::parse(&first).expect("first");
         assert_eq!(first.step, recorded.step);
         // `xrdfs` names its issuer by both of OpenSSL's hashes, the old (MD5) one too.
@@ -2138,7 +2403,7 @@ mod tests {
         assert_eq!(ours.get(CIPHER_ALG), Some(&b"aes-128-cbc#16"[..]));
 
         // Another tag, another host, another time: refused.
-        let (other, _) = start("localhost", b"AAAAAAAA");
+        let (mut other, _) = start("localhost", b"AAAAAAAA");
         let e = other
             .answer_with(&answer, &[7; 16], &[9; 64])
             .expect_err("another tag");
@@ -2146,7 +2411,7 @@ mod tests {
             e.to_string(),
             "the server signs another random tag than the client's: not the server's key"
         );
-        let (other, _) = start("127.0.0.1", &tag);
+        let (mut other, _) = start("127.0.0.1", &tag);
         let e = other
             .answer_with(&answer, &[7; 16], &[9; 64])
             .expect_err("another host");
@@ -2188,14 +2453,19 @@ mod tests {
         let authorities = Authorities {
             dir: dir.join("certs"),
         };
-        let (handshake, _) =
-            Handshake::start_with("localhost", None, offer, proxy, authorities, tag, now)
-                .expect("start");
+        let login = Login {
+            host: "localhost",
+            user: None,
+            delegate: false,
+        };
+        let (mut handshake, _) =
+            Handshake::start_with(&login, offer, proxy, authorities, tag, now).expect("start");
         let server = Proxy {
             path: PathBuf::from("host.key"),
             chain: Vec::new(),
             key: PrivateKey::from_pkcs8_pem(&String::from_utf8(read("host.key")).expect("text"))
                 .expect("key"),
+            user_certificate: true,
         };
         let mut answer = Buffer::parse(&read("server-cert.bin")).expect("answer");
         change(&mut answer, &server);
@@ -2304,7 +2574,8 @@ mod tests {
             ("as recorded", "ok".to_owned()),
             (
                 "a delegated proxy asked",
-                "the server asks for a delegated proxy, which is not supported".to_owned(),
+                "the server's GSI answer is step 2002, where 2001 (kXGS_cert) was expected"
+                    .to_owned(),
             ),
             (
                 "another step",
@@ -2540,6 +2811,7 @@ LqdF4mTwW+9NN0QKs48kEL1O9E3wdinofbWBPK2T/aiigA==
             path: PathBuf::from("test"),
             chain: vec![cert()],
             key: PrivateKey::from_pkcs1_pem(KEY).expect("key"),
+            user_certificate: true,
         }
     }
 
@@ -2627,8 +2899,8 @@ RdhBHBMcNQ59OBKeCQIDAQAB
         assert_eq!(
             e.to_string(),
             "the key's certificate (C=CH, O=Test  Grid, OU=Some Unit, CN=  Mixed Case   Name ) \
-             is not a proxy: a user's certificate and key are not used as they are (make a \
-             proxy with voms-proxy-init or grid-proxy-init)"
+             is not a proxy: give a user's certificate and key with \
+             XrootdOptions::x509_cert_and_key"
         );
         // The user's certificate is not the issuer's key.
         let e = Proxy::parse(
@@ -2675,6 +2947,50 @@ RdhBHBMcNQ59OBKeCQIDAQAB
             e.to_string(),
             "a PEM block \"CERTIFICATE\" without its END line"
         );
+    }
+
+    /// A user's key that cannot be used: each said why, and what to do.
+    #[test]
+    fn keys_that_cannot_be_used_say_why() {
+        let block = |label: &str| format!("-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n");
+        let legacy = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: \
+                      AES-256-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----\n";
+        let passphrase = "the key is encrypted with a passphrase, which is not asked for: make a \
+                          proxy with voms-proxy-init or grid-proxy-init and log in with it \
+                          (XrootdOptions::x509_proxy)";
+        for (key, kind, expected) in [
+            (
+                block("ENCRYPTED PRIVATE KEY"),
+                io::ErrorKind::Unsupported,
+                passphrase,
+            ),
+            (legacy.to_owned(), io::ErrorKind::Unsupported, passphrase),
+            (
+                block("EC PRIVATE KEY"),
+                io::ErrorKind::Unsupported,
+                "the key is an elliptic-curve key: GSI signs with RSA keys only, as XRootD does \
+                 (ask your authority for an RSA certificate)",
+            ),
+            (
+                String::new(),
+                io::ErrorKind::InvalidData,
+                "no private key in the key file: give the key (userkey.pem) as \
+                 XrootdOptions::x509_cert_and_key's second file",
+            ),
+        ] {
+            let e = Proxy::parse_as(
+                Path::new("c"),
+                format!("{key}{CERT}").as_bytes(),
+                now(),
+                false,
+            )
+            .expect_err(expected);
+            assert_eq!((e.kind(), e.to_string().as_str()), (kind, expected));
+        }
+        // An old encrypted key in a proxy file.
+        let e = Proxy::parse(Path::new("p"), format!("{CERT}{legacy}").as_bytes(), now())
+            .expect_err("legacy");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
     }
 
     fn real_ca() -> (Cert, Vec<u8>) {

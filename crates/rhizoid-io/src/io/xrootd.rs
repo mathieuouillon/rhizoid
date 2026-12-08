@@ -19,8 +19,12 @@
 //!   is read: a reopened file must have the size and modification time
 //!   seen at first.
 //! - Authentication: none, `unix`, a bearer token (`ztn`), or an X.509
-//!   proxy (`gsi`, feature `xrootd-gsi`, see `xrootd_gsi`). Kerberos is
-//!   `Unsupported`.
+//!   proxy or a user's certificate and key (`gsi`, feature `xrootd-gsi`,
+//!   see `xrootd_gsi`), which may delegate the proxy when allowed. Kerberos
+//!   is `Unsupported`: there is no maintained pure-Rust Kerberos client.
+//! - Signed requests (`kXR_sigver`, see `xrootd_sign`): the security level
+//!   the server announces in its `kXR_protocol` answer is asked for, and
+//!   after the login, requests are signed as it says.
 //! - TLS (feature `xrootd-tls`): for `roots://`, for a server that says to
 //!   (`kXR_gotoTLS`) or requires it further on, and for a login by token.
 //!   It starts after the `kXR_protocol` answer, which is in the clear;
@@ -42,6 +46,7 @@ use super::xrootd_proto::{
     self as proto, ATTN, FileHandle, Header, MAX_CONTROL_BODY, MAX_READV_ELEMENT,
     MAX_READV_ELEMENTS, OK, OKSOFAR, Outcome, Stat, StreamId, Url, WAITRESP,
 };
+use super::xrootd_sign::{Key, Requirements, Signer};
 use super::{Coalesce, ReadCache};
 
 /// The most bytes asked by one request.
@@ -67,7 +72,19 @@ pub struct XrootdOptions {
     #[cfg(any(feature = "xrootd-tls", feature = "xrootd-gsi"))]
     pub(super) x509_cert_dir: Option<std::path::PathBuf>,
     #[cfg(feature = "xrootd-gsi")]
-    pub(super) x509_proxy: Option<std::path::PathBuf>,
+    pub(super) x509: Option<X509Credential>,
+    #[cfg(feature = "xrootd-gsi")]
+    pub(super) delegate_proxy: bool,
+}
+
+/// What a GSI login is made with.
+#[cfg(feature = "xrootd-gsi")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum X509Credential {
+    /// A proxy file.
+    Proxy(std::path::PathBuf),
+    /// A user's certificate and key files.
+    CertAndKey(std::path::PathBuf, std::path::PathBuf),
 }
 
 impl Default for XrootdOptions {
@@ -86,7 +103,9 @@ impl Default for XrootdOptions {
             #[cfg(any(feature = "xrootd-tls", feature = "xrootd-gsi"))]
             x509_cert_dir: None,
             #[cfg(feature = "xrootd-gsi")]
-            x509_proxy: None,
+            x509: None,
+            #[cfg(feature = "xrootd-gsi")]
+            delegate_proxy: false,
         }
     }
 }
@@ -109,6 +128,11 @@ impl XrootdOptions {
     /// `<uid>` is the user's effective id (on Unix; elsewhere the default
     /// files are not looked for). A token file must be the user's own and
     /// readable by no one else.
+    ///
+    /// Not read: `X509_USER_CERT` and `X509_USER_KEY` (give them with
+    /// [`x509_cert_and_key`](Self::x509_cert_and_key)), and
+    /// `XrdSecGSIDELEGPROXY` (delegation lets a server act as you, so it is
+    /// asked for in code, with [`delegate_proxy`](Self::delegate_proxy)).
     ///
     /// # Errors
     ///
@@ -153,8 +177,8 @@ impl XrootdOptions {
             self.tls = Some(config);
         }
         #[cfg(feature = "xrootd-gsi")]
-        if found.proxy.is_some() {
-            self.x509_proxy = found.proxy;
+        if let Some(proxy) = found.proxy {
+            self.x509 = Some(X509Credential::Proxy(proxy));
         }
         Ok(self)
     }
@@ -234,14 +258,57 @@ impl XrootdOptions {
     }
 
     /// The X.509 proxy to log in with where a server asks for GSI (feature
-    /// `xrootd-gsi`): a file of certificates and a key in PEM, as
+    /// `xrootd-gsi`): a file of certificates and an RSA key in PEM, as
     /// `voms-proxy-init` writes it, the user's own and readable by no one
-    /// else. None by default; [`from_env`](Self::from_env) finds the one
-    /// XRootD's client would.
+    /// else. It replaces a certificate and key given by
+    /// [`x509_cert_and_key`](Self::x509_cert_and_key). None by default;
+    /// [`from_env`](Self::from_env) finds the one XRootD's client would.
     #[cfg(feature = "xrootd-gsi")]
     #[must_use]
     pub fn x509_proxy(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.x509_proxy = Some(path.into());
+        self.x509 = Some(X509Credential::Proxy(path.into()));
+        self
+    }
+
+    /// The user's certificate and key to log in with as they are, without
+    /// a proxy, where a server asks for GSI (feature `xrootd-gsi`), as
+    /// XRootD's client does with `XrdSecGSICREATEPROXY=0`: servers of GSI
+    /// version 10600 and later take them. The certificate file
+    /// (`usercert.pem`) holds the certificate in PEM; the key file
+    /// (`userkey.pem`) an RSA key in PEM, not encrypted (an encrypted key is
+    /// refused: no passphrase is asked for; a personal key usually has one,
+    /// so this is for a service's or a robot's certificate), the user's own and readable by
+    /// no one else. It replaces a proxy given by
+    /// [`x509_proxy`](Self::x509_proxy); [`from_env`](Self::from_env) does
+    /// not look for these.
+    #[cfg(feature = "xrootd-gsi")]
+    #[must_use]
+    pub fn x509_cert_and_key(
+        mut self,
+        cert: impl Into<std::path::PathBuf>,
+        key: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        self.x509 = Some(X509Credential::CertAndKey(cert.into(), key.into()));
+        self
+    }
+
+    /// Whether to delegate the proxy to the GSI servers logged in to
+    /// (feature `xrootd-gsi`), as XRootD's client does with
+    /// `XrdSecGSIDELEGPROXY=1`: the client asks each GSI server to request
+    /// a delegated proxy (`kOptsDlgPxy`), then signs a new proxy of its own
+    /// proxy for a key the server made, so that the server can act as the
+    /// user (to copy a file from another server, for one). The delegated
+    /// proxy is valid as long as the user's proxy. Off by default: the
+    /// client then neither asks nor offers, and a server that asks all the
+    /// same is refused. With it on, a proxy of path length 0
+    /// (`xrdgsiproxy`'s default), which RFC 3820 forbids to sign proxies,
+    /// makes the login fail. A certificate and key
+    /// ([`x509_cert_and_key`](Self::x509_cert_and_key)) are never
+    /// delegated.
+    #[cfg(feature = "xrootd-gsi")]
+    #[must_use]
+    pub fn delegate_proxy(mut self, delegate: bool) -> Self {
+        self.delegate_proxy = delegate;
         self
     }
 }
@@ -548,7 +615,18 @@ impl Ticket {
 #[derive(Debug)]
 pub(super) struct Connection {
     demux: Arc<Demux>,
-    writer: Mutex<Wire>,
+    writer: Mutex<Writer>,
+    /// What the server asks of signatures (its `kXR_protocol` answer).
+    required: Option<Requirements>,
+}
+
+/// What requests go through: the wire, and once logged in, what signs
+/// them; one lock, so that a `kXR_sigver` and its request go out together
+/// and in the order of their sequence numbers.
+#[derive(Debug)]
+struct Writer {
+    wire: Wire,
+    signer: Option<Signer>,
 }
 
 /// What requests are written to: the socket, or a TLS session over it.
@@ -581,10 +659,10 @@ impl Wire {
 
 impl Connection {
     /// Hands the connection to a thread that reads its responses.
-    fn start(stream: TcpStream) -> io::Result<Self> {
+    fn start(stream: TcpStream, required: Option<Requirements>) -> io::Result<Self> {
         stream.set_read_timeout(None)?;
         let reader = stream.try_clone()?;
-        Self::spawn(Wire::Plain(stream), reader.try_clone()?, reader)
+        Self::spawn(Wire::Plain(stream), reader.try_clone()?, reader, required)
     }
 
     /// The same, once the connection is a TLS session with `host`.
@@ -593,17 +671,19 @@ impl Connection {
         stream: TcpStream,
         host: &str,
         config: &super::xrootd_tls::TlsConfig,
+        required: Option<Requirements>,
     ) -> io::Result<Self> {
         let socket = stream.try_clone()?;
         let (shared, reader) = super::xrootd_tls::start(stream, host, config)?;
         socket.set_read_timeout(None)?;
-        Self::spawn(Wire::Tls(shared), socket, reader)
+        Self::spawn(Wire::Tls(shared), socket, reader, required)
     }
 
     fn spawn(
         wire: Wire,
         socket: TcpStream,
         mut reader: impl Read + Send + 'static,
+        required: Option<Requirements>,
     ) -> io::Result<Self> {
         let demux = Arc::new(Demux::default());
         let d = Arc::clone(&demux);
@@ -620,13 +700,22 @@ impl Connection {
             })?;
         Ok(Self {
             demux,
-            writer: Mutex::new(wire),
+            writer: Mutex::new(Writer { wire, signer: None }),
+            required,
         })
     }
 
     /// Whether the connection is encrypted.
     fn is_tls(&self) -> bool {
-        !matches!(*lock(&self.writer), Wire::Plain(_))
+        !matches!(lock(&self.writer).wire, Wire::Plain(_))
+    }
+
+    /// After a login with `key` (none for `unix`, `ztn`), signs requests
+    /// from now on as the server asks, if it does.
+    fn sign_after_login(&self, key: Option<Key>) {
+        if let Some(required) = &self.required {
+            lock(&self.writer).signer = Signer::new(required, key);
+        }
     }
 
     /// Sends the request `build` makes with its stream id.
@@ -643,8 +732,18 @@ impl Connection {
         };
         let bytes = build(sid);
         let mut w = lock(&self.writer);
-        if let Err(e) = w.write_all(&bytes) {
-            w.shutdown();
+        let signature = match w.signer.as_mut().map(|s| s.sign(&bytes)) {
+            Some(Err(e)) => return Err(e),
+            Some(Ok(signature)) => signature,
+            None => None,
+        };
+        let written = match &signature {
+            Some(sigver) => w.wire.write_all(sigver),
+            None => Ok(()),
+        }
+        .and_then(|()| w.wire.write_all(&bytes));
+        if let Err(e) = written {
+            w.wire.shutdown();
             drop(w);
             self.demux.break_with(&e);
             return Err(e);
@@ -657,7 +756,7 @@ impl Connection {
     }
 
     pub(super) fn shutdown(&self) {
-        lock(&self.writer).shutdown();
+        lock(&self.writer).wire.shutdown();
     }
 }
 
@@ -704,11 +803,13 @@ fn no_tls(url: &Url) -> Failure {
 /// the server says to, which it does when `want_tls` asks.
 fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connection, Failure> {
     let want_tls = want_tls || url.tls;
-    let flags = if cfg!(feature = "xrootd-tls") {
-        proto::ABLE_TLS | if want_tls { proto::WANT_TLS } else { 0 }
-    } else {
-        0
-    };
+    // The server's signing requirements are asked for always.
+    let flags = proto::SEC_REQS
+        | if cfg!(feature = "xrootd-tls") {
+            proto::ABLE_TLS | if want_tls { proto::WANT_TLS } else { 0 }
+        } else {
+            0
+        };
     let addrs = url.endpoint().to_socket_addrs().map_err(Failure::Retry)?;
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
     let mut stream = None;
@@ -743,8 +844,11 @@ fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connect
     if h.sid != [0, 1] {
         return Err(Failure::Fatal(invalid("unexpected answer to kXR_protocol")));
     }
-    let tls = match proto::classify(h.status, body, url) {
-        Outcome::Done(body) => proto::check_protocol(&body).map_err(Failure::Fatal)?,
+    let (tls, required) = match proto::classify(h.status, body, url) {
+        Outcome::Done(body) => (
+            proto::check_protocol(&body).map_err(Failure::Fatal)?,
+            Requirements::parse(&body).map_err(Failure::Fatal)?,
+        ),
         other => return Err(outcome_failure(other)),
     };
     match tls {
@@ -761,7 +865,7 @@ fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connect
                     }
                 };
                 // A certificate that does not check will not on a retry.
-                Connection::start_tls(stream, &url.host, &config).map_err(|e| {
+                Connection::start_tls(stream, &url.host, &config, required).map_err(|e| {
                     if e.kind() == io::ErrorKind::InvalidData {
                         Failure::Fatal(e)
                     } else {
@@ -787,7 +891,7 @@ fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connect
             #[cfg(not(feature = "xrootd-tls"))]
             Err(no_tls(url))
         }
-        proto::Tls::No => Connection::start(stream).map_err(transport),
+        proto::Tls::No => Connection::start(stream, required).map_err(transport),
     }
 }
 
@@ -843,9 +947,12 @@ impl Drop for Session {
 }
 
 /// How a login ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Login {
-    Done,
+    /// Without authentication.
+    Anonymous,
+    /// Authenticated, with the protocol's session key if it has one.
+    Authenticated(Option<Key>),
     /// The server takes a token, which goes over TLS only: the connection
     /// must be made again, asking for it.
     NeedsTls,
@@ -860,7 +967,7 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
     let body = call(conn, url, options, |sid| proto::login(sid, pid, user))?;
     let protocols = proto::login_protocols(&body).map_err(Failure::Fatal)?;
     if protocols.is_empty() {
-        return Ok(Login::Done);
+        return Ok(Login::Anonymous);
     }
     let offer = |name: &str| {
         protocols
@@ -879,13 +986,14 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
         // Built once to refuse a token too long, then for each attempt.
         request([0, 0]).map_err(Failure::Fatal)?;
         return call(conn, url, options, |sid| request(sid).unwrap_or_default())
-            .map(|_| Login::Done);
+            .map(|_| Login::Authenticated(None));
     }
     #[cfg(feature = "xrootd-gsi")]
     if let Some(params) = offer("gsi")
-        && let Some(proxy) = &options.x509_proxy
+        && let Some(credential) = &options.x509
     {
-        return login_gsi(conn, url, options, params, proxy).map(|()| Login::Done);
+        return login_gsi(conn, url, options, params, credential)
+            .map(|key| Login::Authenticated(Some(Key::Gsi(key))));
     }
     if offer("unix").is_none() {
         let mut hints = Vec::new();
@@ -901,13 +1009,22 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
         if offer("gsi").is_some() {
             #[cfg(feature = "xrootd-gsi")]
             hints.push(
-                "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy, or \
-                 start from XrootdOptions::from_env() (make one with voms-proxy-init or \
+                "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy (or a \
+                 certificate and key with XrootdOptions::x509_cert_and_key), or start from \
+                 XrootdOptions::from_env() (make a proxy with voms-proxy-init or \
                  grid-proxy-init)"
                     .to_owned(),
             );
             #[cfg(not(feature = "xrootd-gsi"))]
             hints.push("gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature".to_owned());
+        }
+        if offer("krb5").is_some() {
+            hints.push(
+                "krb5 (Kerberos) is not supported: no maintained Kerberos client in pure Rust \
+                 makes the ticket request XRootD's krb5 sends; ask the server's administrators \
+                 for another login"
+                    .to_owned(),
+            );
         }
         let hint: String = hints.iter().fold(String::new(), |mut all, h| {
             all.push_str("; ");
@@ -933,7 +1050,7 @@ fn login(conn: &Connection, url: &Url, options: &XrootdOptions) -> Result<Login,
             ),
         )));
     }
-    call(conn, url, options, |sid| proto::auth_unix(sid, user)).map(|_| Login::Done)
+    call(conn, url, options, |sid| proto::auth_unix(sid, user)).map(|_| Login::Authenticated(None))
 }
 
 /// How a server answers a `kXR_auth`.
@@ -970,18 +1087,20 @@ fn auth(
     Err(outcome_failure(Outcome::Wait(Duration::ZERO)))
 }
 
-/// Logs in by GSI with the proxy at `proxy`: the server's certificate is
-/// checked against the trusted authorities, then the proxy's chain is sent
-/// (see `xrootd_gsi`).
+/// Logs in by GSI with `credential`: the server's certificate is checked
+/// against the trusted authorities, then the proxy's chain (or the user's
+/// certificate) is sent, and the proxy delegated if the server asks and
+/// the options allow it (see `xrootd_gsi`). The session key, which signs
+/// requests.
 #[cfg(feature = "xrootd-gsi")]
 fn login_gsi(
     conn: &Connection,
     url: &Url,
     options: &XrootdOptions,
     params: &str,
-    proxy: &std::path::Path,
-) -> Result<(), Failure> {
-    use super::xrootd_gsi::{Handshake, Offer, Proxy, authorities};
+    credential: &X509Credential,
+) -> Result<super::xrootd_gsi::SessionKey, Failure> {
+    use super::xrootd_gsi::{Handshake, Login, Offer, Proxy, authorities};
     let context = |e: io::Error| {
         Failure::Fatal(io::Error::new(
             e.kind(),
@@ -992,11 +1111,19 @@ fn login_gsi(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    let proxy = Proxy::load(proxy, now).map_err(context)?;
+    let proxy = match credential {
+        X509Credential::Proxy(path) => Proxy::load(path, now),
+        X509Credential::CertAndKey(cert, key) => Proxy::load_cert_and_key(cert, key, now),
+    }
+    .map_err(context)?;
     let authorities = authorities(options.x509_cert_dir.as_deref()).map_err(context)?;
-    let (handshake, first) =
-        Handshake::start(&url.host, url.user.as_deref(), offer, proxy, authorities)
-            .map_err(context)?;
+    let login = Login {
+        host: &url.host,
+        user: url.user.as_deref(),
+        delegate: options.delegate_proxy,
+    };
+    let (mut handshake, first) =
+        Handshake::start(&login, offer, proxy, authorities).map_err(context)?;
     let fatal = |what: &str| {
         Failure::Fatal(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1009,10 +1136,15 @@ fn login_gsi(
         ));
     };
     let second = handshake.answer(&answer).map_err(context)?;
-    match auth(conn, url, options, "gsi", &second)? {
-        AuthAnswer::Done => Ok(()),
-        AuthAnswer::More(third) => Err(context(super::xrootd_gsi::after_certificate(&third))),
+    if let AuthAnswer::More(third) = auth(conn, url, options, "gsi", &second)? {
+        let fourth = handshake.after_certificate(&third).map_err(context)?;
+        if let AuthAnswer::More(_) = auth(conn, url, options, "gsi", &fourth)? {
+            return Err(fatal(
+                "the server goes on after the delegated proxy, where the login was to end",
+            ));
+        }
     }
+    handshake.into_key().map_err(context)
 }
 
 /// Connects to `start` and logs in, then does what `open` does there,
@@ -1026,11 +1158,17 @@ pub(super) fn opened<T>(
     for _ in 0..=options.max_redirects {
         let attempt = (|| {
             let mut conn = connect(&url, options, false)?;
-            if login(&conn, &url, options)? == Login::NeedsTls {
+            let mut done = login(&conn, &url, options)?;
+            if matches!(done, Login::NeedsTls) {
                 conn = connect(&url, options, true)?;
-                if login(&conn, &url, options)? == Login::NeedsTls {
+                done = login(&conn, &url, options)?;
+            }
+            match done {
+                Login::NeedsTls => {
                     return Err(Failure::Fatal(invalid("the connection did not go to TLS")));
                 }
+                Login::Anonymous => {}
+                Login::Authenticated(key) => conn.sign_after_login(key),
             }
             open(conn, &url)
         })();

@@ -74,14 +74,16 @@ rayon = ["dep:rayon"]
 http = ["dep:reqwest"]
 ## Remote files over XRootD (`root://`): `io::XrootdSource`, pure Rust over
 ## TCP; with `async`, `io::AsyncXrootdSource`. On Unix, rustix gives the
-## user's id for `XrootdOptions::from_env`.
-xrootd = ["dep:rustix"]
+## user's id for `XrootdOptions::from_env`; sha2 signs requests for
+## servers that require it (`kXR_sigver`).
+xrootd = ["dep:rustix", "dep:sha2"]
 ## XRootD over TLS (`roots://`, and servers that require it) and token
 ## login (`ztn`, which needs TLS): rustls, with the platform's certificates
 ## unless you give others.
 xrootd-tls = ["xrootd", "dep:rustls", "dep:rustls-platform-verifier"]
-## XRootD logins by GSI, with an X.509 proxy (`voms-proxy-init`), checking
-## the server's certificate against the grid's authorities
+## XRootD logins by GSI, with an X.509 proxy (`voms-proxy-init`) or a
+## certificate and key, the proxy delegated when allowed, checking the
+## server's certificate against the grid's authorities
 ## (`/etc/grid-security/certificates`): pure Rust (RustCrypto: rsa,
 ## x509-cert, aes, cbc, sha1, sha2, crypto-bigint, getrandom).
 xrootd-gsi = [

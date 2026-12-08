@@ -10,11 +10,20 @@ second way to do something. What rhizoid supports today is in
 1. **References through friend trees.** `Tree::references` follows the
    table of references of the tree itself. ROOT also searches the tables
    of its friend trees; rhizoid does not open friends.
-2. **XRootD with Kerberos login, GSI delegation and signed requests.**
-   Anonymous, `unix`, TLS, bearer tokens and GSI proxies work today. A
-   server that asks for a delegated proxy (`kXGS_pxyreq`) or for signed
-   requests (`kXR_sigver`) is refused, and so are user certificates that
-   are not proxies and keys other than RSA.
+2. **XRootD with Kerberos login.** A server that takes only `krb5` is
+   refused (`Unsupported`, saying why). XRootD's `krb5` sends a raw
+   Kerberos AP-REQ (`krb5_mk_req_extended`, not GSSAPI) made from the
+   user's MIT credential cache, so the client needs a ccache reader, a KDC
+   client for the service ticket and the AP-REQ encoding. No maintained
+   pure-Rust crate does that (checked December 2026): `sspi` (Devolutions)
+   makes GSSAPI/SPNEGO tokens and reads no ccache; `picky-krb` has the
+   types and crypto only; `kerberos_asn1`, `kerberos_ccache` and
+   `kerberos_crypto` have had no release in years; `krb5` 1.0 appeared in
+   October 2026 with 21 releases in three days and nothing since; the rest
+   bind MIT or Heimdal in C, which rhizoid does not do. When one of them is
+   kept up, or `picky-krb` gains a ccache and a KDC client, this is the
+   AP-REQ built with it (XRootD's `krb5` gives no key to sign requests
+   with: they are signed as after `unix`, only when the server forces it).
 3. **dcap with authentication** (`gsidcap://`, `ssldcap://`,
    `krbdcap://`). Plain `dcap://` works today; these are refused, naming
    what to use instead. The client sends no uid or gid either, so a door
@@ -28,9 +37,10 @@ second way to do something. What rhizoid supports today is in
    that comes back short ends in a timeout, where a real door may say
    more. There is no async source and no fuzz target for it yet.
 5. **GSI against EOS and dCache.** It is tested against a mock server, an
-   exchange recorded with XRootD 6.2.1, and once by hand against an
-   XRootD 6.2.1 server. A CI job with a real `xrootd` and a test
-   authority would keep that last check running.
+   exchange recorded with XRootD 6.2.1, and by hand against an XRootD
+   6.2.1 server (signed requests, delegation, a certificate and key:
+   `tests/data/gsi/xrootd-6.2.1/signed.sh`). A CI job with a real
+   `xrootd` and a test authority would keep that last check running.
 6. **The nightly corpus run does not call `Tree::references`.** A damaged
    table of references in a corpus file would go unnoticed; the
    measuring tool should follow the references of trees that have one.

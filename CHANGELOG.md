@@ -143,18 +143,38 @@ All notable changes, per release.
   API for it a prototype that may change without notice.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
-  proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
-  proxy must be one (RFC 3820 or the older form), the user's own and
-  readable by no one else. The server's certificate is checked first
-  against the grid's authorities (`XrootdOptions::x509_cert_dir`), with
-  their revocation lists, and must name the host: SHA-2 signatures, RSA keys
-  of 2048 bits or more, no critical extension not understood. Logins go in
-  the order token, gsi, unix, whatever the server's. Not supported:
-  certificates that are not proxies, delegation of the proxy, signed
-  requests, keys other than RSA, servers older than GSI version 10400
-  (XRootD 4.6), Kerberos. GSI does not protect the data: use `roots://`.
-  Tested against a mock server, an exchange recorded with XRootD 6.2.1, and
-  once against an XRootD 6.2.1 server; not yet against EOS or dCache.
+  proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`), or
+  with a user's certificate and key as they are
+  (`XrootdOptions::x509_cert_and_key`, servers of GSI version 10600 and
+  later, as XRootD's client with `XrdSecGSICREATEPROXY=0`). The proxy must
+  be one (RFC 3820 or the older form); a key, the user's own and readable
+  by no one else. The server's certificate is checked first against the
+  grid's authorities (`XrootdOptions::x509_cert_dir`), with their
+  revocation lists, and must name the host: SHA-2 signatures, RSA keys of
+  2048 bits or more, no critical extension not understood. Logins go in the
+  order token, gsi, unix, whatever the server's. The proxy is delegated
+  only when allowed (`XrootdOptions::delegate_proxy(true)`, as XRootD's
+  client with `XrdSecGSIDELEGPROXY=1`): a new RFC 3820 proxy signed for the
+  server's key, as `XrdCryptosslX509SignProxyReq` makes it; a server that
+  asks when it is not allowed is refused, and the error says how to allow
+  it. With delegation allowed, a proxy of path length 0 (`xrdgsiproxy`'s
+  default), which RFC 3820 forbids to sign proxies, makes the login fail,
+  saying to make one with `-path-length 1` or `voms-proxy-init`; a
+  certificate and key are never delegated. Not supported: keys other
+  than RSA (nor does XRootD's GSI take them), keys encrypted with a
+  passphrase, servers older than GSI version 10400 (XRootD 4.6), Kerberos.
+  GSI does not protect the data: use `roots://`. Tested against a mock
+  server, an exchange recorded with XRootD 6.2.1, and against an XRootD
+  6.2.1 server; not yet against EOS or dCache.
+- **Signed XRootD requests** (`kXR_sigver`, feature `xrootd`): a server
+  that requires them (`sec.level`) gets each request its level and
+  overrides name signed as `XrdSecProtect` signs it: SHA-256 of the
+  sequence number, the request and its data (a write's data only when the
+  server asks), encrypted with the GSI session key, or bare after a `unix`
+  or token login when the server forces it. The bare signature is checked
+  byte for byte against XRootD 6.2.1's own `XrdSecProtect`, the encrypted
+  one against an XRootD 6.2.1 server at each level. A server's refusal of a signature (`kXR_SigVerErr`) is a
+  `PermissionDenied` error.
 - **`DynObject::layout_checksum`**: the checksum of the layout an object
   was read with, when its file describes its class with two layouts at its
   version; it is written with that layout again.

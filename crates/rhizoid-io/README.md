@@ -83,8 +83,9 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 - `xrootd-tls`: XRootD over TLS (`roots://`) and logins by bearer token
   (`ztn`), with rustls and its aws-lc-rs provider (C and assembly): the
   only feature that is not pure Rust.
-- `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy, the server's
-  certificate checked against the grid's authorities, with RustCrypto.
+- `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy or a certificate
+  and key, the server's certificate checked against the grid's authorities,
+  the proxy delegated when allowed, with RustCrypto.
 - `dcap`: files over dCache's own protocol (`File::open_url` with
   `dcap://`), in pure Rust over TCP, without authentication.
 - `async`: `File::open_async` and streams of batches; builds for WASM.
