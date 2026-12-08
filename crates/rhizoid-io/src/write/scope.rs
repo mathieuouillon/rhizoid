@@ -30,9 +30,12 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// [`abort`](Self::abort) ends the writing without completing the file.
 ///
 /// A new file dropped unfinished performs no I/O, and reads as "not
-/// closed", which readers (ROOT, and this crate) recover. An update dropped
-/// uncommitted is undone as `abort` does, as a last resort: an error doing
-/// so is lost there, where `abort` returns it.
+/// closed", which readers (ROOT, and this crate) recover. An update of a
+/// local file dropped uncommitted is undone as `abort` does, as a last
+/// resort: an error doing so is lost there, where `abort` returns it. An
+/// update of a sink, or over XRootD, dropped uncommitted is not undone:
+/// what it appended stays past the end the file refers to, and it reads as
+/// it was.
 ///
 /// ```
 /// use rhizoid_io::FileWriter;
@@ -707,14 +710,11 @@ impl FileWriter {
 
     /// Ends the writing without completing the file. An update is undone:
     /// the copy of a [`copy_on_write`](UpdateOptions::copy_on_write)
-    /// update is removed, and a file updated in place gets its size back,
-    /// so it reads as it was. A new file is left as it is, marked "not
-    /// closed", and not synced: a sink that uploads on sync uploads
-    /// nothing.
-    ///
-    /// An update of a sink ([`UpdateOptions::update_in`]) is not undone:
-    /// what it appended stays past the old end of the file, which refers
-    /// to none of it, so the file reads as it was.
+    /// update is removed, and a file updated in place gets its size back
+    /// (through the sink, for [`UpdateOptions::update_in`]; on the server,
+    /// for [`UpdateOptions::update_xrootd`]), so it reads as it was. A new
+    /// file is left as it is, marked "not closed", and not synced: a sink
+    /// that uploads on sync uploads nothing.
     ///
     /// ```
     /// use rhizoid_io::FileWriter;
@@ -736,7 +736,9 @@ impl FileWriter {
     /// # Errors
     ///
     /// `Io` if the update cannot be undone (the copy removed, or the file
-    /// truncated): the error names the file.
+    /// truncated): the error names the file. A file that cannot be given
+    /// its size back still reads as it was: what the update appended is
+    /// past the end it refers to.
     pub fn abort(self) -> Result<()> {
         self.file
             .into_inner()

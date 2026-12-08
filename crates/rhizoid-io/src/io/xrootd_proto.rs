@@ -29,6 +29,7 @@ const READ: u16 = 3013;
 const SYNC: u16 = 3016;
 const STAT: u16 = 3017;
 const WRITE: u16 = 3019;
+const TRUNCATE: u16 = 3028;
 const READV: u16 = 3025;
 
 // Response status codes (`XResponseType`).
@@ -148,6 +149,23 @@ pub(super) fn open_new(sid: StreamId, path: &str) -> Vec<u8> {
     // kXR_delete | kXR_open_updt | kXR_mkpath.
     p[2..4].copy_from_slice(&(0x0002u16 | 0x0020 | 0x0100).to_be_bytes());
     frame(sid, OPEN, p, path.as_bytes())
+}
+
+/// `kXR_open` of a file there is, to read and write it in place
+/// (`kXR_open_updt`), asking for its stat (`kXR_retstat`). Servers let one
+/// client at a time have a file open this way.
+pub(super) fn open_update(sid: StreamId, path: &str) -> Vec<u8> {
+    let mut p = [0u8; 16];
+    p[2..4].copy_from_slice(&(0x0020u16 | 0x0400).to_be_bytes());
+    frame(sid, OPEN, p, path.as_bytes())
+}
+
+/// `kXR_truncate` of an open file to `len` bytes.
+pub(super) fn truncate(sid: StreamId, fh: FileHandle, len: u64) -> Vec<u8> {
+    let mut p = [0u8; 16];
+    p[..4].copy_from_slice(&fh);
+    p[4..12].copy_from_slice(&len.to_be_bytes());
+    frame(sid, TRUNCATE, p, &[])
 }
 
 /// `kXR_write` of `data` at `offset`.
@@ -881,6 +899,22 @@ mod tests {
         let o = open([0, 6], "/f?x=1");
         assert_eq!(&o[6..8], &0x0410u16.to_be_bytes());
         assert_eq!(&o[24..], b"/f?x=1");
+    }
+
+    /// An open for update: no mode, `kXR_open_updt | kXR_retstat`, neither
+    /// `kXR_delete` nor `kXR_new`; a truncate: the handle, then the size.
+    #[test]
+    fn update_requests_have_the_wire_layout() {
+        let o = open_update([0, 6], "/f");
+        assert_eq!(&o[2..4], &OPEN.to_be_bytes());
+        assert_eq!(&o[4..8], &[0, 0, 0x04, 0x20]);
+        assert_eq!(&o[24..], b"/f");
+        let t = truncate([0, 7], [5, 6, 7, 8], 0x1_0000_0001);
+        assert_eq!(t.len(), 24);
+        assert_eq!(&t[2..4], &3028u16.to_be_bytes());
+        assert_eq!(&t[4..8], &[5, 6, 7, 8]);
+        assert_eq!(&t[8..16], &0x1_0000_0001u64.to_be_bytes());
+        assert_eq!(&t[16..24], &[0; 8]);
     }
 
     #[test]

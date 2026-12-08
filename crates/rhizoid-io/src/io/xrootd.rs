@@ -1402,42 +1402,8 @@ impl XrootdSource {
         ops: &[Op],
         results: &mut [Option<Vec<Bytes>>],
     ) -> Result<(), Failure> {
-        let todo: Vec<usize> = (0..ops.len()).filter(|&i| results[i].is_none()).collect();
-        let timeout = self.core.options.timeout;
-        for window in todo.chunks(self.core.options.max_in_flight) {
-            let mut tickets = Vec::with_capacity(window.len());
-            for &i in window {
-                let op = &ops[i];
-                let t = session
-                    .conn
-                    .submit(op.max_body(), |sid| op.request(sid, session.fh))
-                    .map_err(transport)?;
-                tickets.push((i, t));
-            }
-            for (i, mut ticket) in tickets {
-                let op = &ops[i];
-                let mut waits = 0;
-                loop {
-                    let reply = ticket.wait(timeout).map_err(transport)?;
-                    match proto::classify(reply.status, reply.body, &session.url) {
-                        Outcome::Done(body) => {
-                            results[i] = Some(op.decode(body, session.fh)?);
-                            break;
-                        }
-                        Outcome::Wait(d) if waits < MAX_WAITS => {
-                            waits += 1;
-                            std::thread::sleep(d);
-                            ticket = session
-                                .conn
-                                .submit(op.max_body(), |sid| op.request(sid, session.fh))
-                                .map_err(transport)?;
-                        }
-                        other => return Err(outcome_failure(other)),
-                    }
-                }
-            }
-        }
-        Ok(())
+        let open = (&session.conn, session.fh, &session.url);
+        run_ops(open, &self.core.options, ops, results)
     }
 
     fn run(&self, ops: &[Op]) -> io::Result<Vec<Vec<Bytes>>> {
@@ -1479,6 +1445,50 @@ impl XrootdSource {
             }
         }
     }
+}
+
+/// Runs read ops on the file open as `fh` on `conn`, filling the
+/// `results` not yet filled, at most `max_in_flight` at a time.
+pub(super) fn run_ops(
+    (conn, fh, url): (&Connection, FileHandle, &Url),
+    options: &XrootdOptions,
+    ops: &[Op],
+    results: &mut [Option<Vec<Bytes>>],
+) -> Result<(), Failure> {
+    let todo: Vec<usize> = (0..ops.len()).filter(|&i| results[i].is_none()).collect();
+    let timeout = options.timeout;
+    for window in todo.chunks(options.max_in_flight) {
+        let mut tickets = Vec::with_capacity(window.len());
+        for &i in window {
+            let op = &ops[i];
+            let t = conn
+                .submit(op.max_body(), |sid| op.request(sid, fh))
+                .map_err(transport)?;
+            tickets.push((i, t));
+        }
+        for (i, mut ticket) in tickets {
+            let op = &ops[i];
+            let mut waits = 0;
+            loop {
+                let reply = ticket.wait(timeout).map_err(transport)?;
+                match proto::classify(reply.status, reply.body, url) {
+                    Outcome::Done(body) => {
+                        results[i] = Some(op.decode(body, fh)?);
+                        break;
+                    }
+                    Outcome::Wait(d) if waits < MAX_WAITS => {
+                        waits += 1;
+                        std::thread::sleep(d);
+                        ticket = conn
+                            .submit(op.max_body(), |sid| op.request(sid, fh))
+                            .map_err(transport)?;
+                    }
+                    other => return Err(outcome_failure(other)),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Runs `attempt` until it succeeds, fails for good, or the retries run

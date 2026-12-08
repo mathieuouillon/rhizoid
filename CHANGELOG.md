@@ -6,6 +6,13 @@ All notable changes, per release.
 
 ### Breaking
 
+- **An update of a sink is undone by `abort`, and needs `WriteAt::set_len`.**
+  `UpdateOptions::update_in` gives the file its size back through the new
+  `WriteAt::set_len` when the update is aborted, where it left what it had
+  appended. A sink without it (default: `Unsupported`) is refused when the
+  update opens, before anything is written: one that sends whole files,
+  such as `HttpSink` or an object store's, would have replaced the file with
+  what the update wrote. `Vec<u8>`, `std::fs::File` and `MemorySink` have it.
 - **The library reads no environment for XRootD.** `XrootdOptions::default()`
   has no token, no proxy and trusts the operating system's roots;
   `XrootdOptions::from_env()` looks, once, where XRootD's own client does
@@ -58,6 +65,21 @@ All notable changes, per release.
   own classes in its layout.
 
 ### Added
+
+- **Files on an XRootD server are updated in place**:
+  `XrootdSink::update(url)`, or `UpdateOptions::update_xrootd(url,
+  xrootd_options)`. The file is opened for update (`kXR_open_updt`), read and
+  written on one handle, and committed as a local file is, each step synced
+  (`kXR_sync`); `abort` truncates it (`kXR_truncate`). The server keeps
+  others out meanwhile: a file being read is not updated, and a file being
+  updated is not read. What cannot hold remotely is said in
+  `update_xrootd`'s documentation: no `copy_on_write` (`Unsupported`), no
+  undo from a `Drop` or after a lost connection (the file then reads as it
+  was, with bytes past its end), and a 60-byte write happens whole only if
+  the server's storage says so. Tested against a test server and XRootD
+  6.2.1 (`RHIZOID_XROOTD_WRITABLE`). HTTP is not updated: XRootD's HTTP
+  server takes a `PUT` with `Content-Range` as the whole file, and dCache's
+  files cannot be changed; a URL given to the local `update` says so.
 
 - **A `TF1` built from a formula**: `Function1::new(name, expression, xmin,
   xmax, parameters)` writes the `TF1` that `TF1(name, expression, xmin,
@@ -207,6 +229,14 @@ All notable changes, per release.
 
 ### Changed
 
+- **A commit that fails says how far it went.** Its error ends with what
+  the file then holds: not committed (it reads as it was), not known (it
+  reads as it was or as updated, whole either way), or committed. An abort
+  that cannot give the file its size back says the file still reads as it
+  was.
+- **Writers close their sink.** The new `WriteAt::close` (default: nothing)
+  is called once, last, by `finish`: `XrootdSink` sends `kXR_close` there
+  and reports its error, which its `Drop` could not.
 - `Field::field_type` says `Bitset<N>`, `AtomicI32` (`FieldType::Atomic`)
   and `Owned<T>` (`FieldType::Owned`) for `std::bitset<N>`,
   `std::atomic<T>` and `std::unique_ptr<T>` fields, where it said

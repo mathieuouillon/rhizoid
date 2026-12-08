@@ -226,6 +226,59 @@ options.update("f.root")?.scope(|f| f.put("b", &Named::new("b", "safe")))?;
 The copy is renamed over the original when it is complete, which is atomic on
 every filesystem. It needs room for a second copy while it runs.
 
+## Files on a server
+
+A file on an XRootD server (feature `xrootd`) is updated in place, with the same
+commit:
+
+```rust,no_run
+# #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use rhizoid_io::io::{XrootdOptions, XrootdSink};
+use rhizoid_io::objects::Named;
+use rhizoid_io::UpdateOptions;
+
+let url = "root://storage.example.org//store/user/run.root";
+let file = XrootdSink::update(url)?;
+file.put("note", &Named::new("note", "added over XRootD"))?;
+file.finish()?;      // committed here, or `abort()` to truncate it back
+
+// With options: a token or a proxy, TLS, and those of the update.
+let options = UpdateOptions::new().reproducible(true);
+let file = options.update_xrootd(url, XrootdOptions::from_env()?)?;
+file.abort()?;
+# Ok(())
+# }
+# #[cfg(not(all(feature = "xrootd", not(target_arch = "wasm32"))))]
+# fn main() {}
+```
+
+The file is read and written through one connection, which holds it open for
+update until `finish` or `abort`. Every step of the commit is synced on the
+server (`kXR_sync`), and `abort` truncates the file (`kXR_truncate`). What
+differs from a local file:
+
+| | Local file | XRootD |
+|---|---|---|
+| Others while it is updated | writers fail at once; readers read the old file (Unix) | the server lets nobody else open it: a reader is refused, and an update of a file being read is too |
+| `abort` | gives the file its size back | truncates it on the server; if the connection is lost, it cannot, and says so: the file reads as it was, with bytes past its end |
+| Dropped without `finish` or `abort` | undone, as a last resort | closed, not undone: it reads as it was, with bytes past its end |
+| A 60-byte write happens whole | disks do | the server's storage must: a plain XRootD server on a disk does; storage that spreads a file over servers may not |
+| `copy_on_write` | yes | no (`Unsupported`): the server has no copy to make |
+
+A write that fails is not sent again on another connection. The error of a
+commit says how far it went: not committed (the file reads as it was), not
+known (a connection lost while the commit was written: the file reads as it was
+or as updated, whole either way), or committed.
+
+dCache does not let a file be changed, over any protocol: its server refuses the
+open. A file on an HTTP server cannot be updated: HTTP has no standard way to
+write part of a file, and a server that does not know `Content-Range` on a `PUT`
+takes the bytes for the whole file (XRootD 6.2.1's HTTP server does), so the
+file would be lost. Update it over `root://` if the server speaks it, or copy it
+here, update it, and send it back. A URL given to `update` is refused with that
+advice.
+
 ## Removing
 
 `remove` takes an object out of a directory: every cycle of a name, or one

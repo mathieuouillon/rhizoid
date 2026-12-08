@@ -319,11 +319,12 @@ fn a_panic_in_an_update_leaves_the_file_as_it_was() {
     }
 }
 
-/// An update of a sink, which nothing locks and no file backs, is not
-/// undone by `abort`: what it appended stays past the old end, which the
-/// file does not refer to, so it reads as it was.
+/// An update of a sink is undone by `abort`, through the sink: the file
+/// gets its size back. Dropped without `abort`, it is not (nothing is
+/// written from a `Drop` to a sink): what it appended stays past the old
+/// end, which the file does not refer to, so it reads as it was.
 #[test]
-fn abort_leaves_what_an_update_of_a_sink_appended() {
+fn abort_gives_a_sink_its_size_back_and_a_drop_does_not() {
     use rhizoid_io::WriteAt as _;
     use rhizoid_io::io::MemorySink;
     let original = std::fs::read(data("root_dirs.root")).expect("read");
@@ -334,7 +335,15 @@ fn abort_leaves_what_an_update_of_a_sink_appended() {
         .update_in(original.clone(), Box::new(sink.clone()))
         .expect("open");
     w.put("x", &Named::new("x", "appended")).expect("put");
+    assert!(sink.len() > original.len(), "appended");
     w.abort().expect("abort");
+    assert_eq!(sink.to_vec(), original, "undone");
+
+    let w = UpdateOptions::default()
+        .update_in(original.clone(), Box::new(sink.clone()))
+        .expect("open");
+    w.put("x", &Named::new("x", "appended")).expect("put");
+    drop(w);
     let bytes = sink.to_vec();
     assert!(bytes.len() > original.len(), "appended, not undone");
     assert_eq!(bytes[..original.len()], original[..]);
@@ -1103,4 +1112,47 @@ fn trees_of_root_3_are_not_extended() {
     let tree = File::open(&path).expect("open").tree("B4").expect("B4");
     assert_eq!(tree.len(), 1000);
     std::fs::remove_file(&path).ok();
+}
+
+/// A URL given to the local `update` says where remote files are
+/// updated, and why not over HTTP.
+#[test]
+fn a_url_is_not_a_path_to_update() {
+    let url = "https://example.org/run.root";
+    let e = FileWriter::update(url).expect_err("not a path");
+    let message = e.to_string();
+    assert!(
+        message.starts_with(&format!("cannot update `{url}`: ")),
+        "{e}"
+    );
+    assert!(
+        message.ends_with(
+            "; a URL is not a path: a file on an XRootD server (`root://`) is updated with \
+             `XrootdSink::update`; one on an HTTP server cannot be, as HTTP has no standard way \
+             to write part of a file (copy it here, update it, and send it back)"
+        ),
+        "{e}"
+    );
+}
+
+/// An `HttpSink` sends whole files: given to an update, it would replace
+/// the file with what the update wrote, so it is refused before anything
+/// is sent.
+#[cfg(feature = "http")]
+#[test]
+fn an_http_sink_does_not_update() {
+    use rhizoid_io::io::HttpSink;
+    let original = std::fs::read(data("root_dirs.root")).expect("read");
+    let sink = HttpSink::new("http://127.0.0.1:9/never.root").expect("sink");
+    let e = UpdateOptions::new()
+        .update_in(original, Box::new(sink))
+        .expect_err("refused");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    assert_eq!(
+        e.to_string(),
+        "update needs a sink that writes into the file in place, and can give it its size back \
+         (`WriteAt::set_len`): one that sends whole files, such as `HttpSink` or an object \
+         store's, would replace the file with what the update wrote; a file on an XRootD server \
+         is updated with `XrootdSink::update`"
+    );
 }
