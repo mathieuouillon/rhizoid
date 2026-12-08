@@ -1,6 +1,6 @@
 // Writes, with ROOT itself, a tree whose branch `x` keeps its baskets in a
 // file of a sibling directory (TBranch::SetFile), named with `..`: the
-// fixture of `tests/other_files.rs`.
+// fixture of `tests/basket_files.rs`.
 //
 //   root -b -q -l 'tests/cross/root_paths.C("crates/rhizoid-io/tests/data/paths")'
 //

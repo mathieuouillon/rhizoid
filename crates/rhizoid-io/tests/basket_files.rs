@@ -1,6 +1,6 @@
 //! A branch that keeps its baskets in another file: read next to the tree's
 //! file, or, named by an absolute path, a URL or a name with `..`, only
-//! from the places `ReadOptions::other_files` allows. The fixture is
+//! from the places `ReadOptions::basket_files` allows. The fixture is
 //! ROOT's (`tests/cross/root_paths.C`): `data/paths/trees/root_paths.root`,
 //! whose `x` is in `data/paths/baskets/root_paths_baskets.root`, named
 //! `./././…/../baskets/root_paths_baskets.root`. The tests put other names
@@ -11,7 +11,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::{CompactOptions, ErrorKind, File, MergeOptions, OtherFiles, ReadOptions};
+use rhizoid_io::{BasketFiles, CompactOptions, ErrorKind, File, MergeOptions, ReadOptions};
 
 /// The name ROOT stored: 150 `./`, then the name, 334 bytes.
 fn stored() -> String {
@@ -143,8 +143,8 @@ fn outside_error(resolved: &str, name: &str, which: Option<&Path>, allowed: &str
     let which = which.map_or_else(String::new, |r| format!(", which is `{}`,", r.display()));
     format!(
         "`{resolved}` (named `{name}`){which} is not in a directory that \
-         `ReadOptions::other_files` allows ({allowed}): add its directory with \
-         `OtherFiles::directory` (in column `x`, in key `paths`)"
+         `ReadOptions::basket_files` allows ({allowed}): add its directory with \
+         `BasketFiles::directory` (in column `x`, in key `paths`)"
     )
 }
 
@@ -158,8 +158,8 @@ fn names_with_dot_dot_are_refused_by_default() {
     assert_eq!(
         e.to_string(),
         format!(
-            "`{}` is not next to this file: rhizoid reads the files a tree names from elsewhere only where \
-             `ReadOptions::other_files` allows; allow its directory or URL prefix there \
+            "`{}` is not next to this file: rhizoid reads baskets from elsewhere only where \
+             `ReadOptions::basket_files` allows; allow its directory or URL prefix there \
              (in column `x`, in key `paths`)",
             stored()
         )
@@ -173,10 +173,10 @@ fn names_with_dot_dot_are_refused_by_default() {
 fn allowed_directories_are_read() {
     let tree = fixture().join("trees/root_paths.root");
     let allowed =
-        ReadOptions::new().other_files(OtherFiles::new().directory(fixture().join("baskets")));
+        ReadOptions::new().basket_files(BasketFiles::new().directory(fixture().join("baskets")));
     assert_eq!(read_x(allowed, &tree).expect("x"), want_x());
     // A directory above holds it too.
-    let above = ReadOptions::new().other_files(OtherFiles::new().directory(fixture()));
+    let above = ReadOptions::new().basket_files(BasketFiles::new().directory(fixture()));
     assert_eq!(read_x(above, &tree).expect("x"), want_x());
     root_reads(&tree, &want_x());
 
@@ -185,7 +185,8 @@ fn allowed_directories_are_read() {
     let other = dir.0.join("abs").join("root_paths_baskets.root");
     std::fs::create_dir_all(other.parent().expect("dir")).expect("dir");
     std::fs::copy(baskets(), &other).expect("copy");
-    let options = || ReadOptions::new().other_files(OtherFiles::new().directory(dir.0.join("abs")));
+    let options =
+        || ReadOptions::new().basket_files(BasketFiles::new().directory(dir.0.join("abs")));
     let tree = tree_naming(&dir.0.join("trees/t.root"), other.to_str().expect("utf-8"));
     assert_eq!(read_x(options(), &tree).expect("x"), want_x());
     root_reads(&tree, &want_x());
@@ -222,7 +223,7 @@ fn what_the_option_does_not_name_is_refused() {
     let sibling = dir.0.join("allowed-x").join("root_paths_baskets.root");
     std::fs::create_dir_all(sibling.parent().expect("dir")).expect("dir");
     std::fs::copy(baskets(), &sibling).expect("copy");
-    let options = || ReadOptions::new().other_files(OtherFiles::new().directory(&allowed));
+    let options = || ReadOptions::new().basket_files(BasketFiles::new().directory(&allowed));
     let listed = format!("`{}`", allowed.display());
     let outside_text = outside.to_str().expect("utf-8");
     let refused = |name: &str, resolved: &str| {
@@ -291,8 +292,8 @@ fn what_the_option_does_not_name_is_refused() {
         e.to_string(),
         format!(
             "`{url}` (named `{}`) does not start with a URL prefix that \
-             `ReadOptions::other_files` allows (none): add one with \
-             `OtherFiles::url_prefix` (in column `x`, in key `paths`)",
+             `ReadOptions::basket_files` allows (none): add one with \
+             `BasketFiles::url_prefix` (in column `x`, in key `paths`)",
             padded(url)
         )
     );
@@ -304,7 +305,7 @@ fn what_the_option_does_not_name_is_refused() {
 fn directories_that_are_not_there_say_so() {
     let dir = Scratch::new("absent");
     let absent = dir.0.join("absent");
-    let options = || ReadOptions::new().other_files(OtherFiles::new().directory(&absent));
+    let options = || ReadOptions::new().basket_files(BasketFiles::new().directory(&absent));
     let other = dir.0.join("other").join("root_paths_baskets.root");
     std::fs::create_dir_all(other.parent().expect("dir")).expect("dir");
     std::fs::copy(baskets(), &other).expect("copy");
@@ -357,13 +358,13 @@ fn names_next_to_the_tree_stay_in_its_directory() {
         e.to_string(),
         format!(
             "`{}` (named `{name}`), which is `{}`, is not in the tree's directory or in a \
-             directory that `ReadOptions::other_files` allows (none): add its directory \
-             with `OtherFiles::directory` (in column `x`, in key `paths`)",
+             directory that `ReadOptions::basket_files` allows (none): add its directory \
+             with `BasketFiles::directory` (in column `x`, in key `paths`)",
             link.display(),
             real.display()
         )
     );
-    let allowed = ReadOptions::new().other_files(OtherFiles::new().directory(&elsewhere));
+    let allowed = ReadOptions::new().basket_files(BasketFiles::new().directory(&elsewhere));
     assert_eq!(read_x(allowed, &tree).expect("x"), want_x());
 
     // A pipe: opened without waiting, then refused.
@@ -380,7 +381,7 @@ fn names_next_to_the_tree_stay_in_its_directory() {
     assert_eq!(
         e.to_string(),
         format!(
-            "`{}` is not a regular file: rhizoid reads only regular files \
+            "`{}` is not a regular file: rhizoid reads baskets only from files \
              (in column `x`, in key `paths`)",
             std::fs::canonicalize(&fifo).expect("real").display()
         )
@@ -392,7 +393,7 @@ fn escaped_error(url: &str, name: &str) -> String {
     format!(
         "`{url}` (named `{name}`) has a `%`, `;`, `#` or `\\`, a space, a control or \
          non-ASCII character, or a `..` above its root, which a server may read as another \
-         path: rhizoid does not read it (in column `x`, in key `paths`)"
+         path: rhizoid does not read baskets from it (in column `x`, in key `paths`)"
     )
 }
 
@@ -403,7 +404,7 @@ fn escaped_error(url: &str, name: &str) -> String {
 fn urls_outside_the_prefixes_are_refused() {
     let dir = Scratch::new("urls");
     let options = ReadOptions::new()
-        .other_files(OtherFiles::new().url_prefix("https://example.invalid/data"));
+        .basket_files(BasketFiles::new().url_prefix("https://example.invalid/data"));
     for (name, resolved) in [
         // Not at a `/`.
         (
@@ -449,8 +450,8 @@ fn urls_outside_the_prefixes_are_refused() {
         let error = match resolved {
             Some(resolved) => format!(
                 "`{resolved}` (named `{name}`) does not start with a URL prefix that \
-                 `ReadOptions::other_files` allows (`https://example.invalid/data`): add \
-                 one with `OtherFiles::url_prefix` (in column `x`, in key `paths`)"
+                 `ReadOptions::basket_files` allows (`https://example.invalid/data`): add \
+                 one with `BasketFiles::url_prefix` (in column `x`, in key `paths`)"
             ),
             None => escaped_error(&name, &name),
         };
@@ -479,10 +480,10 @@ fn urls_under_an_allowed_prefix_are_read() {
     let tree_url = server.url("trees/root_paths.root");
     let prefix = server.url("baskets");
     let read = read_url;
-    let allowed = || ReadOptions::new().other_files(OtherFiles::new().url_prefix(&prefix));
+    let allowed = || ReadOptions::new().basket_files(BasketFiles::new().url_prefix(&prefix));
     assert_eq!(read(allowed(), &tree_url).expect("x"), want_x());
     let e = read(
-        ReadOptions::new().other_files(OtherFiles::new().url_prefix(server.url("trees"))),
+        ReadOptions::new().basket_files(BasketFiles::new().url_prefix(server.url("trees"))),
         &tree_url,
     )
     .expect_err("not under the prefix");
@@ -491,8 +492,8 @@ fn urls_under_an_allowed_prefix_are_read() {
         e.to_string(),
         format!(
             "`{prefix}/root_paths_baskets.root` (named `{}`) does not start with a URL \
-             prefix that `ReadOptions::other_files` allows (`{}`): add one with \
-             `OtherFiles::url_prefix` (in column `x`, in key `paths`)",
+             prefix that `ReadOptions::basket_files` allows (`{}`): add one with \
+             `BasketFiles::url_prefix` (in column `x`, in key `paths`)",
             stored(),
             server.url("trees")
         )
@@ -510,8 +511,8 @@ fn urls_under_an_allowed_prefix_are_read() {
     assert_eq!(
         e.to_string(),
         format!(
-            "`{}` is not next to this file: rhizoid reads the files a tree names from elsewhere only where \
-             `ReadOptions::other_files` allows; allow its directory or URL prefix there \
+            "`{}` is not next to this file: rhizoid reads baskets from elsewhere only where \
+             `ReadOptions::basket_files` allows; allow its directory or URL prefix there \
              (in column `x`, in key `paths`)",
             padded(&url)
         )
@@ -572,7 +573,7 @@ fn names_next_to_a_tree_read_by_url_are_checked() {
     let server = support::server::Server::start(files);
     let read = read_url;
     let allowed =
-        || ReadOptions::new().other_files(OtherFiles::new().url_prefix(server.url("baskets")));
+        || ReadOptions::new().basket_files(BasketFiles::new().url_prefix(server.url("baskets")));
     for (i, name) in escapes.iter().enumerate() {
         let url = server.url(&format!("trees/e{i}.root"));
         for options in [ReadOptions::new(), allowed()] {
@@ -582,7 +583,8 @@ fn names_next_to_a_tree_read_by_url_are_checked() {
                 e.to_string(),
                 format!(
                     "`{}/{name}` (named `{name}`) has a `%`, `;`, `#`, `\\`, `?` or control \
-                     character, which a server may read as another path: rhizoid does not read it (in column `x`, in key `paths`)",
+                     character, which a server may read as another path: rhizoid does not \
+                     read baskets from it (in column `x`, in key `paths`)",
                     server.url("trees")
                 )
             );
@@ -630,8 +632,8 @@ fn merges_and_compactions_read_other_files_as_allowed() {
     let dir = Scratch::new("merged");
     let to = dir.0.join("out.root");
     let refused = format!(
-        "`{}` is not next to this file: rhizoid reads the files a tree names from elsewhere only where \
-         `ReadOptions::other_files` allows; allow its directory or URL prefix there \
+        "`{}` is not next to this file: rhizoid reads baskets from elsewhere only where \
+         `ReadOptions::basket_files` allows; allow its directory or URL prefix there \
          (in column `x`, in key `paths`, in file `{}`)",
         stored(),
         tree.display()
@@ -645,7 +647,7 @@ fn merges_and_compactions_read_other_files_as_allowed() {
     }
     assert!(!to.exists());
     let allowed =
-        || ReadOptions::new().other_files(OtherFiles::new().directory(fixture().join("baskets")));
+        || ReadOptions::new().basket_files(BasketFiles::new().directory(fixture().join("baskets")));
     let merged = dir.0.join("merged.root");
     MergeOptions::new()
         .read(allowed())

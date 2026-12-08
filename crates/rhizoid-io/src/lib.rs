@@ -104,8 +104,8 @@
 //! - `xrootd-tls`: XRootD over TLS (`roots://`, and servers that require
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
-//!   The only feature that is not pure Rust: rustls's aws-lc-rs provider
-//!   is C and assembly.
+//!   This and `dcap-gsi` are the only features that are not pure Rust:
+//!   rustls's aws-lc-rs provider is C and assembly.
 //! - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy, the server's
 //!   certificate checked against the grid's authorities, in pure Rust:
 //!   `io::XrootdOptions::x509_proxy`, `io::XrootdOptions::x509_cert_dir`,
@@ -113,7 +113,13 @@
 //!   requests; Kerberos is `Unsupported`. See the remote-files guide.
 //! - `dcap`: files over dCache's own protocol (`dcap://`) —
 //!   `File::open_url`, `io::DcapSource`, `io::DcapOptions`: the protocol in
-//!   pure Rust over TCP, no new dependency, without authentication.
+//!   pure Rust over TCP, without authentication.
+//! - `dcap-gsi`: dcap with GSI authentication (`gsidcap://`), with an X.509
+//!   proxy, the door's certificate checked against the grid's authorities:
+//!   `io::DcapOptions::x509_proxy`, `io::DcapOptions::x509_cert_dir`,
+//!   `io::DcapOptions::from_env`, `ReadOptions::dcap`. GSI is TLS here, by
+//!   rustls (aws-lc-rs, C and assembly), as for `xrootd-tls`. No
+//!   delegation; Kerberos (`krbdcap://`) is `Unsupported`.
 //!
 //! [`io`] has the source adapters for any byte source: bounded
 //! [`io::Coalesce`], [`io::ReadCache`], [`io::Counted`]. Object stores
@@ -128,6 +134,7 @@
 
 #[cfg(feature = "async")]
 pub mod asynchronous;
+mod basket_files;
 mod class;
 pub mod columnar;
 mod compress;
@@ -137,7 +144,6 @@ mod file;
 pub mod io;
 pub mod ntuple;
 pub mod objects;
-mod other_files;
 pub mod prelude;
 pub mod read;
 mod references;
@@ -183,6 +189,7 @@ pub use rhizoid_source::{FileOffset, ReadAt, WriteAt};
 
 #[cfg(feature = "async")]
 pub use crate::asynchronous::{AsyncFile, AsyncRNTuple, AsyncTree, LocalAsyncFile};
+pub use crate::basket_files::BasketFiles;
 pub use crate::compress::{Algorithm, Compression};
 pub use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 pub use crate::core::header::FileHeader;
@@ -192,7 +199,6 @@ pub use crate::file::{
     CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness, Walk, split_target,
 };
 pub use crate::ntuple::RNTuple;
-pub use crate::other_files::OtherFiles;
 pub use crate::read::chain::{Chain, RNTupleChain};
 pub use crate::references::References;
 pub use crate::streamer::refs::{ObjectIndex, ObjectRef};
@@ -247,7 +253,7 @@ mod site_doctests {
     struct OtherObjects;
     #[doc = include_str!("../../../website/docs/guides/reading-trees.md")]
     struct ReadingTrees;
-    #[cfg(all(feature = "http", feature = "xrootd", feature = "dcap"))]
+    #[cfg(all(feature = "http", feature = "xrootd", feature = "dcap-gsi"))]
     #[doc = include_str!("../../../website/docs/guides/remote-files.md")]
     struct RemoteFiles;
     #[doc = include_str!("../../../website/docs/guides/rntuples.md")]

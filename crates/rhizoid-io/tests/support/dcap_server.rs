@@ -10,6 +10,14 @@
 //! connection, stalls, trickles, fails a read, sends too much, too little,
 //! a reply too long, given bytes, or a file that changed. What the client
 //! sends against the protocol is recorded, for [`Server::check`].
+//!
+//! With `dcap-gsi`, [`Server::start_gsi`] makes it a GSI door, as dCache's
+//! (`javatunnel.DssSocket`, `SslEngineDssContext`, `ServerGsiEngine`) and
+//! libdcap's `gssIoTunnel.c` speak it: TLS with a client certificate
+//! required, every token a line `enc <base64>\n`; after the handshake one
+//! record holding the delegation byte alone (`0`, none); then each control
+//! line of the client one token of whole records. What breaks that framing
+//! is recorded too.
 
 #![allow(dead_code, reason = "each test file uses part of it")]
 
@@ -57,6 +65,18 @@ pub(crate) enum Fault {
     WrongAck,
     /// The pool says the file is 1 byte longer.
     Grown,
+    /// The GSI door answers the handshake with a plain line.
+    NotGsi,
+    /// The GSI door answers the handshake with a token that is not base64.
+    GsiBadBase64,
+    /// The GSI door answers the handshake with a token line over 1 MiB.
+    GsiLongToken,
+    /// The GSI door refuses the client as dCache does: it closes the
+    /// connection, without a TLS alert.
+    GsiSilentRefusal,
+    /// The GSI door sends an empty token before each answer, and the
+    /// answer's records cut across two tokens.
+    GsiFragmented,
 }
 
 /// What the server does and saw.
@@ -85,6 +105,18 @@ pub(crate) struct Behaviour {
     /// What the pool answers to the next read, instead of the data; then
     /// it closes the connection.
     pub(crate) raw_answer: Mutex<Option<Vec<u8>>>,
+    /// The URL scheme the door serves: `dcap`, or `gsidcap`.
+    scheme: &'static str,
+    /// The GSI door's TLS (feature `dcap-gsi`).
+    #[cfg(feature = "dcap-gsi")]
+    gsi: Option<Arc<rustls::ServerConfig>>,
+    /// The GSI door refuses the client's certificate.
+    pub(crate) refuse_client: Arc<std::sync::atomic::AtomicBool>,
+    /// The certificates each GSI client showed, in DER, the first first.
+    pub(crate) client_chains: Mutex<Vec<Vec<Vec<u8>>>>,
+    /// Each GSI client's tokens, as base64 lines without `enc `, in order
+    /// (handshake, delegation, then control lines).
+    pub(crate) tokens: Mutex<Vec<String>>,
 }
 
 impl Behaviour {
@@ -127,13 +159,38 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) fn start(files: Vec<(String, Vec<u8>)>) -> Self {
+        Self::serve(
+            files,
+            Behaviour {
+                block: AtomicUsize::new(1000),
+                scheme: "dcap",
+                ..Behaviour::default()
+            },
+        )
+    }
+
+    /// A GSI door (`gsidcap://`) with the certificate and key in PEM,
+    /// requiring a client certificate.
+    #[cfg(feature = "dcap-gsi")]
+    pub(crate) fn start_gsi(files: Vec<(String, Vec<u8>)>, cert_pem: &str, key_pem: &str) -> Self {
+        let refuse = Arc::default();
+        Self::serve(
+            files,
+            Behaviour {
+                block: AtomicUsize::new(1000),
+                scheme: "gsidcap",
+                gsi: Some(gsi::config(cert_pem, key_pem, Arc::clone(&refuse))),
+                refuse_client: refuse,
+                ..Behaviour::default()
+            },
+        )
+    }
+
+    fn serve(files: Vec<(String, Vec<u8>)>, behaviour: Behaviour) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let files: Arc<HashMap<String, Vec<u8>>> = Arc::new(files.into_iter().collect());
-        let behaviour = Arc::new(Behaviour {
-            block: AtomicUsize::new(1000),
-            ..Behaviour::default()
-        });
+        let behaviour = Arc::new(behaviour);
         let b = Arc::clone(&behaviour);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -158,7 +215,7 @@ impl Server {
 
     /// The URL of `name`.
     pub(crate) fn url(&self, name: &str) -> String {
-        format!("dcap://127.0.0.1:{}/{name}", self.port)
+        format!("{}://127.0.0.1:{}/{name}", self.behaviour.scheme, self.port)
     }
 }
 
@@ -179,11 +236,23 @@ fn decode(path: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// One control line: hello, open, then whatever the client sends.
-fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Behaviour) {
+/// One door connection: plain, or GSI first.
+fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Arc<Behaviour>) {
     b.sessions.fetch_add(1, Ordering::Relaxed);
-    let mut out = stream.try_clone().expect("clone");
-    let mut lines = BufReader::new(stream).lines();
+    #[cfg(feature = "dcap-gsi")]
+    if let Some(config) = &b.gsi {
+        if let Some((lines, out)) = gsi::accept(stream, config, b) {
+            talk(lines, out, files, b);
+        }
+        return;
+    }
+    let out = stream.try_clone().expect("clone");
+    talk(BufReader::new(stream), out, files, b);
+}
+
+/// One control line: hello, open, then whatever the client sends.
+fn talk(lines: impl BufRead, mut out: impl Write, files: &HashMap<String, Vec<u8>>, b: &Behaviour) {
+    let mut lines = lines.lines();
     let mut next = || {
         let line = lines.next()?.ok()?;
         b.lines
@@ -193,7 +262,7 @@ fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Behaviour) {
         Some(line)
     };
     let Some(hello) = next() else { return };
-    if !hello.starts_with("0 0 client hello 0 0 2 47 12 ") {
+    if !hello.starts_with("0 0 client hello 0 0 2 47 12 \"rhizoid-") {
         b.violate(format!("a hello not as libdcap says it: {hello}"));
         return;
     }
@@ -208,7 +277,13 @@ fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Behaviour) {
     let _ = out.write_all(b"0 0 server welcome 2 47\n");
     let Some(open) = next() else { return };
     let words: Vec<&str> = open.split(' ').collect();
-    let path = match words.as_slice() {
+    // The user's id last, on Unix.
+    let words = match words.as_slice() {
+        [rest @ .., uid] if uid.starts_with("-uid=") => rest,
+        all => all,
+    };
+    let prefix = format!("\"{}://127.0.0.1/", b.scheme);
+    let path = match words {
         [
             "1",
             "0",
@@ -221,7 +296,7 @@ fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Behaviour) {
             timeout,
             "-passive",
         ] if timeout.starts_with("-timeout=") => target
-            .strip_prefix("\"dcap://127.0.0.1/")
+            .strip_prefix(prefix.as_str())
             .and_then(|t| t.strip_suffix('"'))
             .and_then(decode),
         _ => None,
@@ -467,5 +542,329 @@ fn mover(mut conn: TcpStream, data: &[u8], b: &Behaviour) {
         if conn.write_all(&out).is_err() {
             return;
         }
+    }
+}
+
+/// The GSI door's half: TLS over `enc` lines, as dCache's `DssSocket`.
+#[cfg(feature = "dcap-gsi")]
+pub(crate) mod gsi {
+    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
+    use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+    use rustls::{
+        DigitallySignedStruct, DistinguishedName, ServerConfig, ServerConnection, SignatureScheme,
+    };
+
+    use super::{Behaviour, Fault};
+
+    const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    /// Base64 with padding, as Guava's `BaseEncoding.base64()`.
+    fn encode(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let mut b = [0u8; 3];
+            b[..chunk.len()].copy_from_slice(chunk);
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(char::from(BASE64[((n >> (18 - 6 * i)) & 63) as usize]));
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    /// Strict base64 with padding, as Guava reads it.
+    pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
+        if !text.len().is_multiple_of(4) {
+            return None;
+        }
+        let mut out = Vec::new();
+        let last = (text.len() / 4).saturating_sub(1);
+        for (i, chunk) in text.as_bytes().chunks(4).enumerate() {
+            let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+            // At most two, in the last group only.
+            if pad > 2 || (pad > 0 && i != last) {
+                return None;
+            }
+            let mut n = 0u32;
+            for &c in &chunk[..4 - pad] {
+                n = (n << 6) | u32::try_from(BASE64.iter().position(|&b| b == c)?).ok()?;
+            }
+            n <<= 6 * pad;
+            out.extend_from_slice(&n.to_be_bytes()[1..4 - pad]);
+        }
+        Some(out)
+    }
+
+    /// Takes any client certificate the client signs with (the test checks
+    /// the chain), unless told to refuse.
+    #[derive(Debug)]
+    struct AnyClient(Arc<rustls::crypto::CryptoProvider>, Arc<AtomicBool>);
+
+    impl ClientCertVerifier for AnyClient {
+        fn root_hint_subjects(&self) -> &[DistinguishedName] {
+            &[]
+        }
+
+        fn verify_client_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _now: UnixTime,
+        ) -> Result<ClientCertVerified, rustls::Error> {
+            if self.1.load(Ordering::Relaxed) {
+                return Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::UnknownIssuer,
+                ));
+            }
+            Ok(ClientCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General(
+                "the test door speaks TLS 1.3 only".to_owned(),
+            ))
+        }
+
+        /// The signature checked with the key of the certificate, read
+        /// here: rustls's own reading refuses a proxy's critical
+        /// `ProxyCertInfo`.
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            use x509_cert::der::{Decode as _, Encode as _};
+            let cert = x509_cert::Certificate::from_der(cert).expect("client certificate");
+            let spki = cert
+                .tbs_certificate()
+                .subject_public_key_info()
+                .to_der()
+                .expect("key");
+            rustls::crypto::verify_tls13_signature_with_raw_key(
+                message,
+                &rustls::pki_types::SubjectPublicKeyInfoDer::from(spki),
+                dss,
+                &self.0.signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    pub(super) fn config(
+        cert_pem: &str,
+        key_pem: &str,
+        refuse: Arc<AtomicBool>,
+    ) -> Arc<ServerConfig> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .expect("certificate");
+        let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).expect("key");
+        let config = ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("versions")
+            .with_client_cert_verifier(Arc::new(AnyClient(provider, refuse)))
+            .with_single_cert(certs, key)
+            .expect("server config");
+        Arc::new(config)
+    }
+
+    /// Reads one `enc` token; `None` at the end, or for what is not one
+    /// (recorded).
+    fn token(lines: &mut impl BufRead, b: &Behaviour) -> Option<Vec<u8>> {
+        let mut line = String::new();
+        if lines.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let Some(text) = line.strip_suffix('\n').and_then(|l| l.strip_prefix("enc ")) else {
+            b.violate(format!("not a GSI token line: {line:?}"));
+            return None;
+        };
+        b.tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(text.to_owned());
+        let Some(bytes) = decode(text) else {
+            b.violate(format!("a token that is not padded base64: {text:?}"));
+            return None;
+        };
+        Some(bytes)
+    }
+
+    /// Sends what TLS has to send, as one token.
+    fn flush(conn: &mut ServerConnection, out: &mut TcpStream) -> io::Result<()> {
+        let mut records = Vec::new();
+        while conn.wants_write() {
+            conn.write_tls(&mut records)?;
+        }
+        if !records.is_empty() {
+            out.write_all(format!("enc {}\n", encode(&records)).as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// The door's end of the tunnel: plaintext of whole tokens.
+    pub(super) struct Inbound {
+        lines: BufReader<TcpStream>,
+        conn: Arc<Mutex<ServerConnection>>,
+        plain: Vec<u8>,
+        at: usize,
+        b: Arc<Behaviour>,
+    }
+
+    impl Read for Inbound {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.at == self.plain.len() {
+                let Some(token) = token(&mut self.lines, &self.b) else {
+                    return Ok(0);
+                };
+                let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+                conn.read_tls(&mut token.as_slice())?;
+                conn.process_new_packets()
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                self.plain.clear();
+                self.at = 0;
+                let _ = conn.reader().read_to_end(&mut self.plain);
+                // dCache's `UnwrappingInputStream` takes a token without
+                // data as the end.
+                if self.plain.is_empty() {
+                    self.b
+                        .violate("a GSI token that holds no whole record of data".to_owned());
+                    return Ok(0);
+                }
+                // libdcap sends each control line as one token: its first
+                // line end is its last byte.
+                if self.plain.iter().position(|&c| c == b'\n') != Some(self.plain.len() - 1) {
+                    self.b.violate(format!(
+                        "a GSI token that is not one control line: {:?}",
+                        String::from_utf8_lossy(&self.plain)
+                    ));
+                    return Ok(0);
+                }
+            }
+            let n = buf.len().min(self.plain.len() - self.at);
+            buf[..n].copy_from_slice(&self.plain[self.at..self.at + n]);
+            self.at += n;
+            Ok(n)
+        }
+    }
+
+    /// Each write, one token.
+    pub(super) struct Out {
+        stream: TcpStream,
+        conn: Arc<Mutex<ServerConnection>>,
+        /// An empty token first, and the records cut across two tokens.
+        fragment: bool,
+    }
+
+    impl Write for Out {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+            conn.writer().write_all(buf)?;
+            if !self.fragment {
+                flush(&mut conn, &mut self.stream)?;
+                return Ok(buf.len());
+            }
+            let mut records = Vec::new();
+            while conn.wants_write() {
+                conn.write_tls(&mut records)?;
+            }
+            let (head, tail) = records.split_at(records.len() / 2);
+            let text = format!("enc \nenc {}\nenc {}\n", encode(head), encode(tail));
+            self.stream.write_all(text.as_bytes())?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The handshake, then the delegation byte; the two ends of the
+    /// tunnel, or `None` if the client went or broke the framing.
+    pub(super) fn accept(
+        stream: TcpStream,
+        config: &Arc<ServerConfig>,
+        b: &Arc<Behaviour>,
+    ) -> Option<(BufReader<Inbound>, Out)> {
+        let mut out = stream.try_clone().expect("clone");
+        let mut lines = BufReader::new(stream);
+        if b.now(Fault::NotGsi) {
+            let _ = out.write_all(b"0 0 server welcome 2 47\n");
+            return None;
+        }
+        let mut conn = ServerConnection::new(Arc::clone(config)).expect("TLS");
+        while conn.is_handshaking() {
+            let token = token(&mut lines, b)?;
+            if b.now(Fault::GsiBadBase64) {
+                let _ = out.write_all(b"enc @@@@\n");
+                return None;
+            }
+            if b.now(Fault::GsiLongToken) {
+                let long = format!("enc {}\n", "A".repeat((1 << 20) + 4));
+                let _ = out.write_all(long.as_bytes());
+                return None;
+            }
+            conn.read_tls(&mut token.as_slice()).ok()?;
+            let processed = conn.process_new_packets();
+            if processed.is_err() && b.now(Fault::GsiSilentRefusal) {
+                return None;
+            }
+            // An alert to the client, or the next flight.
+            flush(&mut conn, &mut out).ok()?;
+            processed.ok()?;
+        }
+        if let Some(chain) = conn.peer_certificates() {
+            b.client_chains
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(chain.iter().map(|c| c.to_vec()).collect());
+        }
+        // The delegation byte, in a record of its own.
+        let token = token(&mut lines, b)?;
+        conn.read_tls(&mut token.as_slice()).ok()?;
+        conn.process_new_packets().ok()?;
+        let mut delegation = Vec::new();
+        let _ = conn.reader().read_to_end(&mut delegation);
+        if delegation != b"0" {
+            b.violate(format!(
+                "the first data after the handshake is {delegation:?}, not the byte 0 alone"
+            ));
+            return None;
+        }
+        let conn = Arc::new(Mutex::new(conn));
+        Some((
+            BufReader::new(Inbound {
+                lines,
+                conn: Arc::clone(&conn),
+                plain: Vec::new(),
+                at: 0,
+                b: Arc::clone(b),
+            }),
+            Out {
+                stream: out,
+                conn,
+                fragment: b.now(Fault::GsiFragmented),
+            },
+        ))
     }
 }

@@ -63,7 +63,7 @@ impl MergeOptions {
 
     /// How the files are read: their limits, and the places that the files
     /// their trees' branches keep baskets in may be read from
-    /// ([`ReadOptions::other_files`]); the default ones by default. Those
+    /// ([`ReadOptions::basket_files`]); the default ones by default. Those
     /// baskets are copied into the merged file.
     #[must_use]
     pub fn read(mut self, options: ReadOptions) -> Self {
@@ -171,7 +171,7 @@ impl MergeOptions {
 /// one version; `UnsupportedVersion` for an attribute set of a schema
 /// version other than 1.x; `Malformed` and `LimitExceeded` as for
 /// [`compact`](super::compact); the errors of opening a file that a branch
-/// keeps its baskets in ([`OtherFiles`](crate::OtherFiles)). On an error
+/// keeps its baskets in ([`BasketFiles`](crate::BasketFiles)). On an error
 /// `to` is as it was.
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,

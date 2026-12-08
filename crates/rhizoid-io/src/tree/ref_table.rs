@@ -221,34 +221,11 @@ fn slots(ints: &[i32]) -> core::result::Result<Vec<Slot>, String> {
     }
 }
 
-/// The process IDs of `file`, by GUID: what the `fPID` of a reference
-/// (or of an object a reference names) written in it is the number of
-/// (`ProcessID<n>`).
-pub(crate) fn process_ids(file: &crate::File) -> HashMap<String, u16> {
-    file.keys()
-        .filter(|k| k.class_name() == "TProcessID")
-        .filter_map(|k| {
-            let n = k.name().strip_prefix("ProcessID")?.parse().ok()?;
-            Some((k.title().to_owned(), n))
-        })
-        .collect()
-}
-
 impl Tree {
-    /// Whether the tree has a table of references, damaged or not.
-    pub(crate) fn has_ref_table(&self) -> bool {
-        self.inner.refs.is_some()
-    }
-
     /// Entry `entry` of the tree's table of references (`TBranchRef`):
     /// the top-level branches that hold the objects the entry's references
-    /// name, and which process each object is of, by its number in the
-    /// file of the references (`pids`, of [`process_ids`]).
-    pub(crate) fn entry_table(
-        &self,
-        entry: u64,
-        pids: &HashMap<String, u16>,
-    ) -> Result<EntryTable> {
+    /// name, and which process each object is of.
+    pub(crate) fn entry_table(&self, entry: u64) -> Result<EntryTable> {
         let key = || Context::Key(self.inner.path.clone());
         let Some(table) = &self.inner.refs else {
             return Err(Error::not_found(
@@ -293,6 +270,16 @@ impl Tree {
                 read.kind_name()
             )));
         };
+        // The file's process IDs, by GUID: what a reference's `fPID` names.
+        let pids: HashMap<String, u16> = self
+            .file
+            .keys()
+            .filter(|k| k.class_name() == "TProcessID")
+            .filter_map(|k| {
+                let n = k.name().strip_prefix("ProcessID")?.parse().ok()?;
+                Some((k.title().to_owned(), n))
+            })
+            .collect();
         let mut out = EntryTable {
             branches: Vec::new(),
             owners: HashMap::new(),

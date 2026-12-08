@@ -73,6 +73,18 @@ All notable changes, per release.
 
 ### Added
 
+- **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
+  logs the client in by GSI, as dCache's GSI door and libdcap's GSI tunnel
+  speak it (TLS, its records in `enc <base64>` lines, no delegation). The
+  proxy and the authorities are `DcapOptions::x509_proxy` and
+  `DcapOptions::x509_cert_dir`, or what `DcapOptions::from_env()` finds
+  where libdcap does (`X509_USER_PROXY`, `/tmp/x509up_u<uid>`,
+  `X509_CERT_DIR`, `/etc/grid-security/certificates`); the door's
+  certificate is checked as XRootD's GSI login checks a server's, by the
+  same code. `ReadOptions::dcap` gives `File::open_url` the options for
+  `dcap://` and `gsidcap://`. TLS is rustls's, with aws-lc-rs (C and
+  assembly), as for `xrootd-tls`. Tested against a test door written from
+  dCache's and libdcap's sources, not yet against a real dCache.
 - **A codec's panic is an error, not a crash.** Compressing or decompressing a
   block runs the codec (zlib-rs, lzma-rust2, lz4_flex, structured-zstd, ruzstd)
   under `catch_unwind`; a panic in it is returned as `Decompress`, or as the new
@@ -158,15 +170,14 @@ All notable changes, per release.
 - **`DynObject::layout_checksum`**: the checksum of the layout an object
   was read with, when its file describes its class with two layouts at its
   version; it is written with that layout again.
-- **`ReadOptions::other_files`** and `OtherFiles`: branches whose baskets
+- **`ReadOptions::basket_files`** and `BasketFiles`: branches whose baskets
   are in another file (`TBranch::SetFile`) are read, since 1.6.0, when it is
   named next to the tree's file. Now a file named by an absolute path, a URL
   or a name with `..` is read too, when it is in a directory, or under a URL
   prefix, that the caller allows. Paths are checked with their `..` and
   symbolic links resolved; URLs with their `..` resolved, and with no byte a
   server may read as another path. A URL opens as `open_url` opens one. The
-  error for any other name now names the option. The files of friend trees
-  that `Tree::references` opens are allowed the same way.
+  error for any other name now names the option.
 - **`Tree::references(entry)`** collects the objects that the references
   of one entry of a tree can name: the tree's table of references
   (`TBranchRef`, made by `TTree::BranchRef`) names the branches that hold
@@ -177,12 +188,6 @@ All notable changes, per release.
   basket once per entry it holds. A tree without a table is `NotFound`, an
   entry past the tree's `InvalidInput`, a damaged table `Malformed`; each
   names the tree, and those about one entry of the table name the entry.
-  The tables of the tree's friends are searched too, as ROOT's
-  `TBranchRef` searches them, after the tree's own: a friend in another
-  file is opened next to the tree's, or where `ReadOptions::other_files`
-  allows, once per tree, and stays open while the tree lives. A friend that
-  cannot be opened or searched does not fail the call: its error, which
-  names it and says what to do, is in `References::not_searched`.
 - **`FileWriter::abort`** ends the writing without completing the file: an
   update is undone, and `abort` returns the error when it cannot be (the copy
   of a `copy_on_write` update not removed, or the file not truncated); a new
@@ -259,15 +264,20 @@ All notable changes, per release.
   references), and the cookbook pages "Read a geometry" and "Read a class
   the file does not describe".
 - **`dcap://` files**, dCache's own protocol, with the new `dcap` feature
-  (off by default, no new dependency): `io::DcapSource` and `DcapOptions`,
+  (off by default; on Unix, rustix for the user's ids): `io::DcapSource`
+  and `DcapOptions`,
   and `File::open_url`. Written in Rust from the protocol, without
   authentication: the door is asked to open the file, the pool it names is
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
   bounded, transient failures retried on a new session. Tested against a
   test server written from the protocol, not yet against a real dCache.
-  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
-  and `dcache://` are refused, each saying what to use instead. The
-  command line reads `dcap://` too.
+  `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
+  `dcache://` are refused, each saying what to use instead: Kerberos needs
+  a GSSAPI client, of which there is no maintained one in pure Rust, and
+  dCache has no door for `ssldcap://`. The client says who it is as
+  libdcap does: its process id and, on Unix, the user's and group's ids
+  (`-uid`, `-gid`), which a door uses as the owner of what is written. The
+  command line reads `dcap://` too (not `gsidcap://`).
 
 ### Changed
 
@@ -294,7 +304,7 @@ All notable changes, per release.
 
 - **A file a tree keeps baskets in must stay where it is named.** A name
   next to the tree's file that is a symbolic link out of the tree's
-  directory is refused, unless `ReadOptions::other_files` allows where it
+  directory is refused, unless `ReadOptions::basket_files` allows where it
   leads; so is a file that is not a regular file (a pipe, a device). Next to
   a tree read by URL, a name with a `%`, `;`, `#`, `\`, `?` or a control
   character is refused; its spaces and non-ASCII characters are sent

@@ -45,7 +45,7 @@ impl CompactOptions {
 
     /// How the file is read: its limits, and the places that the files its
     /// trees' branches keep baskets in may be read from
-    /// ([`ReadOptions::other_files`]); the default ones by default. Those
+    /// ([`ReadOptions::basket_files`]); the default ones by default. Those
     /// baskets are copied into the new file.
     #[must_use]
     pub fn read(mut self, options: ReadOptions) -> Self {
@@ -115,7 +115,7 @@ impl CompactOptions {
 ///
 /// `InvalidInput` if `to` is `from`; those of [`File::open`], of
 /// [`create`](crate::create), and of opening a file that a branch keeps
-/// its baskets in ([`OtherFiles`](crate::OtherFiles)); `Unsupported`
+/// its baskets in ([`BasketFiles`](crate::BasketFiles)); `Unsupported`
 /// for an `RNTuple` whose attribute sets cannot be read, for a file that
 /// was not closed, and for a tree that keeps baskets in another file and
 /// has a branch of references or a branch with fewer entries than its

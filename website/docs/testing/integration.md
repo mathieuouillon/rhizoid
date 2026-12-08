@@ -170,7 +170,10 @@ directory handle of one file refused by another.
 - `dcap.rs`: a dCache written for the tests from the protocol, a door and its pools:
   single and vector reads in blocks, what the client says to the door, lost
   connections, stalls and pool errors retried, broken answers reported, refused
-  schemes and their messages.
+  schemes and their messages. With `dcap-gsi`, the door is a GSI door: TLS in
+  `enc` lines, a client certificate required, the delegation byte and the framing
+  of each line checked; doors whose certificates are for another host, untrusted
+  or expired are refused, as is a door that refuses the proxy.
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 

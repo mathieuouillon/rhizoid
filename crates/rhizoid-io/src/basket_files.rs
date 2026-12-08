@@ -1,30 +1,26 @@
-//! Where the other files a tree names may be read from: those its branches
-//! keep their baskets in, and those its friends are in. [`OtherFiles`],
-//! and the checks of each name a tree gives.
+//! Where the files a tree's branches keep their baskets in may be read
+//! from: [`BasketFiles`], and the checks of each name a tree gives.
 
 use std::path::{Component, Path, PathBuf};
 
 use crate::core::error::{Error, Result, at_path};
 
-/// The places outside a tree's directory that the other files a tree names
-/// may be read from: directories and URL prefixes, none by default. A tree
-/// names the files its branches keep their baskets in (`TBranch::SetFile`),
-/// and those its friend trees are in (`TTree::AddFriend`), which
-/// [`Tree::references`](crate::Tree::references) opens.
+/// The places outside a tree's directory that the files its branches keep
+/// their baskets in (`TBranch::SetFile`) may be read from: directories and
+/// URL prefixes, none by default.
 ///
-/// A tree names those files itself, and rhizoid takes every relative name,
-/// of baskets and of friends, from the directory of the tree's file. ROOT
-/// does so for the baskets of a tree opened by an absolute path; it takes
-/// a friend's name, and the baskets' of a tree opened by a relative path,
-/// from the current directory. Neither `$VARIABLE` nor `~` is expanded, as
-/// ROOT does: such a name is read as it is written.
+/// A tree names those files itself, and rhizoid takes a relative name from
+/// the directory of the tree's file (ROOT does so for a tree opened by an
+/// absolute path; for a relative one, it takes the name from the current
+/// directory). Neither `$VARIABLE` nor `~` is expanded, as ROOT does: such
+/// a name is read as it is written.
 ///
 /// By default, rhizoid reads only a file named next to the tree's file, in
 /// its directory or below: a name of plain parts (`baskets.root`,
 /// `sub/baskets.root`). An absolute path, a URL or a name with `..` would
 /// let a file make the reader open any file, or reach any host: such a name
 /// is read only from one of these places, which
-/// [`ReadOptions::other_files`](crate::ReadOptions::other_files) sets.
+/// [`ReadOptions::basket_files`](crate::ReadOptions::basket_files) sets.
 ///
 /// - A path, absolute, relative to the tree's file, or a `file:` URL, is
 ///   read when it is in one of the [`directory`](Self::directory) ones, or
@@ -60,22 +56,22 @@ use crate::core::error::{Error, Result, at_path};
 /// not seen.
 ///
 /// ```
-/// use rhizoid_io::{OtherFiles, ReadOptions};
+/// use rhizoid_io::{BasketFiles, ReadOptions};
 ///
-/// let options = ReadOptions::new().other_files(
-///     OtherFiles::new()
+/// let options = ReadOptions::new().basket_files(
+///     BasketFiles::new()
 ///         .directory("/data/baskets")
 ///         .url_prefix("root://eos.example//data"),
 /// );
 /// # let _ = options;
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OtherFiles {
+pub struct BasketFiles {
     directories: Vec<PathBuf>,
     url_prefixes: Vec<String>,
 }
 
-impl OtherFiles {
+impl BasketFiles {
     /// No place: only files named next to the tree's are read. The default.
     #[must_use]
     pub fn new() -> Self {
@@ -172,8 +168,8 @@ impl OtherFiles {
             };
             Error::unsupported(format!(
                 "`{}` (named `{name}`){real} is not {tree}in a directory that \
-                 `ReadOptions::other_files` allows ({}): add its directory with \
-                 `OtherFiles::directory`",
+                 `ReadOptions::basket_files` allows ({}): add its directory with \
+                 `BasketFiles::directory`",
                 path.display(),
                 self.listed_directories()
             ))
@@ -195,7 +191,7 @@ impl OtherFiles {
         }
         let file = open_regular(&real)?;
         // Elsewhere, the allowed directories are assumed not to change while
-        // a file is opened (see `OtherFiles`).
+        // a file is opened (see `BasketFiles`).
         #[cfg(unix)]
         unchanged(&file, &real)?;
         Ok((file, real))
@@ -218,8 +214,8 @@ impl OtherFiles {
         }
         Err(Error::unsupported(format!(
             "`{url}` (named `{name}`) does not start with a URL prefix that \
-             `ReadOptions::other_files` allows ({}): add one with \
-             `OtherFiles::url_prefix`",
+             `ReadOptions::basket_files` allows ({}): add one with \
+             `BasketFiles::url_prefix`",
             self.listed_prefixes()
         )))
     }
@@ -233,12 +229,11 @@ pub(crate) enum Target {
     Url(String),
 }
 
-/// Where the file `name` that a tree names (of a branch's baskets, or of a
-/// friend) is read from:
+/// Where the file `name` that a branch keeps its baskets in is read from:
 /// next to the tree's file at `here` (its path, absolute, or URL), or in
 /// the places `places` allows. `Unsupported` for a name not allowed, and
 /// for a name next to a tree's file that is nowhere (`here` is `None`).
-pub(crate) fn locate(places: &OtherFiles, here: Option<&str>, name: &str) -> Result<Target> {
+pub(crate) fn locate(places: &BasketFiles, here: Option<&str>, name: &str) -> Result<Target> {
     // Under a tree read by URL, a name's parts are split at `/` alone, on
     // every system: a `\` is then one more byte the URL check refuses.
     let next_to = !is_url(name)
@@ -251,8 +246,8 @@ pub(crate) fn locate(places: &OtherFiles, here: Option<&str>, name: &str) -> Res
         };
     if !next_to && places.is_empty() {
         return Err(Error::unsupported(format!(
-            "`{name}` is not next to this file: rhizoid reads the files a tree names from elsewhere only \
-             where `ReadOptions::other_files` allows; allow its directory or URL prefix there"
+            "`{name}` is not next to this file: rhizoid reads baskets from elsewhere only \
+             where `ReadOptions::basket_files` allows; allow its directory or URL prefix there"
         )));
     }
     // A name of plain parts is next to this file whatever the options
@@ -291,7 +286,7 @@ pub(crate) fn locate(places: &OtherFiles, here: Option<&str>, name: &str) -> Res
 /// The URL of `name`, relative to the tree's file at the URL `here`: in
 /// place of the last part of its path, its query kept. A name next to it
 /// stays under its directory; another is read where `places` allows.
-fn beside_url(places: &OtherFiles, here: &str, name: &str, next_to: bool) -> Result<String> {
+fn beside_url(places: &BasketFiles, here: &str, name: &str, next_to: bool) -> Result<String> {
     let (before, query) = here
         .split_once('?')
         .map_or((here, None), |(b, q)| (b, Some(q)));
@@ -309,7 +304,8 @@ fn beside_url(places: &OtherFiles, here: &str, name: &str, next_to: bool) -> Res
     {
         return Err(Error::unsupported(format!(
             "`{base}/{name}` (named `{name}`) has a `%`, `;`, `#`, `\\`, `?` or control \
-             character, which a server may read as another path: rhizoid does not read it"
+             character, which a server may read as another path: rhizoid does not read \
+             baskets from it"
         )));
     }
     let encoded = percent_encoded(name);
@@ -367,7 +363,7 @@ fn open_regular(path: &Path) -> Result<std::fs::File> {
 
 fn not_a_file(path: &Path) -> Error {
     Error::unsupported(format!(
-        "`{}` is not a regular file: rhizoid reads only regular files",
+        "`{}` is not a regular file: rhizoid reads baskets only from files",
         path.display()
     ))
 }
@@ -384,7 +380,7 @@ fn unchanged(file: &std::fs::File, real: &Path) -> Result<()> {
         Ok(())
     } else {
         Err(Error::unsupported(format!(
-            "`{}` changed while it was opened: rhizoid reads only a file that \
+            "`{}` changed while it was opened: rhizoid reads baskets only from a file that \
              stays where it was checked",
             real.display()
         )))
@@ -515,7 +511,7 @@ fn escaped_url(url: &str, name: &str) -> Error {
     Error::unsupported(format!(
         "`{url}` (named `{name}`) has a `%`, `;`, `#` or `\\`, a space, a control or \
          non-ASCII character, or a `..` above its root, which a server may read as another \
-         path: rhizoid does not read it"
+         path: rhizoid does not read baskets from it"
     ))
 }
 
@@ -645,7 +641,7 @@ mod tests {
     /// any case; nothing else.
     #[test]
     fn url_prefixes_end_at_a_slash() {
-        let places = OtherFiles::new().url_prefix("HTTPS://Host.example/data");
+        let places = BasketFiles::new().url_prefix("HTTPS://Host.example/data");
         for (url, allowed) in [
             ("https://host.example/data/x.root", true),
             ("https://host.example/data", true),
@@ -657,15 +653,15 @@ mod tests {
         ] {
             assert_eq!(places.allowed_url(url, url).is_ok(), allowed, "{url}");
         }
-        let slash = OtherFiles::new().url_prefix("https://h/data/");
+        let slash = BasketFiles::new().url_prefix("https://h/data/");
         assert!(slash.allowed_url("https://h/data/x.root", "x").is_ok());
         assert!(slash.allowed_url("https://h/datax.root", "x").is_err());
         // A prefix with `..` is resolved before it is compared.
-        let dots = OtherFiles::new().url_prefix("https://h/data/sub/..");
+        let dots = BasketFiles::new().url_prefix("https://h/data/sub/..");
         assert!(dots.allowed_url("https://h/data/x.root", "x").is_ok());
         // A prefix that is no URL, or not one rhizoid can check, allows
         // nothing, and the error says so.
-        let nothing = OtherFiles::new()
+        let nothing = BasketFiles::new()
             .url_prefix("h/data")
             .url_prefix("https://h/%2e");
         let e = nothing
@@ -674,9 +670,9 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "`https://h/data/x.root` (named `x`) does not start with a URL prefix that \
-             `ReadOptions::other_files` allows (`h/data`, which is not a URL rhizoid can \
+             `ReadOptions::basket_files` allows (`h/data`, which is not a URL rhizoid can \
              check, `https://h/%2e`, which is not a URL rhizoid can check): add one with \
-             `OtherFiles::url_prefix`"
+             `BasketFiles::url_prefix`"
         );
     }
 
@@ -702,7 +698,7 @@ mod tests {
     /// A directory is made absolute when it is given.
     #[test]
     fn directories_are_absolute_at_once() {
-        let places = OtherFiles::new().directory("a/../b");
+        let places = BasketFiles::new().directory("a/../b");
         let here = std::env::current_dir().expect("cwd");
         assert_eq!(places.directories, [lexically_resolved(&here.join("b"))]);
     }
