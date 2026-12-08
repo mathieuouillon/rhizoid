@@ -923,14 +923,19 @@ mod gsi {
                 ServerCert::Revoked,
                 format!(
                     "the certificate of {server} is revoked (the revocation list \
-                     {{dir}}/601068e3.r0): it is not trusted"
+                     {{list}}): it is not trusted"
                 ),
             ),
         ] {
             let pki = Pki::new(name, cert, false);
             let (e, at) = refused(&pki);
             assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{name}: {e}");
-            let expected = expected.replace("{dir}", &pki.authorities.display().to_string());
+            let expected = expected
+                .replace("{dir}", &pki.authorities.display().to_string())
+                .replace(
+                    "{list}",
+                    &pki.authorities.join("601068e3.r0").display().to_string(),
+                );
             assert_eq!(e.to_string(), format!("{at}: {expected}"), "{name}");
         }
     }
