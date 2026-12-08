@@ -1201,11 +1201,11 @@ impl WritableFile {
     /// its own member what another description of its class, at any version,
     /// has in a base it does not derive from: in this file (as it was,
     /// written, copied or in an `RNTuple` here, or `more`, written with
-    /// it), or ROOT's. A description made here earlier is refused the same
-    /// way when `info`, read from a file, has that base. Descriptions read
-    /// from files are ROOT's own layouts, and are written as they are; one
-    /// read with its members flat beside one made with the base is not
-    /// refused, as nothing made here says which is meant.
+    /// it), or ROOT's. The reverse is refused too: a description made here
+    /// with a base whose members another of its class, read from a file,
+    /// has as its own. A description made here earlier is refused the same
+    /// ways when `info` is read from a file. Descriptions read from files
+    /// are ROOT's own layouts, and are written as they are.
     fn check_made(
         &self,
         old: Option<&Arc<StreamerSet>>,
@@ -1253,14 +1253,16 @@ impl WritableFile {
             }
             false
         };
+        // One of the two is made here; the other is made too, or read.
         for known in known {
-            if made && let Some((member, base)) = info.base_as_members(known, &in_class) {
-                return Err(class::base_as_members(info, member, base, known, false));
-            }
-            if !read(known)
-                && let Some((member, base)) = known.base_as_members(info, &in_class)
-            {
-                return Err(class::base_as_members(known, member, base, info, false));
+            for (flat, based) in [(info, known), (known, info)] {
+                if let Some((member, base)) = flat.base_as_members(based, &in_class) {
+                    return Err(if read(flat) {
+                        class::members_as_base(based, member, base, flat)
+                    } else {
+                        class::base_as_members(flat, member, base, based, false)
+                    });
+                }
             }
         }
         if !made {

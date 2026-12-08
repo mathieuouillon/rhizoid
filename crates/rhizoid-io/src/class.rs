@@ -563,6 +563,30 @@ pub(crate) fn base_as_members(
     ))
 }
 
+/// The error of a class made here with a base, `based`, where this file's
+/// description of it, `flat`, read from a file, has that base's `member`
+/// as its own.
+#[cold]
+pub(crate) fn members_as_base(
+    based: &StreamerInfo,
+    member: &StreamerElement,
+    base: &str,
+    flat: &StreamerInfo,
+) -> Error {
+    Error::unsupported(format!(
+        "class {} version {} has the base {base}, where this file's description of version {} \
+         has the base's member `{}: {}` as its own: without the class's dictionary, ROOT reads \
+         the objects of one of the two layouts empty; write the base's members as fields of its \
+         own, as the file does, not a `#[root(base)]` field of class {base}, or write it to \
+         another file or under another `class` name",
+        based.class_name(),
+        based.class_version(),
+        flat.class_version(),
+        member.name(),
+        member.full_type(),
+    ))
+}
+
 /// The error of a class of ROOT's described otherwise at its version.
 #[cold]
 pub(crate) fn not_roots_layout(
