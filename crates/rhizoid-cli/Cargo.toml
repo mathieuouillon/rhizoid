@@ -16,7 +16,7 @@ name = "rhizoid"
 path = "src/main.rs"
 
 [dependencies]
-rhizoid-io = { workspace = true, features = ["http", "xrootd"] }
+rhizoid-io = { workspace = true, features = ["http", "xrootd", "dcap"] }
 clap.workspace = true
 anyhow.workspace = true
 

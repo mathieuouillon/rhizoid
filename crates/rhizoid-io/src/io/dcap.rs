@@ -32,8 +32,8 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::ops::Range;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use rhizoid_source::{FileOffset, ReadAt};
@@ -103,10 +103,11 @@ impl DcapOptions {
         self
     }
 
-    /// How long to wait to connect, for each line of the door and for each
-    /// piece of an answer of the pool, at least 1 ms. A file staged from
-    /// tape is opened when it is on disk: give the door the time that
-    /// takes. The default is 60 s.
+    /// How long to wait to connect, for each answer of the door and for
+    /// the whole answer of the pool to each request (at most 16 MiB), at
+    /// least 1 ms. It is also sent to the door, in whole seconds, as the
+    /// time the open may take. A file staged from tape is opened when it is
+    /// on disk: give the door the time that takes. The default is 60 s.
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout.max(Duration::from_millis(1));
@@ -139,7 +140,12 @@ impl Url {
         let (authority, path) = rest.split_once('/').ok_or_else(|| bad("no path"))?;
         let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
             let (host, after) = v6.split_once(']').ok_or_else(|| bad("no `]`"))?;
-            (host, after.strip_prefix(':'))
+            let port = match after.strip_prefix(':') {
+                None if after.is_empty() => None,
+                None => return Err(bad("text after `]` that is not a port")),
+                port => port,
+            };
+            (host, port)
         } else {
             match authority.split_once(':') {
                 Some((host, port)) => (host, Some(port)),
@@ -148,6 +154,12 @@ impl Url {
         };
         if host.is_empty() {
             return Err(bad("no door: name its host"));
+        }
+        if host.contains('@') {
+            return Err(bad("a user name, which dcap does not take"));
+        }
+        if host.bytes().any(|b| b.is_ascii_whitespace() || b == b'"') {
+            return Err(bad("blanks or quotes in the host"));
         }
         let port = match port {
             None => DEFAULT_PORT,
@@ -230,7 +242,6 @@ fn connect(endpoint: &str, what: &str, timeout: Duration) -> Result<TcpStream, F
         match TcpStream::connect_timeout(&addr, timeout) {
             Ok(stream) => {
                 stream.set_nodelay(true).map_err(transport)?;
-                stream.set_read_timeout(Some(timeout)).map_err(transport)?;
                 stream.set_write_timeout(Some(timeout)).map_err(transport)?;
                 return Ok(stream);
             }
@@ -241,6 +252,35 @@ fn connect(endpoint: &str, what: &str, timeout: Duration) -> Result<TcpStream, F
         last.kind(),
         format!("cannot connect to the dcap {what} {endpoint}: {last}"),
     )))
+}
+
+/// A connection whose reads end at a deadline, so that a timeout bounds a
+/// whole answer, not each piece of it (which a server sending a byte at a
+/// time would make endless).
+#[derive(Debug)]
+struct Timed {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Timed {
+    fn new(stream: TcpStream, timeout: Duration) -> Self {
+        Self {
+            stream,
+            deadline: Instant::now() + timeout,
+        }
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
 }
 
 /// A timeout says how long was waited; other socket errors pass.
@@ -289,7 +329,7 @@ struct Line {
 /// The door's control line.
 #[derive(Debug)]
 struct Door {
-    reader: BufReader<TcpStream>,
+    reader: BufReader<Timed>,
     endpoint: String,
     timeout: Duration,
 }
@@ -298,6 +338,7 @@ impl Door {
     fn send(&mut self, line: &str) -> Result<(), Failure> {
         self.reader
             .get_mut()
+            .stream
             .write_all(line.as_bytes())
             .map_err(|e| transport(waited(&e, &format!("door {}", self.endpoint), self.timeout)))
     }
@@ -330,6 +371,7 @@ impl Door {
     /// (comments, other sessions, verbs libdcap passes over too) are passed
     /// over, [`MAX_LINES`] at most.
     fn answer(&mut self, session: i32, to: &str, verbs: &[&str]) -> Result<Line, Failure> {
+        self.reader.get_mut().deadline = Instant::now() + self.timeout;
         for _ in 0..MAX_LINES {
             let text = self.line()?;
             let mut w = words(&text).into_iter();
@@ -357,7 +399,7 @@ impl Door {
 /// The pool's data connection.
 #[derive(Debug)]
 struct Pool {
-    reader: BufReader<TcpStream>,
+    reader: BufReader<Timed>,
     endpoint: String,
     timeout: Duration,
 }
@@ -379,20 +421,26 @@ fn command_name(cmd: i32) -> &'static str {
 }
 
 impl Pool {
-    fn io(&self, e: io::Error) -> Failure {
-        transport(waited(&e, &format!("pool {}", self.endpoint), self.timeout))
+    /// Starts the time the answer to a request may take.
+    fn arm(&mut self) {
+        self.reader.get_mut().deadline = Instant::now() + self.timeout;
+    }
+
+    fn io(&self, e: &io::Error) -> Failure {
+        transport(waited(e, &format!("pool {}", self.endpoint), self.timeout))
     }
 
     fn send(&mut self, bytes: &[u8]) -> Result<(), Failure> {
         self.reader
             .get_mut()
+            .stream
             .write_all(bytes)
-            .map_err(|e| self.io(e))
+            .map_err(|e| self.io(&e))
     }
 
     fn int(&mut self) -> Result<i32, Failure> {
         let mut b = [0u8; 4];
-        self.reader.read_exact(&mut b).map_err(|e| self.io(e))?;
+        self.reader.read_exact(&mut b).map_err(|e| self.io(&e))?;
         Ok(i32::from_be_bytes(b))
     }
 
@@ -407,7 +455,7 @@ impl Pool {
             )));
         }
         let mut body = vec![0u8; usize::try_from(len).unwrap_or(0)];
-        self.reader.read_exact(&mut body).map_err(|e| self.io(e))?;
+        self.reader.read_exact(&mut body).map_err(|e| self.io(&e))?;
         let Some((code, rest)) = body.split_first_chunk::<4>() else {
             return Err(invalid(format!(
                 "the dcap pool {} sent an empty reply",
@@ -455,10 +503,18 @@ impl Pool {
                     String::from_utf8_lossy(text.get(..n).unwrap_or(text))
                 })
                 .unwrap_or_default();
-            return Err(Failure::Retry(io::Error::other(format!(
+            let e = io::Error::other(format!(
                 "the dcap pool {} failed the {what}: {text} (error {result})",
                 self.endpoint
-            ))));
+            ));
+            // dCache's codes for a request it cannot take (an invalid
+            // command, a protocol violation) do not change on a retry; a
+            // pool's other errors (a disk, a mover) may.
+            return Err(if matches!(result, 9 | 44) {
+                Failure::Fatal(e)
+            } else {
+                Failure::Retry(e)
+            });
         }
         Ok(rest.to_vec())
     }
@@ -508,7 +564,7 @@ impl Pool {
             };
             let end = filled + size;
             if let Some(block) = out.get_mut(filled..end) {
-                self.reader.read_exact(block).map_err(|e| self.io(e))?;
+                self.reader.read_exact(block).map_err(|e| self.io(&e))?;
             }
             filled = end;
         }
@@ -516,6 +572,7 @@ impl Pool {
 
     /// The size of the file: a seek to its end.
     fn size(&mut self) -> Result<u64, Failure> {
+        self.arm();
         let mut cmd = Vec::with_capacity(20);
         cmd.extend_from_slice(&16_i32.to_be_bytes());
         cmd.extend_from_slice(&IOCMD_SEEK.to_be_bytes());
@@ -537,6 +594,7 @@ impl Pool {
 
     /// Reads `pieces` (offset, length) in one request.
     fn read(&mut self, pieces: &[(u64, usize)]) -> Result<Vec<Bytes>, Failure> {
+        self.arm();
         let total = pieces.iter().map(|p| p.1).sum();
         let mut buf = BytesMut::zeroed(total);
         let too_big = || io::Error::new(io::ErrorKind::InvalidInput, "a range too large");
@@ -592,7 +650,7 @@ fn open_session(url: &Url, options: &DcapOptions) -> Result<Session, Failure> {
     let endpoint = url.endpoint();
     let stream = connect(&endpoint, "door", options.timeout)?;
     let mut door = Door {
-        reader: BufReader::new(stream),
+        reader: BufReader::new(Timed::new(stream, options.timeout)),
         endpoint: endpoint.clone(),
         timeout: options.timeout,
     };
@@ -626,7 +684,7 @@ fn open_session(url: &Url, options: &DcapOptions) -> Result<Session, Failure> {
     };
     let stream = connect(&pool_endpoint, "pool", options.timeout)?;
     let mut pool = Pool {
-        reader: BufReader::new(stream),
+        reader: BufReader::new(Timed::new(stream, options.timeout)),
         endpoint: pool_endpoint,
         timeout: options.timeout,
     };
@@ -657,7 +715,12 @@ fn open_answer(door: &mut Door, url: &Url) -> Result<(String, u16, String), Fail
         "connect" => {
             let port = arg(1).and_then(|p| p.parse::<u16>().ok());
             match (arg(0), port, arg(2)) {
-                (Some(host), Some(port), Some(challenge)) if port != 0 => {
+                (Some(host), Some(port), Some(challenge)) if port != 0 && !host.is_empty() => {
+                    // A host may come in brackets, an IPv6 address as in a URL.
+                    let host = host
+                        .strip_prefix('[')
+                        .and_then(|h| h.strip_suffix(']'))
+                        .unwrap_or(host);
                     Ok((host.to_owned(), port, challenge.to_owned()))
                 }
                 _ => Err(invalid(format!(
@@ -696,10 +759,6 @@ fn open_answer(door: &mut Door, url: &Url) -> Result<(String, u16, String), Fail
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Runs `attempt` until it succeeds, fails for good, or the retries of
 /// `options` run out, waiting longer each time.
 fn retrying<T>(
@@ -728,11 +787,23 @@ fn retrying<T>(
     }
 }
 
-/// A file served by a dCache door over dcap (`dcap://`), read with
-/// `IOCMD_SEEK_READ` and `IOCMD_READV` on one pool connection.
+/// A file served by a dCache door over dcap (`dcap://`), without
+/// authentication, read with `IOCMD_SEEK_READ` and `IOCMD_READV` on one
+/// pool connection.
+///
+/// - The source holds two connections, to the door and to the pool, until
+///   it is dropped.
+/// - The pool answers one request at a time: reads from many threads take
+///   turns, and gain nothing from being many.
+/// - A lost connection, a timeout, a pool's error or a door that asks to
+///   retry is retried on a new session, from the door, with exponential
+///   backoff ([`DcapOptions`]). The file must not change meanwhile: a file
+///   reopened with another size is an error.
 ///
 /// Open it with [`DcapSource::open`] for remote use: coalesced ranges and
-/// a cache of the head and metadata, as for HTTP and XRootD.
+/// a cache of the head and metadata, as for HTTP and XRootD. Only
+/// [`File::open_url`](crate::File::open_url) knows dCache's other schemes
+/// (`gsidcap://` and the like), to refuse them.
 #[derive(Debug)]
 pub struct DcapSource {
     url: Url,
@@ -751,10 +822,14 @@ impl DcapSource {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` if the URL is not a `dcap://` URL with a host and a
-    /// path; `NotFound`, `PermissionDenied` or another kind when the door
-    /// refuses to open the file (its message is in the error); network
-    /// errors after the retries.
+    /// - `InvalidInput` if the URL is not a `dcap://` URL with a host and a
+    ///   path (other schemes included);
+    /// - `PermissionDenied` if the door does not welcome the client;
+    /// - when the door refuses to open the file, with its message:
+    ///   `NotFound` (`ENOENT`), `PermissionDenied` (`EACCES`, `EPERM`),
+    ///   `InvalidInput` (`EISDIR`), `Other` otherwise;
+    /// - `InvalidData` for an answer that breaks the protocol;
+    /// - network errors and timeouts, after the retries.
     pub fn new(url: &str) -> io::Result<Self> {
         Self::with(url, DcapOptions::default())
     }
@@ -795,7 +870,14 @@ impl DcapSource {
     /// there is none. After a failure the session is closed: what it was
     /// in the middle of is not known.
     fn attempt(&self, pieces: &[(u64, usize)]) -> Result<Vec<Bytes>, Failure> {
-        let mut slot = lock(&self.session);
+        // A thread that panicked holding the session left it in an unknown
+        // state: it is closed.
+        let mut slot = self.session.lock().unwrap_or_else(|poisoned| {
+            self.session.clear_poison();
+            let mut slot = poisoned.into_inner();
+            *slot = None;
+            slot
+        });
         if slot.is_none() {
             let session = open_session(&self.url, &self.options)?;
             if session.len != self.len {
@@ -931,6 +1013,9 @@ mod tests {
             ("dcap://h:0/f", "the port is not a number from 1 to 65535"),
             ("dcap://h:x/f", "the port is not a number from 1 to 65535"),
             ("dcap://[::1/f", "no `]`"),
+            ("dcap://[::1]junk/f", "text after `]` that is not a port"),
+            ("dcap://me@door/f", "a user name, which dcap does not take"),
+            ("dcap://do\"or/f", "blanks or quotes in the host"),
         ] {
             let e = Url::parse(url).expect_err(url);
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
@@ -949,7 +1034,7 @@ mod tests {
         );
         assert_eq!(words("  a \"\" b"), ["a", "", "b"]);
         assert_eq!(words("x\"y z\"w"), ["xy zw"]);
-        assert!(words(" \t ").is_empty());
+        assert_eq!(words(" \t "), Vec::<String>::new());
     }
 
     #[test]

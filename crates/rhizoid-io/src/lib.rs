@@ -105,6 +105,9 @@
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
 //!   GSI and Kerberos are `Unsupported`.
+//! - `dcap`: files over dCache's own protocol (`dcap://`) —
+//!   `File::open_url`, `io::DcapSource`, `io::DcapOptions`: the protocol in
+//!   pure Rust over TCP, no new dependency, without authentication.
 //! - `zstd-c`: Zstandard written by the C library (the `zstd` crate) at
 //!   the levels ROOT asks it for, for files as small as ROOT's. The only
 //!   feature that is not pure Rust; without it files are 10 to 25 % larger.

@@ -111,5 +111,5 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Writing over HTTP(S), WebDAV | new files, with one `PUT`: `io::HttpSink` |
 | Updating a remote file in place | no |
 | dCache's own protocol (`dcap://`), without authentication | with the `dcap` feature; tested against a test server written from the protocol, not yet against a real dCache |
-| dcap with authentication (`gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`) | no: refused, naming `dcap://`, `root://` and `https://` |
+| dcap with authentication (`gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead |
 | ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |

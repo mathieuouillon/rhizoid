@@ -217,6 +217,7 @@ mod served {
             b.reads.load(Ordering::Relaxed) > 0,
             "single reads were used"
         );
+        server.check();
     }
 
     /// What the client says to the door: libdcap's hello and a passive open
@@ -241,6 +242,7 @@ mod served {
                     .to_owned(),
             ]
         );
+        server.check();
     }
 
     #[test]
@@ -272,8 +274,9 @@ mod served {
         server.behaviour.block.store(7, Ordering::Relaxed);
         check("blocks of 7 bytes");
         // More than 1024 ranges: several IOCMD_READV, none over the limit
-        // (the server asserts it).
+        // (the server checks it).
         assert!(server.behaviour.readvs.load(Ordering::Relaxed) >= 6);
+        server.check();
         // Out of bounds.
         let e = src.read_at(at(len - 1..len + 1)).expect_err("past the end");
         assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
@@ -312,12 +315,40 @@ mod served {
             }
         });
         assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 1);
+        server.check();
+    }
+
+    /// Ranges larger than 8 MiB are read in pieces, requests of at most
+    /// 16 MiB, and joined.
+    #[test]
+    fn large_ranges_are_read_in_pieces() {
+        let bytes: Vec<u8> = (0..20u32 << 20).map(|i| (i % 251) as u8).collect();
+        let server = Server::start(vec![("big.root".to_owned(), bytes.clone())]);
+        let src = DcapSource::with(&server.url("big.root"), fast()).expect("open");
+        let len = u64::try_from(bytes.len()).expect("len");
+        assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
+        let b = &server.behaviour;
+        // Pieces of 8, 8 and 4 MiB: a vector read of two, then a read.
+        assert_eq!(b.readvs.load(Ordering::Relaxed), 1);
+        assert_eq!(b.reads.load(Ordering::Relaxed), 1);
+        let mib = 1u64 << 20;
+        let rs = [8 * mib - 3..8 * mib + 3, 5..9 * mib, 16 * mib + 1..len];
+        let got = src
+            .read_ranges(&rs.iter().cloned().map(at).collect::<Vec<_>>())
+            .expect("ranges");
+        for (r, g) in rs.iter().zip(&got) {
+            let r = usize::try_from(r.start).expect("start")..usize::try_from(r.end).expect("end");
+            assert_eq!(&g[..], &bytes[r.clone()], "{r:?}");
+        }
+        server.check();
     }
 
     /// What the door refuses: an error with the door's words.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "every refusal of the door, in turn")]
     fn doors_that_refuse_say_why() {
         let server = server();
+        let b = &server.behaviour;
         let door = format!("127.0.0.1:{}", server.port);
         let e = DcapSource::with(&server.url("missing.root"), fast()).expect_err("missing");
         assert_eq!(e.kind(), ErrorKind::NotFound);
@@ -339,9 +370,43 @@ mod served {
             )
         );
 
-        let b = &server.behaviour;
+        let url = server.url("root_tree.root");
+        let refused = [
+            (
+                "1 0 client failed 19 \"Permission denied\" EACCES\n",
+                ErrorKind::PermissionDenied,
+                "cannot open /root_tree.root: Permission denied (error 19, EACCES)",
+            ),
+            (
+                "1 0 client failed 17 \"Path is a Directory\" EISDIR\n",
+                ErrorKind::InvalidInput,
+                "cannot open /root_tree.root: Path is a Directory (error 17, EISDIR)",
+            ),
+            (
+                "1 0 client failed 33 \"No pools available\"\n",
+                ErrorKind::Other,
+                "cannot open /root_tree.root: No pools available (error 33)",
+            ),
+            (
+                "1 0 client connect 127.0.0.1 0 abc\n",
+                ErrorKind::InvalidData,
+                "named no pool to connect to: 1 0 client connect 127.0.0.1 0 abc",
+            ),
+            (
+                "1 0 client connect 127.0.0.1 22\n",
+                ErrorKind::InvalidData,
+                "named no pool to connect to: 1 0 client connect 127.0.0.1 22",
+            ),
+        ];
+        for (line, kind, says) in refused {
+            *b.open_answer.lock().expect("answer") = Some(line.to_owned());
+            let e = DcapSource::with(&url, fast()).expect_err(line);
+            assert_eq!(e.kind(), kind, "{line}");
+            assert_eq!(e.to_string(), format!("the dcap door {door} {says}"));
+        }
+
         b.fail(Fault::Reject, 1);
-        let e = DcapSource::with(&server.url("root_tree.root"), fast()).expect_err("rejected");
+        let e = DcapSource::with(&url, fast()).expect_err("rejected");
         assert_eq!(e.kind(), ErrorKind::PermissionDenied);
         assert_eq!(
             e.to_string(),
@@ -352,48 +417,75 @@ mod served {
         );
 
         b.fail(Fault::LongLine, 1);
-        let e = DcapSource::with(&server.url("root_tree.root"), fast()).expect_err("long");
+        let e = DcapSource::with(&url, fast()).expect_err("long");
         assert_eq!(e.kind(), ErrorKind::InvalidData);
         assert_eq!(
             e.to_string(),
             format!("the dcap door {door} sent a line longer than 4096 bytes")
         );
-
-        b.fail(Fault::Chatter, 1);
-        let e = DcapSource::with(&server.url("root_tree.root"), fast()).expect_err("chatter");
+        // A line of 4096 bytes, newline included, is read; and 62 lines of
+        // other sessions with the door's comment make 63 passed over.
+        b.chatter.store(62, Ordering::Relaxed);
+        b.chatter_len.store(4096, Ordering::Relaxed);
+        DcapSource::with(&url, fast()).expect("62 lines of chatter");
+        // One more is too many.
+        b.chatter.store(63, Ordering::Relaxed);
+        let e = DcapSource::with(&url, fast()).expect_err("chatter");
         assert_eq!(e.kind(), ErrorKind::InvalidData);
         assert_eq!(
             e.to_string(),
             format!("the dcap door {door} sent 64 lines and no answer to `open`")
         );
 
-        // A door that asks to retry is retried, then given up on.
+        // A door that asks to retry, or says goodbye, is retried, then given
+        // up on: one session per attempt.
+        let sessions = b.sessions.load(Ordering::Relaxed);
         b.fail(Fault::Retry, 1);
-        let src = DcapSource::with(&server.url("root_tree.root"), fast()).expect("retried");
-        assert!(src.len().expect("len") > 0);
+        let src = DcapSource::with(&url, fast()).expect("retried");
+        assert_eq!(
+            src.len().expect("len"),
+            u64::try_from(
+                std::fs::read(data("root_tree.root"))
+                    .expect("fixture")
+                    .len()
+            )
+            .expect("len")
+        );
+        assert_eq!(b.sessions.load(Ordering::Relaxed), sessions + 2);
         b.fail(Fault::Retry, usize::MAX);
-        let url = server.url("root_tree.root");
-        let e = DcapSource::with(&url, fast().retries(1)).expect_err("retry");
+        let e = DcapSource::with(&url, fast().retries(2)).expect_err("retry");
         assert_eq!(
             e.to_string(),
             format!(
-                "the dcap door {door} asked to try again: 1 0 client retry (after 1 retries) \
+                "the dcap door {door} asked to try again: 1 0 client retry (after 2 retries) \
                  for {url}"
             )
         );
+        assert_eq!(b.sessions.load(Ordering::Relaxed), sessions + 5);
         b.fail(Fault::Retry, 0);
+        *b.open_answer.lock().expect("answer") = Some("1 0 client byebye\n".to_owned());
+        DcapSource::with(&url, fast()).expect("after a goodbye");
 
-        // No door there.
-        let url = format!("dcap://127.0.0.1:{}/f.root", unused_port());
-        let e = DcapSource::with(&url, fast().retries(0)).expect_err("no door");
-        assert_eq!(e.kind(), ErrorKind::ConnectionRefused, "{e}");
+        // A pool given as an IPv6 address in brackets, where none listens.
+        *b.open_answer.lock().expect("answer") =
+            Some("1 0 client connect [::1] 1 abc\n".to_owned());
+        let e = DcapSource::with(&url, fast().retries(0)).expect_err("no pool");
         assert!(
-            e.to_string().starts_with(&format!(
-                "cannot connect to the dcap door {}: ",
-                url.trim_start_matches("dcap://")
-                    .trim_end_matches("/f.root")
-            )),
+            e.to_string()
+                .starts_with("cannot connect to the dcap pool [::1]:1: "),
             "{e}"
+        );
+
+        // No door there: nothing listens on port 1.
+        let url = "dcap://127.0.0.1:1/f.root";
+        let e = DcapSource::with(url, fast().retries(0)).expect_err("no door");
+        assert_eq!(e.kind(), ErrorKind::ConnectionRefused, "{e}");
+        // The system's words in the middle.
+        let said = e.to_string();
+        assert!(
+            said.starts_with("cannot connect to the dcap door 127.0.0.1:1: ")
+                && said.ends_with(&format!(" (after 0 retries) for {url}")),
+            "{said}"
         );
         // Not a dcap URL.
         let e = DcapSource::new("dcap:///pnfs/f.root").expect_err("no host");
@@ -403,17 +495,13 @@ mod served {
             "\"dcap:///pnfs/f.root\" is not a dcap URL, dcap://host[:port]/path: no door: \
              name its host"
         );
-    }
-
-    /// A port nothing listens on.
-    fn unused_port() -> u16 {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        l.local_addr().expect("addr").port()
+        server.check();
     }
 
     /// Transient faults are retried on a new session; broken answers are
     /// errors that say what was wrong, and nothing is read from them.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "every fault of the pool, in turn")]
     fn faults_are_retried_or_reported() {
         let server = server();
         let b = &server.behaviour;
@@ -421,8 +509,9 @@ mod served {
         let bytes = std::fs::read(data(name)).expect("fixture");
         let url = server.url(name);
         let one = at(100..300);
-        let many = [at(10..20), at(1000..1500)];
+        let many = [at(10..20), at(1000..1200)];
         let pool = || format!("127.0.0.1:{}", b.pool_port.load(Ordering::Relaxed));
+        let sessions = || b.sessions.load(Ordering::Relaxed);
 
         // A connection dropped while reading: read again on a new session.
         let src = DcapSource::with(&url, fast()).expect("open");
@@ -431,29 +520,39 @@ mod served {
             &src.read_at(one.clone()).expect("retried")[..],
             &bytes[100..300]
         );
-        assert_eq!(b.sessions.load(Ordering::Relaxed), 2);
+        assert_eq!(sessions(), 2);
         b.fail(Fault::Drop, 1);
         let got = src.read_ranges(&many).expect("retried");
-        assert_eq!(&got[1][..], &bytes[1000..1500]);
+        assert_eq!(&got[1][..], &bytes[1000..1200]);
+        assert_eq!(sessions(), 3);
 
         // Every attempt stalls: a timeout, after the retries.
-        let src = DcapSource::with(&url, fast().timeout(Duration::from_millis(100)).retries(1))
-            .expect("open");
+        let timeout = Duration::from_millis(500);
+        let src = DcapSource::with(&url, fast().timeout(timeout).retries(1)).expect("open");
         b.fail(Fault::Stall, usize::MAX);
+        let before = sessions();
         let e = src.read_at(one.clone()).expect_err("stalls");
         assert_eq!(e.kind(), ErrorKind::TimedOut, "{e}");
         assert_eq!(
             e.to_string(),
             format!(
-                "no answer from the dcap pool {} within 100ms (after 1 retries) for {url}",
+                "no answer from the dcap pool {} within 500ms (after 1 retries) for {url}",
                 pool()
             )
         );
+        assert_eq!(sessions(), before + 1);
         b.fail(Fault::Stall, 0);
+        // A pool that sends a byte at a time: the timeout bounds the whole
+        // answer.
+        b.fail(Fault::Trickle, usize::MAX);
+        let e = src.read_at(one.clone()).expect_err("trickles");
+        assert_eq!(e.kind(), ErrorKind::TimedOut, "{e}");
+        b.fail(Fault::Trickle, 0);
 
         // The pool fails every read: its message, after the retries.
         let src = DcapSource::with(&url, fast().retries(1)).expect("open");
         b.fail(Fault::Fail, usize::MAX);
+        let before = sessions();
         let e = src.read_at(one.clone()).expect_err("fails");
         assert_eq!(
             e.to_string(),
@@ -463,6 +562,7 @@ mod served {
                 pool()
             )
         );
+        assert_eq!(sessions(), before + 1);
         let e = src.read_ranges(&many).expect_err("fails");
         assert_eq!(
             e.to_string(),
@@ -474,45 +574,115 @@ mod served {
         );
         b.fail(Fault::Fail, 0);
 
-        // Broken answers: errors at once, not retried.
+        // Broken answers: errors at once, not retried; the next read is on
+        // a new session, and right.
         let src = DcapSource::with(&url, fast()).expect("open");
         let broken = [
             (
                 Fault::Oversized,
                 "sent a block of 204 bytes, with 200 left to send",
+                false,
             ),
-            (Fault::Short, "sent 100 of the 200 bytes of a read"),
+            (
+                Fault::Oversized,
+                "sent a block of 214 bytes, with 210 left to send",
+                true,
+            ),
+            (Fault::Short, "sent 100 of the 200 bytes of a read", false),
             (
                 Fault::HugeReply,
                 "sent a reply of 1073741824 bytes (from 4 to 131072)",
+                false,
             ),
             (
                 Fault::WrongAck,
                 "answered a read with code 6 to command 3, not 6 to 11",
+                false,
+            ),
+            (
+                Fault::WrongAck,
+                "answered a vector read with code 6 to command 3, not 6 to 13",
+                true,
             ),
         ];
-        for (fault, says) in broken {
-            let sessions = b.sessions.load(Ordering::Relaxed);
-            b.fail(fault, 1);
-            let e = src.read_at(one.clone()).expect_err(says);
-            assert_eq!(e.kind(), ErrorKind::InvalidData, "{fault:?}");
+        let check = |says: &str, e: std::io::Error| {
+            assert_eq!(e.kind(), ErrorKind::InvalidData, "{says}");
             assert_eq!(e.to_string(), format!("the dcap pool {} {says}", pool()));
-            // The next read is on a new session, and right.
+        };
+        for (fault, says, vector) in broken {
+            let before = sessions();
+            b.fail(fault, 1);
+            if vector {
+                check(says, src.read_ranges(&many).expect_err(says));
+            } else {
+                check(says, src.read_at(one.clone()).expect_err(says));
+            }
             assert_eq!(
                 &src.read_at(one.clone()).expect("after")[..],
                 &bytes[100..300]
             );
+            assert_eq!(sessions(), before + 1, "{says}");
+        }
+
+        // Answers of the pool, byte by byte.
+        let int = |v: i32| v.to_be_bytes().to_vec();
+        let ack =
+            |code: i32, cmd: i32, result: i32| [int(12), int(code), int(cmd), int(result)].concat();
+        let data_header = [int(4), int(8)].concat();
+        let raw: [(Vec<u8>, &str); 9] = [
+            (int(0), "sent a reply of 0 bytes (from 4 to 131072)"),
+            (int(-1), "sent a reply of -1 bytes (from 4 to 131072)"),
+            (
+                [int(8), int(6), int(11)].concat(),
+                "sent a reply of 8 bytes to a read, too short",
+            ),
+            (
+                [ack(6, 11, 0), int(4), int(7)].concat(),
+                "sent code 7 where the data of a read starts",
+            ),
+            (
+                [ack(6, 11, 0), data_header.clone(), int(0)].concat(),
+                "sent a block of 0 bytes, with 200 left to send",
+            ),
+            (
+                [ack(6, 11, 0), data_header.clone(), int(-2)].concat(),
+                "sent a block of -2 bytes, with 200 left to send",
+            ),
+            (
+                [
+                    ack(6, 11, 0),
+                    data_header.clone(),
+                    int(200),
+                    vec![7; 200],
+                    int(-1),
+                    ack(6, 11, 0),
+                ]
+                .concat(),
+                "answered a read with code 6 to command 11, not 7 to 11",
+            ),
+            (
+                [int(13), int(6), int(11), int(9), vec![0]].concat(),
+                "failed the read:  (error 9)",
+            ),
+            (
+                [int(16), int(6), int(11), int(9), vec![0, 5], b"xy".to_vec()].concat(),
+                "failed the read: xy (error 9)",
+            ),
+        ];
+        for (answer, says) in raw {
+            *b.raw_answer.lock().expect("raw") = Some(answer);
+            let e = src.read_at(one.clone()).expect_err(says);
             assert_eq!(
-                b.sessions.load(Ordering::Relaxed),
-                sessions + 1,
-                "{fault:?}"
+                e.to_string(),
+                format!("the dcap pool {} {says}", pool()),
+                "{says}"
             );
         }
 
         // The file changed between sessions: refused, not mixed.
         b.fail(Fault::Drop, 1);
         b.fail(Fault::Grown, 1);
-        let e = src.read_at(one).expect_err("changed");
+        let e = src.read_at(one.clone()).expect_err("changed");
         assert_eq!(e.kind(), ErrorKind::InvalidData);
         let len = bytes.len();
         assert_eq!(
@@ -522,5 +692,8 @@ mod served {
                 len + 1
             )
         );
+        // As it was before, it reads again.
+        assert_eq!(&src.read_at(one).expect("again")[..], &bytes[100..300]);
+        server.check();
     }
 }

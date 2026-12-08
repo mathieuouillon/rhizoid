@@ -146,9 +146,10 @@ use rhizoid_io::File;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 // A file staged from tape opens when it is on disk: give the door that time.
+// Each retry waits as long again.
 let options = DcapOptions::default()
     .timeout(Duration::from_secs(600))
-    .retries(3);
+    .retries(1);
 let source = DcapSource::with("dcap://door.example.org:22125/pnfs/example.org/run.root", options)?;
 let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 # drop(file);
@@ -163,13 +164,18 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 - One range is read with `IOCMD_SEEK_READ`, several with `IOCMD_READV`, at most
   1024 at once, as `libdcap` does. Every answer is checked: the command it
   answers, each block's length, the total.
+- The timeout bounds each answer of the door, and the whole answer of the pool to
+  each request (at most 16 MiB).
 - One request at a time on one connection: reads from many threads take turns.
   Lost connections, timeouts, pool errors and doors that ask to retry are retried
   on a new session, with exponential backoff. A file whose size changed is an
   error.
-- Without authentication only. `gsidcap://` (GSI) and `libdcap`'s other tunnels
-  (`ssldcap://`, `krbdcap://`, `telnetdcap://`) are refused with an `Unsupported`
-  error; read such files over `root://` or `https://`, which dCache serves too.
+- Without authentication only. `File::open_url` refuses `gsidcap://` (GSI),
+  `libdcap`'s other tunnels (`ssldcap://`, `krbdcap://`, `telnetdcap://`),
+  `dcaps://` (which `libdcap` does not have) and `dcache:` paths of a mounted
+  namespace, with an `Unsupported` error that says what to use: plain `dcap://`
+  if the door takes it without authentication, `root://` or `https://`, which
+  dCache serves too.
 - It is tested against a test server written from the protocol (`libdcap`, and
   dCache's door and pool), not yet against a real dCache.
 

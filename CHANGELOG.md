@@ -96,8 +96,9 @@ All notable changes, per release.
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
   bounded, transient failures retried on a new session. Tested against a
   test server written from the protocol, not yet against a real dCache.
-  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://` and `dcaps://`
-  are refused, each saying what to use instead.
+  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
+  and `dcache://` are refused, each saying what to use instead. The
+  command line reads `dcap://` too.
 
 ### Changed
 

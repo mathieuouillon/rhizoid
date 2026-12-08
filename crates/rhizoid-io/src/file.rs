@@ -443,14 +443,16 @@ impl File {
     /// - `http://` and `https://` (feature `http`):
     ///   [`HttpSource::open`](crate::io::HttpSource::open);
     /// - `root://` and `xroot://`, as `root://host[:port]//path` (feature
-    ///   `xrootd`): [`XrootdSource::open`](crate::io::XrootdSource::open).
+    ///   `xrootd`): [`XrootdSource::open`](crate::io::XrootdSource::open);
     /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`):
     ///   [`DcapSource::open`](crate::io::DcapSource::open).
     ///
     /// # Errors
     ///
     /// As [`File::open`], plus network errors; `Unsupported` for a scheme
-    /// whose feature is not enabled, or another scheme.
+    /// whose feature is not enabled, or another scheme: dcap with
+    /// authentication (`gsidcap://` and the like) is refused, naming what to
+    /// use instead.
     #[cfg(all(
         any(feature = "http", feature = "xrootd", feature = "dcap"),
         not(target_arch = "wasm32")

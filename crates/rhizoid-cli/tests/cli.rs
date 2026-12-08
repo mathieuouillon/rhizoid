@@ -233,7 +233,7 @@ fn urls_are_told_from_paths_by_their_scheme() {
     );
     assert_eq!(
         fails(&["ls", "svn+ssh://host/run.root"]),
-        "rhizoid: not a URL rhizoid can open (file, http, https, dav, davs, root): \
+        "rhizoid: not a URL rhizoid can open (file, http, https, dav, davs, root, dcap): \
          \"svn+ssh://host/run.root\"\n"
     );
     for path in ["://run.root", "my dir://run.root"] {
