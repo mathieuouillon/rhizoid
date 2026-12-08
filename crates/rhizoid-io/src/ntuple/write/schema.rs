@@ -88,7 +88,7 @@ fn cpp_type(ty: &FieldType) -> Result<String> {
         FieldType::Array { len, item } => of("array", &[item], &format!(",{len}")),
         FieldType::Vec(item) => of("vector", &[item], ""),
         FieldType::Optional(item) => of("optional", &[item], ""),
-        FieldType::OptionalBox(item) => of("unique_ptr", &[item], ""),
+        FieldType::Owned(item) => of("unique_ptr", &[item], ""),
         FieldType::Atomic(scalar) => Ok(format!("std::atomic<{}>", type_name(plain(*scalar)))),
         FieldType::Bitset(len) => Ok(format!("std::bitset<{len}>")),
         FieldType::Set { item, ordered: o } => of(ordered(*o, "set", "unordered_set"), &[item], ""),
@@ -290,7 +290,7 @@ impl Schema<'_> {
             FieldType::Bitset(len) => self.bitset(parent, name, cpp, *len)?,
             FieldType::Vec(item)
             | FieldType::Optional(item)
-            | FieldType::OptionalBox(item)
+            | FieldType::Owned(item)
             | FieldType::Set { item, .. } => self.collection(parent, name, cpp, item, depth)?,
             FieldType::Map { key, value, .. } => {
                 // A collection of pairs, as ROOT makes a map's field.

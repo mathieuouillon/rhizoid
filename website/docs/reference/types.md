@@ -70,7 +70,7 @@ a field says it holds (`field_type()`). It prints as the Rust type: `Vec<f32>`. 
 | `Array { len, item }` | `std::array` | of numbers | yes |
 | `Vec(item)` | `std::vector` | of anything in this column, and arrays of numbers | yes |
 | `Optional(item)` | `std::optional` | no | yes |
-| `OptionalBox(item)` | `std::unique_ptr`; its column is an `Optional`'s | no | yes |
+| `Owned(item)` | `std::unique_ptr`; its column is an `Optional`'s | no | yes |
 | `Atomic(scalar)` | `std::atomic` of a number or `bool`; its column is the number's | no | yes |
 | `Bitset(n)` | `std::bitset<n>`; its column is a `Column::Fixed` of `n` `bool`s each, bit 0 first | no | yes |
 | `Set { item, ordered }` | `std::set`, `std::unordered_set` | yes | yes |

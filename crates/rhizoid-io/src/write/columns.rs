@@ -110,7 +110,7 @@ fn holds(ty: &FieldType, column: &Column) -> bool {
     let number = |ty: &FieldType, values: &Scalars| matches!(ty, FieldType::Scalar(s) | FieldType::Atomic(s) if decoded(*s) == values.scalar());
     // An optional value is none or one.
     if let (
-        FieldType::Optional(_) | FieldType::OptionalBox(_),
+        FieldType::Optional(_) | FieldType::Owned(_),
         Column::Jagged { offsets, .. } | Column::List { offsets, .. },
     ) = (ty, column)
         && offsets.windows(2).any(|w| w[1] - w[0] > 1)
@@ -132,7 +132,7 @@ fn holds(ty: &FieldType, column: &Column) -> bool {
         (
             FieldType::Vec(item)
             | FieldType::Optional(item)
-            | FieldType::OptionalBox(item)
+            | FieldType::Owned(item)
             | FieldType::Set { item, .. },
             Column::Jagged { offsets, values },
         ) => match &**item {
@@ -148,7 +148,7 @@ fn holds(ty: &FieldType, column: &Column) -> bool {
         (
             FieldType::Vec(item)
             | FieldType::Optional(item)
-            | FieldType::OptionalBox(item)
+            | FieldType::Owned(item)
             | FieldType::Set { item, .. },
             Column::List { items, .. },
         ) => holds(item, items),

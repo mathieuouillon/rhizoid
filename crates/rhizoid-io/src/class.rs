@@ -116,7 +116,7 @@ pub(crate) fn holds_tuple(ty: &FieldType) -> bool {
         FieldType::Array { item, .. }
         | FieldType::Vec(item)
         | FieldType::Optional(item)
-        | FieldType::OptionalBox(item)
+        | FieldType::Owned(item)
         | FieldType::Set { item, .. } => holds_tuple(item),
         FieldType::Map { key, value, .. } => holds_tuple(key) || holds_tuple(value),
         FieldType::Tuple(items) => items.len() != 2 || items.iter().any(holds_tuple),
@@ -311,7 +311,7 @@ pub(crate) fn infos(ty: &FieldType, pairs: bool, out: &mut Vec<Arc<StreamerInfo>
         FieldType::Array { item, .. }
         | FieldType::Vec(item)
         | FieldType::Optional(item)
-        | FieldType::OptionalBox(item)
+        | FieldType::Owned(item)
         | FieldType::Set { item, .. } => infos(item, pairs, out),
         FieldType::Map { key, value, .. } => {
             if pairs && let Some(record) = pair(key, value) {

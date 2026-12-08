@@ -46,9 +46,9 @@ pub enum FieldType {
     /// None or one (`std::optional<T>`).
     Optional(Box<FieldType>),
     /// None or one, owned through a pointer (`std::unique_ptr<T>`): an
-    /// `Option<Box<T>>`. Its column is an [`Optional`](Self::Optional)'s.
+    /// [`Owned<T>`]. Its column is an [`Optional`](Self::Optional)'s.
     /// Written to `RNTuple`s only.
-    OptionalBox(Box<FieldType>),
+    Owned(Box<FieldType>),
     /// A number or a `bool` that threads load and store whole
     /// (`std::atomic<T>`): `AtomicI32`, … Its column is the number's.
     /// Written to `RNTuple`s only.
@@ -91,7 +91,7 @@ pub enum FieldType {
 /// ```
 /// use std::sync::atomic::AtomicU32;
 /// use rhizoid_io::Root;
-/// use rhizoid_io::columnar::Bitset;
+/// use rhizoid_io::columnar::{Bitset, Owned};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-bitset-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("hits.root");
@@ -101,20 +101,20 @@ pub enum FieldType {
 /// struct Hit {
 ///     seen: AtomicU32,
 ///     wires: Bitset<70>,
-///     time: Option<Box<f32>>,
+///     time: Owned<f32>,
 /// }
 ///
 /// let mut wires = [false; 70];
 /// wires[69] = true;
 /// rhizoid_io::create(&path, |f| {
 ///     let mut w = f.rntuple::<Hit>("hits")?;
-///     w.fill(Hit { seen: AtomicU32::new(2), wires: Bitset(wires), time: None })?;
+///     w.fill(Hit { seen: AtomicU32::new(2), wires: Bitset(wires), time: Owned(None) })?;
 ///     w.finish()
 /// })?;
 ///
 /// let ntuple = rhizoid_io::File::open(&path)?.rntuple("hits")?;
 /// let hit = ntuple.rows::<Hit>()?.next().expect("one hit")?;
-/// assert_eq!((hit.wires, hit.time), (Bitset(wires), None));
+/// assert_eq!((hit.wires, hit.time), (Bitset(wires), Owned(None)));
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
@@ -124,6 +124,19 @@ pub struct Bitset<const N: usize>(pub [bool; N]);
 impl<const N: usize> Default for Bitset<N> {
     fn default() -> Self {
         Self([false; N])
+    }
+}
+
+/// None or one `T`, owned through a pointer (`std::unique_ptr<T>`): `None`
+/// is a null pointer. A row's field of this type is written as a
+/// `std::unique_ptr<T>`, where an `Option<T>` is a `std::optional<T>`;
+/// either reads both.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Owned<T>(pub Option<Box<T>>);
+
+impl<T> Default for Owned<T> {
+    fn default() -> Self {
+        Self(None)
     }
 }
 
@@ -276,10 +289,9 @@ impl FieldType {
     /// How many lists deep it is.
     pub(crate) fn levels(&self) -> usize {
         match self {
-            Self::Vec(item)
-            | Self::Set { item, .. }
-            | Self::Optional(item)
-            | Self::OptionalBox(item) => 1 + item.levels(),
+            Self::Vec(item) | Self::Set { item, .. } | Self::Optional(item) | Self::Owned(item) => {
+                1 + item.levels()
+            }
             Self::Map { .. } => 1,
             Self::Array { item, .. } => item.levels(),
             _ => 0,
@@ -305,9 +317,9 @@ impl FieldType {
                 item => same(item, *scalar),
             },
             // A value that every entry has, read as one they may not have.
-            (Self::Optional(item) | Self::OptionalBox(item), i) if item.reads(i) => true,
+            (Self::Optional(item) | Self::Owned(item), i) if item.reads(i) => true,
             (
-                Self::Optional(item) | Self::OptionalBox(item) | Self::Set { item, .. },
+                Self::Optional(item) | Self::Owned(item) | Self::Set { item, .. },
                 Interpretation::Jagged { scalar, .. },
             ) => same(item, *scalar),
             // A list of arrays is flat in a tree, and nested in an RNTuple.
@@ -336,7 +348,7 @@ impl fmt::Display for FieldType {
             Self::Array { len, item } => write!(f, "[{item}; {len}]"),
             Self::Vec(item) => write!(f, "Vec<{item}>"),
             Self::Optional(item) => write!(f, "Option<{item}>"),
-            Self::OptionalBox(item) => write!(f, "Option<Box<{item}>>"),
+            Self::Owned(item) => write!(f, "Owned<{item}>"),
             Self::Atomic(s) => match decoded(*s) {
                 // Rust has no atomic float.
                 s @ (Scalar::F32 | Scalar::F64) => write!(f, "Atomic<{}>", scalar_name(s)),

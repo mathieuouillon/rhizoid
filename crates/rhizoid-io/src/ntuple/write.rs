@@ -1861,10 +1861,10 @@ mod tests {
         crate::columnar::Bitset<12>,
         crate::columnar::Bitset<70>,
         crate::columnar::Bitset<128>,
-        Option<Box<f32>>,
-        Option<Box<String>>,
+        crate::columnar::Owned<f32>,
+        crate::columnar::Owned<String>,
         Vec<crate::columnar::Bitset<5>>,
-        Option<Box<Vec<f32>>>,
+        crate::columnar::Owned<Vec<f32>>,
     );
 
     /// The bits of `value`, the lowest first.
@@ -1882,11 +1882,13 @@ mod tests {
             bits(0x801 + i),
             crate::columnar::Bitset(core::array::from_fn(|k| (k + i).is_multiple_of(3))),
             crate::columnar::Bitset(core::array::from_fn(|k| (k * 5 + i) % 11 < 3)),
-            (i % 3 != 1).then(|| Box::new(0.5 * i as f32)),
-            (!i.is_multiple_of(4)).then(|| Box::new(format!("n{i}"))),
+            crate::columnar::Owned((i % 3 != 1).then(|| Box::new(0.5 * i as f32))),
+            crate::columnar::Owned((!i.is_multiple_of(4)).then(|| Box::new(format!("n{i}")))),
             (0..i % 3).map(|j| bits(i + j)).collect(),
-            (i % 2 == 1)
-                .then(|| Box::new((0..(i / 2) % 3).map(|j| 0.25 * (i + j) as f32).collect())),
+            crate::columnar::Owned(
+                (i % 2 == 1)
+                    .then(|| Box::new((0..(i / 2) % 3).map(|j| 0.25 * (i + j) as f32).collect())),
+            ),
         )
     }
 

@@ -23,7 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::class;
-use crate::columnar::{Bitset, Column, FieldType, NativeType, Record, Strings, other_kind, widens};
+use crate::columnar::{
+    Bitset, Column, FieldType, NativeType, Owned, Record, Strings, other_kind, widens,
+};
 use crate::core::error::{Context, Error, Result};
 use crate::objects::{Named, Object};
 use crate::streamer::{DynObject, FromDyn, RootClass, Scalar, Scalars, StreamerInfo, ToDyn, Value};
@@ -31,12 +33,9 @@ use crate::streamer::{DynObject, FromDyn, RootClass, Scalar, Scalars, StreamerIn
 /// What a file can store: numbers, `bool`, `String`, `Vec`, arrays,
 /// `Option`, maps, sets and tuples of elements, and the structs and enums
 /// that derive [`Root`](macro@crate::Root). An `RNTuple` also stores the
-/// atomics of numbers and `bool` (`AtomicI32` is a `std::atomic<int>`)
-/// and a [`Bitset<N>`] (a `std::bitset<N>`).
-///
-/// A `Box<T>` is stored as `T`, but in an `Option`: an `Option<T>` is a
-/// `std::optional<T>`, and an `Option<Box<T>>` a `std::unique_ptr<T>`
-/// (to an `RNTuple`).
+/// atomics of numbers and `bool` (`AtomicI32` is a `std::atomic<int>`),
+/// a [`Bitset<N>`] (a `std::bitset<N>`) and an [`Owned<T>`] (a
+/// `std::unique_ptr<T>`).
 ///
 /// A file's fields nest to an end: a type that holds itself has no field.
 /// `#[derive(Root)]` refuses one that names itself; two types that hold
@@ -47,7 +46,7 @@ use crate::streamer::{DynObject, FromDyn, RootClass, Scalar, Scalars, StreamerIn
 /// `Vec` of `Option`s, one with empty slots.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be stored in a file",
-    note = "numbers, `bool` and their atomics, `String`, `Bitset<N>`, and `Vec`, `[T; N]`, `Option`, `Box`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`"
+    note = "numbers, `bool` and their atomics, `String`, `Bitset<N>`, and `Vec`, `[T; N]`, `Option`, `Owned`, maps, sets and tuples of these can, and so can the structs and enums that derive `Root`; `usize` and `isize` have no size of their own: use `u64` and `i64`"
 )]
 pub trait Element: Sized {
     /// The columnar buffer entries of this type are pushed into.
@@ -98,9 +97,6 @@ pub trait Element: Sized {
     fn count(&self) -> usize {
         1
     }
-    /// Whether it is a `Box`: an `Option` of one is a `std::unique_ptr`.
-    #[doc(hidden)]
-    const BOXED: bool = false;
 }
 
 /// A row of a tree or an `RNTuple`: a struct that derives
@@ -160,7 +156,7 @@ pub(crate) fn keeps_references(t: &FieldType) -> bool {
         FieldType::Any => true,
         FieldType::Vec(item)
         | FieldType::Optional(item)
-        | FieldType::OptionalBox(item)
+        | FieldType::Owned(item)
         | FieldType::Array { item, .. }
         | FieldType::Set { item, .. } => keeps_references(item),
         FieldType::Map { key, value, .. } => keeps_references(key) || keeps_references(value),
@@ -413,26 +409,29 @@ atomic_elements!(
     #[cfg(target_has_atomic = "64")] AtomicU64 => u64, U64;
 );
 
-// Boxes: what they hold.
+// Owned values: an optional value, behind a pointer.
 
-/// A buffer of what boxes hold. Not part of the API.
+/// A buffer of owned values. Not part of the API.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct BoxBuilder<T: Element>(T::Builder);
+pub struct OwnedBuilder<T: Element>(Lists<T::Builder>);
 
-impl<T: Element> Default for BoxBuilder<T> {
+impl<T: Element> Default for OwnedBuilder<T> {
     fn default() -> Self {
-        Self(T::Builder::default())
+        Self(Lists::default())
     }
 }
 
-impl<T: Element> Builder for BoxBuilder<T> {
-    type Item = Box<T>;
-    fn push(&mut self, item: &Box<T>) {
-        self.0.push(item);
+impl<T: Element> Builder for OwnedBuilder<T> {
+    type Item = Owned<T>;
+    fn push(&mut self, item: &Owned<T>) {
+        if let Some(value) = &item.0 {
+            self.0.items.push(value);
+        }
+        self.0.end();
     }
     fn len(&self) -> usize {
-        self.0.len()
+        self.0.ends.len()
     }
     fn bytes(&self) -> usize {
         self.0.bytes()
@@ -442,28 +441,25 @@ impl<T: Element> Builder for BoxBuilder<T> {
     }
 }
 
-/// A box is stored as what it holds; an `Option` of one is a
-/// `std::unique_ptr`.
-impl<T: Element> Element for Box<T> {
-    type Builder = BoxBuilder<T>;
-    const BOXED: bool = true;
+/// An owned value is an optional one (a list of none or one) that C++
+/// holds through a pointer.
+impl<T: Element> Element for Owned<T> {
+    type Builder = OwnedBuilder<T>;
     fn field_type() -> FieldType {
-        T::field_type()
+        FieldType::Owned(Box::new(T::field_type()))
     }
     fn from_column(column: Column) -> Result<Vec<Self>> {
-        Ok(T::from_column(column)?.into_iter().map(Box::new).collect())
+        let values = Option::<T>::from_column(column)?;
+        Ok(values.into_iter().map(|v| Owned(v.map(Box::new))).collect())
     }
     fn to_value(&self) -> Value {
-        (**self).to_value()
+        self.0.as_deref().map_or(Value::Null, T::to_value)
     }
     fn from_value(value: &Value) -> Result<Self> {
-        T::from_value(value).map(Box::new)
+        Ok(Owned(Option::<T>::from_value(value)?.map(Box::new)))
     }
     fn missing() -> Self {
-        Box::new(T::missing())
-    }
-    fn count(&self) -> usize {
-        (**self).count()
+        Owned(None)
     }
 }
 
@@ -786,11 +782,7 @@ impl<T: Element> Builder for OptionBuilder<T> {
 impl<T: Element> Element for Option<T> {
     type Builder = OptionBuilder<T>;
     fn field_type() -> FieldType {
-        if T::BOXED {
-            FieldType::OptionalBox(Box::new(T::field_type()))
-        } else {
-            FieldType::Optional(Box::new(T::field_type()))
-        }
+        FieldType::Optional(Box::new(T::field_type()))
     }
     fn from_column(column: Column) -> Result<Vec<Self>> {
         if let Column::Objects(values) = column {

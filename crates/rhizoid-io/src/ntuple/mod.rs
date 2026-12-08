@@ -374,7 +374,7 @@ impl Model {
                 let template = class.split('<').next().unwrap_or_default();
                 match (template.trim_start_matches("std::"), *item) {
                     ("optional", item) => FieldType::Optional(Box::new(item)),
-                    ("unique_ptr", item) => FieldType::OptionalBox(Box::new(item)),
+                    ("unique_ptr", item) => FieldType::Owned(Box::new(item)),
                     (set @ ("set" | "unordered_set"), item) => FieldType::Set {
                         item: Box::new(item),
                         ordered: set == "set",

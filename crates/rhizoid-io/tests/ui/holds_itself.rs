@@ -1,9 +1,10 @@
 use rhizoid_io::Root;
+use rhizoid_io::columnar::Owned;
 
 #[derive(Root)]
 struct Node {
     value: f32,
-    next: Option<Box<Node>>,
+    next: Owned<Node>,
 }
 
 #[derive(Root)]

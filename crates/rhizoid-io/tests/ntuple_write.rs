@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
-use rhizoid_io::columnar::{Batch, Bitset, Column, FieldType, Scalar};
+use rhizoid_io::columnar::{Batch, Bitset, Column, FieldType, Owned, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::{ErrorKind, File, FileWriter, Root, WriteOptions};
 
@@ -1333,20 +1333,16 @@ fn dropped_writers_are_named_in_the_order_they_were_dropped() {
 /// The entries of `tests/cross/root_ntuple_std.C`: `std::atomic`,
 /// `std::bitset` and `std::unique_ptr` fields.
 #[derive(Root, Debug)]
-#[expect(
-    clippy::box_collection,
-    reason = "a std::unique_ptr of a string and of a vector"
-)]
 struct Std {
     count: AtomicI32,
     on: AtomicBool,
     flags: Bitset<12>,
     wide: Bitset<70>,
     words: Bitset<128>,
-    hit: Option<Box<f32>>,
-    label: Option<Box<String>>,
+    hit: Owned<f32>,
+    label: Owned<String>,
     sets: Vec<Bitset<5>>,
-    hits: Option<Box<Vec<f32>>>,
+    hits: Owned<Vec<f32>>,
 }
 
 /// What a `Std` holds, to compare.
@@ -1370,10 +1366,10 @@ impl Std {
             self.flags,
             self.wide,
             self.words,
-            self.hit.as_deref().copied(),
-            self.label.as_deref().cloned(),
+            self.hit.0.as_deref().copied(),
+            self.label.0.as_deref().cloned(),
             self.sets.clone(),
-            self.hits.as_deref().cloned(),
+            self.hits.0.as_deref().cloned(),
         )
     }
 }
@@ -1393,17 +1389,17 @@ fn std_row(i: usize) -> Std {
         flags: bits(0x801 + i),
         wide: Bitset(core::array::from_fn(|k| (k + i).is_multiple_of(3))),
         words: Bitset(core::array::from_fn(|k| (k * 5 + i) % 11 < 3)),
-        hit: (i % 3 != 1).then(|| Box::new(0.5 * float)),
-        label: (!i.is_multiple_of(4)).then(|| Box::new(format!("n{i}"))),
+        hit: Owned((i % 3 != 1).then(|| Box::new(0.5 * float))),
+        label: Owned((!i.is_multiple_of(4)).then(|| Box::new(format!("n{i}")))),
         sets: (0..i % 3).map(|j| bits(i + j)).collect(),
-        hits: (i % 2 == 1).then(|| {
+        hits: Owned((i % 2 == 1).then(|| {
             let n = (i / 2) % 3;
             Box::new(
                 (0..n)
                     .map(|j| 0.25 * (float + small(j.try_into().expect("small"))))
                     .collect(),
             )
-        }),
+        })),
     }
 }
 
@@ -1473,10 +1469,10 @@ fn std_fields_read_back_as_written() {
                 "Bitset<12>",
                 "Bitset<70>",
                 "Bitset<128>",
-                "Option<Box<f32>>",
-                "Option<Box<String>>",
+                "Owned<f32>",
+                "Owned<String>",
                 "Vec<Bitset<5>>",
-                "Option<Box<Vec<f32>>>",
+                "Owned<Vec<f32>>",
             ],
             "{}",
             file.display()
@@ -1499,7 +1495,7 @@ fn std_fields_are_written_from_columns() {
         ("flags", FieldType::Bitset(3)),
         (
             "hit",
-            FieldType::OptionalBox(Box::new(FieldType::Scalar(Scalar::F32))),
+            FieldType::Owned(Box::new(FieldType::Scalar(Scalar::F32))),
         ),
     ];
     rhizoid_io::create(&path, |f| {
@@ -1524,16 +1520,16 @@ fn std_fields_are_written_from_columns() {
     assert_eq!(types, fields.map(|(_, ty)| ty));
     let level = ntuple.column::<f64>("level").expect("level");
     assert_eq!(level.read(..).expect("level"), [0.5, -1.25]);
-    let rows: Vec<(Bitset<3>, Option<Box<f32>>)> = ntuple
-        .rows_of::<(Bitset<3>, Option<Box<f32>>)>(["flags", "hit"])
+    let rows: Vec<(Bitset<3>, Owned<f32>)> = ntuple
+        .rows_of::<(Bitset<3>, Owned<f32>)>(["flags", "hit"])
         .expect("rows")
         .map(Result::unwrap)
         .collect();
     assert_eq!(
         rows,
         [
-            (Bitset([true, false, true]), Some(Box::new(2.5))),
-            (Bitset([false, false, true]), None)
+            (Bitset([true, false, true]), Owned(Some(Box::new(2.5)))),
+            (Bitset([false, false, true]), Owned(None))
         ]
     );
 }
@@ -1552,7 +1548,7 @@ fn std_fields_refuse_what_they_cannot_hold() {
             e.to_string(),
             "a `std::bitset<0>`, which an RNTuple has no field for: leave the field out (in column `b`, in key `t`)"
         );
-        let pointer = FieldType::OptionalBox(Box::new(FieldType::Scalar(Scalar::I32)));
+        let pointer = FieldType::Owned(Box::new(FieldType::Scalar(Scalar::I32)));
         let mut w = f.rntuple_columns("t", &[("p", pointer)])?;
         let e = w
             .write(&Batch::from_columns([(
@@ -1563,7 +1559,7 @@ fn std_fields_refuse_what_they_cannot_hold() {
         assert_eq!(e.kind(), ErrorKind::TypeMismatch);
         assert_eq!(
             e.to_string(),
-            "the column holds Jagged<i32>, not Option<Box<i32>> as it was declared (in column `p`, in key `t`)"
+            "the column holds Jagged<i32>, not Owned<i32> as it was declared (in column `p`, in key `t`)"
         );
         w.finish()?;
         let mut w = f.rntuple_columns("u", &[("a", FieldType::Atomic(Scalar::I32))])?;
@@ -1711,12 +1707,11 @@ enum Pick {
 #[derive(Root, Debug)]
 struct Nested {
     counts: Vec<AtomicI32>,
-    maybe: Option<Box<AtomicI32>>,
-    flags: Option<Box<Bitset<3>>>,
+    maybe: Owned<AtomicI32>,
+    flags: Owned<Bitset<3>>,
     pair: [AtomicI32; 2],
     lists: Vec<[AtomicU8; 2]>,
     pick: Pick,
-    plain: Box<f32>,
 }
 
 /// What a `Nested` holds, to compare.
@@ -1727,7 +1722,6 @@ type NestedPlain = (
     [i32; 2],
     Vec<[u8; 2]>,
     Result<i32, Bitset<5>>,
-    f32,
 );
 
 impl Nested {
@@ -1735,8 +1729,8 @@ impl Nested {
         let n = i32::from(i);
         Self {
             counts: (0..n % 3).map(|k| AtomicI32::new(n * 10 + k)).collect(),
-            maybe: i.is_multiple_of(2).then(|| Box::new(AtomicI32::new(-n))),
-            flags: (!i.is_multiple_of(3)).then(|| Box::new(bits(usize::from(i)))),
+            maybe: Owned(i.is_multiple_of(2).then(|| Box::new(AtomicI32::new(-n)))),
+            flags: Owned((!i.is_multiple_of(3)).then(|| Box::new(bits(usize::from(i))))),
             pair: [AtomicI32::new(n), AtomicI32::new(n + 1)],
             lists: (0..i % 2)
                 .map(|k| [AtomicU8::new(i), AtomicU8::new(k)])
@@ -1746,7 +1740,6 @@ impl Nested {
             } else {
                 Pick::Bits(bits(usize::from(i)))
             },
-            plain: Box::new(f32::from(i) / 4.0),
         }
     }
 
@@ -1754,8 +1747,8 @@ impl Nested {
         let load = |a: &AtomicI32| a.load(Ordering::Relaxed);
         (
             self.counts.iter().map(load).collect(),
-            self.maybe.as_deref().map(load),
-            self.flags.as_deref().copied(),
+            self.maybe.0.as_deref().map(load),
+            self.flags.0.as_deref().copied(),
             self.pair.each_ref().map(load),
             self.lists
                 .iter()
@@ -1765,13 +1758,12 @@ impl Nested {
                 Pick::Count(c) => Ok(load(c)),
                 Pick::Bits(b) => Err(*b),
             },
-            *self.plain,
         )
     }
 }
 
-/// Atomics and bitsets in lists, pointers, arrays and variants, and a
-/// `Box` alone, read back as written across small clusters and pages.
+/// Atomics and bitsets in lists, pointers, arrays and variants, read back
+/// as written across small clusters and pages.
 #[test]
 fn std_fields_nest() {
     let path = out("std_nested.root");
@@ -1798,12 +1790,11 @@ fn std_fields_nest() {
         types,
         [
             "Vec<AtomicI32>",
-            "Option<Box<AtomicI32>>",
-            "Option<Box<Bitset<3>>>",
+            "Owned<AtomicI32>",
+            "Owned<Bitset<3>>",
             "[AtomicI32; 2]",
             "Vec<[AtomicU8; 2]>",
             "a variant of AtomicI32, Bitset<5>",
-            "f32",
         ]
     );
 }

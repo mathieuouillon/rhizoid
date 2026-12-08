@@ -660,7 +660,7 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
         }
         FieldType::Atomic(_) => return unsupported("a tree has no branch for a std::atomic"),
         FieldType::Bitset(_) => return unsupported("a tree has no branch for a std::bitset"),
-        FieldType::OptionalBox(_) => {
+        FieldType::Owned(_) => {
             return unsupported("a tree has no branch for a std::unique_ptr");
         }
         FieldType::Any => {
@@ -1831,7 +1831,7 @@ mod tests {
             why(&FieldType::Atomic(Scalar::I32)),
             "a tree has no branch for a std::atomic; write it to an RNTuple"
         );
-        let pointer = FieldType::OptionalBox(Box::new(FieldType::Scalar(Scalar::I32)));
+        let pointer = FieldType::Owned(Box::new(FieldType::Scalar(Scalar::I32)));
         assert_eq!(
             why(&pointer),
             "a tree has no branch for a std::unique_ptr; write it to an RNTuple"

@@ -15,7 +15,7 @@
 //! as yours may have the same names.
 
 pub use crate::columnar::{
-    Batch, Bitset, Column, FieldType, Jagged, JaggedVec, Record, Scalar, Scalars, Strings,
+    Batch, Bitset, Column, FieldType, Jagged, JaggedVec, Owned, Record, Scalar, Scalars, Strings,
 };
 pub use crate::ntuple::RNTupleOptions;
 pub use crate::read::{BatchSize, EntrySelection, Projection};
