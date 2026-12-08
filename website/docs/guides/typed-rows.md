@@ -69,6 +69,10 @@ Any of these nest in any other, to any depth, in an `RNTuple`: `Option<Vec<Optio
 `BTreeMap<(i32, i32), Vec<f32>>`. A tuple's members are the fields `_0`, `_1`, …:
 `"pair._1"` reads the second of each entry. What a tree has no branch for is refused when
 its writer is made; what is no field at all is a compile error that says what can be.
+Nesting ends: a type that holds itself (`next: Owned<Self>`) is a compile error that
+says so, and types that hold one another in a cycle (`A` a `Vec<B>`, `B` an `Owned<A>`)
+are refused by the compiler (E0275, "overflow evaluating the requirement `A: Element`")
+at each field on the way round; raising the recursion limit it suggests does not help.
 
 ROOT reads a tree's branch of `std::vector<std::vector<T>>` once it has a dictionary
 for the collection, as for one it wrote itself: in a macro,

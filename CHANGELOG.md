@@ -213,9 +213,11 @@ All notable changes, per release.
   `[bool; N]`, `T` and `Vec<T>`. They still read as `[bool; N]`, their
   number and `Jagged<T>`.
 - `#[derive(Root)]` refuses a type that holds itself (`Owned<Self>`,
-  `Vec<Self>`) at compile time: its field type had no end, and making it
-  overflowed the stack. Two types that hold each other are not caught yet,
-  and still overflow it.
+  `Vec<Self>`) at compile time, saying its fields would nest without end.
+  Types that hold one another in a cycle (`A` a `Vec<B>`, `B` an
+  `Owned<A>`) are a compile error too, the compiler's own (E0275,
+  "overflow evaluating the requirement `A: Element`"), at each field on the
+  way round; raising the recursion limit it suggests does not help.
 
 - **A file a tree keeps baskets in must stay where it is named.** A name
   next to the tree's file that is a symbolic link out of the tree's

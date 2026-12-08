@@ -1817,3 +1817,65 @@ fn std_types_of_the_same_name_elsewhere_are_fields() {
     };
     assert_eq!(record.members().count(), 1);
 }
+
+/// Three types, each held by the one before, through a `Vec` and an
+/// `Owned`, down to lists six deep: a nesting that ends.
+#[derive(Root, Debug, PartialEq)]
+struct Shower {
+    hits: Vec<Deposit>,
+}
+
+#[derive(Root, Debug, PartialEq)]
+struct Deposit {
+    cell: Owned<Cell>,
+}
+
+/// Lists six deep.
+type Steps = Vec<Vec<Vec<Vec<Vec<Vec<f32>>>>>>;
+
+#[derive(Root, Debug, PartialEq)]
+struct Cell {
+    id: u16,
+    steps: Steps,
+}
+
+fn shower(i: u16) -> Shower {
+    let deposit = |j: u16| Deposit {
+        cell: Owned(j.is_multiple_of(2).then(|| {
+            let step = f32::from(i + j);
+            Box::new(Cell {
+                id: 10 * i + j,
+                steps: vec![vec![vec![vec![vec![vec![step; usize::from(j)]]]]]],
+            })
+        })),
+    };
+    Shower {
+        hits: (0..i % 4).map(deposit).collect(),
+    }
+}
+
+/// Types that hold one another without a cycle, however deep, have a field
+/// type, are written and read back.
+#[test]
+fn deep_finite_nesting_reads_back_as_written() {
+    assert_eq!(
+        FieldType::of::<Steps>().to_string(),
+        "Vec<Vec<Vec<Vec<Vec<Vec<f32>>>>>>"
+    );
+    let path = out("deep.root");
+    rhizoid_io::create(&path, |f| {
+        let mut w = f.rntuple::<Shower>("t")?;
+        w.extend((0..9).map(shower))?;
+        w.finish()
+    })
+    .expect("write");
+    let back: Vec<Shower> = File::open(&path)
+        .expect("open")
+        .rntuple("t")
+        .expect("rntuple")
+        .rows::<Shower>()
+        .expect("rows")
+        .map(|row| row.expect("row"))
+        .collect();
+    assert_eq!(back, (0..9).map(shower).collect::<Vec<_>>());
+}
