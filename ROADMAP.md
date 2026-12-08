@@ -71,12 +71,12 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: safety
 
-11. **Refuse a class whose base the file has as members.** Writing a
-    struct with a base's members as its own fields is refused when the
-    file, or rhizoid, has them in that base. The reverse is not: when the
-    file already has the members flattened, a struct that models the
-    base is written, and ROOT reads one of the two layouts empty. The
-    error needs its own advice there.
+11. **Refuse a base added or removed between class versions.** ROOT
+    6.42, without the class's dictionary, reads one of two versions
+    empty or wrong when one derives from a base and the other does not,
+    even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
+    from `TObject` reads v1 as `0 0`). rhizoid refuses only the layouts
+    where a base's members clash with the class's own.
 
 ## Dependencies
 
