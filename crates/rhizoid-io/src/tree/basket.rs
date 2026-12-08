@@ -27,6 +27,13 @@ pub(crate) struct Basket {
     /// in, counted from its key's start, when ROOT moved it since. Tags in
     /// the entry count from there.
     pub(crate) displacements: Option<Vec<u32>>,
+    /// The key of a basket the tree object keeps, which ROOT writes it
+    /// under: what the entries count from is as long as it.
+    pub(crate) key: Option<Box<KeyHeader>>,
+    /// `fIOBits` of a basket the tree object keeps whose entry offsets are
+    /// not stored but made from counts (`TIOFeatures`), 0 if it has none;
+    /// `None` for other baskets.
+    pub(crate) io_bits: Option<u8>,
 }
 
 /// Reads the displacements after the entry offsets, if any: a count, no
@@ -209,6 +216,8 @@ pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
             uncompressed: 0,
             key_len,
             displacements: None,
+            key: None,
+            io_bits: None,
         });
     }
     if nbytes <= key_len {
@@ -267,6 +276,8 @@ pub(crate) fn decode(record: &Bytes, max_bytes: u64) -> Result<Basket> {
         uncompressed,
         key_len,
         displacements: displaced,
+        key: None,
+        io_bits: None,
     })
 }
 
@@ -331,7 +342,8 @@ fn entry_offsets(
 /// then the entries up to `fLast`). Embedded baskets are never compressed.
 pub(crate) fn decode_embedded(bytes: &[u8]) -> Result<Basket> {
     let mut cursor = RBuffer::new(bytes, 0);
-    let key_len = usize::from(KeyHeader::decode_fields(&mut cursor)?.key_len);
+    let key = KeyHeader::decode_fields(&mut cursor)?;
+    let key_len = usize::from(key.key_len);
     let fields = Fields::decode(&mut cursor, key_len)?;
     cursor.seek(key_len)?;
     let border = fields.border(key_len)?;
@@ -365,6 +377,8 @@ pub(crate) fn decode_embedded(bytes: &[u8]) -> Result<Basket> {
         entry_size: fields.entry_size,
         key_len,
         displacements: displaced,
+        key: Some(Box::new(key)),
+        io_bits: (fields.flag >= OFFSETS_NOT_STORED).then_some(fields.io_bits),
     })
 }
 

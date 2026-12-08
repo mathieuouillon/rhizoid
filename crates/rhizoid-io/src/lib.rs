@@ -201,8 +201,8 @@ pub use crate::streamer::value::{DynObject, Value};
 pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 pub use crate::tree::Tree;
 pub use crate::write::{
-    ColumnWriter, DirWriter, FileWriter, IfExists, MergeOptions, Repeated, UpdateOptions,
-    WriteOptions, compact, create, merge, update,
+    ColumnWriter, CompactOptions, DirWriter, FileWriter, IfExists, MergeOptions, Repeated,
+    UpdateOptions, WriteOptions, compact, create, merge, update,
 };
 /// `#[derive(Root)]`: a struct or an enum stored in a file. A struct is a
 /// row of a tree or an `RNTuple`, a record inside another, and a class (see

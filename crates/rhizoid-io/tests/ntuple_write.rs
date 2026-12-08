@@ -835,8 +835,8 @@ fn backward_offsets_are_refused() {
 
 /// Keys of at most 1 KiB: pages of 4 KiB are each in several keys, and a
 /// cluster in several blobs. They read back; an update keeps them, and
-/// frees them all when the `RNTuple` is removed; a copy or a merge, which
-/// would not move the keys a blob names, refuses.
+/// frees them all when the `RNTuple` is removed; a copy and a merge write
+/// them again in as many keys.
 #[test]
 fn blobs_larger_than_a_key_are_written_in_several() {
     let path = out("chunked.root");
@@ -880,10 +880,16 @@ fn blobs_larger_than_a_key_are_written_in_several() {
     })
     .expect("update");
     assert_eq!(read(&path), rows);
-    let e = rhizoid_io::compact(&path, out("chunked-copy.root")).expect_err("copy");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
-    let e = rhizoid_io::merge([&path], out("chunked-merged.root")).expect_err("merge");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    let copy = out("chunked-copy.root");
+    rhizoid_io::compact(&path, &copy).expect("copy");
+    assert_eq!(read(&copy), rows);
+    let merged = out("chunked-merged.root");
+    rhizoid_io::merge([&path, &copy], &merged).expect("merge");
+    assert_eq!(read(&merged), [rows.clone(), rows.clone()].concat());
+    for path in [&copy, &merged] {
+        let report = File::open(path).expect("open").check().expect("check");
+        assert!(report.is_ok() && report.gaps == 0, "{report:?}");
+    }
     // Removed, every key of it is free: its 16 000 bytes of floats, three
     // quarters of them in keys after the first of their page.
     rhizoid_io::update(&path, |f| f.remove("nt")).expect("remove");
