@@ -493,7 +493,7 @@ fn a_later_version_with_its_base_is_read_by_root() {
 /// trees.
 #[test]
 fn an_rntuple_of_a_base_as_members_is_refused() {
-    let t = Temp::user("rntuple");
+    let t = Temp::user("rntuple-members");
     let e = rhizoid_io::update(&t.0, |f| {
         let mut nt = f.rntuple::<Row>("nt")?;
         nt.extend([Row { hit: flat_hit() }])?;
@@ -813,7 +813,7 @@ fn a_layout_like_the_files_is_written() {
 /// An `RNTuple` of the class with its base is refused alike.
 #[test]
 fn an_rntuple_of_a_base_whose_members_the_file_has_is_refused() {
-    let t = Temp::flat("rntuple");
+    let t = Temp::flat("rntuple-base");
     let e = rhizoid_io::update(&t.0, |f| {
         let mut nt = f.rntuple::<BasedRow>("nt")?;
         nt.extend([BasedRow { hit: hit2() }])?;
