@@ -959,7 +959,34 @@ mod tests {
         let mut past = btree.clone();
         past.truncate(past.len() - 4);
         let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &past, "TBtree");
-        assert_eq!(v.expect_err("past").kind(), ErrorKind::Malformed);
+        let past = v.expect_err("past");
+        assert_eq!(past.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            past.to_string(),
+            "byte count 49 runs past the end of the object (in class TBtree)"
+        );
+        // Behind a pointer whose byte count ends inside it: its own byte
+        // count, which the buffer holds, runs past the pointer's.
+        let mut tagged = (0x4000_0000_u32 | (4 + 7 + 10)).to_be_bytes().to_vec();
+        tagged.extend_from_slice(&0xffff_ffff_u32.to_be_bytes());
+        tagged.extend_from_slice(b"TBtree\0");
+        tagged.extend_from_slice(&btree);
+        let mut decoder = Decoder::new(&set, builtin(), OnMismatch::Fail);
+        let behind = decoder
+            .object_any(&mut RBuffer::new(&tagged, 0))
+            .expect_err("past the pointer's end");
+        assert_eq!(
+            behind.to_string(),
+            "byte count 49 runs past the end of the object (in class TBtree)"
+        );
+        // One whose byte count leaves no room for its version.
+        let mut short = counted(&[0]);
+        short.extend_from_slice(&[0; 64]);
+        let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &short, "TBtree");
+        assert_eq!(
+            v.expect_err("short").to_string(),
+            "byte count 1 runs past the end of the object (in class TBtree)"
+        );
         // A `TBtree` without a byte count is not read.
         let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &[0; 12], "TBtree");
         assert_eq!(v.expect_err("no byte count").kind(), ErrorKind::Unsupported);
@@ -1210,5 +1237,72 @@ mod tests {
             .member(&mut RBuffer::new(&bytes, 0), &el)
             .expect_err("past the member");
         assert_eq!(e.kind(), ErrorKind::Malformed);
+    }
+
+    /// A decoder sees whether a header has a byte count, and reads a
+    /// `bool` as ROOT writes it, a byte not 0.
+    #[test]
+    fn headers_say_whether_they_have_a_byte_count() {
+        let s = Decoders::new().register("Flag", |r| {
+            let h = r.read_header()?;
+            let flag = r.read_bool()?;
+            r.finish(h)?;
+            Ok(Value::from(vec![h.has_byte_count(), flag]))
+        });
+        let read = |bytes: &[u8]| {
+            let (v, left, diagnostics) = read(&s, &none(), OnMismatch::Fail, bytes, "Flag");
+            assert_eq!((left, diagnostics), (0, 0));
+            v.expect("read")
+        };
+        assert_eq!(read(&framed(1, &[1])), Value::from(vec![true, true]));
+        assert_eq!(read(&[0, 1, 0]), Value::from(vec![false, false]));
+    }
+
+    /// The header an object starts with, checked by its decoder, is not
+    /// checked again when it returns: what the decoder reads after it is
+    /// its own.
+    #[test]
+    fn a_first_header_checked_is_not_checked_again() {
+        let s = Decoders::new().register("Point", |r| {
+            let h = r.read_header()?;
+            let x = r.read_f32()?;
+            r.finish(h)?;
+            Ok(Value::from(vec![x, r.read_f32()?]))
+        });
+        let mut bytes = framed(1, &1.5_f32.to_be_bytes());
+        bytes.extend_from_slice(&2.5_f32.to_be_bytes());
+        let (v, left, diagnostics) = read(&s, &none(), OnMismatch::Fail, &bytes, "Point");
+        assert_eq!(
+            (v.expect("read"), left, diagnostics),
+            (Value::from(vec![1.5_f32, 2.5]), 0, 0)
+        );
+    }
+
+    /// A member of a streamer of its own (kStreamer) that is a pointer is
+    /// kept, not read by a decoder registered under its type's name.
+    #[test]
+    fn pointers_of_a_streamer_of_their_own_are_kept() {
+        let s = Decoders::new().register("Point*", point);
+        let el = StreamerElement::new_streamed("p", "Point*");
+        let bytes = framed(1, &point_bytes(1, 1.0, 2.0));
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let v = d.member(&mut RBuffer::new(&bytes, 0), &el).expect("kept");
+        assert!(
+            matches!(v, Value::Opaque { ref class, .. } if class == "Point*"),
+            "{v:?}"
+        );
+    }
+
+    /// A `RooAbsBinning` of version 1 has a `TObject` where later ones
+    /// have a `TNamed`.
+    #[test]
+    fn old_binnings_start_with_an_object() {
+        let set = empties(&[("RooPrintable", 1)]);
+        let mut body = vec![0, 1, 0, 0, 0, 0, 3, 0, 0, 0]; // TObject
+        body.extend(framed(1, &[])); // RooPrintable
+        let o = builtin_read(&set, &framed(1, &body), "RooAbsBinning");
+        let bases: Vec<&str> = o.bases().iter().map(DynObject::class).collect();
+        assert_eq!(bases, ["TObject", "RooPrintable"]);
     }
 }

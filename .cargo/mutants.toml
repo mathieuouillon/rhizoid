@@ -144,4 +144,17 @@ exclude_re = [
     # The arms of builds without `http` or `xrootd`, compiled out of the
     # mutants' build. Their text is that of the arms they stand for.
     "delete match arm (\"http\" \\| \"https\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\") in ReadOptions::open_url",
+    # The decoders of a decoder given none: an empty set, shared or leaked.
+    "replace no_decoders -> &'static Decoders with Box::leak\\(Box::new\\(Default::default\\(\\)\\)\\)",
+    # A recursion that has taken its budget to the byte, or a byte more, of
+    # the stack: one more level on the same thread changes no result.
+    "stack\\.rs:\\d+:\\d+: replace > with >= in native::deeper",
+    # Built for other systems than the one the mutants run on (`wasm32`).
+    "stack\\.rs:\\d+:\\d+: replace deeper -> R with Default::default\\(\\)",
+    # A test's padding, all of one value, indexed with any number below its
+    # length: the same.
+    "stack\\.rs:\\d+:\\d+: replace % with / in tests::down",
+    # In a valid file, keys of one name have different cycles: a cycle equal
+    # to the last one seen is that key itself.
+    "references\\.rs:\\d+:\\d+: replace > with >= in File::references",
 ]
