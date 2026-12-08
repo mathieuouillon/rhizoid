@@ -48,7 +48,7 @@ fn holds_nothing(column: &Column) -> bool {
 /// nothing into such a member, which keeps what the class's constructor
 /// gave it: it is left out of the objects.
 fn switched_off(tree: &Tree, b: &Branch, runs: &[Range<u64>]) -> bool {
-    tree.holds_none_of(b) && runs.iter().any(|r| r.start < r.end)
+    tree.holds_none_of(b) && !runs.is_empty()
 }
 
 /// The most members a diagnostic names.
@@ -186,9 +186,7 @@ impl Tree {
         // entry: whatever its classes, or their descriptions, it reads as
         // empty.
         let column = match column {
-            Err(_) if b.holds_no_entries() && runs.iter().all(Range::is_empty) => {
-                Column::Objects(Vec::new())
-            }
+            Err(_) if b.holds_no_entries() && runs.is_empty() => Column::Objects(Vec::new()),
             column => column?,
         };
         if values {
@@ -575,6 +573,9 @@ pub(crate) fn fuzz_build(set: &StreamerSet, class: &str, budget: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorKind;
+    use crate::streamer::{Scalar, StreamerElement};
+    use crate::tree::tests::{every, reshaped, top};
 
     /// The diagnostic of members left out: one by its name, more by their
     /// number, the first eight named.
@@ -602,8 +603,6 @@ mod tests {
         assert!(nine.starts_with("`o`: 9 members hold"), "{nine}");
         assert!(nine.ends_with("m6, m7, …"), "{nine}");
     }
-    use crate::core::error::ErrorKind;
-    use crate::streamer::{StreamerElement, StreamerInfo};
 
     /// A member's column holds nothing only when no entry has a value of it.
     #[test]
@@ -716,6 +715,83 @@ mod tests {
         assert_eq!(e.expect_err("too many").kind(), ErrorKind::LimitExceeded);
     }
 
+    /// An object none of whose branches holds an entry reads as empty, of
+    /// classes the file does not describe too; one of entries needs them,
+    /// even to read none.
+    #[test]
+    fn objects_of_no_entries_need_no_description() {
+        let undescribed = |b: &mut Branch| {
+            if let Some(e) = &mut b.element {
+                e.class_name = "Undescribed".to_owned();
+            }
+        };
+        let empty = reshaped("root_user_tree", "t", |branches| {
+            every(top(branches, "event."), &mut |b| {
+                undescribed(b);
+                b.entries = 0;
+                b.baskets.clear();
+            });
+        });
+        let read = empty.read_objects("event.", false, &[]);
+        assert_eq!(read.expect("empty"), Column::Objects(Vec::new()));
+        let full = reshaped("root_user_tree", "t", |branches| {
+            every(top(branches, "event."), &mut |b| undescribed(b));
+        });
+        let e = full
+            .read_objects("event.", false, &[])
+            .expect_err("undescribed");
+        assert_eq!(e.to_string(), "no description of class Undescribed");
+    }
+
+    /// A base of a branch of its own, not split into its members, is left
+    /// out when it holds none of the entries: those after it are numbered as
+    /// if it were not there. No fixture has one, so a tree is reshaped.
+    #[test]
+    fn unsplit_bases_of_no_entries_are_left_out() {
+        let tree = reshaped("root_switched_off", "copy", |branches| {
+            let both = top(branches, "both");
+            both.branches[0].branches.clear();
+        });
+        let names: Vec<String> = match tree.read("both", ..).expect("both") {
+            Column::Struct { fields, .. } => fields.into_iter().map(|(n, _)| n).collect(),
+            other => unreachable!("not records: {other:?}"),
+        };
+        assert_eq!(names, [":_0", "fB"]);
+    }
+
+    /// A base of a branch of its own keeps its place among the bases: the
+    /// next is `:_1`.
+    #[test]
+    fn unsplit_bases_keep_their_numbers() {
+        let class =
+            |name: &str, elements| StreamerInfo::new_class(9, name, 1, elements, |_, _| None);
+        let bases = vec![
+            StreamerElement::new_base("B1", 1, ""),
+            StreamerElement::new_base("B2", 1, ""),
+        ];
+        let set = StreamerSet::new(vec![
+            class("D", bases),
+            class("B1", Vec::new()),
+            class("B2", Vec::new()),
+        ]);
+        let own = Column::Values(Scalars::I32(vec![1, 2, 3]));
+        let key = (String::new(), "D".to_owned(), "B1".to_owned());
+        let mut members = HashMap::from([(key, own.clone())]);
+        let info = set.latest("D").expect("described").clone();
+        let got = build(&info, &set, &mut members, "", 3, 0, &mut { MAX_PARTS });
+        let b2 = Column::Struct {
+            name: "B2".to_owned(),
+            len: 3,
+            fields: Vec::new(),
+        };
+        let want = Column::Struct {
+            name: "D".to_owned(),
+            len: 3,
+            fields: vec![(":_0".to_owned(), own), (":_1".to_owned(), b2)],
+        };
+        assert_eq!(got.expect("records"), want);
+    }
+
     /// Objects nothing bears out are as many as the limits allow; a branch
     /// that is not a split object reads as it is.
     #[test]
@@ -754,7 +830,6 @@ mod tests {
     /// type says, or they are refused.
     #[test]
     fn members_have_values_for_each_item() {
-        use crate::streamer::Scalar;
         let jagged = |offsets: &[usize]| Column::Jagged {
             offsets: offsets.to_vec(),
             values: Scalars::U8((0..6).collect()),

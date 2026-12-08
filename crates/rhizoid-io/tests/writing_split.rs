@@ -327,3 +327,45 @@ fn what_trees_have_no_branch_for_is_refused() {
         assert!(e.contains("in column `x`"), "{e}");
     }
 }
+
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+#[root(class = "WsFlags", version = 1)]
+struct Flags {
+    bits: u32,
+}
+
+#[derive(Root, Clone, Debug, PartialEq, Default)]
+struct Flagged {
+    flags: Flags,
+    many: Vec<Flags>,
+}
+
+/// Unsigned members of split objects keep every bit: only a `TObject`'s
+/// `fBits` loses the bits ROOT does not store.
+#[test]
+fn unsigned_members_keep_every_bit() {
+    let path = std::env::temp_dir().join(format!("rhizoid-wsplit-u-{}.root", std::process::id()));
+    let rows: Vec<Flagged> = [u32::MAX, 0x0300_0010, 0x10]
+        .into_iter()
+        .map(|bits| Flagged {
+            flags: Flags { bits },
+            many: vec![Flags { bits }; 2],
+        })
+        .collect();
+    rhizoid_io::create(&path, |file| {
+        let mut tree = file.tree::<Flagged>("t")?;
+        tree.extend(rows.clone())?;
+        tree.finish()
+    })
+    .expect("written");
+    let file = File::open(&path).expect("file");
+    let tree = file.tree("t").expect("tree");
+    let back: Vec<Flagged> = tree
+        .rows()
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("read");
+    assert_eq!(back, rows);
+    drop(file);
+    std::fs::remove_file(&path).ok();
+}
