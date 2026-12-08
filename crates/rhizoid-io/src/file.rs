@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
-use crate::basket_files::{BasketFiles, Target, is_url, lexically_resolved, locate};
 use crate::compress;
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment, decode_free_list, decode_key_list};
@@ -19,6 +18,7 @@ use crate::core::key::KeyHeader;
 use crate::core::names::instead;
 use crate::core::walk::{Step, walk};
 use crate::ntuple::RNTuple;
+use crate::other_files::{OtherFiles, Target, is_url, lexically_resolved, locate};
 use crate::streamer::{
     self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
 };
@@ -115,7 +115,9 @@ pub struct ReadOptions {
     decoders: Arc<streamer::Decoders>,
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
     xrootd: Option<crate::io::XrootdOptions>,
-    basket_files: BasketFiles,
+    #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
+    dcap: Option<crate::io::DcapOptions>,
+    other_files: OtherFiles,
 }
 
 impl ReadOptions {
@@ -181,7 +183,7 @@ impl ReadOptions {
         // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
         // and `file://C:/p`.
         if let Some(rest) = url.strip_prefix("file:") {
-            return self.open(crate::basket_files::file_url_path(url, rest)?);
+            return self.open(crate::other_files::file_url_path(url, rest)?);
         }
         let scheme = url
             .split_once("://")
@@ -216,11 +218,15 @@ impl ReadOptions {
             .map(|file| file.located(url))
             .context(Context::File(url.to_owned())),
             #[cfg(feature = "dcap")]
-            "dcap" => crate::io::DcapSource::open(url)
-                .map_err(Error::from)
-                .and_then(|source| self.open_source(source))
-                .map(|file| file.located(url))
-                .context(Context::File(url.to_owned())),
+            "dcap" | "gsidcap" => match &self.dcap {
+                Some(options) => crate::io::DcapSource::with(url, options.clone())
+                    .map(|source| crate::io::ReadCache::new(crate::io::Coalesce::new(source))),
+                None => crate::io::DcapSource::open(url),
+            }
+            .map_err(Error::from)
+            .and_then(|source| self.open_source(source))
+            .map(|file| file.located(url))
+            .context(Context::File(url.to_owned())),
             #[cfg(not(feature = "http"))]
             "http" | "https" | "dav" | "davs" => Err(Error::unsupported(
                 "http(s):// and dav(s):// URLs need rhizoid-io's `http` feature",
@@ -236,28 +242,36 @@ impl ReadOptions {
                 )))
             }
             #[cfg(not(feature = "dcap"))]
-            "dcap" => Err(Error::unsupported(
-                "dcap:// URLs need rhizoid-io's `dcap` feature",
-            )),
-            // libdcap's tunnels: a prefix to `dcap` names a library that
-            // authenticates or encrypts the connections.
-            "gsidcap" | "ssldcap" | "krbdcap" | "telnetdcap" => {
-                let what = match scheme.as_str() {
-                    "gsidcap" => "dcap with GSI authentication (an X.509 proxy)",
-                    "ssldcap" => "dcap over TLS with a password",
-                    "krbdcap" => "dcap with Kerberos authentication",
-                    _ => "dcap with a password (libdcap's telnet tunnel)",
-                };
-                Err(Error::unsupported(format!(
-                    "{url:?}: {what} is not read, only plain dcap://; read the file over \
-                     dcap:// if the door takes it without authentication, or over root:// \
-                     or https://"
-                )))
-            }
+            "dcap" | "gsidcap" => Err(Error::unsupported(format!(
+                "{scheme}:// URLs need rhizoid-io's `{}` feature",
+                if scheme == "gsidcap" {
+                    "dcap-gsi"
+                } else {
+                    "dcap"
+                }
+            ))),
+            // libdcap's other tunnels: a prefix to `dcap` names a library
+            // that authenticates or encrypts the door's line.
+            "krbdcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap with Kerberos authentication is not read: it needs Kerberos \
+                 (GSSAPI), which has no maintained pure-Rust client; read the file over \
+                 gsidcap://, dcap:// if the door takes it without authentication, or \
+                 root:// or https://"
+            ))),
+            "ssldcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap over TLS with a password (libdcap's ssl tunnel) is not read: \
+                 dCache has no door for it (its dcap doors are plain, password, Kerberos and \
+                 GSI); read the file over gsidcap://, dcap:// if the door takes it without \
+                 authentication, or root:// or https://"
+            ))),
+            "telnetdcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap with a password (libdcap's telnet tunnel) is not read; read the \
+                 file over gsidcap://, dcap:// if the door takes it without authentication, or \
+                 root:// or https://"
+            ))),
             "dcaps" => Err(Error::unsupported(format!(
-                "{url:?}: dCache's client has no dcaps://; its dcap over TLS is \
-                 ssldcap://, which is not read; read the file over dcap://, root:// or \
-                 https://"
+                "{url:?}: dCache's client has no dcaps://; read the file over gsidcap://, \
+                 dcap://, root:// or https://"
             ))),
             "dcache" => Err(Error::unsupported(format!(
                 "{url:?}: dcache: names a file of a mounted dCache namespace, whose door \
@@ -291,7 +305,7 @@ impl ReadOptions {
     /// before the built-in decoders and the file's class descriptions: for
     /// classes whose hand-written streamers the file does not describe (see
     /// [`Decoders`](crate::streamer::Decoders)). The files a tree's
-    /// baskets are in are read with them too.
+    /// baskets and friends are in are read with them too.
     #[must_use]
     pub fn decoders(mut self, decoders: impl Into<Arc<streamer::Decoders>>) -> Self {
         self.decoders = decoders.into();
@@ -301,8 +315,8 @@ impl ReadOptions {
     /// How `root://` URLs are opened (feature `xrootd`): retries, timeouts
     /// and credentials, such as
     /// [`XrootdOptions::from_env`](crate::io::XrootdOptions::from_env)
-    /// finds. The files a tree's baskets are in are opened with them too.
-    /// The default is [`XrootdOptions::default`](crate::io::XrootdOptions).
+    /// finds. The files a tree's baskets and friends are in are opened with
+    /// them too. The default is [`XrootdOptions::default`](crate::io::XrootdOptions).
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
     #[must_use]
     pub fn xrootd(mut self, options: crate::io::XrootdOptions) -> Self {
@@ -310,14 +324,26 @@ impl ReadOptions {
         self
     }
 
-    /// Reads the baskets a tree keeps in another file named by an absolute
-    /// path, a URL or a name with `..`, when that file is in one of the
-    /// places `places` allows; the default allows none, and reads only the
-    /// files named next to the tree's. See [`BasketFiles`]. The files a
-    /// tree's baskets are in are opened with these options too.
+    /// How `dcap://` and `gsidcap://` URLs are opened (feature `dcap`):
+    /// retries, timeouts and, for `gsidcap://` (feature `dcap-gsi`), the
+    /// proxy and the authorities, such as `DcapOptions::from_env` finds.
+    /// The other files a tree names are opened with them too. The
+    /// default is [`DcapOptions::default`](crate::io::DcapOptions).
+    #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
     #[must_use]
-    pub fn basket_files(mut self, places: BasketFiles) -> Self {
-        self.basket_files = places;
+    pub fn dcap(mut self, options: crate::io::DcapOptions) -> Self {
+        self.dcap = Some(options);
+        self
+    }
+
+    /// Reads the other files a tree names (of its baskets, or of its
+    /// friends) by an absolute path, a URL or a name with `..`, when that
+    /// file is in one of the places `places` allows; the default allows
+    /// none, and reads only the files named next to the tree's. See
+    /// [`OtherFiles`]. Those files are opened with these options too.
+    #[must_use]
+    pub fn other_files(mut self, places: OtherFiles) -> Self {
+        self.other_files = places;
         self
     }
 }
@@ -463,15 +489,18 @@ impl File {
     ///   [`HttpSource::open`](crate::io::HttpSource::open);
     /// - `root://` and `xroot://`, as `root://host[:port]//path` (feature
     ///   `xrootd`): [`XrootdSource::open`](crate::io::XrootdSource::open);
-    /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`):
-    ///   [`DcapSource::open`](crate::io::DcapSource::open).
+    /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`), and
+    ///   `gsidcap://` (feature `dcap-gsi`):
+    ///   [`DcapSource::open`](crate::io::DcapSource::open). `gsidcap://`
+    ///   needs a proxy, which the default options do not have: open it
+    ///   with [`ReadOptions::dcap`] and `DcapOptions::from_env`.
     ///
     /// # Errors
     ///
     /// As [`File::open`], plus network errors; `Unsupported` for a scheme
-    /// whose feature is not enabled, or another scheme: dcap with
-    /// authentication (`gsidcap://` and the like) is refused, naming what to
-    /// use instead.
+    /// whose feature is not enabled, or another scheme: dcap with Kerberos
+    /// or a password (`krbdcap://`, `ssldcap://`, `telnetdcap://`) is
+    /// refused, naming what to use instead.
     #[cfg(all(
         any(feature = "http", feature = "xrootd", feature = "dcap"),
         not(target_arch = "wasm32")
@@ -641,13 +670,13 @@ impl File {
         self
     }
 
-    /// The file `name` that a branch of a tree of this file keeps its
-    /// baskets in, opened with this file's options, where the options'
-    /// [`BasketFiles`] allow (see there).
+    /// The file `name` that a tree of this file names (of a branch's
+    /// baskets, or of a friend), opened with this file's options, where the
+    /// options' [`OtherFiles`] allow (see there).
     pub(crate) fn beside(&self, name: &str) -> Result<File> {
         let here = self.inner.location.get().map(String::as_str);
         let options = self.inner.options.clone();
-        match locate(&options.basket_files, here, name)? {
+        match locate(&options.other_files, here, name)? {
             Target::Local(file, path) => {
                 let file = File::from_arc(Arc::new(file), options)
                     .map_err(|e| e.with_context(Context::file(&path)))?;
@@ -1663,7 +1692,7 @@ mod tests {
     ))]
     #[test]
     fn percent_escapes_decode_in_file_urls() {
-        use crate::basket_files::percent_decoded;
+        use crate::other_files::percent_decoded;
         for (path, decoded) in [
             ("/data/run.root", "/data/run.root"),
             ("/my%20data/run%201.root", "/my data/run 1.root"),

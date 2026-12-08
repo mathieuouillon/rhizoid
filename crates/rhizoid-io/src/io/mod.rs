@@ -3,7 +3,7 @@
 //! ([`Coalesce`], [`ReadCache`]), and remote sources: HTTP(S) with the
 //! `http` feature ([`HttpSource`], [`HttpPool`]), XRootD (`root://`) with
 //! the `xrootd` feature ([`XrootdSource`]), dCache's dcap (`dcap://`) with
-//! the `dcap` feature ([`DcapSource`]).
+//! the `dcap` feature ([`DcapSource`]), and `gsidcap://` with `dcap-gsi`.
 //!
 //! Adapters compose: a remote file is typically read through
 //! `ReadCache<Coalesce<HttpSource>>`, which [`HttpSource::open`] builds.
@@ -23,11 +23,19 @@ mod http_sink;
 mod inline;
 mod memory;
 mod stats;
+#[cfg(all(
+    any(feature = "xrootd-gsi", feature = "dcap-gsi"),
+    not(target_arch = "wasm32")
+))]
+mod x509;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd;
 #[cfg(all(feature = "xrootd", feature = "async", not(target_arch = "wasm32")))]
 mod xrootd_async;
-#[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "xrootd", feature = "dcap-gsi"),
+    not(target_arch = "wasm32")
+))]
 mod xrootd_env;
 #[cfg(all(feature = "xrootd-gsi", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd_gsi;

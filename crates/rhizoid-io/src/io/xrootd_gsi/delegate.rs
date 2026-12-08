@@ -31,7 +31,7 @@ use x509_cert::request::CertReq;
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::time::Time;
 
-use super::{
+use super::super::x509::{
     COMMON_NAME, Cert, MIN_RSA_BITS, PROXY_CERT_INFO, PROXY_CERT_INFO_GT3, Proxy, Shown, denied,
     invalid, string_value, tlv, unsupported, verify,
 };

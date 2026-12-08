@@ -45,6 +45,13 @@ class (`fName` in `TNamed`, `fUniqueID` in `TObject`, …). Make the base a fiel
 `#[root(base)]` (`Named` for `TNamed`, `Object` for `TObject`) in place of its members:
 [reading other versions](../guides/user-classes.md#reading-other-versions).
 
+### My class "has the base …" whose member the file has "as its own".
+
+The file has the class with the members of that base as its own, and the struct has the
+base as a `#[root(base)]` field. Write the base's members as fields of the struct's own,
+as the file does, or write it to another file or under another `class` name:
+[reading other versions](../guides/user-classes.md#reading-other-versions).
+
 ### My class "is ROOT's, laid out otherwise here".
 
 The struct names a class of ROOT's at a version ROOT describes, with other members. Lay

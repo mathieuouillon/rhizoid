@@ -1100,7 +1100,8 @@ fn login_gsi(
     params: &str,
     credential: &X509Credential,
 ) -> Result<super::xrootd_gsi::SessionKey, Failure> {
-    use super::xrootd_gsi::{Handshake, Login, Offer, Proxy, authorities};
+    use super::x509::{Proxy, authorities};
+    use super::xrootd_gsi::{Handshake, Login, Offer};
     let context = |e: io::Error| {
         Failure::Fatal(io::Error::new(
             e.kind(),
@@ -1112,11 +1113,12 @@ fn login_gsi(
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
     let proxy = match credential {
-        X509Credential::Proxy(path) => Proxy::load(path, now),
+        X509Credential::Proxy(path) => Proxy::load(path, now, "XrootdOptions"),
         X509Credential::CertAndKey(cert, key) => Proxy::load_cert_and_key(cert, key, now),
     }
     .map_err(context)?;
-    let authorities = authorities(options.x509_cert_dir.as_deref()).map_err(context)?;
+    let authorities =
+        authorities(options.x509_cert_dir.as_deref(), "XrootdOptions").map_err(context)?;
     let login = Login {
         host: &url.host,
         user: url.user.as_deref(),

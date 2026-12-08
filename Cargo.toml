@@ -49,7 +49,7 @@ unsafe_code = "forbid"
 # `cargo fuzz` builds with `--cfg fuzzing`.
 # The test support of rhizoid-io, which rhizoid-object-store's tests share,
 # names a feature only rhizoid-io has.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)', 'cfg(feature, values("xrootd", "xrootd-tls", "xrootd-gsi"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)', 'cfg(feature, values("xrootd", "xrootd-tls", "xrootd-gsi", "dcap-gsi"))'] }
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
