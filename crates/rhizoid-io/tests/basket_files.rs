@@ -392,9 +392,8 @@ fn names_next_to_the_tree_stay_in_its_directory() {
 fn escaped_error(url: &str, name: &str) -> String {
     format!(
         "`{url}` (named `{name}`) has a `%`, `;`, `#` or `\\`, a space, a control or \
-         non-ASCII character, a `?` in a name next to the tree's, or a `..` above its root, \
-         which a server may read as another path: rhizoid does not read baskets from it \
-         (in column `x`, in key `paths`)"
+         non-ASCII character, or a `..` above its root, which a server may read as another \
+         path: rhizoid does not read baskets from it (in column `x`, in key `paths`)"
     )
 }
 
@@ -463,46 +462,24 @@ fn urls_outside_the_prefixes_are_refused() {
 
 /// A tree read by URL names its baskets' file with `..`, and a local tree
 /// names it by URL: read over HTTP when a prefix allows it, as a top-level
-/// URL is, and refused when none does. A name next to a tree read by URL
-/// that a server may read as another path is refused, by default too.
+/// URL is, and refused when none does.
 #[cfg(feature = "http")]
 #[test]
 fn urls_under_an_allowed_prefix_are_read() {
     let tree = std::fs::read(fixture().join("trees/root_paths.root")).expect("read");
     let other = std::fs::read(baskets()).expect("read");
     let dir = Scratch::new("http");
-    let mut files = vec![
+    let files = vec![
         ("trees/root_paths.root".to_owned(), tree),
         ("baskets/root_paths_baskets.root".to_owned(), other.clone()),
         // A second name, so that a URL of one of them has the parity of
         // the stored name, whatever the port.
         ("baskets/root_paths_baskets_.root".to_owned(), other),
     ];
-    // Trees whose name next to them a server may read as another path.
-    let escapes = [
-        plain("%2e%2e/%2e%2e/", "x.root"),
-        plain("..\\..\\", "x.root"),
-        plain(".\t./.\t./", "x.root"),
-        plain("", "x.root?a"),
-        plain("", "x.root#a"),
-    ];
-    for (i, name) in escapes.iter().enumerate() {
-        let path = tree_named(&dir.0.join(format!("e{i}.root")), name);
-        files.push((
-            format!("trees/e{i}.root"),
-            std::fs::read(path).expect("read"),
-        ));
-    }
     let server = support::server::Server::start(files);
     let tree_url = server.url("trees/root_paths.root");
     let prefix = server.url("baskets");
-    let read = |options: ReadOptions, url: &str| -> rhizoid_io::Result<Vec<i32>> {
-        options
-            .open_url(url)?
-            .tree("paths")?
-            .column::<i32>("x")?
-            .read(..)
-    };
+    let read = read_url;
     let allowed = || ReadOptions::new().basket_files(BasketFiles::new().url_prefix(&prefix));
     assert_eq!(read(allowed(), &tree_url).expect("x"), want_x());
     let e = read(
@@ -521,18 +498,6 @@ fn urls_under_an_allowed_prefix_are_read() {
             server.url("trees")
         )
     );
-    for (i, name) in escapes.iter().enumerate() {
-        let url = server.url(&format!("trees/e{i}.root"));
-        for options in [ReadOptions::new(), allowed()] {
-            let e = read(options, &url).expect_err(name);
-            assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
-            assert_eq!(
-                e.to_string(),
-                escaped_error(&format!("{}/{name}", server.url("trees")), name)
-            );
-        }
-    }
-
     // A local tree naming its baskets' file by URL.
     let url = ["root_paths_baskets.root", "root_paths_baskets_.root"]
         .into_iter()
@@ -552,6 +517,83 @@ fn urls_under_an_allowed_prefix_are_read() {
             padded(&url)
         )
     );
+}
+
+/// `x` of the tree at `url`, read with `options`.
+#[cfg(feature = "http")]
+fn read_url(options: ReadOptions, url: &str) -> rhizoid_io::Result<Vec<i32>> {
+    options
+        .open_url(url)?
+        .tree("paths")?
+        .column::<i32>("x")?
+        .read(..)
+}
+
+/// A name next to a tree read by URL that a server may read as another
+/// path is refused, by default too; a space or a non-ASCII character in
+/// one is sent escaped, and read.
+#[cfg(feature = "http")]
+#[test]
+fn names_next_to_a_tree_read_by_url_are_checked() {
+    let dir = Scratch::new("http-next-to");
+    let mut files = Vec::new();
+    // Trees whose name next to them a server may read as another path.
+    let escapes = [
+        plain("%2e%2e/%2e%2e/", "x.root"),
+        plain("..\\..\\", "x.root"),
+        plain(".\t./.\t./", "x.root"),
+        plain("", "x.root?a"),
+        plain("", "x.root#a"),
+    ];
+    for (i, name) in escapes.iter().enumerate() {
+        let path = tree_named(&dir.0.join(format!("e{i}.root")), name);
+        files.push((
+            format!("trees/e{i}.root"),
+            std::fs::read(path).expect("read"),
+        ));
+    }
+    // Trees whose name next to them has a space, or a non-ASCII character:
+    // asked for escaped, which is where the server has them.
+    let spaced = [
+        (plain("", "my baskets.root"), "my%20baskets.root"),
+        (plain("", "bask\u{e9}ts.root"), "bask%C3%A9ts.root"),
+    ];
+    for (i, (name, encoded)) in spaced.iter().enumerate() {
+        let path = tree_named(&dir.0.join(format!("s{i}.root")), name);
+        files.push((
+            format!("trees/s{i}.root"),
+            std::fs::read(path).expect("read"),
+        ));
+        let (dirs, _) = name.rsplit_once('/').expect("directories");
+        files.push((
+            format!("trees/{dirs}/{encoded}"),
+            std::fs::read(baskets()).expect("read"),
+        ));
+    }
+    let server = support::server::Server::start(files);
+    let read = read_url;
+    let allowed =
+        || ReadOptions::new().basket_files(BasketFiles::new().url_prefix(server.url("baskets")));
+    for (i, name) in escapes.iter().enumerate() {
+        let url = server.url(&format!("trees/e{i}.root"));
+        for options in [ReadOptions::new(), allowed()] {
+            let e = read(options, &url).expect_err(name);
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "`{}/{name}` (named `{name}`) has a `%`, `;`, `#`, `\\`, `?` or control \
+                     character, which a server may read as another path: rhizoid does not \
+                     read baskets from it (in column `x`, in key `paths`)",
+                    server.url("trees")
+                )
+            );
+        }
+    }
+    for i in 0..spaced.len() {
+        let url = server.url(&format!("trees/s{i}.root"));
+        assert_eq!(read(ReadOptions::new(), &url).expect("x"), want_x());
+    }
 }
 
 /// With `RHIZOID_ROOT`, ROOT reads `x` of `tree` as `want`.

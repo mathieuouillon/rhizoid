@@ -38,9 +38,10 @@ use crate::core::error::{Error, Result, at_path};
 ///   `root://eos.example//data/run1.root`, not
 ///   `root://eos.example//database.root`. A URL with a `%`, `;`, `#`, `\`,
 ///   a space, or a control or non-ASCII character is refused, as is a `..`
-///   above its root: a server may read those as another path. A name next
-///   to a tree's file opened by URL is refused for these too, and for a
-///   `?`. A URL is opened as
+///   above its root: a server may read those as another path. A name
+///   next to a tree's file opened by URL is refused for a `%`, `;`, `#`,
+///   `\`, `?` or a control character; its spaces and non-ASCII characters
+///   are sent escaped (`%20`, `%C3%A9`). A URL is opened as
 ///   [`ReadOptions::open_url`](crate::ReadOptions::open_url) opens one,
 ///   with the default HTTP and XRootD options: it needs the `http` or
 ///   `xrootd` feature, and reads the network. A server under a prefix is
@@ -288,14 +289,24 @@ fn beside_url(places: &BasketFiles, here: &str, name: &str, next_to: bool) -> Re
         None => path.to_owned(),
     };
     let base = before.rsplit_once('/').map_or(before, |(dir, _)| dir);
-    let escaped = || escaped_url(&joined(&format!("{base}/{name}")), name);
-    // The tree's URL is the caller's; only the name is checked.
-    if name.bytes().any(|b| is_unsafe_in_url(b) || b == b'?') {
-        return Err(escaped());
+    // The tree's URL is the caller's; only the name is checked. A space or
+    // a non-ASCII character is part of a file's name, and is sent escaped;
+    // the others would change what the URL means.
+    if name
+        .bytes()
+        .any(|b| b < b' ' || b == 0x7f || matches!(b, b'%' | b';' | b'#' | b'\\' | b'?'))
+    {
+        return Err(Error::unsupported(format!(
+            "`{base}/{name}` (named `{name}`) has a `%`, `;`, `#`, `\\`, `?` or control \
+             character, which a server may read as another path: rhizoid does not read \
+             baskets from it"
+        )));
     }
+    let encoded = percent_encoded(name);
+    let escaped = || escaped_url(&joined(&format!("{base}/{encoded}")), name);
     let (scheme, rest) = base.split_once("://").ok_or_else(escaped)?;
     let (authority, dir) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
-    let path = resolved_dots(&format!("{dir}/{name}")).ok_or_else(escaped)?;
+    let path = resolved_dots(&format!("{dir}/{encoded}")).ok_or_else(escaped)?;
     let url = joined(&format!("{scheme}://{authority}{path}"));
     if next_to {
         // A name of plain parts cannot leave the directory: checked still.
@@ -493,9 +504,26 @@ fn comparable_url(url: &str) -> Option<String> {
 fn escaped_url(url: &str, name: &str) -> Error {
     Error::unsupported(format!(
         "`{url}` (named `{name}`) has a `%`, `;`, `#` or `\\`, a space, a control or \
-         non-ASCII character, a `?` in a name next to the tree's, or a `..` above its root, \
-         which a server may read as another path: rhizoid does not read baskets from it"
+         non-ASCII character, or a `..` above its root, which a server may read as another \
+         path: rhizoid does not read baskets from it"
     ))
+}
+
+/// `name` with its spaces and the bytes of its non-ASCII characters
+/// escaped (`%20`, `%C3%A9`), as a URL's path holds them.
+fn percent_encoded(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if b == b' ' || !b.is_ascii() {
+            let hex = |n: u8| char::from_digit(u32::from(n), 16).map(|c| c.to_ascii_uppercase());
+            out.push('%');
+            out.extend(hex(b >> 4));
+            out.extend(hex(b & 0xf));
+        } else {
+            out.push(char::from(b));
+        }
+    }
+    out
 }
 
 /// The path of a `file:` URL `url`, `rest` after its `file:`, as ROOT takes

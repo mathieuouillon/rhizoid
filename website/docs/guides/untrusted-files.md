@@ -76,8 +76,9 @@ let options = ReadOptions::new().basket_files(
 - A URL is checked once its `.` and `..` segments are resolved, and must continue
   the prefix at a `/`. A URL with a `%`, `;`, `#`, `\`, a space, or a control or
   non-ASCII character is refused, as is a `..` above its root: a server may read
-  those as another path. A name next to a tree read by URL is refused for these
-  too, and for a `?`.
+  those as another path. A name next to a tree read by URL is refused for a `%`,
+  `;`, `#`, `\`, `?` or a control character; its spaces and non-ASCII characters
+  are sent escaped (`%20`, `%C3%A9`).
 - The file is opened with the same `ReadOptions`, limits included. A URL is opened
   as `ReadOptions::open_url` opens one, with the default HTTP and XRootD options
   (features `http`, `xrootd`), and reads the network. A server under an allowed

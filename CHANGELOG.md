@@ -104,8 +104,9 @@ All notable changes, per release.
   next to the tree's file that is a symbolic link out of the tree's
   directory is refused, unless `ReadOptions::basket_files` allows where it
   leads; so is a file that is not a regular file (a pipe, a device). Next to
-  a tree read by URL, a name with a `%`, `;`, `#`, `\`, `?`, a space, or a
-  control or non-ASCII character is refused. A tree's file opened by a
+  a tree read by URL, a name with a `%`, `;`, `#`, `\`, `?` or a control
+  character is refused; its spaces and non-ASCII characters are sent
+  escaped. A tree's file opened by a
   relative path finds them from where it was when it was opened.
 
 - Objects of the classes the built-in decoders read (`TChain`'s elements,
