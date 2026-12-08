@@ -3,8 +3,10 @@
 //!
 //! Each type becomes the fields ROOT makes for its C++ counterpart. A
 //! number is a field with one column; a string, its end offsets and its
-//! characters. A `std::vector`, a `std::set` and a `std::optional` are
-//! collections with one sub-field `_0`; a `std::map` is a collection of
+//! characters; a `std::bitset<N>`, `N` bits of one column; a
+//! `std::atomic<T>`, a field with no column of its own and the number as
+//! its sub-field `_0`. A `std::vector`, a `std::set`, a `std::optional`
+//! and a `std::unique_ptr` are collections with one sub-field `_0`; a `std::map` is a collection of
 //! `std::pair` records; a record has a sub-field for each member (a base
 //! class is the sub-field `:_N`); a `std::variant` is a switch column,
 //! which says for each entry which alternative it holds and where, and a
@@ -31,6 +33,10 @@ const MAX_DEPTH: u32 = 32;
 enum Kind {
     /// A number: one column.
     Leaf(Scalar),
+    /// Bits: so many of one column for each.
+    Bits(usize),
+    /// What it wraps, with no column of its own.
+    Wrapper(Box<Node>),
     /// A string: its end offsets, then its characters.
     Text,
     /// Any number of items: their end offsets.
@@ -82,6 +88,9 @@ fn cpp_type(ty: &FieldType) -> Result<String> {
         FieldType::Array { len, item } => of("array", &[item], &format!(",{len}")),
         FieldType::Vec(item) => of("vector", &[item], ""),
         FieldType::Optional(item) => of("optional", &[item], ""),
+        FieldType::Owned(item) => of("unique_ptr", &[item], ""),
+        FieldType::Atomic(scalar) => Ok(format!("std::atomic<{}>", type_name(plain(*scalar)))),
+        FieldType::Bitset(len) => Ok(format!("std::bitset<{len}>")),
         FieldType::Set { item, ordered: o } => of(ordered(*o, "set", "unordered_set"), &[item], ""),
         FieldType::Map {
             key,
@@ -212,6 +221,24 @@ impl Schema<'_> {
         })
     }
 
+    /// A bitset field of `len` bits: so many elements of a bit column.
+    fn bitset(&mut self, parent: Option<u32>, name: &str, ty: String, len: usize) -> Result<Node> {
+        // A bitset of none would have no repetition: it would be a `bool`.
+        if len == 0 {
+            return Err(Error::unsupported(
+                "a `std::bitset<0>`, which an RNTuple has no field for: leave the field out",
+            ));
+        }
+        let id = self.add(parent, LEAF, name, ty)?;
+        if let Some(field) = self.fields.last_mut() {
+            field.repetition = len as u64;
+        }
+        Ok(Node {
+            kind: Kind::Bits(len),
+            column: self.column(id, column_kind(Scalar::Bool)),
+        })
+    }
+
     fn node(
         &mut self,
         parent: Option<u32>,
@@ -252,9 +279,19 @@ impl Schema<'_> {
                     column: 0,
                 }
             }
-            FieldType::Vec(item) | FieldType::Optional(item) | FieldType::Set { item, .. } => {
-                self.collection(parent, name, cpp, item, depth)?
+            FieldType::Atomic(scalar) => {
+                let id = self.add(parent, LEAF, name, cpp)?;
+                let item = self.node(Some(id), "_0", &FieldType::Scalar(*scalar), depth + 1)?;
+                Node {
+                    kind: Kind::Wrapper(Box::new(item)),
+                    column: 0,
+                }
             }
+            FieldType::Bitset(len) => self.bitset(parent, name, cpp, *len)?,
+            FieldType::Vec(item)
+            | FieldType::Optional(item)
+            | FieldType::Owned(item)
+            | FieldType::Set { item, .. } => self.collection(parent, name, cpp, item, depth)?,
             FieldType::Map { key, value, .. } => {
                 // A collection of pairs, as ROOT makes a map's field.
                 let pair = FieldType::Tuple(vec![(**key).clone(), (**value).clone()]);
@@ -348,6 +385,10 @@ impl Node {
         };
         match (&self.kind, column) {
             (Kind::Leaf(scalar), Column::Values(values)) => self.numbers(*scalar, values, out),
+            (Kind::Wrapper(item), column) => item.fill(column, out),
+            (Kind::Bits(len), Column::Fixed { len: found, values }) if len == found => {
+                Self::whole(self.numbers(Scalar::Bool, values, out)?, *len)
+            }
             (Kind::Text, Column::Strings(strings)) => {
                 let mut end = 0u64;
                 let mut offsets = Vec::with_capacity(8 * strings.len());
@@ -361,14 +402,18 @@ impl Node {
                 Ok(strings.len())
             }
             (Kind::Collection(item), Column::Jagged { offsets, values }) => {
-                // The numbers of one item: more than one for arrays.
+                // The numbers of one item: more than one for arrays and
+                // bitsets.
                 let (per, scalar, leaf) = match &item.kind {
-                    Kind::Leaf(scalar) => (1, *scalar, item),
-                    Kind::Array(len, of) => match &of.kind {
-                        Kind::Leaf(scalar) => ((*len).max(1), *scalar, of),
-                        _ => return Err(wrong("lists")),
+                    Kind::Bits(len) => (*len, Scalar::Bool, &**item),
+                    Kind::Array(len, of) => match of.number() {
+                        Some((scalar, leaf)) => ((*len).max(1), scalar, leaf),
+                        None => return Err(wrong("lists")),
                     },
-                    _ => return Err(wrong("lists")),
+                    _ => match item.number() {
+                        Some((scalar, leaf)) => (1, scalar, leaf),
+                        None => return Err(wrong("lists")),
+                    },
                 };
                 let items = leaf.numbers(scalar, values, out)?;
                 let own: Vec<usize> = offsets.iter().map(|o| o / per).collect();
@@ -381,10 +426,10 @@ impl Node {
                 Ok(offsets.len().saturating_sub(1))
             }
             (Kind::Array(len, item), Column::Fixed { len: found, values }) if len == found => {
-                let Kind::Leaf(scalar) = item.kind else {
+                let Some((scalar, leaf)) = item.number() else {
                     return Err(wrong("arrays"));
                 };
-                Self::whole(item.numbers(scalar, values, out)?, *len)
+                Self::whole(leaf.numbers(scalar, values, out)?, *len)
             }
             (Kind::Array(len, item), Column::Array { len: found, items }) if len == found => {
                 Self::whole(item.fill(items, out)?, *len)
@@ -443,11 +488,25 @@ impl Node {
                 Ok(tags.len())
             }
             (Kind::Leaf(_), _) => Err(wrong("numbers")),
+            (Kind::Bits(len), _) => Err(wrong(&format!("bitsets of {len}"))),
             (Kind::Text, _) => Err(wrong("strings")),
             (Kind::Collection(_), _) => Err(wrong("lists")),
             (Kind::Array(len, _), _) => Err(wrong(&format!("arrays of {len}"))),
             (Kind::Record(_), _) => Err(wrong("records")),
             (Kind::Variant(_), _) => Err(wrong("variants")),
+        }
+    }
+
+    /// The number this node is, and the node of its column: itself, or
+    /// what an atomic wraps.
+    fn number(&self) -> Option<(Scalar, &Self)> {
+        match &self.kind {
+            Kind::Leaf(scalar) => Some((*scalar, self)),
+            Kind::Wrapper(item) => match item.kind {
+                Kind::Leaf(scalar) => Some((scalar, &**item)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

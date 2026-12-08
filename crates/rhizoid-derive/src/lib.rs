@@ -184,6 +184,21 @@ fn root(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
         );
     }
     let container = container(input, &mut errors);
+    let types: Vec<&Type> = match &input.data {
+        Data::Struct(data) => data.fields.iter().map(|f| &f.ty).collect(),
+        Data::Enum(data) => data
+            .variants
+            .iter()
+            .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+            .collect(),
+        Data::Union(_) => Vec::new(),
+    };
+    for span in types.into_iter().filter_map(|ty| itself(ty, &input.ident)) {
+        errors.push(
+            span,
+            "a type in a ROOT file cannot hold itself: its fields would nest without end",
+        );
+    }
     match &input.data {
         Data::Struct(data) => structure(&input.ident, data, &container, errors),
         Data::Enum(data) => variant(&input.ident, data, &container, errors),
@@ -196,6 +211,29 @@ fn root(input: &DeriveInput) -> Result<TokenStream2, TokenStream2> {
             Err(TokenStream2::new())
         }
     }
+}
+
+/// Where a field's type names the type being derived (`Self`, or its
+/// name as a path of one segment): its field type would be made without
+/// end. `other::Node` and `Self::LEN` are other things; a type that holds
+/// itself through another type is not seen.
+fn itself(ty: &Type, me: &Ident) -> Option<Span> {
+    use proc_macro2::TokenTree;
+    fn walk(tokens: TokenStream2, me: &Ident) -> Option<Span> {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let colon =
+            |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == ':');
+        tokens.iter().enumerate().find_map(|(at, t)| match t {
+            TokenTree::Ident(i) if *i == *me || i == "Self" => {
+                let before = at.checked_sub(1).and_then(|b| tokens.get(b));
+                let after = tokens.get(at + 1);
+                (!colon(before) && !colon(after)).then(|| i.span())
+            }
+            TokenTree::Group(g) => walk(g.stream(), me),
+            _ => None,
+        })
+    }
+    walk(quote!(#ty), me)
 }
 
 /// The name an attribute gives, which is not empty.

@@ -1,0 +1,11 @@
+error: a type in a ROOT file cannot hold itself: its fields would nest without end
+ --> tests/ui/holds_itself.rs:7:17
+  |
+7 |     next: Owned<Node>,
+  |                 ^^^^
+
+error: a type in a ROOT file cannot hold itself: its fields would nest without end
+  --> tests/ui/holds_itself.rs:13:16
+   |
+13 |     Branch(Vec<Self>),
+   |                ^^^^

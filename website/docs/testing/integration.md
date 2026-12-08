@@ -109,8 +109,10 @@ refused when strict; garbage is not a ROOT file.
 
 The same for RNTuples: every field type, clusters and pages by size, empty ones and long
 strings, what is refused, extension in an update, damaged pages and backward offsets
-refused. ROOT reads them with its checks on, through `RNTupleReader` and
-`RNTupleInspector`, without a warning.
+refused; `std::atomic`, `std::bitset` and `std::unique_ptr` fields from rows and from
+columns. ROOT reads them with its checks on, through `RNTupleReader` and
+`RNTupleInspector`, without a warning; the atomics, bitsets and pointers through their
+C++ types, as it reads its own (`root_ntuple_std.C`).
 
 ### `split.rs`
 
@@ -204,6 +206,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_dirs.root` | ROOT, `root_dirs.C` | nested and empty directories |
 | `root_ntuple.root`, `root_ntuple_packed.root`, `root_ntuple_types.root` | ROOT | RNTuples |
 | `root_ntuple_merged.root` | ROOT, `root_ntuple_merged.C` | equal pages of an RNTuple, stored once |
+| `root_ntuple_std.root` | ROOT, `root_ntuple_std.C` | `std::atomic`, `std::bitset` (of 5, 12, 70 and 128 bits) and `std::unique_ptr` fields, null ones too: what rhizoid writes for them is compared with it record for record |
 | `root_cycles.root` | ROOT, `root_cycles.C` | two cycles of a tree, on the same baskets |
 | `uproot_*.root` | uproot | histograms, trees, RNTuples |
 

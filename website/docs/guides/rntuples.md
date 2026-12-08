@@ -153,10 +153,10 @@ as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` i
 | `std::array<T, N>` | `[T; N]` |
 | `std::vector<T>`, `RVec<T>`, `std::set`, … of numbers | `Jagged<T>` |
 | `std::string` | `String` |
-| `std::bitset<N>` | `[bool; N]` |
-| `std::atomic<T>` | `T` |
+| `std::bitset<N>` | `[bool; N]`; in a row, `Bitset<N>` too |
+| `std::atomic<T>` | `T`; in a row, `AtomicI32`, … too |
 | `Double32_t`, half precision, truncated and quantized reals | `f64`, `f32` |
-| `std::optional<T>`, `std::unique_ptr<T>` of numbers | `Jagged<T>`, with 0 or 1 value |
+| `std::optional<T>`, `std::unique_ptr<T>` of numbers | `Jagged<T>`, with 0 or 1 value; in a row, `Option<T>`, `Owned<T>` |
 | `ROOT::RNTupleCardinality` | `u32` or `u64` |
 | records, `std::pair`, `std::tuple` | `Value` (an object; members `_0`, `_1`, … for the last two); untyped, a `Struct` column |
 | `std::variant` | `Value` (whichever it holds); untyped, a `Union` column |

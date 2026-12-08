@@ -356,6 +356,13 @@ impl Model {
         };
         match self.kind_of(f) {
             Kind::Scalar { scalar, .. } => FieldType::Scalar(*scalar),
+            Kind::Fixed {
+                scalar: Scalar::Bool,
+                n,
+                ..
+            } if class.starts_with("std::bitset<") => {
+                FieldType::Bitset(usize::try_from(*n).unwrap_or(usize::MAX))
+            }
             Kind::Fixed { scalar, n, .. } => array(*n, Box::new(FieldType::Scalar(*scalar))),
             Kind::Repeated { child, n } => array(*n, of(*child)),
             Kind::Text { .. } => FieldType::String,
@@ -367,6 +374,7 @@ impl Model {
                 let template = class.split('<').next().unwrap_or_default();
                 match (template.trim_start_matches("std::"), *item) {
                     ("optional", item) => FieldType::Optional(Box::new(item)),
+                    ("unique_ptr", item) => FieldType::Owned(Box::new(item)),
                     (set @ ("set" | "unordered_set"), item) => FieldType::Set {
                         item: Box::new(item),
                         ordered: set == "set",
@@ -391,7 +399,12 @@ impl Model {
             Kind::Cardinality { wide, .. } => {
                 FieldType::Scalar(if *wide { Scalar::U64 } else { Scalar::U32 })
             }
-            Kind::Transparent { child } => self.field_type(*child),
+            Kind::Transparent { child } => match self.field_type(*child) {
+                FieldType::Scalar(scalar) if class.starts_with("std::atomic<") => {
+                    FieldType::Atomic(scalar)
+                }
+                item => item,
+            },
             Kind::Streamed { .. } | Kind::Unsupported(_) => FieldType::Any,
         }
     }

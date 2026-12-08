@@ -167,6 +167,14 @@ All notable changes, per release.
   the index of its process ID, offset by its key's as ROOT does. References
   to other entries, which ROOT follows through a tree's `TBranchRef`, are
   not followed.
+- **`std::atomic<T>`, `std::bitset<N>` and `std::unique_ptr<T>` fields
+  are written to RNTuples**, record for record as ROOT 6.42 writes them
+  (`tests/cross/root_ntuple_std.C`), bitsets of any `N` and null pointers
+  too. In a row: `AtomicBool`, `AtomicI8` … `AtomicU64`, and the new
+  `columnar::Bitset<N>` and `columnar::Owned<T>` (none or one `T`, as an
+  `Option<Box<T>>`). As columns: `FieldType::Atomic` (of floats too),
+  `FieldType::Bitset` and `FieldType::Owned`. Trees refuse them, saying
+  which.
 - `RNTupleOptions::float_precision` and `FloatPrecision`: a `float` field
   in fewer bits, in half precision, truncated or quantized, as ROOT's
   `SetHalfPrecision`, `SetTruncated` and `SetQuantized`. ROOT reads them.
@@ -198,6 +206,16 @@ All notable changes, per release.
   command line reads `dcap://` too.
 
 ### Changed
+
+- `Field::field_type` says `Bitset<N>`, `AtomicI32` (`FieldType::Atomic`)
+  and `Owned<T>` (`FieldType::Owned`) for `std::bitset<N>`,
+  `std::atomic<T>` and `std::unique_ptr<T>` fields, where it said
+  `[bool; N]`, `T` and `Vec<T>`. They still read as `[bool; N]`, their
+  number and `Jagged<T>`.
+- `#[derive(Root)]` refuses a type that holds itself (`Owned<Self>`,
+  `Vec<Self>`) at compile time: its field type had no end, and making it
+  overflowed the stack. Two types that hold each other are not caught yet,
+  and still overflow it.
 
 - **A file a tree keeps baskets in must stay where it is named.** A name
   next to the tree's file that is a symbolic link out of the tree's

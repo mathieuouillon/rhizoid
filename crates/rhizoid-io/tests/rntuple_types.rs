@@ -401,10 +401,10 @@ fn fields_say_how_they_read() {
     for (name, ty) in [
         ("point.x", "f32"),
         ("arr", "[f32; 3]"),
-        ("bits", "[bool; 12]"),
+        ("bits", "Bitset<12>"),
         ("xs", "Vec<f32>"),
         ("pair._1", "String"),
-        ("atomic", "i32"),
+        ("atomic", "AtomicI32"),
         ("point", "TypesPoint"),
         ("var", "a variant of i32, String, TypesPoint"),
         ("vv", "Vec<Vec<i32>>"),
