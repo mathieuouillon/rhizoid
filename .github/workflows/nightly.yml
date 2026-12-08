@@ -70,7 +70,7 @@ jobs:
           # Not writing_split and merge, which ci.yml runs: without their
           # dictionaries these versions crash on collections of objects that
           # hold strings or lists, in files of their own too.
-          tests="$tests --test tree_strings --test writing --test any_hist --test loops --test basket_files"
+          tests="$tests --test tree_strings --test writing --test any_hist --test loops --test other_files"
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
           # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
           echo "Root.Stacktrace: no" >> ~/.rootrc
@@ -86,7 +86,7 @@ jobs:
             # themselves: ROOT reads it, then crashes deleting them; nor the
             # second layout of root_layouts.root, which it misreads.
             case "$f" in
-              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root | *root_holders.root | *root_layouts.root) continue ;;
+              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_record_members.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root | *root_holders.root | *root_layouts.root) continue ;;
               *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
             esac
             root -b -q -l "tools/root_smoke.C(\"$f\")"

@@ -35,18 +35,18 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Collections of pointers split by class (`TBranchSTL`) | yes |
 | Split `TClonesArray`s of ROOT 3 and 4 (`TBranchClones`) | no |
 | Files of Geant4's g4tools (`TList` v4, trees of ROOT 3's layout with counts as doubles) | yes; `merge` and `compact` keep their trees' layout; update refuses them |
-| Branches with their baskets in another file (`TBranch::SetFile`) | yes, when it is named next to the tree's file (and stays in its directory), of a file opened by a path or a URL; an absolute path, a URL or a name with `..` only in the directories and URL prefixes `ReadOptions::basket_files` allows ([untrusted files](../guides/untrusted-files.md#files-a-tree-names)). The name is taken from the tree's directory, without `$VARIABLE` or `~` expanded; `merge` and `compact` copy those baskets into the new file, as `hadd` does, reading the other file as `MergeOptions::read` and `CompactOptions::read` allow |
+| Branches with their baskets in another file (`TBranch::SetFile`) | yes, when it is named next to the tree's file (and stays in its directory), of a file opened by a path or a URL; an absolute path, a URL or a name with `..` only in the directories and URL prefixes `ReadOptions::other_files` allows ([untrusted files](../guides/untrusted-files.md#files-a-tree-names)). The name is taken from the tree's directory, without `$VARIABLE` or `~` expanded; `merge` and `compact` copy those baskets into the new file, as `hadd` does, reading the other file as `MergeOptions::read` and `CompactOptions::read` allow |
 | STL collections under a key (`WriteObject`) | yes: `file.get::<Vec<f32>>("v")` |
 | A leaf list counted by other branches | yes |
 | `TChain` | yes: `Chain`, and `RNTupleChain` |
-| Friends | named (`Tree::friends`); read both trees |
+| Friends | named (`Tree::friends`); read both trees. `Tree::references` opens them to search their tables of references, from where the tree names them, as the [files a tree names](../guides/untrusted-files.md#files-a-tree-names) are; a friend it cannot open is reported (`References::not_searched`), not an error |
 | `TTree` aliases, index | read (`Tree::aliases`, `Tree::index`); formulas are not evaluated |
 | `TTree` user info | read as objects, not used |
 | RNTuple: every column type and encoding, schema extensions, projections | yes |
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | yes, as none or one value an entry |
-| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys (`File::references`), and of a tree's entry, in the branches its `TBranchRef` names for that entry (`Tree::references`), or in values read (`References::from_values`); within the entry only, as ROOT's `TBranchRef` (no object from another entry, where ROOT may give one still in memory); not into friend trees' tables; a referenced object's split `fBits` reads |
+| `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys (`File::references`), and of a tree's entry, in the branches its `TBranchRef` names for that entry (`Tree::references`), or in values read (`References::from_values`); within the entry only, as ROOT's `TBranchRef` (no object from another entry, where ROOT may give one still in memory); then in the tables of the tree's friends, as ROOT's `TBranchRef` searches them (rhizoid always starts from the tree's table, where ROOT starts from the table it read last); a referenced object's split `fBits` reads |
 | RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
 | RNTuple: merged parts of other column representations (feature flag 0) | yes |
 | RNTuple: pages and envelopes larger than a key, in several keys | yes |
@@ -76,6 +76,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
 | RNTuples: records of user classes, and vectors of them | yes |
+| RNTuples: a record's class version and checksum, as ROOT's dictionary gives them | yes, members of `std::atomic`, `std::bitset`, `std::optional` and `std::unique_ptr` included; not for collections of these (`Vec<Owned<T>>`). ROOT 6.42 refuses a field of a class with a `std::optional` member |
 | RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
 | RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Owned<T>` |
