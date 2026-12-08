@@ -61,17 +61,10 @@ second way to do something. What rhizoid supports today is in
 9. **Objects of a tree branch whose class the file describes once.**
    They read, but cannot be written back ("no description is known");
    objects of a class with two layouts can.
-10. **Class versions for records with collections of `std::atomic`,
-    `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
-    a member that is an array, vector, set, map, pair or tuple of these,
-    or an optional value or pointer of one of them or of an enum
-    (`Vec<Owned<T>>`, `[AtomicI32; 3]`, `Option<Owned<T>>`, `Owned<E>`),
-    is written in RNTuples with no class version or checksum: rhizoid has
-    no ROOT name for these types yet.
 
 ## Writing: safety
 
-11. **Refuse a base added or removed between class versions.** ROOT
+10. **Refuse a base added or removed between class versions.** ROOT
     6.42, without the class's dictionary, reads one of two versions
     empty or wrong when one derives from a base and the other does not,
     even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
@@ -80,7 +73,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Dependencies
 
-12. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+11. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
     aws-lc-rs, which is C and assembly; so the command line is built
     without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
     log in by GSI. A pure-Rust crypto provider for rustls would let it.
@@ -89,5 +82,13 @@ second way to do something. What rhizoid supports today is in
 
 - ROOT 3 and 4 split `TClonesArray`s (`TBranchClones`).
 - RNTuples of ROOT's experimental releases (format 0.x).
+- Class versions for records with members ROOT 6.42 makes no dictionary
+  for: a collection of `std::atomic`s, or of items holding a
+  `std::unique_ptr` other than as the item itself
+  (`Vec<Option<Owned<T>>>`, `Vec<(i32, Owned<T>)>`), and an array
+  holding a `std::unique_ptr` (ROOT makes one for an array of vectors of
+  them, `std::vector<std::unique_ptr<T>> fM[2]`, but hashes it without
+  the deleter). No C++ class of these has a version for ROOT to
+  check, so their RNTuple fields have none.
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.

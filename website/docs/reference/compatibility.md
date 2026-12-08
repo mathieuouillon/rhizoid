@@ -76,7 +76,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
 | RNTuples: records of user classes, and vectors of them | yes |
-| RNTuples: a record's class version and checksum, as ROOT's dictionary gives them | yes, members of `std::atomic`, `std::bitset`, `std::optional` and `std::unique_ptr` included; not for collections of these (`Vec<Owned<T>>`). ROOT 6.42 refuses a field of a class with a `std::optional` member |
+| RNTuples: a record's class version and checksum, as ROOT's dictionary gives them | yes, members of `std::atomic`, `std::bitset`, `std::optional`, `std::unique_ptr` and `std::variant` included, and collections, arrays, pairs, tuples, optional values and pointers of these (`Vec<Owned<T>>`, `[AtomicI32; 3]`, `Owned<E>`); not those ROOT makes no dictionary for (a collection of `std::atomic`s, or of items holding a `std::unique_ptr` other than as the item, an array holding a `std::unique_ptr`), nor arrays of arrays of these. ROOT 6.42 refuses a field of a class with a `std::optional` member, and aborts on one with a map of `std::unique_ptr`s |
 | RNTuples: `std::variant` | yes: an enum that derives `Root` |
 | RNTuples: `std::optional`, `std::map`, `std::set` (and unordered), `std::pair`, `std::tuple`, vectors of strings, of arrays and of these, to any depth | yes |
 | RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Owned<T>` |

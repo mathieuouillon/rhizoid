@@ -321,9 +321,12 @@ A member may be anything a [field](typed-rows.md#fields) may, and the class may 
 base classes (the sub-fields `:_0`, `:_1`, …). An `RNTuple` has no field for a
 `TString`, nor for an array behind a pointer: a `String` is a `std::string` there,
 and a counted `Vec` a `std::vector`; the record then differs from the class, and has
-no checksum of it. Atomic, bitset, `Option` and `Owned` members are named as ROOT's
-dictionary names them, with the class's checksum; collections of them
-(`Vec<Owned<T>>`) are not yet, and the record has no checksum. A class with a `TNamed`
+no checksum of it. Atomic, bitset, `Option`, `Owned` and enum (`std::variant`)
+members, and collections, arrays, pairs, tuples, optional values and pointers of them
+(`Vec<Owned<T>>`, `[AtomicI32; 3]`, `Owned<E>`), are named as ROOT's dictionary names
+them, with the class's checksum. What ROOT makes no dictionary for (`Vec<AtomicI32>`,
+`Vec<Option<Owned<T>>>`, an array holding an `Owned`) and arrays of arrays leave the
+record with no checksum. A class with a `TNamed`
 base is refused when the writer is made.
 
 ### Variants
