@@ -304,8 +304,8 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
 - Objects keep their names, cycles, titles and times, and the file its class
   descriptions. Records that no key refers to any more are left behind, with the
   free space.
-- Files of ROOT and of uproot compact too. A tree whose baskets are in another
-  file, and an `RNTuple` with attribute sets, are refused (`Unsupported`).
+- Files of ROOT and of uproot compact too, `RNTuple`s with their attribute sets.
+  A tree whose baskets are in another file is refused (`Unsupported`).
 
 From a shell: `rhizoid compact run.root run.compact.root`.
 

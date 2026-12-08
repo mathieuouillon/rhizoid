@@ -47,6 +47,17 @@ All notable changes, per release.
 
 ### Added
 
+- **`merge`, `compact` and `copy_from` carry `RNTuple` attribute sets**
+  (format 1.0.1, experimental in ROOT 6.42), where they refused them.
+  `compact` and `copy_from` copy them as they are. `merge` makes one set of
+  each name, as ROOT's `RNTupleMerger` (`hadd`) does: its entries in the
+  order of the files, each `_rangeStart` moved by the entries of the files
+  before its own (its pages written again; the others copied as they are).
+  A set that a file in the middle lacks still counts that file's entries,
+  which ROOT 6.42 does not. Sets of one name but other fields are refused
+  (`InvalidInput`), where `hadd` merges them into one of all their fields.
+  Writing attribute sets from scratch is not supported: ROOT 6.42 marks its
+  API for it a prototype that may change without notice.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
   proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
@@ -364,7 +375,7 @@ Writing:
   first. Each is written once, itself.
 - Extending an `RNTuple` with attribute sets dropped them, and an update
   could write over their blobs. An update keeps them, and refuses to extend
-  it; `merge` and `compact` refuse it, as they did.
+  it.
 - An update kept only the first key of an `RNTuple` blob in several, and
   could write over the others. It keeps them all. `compact` and `merge`
   copied such a blob as if it were one key; they refuse it, as `merge` does
