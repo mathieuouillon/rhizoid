@@ -47,11 +47,8 @@ All notable changes, per release.
   error that names the feature; errors show URLs without their query or
   password. The features now build on processors other than x86_64 and
   aarch64 too; there, these stores refuse `https://` with an error that
-  says so, not retried. A store built by hand with only this crate's
-  features has no HTTP client (its `build` is an error) unless your
-  Cargo.toml turns on `object_store`'s `aws`, `gcp`, `azure` or `http`,
-  which brings aws-lc-rs back; its `reqwest` alone would stop the program on
-  x86_64 and aarch64 (the crate's README says why).
+  says so, not retried. A store built by hand gets the same with
+  `WithRhizoid` (below); without it, its `build` is an error.
 - **HTTP clients of yours start from rhizoid's builders.**
   `HttpPool::client_builder()` (for `HttpPool::with_client`) and
   `AsyncHttpSource::client_builder()` (for `AsyncHttpSource::with`), which
@@ -129,6 +126,18 @@ All notable changes, per release.
   ruzstd's.
 
 ### Added
+
+- **Stores built by hand without C: `rhizoid_object_store::WithRhizoid`.**
+  `with_rhizoid()` on `object_store`'s `AmazonS3Builder`,
+  `GoogleCloudStorageBuilder`, `MicrosoftAzureBuilder` or `HttpBuilder` (with
+  the crate's feature of the same name) gives it the signing and HTTP client
+  of `from_url`, which now builds its stores this way. Client options set in
+  code apply, default headers and DNS resolvers too; what the client cannot
+  apply is an error that names it, never dropped: root certificates
+  (`Unsupported`: rhizoid's TLS trusts the operating system's roots), a user
+  agent that is no header value, or an option of a newer `object_store`.
+  `https://` on a processor graviola cannot run on now fails at once, where
+  `object_store` retried it.
 
 - **The `rhizoid` command reads `roots://` and `gsidcap://`, and logs in
   by token and GSI.** It is built with `xrootd-tls`, `xrootd-gsi` and

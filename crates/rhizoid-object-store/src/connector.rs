@@ -7,13 +7,14 @@
 //! not build without one (on processors other than `x86_64` and
 //! `aarch64`).
 //!
-//! Private, and given only to the builders of `from_url`: their options
-//! come from the URL and the environment, as strings, and so a connector
-//! reads them all back (`ClientOptions::get_config_value`, plus default
-//! headers and a DNS resolver, which strings cannot set). Root
-//! certificates added in code (`ClientOptions::with_root_certificate`)
-//! cannot be read back: a store built by hand with them must keep
-//! `object_store`'s own client.
+//! Given to a builder by [`WithRhizoid`](crate::WithRhizoid) (which
+//! `from_url` uses too). Every client option is read back
+//! (`ClientOptions::get_config_value`, the default headers, the DNS
+//! resolver) and applied, or refused by name. What cannot be read back
+//! (root certificates added in code, a field of a newer `object_store`)
+//! is found in the options' `Debug` text by comparing each field with its
+//! default, and refused: nothing set is dropped. If that text is not in the
+//! form known, every option set is refused.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -53,55 +54,127 @@ fn error(message: String) -> object_store::Error {
     }
 }
 
-/// What the connector does with each option `object_store` has, by name;
-/// what a test checks against `ClientOptions`' fields, so that one added
-/// by a new `object_store` is seen.
-#[cfg(test)]
-pub(crate) const HANDLED: [(&str, &str); 22] = [
-    ("user_agent", "applied"),
-    (
-        "root_certificates",
-        "set in code only: not given by from_url",
-    ),
-    ("no_system_certificates", "refused when set"),
-    ("content_type_map", "used by the store, not the client"),
-    ("default_content_type", "used by the store, not the client"),
-    ("default_headers", "applied"),
-    ("proxy_url", "applied"),
-    (
-        "proxy_ca_certificate",
-        "refused with a proxy, ignored without (as object_store)",
-    ),
-    ("proxy_excludes", "applied"),
-    ("allow_http", "applied"),
-    ("allow_invalid_certificates", "refused when set"),
-    ("timeout", "applied"),
-    ("connect_timeout", "applied"),
-    ("read_timeout", "applied"),
-    ("pool_idle_timeout", "applied"),
-    ("pool_max_idle_per_host", "applied"),
-    (
-        "http2_keep_alive_interval",
-        "applied (for HTTP/2, which is not negotiated)",
-    ),
-    (
-        "http2_keep_alive_timeout",
-        "applied (for HTTP/2, which is not negotiated)",
-    ),
-    (
-        "http2_keep_alive_while_idle",
-        "applied (for HTTP/2, which is not negotiated)",
-    ),
-    (
-        "http2_max_frame_size",
-        "applied (for HTTP/2, which is not negotiated)",
-    ),
-    (
-        "http1_only",
-        "applied; false gives HTTP/1.1 too: rhizoid's TLS offers no HTTP/2 (ALPN)",
-    ),
-    ("http2_only", "refused when set"),
+/// The fields of `ClientOptions` that the connector reads back and
+/// applies or refuses (or that are the store's own, not the client's).
+/// Any other field must be at its default (see [`unreadable`]); a test
+/// checks this list against the fields of `object_store`'s `ClientOptions`.
+const READ: [&str; 23] = [
+    "user_agent",
+    "no_system_certificates", // refused when set
+    "content_type_map",       // the store's
+    "default_content_type",   // the store's
+    "default_headers",        // `get_default_headers`
+    "proxy_url",
+    "proxy_ca_certificate", // refused with a proxy, ignored without (as object_store)
+    "proxy_excludes",
+    "allow_http",
+    "allow_invalid_certificates", // refused when set
+    "timeout",
+    "connect_timeout",
+    "read_timeout",
+    "pool_idle_timeout",
+    "pool_max_idle_per_host",
+    "http2_keep_alive_interval", // HTTP/2 is not negotiated over rhizoid's TLS
+    "http2_keep_alive_timeout",
+    "http2_keep_alive_while_idle",
+    "http2_max_frame_size",
+    "http1_only", // false gives HTTP/1.1 too: rhizoid's TLS offers no ALPN
+    "http2_only", // refused when set
+    "randomize_addresses",
+    "dns_resolver", // `dns_resolver`
 ];
+
+/// The fields of the `Debug` text of a `ClientOptions`, as name and value
+/// text; `None` if the text is not in that form.
+fn debug_fields(debug: &str) -> Option<Vec<(&str, &str)>> {
+    let body = debug.strip_prefix("ClientOptions { ")?.strip_suffix(" }")?;
+    let mut fields = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    let (mut quoted, mut escaped) = (false, false);
+    for (i, c) in body.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '{' | '(' | '[' => depth = depth.checked_add(1)?,
+            '}' | ')' | ']' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                fields.push(body.get(start..i)?);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 || quoted {
+        return None;
+    }
+    fields.push(body.get(start..)?);
+    fields
+        .into_iter()
+        .map(|f| f.trim().split_once(": "))
+        .collect()
+}
+
+/// Refuses options the connector cannot read back, set in code: root
+/// certificates, a field of a newer `object_store`, a user agent that is
+/// not a header value.
+fn unreadable(options: &ClientOptions) -> object_store::Result<()> {
+    let (set, default) = (
+        format!("{options:?}"),
+        format!("{:?}", ClientOptions::default()),
+    );
+    let (Some(set), Some(default)) = (debug_fields(&set), debug_fields(&default)) else {
+        return Err(error(
+            "the store's client options cannot be checked: object_store prints them in a form \
+             rhizoid-object-store does not know, so it refuses them rather than drop one it \
+             cannot read; please report it to rhizoid"
+                .to_owned(),
+        ));
+    };
+    for (name, value) in &set {
+        if READ.contains(name) || default.contains(&(*name, *value)) {
+            continue;
+        }
+        if *name == "root_certificates" {
+            return Err(unsupported(
+                "root certificates were added to the store's client options \
+                 (`ClientOptions::with_root_certificate`), which rhizoid's TLS cannot take: it \
+                 trusts the operating system's roots only. Add the certificate to the system's \
+                 roots (on Linux and other Unix systems but macOS, those of the file named by \
+                 SSL_CERT_FILE are trusted in their place), and remove it from the options"
+                    .to_owned(),
+            ));
+        }
+        return Err(unsupported(format!(
+            "the store's client option `{name}` is set, which rhizoid-object-store cannot read \
+             (it is newer than this release knows); unset it, or report it to rhizoid"
+        )));
+    }
+    let agent_set = set.iter().any(|(n, v)| *n == "user_agent" && *v != "None");
+    if agent_set && options.get_config_value(&Key::UserAgent).is_none() {
+        return Err(error(
+            "the option `user_agent` is not a valid header value (visible ASCII characters); \
+             correct it"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// An error of an option the connector cannot apply.
+fn unsupported(message: String) -> object_store::Error {
+    object_store::Error::NotSupported {
+        source: message.into(),
+    }
+}
 
 /// An option's value, as `object_store` parses it.
 fn value<T>(
@@ -144,6 +217,7 @@ fn duration(options: &ClientOptions, key: Key) -> object_store::Result<Option<Du
 /// The reqwest client for `options`, made as `object_store`'s
 /// `ClientOptions::client` makes its own, from rhizoid-io's builder.
 fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
+    unreadable(options)?;
     let mut builder = rhizoid_io::io::AsyncHttpSource::client_builder()
         .map_err(|e| error(format!("rhizoid's HTTP client cannot be made: {e}")))?;
 
@@ -424,62 +498,113 @@ fn http_error(e: reqwest::Error) -> HttpError {
         }
         source = cause.source();
     }
+    // TLS refused on this processor (rhizoid-io's error, see
+    // [`TLS_REFUSED`]): retrying cannot help.
+    if refuses_tls(&e) {
+        kind = HttpErrorKind::Unknown;
+    }
     // Without the URL, whose query may hold a signature; object_store adds
     // it to its own error where it is not one.
     HttpError::new(kind, e.without_url())
+}
+
+/// How rhizoid-io's error starts when TLS cannot run on this processor
+/// (graviola needs instructions it lacks): every handshake fails with it.
+const TLS_REFUSED: &str = "TLS cannot be used on this computer: rhizoid's TLS is graviola's";
+
+/// Whether `e`, or what caused it, is rhizoid-io's refusal of TLS.
+fn refuses_tls(e: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(e);
+    while let Some(e) = cause {
+        if e.to_string().contains(TLS_REFUSED) {
+            return true;
+        }
+        cause = e.source();
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every field of `ClientOptions` is one the connector knows what to
-    /// do with: a field added by a new `object_store` fails this test.
+    /// Every field of `ClientOptions` is read, or is `root_certificates`
+    /// (refused when set), and every name in [`READ`] is a field: a field
+    /// added or removed by a new `object_store`, or a change of its
+    /// `Debug` form, fails this test.
     #[test]
-    fn every_client_option_is_handled() {
+    fn every_client_option_is_read_or_refused() {
         let debug = format!("{:?}", ClientOptions::new());
-        let body = debug
-            .strip_prefix("ClientOptions { ")
-            .and_then(|s| s.strip_suffix(" }"))
-            .expect("ClientOptions { … }");
-        // `name: value` at depth 0.
-        let mut fields = Vec::new();
-        let (mut depth, mut start) = (0_i32, 0);
-        for (i, c) in body.char_indices() {
-            match c {
-                '{' | '(' | '[' => depth += 1,
-                '}' | ')' | ']' => depth -= 1,
-                ',' if depth == 0 => {
-                    fields.push(body[start..i].trim().to_owned());
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        fields.push(body[start..].trim().to_owned());
-        let names: Vec<&str> = fields
-            .iter()
-            .map(|f| f.split(':').next().expect("name").trim())
+        let names: Vec<&str> = debug_fields(&debug)
+            .expect("ClientOptions' Debug form")
+            .into_iter()
+            .map(|(n, _)| n)
             .collect();
-        let handled: Vec<&str> = HANDLED.iter().map(|(n, _)| *n).collect();
-        let mut missing: Vec<&str> = names
+        let unknown: Vec<&&str> = names
             .iter()
-            .copied()
-            .filter(|n| !handled.contains(n) && *n != "randomize_addresses" && *n != "dns_resolver")
+            .filter(|n| !READ.contains(n) && **n != "root_certificates")
             .collect();
-        missing.sort_unstable();
         assert!(
-            missing.is_empty(),
-            "options the connector does not handle: {missing:?}"
+            unknown.is_empty(),
+            "fields the connector does not read: {unknown:?}"
         );
-        // And none it names is gone (root certificates are a field only
-        // with object_store's `reqwest` feature, which is off).
-        let stale: Vec<&str> = handled
-            .iter()
-            .copied()
-            .filter(|n| !names.contains(n) && *n != "root_certificates")
-            .collect();
-        assert!(stale.is_empty(), "options that are no longer: {stale:?}");
+        let stale: Vec<&&str> = READ.iter().filter(|n| !names.contains(n)).collect();
+        assert!(stale.is_empty(), "fields that are no longer: {stale:?}");
+        // The tests have object_store's `reqwest` feature: the field of root
+        // certificates is there.
+        assert!(names.contains(&"root_certificates"));
+    }
+
+    #[test]
+    fn debug_forms_not_known_are_refused() {
+        assert_eq!(
+            debug_fields("ClientOptions { a: 1, b: Some(\"x, }\\\"\") }"),
+            Some(vec![("a", "1"), ("b", "Some(\"x, }\\\"\")")])
+        );
+        assert_eq!(debug_fields("ClientOptions { a: (1 }"), None);
+        assert_eq!(debug_fields("ClientOptions { a: \"1 }"), None);
+        assert_eq!(debug_fields("Options { a: 1 }"), None);
+        assert_eq!(debug_fields("ClientOptions { a }"), None);
+    }
+
+    /// Root certificates set in code are refused, not dropped.
+    #[test]
+    fn root_certificates_are_refused() {
+        let pem = include_bytes!("../../rhizoid-io/tests/data/gsi/ca.pem");
+        let certificate = object_store::Certificate::from_pem(pem).expect("certificate");
+        assert_eq!(
+            refused(&ClientOptions::new().with_root_certificate(certificate)),
+            "Operation not supported: root certificates were added to the store's client \
+             options (`ClientOptions::with_root_certificate`), which rhizoid's TLS cannot take: \
+             it trusts the operating system's roots only. Add the certificate to the system's \
+             roots (on Linux and other Unix systems but macOS, those of the file named by \
+             SSL_CERT_FILE are trusted in their place), and remove it from the options"
+        );
+    }
+
+    #[test]
+    fn a_user_agent_that_is_no_header_value_is_refused() {
+        assert_eq!(
+            refused(&ClientOptions::new().with_config(Key::UserAgent, "a\u{7}b")),
+            "Generic rhizoid-object-store error: the option `user_agent` is not a valid header \
+             value (visible ASCII characters); correct it"
+        );
+    }
+
+    /// rhizoid-io's refusal of TLS on a processor graviola cannot run on is
+    /// found in a chain of errors; and [`TLS_REFUSED`] is how rhizoid-io's
+    /// message starts.
+    #[test]
+    fn tls_refused_by_the_processor_is_found() {
+        let tls = include_str!("../../rhizoid-io/src/io/tls.rs");
+        assert!(
+            tls.contains(&format!("\"{TLS_REFUSED}")),
+            "rhizoid-io's message changed"
+        );
+        let inner = std::io::Error::other(format!("{TLS_REFUSED}, which needs …"));
+        let outer = std::io::Error::other(inner);
+        assert!(refuses_tls(&outer));
+        assert!(!refuses_tls(&std::io::Error::other("connection refused")));
     }
 
     fn refused(options: &ClientOptions) -> String {

@@ -27,14 +27,13 @@
 //! `object_store`'s `aws`, `gcp`, `azure` and `http`: the stores of
 //! `from_url` sign their requests with `RustCrypto` and send them with
 //! rhizoid-io's HTTP client (graviola's TLS, the operating system's trusted
-//! roots, rhizoid's user agent unless `user_agent` is set). An S3, GCS,
-//! Azure or HTTP store you build yourself has no HTTP client (its `build`
-//! is an error) and, but for HTTP, no signing, unless your own Cargo.toml
-//! turns on `object_store`'s `aws` (or `gcp`, `azure`, `http`), which
-//! brings aws-lc-rs back. On `x86_64` and `aarch64`, do not turn on
-//! `object_store`'s `reqwest` alone, as its error advises: its client would
-//! have no TLS provider, and reqwest (built with `rustls-no-provider` by
-//! rhizoid-io) stops the program when it makes it. The README says more.
+//! roots, rhizoid's user agent unless `user_agent` is set). A store you
+//! build yourself gets the same with [`WithRhizoid::with_rhizoid`], called
+//! on its builder before `build`: credentials, retries and client options
+//! set in code apply, and those rhizoid's client cannot apply (root
+//! certificates among them) are an error that names them. Without it, an
+//! S3, GCS, Azure or HTTP builder has no HTTP client: its `build` is an
+//! error.
 //!
 //! # How reads are made
 //!
@@ -73,6 +72,8 @@ use rhizoid_io::io::{Coalesce, ReadCache};
 use rhizoid_source::{AsyncReadAt, FileOffset, ReadAt};
 
 #[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
+mod builders;
+#[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
 mod connector;
 #[cfg(any(feature = "aws", feature = "gcp", feature = "azure"))]
 mod crypto;
@@ -81,6 +82,9 @@ mod stores;
 #[cfg(all(test, feature = "http"))]
 #[path = "../../rhizoid-io/tests/support/server.rs"]
 mod test_server;
+
+#[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
+pub use builders::WithRhizoid;
 
 /// Requests in flight for one `read_ranges` call.
 const MAX_PARALLEL: usize = 10;

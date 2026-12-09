@@ -43,24 +43,42 @@ than x86_64 and aarch64, where graviola does not build, and those without
 the instructions graviola needs), these stores refuse `https://` with an
 error that says so, and read `http://` endpoints given `allow_http`.
 
-Stores you build yourself and give to `ObjectStoreSource::new` are made
-with the `object_store` features you choose:
+Stores you build yourself, for options a URL cannot give (credentials,
+retries, client options set in code), get the same signing and client from
+`WithRhizoid::with_rhizoid`, on the builder:
 
-- With only this crate's features, an S3, GCS, Azure or HTTP builder has
-  no HTTP client, and its `build` is an error that says so ("no built-in
-  HTTP transport"); but for HTTP, it has no signing provider either. Build
-  such stores with `from_url` instead.
-- Turning on `object_store`'s `aws`, `gcp`, `azure` or `http` in your own
-  Cargo.toml gives them `object_store`'s own provider and client, and
-  brings aws-lc-rs (C) back.
-- On x86_64 and aarch64, turning on `object_store`'s `reqwest` alone, as
-  that error advises, gives them a reqwest client without a TLS provider:
-  as rhizoid-io's reqwest is built there with `rustls-no-provider`,
-  reqwest stops the program when the store makes its client. Use
-  `from_url`, or one of `object_store`'s features above.
+```rust,no_run
+# #[cfg(feature = "aws")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use std::sync::Arc;
 
-There is no way to build these stores by hand without C: rhizoid's
-provider and client are given by `from_url` only.
+use object_store::aws::AmazonS3Builder;
+use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+
+let store = AmazonS3Builder::new()
+    .with_bucket_name("runs")
+    .with_region("eu-west-3")
+    .with_access_key_id("AKIA…")
+    .with_secret_access_key("…")
+    .with_rhizoid()
+    .build()?;
+let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
+# Ok(())
+# }
+# #[cfg(not(feature = "aws"))]
+# fn main() {}
+```
+
+Its client options apply as for `from_url`; root certificates added with
+`ClientOptions::with_root_certificate` cannot (rhizoid's TLS trusts the
+operating system's roots: add them there) and are an error, as are the
+options above. Nothing set is dropped. Without `with_rhizoid`, the builder
+has no HTTP client with this crate's features alone: its `build` is an
+error ("no built-in HTTP transport"). Do not follow that error's advice to
+turn on `object_store`'s `reqwest`: on x86_64 and aarch64, where
+rhizoid-io's reqwest is built with `rustls-no-provider`, reqwest would stop
+the program when the store makes its client. (`object_store`'s `aws`,
+`gcp`, `azure` or `http` features would work, and bring aws-lc-rs, C.)
 
 Without features (local files, `InMemory`) the crate makes no requests.
 

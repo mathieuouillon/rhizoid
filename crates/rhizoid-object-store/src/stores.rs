@@ -8,6 +8,9 @@ use std::sync::Arc;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreScheme};
 
+#[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
+use crate::WithRhizoid as _;
+
 /// `builder` with `url`, and each option that is one of its keys.
 #[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
 macro_rules! configured {
@@ -59,8 +62,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
         #[cfg(feature = "aws")]
         ObjectStoreScheme::AmazonS3 => Arc::new(
             configured!(object_store::aws::AmazonS3Builder::new(), url, options)
-                .with_crypto_provider(Arc::new(crate::crypto::RustCrypto))
-                .with_http_connector(crate::connector::Connector)
+                .with_rhizoid()
                 .build()
                 .map_err(|e| invalid(&e))?,
         ),
@@ -71,8 +73,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
                 url,
                 options
             )
-            .with_crypto_provider(Arc::new(crate::crypto::RustCrypto))
-            .with_http_connector(crate::connector::Connector)
+            .with_rhizoid()
             .build()
             .map_err(|e| invalid(&e))?,
         ),
@@ -83,8 +84,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
                 url,
                 options
             )
-            .with_crypto_provider(Arc::new(crate::crypto::RustCrypto))
-            .with_http_connector(crate::connector::Connector)
+            .with_rhizoid()
             .build()
             .map_err(|e| invalid(&e))?,
         ),
@@ -95,7 +95,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
                 &parsed[..url::Position::BeforePath],
                 options
             )
-            .with_http_connector(crate::connector::Connector)
+            .with_rhizoid()
             .build()
             .map_err(|e| invalid(&e))?,
         ),
@@ -546,6 +546,57 @@ mod tests {
             "{}",
             request.header("user-agent")
         );
+        assert_sigv4(&request, secret, "eu-west-3");
+    }
+
+    /// A resolver that answers 127.0.0.1 for every name.
+    #[cfg(feature = "aws")]
+    #[derive(Debug)]
+    struct Loopback;
+
+    #[cfg(feature = "aws")]
+    impl object_store::client::DnsResolver for Loopback {
+        fn resolve(&self, _host: &str) -> object_store::client::DnsFuture {
+            Box::pin(async { Ok(vec![std::net::IpAddr::from([127, 0, 0, 1])]) })
+        }
+    }
+
+    /// An S3 store built by hand through `WithRhizoid`, with options set in
+    /// code (credentials, default headers, a DNS resolver), signs its
+    /// requests, and its client applies those options.
+    #[cfg(feature = "aws")]
+    #[test]
+    fn s3_stores_built_by_hand_are_signed() {
+        use crate::WithRhizoid as _;
+        let (base, server) = one_head();
+        let port = base.rsplit(':').next().expect("port");
+        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-run", http::HeaderValue::from_static("2026"));
+        let options = object_store::ClientOptions::new()
+            .with_allow_http(true)
+            .with_default_headers(headers)
+            .with_dns_resolver(Arc::new(Loopback));
+        let store = object_store::aws::AmazonS3Builder::new()
+            .with_bucket_name("bucket")
+            .with_region("eu-west-3")
+            .with_access_key_id("AKIAIOSFODNN7EXAMPLE")
+            .with_secret_access_key(secret)
+            // A name only the resolver knows.
+            .with_endpoint(format!("http://store.test:{port}"))
+            .with_client_options(options)
+            .with_rhizoid()
+            .build()
+            .expect("store");
+        let source = crate::ObjectStoreSource::new(Arc::new(store), "run.root").expect("head");
+        assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
+        let request = server.join().expect("server");
+        assert_eq!(
+            (request.method.as_str(), request.target.as_str()),
+            ("HEAD", "/bucket/run.root")
+        );
+        assert_eq!(request.header("host"), format!("store.test:{port}"));
+        assert_eq!(request.header("x-run"), "2026");
         assert_sigv4(&request, secret, "eu-west-3");
     }
 

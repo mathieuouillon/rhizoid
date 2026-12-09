@@ -57,16 +57,45 @@ so; `http://` endpoints are read, given `ALLOW_HTTP=true`.
 
 ## Stores you build
 
-`ObjectStoreSource::new` and `open` take any store. With only this crate's
-features, `object_store`'s S3, GCS, Azure and HTTP builders have no HTTP
-client, and the cloud ones no signing (rhizoid's are given by `from_url`
-only): their `build` is an error ("no built-in HTTP transport"). To build
-such stores yourself, turn on `object_store`'s own `aws`, `gcp`, `azure` or
-`http` feature in your Cargo.toml: that brings aws-lc-rs, C and assembly built
-with a C compiler. On x86_64 and aarch64, do not turn on its `reqwest` feature
-alone, as that error advises: its client would have no TLS provider, and
-reqwest, built there by rhizoid-io with `rustls-no-provider`, stops the
-program when it makes one.
+For what a URL cannot give (credentials, retries, client options set in
+code), build the store yourself and call `with_rhizoid` on its builder: it
+gets the same signing and HTTP client as `from_url`'s, with no C.
+
+```rust,no_run
+# #[cfg(feature = "aws")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use std::sync::Arc;
+
+use object_store::aws::AmazonS3Builder;
+use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+
+let store = AmazonS3Builder::new()
+    .with_bucket_name("runs")
+    .with_region("eu-west-3")
+    .with_access_key_id("AKIA…")
+    .with_secret_access_key("…")
+    .with_rhizoid()
+    .build()?;
+let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
+# Ok(())
+# }
+# #[cfg(not(feature = "aws"))]
+# fn main() {}
+```
+
+It works on `object_store`'s S3, GCS, Azure and HTTP builders, each with this
+crate's feature of the same name. Client options apply as for `from_url`,
+default headers and DNS resolvers set in code too. What the client cannot
+apply is an error that names it, never dropped: the options above, and root
+certificates added with `ClientOptions::with_root_certificate` (rhizoid's TLS
+trusts the operating system's roots: add the certificate there; on Linux,
+`SSL_CERT_FILE` can name the file of roots to trust instead).
+
+Without `with_rhizoid`, a builder has no HTTP client: its `build` is an error
+("no built-in HTTP transport"). Do not follow its advice to turn on
+`object_store`'s `reqwest` feature: on x86_64 and aarch64, reqwest, built by
+rhizoid-io with `rustls-no-provider`, would stop the program when the store
+makes its client.
 
 ## Writing
 
