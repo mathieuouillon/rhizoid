@@ -3,7 +3,13 @@
 //! `ServerDoCert`): it answers `kXGC_certreq` with its certificate, its
 //! signed Diffie-Hellman value and the client's tag signed, then checks
 //! the client's `kXGC_cert` as XRootD does (the proxy chain up to the
-//! authority, the signatures, the public key).
+//! authority, the signatures, the public key). When the client asks for
+//! it (`kOptsDlgPxy`), or offers to sign (`kOptsSigReq`) and the server is
+//! to ask (`-dlgpxy:request`), it sends `kXGS_pxyreq` with a certificate
+//! request, as `ServerDoCert` does, and checks the proxy that
+//! `kXGC_sigpxy` returns (as `ServerDoSigpxy`, more strictly: its issuer,
+//! subject, key, signature and `ProxyCertInfo`). A user's certificate and key, without a proxy
+//! (`kOptsCreatePxy` not set), are taken as XRootD 5.6 and later do.
 //!
 //! Its certificates serve dcap's GSI door too (`dcap_server.rs`), which is
 //! TLS with them; the XRootD messages are in `gsi_server/xrootd.rs`.
@@ -111,9 +117,22 @@ pub(crate) enum Fault {
     LongTag,
 }
 
+/// When the server asks for a delegated proxy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Delegation {
+    #[default]
+    Never,
+    /// As `-dlgpxy:request`: when the client offers to sign one.
+    Request,
+    /// Whatever the client offers, a certificate and key too, as no
+    /// XRootD server does.
+    Always,
+}
+
 /// The server's half: its certificate and key, the authority it trusts
-/// for clients, its version, crypto module and faults; and what it was
-/// sent: each message's step and bucket types, the main buffer's after.
+/// for clients, its version, crypto module, faults and delegation; and
+/// what it was sent: each message's step and bucket types, the main
+/// buffer's after, the client's options, the delegated proxies.
 #[derive(Debug)]
 pub(crate) struct GsiServer {
     cert_pem: String,
@@ -123,7 +142,12 @@ pub(crate) struct GsiServer {
     /// `ssl`, or `sslnopad` (secrets without their leading zeros).
     pub(crate) padded: bool,
     pub(crate) fault: Fault,
+    pub(crate) delegation: Mutex<Delegation>,
     pub(crate) received: Mutex<Vec<(i32, Vec<u32>)>>,
+    /// `kXRS_clnt_opts` of each login.
+    pub(crate) options: Mutex<Vec<i32>>,
+    /// The proxies delegated, in PEM.
+    pub(crate) delegated: Mutex<Vec<String>>,
 }
 
 impl GsiServer {
@@ -144,13 +168,15 @@ impl GsiServer {
     }
 }
 
-/// What the test's client is given: the authorities' directory and the
-/// proxy file; and the server's half.
+/// What the test's client is given: the authorities' directory, the
+/// proxy file, the user's certificate and key; and the server's half.
 #[derive(Debug)]
 pub(crate) struct Pki {
     pub(crate) dir: PathBuf,
     pub(crate) authorities: PathBuf,
     pub(crate) proxy: PathBuf,
+    pub(crate) user_cert: PathBuf,
+    pub(crate) user_key: PathBuf,
     /// The user's subject, as the server reports it.
     pub(crate) user: String,
     pub(crate) server: Arc<GsiServer>,
@@ -224,6 +250,11 @@ impl Pki {
         );
         info.set_criticality(true);
         proxy.custom_extensions = vec![info];
+        // As voms-proxy-init writes it; XRootD delegates no proxy without.
+        proxy.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyEncipherment,
+        ];
         if proxy_expired {
             proxy.not_after = rcgen::date_time_ymd(2020, 1, 1);
         }
@@ -239,6 +270,10 @@ impl Pki {
         );
         let proxy_path = dir.join("x509up");
         write_private(&proxy_path, file.as_bytes());
+        let user_cert_path = dir.join("usercert.pem");
+        std::fs::write(&user_cert_path, user_cert.pem()).expect("write user certificate");
+        let user_key_path = dir.join("userkey.pem");
+        write_private(&user_key_path, key_pem("user").as_bytes());
 
         let ca_key = rsa_key("ca").to_public_key();
         let server = GsiServer {
@@ -248,12 +283,17 @@ impl Pki {
             version,
             padded,
             fault,
+            delegation: Mutex::new(Delegation::Never),
             received: Mutex::new(Vec::new()),
+            options: Mutex::new(Vec::new()),
+            delegated: Mutex::new(Vec::new()),
         };
         Self {
             dir,
             authorities,
             proxy: proxy_path,
+            user_cert: user_cert_path,
+            user_key: user_key_path,
             // As x509-cert shows it (RFC 4514, last name first).
             user: "CN=Test User,O=rhizoid tests,C=CH".to_owned(),
             server: Arc::new(server),
@@ -374,4 +414,4 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) {
 #[cfg(feature = "xrootd-gsi")]
 mod xrootd;
 #[cfg(feature = "xrootd-gsi")]
-pub(crate) use xrootd::{State, cert, certreq};
+pub(crate) use xrootd::{Delegating, Login, Next, State, cert, certreq, sigpxy};
