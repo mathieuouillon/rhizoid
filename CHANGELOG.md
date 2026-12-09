@@ -179,8 +179,13 @@ All notable changes, per release.
   certificate is checked as XRootD's GSI login checks a server's, by the
   same code. `ReadOptions::dcap` gives `File::open_url` the options for
   `dcap://` and `gsidcap://`. TLS is rustls's, with graviola, as for
-  `xrootd-tls`. Tested against a test door written from
-  dCache's and libdcap's sources, not yet against a real dCache.
+  `xrootd-tls`. A user the site does not map (dCache's door says code 2
+  and `internalError : login failed` on the open) is `PermissionDenied`,
+  not `NotFound`. Tested against a test door written from dCache's and
+  libdcap's sources, and in the `dcache` CI job against dCache 12.1.1's
+  GSI dcap door (a test authority made there, gPlazma mapping the user):
+  the fixtures read as local copies, a missing file, a proxy of an
+  untrusted authority and an unmapped user refused.
 - **A codec's panic is an error, not a crash.** Compressing or decompressing a
   block runs the codec (zlib-rs, lzma-rust2, lz4_flex, structured-zstd, ruzstd)
   under `catch_unwind`; a panic in it is returned as `Decompress`, or as the new
@@ -309,9 +314,17 @@ All notable changes, per release.
   certificate and key are never delegated. Not supported: keys other
   than RSA (nor does XRootD's GSI take them), keys encrypted with a
   passphrase, servers older than GSI version 10400 (XRootD 4.6), Kerberos.
+  The server's Diffie-Hellman group must have 2048 bits or more, or 512
+  over TLS, which then protects the login (dCache's GSI uses a fixed
+  512-bit group). The digest named is the first of the server's that is
+  SHA-256 or SHA-1, as XRootD's client chooses (dCache offers `sha1:md5`;
+  nothing is computed with it). Any error answering the login that a new
+  attempt would not mend is a refused login, `PermissionDenied` (dCache
+  says its GSI's own code, 10026, where XRootD says `kXR_AuthFailed`).
   GSI does not protect the data: use `roots://`. Tested against a mock
-  server, an exchange recorded with XRootD 6.2.1, and against an XRootD
-  6.2.1 server; not yet against EOS or dCache.
+  server, an exchange recorded with XRootD 6.2.1, against an XRootD 6.2.1
+  server, and in the `dcache` CI job against dCache 12.1.1's xrootd door
+  over TLS; not yet against EOS.
 - **Signed XRootD requests** (`kXR_sigver`, feature `xrootd`): a server
   that requires them (`sec.level`) gets each request its level and
   overrides name signed as `XrdSecProtect` signs it: SHA-256 of the
@@ -456,11 +469,6 @@ All notable changes, per release.
   door's words, not after a timeout; a missing file (dCache's code 2, no
   errno) is `NotFound`. Tested against a test server written from the
   protocol, and in a CI job, `dcache`, against dCache 12.1.1.
-  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
-  and `dcache://` are refused, each saying what to use instead. The
-  command line reads `dcap://` too.
-  bounded, transient failures retried on a new session. Tested against a
-  test server written from the protocol, not yet against a real dCache.
   `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
   `dcache://` are refused, each saying what to use instead: Kerberos needs
   a GSSAPI client, of which there is no maintained one in pure Rust, and

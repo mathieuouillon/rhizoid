@@ -41,7 +41,7 @@ About three and a half minutes.
 
 | Job | What |
 |---|---|
-| `dcache` (its own workflow) | dCache 12.1.1 in its official image, with PostgreSQL: the test files put in through WebDAV and read back over `dcap://` (`tests/dcache/`). Also by hand, and on pull requests that change the dcap client or this setup |
+| `dcache` (its own workflow) | dCache 12.1.1 in its official image, with PostgreSQL and a test PKI made in the job: the test files put in through WebDAV and read back over `dcap://`, `gsidcap://` and `root://` logging in by GSI over TLS, refused logins (an untrusted authority, an unmapped user) checked (`tests/dcache/`). Also by hand, and on pull requests that change the dcap or XRootD clients or this setup |
 
 ## Supply chain
 

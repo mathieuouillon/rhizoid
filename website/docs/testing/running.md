@@ -27,6 +27,8 @@ mode, HTTP and XRootD against servers the tests start.
 | `RHIZOID_XROOTD_NETWORK` | `1` | reading a CMS Open Data file from `eospublic.cern.ch` |
 | `RHIZOID_XROOTD_SERVER` | a URL of a directory with the fixtures | a real XRootD server |
 | `RHIZOID_XROOTD_WRITABLE` | a URL of a directory that can be written | updates in place on a real XRootD server |
+| `RHIZOID_DCAP_URL`, `RHIZOID_DCAP_SHRINK` | a `dcap://` URL of a directory with the fixtures; a program that cuts a pool's copy short | a real dCache's anonymous dcap door (`tests/dcache/`) |
+| `RHIZOID_GSIDCAP_URL`, `RHIZOID_DCACHE_XROOTD_URL`, `RHIZOID_DCACHE_PKI` | `gsidcap://` and `root://` URLs of that directory; the directory `tests/dcache/pki.sh` made | a real dCache's GSI dcap and xrootd doors |
 | `RHIZOID_CORPUS_REPORT`, `RHIZOID_RNTUPLE_REPORT`, `RHIZOID_COVERAGE_REPORT` | a path | where reports go |
 | `RHIZOID_BLESS` | `1` | rewrites the WASM digests |
 | `RHIZOID_BENCH_DATA` | a directory | where the benchmark's files go |

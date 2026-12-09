@@ -44,14 +44,19 @@
 //! XRootD's crypto module does with RSA keys only), keys encrypted with a
 //! passphrase, forwarding the proxy's key itself (`kOptsFwdPxy`), and
 //! servers older than XRootD's protocol version 10400 (XRootD 4.6), whose
-//! Diffie-Hellman values are not signed. The server's certificate must
-//! have an RSA key, and its authorities must sign with RSA and SHA-2. GSI
+//! Diffie-Hellman values are not signed. A Diffie-Hellman group of fewer
+//! than 2048 bits is refused, except over TLS, which then protects the
+//! login: from 512 bits, dCache's (xrootd4j's GSI, in Java, uses a fixed
+//! 512-bit group). The server's certificate must have an RSA key, and its
+//! authorities must sign with RSA and SHA-2. GSI
 //! authenticates the login, not the data: without TLS or signed requests,
 //! the stream can be changed, or `gsi` stripped from the server's offer.
 //!
 //! Tested against `tests/support/gsi_server.rs` (written from
 //! `XrdSecProtocolgsi.cc`), and against an exchange recorded between
-//! XRootD 6.2.1's `xrdfs` and `xrootd` (`tests/data/gsi/xrootd-6.2.1`).
+//! XRootD 6.2.1's `xrdfs` and `xrootd` (`tests/data/gsi/xrootd-6.2.1`), and,
+//! in the CI job `dcache`, against dCache 12.1.1's xrootd door
+//! (`tests/dcache/README.md`).
 
 use std::fmt::{self, Write as _};
 use std::io;

@@ -29,24 +29,22 @@ second way to do something. What rhizoid supports today is in
    (passwords) are refused too and not planned: dCache has no door for
    the first, and libdcap's sends a password without checking the
    server. `gsidcap://` delegates no proxy, which a door that needs one
-   to reach other storage would want.
+   to reach other storage would want. dcap has no async source and no
+   fuzz target yet either.
 
 ## Reading: what is tested only against stand-ins
 
-3. **`gsidcap://` against a real dCache.** It is tested against a test
-   door written from libdcap's and dCache's sources only. The `dcache` CI
-   job (`tests/dcache/`) would need a test authority, a host certificate
-   for the door, a proxy and gPlazma's X.509 mapping in the container.
-   dcap has no async source and no fuzz target yet either.
-4. **GSI against EOS and dCache.** It is tested against a mock server, an
+3. **GSI against EOS.** It is tested against a mock server, an
    exchange recorded with XRootD 6.2.1, and by hand against an XRootD
    6.2.1 server (signed requests, delegation, a certificate and key:
    `tests/data/gsi/xrootd-6.2.1/signed.sh`). A CI job with a real
    `xrootd` and a test authority would keep that last check running.
+   Against dCache's xrootd door (its own GSI, over TLS) the `dcache` CI
+   job tests it (`tests/dcache/`).
 
 ## Reading: classes the file does not describe
 
-5. **Decoders for the classes of the test corpus that do not read.**
+4. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
