@@ -1,0 +1,63 @@
+# GSI against a real XRootD: Homebrew's newest xrootd, gsi only, at each
+# `sec.level` (signed requests), with proxy delegation and with a login by
+# certificate and key, by crates/rhizoid-io/tests/data/gsi/xrootd-6.2.1/
+# signed.sh (`a_real_gsi_server_serves_every_fixture` in
+# crates/rhizoid-io/tests/xrootd.rs). EOS takes GSI logins through this
+# same plugin.
+# Weekly, by hand, and on pull requests that change the client or this
+# setup.
+name: xrootd-gsi
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/xrootd-gsi.yml
+      - Cargo.toml
+      - Cargo.lock
+      - crates/rhizoid-io/Cargo.toml
+      - crates/rhizoid-io/src/io/xrootd*
+      - crates/rhizoid-io/src/io/xrootd*/**
+      - crates/rhizoid-io/src/io/x509*
+      - crates/rhizoid-io/src/io/tls.rs
+      - crates/rhizoid-io/tests/xrootd.rs
+      - crates/rhizoid-io/tests/data/gsi/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xrootd-gsi-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gsi:
+    # The script was written for a Mac with Homebrew's xrootd.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install XRootD
+        # The runner's Homebrew does not update itself: without `brew
+        # update` it installs the XRootD of the image's date.
+        run: |
+          brew update
+          brew install xrootd openssl@3
+          brew list --versions xrootd openssl@3
+          # The proxy's extension is printed with OpenSSL 3, not LibreSSL.
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          echo "XROOTD_BIN=$(brew --prefix xrootd)/bin" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the test
+        run: cargo test -p rhizoid-io --all-features --test xrootd --no-run
+      # Fails if the test did not run, if a server did not require its
+      # signing level, refused a signature or holds no delegated proxy;
+      # prints the servers' logs then.
+      - name: Log in to a gsi-only xrootd
+        run: crates/rhizoid-io/tests/data/gsi/xrootd-6.2.1/signed.sh

@@ -1757,12 +1757,15 @@ fn a_real_server_serves_every_fixture() {
 /// asks; with `RHIZOID_GSI_CERT` and `RHIZOID_GSI_KEY` the login is by that
 /// certificate and key instead; with `RHIZOID_GSI_WRITABLE` naming a
 /// directory of it, a file is written there and read back.
-/// `tests/data/gsi/xrootd-6.2.1/signed.sh` runs it against XRootD 6.2.1
-/// requiring signed requests.
+/// `tests/data/gsi/xrootd-6.2.1/signed.sh` runs it against XRootD 6.2.1 or
+/// newer requiring signed requests (the weekly `xrootd-gsi` job). Unset, it
+/// says so and passes.
 #[cfg(feature = "xrootd-gsi")]
 #[test]
+#[expect(clippy::print_stderr, reason = "says what is skipped")]
 fn a_real_gsi_server_serves_every_fixture() {
     let Some(base) = std::env::var("RHIZOID_GSI_SERVER").ok() else {
+        eprintln!("RHIZOID_GSI_SERVER is not set: no real gsi server to log in to");
         return;
     };
     let base = base.trim_end_matches('/');

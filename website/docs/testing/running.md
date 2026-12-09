@@ -27,6 +27,10 @@ mode, HTTP and XRootD against servers the tests start.
 | `RHIZOID_XROOTD_NETWORK` | `1` | reading a CMS Open Data file from `eospublic.cern.ch` |
 | `RHIZOID_XROOTD_SERVER` | a URL of a directory with the fixtures | a real XRootD server |
 | `RHIZOID_XROOTD_WRITABLE` | a URL of a directory that can be written | updates in place on a real XRootD server |
+| `RHIZOID_GSI_SERVER` | a URL of a directory with the fixtures | a real gsi-only XRootD server (`tests/data/gsi/xrootd-6.2.1/signed.sh` sets these four) |
+| `RHIZOID_GSI_WRITABLE` | a URL of a directory that can be written | a file written there by GSI and read back |
+| `RHIZOID_GSI_DELEGATE` | `1` | the proxy delegated to the server |
+| `RHIZOID_GSI_CERT`, `RHIZOID_GSI_KEY` | a certificate and its key | the login by them instead of the proxy |
 | `RHIZOID_CORPUS_REPORT`, `RHIZOID_RNTUPLE_REPORT`, `RHIZOID_COVERAGE_REPORT` | a path | where reports go |
 | `RHIZOID_BLESS` | `1` | rewrites the WASM digests |
 | `RHIZOID_BENCH_DATA` | a directory | where the benchmark's files go |
