@@ -32,7 +32,7 @@ rhizoid, uproot and ROOT on the same files, on one machine, one after the other.
 | write 100 k events, tree, LZ4 | 6.7 ms | 6.3 ms | 41.4 ms | **0.9×** | 6.2× |
 
 29 November 2026, commit `9fc7a83`, between 1.4 and 1.5. rhizoid has become faster
-[since](#after-150), so these are its worst ratios, and not those of the latest commit. rhizoid built with Rust 1.100, ROOT 6.42.00, uproot 5.7.8 on
+[since](#160-against-150), so these are its worst ratios, and not those of the latest commit. rhizoid built with Rust 1.100, ROOT 6.42.00, uproot 5.7.8 on
 Python 3.12.3. AMD Ryzen 5 2600 (6 cores), Ubuntu 24.04 under WSL 2, files in the page cache. A
 jagged array here is 0 to 8 floats; a million of them hold 4 million.
 
@@ -40,10 +40,10 @@ jagged array here is 0 to 8 floats; a million of them hold 4 million.
 
 - **The data is synthetic.** The floats count up by 0.5 and do not compress: both tree files store that
   branch as it is, so the *floats, tree* rows measure copying and byte-swapping, and say nothing about
-  zlib or LZ4. The jagged branch does compress (20 MB to 3.8 MB) and is the fairer test.
+  zlib or LZ4. The jagged branch does compress (20 MB to 3.8 MB) and is the test where the codec matters.
 - **ROOT is read entry by entry** with `TTreeReader`, its ordinary interface. `RDataFrame` and implicit
   multithreading use more cores than the one everyone has here.
-- **uproot's time includes building an awkward array**, its natural output. The times are uproot's best of
+- **uproot's time includes building an awkward array**, its default output. The times are uproot's best of
   five and rhizoid's mean.
 - **uproot writes LZ4 trees faster**, narrowly. It receives whole columns and writes them in one piece;
   rhizoid is filled row by row.
@@ -84,6 +84,11 @@ byte-split: the file is 0.4 MB where the trees are 12.
 | **zlib-rs, level 2** (rhizoid's default) | **2.22** | **87 MB/s** | **476 MB/s** |
 | C zlib, level 1 (ROOT's default) | 2.16 | 59 MB/s | 223 MB/s |
 
+After 1.6.0, Zstandard is written by structured-zstd, in Rust. On the baskets and pages
+of the test corpus (210 MB uncompressed), its output is within 0.2 % of the size of the C
+library's at every level; rhizoid's own match finder, used before, made it 14 to 17 %
+larger.
+
 ## Memory
 
 Reading a jagged branch of a million entries, from a tree ROOT wrote with its own 32 kB baskets:
@@ -105,11 +110,13 @@ Reading 100 entries out of a million from a jagged branch, zlib:
 
 The price is a file 1 to 2 % larger with zlib, LZ4 and Zstandard, and 13 to 29 % with LZMA.
 
-## After 1.5.0
+## 1.6.0 against 1.5.0
 
-The commits after 1.5.0, not released yet, against it: run in turn, three times each.
+The commits of 1.6.0, before its release, against 1.5.0: run in turn, three times each,
+on 1 December 2026 at commit `66bdd49`, on an Apple M4 Pro (macOS, files in the page
+cache), as the next table.
 
-| Benchmark | 1.5.0 | after | Time |
+| Benchmark | 1.5.0 | 1.6.0 | Time |
 |---|---:|---:|---:|
 | `open/*` | 10.5 µs | 10.5 µs | same |
 | `read/f32/tree_zlib` | 0.261 ms | **0.205 ms** | −22 % |
@@ -141,7 +148,7 @@ compresses poorly, against the commit before the last of these changes:
 | opening a tree | 0.13 ms | **0.11 ms** | −16 % |
 | reading trees compressed with zlib | | | within 3 % |
 
-Where a codec does the work, as in the last line, there is little left to gain.
+Where a codec does the work, as in the last line, the time changed by under 3 %.
 1 December 2026, commit `66bdd49`. Apple M4 Pro, macOS, files in the page cache.
 
 ## 1.5.0 against 1.4.1
@@ -172,8 +179,11 @@ Opening a file and reading a tree did not change: within −4 and +3 %.
 | zlib level 2 by default | ratio 2.22 instead of 1.70, on ROOT's Event data | 1.2.0 |
 | RNTuple pages put together from all their byte planes at once, vectorised | 45 to 59 % less time reading floats | 1.5.0 |
 | RNTuple offsets decoded page by page | about 15 % less time on jagged fields | 1.2.1 |
-| byte planes of RNTuple pages made with vector instructions | 40 to 50 % less time writing | after 1.5.0 |
-| RNTuple pages decoded in one pass, and taken whole; their offsets checked together | 23 to 39 % less time reading | after 1.5.0 |
-| the page a batch ends in is kept | 10 times faster batches of an RNTuple | after 1.5.0 |
-| baskets that are not compressed are read in place | 20 to 60 % less time | after 1.5.0 |
-| a directory's names in a set | `put` in constant time | after 1.5.0 |
+| byte planes of RNTuple pages made with vector instructions | 40 to 50 % less time writing | 1.6.0 |
+| RNTuple pages decoded in one pass, and taken whole; their offsets checked together | 23 to 39 % less time reading | 1.6.0 |
+| the page a batch ends in is kept | 10 times faster batches of an RNTuple | 1.6.0 |
+| baskets that are not compressed are read in place | 20 to 60 % less time | 1.6.0 |
+| a directory's names in a set | `put` in constant time | 1.6.0 |
+| zlib pages of RNTuples inflated in one call, without zlib's Adler-32 when the page's checksum vouches for it; 8-byte columns put together from two halves of four | about 20 % less time reading compressed RNTuple columns | after 1.6.0 |
+| with `rayon`, baskets and pages decompressed and decoded on its pool, a few per thread at a time, and baskets compressed so | jagged tree columns read in a third of the time with zlib, three quarters with LZ4; RNTuple columns in about half; trees written with zlib in under half | after 1.6.0 |
+| objects of a class share its name and its members' names | a member-wise collection of 94 MB peaks at 1.7 GB of memory, where it took 4.7 GB | after 1.6.0 |
