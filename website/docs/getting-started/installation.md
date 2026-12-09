@@ -10,7 +10,7 @@ rhizoid is not on crates.io yet. Depend on a tag of the repository:
 
 ```toml title="Cargo.toml"
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.6.0" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.7.0" }
 ```
 
 It needs **Rust 1.92** or later, and nothing else: no ROOT, no C or C++
@@ -46,7 +46,7 @@ with a client of yours, made with reqwest's `rustls` feature and given to
 ```toml title="Cargo.toml"
 [dependencies.rhizoid-io]
 git = "https://github.com/mathieuouillon/rhizoid"
-tag = "v1.6.0"
+tag = "v1.7.0"
 features = ["http", "xrootd", "rayon"]
 ```
 
@@ -58,7 +58,7 @@ would make a file unreadable.
 ```toml title="Cargo.toml"
 [dependencies]
 # Files in S3, GCS and Azure.
-rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.6.0", features = ["aws"] }
+rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.7.0", features = ["aws"] }
 ```
 
 Keep every rhizoid crate on the same tag. `rhizoid-object-store` exposes the
@@ -73,7 +73,7 @@ Stores you build yourself get the same with `with_rhizoid`; see
 ## The command
 
 ```bash
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.7.0 rhizoid-cli
 rhizoid --help
 ```
 
