@@ -1,9 +1,7 @@
-//! `ObjectStoreSource` reads every fixture like a local file, through the
-//! local and HTTP backends; a replaced object is refused.
-
-#[cfg(feature = "http")]
-#[path = "../../rhizoid-io/tests/support/mod.rs"]
-mod support;
+//! `ObjectStoreSource` reads every fixture like a local file; a replaced
+//! object is refused. (The stores of `from_url` that use the network are
+//! tested in the crate, where their options can be given without the
+//! environment.)
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -186,56 +184,6 @@ fn a_replaced_object_is_refused() {
     );
 }
 
-#[cfg(feature = "http")]
-#[test]
-fn http_store_reads_like_a_local_file() {
-    use object_store::http::HttpBuilder;
-    let server = support::server::Server::start(
-        FIXTURES
-            .iter()
-            .map(|n| {
-                (
-                    (*n).to_owned(),
-                    std::fs::read(data_dir().join(n)).expect("fixture"),
-                )
-            })
-            .collect(),
-    );
-    let base = server.url("");
-    // object_store refuses plain HTTP unless asked; the test server is local.
-    let options = object_store::ClientOptions::new().with_allow_http(true);
-    let store = Arc::new(
-        HttpBuilder::new()
-            .with_url(base)
-            .with_client_options(options)
-            .build()
-            .expect("store"),
-    );
-    // Another store for async reads: a store pools connections on the
-    // runtime that opened them (see the crate docs).
-    let async_store = Arc::new(
-        HttpBuilder::new()
-            .with_url(server.url(""))
-            .with_client_options(object_store::ClientOptions::new().with_allow_http(true))
-            .build()
-            .expect("store"),
-    );
-    let rt = runtime();
-    for name in FIXTURES {
-        let local = fingerprint(&File::open(data_dir().join(name)).expect("local"));
-        let remote = open(ObjectStoreSource::open(store.clone(), name).expect("source"));
-        assert_eq!(fingerprint(&remote), local, "{name}");
-        let got = rt.block_on(async {
-            let source = ObjectStoreSource::open_async(async_store.clone(), name)
-                .await
-                .expect("source");
-            let file = File::open_async(source).await.expect("open");
-            fingerprint_async(&file).await
-        });
-        assert_eq!(got, local, "{name}, async");
-    }
-}
-
 /// A file written to a store is uploaded when it is finished, whole: a
 /// tree and objects read back, and a file not finished leaves nothing.
 #[test]
@@ -378,4 +326,26 @@ fn files_are_written_from_async_code() {
     });
     assert_eq!(title, "from a task");
     assert_eq!(runs, (0..300).collect::<Vec<_>>());
+}
+
+/// A store built by hand, with only this crate's features, has no HTTP
+/// client of `object_store`'s (whose TLS would be C): its `build` says so,
+/// and `from_url` is the way to it.
+#[cfg(feature = "aws")]
+#[test]
+fn stores_built_by_hand_have_no_client() {
+    let e = object_store::aws::AmazonS3Builder::new()
+        .with_bucket_name("bucket")
+        .with_region("eu-west-3")
+        .with_access_key_id("AKIAIOSFODNN7EXAMPLE")
+        .with_secret_access_key("secret")
+        .build()
+        .expect_err("no client");
+    // object_store's own advice, to turn on its `reqwest` feature, would
+    // stop the program: the crate's documentation says why.
+    assert_eq!(
+        e.to_string(),
+        "Operation not supported: no built-in HTTP transport: enable the `reqwest` feature or \
+         supply a custom HttpConnector via `.with_http_connector(...)`"
+    );
 }

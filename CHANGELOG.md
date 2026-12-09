@@ -6,7 +6,7 @@ All notable changes, per release.
 
 ### Breaking
 
-- **TLS is graviola's: only `rhizoid-object-store` builds C cryptography.**
+- **TLS is graviola's: no rhizoid crate builds C cryptography.**
   rustls's aws-lc-rs provider (C and assembly) is replaced by graviola's
   (`rustls-graviola`: Rust and formally verified assembly that rustc
   builds) for every TLS connection: `https://`, `roots://` and
@@ -29,8 +29,29 @@ All notable changes, per release.
   (by rhizoid's builders below, `tls_backend_preconfigured`, or a provider
   installed as the process's default) stops the program. `TlsConfig::new`
   takes a configuration built with a provider of yours.
-  `rhizoid-object-store`'s `aws`, `gcp`, `azure` and `http` features keep
-  `object_store`'s aws-lc-rs: its README and ROADMAP.md say why.
+  `rhizoid-object-store` too, below.
+- **`rhizoid-object-store` is Rust alone, with every feature.** Its `aws`,
+  `gcp`, `azure` and `http` features turn on `object_store`'s `aws-base`,
+  `gcp-base`, `azure-base` and `http-base`, not `aws`, `gcp`, `azure` and
+  `http`, which brought aws-lc-rs (C and assembly, built with a C compiler).
+  `ObjectStoreSource::from_url` makes each store itself, for the URLs
+  `object_store::parse_url_opts` recognises and with the same options from
+  the environment, and gives it a signing provider (SHA-256, HMAC-SHA256,
+  and RS256 for Google's service accounts, PKCS#8 or PKCS#1 keys: RustCrypto)
+  and rhizoid-io's HTTP client (graviola's TLS, the operating system's
+  trusted roots, rhizoid's user agent unless `user_agent` is set), set up
+  from the store's options as `object_store`'s own. Options it cannot honour
+  are an `InvalidInput` error that names them: `allow_invalid_certificates`,
+  `disable_system_certificates`, `http2_only`, and `proxy_ca_certificate`
+  with a proxy. A URL of a store whose feature is off is an `Unsupported`
+  error that names the feature; errors show URLs without their query or
+  password. The features now build on processors other than x86_64 and
+  aarch64 too; there, these stores refuse `https://` with an error that
+  says so, not retried. A store built by hand with only this crate's
+  features has no HTTP client (its `build` is an error) unless your
+  Cargo.toml turns on `object_store`'s `aws`, `gcp`, `azure` or `http`,
+  which brings aws-lc-rs back; its `reqwest` alone would stop the program on
+  x86_64 and aarch64 (the crate's README says why).
 - **HTTP clients of yours start from rhizoid's builders.**
   `HttpPool::client_builder()` (for `HttpPool::with_client`) and
   `AsyncHttpSource::client_builder()` (for `AsyncHttpSource::with`), which
@@ -544,6 +565,8 @@ All notable changes, per release.
 
 Reading:
 
+- `rhizoid-object-store`'s `from_url` passes over environment variables
+  whose name or value is not Unicode, where it stopped the program.
 - Of two keys of one name and cycle, `get` reads the first in the key
   list, as ROOT does; it read the last. A name without a cycle is still
   its highest cycle, wherever it is in the list.

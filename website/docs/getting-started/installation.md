@@ -63,9 +63,13 @@ rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag 
 
 Keep every rhizoid crate on the same tag. `rhizoid-object-store` exposes the
 types of `object_store` 0.14, so its own version number follows that crate.
-Its `aws`, `gcp`, `azure` and `http` features turn on `object_store`'s, which
-bring aws-lc-rs, C and assembly built by Cargo (it needs a C compiler): the one
-rhizoid crate that is not all Rust.
+Its `aws`, `gcp`, `azure` and `http` features are all Rust, as every rhizoid
+crate is: they turn on `object_store`'s `*-base` features, without the aws-lc-rs
+(C) of its `aws`, `gcp`, `azure` and `http`, and the stores
+`ObjectStoreSource::from_url` opens sign with RustCrypto and use rhizoid's TLS.
+Turning on `object_store`'s own `aws` (or `gcp`, `azure`, `http`) in your
+Cargo.toml, for stores you build yourself, brings aws-lc-rs back; see
+[object stores](../guides/object-stores.md#stores-you-build).
 
 ## The command
 

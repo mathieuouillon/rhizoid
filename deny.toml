@@ -6,7 +6,13 @@ all-features = true
 
 [advisories]
 # Every advisory in the RustSec database fails the check, unless listed.
-ignore = []
+ignore = [
+    # humantime is unmaintained because chrono, which it wraps, is; no
+    # security flaw is reported and no safe upgrade exists. object_store
+    # 0.14 depends on it to read and print durations. Remove this entry
+    # when object_store drops it.
+    { id = "RUSTSEC-2026-0542", reason = "humantime, through object_store: unmaintained, no flaw reported, no alternative" },
+]
 
 [licenses]
 # Permissive licences only (the workspace is MIT).

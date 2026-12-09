@@ -58,38 +58,6 @@ second way to do something. What rhizoid supports today is in
      `Streamer` writes something else) in `uproot-issue-607.root`: MGDO's
      source is in a private repository (github.com/mppmu/MGDO).
 
-## Dependencies
-
-6. **`rhizoid-object-store` without C.** No other rhizoid crate builds
-   C (TLS is graviola's); this one does, because `object_store` 0.14's
-   `aws`, `gcp`, `azure` and `http` features each turn on `aws-lc-rs`
-   (C), to sign requests (SHA-256, HMAC, RSA for Google's service
-   accounts), and reqwest's `rustls` feature, whose provider is
-   aws-lc-rs. Its `*-base` features leave both out; then, without a fork,
-   rhizoid would have to write:
-   - a signing `CryptoProvider` (SHA-256, HMAC-SHA256, RS256 from a PEM
-     key), given to each S3, GCS and Azure builder with
-     `with_crypto_provider` (the HTTP store signs nothing);
-   - an `HttpConnector`: an `HttpService` over a reqwest client with
-     graviola. `object_store`'s own (its `reqwest` feature) makes the
-     client from `ClientOptions` with reqwest's default provider, which
-     stops the program when none is installed for the whole process
-     (installing graviola's there is hidden global state, which STYLE.md
-     rules out). A connector of rhizoid's gets the `ClientOptions` and
-     can read most of them (by `get_config_value`, `get_default_headers`,
-     `dns_resolver`), but not the root certificates added with
-     `with_root_certificate`, which it would drop silently;
-   - the builders behind `ObjectStoreSource::from_url`, made for each
-     scheme by rhizoid, since `object_store::parse_url_opts` takes
-     neither a provider nor a connector.
-
-   Stores that users build themselves need `object_store`'s `aws`, `gcp`
-   or `azure` in their own Cargo.toml, which brings aws-lc-rs anyway.
-   Either `object_store` gets features that leave the provider and the
-   root certificates to the caller, or rhizoid writes the provider, the
-   connector and the builders (new cryptographic code to maintain: the
-   user's decision).
-
 ## Not planned
 
 - ROOT 3 and 4 split `TClonesArray`s (`TBranchClones`).
