@@ -28,7 +28,11 @@ runs:
         sudo apt-get install -y -qq --no-install-recommends libtbb-dev libvdt-dev libgif-dev \
           libxpm-dev libxft-dev libxext-dev nlohmann-json3-dev libgsl-dev libxxhash-dev
         if [ ! -x root/bin/root ]; then
-          curl -sSfL --retry 3 "https://root.cern/download/root_v$VERSION.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz" | tar -xz
+          # To a file, so that a transfer cut short is resumed (it happens).
+          curl -sSfL --retry 5 --retry-all-errors -C - -o root.tar.gz \
+            "https://root.cern/download/root_v$VERSION.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz"
+          tar -xzf root.tar.gz
+          rm root.tar.gz
         fi
         echo "Root.Stacktrace: no" >> ~/.rootrc
         # What thisroot.sh sets, for the steps after this one; not PYTHONPATH,
