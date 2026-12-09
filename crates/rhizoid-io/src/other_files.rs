@@ -586,6 +586,33 @@ pub(crate) fn percent_decoded(path: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A file replaced at its path after it was opened is not the one the
+    /// path names: the same path, another inode.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_after_it_was_opened_is_refused() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-unchanged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let real = std::fs::canonicalize(&dir).expect("real").join("x.root");
+        std::fs::write(&real, b"first").expect("write");
+        let opened = std::fs::File::open(&real).expect("open");
+        assert!(unchanged(&opened, &real).is_ok());
+        let other = real.with_extension("new");
+        std::fs::write(&other, b"second").expect("write");
+        std::fs::rename(&other, &real).expect("replace");
+        let e = unchanged(&opened, &real).expect_err("replaced");
+        std::fs::remove_dir_all(&dir).expect("clean");
+        assert_eq!(e.kind(), crate::core::error::ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "`{}` changed while it was opened: rhizoid reads only a file that stays where \
+                 it was checked",
+                real.display()
+            )
+        );
+    }
+
     /// `.` and `..` are resolved as written, `..` not above the root.
     #[test]
     fn paths_resolve_their_dots() {
