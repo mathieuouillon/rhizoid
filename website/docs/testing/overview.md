@@ -63,4 +63,6 @@ another program, never from a previous run of the same code. The exception is th
 digests, which compare two builds of one code on purpose.
 
 **What is skipped says so.** Tests that need ROOT, uproot or the corpus return early
-without them, and the full check prints what it skipped.
+without them, and the full check prints what it skipped. With `RHIZOID_CORPUS_REQUIRED`,
+as CI sets it where it fetched the corpus, the corpus tests fail instead (see
+[Running](running.md)).

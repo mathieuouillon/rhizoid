@@ -12,6 +12,8 @@ use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{Directory, DynObject, ErrorKind, File, FileWriter, Root, UpdateOptions, Value};
 
+#[path = "support/corpus.rs"]
+mod corpus;
 mod support;
 
 fn data(name: &str) -> PathBuf {
@@ -1080,15 +1082,12 @@ fn root_reads_extended_trees_and_new_classes() {
 
 /// A tree of ROOT 3's layout (`TTree` version 5, counts in doubles), as
 /// Geant4's g4tools writes it (scikit-hep-testdata's
-/// `uproot-issue-250.root`, in `RHIZOID_CORPUS`, else skipped), is read,
-/// and neither extended nor added to: update mode refuses it.
+/// `uproot-issue-250.root`, in `RHIZOID_CORPUS`, else skipped, unless `RHIZOID_CORPUS_REQUIRED` is set),
+/// is read, and neither extended nor added to: update mode refuses it.
 #[test]
 fn trees_of_root_3_are_not_extended() {
     use rhizoid_io::columnar::{FieldType, Scalar};
-    let Some(source) = std::env::var_os("RHIZOID_CORPUS")
-        .map(|d| Path::new(&d).join("uproot-issue-250.root"))
-        .filter(|p| p.exists())
-    else {
+    let Some(source) = corpus::file("uproot-issue-250.root", &[]) else {
         return;
     };
     let path = std::env::temp_dir().join(format!("rhizoid-root3-{}.root", std::process::id()));

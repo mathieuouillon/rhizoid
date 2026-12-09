@@ -5,6 +5,8 @@
 
 #![cfg(feature = "http")]
 
+#[path = "support/corpus.rs"]
+mod corpus;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -263,26 +265,23 @@ fn coalescing_stays_within_the_over_read_bound() {
 /// The corpus, read over HTTP, matches the local files.
 #[test]
 fn corpus_over_http() {
-    let Ok(dir) = std::env::var("RHIZOID_CORPUS") else {
+    let Some(paths) = corpus::root_files() else {
         return;
     };
-    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
-        .expect("dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "root"))
+    let files: Vec<(String, Vec<u8>)> = paths
+        .iter()
         .map(|p| {
             let name = p
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            (name, std::fs::read(&p).expect("read"))
+            (name, std::fs::read(p).expect("read"))
         })
         .collect();
-    files.sort();
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
     let server = Server::start(files);
-    for name in names {
-        let local = fingerprint(&File::open(Path::new(&dir).join(&name)).expect("local"), 50);
+    for (name, path) in names.into_iter().zip(&paths) {
+        let local = fingerprint(&File::open(path).expect("local"), 50);
         let remote = fingerprint(
             &open(HttpSource::open(server.url(&name)).expect("http")),
             50,

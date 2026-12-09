@@ -17,6 +17,9 @@ use rhizoid_io::io::{Coalesce, Counted, Inline};
 use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::{AsyncFile, Compression, File, Root, Value, WriteOptions};
 
+#[path = "support/corpus.rs"]
+mod corpus;
+
 const FIXTURES: [&str; 4] = [
     "uproot_trees.root",
     "uproot_hists.root",
@@ -33,15 +36,7 @@ fn data(name: &str) -> PathBuf {
 /// Every fixture, then every corpus file when `RHIZOID_CORPUS` is set.
 fn files() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = FIXTURES.iter().map(|n| data(n)).collect();
-    if let Ok(dir) = std::env::var("RHIZOID_CORPUS") {
-        let mut more: Vec<PathBuf> = std::fs::read_dir(dir)
-            .expect("corpus dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "root"))
-            .collect();
-        more.sort();
-        out.extend(more);
-    }
+    out.extend(corpus::root_files().unwrap_or_default());
     out
 }
 

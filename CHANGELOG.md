@@ -25,6 +25,30 @@ All notable changes, per release.
   tests. Every job has a time limit, and third-party actions are pinned to
   commits.
 
+### Performance
+
+- Tree branches read as values (`column::<Value>`) take the time they took
+  in 1.6.0 again. 1.7.0 made an allocation for every entry and went over
+  every value twice, numbers included, to give objects their file's
+  descriptions. The `read/value_f32/tree_lz4` and
+  `read/value_jagged_f32/tree_lz4` benchmarks (a million entries), on an
+  Apple M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms in 1.7.0, 1.83 ms in
+  1.6.0), lists of floats 20.9 ms (35.6 ms in 1.7.0, 21.4 ms in 1.6.0).
+### Added
+
+- **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client
+  what a door and a pool may send: the door's answers to `hello` and
+  `open`, its GSI token lines, and the pool's replies and data blocks to
+  single and vector reads. Its findings are replayed by
+  `tests/fuzz_regressions.rs` with the `dcap` feature.
+- **Project:** with `RHIZOID_CORPUS_REQUIRED` set, no corpus test passes
+  without comparing anything. Every test that reads `RHIZOID_CORPUS` (or
+  `RHIZOID_CORPUS_LIST`) fails when the corpus, the oracle's Python or a
+  file it reads is not there, instead of skipping; `corpus_matches_uproot`
+  and `rntuples_match_uproot` also fail when they compared no file, or when
+  the network failed for more than a quarter of the files
+  (`tests/support/corpus.rs`). It was only `custom_streamers` and
+  `geometry`; the others passed with nothing compared.
 
 ## 1.7.0 — 2026-12-09
 
