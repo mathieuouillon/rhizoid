@@ -194,8 +194,9 @@ impl Tree {
         };
         if values {
             let budget = budget_of(self.file.read_budget());
-            // Numbers and strings hold no object: their values are not gone
-            // over again (that took 40% of reading floats as values).
+            // Columns of numbers and strings hold no object, so their values
+            // are not gone over again: that pass took 40% of the time of
+            // reading floats as values (Apple M4 Pro, 2026-12-09).
             let plain = matches!(
                 column,
                 Column::Values(_)

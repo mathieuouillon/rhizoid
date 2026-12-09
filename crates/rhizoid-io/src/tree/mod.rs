@@ -3182,10 +3182,10 @@ fn decoded(
 /// them: they are written with them again, the objects in them included,
 /// even to a file that has no description of their classes.
 ///
-/// It runs on every entry read as values, numbers included: only lists in
-/// lists are kept to come back to, so that a number or a list of numbers
-/// costs no allocation (one an entry made reading floats as values nine
-/// times slower).
+/// It runs on every entry read as values, numbers included, so a number or
+/// a list of numbers must cost no allocation: only lists inside lists are
+/// kept to come back to. An allocation for each entry made reading floats
+/// as values 8.6 times slower (Apple M4 Pro, 2026-12-09).
 pub(super) fn keep_source(value: &mut Value, set: &Arc<StreamerSet>) {
     let items = match value {
         Value::Object(o) => return o.set_source(Arc::clone(set)),

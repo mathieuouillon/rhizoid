@@ -180,23 +180,33 @@ const LONG_HISTOGRAMS: [&str; 3] = ["TH1L", "TH2L", "TH3L"];
 
 /// Whether this ROOT computes Fourier transforms (`TVirtualFFT`, built
 /// with FFTW), which a convolution (`CONV`, `TF1Convolution`) evaluates
-/// with: the image of ROOT 6.30 the nightly runs has no FFTW.
+/// with: ROOT 6.30's Docker image, which the nightly runs, is built without
+/// FFTW.
 fn has_fft(root: &str) -> bool {
     let out = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
         .arg(r#"Int_t n = 8; printf("ROOTFFT %d\n", TVirtualFFT::FFT(1, &n, "R2C ES K") != 0);"#)
         .output()
         .expect("run root");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix("ROOTFFT "))
-        .expect("whether ROOT has a Fourier transform")
-        .trim()
-        == "1"
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let answer = stdout.lines().find_map(|l| l.strip_prefix("ROOTFFT "));
+    let Some(answer) = answer else {
+        panic!(
+            "ROOT did not say whether it has a Fourier transform: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    answer.trim() == "1"
 }
 
-/// What ROOT without a Fourier transform says evaluating a convolution.
-const NO_FFT: &str = "Error in <TVirtualFFT::FFT>: handler not found";
+/// What ROOT without a Fourier transform says evaluating a convolution
+/// (`TF1Convolution::MakeFFTConv`, 6.30 to 6.42), before it falls back to
+/// a numerical one.
+const NO_FFT: [&str; 2] = [
+    "Error in <TVirtualFFT::FFT>: handler not found",
+    "Warning in <TF1Convolution::MakeFFTConv>: Cannot use FFT, probably FFTW package is not \
+     available. Switch to numerical convolution",
+];
 
 fn text(s: &str) -> Fact {
     Fact::Text(s.to_owned())
@@ -777,18 +787,19 @@ fn root_reads_root_objects_we_rewrite() {
 }
 
 /// What `root_functions.C` prints: `(function, field)` → the rest.
-/// `allowed` is a complaint expected of this ROOT, and only that.
+/// `allowed` are lines this ROOT is expected to print; any other error or
+/// warning fails the test.
 fn root_functions(
     root: &str,
     file: &Path,
-    allowed: Option<&str>,
+    allowed: &[&str],
 ) -> BTreeMap<(String, String), String> {
     let out = run_root(root, "root_functions.C", file);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "ROOT failed: {stderr}");
     for line in stdout.lines().chain(stderr.lines()) {
-        if allowed.is_some_and(|allowed| line.trim() == allowed) {
+        if allowed.contains(&line.trim()) {
             continue;
         }
         assert!(
@@ -931,7 +942,7 @@ fn root_evaluates_functions_we_build() {
     })
     .expect("write");
 
-    let theirs = root_functions(&root, &path, None);
+    let theirs = root_functions(&root, &path, &[]);
     let get = |name: &str, field: &str| -> &str {
         theirs
             .get(&(name.to_owned(), field.to_owned()))
@@ -1043,13 +1054,13 @@ fn root_reads_functions_of_every_kind_as_its_own() {
     .expect("write");
     // Not the line naming the file, nor the convolutions ROOT cannot
     // evaluate, of which it complains.
-    let facts = |file: &Path, allowed| {
+    let facts = |file: &Path, allowed: &[&str]| {
         let mut facts = root_functions(&root, file, allowed);
         facts.retain(|(name, _), _| name != "Processing" && (fft || !convolutions.contains(name)));
         facts
     };
-    let want = facts(&fixture, (!fft).then_some(NO_FFT));
-    let got = facts(&path, None);
+    let want = facts(&fixture, if fft { &[] } else { &NO_FFT });
+    let got = facts(&path, &[]);
     assert_eq!(got.len(), want.len(), "{got:?}");
     let checked = if fft { 39 } else { 39 - convolutions.len() };
     assert_eq!(want.len(), checked * 10);

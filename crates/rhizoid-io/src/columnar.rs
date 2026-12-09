@@ -1243,6 +1243,21 @@ mod tests {
             (vec(vec(FieldType::Scalar(F32))), 2),
             (vec(vec(vec(FieldType::Scalar(F32)))), 3),
             (
+                FieldType::Map {
+                    key: boxed(FieldType::Scalar(I32)),
+                    value: boxed(vec(FieldType::Scalar(F32))),
+                    ordered: true,
+                },
+                1,
+            ),
+            (
+                FieldType::Set {
+                    item: boxed(vec(FieldType::Scalar(F32))),
+                    ordered: true,
+                },
+                2,
+            ),
+            (
                 FieldType::Optional(boxed(FieldType::Owned(boxed(vec(FieldType::Scalar(F32)))))),
                 3,
             ),

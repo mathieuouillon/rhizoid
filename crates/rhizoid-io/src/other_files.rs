@@ -596,12 +596,12 @@ mod tests {
         let real = std::fs::canonicalize(&dir).expect("real").join("x.root");
         std::fs::write(&real, b"first").expect("write");
         let opened = std::fs::File::open(&real).expect("open");
-        assert!(unchanged(&opened, &real).is_ok());
+        unchanged(&opened, &real).expect("the file as opened");
         let other = real.with_extension("new");
         std::fs::write(&other, b"second").expect("write");
         std::fs::rename(&other, &real).expect("replace");
         let e = unchanged(&opened, &real).expect_err("replaced");
-        std::fs::remove_dir_all(&dir).expect("clean");
+        std::fs::remove_dir_all(&dir).ok();
         assert_eq!(e.kind(), crate::core::error::ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),

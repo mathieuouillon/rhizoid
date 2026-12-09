@@ -2,6 +2,18 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Performance
+
+- Tree branches read as values (`column::<Value>`) take the time they took
+  in 1.6.0 again. 1.7.0 made an allocation for every entry and went over
+  every value twice, numbers included, to give objects their file's
+  descriptions. The `read/value_f32/tree_lz4` and
+  `read/value_jagged_f32/tree_lz4` benchmarks (a million entries), on an
+  Apple M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms in 1.7.0, 1.83 ms in
+  1.6.0), lists of floats 20.9 ms (35.6 ms in 1.7.0, 21.4 ms in 1.6.0).
+
 ## 1.7.0 — 2026-12-09
 
 No rhizoid crate builds C any more: TLS is graviola's, and
@@ -598,12 +610,6 @@ dropped, it writes nothing (see Breaking).
   third of the time with zlib (three quarters with LZ4), `RNTuple` columns
   in about half, and trees written with zlib in under half. Baskets stored
   uncompressed are read and written as before.
-- Tree branches read as values (`column::<Value>`) take the time they
-  took in 1.6.0 again: giving read objects their file's descriptions had
-  made an allocation for every entry and gone over every value a second
-  time, numbers included. The benchmark's million entries, on an Apple
-  M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms before the fix, 1.83 ms in
-  1.6.0), lists of floats 20.9 ms (35.6 ms before, 21.4 ms in 1.6.0).
 
 ### Fixes
 
