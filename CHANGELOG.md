@@ -2,6 +2,24 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Added
+
+- **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client
+  what a door and a pool may send: the door's answers to `hello` and
+  `open`, its GSI token lines, and the pool's replies and data blocks to
+  single and vector reads. Its findings are replayed by
+  `tests/fuzz_regressions.rs` with the `dcap` feature.
+- **Project:** with `RHIZOID_CORPUS_REQUIRED` set, no corpus test passes
+  without comparing anything. Every test that reads `RHIZOID_CORPUS` (or
+  `RHIZOID_CORPUS_LIST`) fails when the corpus, the oracle's Python or a
+  file it reads is not there, instead of skipping; `corpus_matches_uproot`
+  and `rntuples_match_uproot` also fail when they compared no file, or when
+  the network failed for more than a quarter of the files
+  (`tests/support/corpus.rs`). It was only `custom_streamers` and
+  `geometry`; the others passed with nothing compared.
+
 ## 1.7.0 — 2026-12-09
 
 No rhizoid crate builds C any more: TLS is graviola's, and
@@ -533,19 +551,6 @@ dropped, it writes nothing (see Breaking).
   with a certificate and key (`tests/data/gsi/xrootd-6.2.1/signed.sh`,
   which now takes XRootD 6.2.1 or newer and fails if the test did not
   run).
-- **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client
-  what a door and a pool may send: the door's answers to `hello` and
-  `open`, its GSI token lines, and the pool's replies and data blocks to
-  single and vector reads. Its findings are replayed by
-  `tests/fuzz_regressions.rs` with the `dcap` feature.
-- **Project:** with `RHIZOID_CORPUS_REQUIRED` set, no corpus test passes
-  without comparing anything. Every test that reads `RHIZOID_CORPUS` (or
-  `RHIZOID_CORPUS_LIST`) fails when the corpus, the oracle's Python or a
-  file it reads is not there, instead of skipping; `corpus_matches_uproot`
-  and `rntuples_match_uproot` also fail when they compared no file, or when
-  the network failed for more than a quarter of the files
-  (`tests/support/corpus.rs`). It was only `custom_streamers` and
-  `geometry`; the others passed with nothing compared.
 
 ### Changed
 

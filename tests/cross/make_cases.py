@@ -7,7 +7,8 @@ each reading becomes a case: the number of values and their sum. A branch
 whose two ROOT readings (entry by entry, and `TTree::Draw`) disagree is
 left out, as are `fBits` (ROOT sets bits in memory): a case states one
 answer. Corpus files (in `RHIZOID_CORPUS`) are sampled, a few branches
-each; the suite skips their cases where the corpus is absent.
+each; the suite skips their cases where the corpus is absent, or fails on
+them with `RHIZOID_CORPUS_REQUIRED`.
 
     source /opt/rhizoid-tools/env.sh       # ROOT on PATH
     python3 tests/cross/make_cases.py      # from the repository root

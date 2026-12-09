@@ -475,7 +475,7 @@ impl Wire for Control {
 
     fn set_deadline(&mut self, deadline: Instant) {
         match self {
-            Self::Plain(timed) => timed.deadline = deadline,
+            Self::Plain(timed) => timed.set_deadline(deadline),
             #[cfg(feature = "dcap-gsi")]
             Self::Gsi(tunnel) => tunnel.set_deadline(deadline),
         }

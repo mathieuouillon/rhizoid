@@ -747,7 +747,8 @@ fn max_key_size(file: &File) -> Option<u64> {
 /// Trees of ROOT 3's layout, as Geant4's g4tools writes them (counts in
 /// doubles, basket places in 32 bits, an empty basket in the tree's
 /// object), merge, and keep that layout (scikit-hep-testdata's files, in
-/// `RHIZOID_CORPUS`, else skipped). ROOT's `hadd` merges them too.
+/// `RHIZOID_CORPUS`, else skipped, unless `RHIZOID_CORPUS_REQUIRED` is set). ROOT's `hadd`
+/// merges them too.
 #[test]
 fn trees_of_g4tools_merge() {
     let dir = Dir::new("g4tools");

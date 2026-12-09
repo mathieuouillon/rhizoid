@@ -719,7 +719,7 @@ fn uproot_network(why: &str) -> bool {
 /// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`
 /// names, or the `.root` files of `RHIZOID_CORPUS`.
 fn files() -> Option<Vec<String>> {
-    corpus::list().or_else(|| {
+    remote_list().or_else(|| {
         corpus::root_files().map(|files| {
             files
                 .iter()
@@ -761,4 +761,18 @@ fn corpus_matches_uproot() {
         out.display()
     );
     corpus::check_compared(files.len(), rows.len(), &total.skipped);
+}
+
+/// The URLs of `RHIZOID_CORPUS_LIST`, which only a build with the features
+/// `http` and `xrootd` reads: without them every file would count as left
+/// out by the network.
+fn remote_list() -> Option<Vec<String>> {
+    let urls = corpus::list();
+    #[cfg(not(all(feature = "http", feature = "xrootd")))]
+    assert!(
+        urls.is_none(),
+        "RHIZOID_CORPUS_LIST names remote files, which this test reads with the features http \
+         and xrootd: build it with --features http,xrootd"
+    );
+    urls
 }

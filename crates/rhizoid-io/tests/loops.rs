@@ -243,7 +243,7 @@ fn pointers_and_strings_are_written_back() {
 }
 
 /// ROOT 5's `TFormula` (`uproot-issue-181.root` of scikit-hep-testdata, in
-/// `RHIZOID_CORPUS`, else skipped): its expression and its parameters'
+/// `RHIZOID_CORPUS`, else skipped, unless `RHIZOID_CORPUS_REQUIRED` is set): its expression and its parameters'
 /// names are `TString* //[n]`, as uproot reads them. The `TProfile` holding
 /// the function reads with it.
 #[test]

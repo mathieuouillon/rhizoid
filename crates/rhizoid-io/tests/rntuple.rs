@@ -1,7 +1,7 @@
 //! `RNTuple` reading: uproot's fixture with known values, and (optionally)
 //! every field of every `RNTuple` in the corpus against uproot: the files
 //! of `RHIZOID_CORPUS`, or, with the features `http` and `xrootd`, the
-//! URLs of the list `RHIZOID_CORPUS_LIST` names (as tests/corpus.rs reads
+//! URLs of the list `RHIZOID_CORPUS_LIST` names (as tests/support/corpus.rs reads
 //! it), over their first `RHIZOID_CORPUS_ENTRIES` entries (300).
 
 #[path = "support/corpus.rs"]
@@ -306,7 +306,7 @@ fn rntuples_match_uproot() {
     };
     let mut t = Tally::default();
     compare_file(&python, &fixture().to_string_lossy(), &mut t);
-    let files: Vec<String> = corpus::list()
+    let files: Vec<String> = remote_list()
         .or_else(|| {
             corpus::root_files().map(|files| {
                 files
@@ -1654,4 +1654,18 @@ fn attribute_sets_written_otherwise_are_refused() {
         );
         assert!(!to.exists());
     }
+}
+
+/// The URLs of `RHIZOID_CORPUS_LIST`, which only a build with the features
+/// `http` and `xrootd` reads: without them every file would count as left
+/// out by the network.
+fn remote_list() -> Option<Vec<String>> {
+    let urls = corpus::list();
+    #[cfg(not(all(feature = "http", feature = "xrootd")))]
+    assert!(
+        urls.is_none(),
+        "RHIZOID_CORPUS_LIST names remote files, which this test reads with the features http \
+         and xrootd: build it with --features http,xrootd"
+    );
+    urls
 }

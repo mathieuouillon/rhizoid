@@ -1,7 +1,7 @@
 //! Geometries (`TGeoManager`): objects pointing to one another, a node to
 //! its volume and to the volume it is in. From ROOT
 //! (`tests/cross/root_geometry.C`), and the geometries of nEXO and `EDepSim` of
-//! scikit-hep-testdata (in `RHIZOID_CORPUS`'s `geometries`, else skipped), checked against
+//! scikit-hep-testdata (in `RHIZOID_CORPUS`'s `geometries`, else skipped, unless `RHIZOID_CORPUS_REQUIRED` is set), checked against
 //! what ROOT reads (`tests/cross/root_geometry_facts.C` prints the numbers
 //! asserted; ROOT counts two matrices more, its own). With `RHIZOID_ROOT`,
 //! ROOT reads what is written.

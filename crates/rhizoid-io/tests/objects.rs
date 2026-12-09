@@ -344,7 +344,7 @@ fn field<'a>(dump: &'a HashMap<(String, String), String>, key: &str, f: &str) ->
 
 #[test]
 fn uproot_cross_check_objects() {
-    let Ok(python) = std::env::var("RHIZOID_ORACLE_PYTHON") else {
+    let Some(python) = corpus::oracle_python() else {
         return;
     };
 
@@ -555,7 +555,8 @@ fn damaged_objects_of_keys_are_not_kept() {
 }
 
 /// A class scikit-hep-testdata's `uproot-issue-861.root` (in
-/// `RHIZOID_CORPUS`, else skipped) does not describe,
+/// `RHIZOID_CORPUS`, else skipped, unless `RHIZOID_CORPUS_REQUIRED` is set) does not
+/// describe,
 /// `CalibrationCoefficient`, is kept as its bytes.
 #[test]
 fn keys_of_undescribed_classes_in_a_real_file_are_kept() {
