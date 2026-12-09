@@ -16,10 +16,10 @@ The API documentation is generated from the `main` branch with every feature ena
 
 ## Versions
 
-The 1.x crates follow semantic versioning, which `cargo-semver-checks` verifies on every
-push: no breaking change in a minor release. (Version 1.1.0 renamed the data models, and
-was the exception.) `rhizoid-object-store` follows the major versions of
-`object_store`.
+Until the crates are on crates.io, a minor release may break the API: a better API
+replaces the old one, which is removed, not deprecated. The changelog lists each such
+change under **Breaking**, and `cargo-semver-checks` lists them on every push.
+`rhizoid-object-store` follows the major versions of `object_store`.
 
 Every rhizoid crate needs Rust 1.92. Raising that is a minor release.
 

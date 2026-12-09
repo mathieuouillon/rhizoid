@@ -155,6 +155,11 @@ assert_eq!(back.str("fTag")?, event.str("fTag")?);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+A file may describe a class with two layouts at one version (two builds of a class
+without a `ClassDef`, merged). Each object is read with the layout its checksum names,
+keeps it (`DynObject::layout_checksum`), and is written with it again. An object that
+names none, of such a class, is refused (`Unsupported`), naming both layouts.
+
 For a class you own, a struct with
 [`#[derive(Root)]`](user-classes.md) is better: the compiler checks it.
 

@@ -40,7 +40,7 @@ fn main() -> rhizoid_io::Result<()> {
 | **Trees** | Reads branches typed or untyped, flat or split (`std::vector`, `TClonesArray`, maps, whole objects), with projection, entry selection and parallel batches. Writes flat and split trees from typed rows or columns, and adds branches. |
 | **RNTuple** | Reads every column type and encoding of format 1.0, typed or untyped. Writes them from typed rows or columns. |
 | **Your types** | `#[derive(Root)]` makes a struct a typed row, and a class with its own ROOT description; an enum, a `std::variant`. |
-| **Remote and async** | HTTP(S), XRootD (`root://`), dCache (`dcap://`), S3, GCS and Azure, synchronously or with `async`/`.await`, and the browser through WASM. |
+| **Remote and async** | HTTP(S) and WebDAV, XRootD (`root://`, `roots://`, with tokens or GSI), dCache (`dcap://`, `gsidcap://`), S3, GCS and Azure, synchronously or with `async`/`.await`, and the browser through WASM. |
 | **Compression** | zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm, in both directions. |
 | **Updates** | Adds objects, directories, trees and entries to an existing file, all or nothing. |
 

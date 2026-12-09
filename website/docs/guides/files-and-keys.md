@@ -21,7 +21,7 @@ println!("{} bytes, {:?}", file.len(), file.name());
 ```
 
 Opening reads the header, the root directory and its key list. Nothing else is
-read until you ask for it: a 2 TB file opens as fast as a small one.
+read until you ask for it, whatever the size of the file.
 
 A `File` is cheap to clone (it is an `Arc` inside), `Send` and `Sync`, and
 every read takes `&self`. Share one between threads instead of opening it
@@ -31,7 +31,7 @@ several times.
 |---|---|
 | a local path | `File::open(path)` |
 | with options | `options.open(path)` |
-| a URL (`https://`, `root://`) | `File::open_url(url)`, [remote files](remote-files.md) |
+| a URL (`https://`, `root://`, `dcap://`, …) | `File::open_url(url)`, [remote files](remote-files.md) |
 | bytes, or your own source | `options.open_source(source)` |
 | asynchronously | `File::open_async(source)`, [async](async.md) |
 

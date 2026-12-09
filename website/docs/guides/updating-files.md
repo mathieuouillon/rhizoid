@@ -350,8 +350,8 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
 
 - The old file is only read. The new one is whole when `compact` returns; rename
   it over the old one to replace it.
-- Nothing is decompressed: records are copied as they are stored, so it is fast,
-  and every object, basket and page keeps its bytes. Only what names a place in
+- Nothing is decompressed: records are copied as they are stored, so it takes
+  the time of a copy, and every object, basket and page keeps its bytes. Only what names a place in
   the file is rewritten: a tree's list of baskets, an `RNTuple`'s anchor, footer
   and page lists.
 - Objects keep their names, cycles, titles and times, and the file its class

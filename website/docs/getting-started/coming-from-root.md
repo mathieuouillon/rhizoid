@@ -6,7 +6,7 @@ sidebar_position: 4
 
 The same tasks in three languages. Names follow Rust conventions in rhizoid:
 there is no `T`, `f` or `k` prefix anywhere in the API. The names stored *in*
-files are of course unchanged (`TH1D`, `fEntries`).
+files are unchanged (`TH1D`, `fEntries`).
 
 ## Reading
 
@@ -89,7 +89,10 @@ a value is an error. That is deliberate: convert once you have it.
 - **Reads take `&self`.** A `File`, a `Tree` and an `RNTuple` can be shared
   between threads and cloned for almost nothing. There is no
   `EnableThreadSafety`.
-- **Nothing is written behind your back.** A tree is written while `create` or
-  `update` runs, and an error is returned, not printed.
+- **Nothing is written behind your back.** No data is written when a value goes
+  out of scope: a tree is completed by its writer's `finish`, and a file closed by
+  its own `finish` (or by `create` and `update`, when the closure returns `Ok`).
+  A writer dropped before `finish` writes nothing, and the file's `finish` fails,
+  naming it. An error is returned, not printed.
 - **Errors are values.** A truncated file gives an `Error` with a kind, a byte
   offset and an object path. Nothing aborts.

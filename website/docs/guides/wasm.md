@@ -43,6 +43,6 @@ and the source reports that it cannot check the answers.
 
 ## What is missing
 
-There are no threads (no `rayon`) and no raw sockets (no `xrootd`) in a browser.
+There are no threads (no `rayon`) and no raw sockets (no `xrootd`, no `dcap`) in a browser.
 `update` needs a filesystem; writing a new file into memory works, with
 `FileWriter::to_sink` and an `io::MemorySink`, which gives the bytes back.

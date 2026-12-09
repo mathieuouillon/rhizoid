@@ -36,11 +36,11 @@ with a client of yours, made with reqwest's `rustls` feature and given to
 | `derive` | yes | `#[derive(Root)]` | `syn`, at build time |
 | `rayon` | no | Batches read in parallel; baskets and pages decompressed and compressed in parallel | `rayon` |
 | `async` | no | `File::open_async`, async trees and `RNTuple`s, streams of batches | `futures-*` |
-| `http` | no | `https://` files, `File::open_url` | `reqwest` with rustls and graviola |
-| `xrootd` | no | `root://` files | nothing: it is written in this crate |
+| `http` | no | `https://` and WebDAV files, `File::open_url` | `reqwest` with rustls and graviola |
+| `xrootd` | no | `root://` files, signed requests | `sha2`; `rustix` on Unix; the protocol is written in this crate |
 | `xrootd-tls` | no | `roots://` files, bearer tokens | `rustls` with graviola |
-| `xrootd-gsi` | no | XRootD logins by GSI, with an X.509 proxy or a certificate and key | RustCrypto's `rsa`, `x509-cert`, `aes` |
-| `dcap` | no | dCache's `dcap://` files | nothing: it is written in this crate |
+| `xrootd-gsi` | no | XRootD logins by GSI, with an X.509 proxy or a certificate and key | RustCrypto's `rsa`, `x509-cert`, `aes` and others |
+| `dcap` | no | dCache's `dcap://` files | `rustix` on Unix; the protocol is written in this crate |
 | `dcap-gsi` | no | dCache's `gsidcap://` files, with an X.509 proxy | `rustls` with graviola, RustCrypto's `rsa` and `x509-cert` |
 
 ```toml title="Cargo.toml"

@@ -25,6 +25,14 @@ let met = file.tree("Events")?.column::<f32>("MET_pt")?.read(..)?;
 ```
 
 `open_url` builds the source, wraps it for remote reading, and opens the file.
+It also takes `file://` URLs, the local file, and WebDAV's `dav://` and `davs://`,
+read as `http://` and `https://`, as ROOT reads them. Object stores (`s3://`,
+`gs://`, `az://`) are refused, naming [their crate](object-stores.md); so are
+`libdcap`'s tunnels and ROOT's old file daemon (`rootd://`), each naming what to use
+instead. `ReadOptions::open_url` opens one with options: `ReadOptions::xrootd` and
+`ReadOptions::dcap` give it the options of XRootD and dcap, credentials included,
+which the files a tree names are opened with too.
+
 The rest of this page is for when you want to change how that is done.
 
 ## HTTP
@@ -130,10 +138,23 @@ let file = rhizoid_io::File::from_source(source)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`XrootdOptions::default()` reads nothing of the environment. To find the
-credentials where XRootD's own client looks, start from
+`XrootdOptions::default()` reads nothing of the environment, and neither does
+`File::open_url`. To find the credentials where XRootD's own client looks, start from
 `XrootdOptions::from_env()`, which looks once, when it is called, and keeps what
 it finds in the options (the `rhizoid` command does this):
+
+```rust,no_run
+use rhizoid_io::io::XrootdOptions;
+use rhizoid_io::ReadOptions;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let file = ReadOptions::new()
+    .xrootd(XrootdOptions::from_env()?)
+    .open_url("roots://storage.example.org//store/run.root")?;
+# drop(file);
+# Ok(())
+# }
+```
 
 | | Looked for in, in order |
 |---|---|
@@ -408,6 +429,14 @@ For other options, make the sink (`XrootdSink::with`, `HttpSink::with`) and give
 it to `WriteOptions::to_sink`; to update a file on an XRootD server with
 options, `UpdateOptions::update_xrootd`. Object stores have
 [their own sink](object-stores.md).
+
+A sink of your own implements `WriteAt` (crate `rhizoid-source`): `write_all_at`
+and `flush`. `finish` calls `sync` (a sink without it is `Unsupported`, which a new
+file allows and an update does not), then `close`, once, last: a sink that holds a
+file open on a server closes it there and reports the server's error. An update
+(`UpdateOptions::update_in`) also needs `set_len`, to give the file its size back
+when it is aborted; a sink without it, such as one that sends whole files, is refused
+when the update opens, before anything is written.
 
 ## Coalescing
 

@@ -230,6 +230,11 @@ read wrong, in ROOT's own files too (`Hit` version 1 `{fId, fE}` beside version 
 `{fX, fId, fE}` reads version 1's `fId` as 0). With the dictionary of either version, ROOT
 reads both right.
 
+A dictionary may put schema rules in the files it writes (`#pragma read`): C++ code that
+ROOT runs to turn an older version into the newest. rhizoid runs no C++: it reads each
+object as the file describes its version, and `File::schema_rules` gives the rules'
+text, to do by hand what they say.
+
 ## In trees {#in-trees}
 
 A field of a row may be a user class, or a `Vec` of one. It is written as ROOT
@@ -409,8 +414,8 @@ The checksum ROOT compares is in the description. Print both and compare:
 use rhizoid_io::Root;
 
 #[derive(Root)]
-#[root(class = "Hit", version = 1)]
-struct Hit { fId: i32 }
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit { id: i32 }              // Int_t fId
 
 println!("{:#x}", Hit::streamer_info()?.checksum());
 # Ok::<(), rhizoid_io::Error>(())

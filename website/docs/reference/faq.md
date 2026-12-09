@@ -71,6 +71,22 @@ name.
 
 A writer has it until `finish`: [one writer a name](../guides/updating-files.md#one-writer-a-name).
 
+### "The writer of … was dropped before `finish`".
+
+A tree's or an `RNTuple`'s writer went out of scope without its `finish`, often through
+an early `?`. It wrote nothing more, so the file's `finish` fails rather than complete
+a file without it: a new file is left not closed, an update is not committed. Call
+`finish` on every writer: [several trees at once](../guides/writing-trees.md#several-trees-at-once).
+
+### "TLS cannot be used on this computer".
+
+rhizoid's TLS (graviola) runs on x86_64 and aarch64 processors that have the
+instructions it needs, which some lack: Intel's older than the Core of 2014, some
+Pentium, Celeron and Atom, the Raspberry Pi 4's. There, `https://`, `roots://` and
+`gsidcap://` are refused, and the rest is read:
+[compatibility](compatibility.md#remote). Read the file over `http://` or `root://`, or
+copy it to a machine that has them.
+
 ### Where is `RDataFrame`?
 
 Out of scope, as histogramming is: rhizoid reads and writes. Read
