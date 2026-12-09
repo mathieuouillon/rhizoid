@@ -276,8 +276,9 @@ fn logins_authenticate_with_unix_or_refuse() {
         "ztn (bearer tokens) needs rhizoid-io's `xrootd-tls` feature"
     };
     let gsi = if cfg!(feature = "xrootd-gsi") {
-        "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy, or start \
-         from XrootdOptions::from_env() (make one with voms-proxy-init or grid-proxy-init)"
+        "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy (or a \
+         certificate and key with XrootdOptions::x509_cert_and_key), or start from \
+         XrootdOptions::from_env() (make a proxy with voms-proxy-init or grid-proxy-init)"
     } else {
         "gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature"
     };
@@ -320,6 +321,20 @@ fn logins_authenticate_with_unix_or_refuse() {
             server.port()
         )
     );
+    // Kerberos: refused, said why.
+    *server.behaviour.auth.lock().expect("auth") = Auth::Krb5;
+    let e = XrootdSource::with(&url, fast()).expect_err("krb5");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "127.0.0.1:{} requires authentication by krb5; {supported} supported; krb5 \
+             (Kerberos) is not supported: no maintained Kerberos client in pure Rust makes the \
+             ticket request XRootD's krb5 sends; ask the server's administrators for another \
+             login",
+            server.port()
+        )
+    );
     *server.behaviour.auth.lock().expect("auth") = Auth::None;
     // TLS, without the feature for it: refused, and said so.
     #[cfg(not(feature = "xrootd-tls"))]
@@ -337,6 +352,93 @@ fn logins_authenticate_with_unix_or_refuse() {
         let e = XrootdSource::new(&url.replace("root://", "roots://")).expect_err("roots");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
     }
+}
+
+/// The requests a server's signing requirements cover, signed, as its
+/// own check (`XrdSecProtect::Verify`) finds; and whether the data of
+/// writes was signed.
+fn signed(server: &Server) -> (std::collections::BTreeSet<u16>, bool) {
+    let b = &server.behaviour;
+    assert_eq!(
+        b.needless_signatures.load(Ordering::Relaxed),
+        0,
+        "no request is signed that need not be"
+    );
+    let signed = b.signed.lock().expect("signed");
+    let codes = signed.iter().map(|(code, _)| *code).collect();
+    // The data of every write signed, or of none.
+    let writes: Vec<bool> = signed
+        .iter()
+        .filter(|(code, _)| *code == 3019)
+        .map(|(_, data)| *data)
+        .collect();
+    assert!(writes.windows(2).all(|w| w[0] == w[1]), "{writes:?}");
+    (codes, writes.first().copied().unwrap_or(false))
+}
+
+/// After a `unix` login there is no key: requests are signed with their
+/// bare hash only where the server forces it (`sec.level ... force`).
+#[test]
+fn requests_are_signed_without_a_key_only_when_forced() {
+    use support::xrootd_server::Signing;
+    let name = "uproot_hists.root";
+    for force in [false, true] {
+        let server = server();
+        *server.behaviour.auth.lock().expect("auth") = Auth::Unix;
+        *server.behaviour.signing.lock().expect("signing") = Some(Signing {
+            level: 4,
+            force,
+            ..Signing::default()
+        });
+        let src = XrootdSource::with(&server.url(name), fast()).expect("open");
+        let local = File::open(data(name)).expect("local");
+        assert_eq!(
+            fingerprint(&open(src)),
+            fingerprint(&local),
+            "force {force}"
+        );
+        let (codes, _) = signed(&server);
+        if force {
+            // Opened and read, signed: pedantic (and nothing else asked).
+            assert!(codes.contains(&3010) && codes.contains(&3013), "{codes:?}");
+            assert!(
+                codes
+                    .iter()
+                    .all(|c| [3003, 3010, 3013, 3016, 3017, 3025].contains(c)),
+                "{codes:?}"
+            );
+        } else {
+            assert!(codes.is_empty(), "{codes:?}");
+        }
+    }
+
+    // A server that requires signatures without saying so: what it
+    // answers is the error.
+    let server = server();
+    *server.behaviour.auth.lock().expect("auth") = Auth::Unix;
+    *server.behaviour.signing.lock().expect("signing") = Some(Signing {
+        level: 2,
+        force: true,
+        ..Signing::default()
+    });
+    server
+        .behaviour
+        .signing_unannounced
+        .store(true, Ordering::Relaxed);
+    let connections = server.behaviour.connections.load(Ordering::Relaxed);
+    let e = XrootdSource::with(&server.url(name), fast()).expect_err("unsigned");
+    assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+    // Not retried: it would be refused again.
+    assert_eq!(
+        server.behaviour.connections.load(Ordering::Relaxed),
+        connections + 1
+    );
+    assert_eq!(
+        e.to_string(),
+        "XRootD error 3022: the server refuses the request's signature (kXR_SigVerErr): Request \
+         not signed; the server may require signatures it did not announce: tell its \
+         administrators, with its sec.level"
+    );
 }
 
 /// TLS (`roots://`, or a server that requires it) and logins by token.
@@ -490,9 +592,9 @@ mod tls {
             "unix and ztn are"
         };
         let gsi = if cfg!(feature = "xrootd-gsi") {
-            "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy, or \
-             start from XrootdOptions::from_env() (make one with voms-proxy-init or \
-             grid-proxy-init)"
+            "no X.509 proxy was given for gsi: name it with XrootdOptions::x509_proxy (or a \
+             certificate and key with XrootdOptions::x509_cert_and_key), or start from \
+             XrootdOptions::from_env() (make a proxy with voms-proxy-init or grid-proxy-init)"
         } else {
             "gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature"
         };
@@ -644,7 +746,8 @@ mod tls {
 mod gsi {
     use std::sync::Arc;
 
-    use support::gsi_server::{Fault, Pki, ServerCert};
+    use support::gsi_server::{Delegation, Fault, Pki, ServerCert};
+    use support::xrootd_server::Signing;
 
     use super::*;
 
@@ -880,6 +983,278 @@ mod gsi {
         assert_eq!(
             open(options(&pki).x509_proxy(missing)),
             rhizoid_io::ErrorKind::NotFound
+        );
+    }
+
+    /// Writes `fill`'s file through a sink at `url`.
+    fn write(url: &str, options: XrootdOptions) {
+        let sink = rhizoid_io::io::XrootdSink::with(url, options).expect("open for writing");
+        let file = rhizoid_io::WriteOptions::new()
+            .to_sink(Box::new(sink), "new.root")
+            .expect("writer");
+        file.put("note", &rhizoid_io::objects::Named::new("note", "signed"))
+            .expect("put");
+        file.finish().expect("finish");
+    }
+
+    /// After a GSI login, requests are signed with the session key as the
+    /// server's level (and overrides) asks: each level's requests, the
+    /// data of writes only when asked (`kXR_secOData`).
+    #[test]
+    fn requests_are_signed_as_the_server_requires() {
+        /// Level, data, overrides, writing; what is signed, with data.
+        type Case = (u8, bool, Vec<(u8, u8)>, bool, &'static [u16], bool);
+        /// One of the server's fault counters.
+        type Fault = fn(&support::xrootd_server::Behaviour) -> &std::sync::atomic::AtomicUsize;
+        let pki = Pki::new("signed", ServerCert::CommonName, false);
+        let cases: [Case; 7] = [
+            // A read-only open is "likely": not signed at level 1.
+            (1, false, vec![], false, &[], false),
+            (2, false, vec![], false, &[3010], false),
+            (1, false, vec![], true, &[3010], false),
+            (3, false, vec![], true, &[3003, 3010, 3019], false),
+            (3, true, vec![], true, &[3003, 3010, 3019], true),
+            (4, false, vec![], true, &[3003, 3010, 3016, 3019], false),
+            // Writes needed, opens ignored; an index past the table is
+            // ignored, a level past "needed" is "needed".
+            (
+                1,
+                false,
+                vec![(10, 0), (19, 7), (40, 2)],
+                true,
+                &[3019],
+                false,
+            ),
+        ];
+        for (level, data_too, overrides, writing, expected, with_data) in cases {
+            let server = gsi_server(&pki);
+            *server.behaviour.signing.lock().expect("signing") = Some(Signing {
+                level,
+                data: data_too,
+                overrides: overrides.clone(),
+                ..Signing::default()
+            });
+            let case = format!("level {level}, data {data_too}, {overrides:?}, {writing}");
+            if writing {
+                write(&server.url("out/signed.root"), options(&pki));
+            } else {
+                let name = "uproot_hists.root";
+                let src = XrootdSource::with(&server.url(name), options(&pki)).expect(&case);
+                let local = File::open(data(name)).expect("local");
+                assert_eq!(fingerprint(&open(src)), fingerprint(&local), "{case}");
+            }
+            let (codes, data_signed) = signed(&server);
+            assert_eq!(codes.into_iter().collect::<Vec<_>>(), expected, "{case}");
+            assert_eq!(data_signed, with_data, "{case}");
+        }
+
+        // Pedantic: reads too, and a login with a certificate and key.
+        let server = gsi_server(&pki);
+        *server.behaviour.signing.lock().expect("signing") = Some(Signing {
+            level: 4,
+            ..Signing::default()
+        });
+        let name = "uproot_trees.root";
+        let cert_and_key = fast()
+            .x509_cert_and_key(&pki.user_cert, &pki.user_key)
+            .x509_cert_dir(&pki.authorities);
+        let src = XrootdSource::with(&server.url(name), cert_and_key).expect("pedantic");
+        let local = File::open(data(name)).expect("local");
+        assert_eq!(fingerprint(&open(src)), fingerprint(&local));
+        let (codes, _) = signed(&server);
+        assert!(codes.contains(&3010) && codes.contains(&3013), "{codes:?}");
+
+        // Pedantic, through waits, asynchronous answers, a lost
+        // connection (a new login, a new sequence) and a redirect.
+        let faults: [(&str, Fault); 4] = [
+            ("wait", |b| &b.wait_next),
+            ("waitresp", |b| &b.waitresp_next),
+            ("drop", |b| &b.drop_next),
+            ("redirect", |b| &b.redirect_read_next),
+        ];
+        for (fault, counter) in faults {
+            let server = gsi_server(&pki);
+            *server.behaviour.signing.lock().expect("signing") = Some(Signing {
+                level: 4,
+                ..Signing::default()
+            });
+            let name = "uproot_hists.root";
+            let src = XrootdSource::with(&server.url(name), options(&pki)).expect(fault);
+            counter(&server.behaviour).store(2, Ordering::Relaxed);
+            let local = File::open(data(name)).expect("local");
+            assert_eq!(fingerprint(&open(src)), fingerprint(&local), "{fault}");
+            assert_eq!(
+                counter(&server.behaviour).load(Ordering::Relaxed),
+                0,
+                "{fault}"
+            );
+            let (codes, _) = signed(&server);
+            assert!(
+                codes.contains(&3013) || codes.contains(&3025),
+                "{fault}: {codes:?}"
+            );
+        }
+    }
+
+    /// A user's certificate and key log in as they are, with servers from
+    /// GSI version 10600: one certificate sent, `kOptsCreatePxy` not set.
+    #[test]
+    fn a_certificate_and_key_log_in_without_a_proxy() {
+        let pki = Pki::new("cert-key", ServerCert::CommonName, false);
+        let server = gsi_server(&pki);
+        let options = || {
+            fast()
+                .x509_cert_and_key(&pki.user_cert, &pki.user_key)
+                .x509_cert_dir(&pki.authorities)
+        };
+        let name = "uproot_hists.root";
+        let src = XrootdSource::with(&server.url(name), options()).expect("cert and key");
+        let local = File::open(data(name)).expect("local");
+        assert_eq!(fingerprint(&open(src)), fingerprint(&local));
+        assert_eq!(
+            *server.behaviour.gsi_users.lock().expect("users"),
+            [pki.user.as_str()]
+        );
+        assert_eq!(*pki.server.options.lock().expect("options"), [0]);
+
+        // A server before 10600 takes proxies only.
+        let old = Pki::with(
+            "cert-key-old",
+            ServerCert::CommonName,
+            false,
+            10_400,
+            Fault::None,
+            true,
+        );
+        let server = gsi_server(&old);
+        let e = XrootdSource::with(
+            &server.url(name),
+            fast()
+                .x509_cert_and_key(&old.user_cert, &old.user_key)
+                .x509_cert_dir(&old.authorities),
+        )
+        .expect_err("old server");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to 127.0.0.1:{}: the server runs GSI version 10400, which takes \
+                 proxies only (a certificate and key from 10600): log in with a proxy \
+                 (XrootdOptions::x509_proxy)",
+                server.port()
+            )
+        );
+
+        // A proxy given as the certificate: refused, said what to give.
+        let server = gsi_server(&pki);
+        let e = XrootdSource::with(
+            &server.url(name),
+            fast()
+                .x509_cert_and_key(&pki.proxy, &pki.user_key)
+                .x509_cert_dir(&pki.authorities),
+        )
+        .expect_err("a proxy as the certificate");
+        assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to 127.0.0.1:{}: the certificate {} and key {}: the key's certificate \
+                 (C=CH, O=rhizoid tests, CN=Test User, CN=1234567890) is not a user's: a proxy \
+                 is given with XrootdOptions::x509_proxy",
+                server.port(),
+                pki.proxy.display(),
+                pki.user_key.display()
+            )
+        );
+    }
+
+    /// Delegation: only when allowed, then a proxy of the proxy, for the
+    /// server's key, signed and checked; a server that asks when it is not
+    /// allowed is refused, and told how to allow it.
+    #[test]
+    fn proxies_are_delegated_only_when_allowed() {
+        let pki = Pki::new("delegate", ServerCert::CommonName, false);
+        *pki.server.delegation.lock().expect("delegation") = Delegation::Request;
+        let name = "uproot_hists.root";
+        let local = File::open(data(name)).expect("local");
+
+        // Not allowed: not offered, so not asked.
+        let server = gsi_server(&pki);
+        let src = XrootdSource::with(&server.url(name), options(&pki)).expect("login");
+        assert_eq!(fingerprint(&open(src)), fingerprint(&local));
+        assert!(pki.server.delegated.lock().expect("delegated").is_empty());
+
+        // Allowed: asked for (kOptsDlgPxy, kOptsSigReq), delegated; then
+        // requests are signed with the same session key.
+        let server = gsi_server(&pki);
+        *server.behaviour.signing.lock().expect("signing") = Some(Signing {
+            level: 4,
+            ..Signing::default()
+        });
+        pki.server.received.lock().expect("received").clear();
+        let src = XrootdSource::with(&server.url(name), options(&pki).delegate_proxy(true))
+            .expect("delegated");
+        assert_eq!(fingerprint(&open(src)), fingerprint(&local));
+        assert_eq!(
+            *pki.server.options.lock().expect("options"),
+            [128, 128 | 1 | 4]
+        );
+        let delegated = pki.server.delegated.lock().expect("delegated").clone();
+        assert_eq!(delegated.len(), 1, "one proxy delegated");
+        let pem = &delegated[0];
+        let cert = x509_cert::Certificate::load_pem_chain(pem.as_bytes()).expect("PEM");
+        assert_eq!(
+            cert[0].tbs_certificate().subject().to_string(),
+            "CN=1610329101,CN=1234567890,CN=Test User,O=rhizoid tests,C=CH"
+        );
+        // The last two messages: kXGC_sigpxy and its main buffer (the
+        // signed tag, the new proxy; no user named in the URL).
+        let received = pki.server.received.lock().expect("received").clone();
+        assert_eq!(
+            received[received.len() - 2..],
+            [(1002, vec![3001]), (1002, vec![3007, 3022])]
+        );
+        assert!(!signed(&server).0.is_empty(), "signed after delegating");
+
+        // A certificate and key: not delegated, so neither asked for nor
+        // offered; and refused when a server asks all the same.
+        pki.server.delegated.lock().expect("delegated").clear();
+        pki.server.options.lock().expect("options").clear();
+        let server = gsi_server(&pki);
+        let cert_and_key = || {
+            fast()
+                .x509_cert_and_key(&pki.user_cert, &pki.user_key)
+                .x509_cert_dir(&pki.authorities)
+                .delegate_proxy(true)
+        };
+        XrootdSource::with(&server.url(name), cert_and_key()).expect("cert and key");
+        assert!(pki.server.delegated.lock().expect("delegated").is_empty());
+        assert_eq!(*pki.server.options.lock().expect("options"), [0]);
+        *pki.server.delegation.lock().expect("delegation") = Delegation::Always;
+        let server = gsi_server(&pki);
+        let e = XrootdSource::with(&server.url(name), cert_and_key()).expect_err("cert and key");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to 127.0.0.1:{}: the server asks for a delegated proxy \
+                 (kXGS_pxyreq), and the login is by a certificate and key, which are not \
+                 delegated: log in with a proxy (XrootdOptions::x509_proxy) to delegate it",
+                server.port()
+            )
+        );
+
+        // A server that asks all the same, not allowed: refused.
+        *pki.server.delegation.lock().expect("delegation") = Delegation::Always;
+        let (e, at) = refused(&pki);
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{at}: the server asks for a delegated proxy (kXGS_pxyreq), which is given only \
+                 when allowed: allow it with XrootdOptions::delegate_proxy(true) if the server \
+                 is to act as you"
+            )
         );
     }
 
@@ -1378,6 +1753,12 @@ fn a_real_server_serves_every_fixture() {
 /// directory of it holding the fixtures): the proxy and the authorities are
 /// found as the CLI finds them, by `XrootdOptions::from_env`
 /// (`X509_USER_PROXY`, `X509_CERT_DIR`), and every fixture reads as locally.
+/// With `RHIZOID_GSI_DELEGATE=1` the proxy is delegated to a server that
+/// asks; with `RHIZOID_GSI_CERT` and `RHIZOID_GSI_KEY` the login is by that
+/// certificate and key instead; with `RHIZOID_GSI_WRITABLE` naming a
+/// directory of it, a file is written there and read back.
+/// `tests/data/gsi/xrootd-6.2.1/signed.sh` runs it against XRootD 6.2.1
+/// requiring signed requests.
 #[cfg(feature = "xrootd-gsi")]
 #[test]
 fn a_real_gsi_server_serves_every_fixture() {
@@ -1385,7 +1766,36 @@ fn a_real_gsi_server_serves_every_fixture() {
         return;
     };
     let base = base.trim_end_matches('/');
-    let options = XrootdOptions::from_env().expect("the grid's credentials");
+    let mut options = XrootdOptions::from_env().expect("the grid's credentials");
+    if std::env::var("RHIZOID_GSI_DELEGATE").as_deref() == Ok("1") {
+        options = options.delegate_proxy(true);
+    }
+    if let (Some(cert), Some(key)) = (
+        std::env::var_os("RHIZOID_GSI_CERT"),
+        std::env::var_os("RHIZOID_GSI_KEY"),
+    ) {
+        options = options.x509_cert_and_key(cert, key);
+    }
+    if let Ok(dir) = std::env::var("RHIZOID_GSI_WRITABLE") {
+        let url = format!("{}/signed.root", dir.trim_end_matches('/'));
+        let write = |sink: Box<dyn rhizoid_io::io::WriteAt>| {
+            let file = rhizoid_io::WriteOptions::new()
+                .reproducible(true)
+                .to_sink(sink, "signed.root")
+                .expect("writer");
+            file.put("note", &rhizoid_io::objects::Named::new("note", "signed"))
+                .expect("put");
+            file.finish().expect("finish");
+        };
+        let sink = rhizoid_io::io::XrootdSink::with(&url, options.clone()).expect("a sink");
+        write(Box::new(sink));
+        let local = rhizoid_io::io::MemorySink::new();
+        write(Box::new(local.clone()));
+        let local = local.take();
+        let src = XrootdSource::with(&url, options.clone()).expect("read back");
+        let len = u64::try_from(local.len()).expect("len");
+        assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &local[..]);
+    }
     for name in REAL_FIXTURES {
         let url = format!("{base}/{name}");
         if std::fs::metadata(data(name)).is_err() {

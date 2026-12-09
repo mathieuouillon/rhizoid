@@ -1,6 +1,7 @@
 //! Shared test helpers.
 
 pub(crate) mod accounting;
+pub(crate) mod aclic;
 pub(crate) mod dcap_server;
 #[cfg(any(feature = "xrootd-gsi", feature = "dcap-gsi"))]
 pub(crate) mod gsi_server;

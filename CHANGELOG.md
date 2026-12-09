@@ -221,18 +221,38 @@ All notable changes, per release.
   which ROOT 6.42 does not.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
-  proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
-  proxy must be one (RFC 3820 or the older form), the user's own and
-  readable by no one else. The server's certificate is checked first
-  against the grid's authorities (`XrootdOptions::x509_cert_dir`), with
-  their revocation lists, and must name the host: SHA-2 signatures, RSA keys
-  of 2048 bits or more, no critical extension not understood. Logins go in
-  the order token, gsi, unix, whatever the server's. Not supported:
-  certificates that are not proxies, delegation of the proxy, signed
-  requests, keys other than RSA, servers older than GSI version 10400
-  (XRootD 4.6), Kerberos. GSI does not protect the data: use `roots://`.
-  Tested against a mock server, an exchange recorded with XRootD 6.2.1, and
-  once against an XRootD 6.2.1 server; not yet against EOS or dCache.
+  proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`), or
+  with a user's certificate and key as they are
+  (`XrootdOptions::x509_cert_and_key`, servers of GSI version 10600 and
+  later, as XRootD's client with `XrdSecGSICREATEPROXY=0`). The proxy must
+  be one (RFC 3820 or the older form); a key, the user's own and readable
+  by no one else. The server's certificate is checked first against the
+  grid's authorities (`XrootdOptions::x509_cert_dir`), with their
+  revocation lists, and must name the host: SHA-2 signatures, RSA keys of
+  2048 bits or more, no critical extension not understood. Logins go in the
+  order token, gsi, unix, whatever the server's. The proxy is delegated
+  only when allowed (`XrootdOptions::delegate_proxy(true)`, as XRootD's
+  client with `XrdSecGSIDELEGPROXY=1`): a new RFC 3820 proxy signed for the
+  server's key, as `XrdCryptosslX509SignProxyReq` makes it; a server that
+  asks when it is not allowed is refused, and the error says how to allow
+  it. With delegation allowed, a proxy of path length 0 (`xrdgsiproxy`'s
+  default), which RFC 3820 forbids to sign proxies, makes the login fail,
+  saying to make one with `-path-length 1` or `voms-proxy-init`; a
+  certificate and key are never delegated. Not supported: keys other
+  than RSA (nor does XRootD's GSI take them), keys encrypted with a
+  passphrase, servers older than GSI version 10400 (XRootD 4.6), Kerberos.
+  GSI does not protect the data: use `roots://`. Tested against a mock
+  server, an exchange recorded with XRootD 6.2.1, and against an XRootD
+  6.2.1 server; not yet against EOS or dCache.
+- **Signed XRootD requests** (`kXR_sigver`, feature `xrootd`): a server
+  that requires them (`sec.level`) gets each request its level and
+  overrides name signed as `XrdSecProtect` signs it: SHA-256 of the
+  sequence number, the request and its data (a write's data only when the
+  server asks), encrypted with the GSI session key, or bare after a `unix`
+  or token login when the server forces it. The bare signature is checked
+  byte for byte against XRootD 6.2.1's own `XrdSecProtect`, the encrypted
+  one against an XRootD 6.2.1 server at each level. A server's refusal of
+  a signature (`kXR_SigVerErr`) is a `PermissionDenied` error.
 - **`DynObject::layout_checksum`**: the checksum of the layout an object
   was read with, when its file describes its class with two layouts at its
   version; it is written with that layout again.
@@ -363,6 +383,18 @@ All notable changes, per release.
   could not be reached (`References::not_searched`, its file or tree not
   there or its place not allowed) is the new status `noted`, listed apart
   in the summary, not a failure.
+- **Project:** the ROOT tests pass with an arm64 ROOT. A ROOT built to
+  fuse a multiply and an add (arm64 builds: `fmadd` in
+  `TAxis::GetBinLowEdge`) computes uniform bin edges that differ in the
+  last bits from those of a build that rounds twice (x86-64 ones without
+  FMA): 2.2e-16 where the other gives 0. `tests/cross/root_dump.C` now
+  prints what an axis stores (`binning`: `fNbins`, `fXmin`, `fXmax`,
+  `fXbins`), compared exactly; edges computed by a live ROOT are compared
+  within 4 ε of the axis's largest edge, and those of the fixture exactly.
+- **Project:** test runs do not share ACLiC's build folder. Each test that
+  compiles a macro has a folder of its own, removed when it ends, and so
+  has each run of `tools/root-user.sh`. It was `/tmp/rhizoid-aclic` for
+  all, and runs from two checkouts at once broke each other's builds.
 
 ### Changed
 
@@ -588,6 +620,14 @@ Reading:
 
 Writing:
 
+- **The description of a class with a base says the base's checksum**, as
+  ROOT's does: the base's element (`TStreamerBase`) held 0 where ROOT
+  stores the checksum of the base's layout (`fBaseCheckSum`, in
+  `fMaxIndex[1]`), for classes derived with `#[root(base)]` (a user base,
+  `TObject` or `TNamed`). ROOT finds the layout of a base without a
+  `ClassDef` by it, and compares it between descriptions. ROOT 6.42's
+  descriptions and ours are now the same element by element
+  (`tests/cross/root_base_checksums.C`).
 - **Records with `std::atomic`, `std::bitset`, `std::optional`,
   `std::unique_ptr` or `std::variant` members name their class's version
   and checksum in RNTuples**, as records of other classes did: such a field

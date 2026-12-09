@@ -31,11 +31,45 @@ fn macro_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A fact: text, or floats compared exactly.
-#[derive(Clone, Debug, PartialEq)]
+/// A fact: text, floats compared exactly, or an axis's edges as
+/// `GetBinLowEdge` computes them.
+#[derive(Clone, Debug)]
 enum Fact {
     Text(String),
     Floats(Vec<f64>),
+    /// Uniform edges are computed, `xmin + i·width`. ROOT builds that fuse
+    /// that into one rounding (arm64 builds: `fmadd` in
+    /// `TAxis::GetBinLowEdge`) give edges that differ from those of builds
+    /// that round twice (x86-64 ones without FMA, which made the fixture,
+    /// and rhizoid's `Axis::edges`) by up to ε/2·(|i·w| + 2L), where L is
+    /// the axis's largest edge and |i·w| ≤ 2L: 2.2e-16 where the other
+    /// gives 0. So against a live ROOT, edges agree within 4 ε·L, twice
+    /// that. What the axis stores (`binning`: `fNbins`, `fXmin`, `fXmax`,
+    /// `fXbins`) is compared exactly, and so are edges where no live ROOT
+    /// computed them ([`exact`]).
+    Edges(Vec<f64>),
+}
+
+impl PartialEq for Fact {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::Floats(a), Self::Floats(b)) => a == b,
+            (Self::Edges(a), Self::Edges(b)) => {
+                let largest = a
+                    .iter()
+                    .chain(b)
+                    .filter(|x| x.is_finite())
+                    .fold(0.0_f64, |m, x| m.max(x.abs()));
+                let tolerance = 4.0 * f64::EPSILON * largest;
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(x, y)| {
+                        x == y || (x.is_finite() && y.is_finite() && (x - y).abs() <= tolerance)
+                    })
+            }
+            _ => false,
+        }
+    }
 }
 
 /// `(key, field)` → fact.
@@ -67,14 +101,17 @@ fn parse(text: &str) -> Dump {
             continue;
         };
         let rest = parts.next().unwrap_or_default();
+        let floats = || -> Vec<f64> {
+            rest.split_whitespace()
+                .map(|x| x.parse().expect("a float"))
+                .collect()
+        };
         let fact = if TEXT_FIELDS.contains(&field) || key == "FILE" {
             Fact::Text(rest.to_owned())
+        } else if field.starts_with("edges") {
+            Fact::Edges(floats())
         } else {
-            Fact::Floats(
-                rest.split_whitespace()
-                    .map(|x| x.parse().expect("a float"))
-                    .collect(),
-            )
+            Fact::Floats(floats())
         };
         out.insert((key.to_owned(), field.to_owned()), fact);
     }
@@ -171,7 +208,12 @@ impl Facts<'_> {
 
     fn axes(&mut self, axes: &[&Axis]) {
         for (i, a) in axes.iter().enumerate() {
-            self.put(&format!("edges{i}"), Fact::Floats(a.edges()));
+            let mut binning = vec![f64::from(a.nbins()), a.min(), a.max()];
+            if a.is_variable() {
+                binning.extend(a.edges());
+            }
+            self.put(&format!("binning{i}"), Fact::Floats(binning));
+            self.put(&format!("edges{i}"), Fact::Edges(a.edges()));
             self.put(&format!("axistitle{i}"), text(a.title()));
         }
     }
@@ -239,6 +281,17 @@ fn graph_points(
     f.put("x", nums(x));
     f.put("y", nums(y));
     f.put("range", Fact::Floats(vec![range.0, range.1]));
+}
+
+/// `dump` with edges compared exactly: for the fixture, made by a ROOT
+/// that rounds twice as rhizoid does, against rhizoid.
+fn exact(dump: Dump) -> Dump {
+    dump.into_iter()
+        .map(|(k, fact)| match fact {
+            Fact::Edges(v) => (k, Fact::Floats(v)),
+            other => (k, other),
+        })
+        .collect()
 }
 
 /// What we read from `file`, in `root_dump.C`'s terms.
@@ -375,7 +428,7 @@ fn we_read_root_written_objects() {
     let theirs = parse(&std::fs::read_to_string(data("root_hists.txt")).expect("dump"));
     let file = File::open(data("root_hists.root")).expect("open");
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
-    compare("root_hists.root", &theirs, &our_dump(&file));
+    compare("root_hists.root", &exact(theirs), &exact(our_dump(&file)));
 }
 
 /// A fresh file written by the ROOT at hand reads the same way.

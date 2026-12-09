@@ -1,7 +1,7 @@
 //! The XRootD half of the test GSI server: its messages and checks.
 
 use aes::cipher::block_padding::Pkcs7;
-use aes::cipher::{BlockModeDecrypt as _, KeyIvInit as _};
+use aes::cipher::{BlockModeDecrypt as _, BlockModeEncrypt as _, KeyIvInit as _};
 use crypto_bigint::modular::{BoxedMontyForm, BoxedMontyParams};
 use crypto_bigint::{BoxedUint, Odd};
 use rsa::pkcs8::{DecodePublicKey as _, EncodePublicKey as _};
@@ -9,9 +9,13 @@ use rsa::traits::PublicKeyParts as _;
 use rsa::{Pkcs1v15Sign, PrivateKey, PublicKey};
 use sha2::{Digest as _, Sha256};
 use x509_cert::Certificate;
-use x509_cert::der::Encode as _;
+use x509_cert::der::asn1::BitString;
+use x509_cert::der::{Decode as _, Encode as _, EncodePem as _};
+use x509_cert::name::{Name, RdnSequence, RelativeDistinguishedName};
+use x509_cert::request::{CertReq, CertReqInfo};
+use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
 
-use super::{CA_HASH, DH_PARAMS, Fault, GsiServer, rsa_key};
+use super::{CA_HASH, DH_PARAMS, Delegation, Fault, GsiServer, rsa_key};
 
 impl GsiServer {
     fn record(&self, buffer: &Buffer) {
@@ -119,12 +123,39 @@ fn dh_group() -> (BoxedMontyParams, BoxedUint) {
     (BoxedMontyParams::new_vartime(Odd::new(p).expect("odd")), g)
 }
 
-/// What the server keeps between the two messages.
+/// What the server keeps between the first two messages.
 #[derive(Debug)]
 pub(crate) struct State {
     rtag: Vec<u8>,
     exponent: BoxedUint,
     client_version: i32,
+    options: i32,
+}
+
+/// A login done: the user's subject and the session key.
+#[derive(Debug)]
+pub(crate) struct Login {
+    pub(crate) user: String,
+    pub(crate) key: [u8; 16],
+}
+
+/// What follows `kXGC_cert`.
+#[derive(Debug)]
+pub(crate) enum Next {
+    Done(Login),
+    /// `kXGS_pxyreq` to send; `kXGC_sigpxy` is awaited.
+    Delegate(Vec<u8>, Box<Delegating>),
+}
+
+/// What the server keeps while it awaits the delegated proxy.
+#[derive(Debug)]
+pub(crate) struct Delegating {
+    login: Login,
+    rtag: Vec<u8>,
+    version: i32,
+    client_key: PublicKey,
+    proxy: Certificate,
+    request: CertReqInfo,
 }
 
 /// Answers `kXGC_certreq` with `kXGS_cert`.
@@ -157,8 +188,13 @@ pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State
         ));
     }
     let options = i32::from_be_bytes(request.get(3019)?.try_into().map_err(|_| "options")?);
-    if options != 128 {
+    // kOptsCreatePxy (a proxy, not a certificate and key), kOptsSigReq,
+    // kOptsDlgPxy.
+    if options & !(128 | 4 | 1) != 0 {
         return Err(format!("client options {options}"));
+    }
+    if let Ok(mut all) = server.options.lock() {
+        all.push(options);
     }
     let main = Buffer::parse(request.get(3001)?)?;
     server.record(&main);
@@ -226,6 +262,7 @@ pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State
             rtag,
             exponent,
             client_version,
+            options,
         },
     ))
 }
@@ -252,8 +289,79 @@ fn spki(cert: &Certificate) -> Result<PublicKey, String> {
     PublicKey::from_public_key_der(&der).map_err(|e| e.to_string())
 }
 
-/// Checks `kXGC_cert`: the subject of the user's certificate.
-pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<String, String> {
+fn encrypt(key: &[u8; 16], data: &[u8]) -> Vec<u8> {
+    let mut iv = [0u8; 16];
+    getrandom::fill(&mut iv).expect("random");
+    let mut out = iv.to_vec();
+    out.extend(
+        cbc::Encryptor::<aes::Aes128>::new(key.into(), (&iv).into())
+            .encrypt_padded_vec::<Pkcs7>(data),
+    );
+    out
+}
+
+fn decrypt(key: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, String> {
+    let (iv, body) = data
+        .split_first_chunk::<16>()
+        .ok_or("a main buffer shorter than its IV")?;
+    cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into())
+        .decrypt_padded_vec::<Pkcs7>(body)
+        .map_err(|_| "error decrypting main buffer with session cipher".to_owned())
+}
+
+/// `sha256WithRSAEncryption`.
+fn sha256_with_rsa() -> AlgorithmIdentifierOwned {
+    AlgorithmIdentifierOwned {
+        oid: x509_cert::der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11"),
+        parameters: Some(x509_cert::der::asn1::Null.into()),
+    }
+}
+
+/// A certificate request for the server's key, as
+/// `XrdCryptosslX509CreateProxyReq` makes it: the proxy's subject and a
+/// number as one more common name.
+fn proxy_request(proxy: &Certificate, key: &PrivateKey) -> Result<(String, CertReqInfo), String> {
+    let mut subject = RdnSequence::from(proxy.tbs_certificate().subject().clone());
+    subject.push(
+        "CN=1610329101"
+            .parse::<RelativeDistinguishedName>()
+            .map_err(|e| e.to_string())?,
+    );
+    let public = key
+        .to_public_key()
+        .to_public_key_der()
+        .map_err(|e| e.to_string())?;
+    let info = CertReqInfo {
+        version: x509_cert::request::Version::V1,
+        // The same DER: a SEQUENCE of RDNs.
+        subject: Name::from_der(&subject.to_der().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?,
+        public_key: SubjectPublicKeyInfoOwned::from_der(public.as_bytes())
+            .map_err(|e| e.to_string())?,
+        attributes: x509_cert::der::asn1::SetOfVec::default(),
+    };
+    let tbs = info.to_der().map_err(|e| e.to_string())?;
+    let signature = key
+        .sign(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(&tbs))
+        .map_err(|e| e.to_string())?;
+    let request = CertReq {
+        info: info.clone(),
+        algorithm: sha256_with_rsa(),
+        signature: BitString::from_bytes(&signature).map_err(|e| e.to_string())?,
+    };
+    let pem = request
+        .to_pem(x509_cert::der::pem::LineEnding::LF)
+        .map_err(|e| e.to_string())?;
+    Ok((pem, info))
+}
+
+/// Checks `kXGC_cert`: the user's login, or the request of a delegated
+/// proxy to send.
+#[expect(
+    clippy::too_many_lines,
+    reason = "ServerDoCert's checks, then the delegation, in order"
+)]
+pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<Next, String> {
     let request = Buffer::parse(data)?;
     server.record(&request);
     if request.step != 1001 {
@@ -305,13 +413,7 @@ pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<Str
     };
     let key: [u8; 16] = *secret.first_chunk().ok_or("a short secret")?;
 
-    let main = request.get(3001)?;
-    let (iv, body) = main
-        .split_first_chunk::<16>()
-        .ok_or("a main buffer shorter than its IV")?;
-    let main = cbc::Decryptor::<aes::Aes128>::new(&key.into(), iv.into())
-        .decrypt_padded_vec::<Pkcs7>(body)
-        .map_err(|_| "error decrypting main buffer with session cipher".to_owned())?;
+    let main = decrypt(&key, request.get(3001)?)?;
     let main = Buffer::parse(&main)?;
     server.record(&main);
     if main.step != 1001 {
@@ -321,21 +423,128 @@ pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<Str
     if signed != rtag_value(&state.rtag, state.client_version.min(server.version)) {
         return Err("random tag content mismatch".to_owned());
     }
-    main.get(3006)?;
+    let client_rtag = main.get(3006)?;
     let certs = Certificate::load_pem_chain(main.get(3022)?).map_err(|e| e.to_string())?;
-    let [proxy, user] = certs.as_slice() else {
-        return Err(format!("{} certificates", certs.len()));
+    // A proxy and its user's certificate; or, without kOptsCreatePxy, the
+    // user's certificate alone.
+    let (leaf, user) = match (certs.as_slice(), state.options & 128 != 0) {
+        ([proxy, user], true) => {
+            if !signed_by(proxy, &spki(user)?) {
+                return Err("certificate chain verification failed".to_owned());
+            }
+            (proxy, user)
+        }
+        ([user], false) => (user, user),
+        _ => return Err(format!("{} certificates", certs.len())),
     };
-    if !signed_by(user, &server.ca_key) || !signed_by(proxy, &spki(user)?) {
+    if !signed_by(user, &server.ca_key) {
         return Err("certificate chain verification failed".to_owned());
     }
     // `cpubcert != cpub`: the bucket's key, as OpenSSL writes the
     // certificate's.
-    let from_cert = spki(proxy)?
+    let from_cert = spki(leaf)?
         .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
         .map_err(|e| e.to_string())?;
     if from_cert != puk {
         return Err("client public key does not match the one from the bucket!".to_owned());
     }
-    Ok(user.tbs_certificate().subject().to_string())
+    let login = Login {
+        user: user.tbs_certificate().subject().to_string(),
+        key,
+    };
+
+    // `needReq`: asked for (kOptsDlgPxy), or the server's setting and
+    // kOptsSigReq; and a proxy to sign from (`ParseBucket(...) > 1`).
+    let delegation = *server.delegation.lock().map_err(|e| e.to_string())?;
+    let asked = state.options & 1 != 0
+        || match delegation {
+            Delegation::Never => false,
+            Delegation::Request => state.options & 4 != 0,
+            Delegation::Always => true,
+        };
+    if !asked || (certs.len() < 2 && delegation != Delegation::Always) {
+        return Ok(Next::Done(login));
+    }
+    let version = state.client_version.min(server.version);
+    let rtag = b"dlg.Tag7".to_vec();
+    let (pem, request) = proxy_request(leaf, &server.key)?;
+    let main = Buffer {
+        step: 2002,
+        buckets: vec![
+            (3007, sign(&server.key, &rtag_value(client_rtag, version))),
+            (3006, rtag.clone()),
+            (3024, pem.into_bytes()),
+        ],
+    };
+    let answer = Buffer {
+        step: 2002,
+        buckets: vec![(3001, encrypt(&key, &main.serialize()))],
+    };
+    Ok(Next::Delegate(
+        answer.serialize(),
+        Box::new(Delegating {
+            login,
+            rtag,
+            version,
+            client_key,
+            proxy: leaf.clone(),
+            request,
+        }),
+    ))
+}
+
+/// Checks `kXGC_sigpxy`: the delegated proxy, signed by the client's
+/// proxy for the server's request, which is kept.
+pub(crate) fn sigpxy(
+    server: &GsiServer,
+    state: Box<Delegating>,
+    data: &[u8],
+) -> Result<Login, String> {
+    let request = Buffer::parse(data)?;
+    server.record(&request);
+    if request.step != 1002 {
+        return Err(format!(
+            "step {} where kXGC_sigpxy was expected",
+            request.step
+        ));
+    }
+    let main = Buffer::parse(&decrypt(&state.login.key, request.get(3001)?)?)?;
+    server.record(&main);
+    if main.step != 1002 {
+        return Err("main step".to_owned());
+    }
+    let signed = recover(&state.client_key, main.get(3007)?)?;
+    if signed != rtag_value(&state.rtag, state.version) {
+        return Err("random tag content mismatch".to_owned());
+    }
+    let pem = std::str::from_utf8(main.get(3022)?).map_err(|e| e.to_string())?;
+    let certs = Certificate::load_pem_chain(pem.as_bytes()).map_err(|e| e.to_string())?;
+    let [cert] = certs.as_slice() else {
+        return Err(format!(
+            "{} certificates where one was expected",
+            certs.len()
+        ));
+    };
+    let tbs = cert.tbs_certificate();
+    let info = &state.request;
+    let spki_der = |s: &SubjectPublicKeyInfoOwned| s.to_der().map_err(|e| e.to_string());
+    if !signed_by(cert, &spki(&state.proxy)?)
+        || tbs.issuer() != state.proxy.tbs_certificate().subject()
+        || tbs.subject() != &info.subject
+        || spki_der(tbs.subject_public_key_info())? != spki_der(&info.public_key)?
+    {
+        return Err("the delegated proxy is not the one asked for".to_owned());
+    }
+    let critical_info = tbs
+        .extensions()
+        .into_iter()
+        .flatten()
+        .any(|e| e.extn_id.to_string() == "1.3.6.1.5.5.7.1.14" && e.critical);
+    if !critical_info {
+        return Err("the delegated proxy has no critical ProxyCertInfo".to_owned());
+    }
+    if let Ok(mut delegated) = server.delegated.lock() {
+        delegated.push(pem.to_owned());
+    }
+    Ok(state.login)
 }

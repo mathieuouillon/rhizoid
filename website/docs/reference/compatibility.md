@@ -112,8 +112,9 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | HTTP, HTTPS; WebDAV (`dav://`, `davs://`); `file://` | yes |
 | XRootD, anonymous or `unix` | yes |
 | XRootD over TLS (`roots://`), bearer tokens (`ztn`) | with the `xrootd-tls` feature |
-| XRootD with GSI (X.509 proxies) | with the `xrootd-gsi` feature; proxies only (not a certificate and key), RSA keys; no delegation, no signed requests; tested against a mock server, a recorded XRootD 6.2.1 exchange and one XRootD 6.2.1 server, not yet EOS or dCache |
-| XRootD with Kerberos | no |
+| XRootD with GSI (X.509 proxies, or a certificate and key) | with the `xrootd-gsi` feature; RSA keys (as XRootD's GSI); the proxy delegated when allowed (`XrootdOptions::delegate_proxy`); tested against a mock server, a recorded XRootD 6.2.1 exchange and an XRootD 6.2.1 server, not yet EOS or dCache |
+| XRootD signed requests (`kXR_sigver`, `sec.level`) | yes, at every level, with the GSI session key or, when forced, without; checked against XRootD 6.2.1 |
+| XRootD with Kerberos | no: no maintained pure-Rust Kerberos client |
 | S3, GCS, Azure | with `rhizoid-object-store` |
 | Writing to S3, GCS, Azure | new files, with `rhizoid-object-store` |
 | Writing over XRootD | new files: `io::XrootdSink` |
