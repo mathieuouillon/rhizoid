@@ -40,7 +40,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install XRootD
+        # The runner's Homebrew does not update itself: without `brew
+        # update` it installs the XRootD of the image's date.
         run: |
+          brew update
           brew install xrootd openssl@3
           brew list --versions xrootd openssl@3
           # The proxy's extension is printed with OpenSSL 3, not LibreSSL.

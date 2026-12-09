@@ -39,10 +39,11 @@ second way to do something. What rhizoid supports today is in
    for the door, a proxy and gPlazma's X.509 mapping in the container.
    dcap has no async source and no fuzz target yet either.
 4. **GSI against EOS and dCache.** It is tested against a mock server, an
-   exchange recorded with XRootD 6.2.1, and by hand against an XRootD
-   6.2.1 server (signed requests, delegation, a certificate and key:
-   `tests/data/gsi/xrootd-6.2.1/signed.sh`). A CI job with a real
-   `xrootd` and a test authority would keep that last check running.
+   exchange recorded with XRootD 6.2.1, and weekly in CI against
+   Homebrew's newest XRootD (the `xrootd-gsi` job: signed requests,
+   delegation, a certificate and key,
+   `tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS logs in by XRootD's own
+   GSI plugin, which that job tests, so EOS itself is not run.
 
 ## Reading: classes the file does not describe
 

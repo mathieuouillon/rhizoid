@@ -171,7 +171,10 @@ directory handle of one file refused by another.
   is one request; futures are `Send`; damage fails the same way.
 - `xrootd.rs`: a server written for the tests that speaks the protocol: vector reads,
   partial answers, redirections with tokens, logins, waits, asynchronous answers, lost
-  connections, refusals.
+  connections, refusals. `a_real_gsi_server_serves_every_fixture` logs in to a real
+  gsi-only `xrootd` when `RHIZOID_GSI_SERVER` names a directory of one (the
+  `xrootd-gsi` job of [continuous integration](continuous-integration.md#every-week),
+  through `tests/data/gsi/xrootd-6.2.1/signed.sh`); unset, it says so and passes.
 - `dcap.rs`: a dCache written for the tests from the protocol, a door and its pools:
   single and vector reads in blocks, what the client says to the door, lost
   connections, stalls and pool errors retried, broken answers reported, refused

@@ -42,6 +42,7 @@ About three and a half minutes.
 | Job | What |
 |---|---|
 | `dcache` (its own workflow) | dCache 12.1.1 in its official image, with PostgreSQL: the test files put in through WebDAV and read back over `dcap://` (`tests/dcache/`). Also by hand, and on pull requests that change the dcap client or this setup |
+| `xrootd-gsi` (its own workflow) | Homebrew's newest XRootD on macOS, taking only GSI: `tests/data/gsi/xrootd-6.2.1/signed.sh` logs in at each `sec.level` with a delegated proxy, then with a certificate and key, reads every fixture and writes a file; fails if the test did not run or a signature was refused, and prints the servers' logs. Also by hand, and on pull requests that change the XRootD, GSI or TLS client or this setup |
 
 ## Supply chain
 
