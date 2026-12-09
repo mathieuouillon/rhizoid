@@ -634,7 +634,9 @@ impl Proxy {
 
     /// Reads a user's certificate (`usercert.pem`: the certificate, and
     /// maybe its authorities) and key (`userkey.pem`, not encrypted, the
-    /// user's own and readable by no one else), in PEM.
+    /// user's own and readable by no one else), in PEM. Only XRootD's GSI
+    /// login takes them; dcap's needs a proxy.
+    #[cfg(feature = "xrootd-gsi")]
     pub(super) fn load_cert_and_key(cert: &Path, key: &Path, now: Duration) -> io::Result<Self> {
         let missing = |path: &Path, what: &str| {
             io::Error::new(
