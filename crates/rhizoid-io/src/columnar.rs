@@ -1199,4 +1199,77 @@ mod tests {
         );
         assert_eq!(f64::from_array(Scalars::F32(vec![0.5])), Some(vec![0.5]));
     }
+
+    /// Which types read as flat columns, how many lists deep they are, and
+    /// that a `std::bitset` reads only as booleans of its own length.
+    #[test]
+    fn field_types_say_their_columns() {
+        use Scalar::{Bool, F32, I32, U8};
+        let boxed = Box::new;
+        let array = |len, item| FieldType::Array {
+            len,
+            item: boxed(item),
+        };
+        let vec = |item| FieldType::Vec(boxed(item));
+        let flat = [
+            FieldType::Scalar(F32),
+            FieldType::Atomic(I32),
+            FieldType::Bitset(8),
+            FieldType::String,
+            array(3, FieldType::Scalar(F32)),
+            vec(FieldType::Scalar(F32)),
+            vec(FieldType::Atomic(I32)),
+            vec(FieldType::Bitset(8)),
+            vec(array(3, FieldType::Scalar(F32))),
+        ];
+        for ty in &flat {
+            assert!(ty.is_flat(), "{ty}");
+        }
+        let nested = [
+            array(3, FieldType::String),
+            vec(FieldType::String),
+            vec(vec(FieldType::Scalar(F32))),
+            vec(array(3, FieldType::String)),
+            FieldType::Optional(boxed(FieldType::Scalar(F32))),
+            FieldType::Record(Record::new("R")),
+        ];
+        for ty in &nested {
+            assert!(!ty.is_flat(), "{ty}");
+        }
+
+        let levels = [
+            (FieldType::Scalar(F32), 0),
+            (array(3, vec(FieldType::Scalar(F32))), 1),
+            (vec(vec(FieldType::Scalar(F32))), 2),
+            (vec(vec(vec(FieldType::Scalar(F32)))), 3),
+            (
+                FieldType::Map {
+                    key: boxed(FieldType::Scalar(I32)),
+                    value: boxed(vec(FieldType::Scalar(F32))),
+                    ordered: true,
+                },
+                1,
+            ),
+            (
+                FieldType::Set {
+                    item: boxed(vec(FieldType::Scalar(F32))),
+                    ordered: true,
+                },
+                2,
+            ),
+            (
+                FieldType::Optional(boxed(FieldType::Owned(boxed(vec(FieldType::Scalar(F32)))))),
+                3,
+            ),
+        ];
+        for (ty, n) in &levels {
+            assert_eq!(ty.levels(), *n, "{ty}");
+        }
+
+        let bits = FieldType::Bitset(8);
+        let fixed = |scalar, len| Interpretation::FixedArray { scalar, len };
+        assert!(bits.reads(&fixed(Bool, 8)));
+        assert!(!bits.reads(&fixed(Bool, 4)));
+        assert!(!bits.reads(&fixed(U8, 8)));
+    }
 }

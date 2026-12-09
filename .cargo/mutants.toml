@@ -145,9 +145,10 @@ exclude_re = [
     # How many numbered names to try for a branch whose name and path are
     # taken: a bound that is never reached, any of them free.
     "replace \\+ with (-|\\*) in numbers",
-    # The arms of builds without `http` or `xrootd`, compiled out of the
-    # mutants' build. Their text is that of the arms they stand for.
-    "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\") in ReadOptions::open_url",
+    # The arms of builds without `http`, `xrootd` or `dcap`, compiled out of
+    # the mutants' build. Their text is that of the arms they stand for;
+    # tests/dcap.rs checks the `dcap` one's message in a build without it.
+    "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\"|\"dcap\" \\| \"gsidcap\") in ReadOptions::open_url",
     # The decoders of a decoder given none: an empty set, shared or leaked.
     "replace no_decoders -> &'static Decoders with Box::leak\\(Box::new\\(Default::default\\(\\)\\)\\)",
     # A recursion that has taken its budget to the byte, or a byte more, of

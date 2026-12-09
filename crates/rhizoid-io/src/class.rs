@@ -1710,4 +1710,34 @@ mod tests {
             assert_eq!(field_class(&record), None);
         }
     }
+
+    /// The sizes `sizeof` gives on 64-bit Linux: ROOT's bases `TObject`
+    /// (16 bytes) and `TNamed` (64), a `TString` (24) and a `std::string`
+    /// (32) of libstdc++, each followed by a member, padded to 8.
+    #[test]
+    fn records_are_as_large_as_in_cpp() {
+        let base = |name| FieldType::Record(Record::new(name));
+        let sized = |record: Record| layout(&FieldType::Record(record));
+        let object = Record::new("O")
+            .base(base("TObject"))
+            .member("fI", scalar(Scalar::I32));
+        assert_eq!(sized(object), Some((24, 8)));
+        let named = Record::new("N")
+            .base(base("TNamed"))
+            .member("fD", scalar(Scalar::F64));
+        assert_eq!(sized(named), Some((72, 8)));
+        let tstring = Record::new("T")
+            .member("fS", FieldType::String)
+            .member("fI", scalar(Scalar::I32));
+        assert_eq!(sized(tstring), Some((32, 8)));
+        let std_string = Record::new("S")
+            .std_string("fS")
+            .member("fI", scalar(Scalar::I32));
+        assert_eq!(sized(std_string), Some((40, 8)));
+        // Another base is its members: none here.
+        let other = Record::new("B")
+            .base(base("Empty"))
+            .member("fI", scalar(Scalar::I32));
+        assert_eq!(sized(other), Some((4, 4)));
+    }
 }

@@ -17,7 +17,11 @@ sidebar_position: 5
 Reading means: every value, compared with what rhizoid meant to write or with what ROOT
 reads from its own file of the same content. And **no warning**: any line with `Warning
 in <` or `Error in <` fails the test, which is how a wrong checksum, a wrong byte count or
-a missing description shows.
+a missing description shows. One exception: ROOT 6.30's Docker image is built without
+FFTW, so it cannot evaluate a convolution (`CONV`); there the two convolutions of
+`root_function_kinds.root` are left out, the test says so, and ROOT's two complaints
+about them (no `TVirtualFFT` handler, a fall back to a numerical convolution) are
+allowed for that file only.
 
 Trees go further. The tree object rhizoid writes is compared **member by member** with
 the one ROOT writes for the same rows, so that flags and sizes that no reader complains
