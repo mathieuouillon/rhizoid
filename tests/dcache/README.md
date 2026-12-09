@@ -20,7 +20,12 @@ files. The image is for linux/amd64 only.
 - `seed.sh` waits (5 minutes at most) until an upload over WebDAV
   succeeds, uploads the fixtures, then waits for the dcap door's port.
 - The tests read `RHIZOID_DCAP_URL=dcap://localhost:22125/data`; the
-  shrink test runs `RHIZOID_DCAP_SHRINK=tests/dcache/shrink.sh`.
+  shrink test runs `RHIZOID_DCAP_SHRINK`, the absolute path of
+  `shrink.sh` (cargo runs tests from `crates/rhizoid-io`). It leaves the
+  copy broken: running it again needs a fresh dCache.
+- The job checks that the three tests ran: a filter that matches none
+  passes.
+- The image is pinned by tag, PostgreSQL by major version.
 - Whatever happens, the job prints dCache's log.
 
 ## `docker-layout.conf`, line by line
@@ -74,6 +79,4 @@ report at once rather than wait for bytes that do not come.
 
 ## Not covered
 
-`gsidcap://` needs a host certificate, an authority and a proxy in the
-container and gPlazma's X.509 mapping; it is tested against the mock door
-only.
+`gsidcap://`: see item 3 of [ROADMAP.md](../../ROADMAP.md).

@@ -60,10 +60,13 @@ pub(crate) enum Fault {
     Oversized,
     /// The pool sends fewer bytes than asked, then the end of the data.
     Short,
-    /// The pool ends a vector read after its first range, as dCache does
-    /// when the other ranges are past the end of its copy: its `IOCMD_FIN`,
-    /// without error, where the bytes go on.
+    /// The pool ends a vector read after its first range: its `IOCMD_FIN`,
+    /// without error, where the bytes go on, as dCache sends it when the
+    /// other ranges are past the end of its copy.
     ShortVector,
+    /// The pool's mover fails halfway through a vector read, as dCache
+    /// answers then (its `catch`): `IOCMD_ACK` with -1 and the exception.
+    Interrupted,
     /// The pool's disk fails halfway through a read, as dCache says it:
     /// half the bytes, the end of the data (a read only), then `IOCMD_FIN`
     /// with error 204.
@@ -364,11 +367,11 @@ fn ack(out: &mut Vec<u8>, code: i32, cmd: i32) {
     }
 }
 
-/// dCache's `IOCMD_FIN` to `cmd` with error 204 (`ERROR_IO_DISK`) and
-/// `message`.
-fn fin_error(out: &mut Vec<u8>, cmd: i32, message: &str) {
+/// dCache's `code` (`IOCMD_ACK`, `IOCMD_FIN`) to `cmd` with an error
+/// (204 is `ERROR_IO_DISK`) and its message.
+fn reply_error(out: &mut Vec<u8>, code: i32, cmd: i32, error: i32, message: &str) {
     let len = i32::try_from(12 + 2 + message.len()).expect("len");
-    for v in [len, IOCMD_FIN, cmd, 204] {
+    for v in [len, code, cmd, error] {
         out.extend_from_slice(&i32::to_be_bytes(v));
     }
     out.extend_from_slice(&u16::try_from(message.len()).expect("message").to_be_bytes());
@@ -515,7 +518,13 @@ fn mover(mut conn: TcpStream, data: &[u8], b: &Behaviour) {
                         bytes.truncate(bytes.len() / 2);
                         blocks(&mut out, &bytes, block);
                         out.extend_from_slice(&(-1_i32).to_be_bytes());
-                        fin_error(&mut out, cmd, "FIN : SEEK_READ failed (IO not ok)");
+                        reply_error(
+                            &mut out,
+                            IOCMD_FIN,
+                            cmd,
+                            204,
+                            "FIN : SEEK_READ failed (IO not ok)",
+                        );
                         if conn.write_all(&out).is_err() {
                             return;
                         }
@@ -540,6 +549,7 @@ fn mover(mut conn: TcpStream, data: &[u8], b: &Behaviour) {
                     let mut bytes = Vec::new();
                     let short = b.now(Fault::ShortVector);
                     let disk_error = b.now(Fault::DiskError);
+                    let interrupted = b.now(Fault::Interrupted);
                     for k in 0..count {
                         let at = 8 + 12 * k;
                         let size = i32_at(at + 8);
@@ -551,10 +561,26 @@ fn mover(mut conn: TcpStream, data: &[u8], b: &Behaviour) {
                             break;
                         }
                     }
-                    if disk_error {
+                    if disk_error || interrupted {
                         bytes.truncate(bytes.len() / 2);
                         blocks(&mut out, &bytes, block);
-                        fin_error(&mut out, cmd, "FIN : READV failed (IO not ok)");
+                        if interrupted {
+                            reply_error(
+                                &mut out,
+                                IOCMD_ACK,
+                                cmd,
+                                -1,
+                                "java.lang.InterruptedException",
+                            );
+                        } else {
+                            reply_error(
+                                &mut out,
+                                IOCMD_FIN,
+                                cmd,
+                                204,
+                                "FIN : READV failed (IO not ok)",
+                            );
+                        }
                         if conn.write_all(&out).is_err() {
                             return;
                         }

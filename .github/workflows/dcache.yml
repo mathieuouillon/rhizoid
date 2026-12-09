@@ -15,6 +15,7 @@ on:
       - crates/rhizoid-io/src/io/dcap.rs
       - crates/rhizoid-io/src/io/dcap/**
       - crates/rhizoid-io/tests/dcap*.rs
+      - crates/rhizoid-io/tests/support/dcap_server.rs
       - tests/dcache/**
 
 permissions:
@@ -65,7 +66,11 @@ jobs:
         env:
           RHIZOID_DCAP_URL: dcap://localhost:22125/data
           RHIZOID_DCAP_SHRINK: ${{ github.workspace }}/tests/dcache/shrink.sh
-        run: cargo test -p rhizoid-io --features dcap --test dcap served::dcache -- --nocapture
+        # All three must run: a filter that matches nothing passes.
+        run: |
+          cargo test -p rhizoid-io --features dcap --test dcap served::dcache -- --nocapture \
+            2>&1 | tee test.log
+          grep -q "test result: ok. 3 passed" test.log
       - name: dCache's logs
         if: always()
         run: |

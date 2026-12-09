@@ -9,7 +9,13 @@ webdav=http://localhost:8080/data
 # The WebDAV door is up and a pool takes files: a first upload succeeds.
 printf 'ready\n' > /tmp/ready.txt
 tries=0
-until curl --silent --show-error --fail -T /tmp/ready.txt "$webdav/ready.txt"; do
+running() {
+  if [ "$(docker inspect -f '{{.State.Running}}' dcache)" != true ]; then
+    echo "seed.sh: the dcache container stopped" >&2
+    exit 1
+  fi
+}
+until running && curl --silent --show-error --fail --connect-timeout 5 --max-time 60 -T /tmp/ready.txt "$webdav/ready.txt"; do
   tries=$((tries + 1))
   if [ "$tries" -ge 60 ]; then
     echo "seed.sh: dCache took no file through WebDAV in 5 minutes" >&2
@@ -19,16 +25,16 @@ until curl --silent --show-error --fail -T /tmp/ready.txt "$webdav/ready.txt"; d
 done
 
 for f in uproot_trees.root uproot_hists.root uproot_rntuple.root root_tree.root; do
-  curl --silent --show-error --fail -T "$data/$f" "$webdav/$f"
+  curl --silent --show-error --fail --connect-timeout 5 --max-time 60 -T "$data/$f" "$webdav/$f"
 done
 # A name the client sends percent-encoded.
-curl --silent --show-error --fail -T "$data/uproot_trees.root" "$webdav/my%20run%20%231.root"
+curl --silent --show-error --fail --connect-timeout 5 --max-time 60 -T "$data/uproot_trees.root" "$webdav/my%20run%20%231.root"
 # A file of a size no other has, for shrink.sh to find.
 head -c 300001 /dev/urandom > /tmp/shrink.bin
-curl --silent --show-error --fail -T /tmp/shrink.bin "$webdav/shrink.bin"
+curl --silent --show-error --fail --connect-timeout 5 --max-time 60 -T /tmp/shrink.bin "$webdav/shrink.bin"
 
 tries=0
-until (exec 3<>/dev/tcp/localhost/22125) 2>/dev/null; do
+until running && (exec 3<>/dev/tcp/localhost/22125) 2>/dev/null; do
   tries=$((tries + 1))
   if [ "$tries" -ge 60 ]; then
     echo "seed.sh: the dcap door took no connection on port 22125 in 5 minutes" >&2

@@ -335,8 +335,8 @@ enum Failure {
     /// `IOCMD_FIN` or `IOCMD_ACK` to it: dCache ends a vector read so when
     /// a range is past the end of its copy or its disk fails, without
     /// saying how much it sent. It may also be data that looks like one;
-    /// [`DcapSource`] reads the ranges again one at a time, whose answers
-    /// say where they end.
+    /// `DcapSource::read_ranges` reads the ranges again one at a time,
+    /// whose answers say where they end.
     Ambiguous(io::Error),
 }
 
@@ -845,13 +845,22 @@ impl Pool {
             self.data_header(IOCMD_SEEK_READ)?;
             let filled = self.read_blocks(&mut buf)?;
             // A pool that ends early says why in its `IOCMD_FIN` (dCache's
-            // disk errors), or not (a range past the end of its copy).
+            // disk errors), or not (a range that ends past the end of its
+            // copy). A range that starts past it dCache reads from where the
+            // copy was left, without an error: no range is asked past the
+            // size the pool gave (`read_ranges`), and a session reopened
+            // with another size is refused (`attempt`).
             self.status(IOCMD_FIN, IOCMD_SEEK_READ)?;
             if filled != buf.len() {
-                return Err(invalid(format!(
-                    "the dcap pool {} sent {filled} of the {} bytes of a read",
-                    self.endpoint,
-                    buf.len()
+                return Err(Failure::Fatal(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "the dcap pool {} sent {filled} of the {} bytes at {at}: its copy of \
+                         the file is shorter than the size it gave (damaged or replaced); ask \
+                         the site to check it",
+                        self.endpoint,
+                        buf.len()
+                    ),
                 )));
             }
         } else {
@@ -1085,8 +1094,8 @@ fn retrying<T>(
     loop {
         match attempt() {
             Ok(v) => return Ok(v),
-            // `attempt` reads an ambiguous vector read again: none comes
-            // here, but one would be given up on, not repeated.
+            // `read_ranges` reads an ambiguous vector read again: none
+            // comes here, but one would be given up on, not repeated.
             Err(Failure::Fatal(e) | Failure::Ambiguous(e)) => return Err(e),
             Err(Failure::Retry(e)) if n == options.retries => {
                 return Err(io::Error::new(
@@ -1115,6 +1124,11 @@ fn retrying<T>(
 ///   retry is retried on a new session, from the door, with exponential
 ///   backoff ([`DcapOptions`]). The file must not change meanwhile: a file
 ///   reopened with another size is an error.
+/// - A vector read whose answer cannot be told apart from the pool's end of
+///   it (dCache ends one so where a range is past the end of its copy or
+///   its disk fails) is read again on a new session, one request per range
+///   (up to 1024), as are its retries: the bytes, or what the pool or door
+///   said, at once rather than after the timeout.
 ///
 /// Open it with [`DcapSource::open`] for remote use: coalesced ranges and
 /// a cache of the head and metadata, as for HTTP and XRootD. Only
@@ -1221,19 +1235,30 @@ impl DcapSource {
         if done.is_err() {
             *slot = None;
         }
-        match done {
-            // Read again, a range at a time (whose answers say where they
-            // end), on a new session: what the pool said, or the bytes.
-            Err(Failure::Ambiguous(_)) => {
-                drop(slot);
-                let mut out = Vec::with_capacity(pieces.len());
-                for piece in pieces {
-                    out.extend(self.attempt(std::slice::from_ref(piece))?);
+        done
+    }
+
+    /// Reads `pieces` one request each (single reads, whose answers say
+    /// where they end), after a vector read of them that was `ambiguous`:
+    /// its words are added to any failure.
+    fn singly(&self, pieces: &[(u64, usize)], ambiguous: &str) -> Result<Vec<Bytes>, Failure> {
+        let context = |e: io::Error| {
+            io::Error::new(
+                e.kind(),
+                format!("{e} (reading again a range at a time, as {ambiguous})"),
+            )
+        };
+        let mut out = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            match self.attempt(std::slice::from_ref(piece)) {
+                Ok(bytes) => out.extend(bytes),
+                Err(Failure::Retry(e)) => return Err(Failure::Retry(context(e))),
+                Err(Failure::Fatal(e) | Failure::Ambiguous(e)) => {
+                    return Err(Failure::Fatal(context(e)));
                 }
-                Ok(out)
             }
-            done => done,
         }
+        Ok(out)
     }
 }
 
@@ -1302,8 +1327,22 @@ impl ReadAt for DcapSource {
         let Plan { requests, owners } = plan(&rs)?;
         let mut pieces = Vec::new();
         for request in &requests {
+            // After an ambiguous vector read, the retries read the ranges
+            // one at a time too.
+            let mut ambiguous: Option<String> = None;
             pieces.extend(retrying(&self.options, &self.given, || {
-                self.attempt(request)
+                if let Some(why) = &ambiguous {
+                    return self.singly(request, why);
+                }
+                match self.attempt(request) {
+                    Err(Failure::Ambiguous(e)) => {
+                        let why = e.to_string();
+                        let done = self.singly(request, &why);
+                        ambiguous = Some(why);
+                        done
+                    }
+                    done => done,
+                }
             })?);
         }
         owners
