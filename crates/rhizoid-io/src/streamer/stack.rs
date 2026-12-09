@@ -9,12 +9,18 @@
 //! What a recursion has taken is measured by the address of a local. Under
 //! `AddressSanitizer` with `detect_stack_use_after_return` (the default on
 //! Linux), locals whose address is taken live on a "fake stack" on the
-//! heap, in regions of 64 KiB and more by the size of the frame, and their
-//! addresses say nothing of the depth: a recursion seemed deep at once, and
-//! each of 60 000 values of a collection started a thread (13 s for 11
-//! bytes of input). When a step is more than [`FIRST`] away from the one
-//! around it, which on a real stack it never is, the thread counts steps
-//! instead, as if each took [`STEP`].
+//! heap, in regions of 64 KiB or more, one for each size of frame, and
+//! their addresses say nothing of the depth: a recursion seemed deep at
+//! once, and each of 60 000 values of a collection started a thread (13 s
+//! for 11 bytes of input on the nightly's Linux runner, 2026-12-09). Two
+//! things a real stack never shows are proof: a step more than [`FIRST`]
+//! above the one around it (a step is below it, or in the same frame when
+//! the two are inlined into one), and two steps of one step more than
+//! [`FIRST`] apart (each is where its frame ends, give or take the frames
+//! between). The thread then counts steps instead, as if each took
+//! [`STEP`], and so do a thread a recursion goes on on and, once it
+//! returns, the thread it came from. A step far below the one around it is
+//! no proof, as a frame may be large: it is measured.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -45,6 +51,9 @@ mod native {
         pub(super) open: u32,
         /// Where its innermost open step is.
         pub(super) last: usize,
+        /// Where the first step inside the innermost open one was, if one
+        /// was taken: 0 if none.
+        pub(super) first: usize,
         /// Whether the addresses of this thread were found not to be of a
         /// stack, so that steps are counted instead.
         pub(super) counted: bool,
@@ -57,6 +66,7 @@ mod native {
                 budget,
                 open: 0,
                 last: 0,
+                first: 0,
                 counted,
             }
         }
@@ -69,35 +79,53 @@ mod native {
                     base: here,
                     last: here,
                     open: 1,
+                    first: 0,
                     ..self
                 });
             }
-            // On a stack, a step is near the one around it: below it, or in
-            // the same frame when the two are inlined into one. A step of
-            // more than `FIRST` is taken as not of a stack.
-            let counted = self.counted || here.abs_diff(self.last) > FIRST;
+            // On a stack, a step is below the one around it, or in the same
+            // frame when the two are inlined into one: never far above it.
+            // And the steps one step takes, one after the other, are where
+            // its frame ends, give or take the frames between: never far
+            // from each other.
+            let counted = self.counted
+                || here.saturating_sub(self.last) > FIRST
+                || (self.first != 0 && here.abs_diff(self.first) > FIRST);
             let deep = if counted {
                 let most = u32::try_from(self.budget / STEP).unwrap_or(u32::MAX);
                 self.open >= most
             } else {
                 self.base.saturating_sub(here) > self.budget
             };
+            let first = if self.first == 0 { here } else { self.first };
             if deep {
-                return Err(Self { counted, ..self });
+                return Err(Self {
+                    first,
+                    counted,
+                    ..self
+                });
             }
             Ok(Self {
-                open: self.open + 1,
+                open: self.open.saturating_add(1),
                 last: here,
+                first: 0,
                 counted,
                 ..self
             })
         }
 
         /// The state once a step that started from `self` has ended in
-        /// `inner`: as before it, but for what was found of the addresses.
+        /// `inner`: as before it, but for what was found of the addresses
+        /// and where the step was.
         pub(super) fn closed(self, inner: Self) -> Self {
+            let first = if self.first == 0 && self.open > 0 {
+                inner.last
+            } else {
+                self.first
+            };
             Self {
                 counted: self.counted || inner.counted,
+                first,
                 ..self
             }
         }
@@ -119,7 +147,11 @@ mod native {
 
     pub(crate) fn deeper<R: Send>(f: impl FnOnce() -> R + Send) -> R {
         let mark = 0_u8;
-        let here = core::ptr::from_ref(&mark) as usize;
+        deeper_at(core::ptr::from_ref(&mark) as usize, f)
+    }
+
+    /// [`deeper`], at the address `here`: what tests make up.
+    pub(super) fn deeper_at<R: Send>(here: usize, f: impl FnOnce() -> R + Send) -> R {
         let before = STACK.get();
         match before.step(here) {
             Ok(inner) => {
@@ -129,15 +161,22 @@ mod native {
             }
             Err(kept) => {
                 STACK.set(kept);
-                hop(kept.counted, f)
+                let (out, counted) = hop(kept.counted, f);
+                // What the other thread found of the addresses holds here:
+                // the same sanitizer runs on both.
+                STACK.set(State {
+                    counted: kept.counted || counted,
+                    ..kept
+                });
+                out
             }
         }
     }
 
     /// Runs `f` on a thread of a stack of its own, which counts steps if
-    /// this one does.
+    /// this one does; and whether it counted them in the end.
     #[cold]
-    fn hop<R: Send>(counted: bool, f: impl FnOnce() -> R + Send) -> R {
+    fn hop<R: Send>(counted: bool, f: impl FnOnce() -> R + Send) -> (R, bool) {
         let slot = Mutex::new(Some(f));
         let ran = std::thread::scope(|s| {
             let spawned = std::thread::Builder::new()
@@ -146,7 +185,7 @@ mod native {
                 .spawn_scoped(s, || {
                     STACK.set(State::new(HOP_BUDGET, counted));
                     let f = slot.lock().ok().and_then(|mut f| f.take());
-                    f.map(|f| f())
+                    f.map(|f| (f(), STACK.get().counted))
                 });
             match spawned {
                 Ok(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
@@ -157,7 +196,7 @@ mod native {
         // deep as the stack goes; a stack too small overflows.
         ran.unwrap_or_else(|| {
             let f = slot.into_inner().ok().flatten();
-            f.map_or_else(|| unreachable!("run once"), |f| f())
+            f.map_or_else(|| unreachable!("run once"), |f| (f(), counted))
         })
     }
 }
@@ -213,7 +252,8 @@ mod tests {
             let shallow = deeper(|| std::thread::current().id());
             assert_eq!(shallow, here);
             let deepest = down(20_000).0;
-            // A real stack is measured by its addresses.
+            // A real stack is measured by its addresses (under
+            // `AddressSanitizer`'s fake stack, it is counted instead).
             assert!(!STACK.get().counted);
             deepest
         });
@@ -249,42 +289,100 @@ mod tests {
     }
 
     /// Under `AddressSanitizer`'s fake stack, the frames of a collection's
-    /// values were in a region 32 MiB below that of the step around them:
-    /// each value went on on a thread of its own (60 000 threads, 13 s).
-    /// Such steps are counted instead, and only a recursion as deep as
-    /// `FIRST / STEP` steps goes on on a thread of its own.
+    /// values were in a region 1.4 MiB below that of the step around them,
+    /// each 1 KiB above the one before (`ASAN_OPTIONS=
+    /// detect_stack_use_after_return=1`, Apple M4 Pro, 2026-12-09), and
+    /// each value went on on a thread of its own: 60 000 threads, 13 s on
+    /// the nightly's Linux runner. Values of one step 64 KiB apart, which a
+    /// real stack never shows, are proof: past them, the values stay where
+    /// they are. With the rule before, 2000 values took 2000 threads.
     #[test]
-    fn addresses_that_are_not_of_a_stack_are_counted() {
-        let region = 8 << 20;
-        let outer = State::new(FIRST, false)
-            .step(5 * region + 64)
-            .expect("the first step stays");
-        let mut state = outer;
-        let mut hops = 0;
-        for i in 0..60_000_usize {
-            match state.step(region + (i % 1024) * 64) {
-                Ok(inner) => state = state.closed(inner),
-                Err(kept) => {
-                    hops += 1;
-                    state = kept;
+    fn a_collection_on_a_fake_stack_takes_few_threads() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        use super::native::deeper_at;
+
+        let outer = 64 << 20;
+        let threads = Mutex::new(HashSet::new());
+        let start = Instant::now();
+        let (n, counted) = on_small_stack(move || {
+            deeper_at(outer, || {
+                for i in 0..2000_usize {
+                    deeper_at(outer - (1400 << 10) + i * 1024, || {
+                        let id = std::thread::current().id();
+                        threads.lock().expect("lock").insert(id);
+                    });
                 }
-            }
-        }
-        assert_eq!(hops, 0);
-        assert!(state.counted);
-        assert_eq!(state.open, 1);
+            });
+            (
+                threads.into_inner().expect("lock").len(),
+                STACK.get().counted,
+            )
+        });
+        let took = start.elapsed();
+        assert!(counted);
+        // The values until the 65th, each on a thread of its own.
+        assert_eq!(n, 1 + FIRST / 1024 + 1);
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    /// Once a thread counts steps, a recursion goes on on a thread of its
+    /// own every `FIRST / STEP` of them. A step exactly `FIRST` above the
+    /// one around it, or far below it, is no proof: far below, it is
+    /// measured, and goes on on a thread of its own.
+    #[test]
+    fn counted_steps_and_what_is_proof() {
+        let top = 1 << 30;
+        let mut state = State::new(FIRST, true).step(top).expect("first");
         let mut steps = 0;
-        while let Ok(inner) = state.step(region) {
+        while let Ok(inner) = state.step(top) {
             state = inner;
             steps += 1;
         }
         assert_eq!(steps, FIRST / STEP - 1);
+        let first = State::new(FIRST, false).step(top).expect("first");
+        let level = first.step(top + FIRST).expect("in the budget");
+        assert!(!level.counted);
+        let above = first.step(top + FIRST + 1).expect("in the budget");
+        assert!(above.counted);
+        assert!(first.step(top - FIRST).is_ok_and(|s| !s.counted));
+        let far_below = first.step(top - FIRST - 1).expect_err("past the budget");
+        assert!(!far_below.counted);
+        // Steps one step takes, far from each other.
+        let wide = State::new(HOP_BUDGET, false).step(top).expect("first");
+        let one = wide.step(top - 100).expect("near");
+        let after = wide.closed(one);
+        assert_eq!(after.first, top - 100);
+        assert!(after.step(top - 100 - FIRST).is_ok_and(|s| !s.counted));
+        assert!(after.step(top - 99 + FIRST).is_ok_and(|s| s.counted));
         // On a stack, steps near each other are measured, not counted.
-        let mut real = State::new(FIRST, false).step(1 << 30).expect("first");
+        let mut real = first;
         while let Ok(inner) = real.step(real.last - 1000) {
             real = inner;
         }
         assert!(!real.counted);
         assert_eq!(real.base - real.last, 65_000);
+    }
+
+    /// A frame larger than `FIRST` on a real stack goes on on a thread of
+    /// its own, and the thread still measures its addresses.
+    #[test]
+    #[expect(clippy::large_stack_arrays, reason = "a frame larger than `FIRST`")]
+    fn a_large_frame_goes_on_on_a_thread_of_its_own() {
+        on_small_stack(|| {
+            let here = std::thread::current().id();
+            let (inner, counted) = deeper(|| {
+                let pad = [0_u8; 80 << 10];
+                std::hint::black_box(&pad);
+                let inner = deeper(|| (std::thread::current().id(), STACK.get().counted));
+                std::hint::black_box(&pad);
+                inner
+            });
+            assert_ne!(inner, here);
+            assert!(!counted);
+            assert!(!STACK.get().counted);
+        });
     }
 }

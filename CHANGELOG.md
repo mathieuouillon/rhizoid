@@ -25,26 +25,6 @@ All notable changes, per release.
   tests. Every job has a time limit, and third-party actions are pinned to
   commits.
 
-### Performance
-
-- Tree branches read as values (`column::<Value>`) take the time they took
-  in 1.6.0 again. 1.7.0 made an allocation for every entry and went over
-  every value twice, numbers included, to give objects their file's
-  descriptions. The `read/value_f32/tree_lz4` and
-  `read/value_jagged_f32/tree_lz4` benchmarks (a million entries), on an
-  Apple M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms in 1.7.0, 1.83 ms in
-  1.6.0), lists of floats 20.9 ms (35.6 ms in 1.7.0, 21.4 ms in 1.6.0).
-- Under AddressSanitizer with `detect_stack_use_after_return` (its default
-  on Linux), objects no longer start a thread each. The depth of a
-  recursion is measured by the address of a local, which the sanitizer
-  moves to a "fake stack" on the heap: each of the 60 000 values of a
-  collection seemed deep and was decoded on a thread of its own. Steps
-  more than 64 KiB apart are now counted instead of measured. The `nested`
-  fuzz target's input `nested-a-thread-per-value.bin`, with the sanitizer,
-  on an Apple M4 Pro on 2026-12-09: 5.8 s before, 0.23 s after (13 s on
-  the nightly's Linux runner, past libFuzzer's 10 s limit).
-### Added
-
 - **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client
   what a door and a pool may send: the door's answers to `hello` and
   `open`, its GSI token lines, and the pool's replies and data blocks to
@@ -58,6 +38,30 @@ All notable changes, per release.
   the network failed for more than a quarter of the files
   (`tests/support/corpus.rs`). It was only `custom_streamers` and
   `geometry`; the others passed with nothing compared.
+- **Project:** the `survey` example reads a tree's branches `WORKERS` (8)
+  at a time, as it read the fields of an `RNTuple`: its time is round
+  trips to the server, not CPU. CMS 2016 MiniAOD (2354 branches) over
+  XRootD from an Apple M4 Pro in Europe on 2026-12-09: 24 s, was 165 s
+  (4.1 s of CPU either way). The nightly's fuzz jobs start from their own
+  findings in `tests/data/fuzz` too.
+
+### Performance
+
+- Tree branches read as values (`column::<Value>`) take the time they took
+  in 1.6.0 again. 1.7.0 made an allocation for every entry and went over
+  every value twice, numbers included, to give objects their file's
+  descriptions. The `read/value_f32/tree_lz4` and
+  `read/value_jagged_f32/tree_lz4` benchmarks (a million entries), on an
+  Apple M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms in 1.7.0, 1.83 ms in
+  1.6.0), lists of floats 20.9 ms (35.6 ms in 1.7.0, 21.4 ms in 1.6.0).
+- Under AddressSanitizer with `detect_stack_use_after_return` (its
+  default on Linux), a collection's values no longer start a thread each.
+  The depth of a recursion is measured by the addresses of locals, which
+  the sanitizer moves to the heap, so that each of 60 000 values seemed
+  deep. The `nested` fuzz target's input `nested-a-thread-per-value.bin`,
+  with `ASAN_OPTIONS=detect_stack_use_after_return=1` on an Apple M4 Pro
+  on 2026-12-09: 5.8 s before, 0.23 s after; 13 s before on the nightly's
+  Linux runner, past libFuzzer's 10 s limit.
 
 ## 1.7.0 — 2026-12-09
 

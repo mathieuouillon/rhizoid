@@ -19,8 +19,9 @@
 //!
 //! A read that fails on the network is tried again; one that still does is
 //! counted apart, and a file that cannot be reached is a warning: a server
-//! that is down is no regression. After 20 branches in a row failed so, the
-//! rest of the file is not read, with a warning.
+//! that is down is no regression. After 20 branches failed so one after
+//! the other (in the order their reads ended), the rest of the file is not
+//! read, with a warning.
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
@@ -273,11 +274,16 @@ fn survey_paths(
     survey.failing_in_a_row = failing.into_inner();
     let mut misread = vec![false; paths.len()];
     if misread_since(file, before) {
-        // Which: one at a time.
-        for (i, path) in paths.iter().enumerate() {
+        // Which: one at a time, of those that read (not again on a server
+        // that is down).
+        for (i, done) in &reads {
+            if !matches!(done, FieldRead::Read(_)) {
+                continue;
+            }
+            let path = &paths[*i];
             let at = file.diagnostics().len();
             let _ = read(path);
-            misread[i] = misread_since(file, at);
+            misread[*i] = misread_since(file, at);
         }
     }
     for (i, read) in reads {
