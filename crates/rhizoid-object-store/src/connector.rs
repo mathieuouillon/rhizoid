@@ -80,12 +80,27 @@ pub(crate) const HANDLED: [(&str, &str); 22] = [
     ("read_timeout", "applied"),
     ("pool_idle_timeout", "applied"),
     ("pool_max_idle_per_host", "applied"),
-    ("http2_keep_alive_interval", "applied"),
-    ("http2_keep_alive_timeout", "applied"),
-    ("http2_keep_alive_while_idle", "applied"),
-    ("http2_max_frame_size", "applied"),
-    ("http1_only", "applied"),
-    ("http2_only", "applied"),
+    (
+        "http2_keep_alive_interval",
+        "applied (for HTTP/2, which is not negotiated)",
+    ),
+    (
+        "http2_keep_alive_timeout",
+        "applied (for HTTP/2, which is not negotiated)",
+    ),
+    (
+        "http2_keep_alive_while_idle",
+        "applied (for HTTP/2, which is not negotiated)",
+    ),
+    (
+        "http2_max_frame_size",
+        "applied (for HTTP/2, which is not negotiated)",
+    ),
+    (
+        "http1_only",
+        "applied; false gives HTTP/1.1 too: rhizoid's TLS offers no HTTP/2 (ALPN)",
+    ),
+    ("http2_only", "refused when set"),
 ];
 
 /// An option's value, as `object_store` parses it.
@@ -157,7 +172,8 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
 
     if let Some(url) = options.get_config_value(&Key::ProxyUrl) {
         let mut proxy = reqwest::Proxy::all(&url)
-            .map_err(|e| error(format!("the proxy `{url}` cannot be used: {e}")))?;
+            // Not the URL, which may hold a password.
+            .map_err(|e| error(format!("the option `proxy_url` cannot be used: {e}")))?;
         if options.get_config_value(&Key::ProxyCaCertificate).is_some() {
             return Err(error(
                 "the option `proxy_ca_certificate` is set, but rhizoid's TLS trusts the operating \
@@ -211,11 +227,18 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
     )? {
         builder = builder.http2_max_frame_size(Some(n));
     }
+    // rhizoid-io's TLS offers no HTTP/2 in its handshake (ALPN), so with
+    // `http1_only` false, as without it, requests go over HTTP/1.1.
     if flag(options, Key::Http1Only)? {
         builder = builder.http1_only();
     }
     if flag(options, Key::Http2Only)? {
-        builder = builder.http2_prior_knowledge();
+        return Err(error(
+            "the option `http2_only` is set, but rhizoid's TLS does not offer HTTP/2 in its \
+             handshake (ALPN), which servers need to speak it over TLS; unset it (its \
+             environment variable, such as HTTP2_ONLY)"
+                .to_owned(),
+        ));
     }
 
     // As object_store: no compression, which would change `Content-Length`.
@@ -310,8 +333,13 @@ fn no_tls(request: &HttpRequest) -> Option<HttpError> {
     {
         return None;
     }
-    // The host only: a query may hold a signature (Azure's SAS tokens).
-    let host = uri.authority().map_or("", |a| a.as_str());
+    // The host and port only: a query may hold a signature (Azure's SAS
+    // tokens), and the authority a password.
+    let host = match (uri.host(), uri.port_u16()) {
+        (Some(host), Some(port)) => format!("{host}:{port}"),
+        (host, None) => host.unwrap_or_default().to_owned(),
+        (None, Some(_)) => String::new(),
+    };
     Some(HttpError::new(
         HttpErrorKind::Unknown,
         std::io::Error::new(
@@ -444,6 +472,14 @@ mod tests {
             missing.is_empty(),
             "options the connector does not handle: {missing:?}"
         );
+        // And none it names is gone (root certificates are a field only
+        // with object_store's `reqwest` feature, which is off).
+        let stale: Vec<&str> = handled
+            .iter()
+            .copied()
+            .filter(|n| !names.contains(n) && *n != "root_certificates")
+            .collect();
+        assert!(stale.is_empty(), "options that are no longer: {stale:?}");
     }
 
     fn refused(options: &ClientOptions) -> String {
@@ -485,6 +521,16 @@ mod tests {
     }
 
     #[test]
+    fn http2_only_is_refused() {
+        assert_eq!(
+            refused(&ClientOptions::new().with_http2_only()),
+            "Generic rhizoid-object-store error: the option `http2_only` is set, but rhizoid's \
+             TLS does not offer HTTP/2 in its handshake (ALPN), which servers need to speak it \
+             over TLS; unset it (its environment variable, such as HTTP2_ONLY)"
+        );
+    }
+
+    #[test]
     fn options_that_do_not_parse_are_refused() {
         assert_eq!(
             refused(&ClientOptions::new().with_config(Key::Timeout, "soon")),
@@ -508,7 +554,7 @@ mod tests {
         );
         assert_eq!(
             refused(&ClientOptions::new().with_proxy_url("not a url")),
-            "Generic rhizoid-object-store error: the proxy `not a url` cannot be used: builder \
+            "Generic rhizoid-object-store error: the option `proxy_url` cannot be used: builder \
              error"
         );
     }
@@ -530,7 +576,6 @@ mod tests {
             .with_http2_keep_alive_timeout(Duration::from_secs(6))
             .with_http2_keep_alive_while_idle()
             .with_config(Key::Http2MaxFrameSize, "65536")
-            .with_http2_only()
             .with_config(Key::RandomizeAddresses, "false")
             .with_default_content_type("application/octet-stream");
         Connector.connect(&options).expect("client");
@@ -589,6 +634,38 @@ mod tests {
              and this one is neither; use an http:// endpoint (with allow_http), or build the \
              store with object_store's own TLS feature and give it to ObjectStoreSource::new"
         );
+        let e =
+            no_tls(&request("https://user:secret@store.example:8443/run.root")).expect("refused");
+        let message = std::error::Error::source(&e)
+            .map(ToString::to_string)
+            .expect("source");
+        assert!(
+            message.starts_with("https://store.example:8443: rhizoid's HTTP client has no TLS"),
+            "{message}"
+        );
         assert!(no_tls(&request("http://127.0.0.1:1/run.root")).is_none());
+    }
+
+    /// A server that cannot be reached is a `Connect` error, which
+    /// `object_store` retries, as with its own client.
+    #[test]
+    fn errors_are_classed_as_object_store_classes_them() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("a free port")
+            .port();
+        let client = rhizoid_io::io::AsyncHttpSource::client_builder()
+            .expect("builder")
+            .no_proxy()
+            .build()
+            .expect("client");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let e = rt
+            .block_on(async { client.get(format!("http://127.0.0.1:{port}/")).send().await })
+            .expect_err("nothing listens");
+        assert_eq!(http_error(e).kind(), HttpErrorKind::Connect);
     }
 }

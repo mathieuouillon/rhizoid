@@ -39,19 +39,19 @@ All notable changes, per release.
   the environment, and gives it a signing provider (SHA-256, HMAC-SHA256,
   and RS256 for Google's service accounts, PKCS#8 or PKCS#1 keys: RustCrypto)
   and rhizoid-io's HTTP client (graviola's TLS, the operating system's
-  trusted roots), set up from the store's options as `object_store`'s own.
-  Options it cannot honour are an `InvalidInput` error that names them:
-  `allow_invalid_certificates`, `disable_system_certificates`, and
-  `proxy_ca_certificate` with a proxy. A URL of a store whose feature is
-  off is an `Unsupported` error that names the feature. The crate now
-  builds on every architecture; where graviola does not build, these stores
-  refuse `https://` with an error that says so, not retried. A store built
-  by hand with only this crate's features has no HTTP client (its `build`
-  is an error) unless your Cargo.toml turns on `object_store`'s `aws`,
-  `gcp`, `azure` or `http`, which brings aws-lc-rs back; its `reqwest`
-  alone would stop the program (the crate's README says why). Environment
-  variables whose name or value is not Unicode are passed over by
-  `from_url`, where they stopped the program.
+  trusted roots, rhizoid's user agent unless `user_agent` is set), set up
+  from the store's options as `object_store`'s own. Options it cannot honour
+  are an `InvalidInput` error that names them: `allow_invalid_certificates`,
+  `disable_system_certificates`, `http2_only`, and `proxy_ca_certificate`
+  with a proxy. A URL of a store whose feature is off is an `Unsupported`
+  error that names the feature; errors show URLs without their query or
+  password. The features now build on processors other than x86_64 and
+  aarch64 too; there, these stores refuse `https://` with an error that
+  says so, not retried. A store built by hand with only this crate's
+  features has no HTTP client (its `build` is an error) unless your
+  Cargo.toml turns on `object_store`'s `aws`, `gcp`, `azure` or `http`,
+  which brings aws-lc-rs back; its `reqwest` alone would stop the program on
+  x86_64 and aarch64 (the crate's README says why).
 - **HTTP clients of yours start from rhizoid's builders.**
   `HttpPool::client_builder()` (for `HttpPool::with_client`) and
   `AsyncHttpSource::client_builder()` (for `AsyncHttpSource::with`), which
@@ -565,6 +565,8 @@ All notable changes, per release.
 
 Reading:
 
+- `rhizoid-object-store`'s `from_url` passes over environment variables
+  whose name or value is not Unicode, where it stopped the program.
 - Of two keys of one name and cycle, `get` reads the first in the key
   list, as ROOT does; it read the last. A name without a cycle is still
   its highest cycle, wherever it is in the list.

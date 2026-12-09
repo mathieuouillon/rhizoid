@@ -36,6 +36,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # Each store of rhizoid-object-store alone, its tests too.
+      - run: |
+          for f in aws gcp azure http; do
+            cargo clippy -p rhizoid-object-store --all-targets --features "$f" -- -D warnings
+          done
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -302,9 +307,11 @@ jobs:
         run: |
           cargo tree --locked -e normal --target all --prefix none --format '{p}' \
             --workspace --all-features > deps.txt
-          # The check can fail: the list has the crates it looks among.
+          # The check can fail: the list has the crates it looks among
+          # (rhizoid-io's TLS, and object-store's signing with `gcp`).
           grep -q '^rustls-graviola ' deps.txt || exit 1
-          if grep -E '^(aws-lc-sys|ring|openssl-sys) ' deps.txt; then exit 1; fi
+          grep -q '^rsa ' deps.txt || exit 1
+          if grep -E '^(aws-lc-sys|aws-lc-fips-sys|ring|openssl-sys) ' deps.txt; then exit 1; fi
 
   # Every crate builds as it would be published.
   package:

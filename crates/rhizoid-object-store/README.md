@@ -33,26 +33,34 @@ compiler is needed. Its `aws`, `gcp`, `azure` and `http` features turn on
 (SHA-256, HMAC-SHA256, RS256), and send them with rhizoid-io's HTTP client
 (TLS by rustls with graviola, the operating system's trusted roots), set up
 from the options the URL and the environment give, as `object_store` sets
-up its own. Options this client cannot honour are an error that names
-them: `allow_invalid_certificates`, `disable_system_certificates`, and
+up its own, with rhizoid's user agent unless `user_agent` is set. Options
+this client cannot honour are an error that names them:
+`allow_invalid_certificates`, `disable_system_certificates`, `http2_only`
+(rhizoid's TLS does not offer HTTP/2, so requests go over HTTP/1.1), and
 `proxy_ca_certificate` with a proxy (add the proxy's authority to the
-system's roots instead). On processors other than x86_64 and aarch64, where
-graviola does not build, these stores refuse `https://` with an error that
-says so, and read `http://` endpoints given `allow_http`.
+system's roots instead). Where rhizoid's TLS cannot run (processors other
+than x86_64 and aarch64, where graviola does not build, and those without
+the instructions graviola needs), these stores refuse `https://` with an
+error that says so, and read `http://` endpoints given `allow_http`.
 
 Stores you build yourself and give to `ObjectStoreSource::new` are made
 with the `object_store` features you choose:
 
-- With only this crate's features, an S3, GCS or Azure builder has neither
-  a signing provider nor an HTTP client: its `build` is an error that says
-  so. Build such stores with `from_url` instead.
+- With only this crate's features, an S3, GCS, Azure or HTTP builder has
+  no HTTP client, and its `build` is an error that says so ("no built-in
+  HTTP transport"); but for HTTP, it has no signing provider either. Build
+  such stores with `from_url` instead.
 - Turning on `object_store`'s `aws`, `gcp`, `azure` or `http` in your own
   Cargo.toml gives them `object_store`'s own provider and client, and
   brings aws-lc-rs (C) back.
-- Turning on `object_store`'s `reqwest` alone gives them a reqwest client
-  without a TLS provider: as rhizoid-io's reqwest is built with
-  `rustls-no-provider`, reqwest stops the program when the store makes its
-  client. Use `from_url`, or one of `object_store`'s features above.
+- On x86_64 and aarch64, turning on `object_store`'s `reqwest` alone, as
+  that error advises, gives them a reqwest client without a TLS provider:
+  as rhizoid-io's reqwest is built there with `rustls-no-provider`,
+  reqwest stops the program when the store makes its client. Use
+  `from_url`, or one of `object_store`'s features above.
+
+There is no way to build these stores by hand without C: rhizoid's
+provider and client are given by `from_url` only.
 
 Without features (local files, `InMemory`) the crate makes no requests.
 

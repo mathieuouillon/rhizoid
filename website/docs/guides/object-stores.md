@@ -45,25 +45,28 @@ let file = File::from_source(source)?;
 The store signs its requests with RustCrypto (SHA-256, HMAC-SHA256, and RS256
 for a Google service account's key) and sends them with rhizoid's HTTP client:
 TLS by rustls with graviola, checked against the operating system's trusted
-roots. Its options apply as they do to `object_store`'s own client, but for
-three it cannot honour, which are an error that names them:
-`allow_invalid_certificates`, `disable_system_certificates`, and
-`proxy_ca_certificate` with a proxy (add the proxy's authority to the system's
-roots instead). On processors other than x86_64 and aarch64, where graviola
-does not build, `https://` is refused with an error that says so; `http://`
-endpoints are read, given `ALLOW_HTTP=true`.
+roots, and rhizoid's user agent unless `USER_AGENT` is set. Its options apply
+as they do to `object_store`'s own client, but for four it cannot honour,
+which are an error that names them: `allow_invalid_certificates`,
+`disable_system_certificates`, `http2_only` (rhizoid's TLS does not offer
+HTTP/2, so requests go over HTTP/1.1), and `proxy_ca_certificate` with a proxy
+(add the proxy's authority to the system's roots instead). Where rhizoid's TLS
+cannot run (processors other than x86_64 and aarch64, and those without the
+instructions graviola needs), `https://` is refused with an error that says
+so; `http://` endpoints are read, given `ALLOW_HTTP=true`.
 
 ## Stores you build
 
 `ObjectStoreSource::new` and `open` take any store. With only this crate's
 features, `object_store`'s S3, GCS, Azure and HTTP builders have no HTTP
-client and no signing (rhizoid's are given by `from_url` only): their `build`
-is an error. To build such stores yourself, turn on `object_store`'s own
-`aws`, `gcp`, `azure` or `http` feature in your Cargo.toml: that brings
-aws-lc-rs, C and assembly built with a C compiler. Do not turn on its
-`reqwest` feature alone: its client would have no TLS provider, and reqwest,
-built by rhizoid-io with `rustls-no-provider`, stops the program when it makes
-one.
+client, and the cloud ones no signing (rhizoid's are given by `from_url`
+only): their `build` is an error ("no built-in HTTP transport"). To build
+such stores yourself, turn on `object_store`'s own `aws`, `gcp`, `azure` or
+`http` feature in your Cargo.toml: that brings aws-lc-rs, C and assembly built
+with a C compiler. On x86_64 and aarch64, do not turn on its `reqwest` feature
+alone, as that error advises: its client would have no TLS provider, and
+reqwest, built there by rhizoid-io with `rustls-no-provider`, stops the
+program when it makes one.
 
 ## Writing
 

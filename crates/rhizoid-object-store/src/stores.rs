@@ -9,7 +9,7 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreScheme};
 
 /// `builder` with `url`, and each option that is one of its keys.
-#[cfg(feature = "_remote")]
+#[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
 macro_rules! configured {
     ($builder:expr, $url:expr, $options:expr) => {
         $options.into_iter().fold(
@@ -37,10 +37,13 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
     url: &str,
     options: impl IntoIterator<Item = (K, V)>,
 ) -> io::Result<(Arc<dyn ObjectStore>, Path)> {
+    let parsed = url::Url::parse(url)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: {e}", shown(url))))?;
     let invalid = |e: &dyn std::fmt::Display| {
-        io::Error::new(io::ErrorKind::InvalidInput, format!("{url}: {e}"))
+        // object_store's errors may hold the URL too.
+        let e = e.to_string().replace(parsed.as_str(), &shown(url));
+        io::Error::new(io::ErrorKind::InvalidInput, format!("{}: {e}", shown(url)))
     };
-    let parsed = url::Url::parse(url).map_err(|e| invalid(&e))?;
     let (scheme, path) = ObjectStoreScheme::parse(&parsed).map_err(|e| {
         invalid(&format_args!(
             "{e}; a store's URL is file:///path, memory:///path, or s3://, s3a://, gs://, \
@@ -48,7 +51,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
         ))
     })?;
     let path = Path::parse(path.as_ref()).map_err(|e| invalid(&e))?;
-    #[cfg(not(feature = "_remote"))]
+    #[cfg(not(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http")))]
     drop(options);
     let store: Arc<dyn ObjectStore> = match scheme {
         ObjectStoreScheme::Local => Arc::new(object_store::local::LocalFileSystem::new()),
@@ -101,8 +104,24 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
     Ok((store, path))
 }
 
+/// `url` as errors show it: without its query and fragment, which may
+/// hold a signature (Azure's SAS tokens), or a user's name and password.
+fn shown(url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        // Not a URL: nothing in it is a query or a password.
+        return url.to_owned();
+    };
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    // These fail only for URLs without a host, which have neither.
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.into()
+}
+
 /// The error of a store whose feature is off.
 fn feature_off(url: &str, scheme: &ObjectStoreScheme) -> io::Error {
+    let url = shown(url);
     let (store, feature) = match scheme {
         ObjectStoreScheme::AmazonS3 => ("Amazon S3", "aws"),
         ObjectStoreScheme::GoogleCloudStorage => ("Google Cloud Storage", "gcp"),
@@ -155,6 +174,21 @@ mod tests {
         );
         assert_eq!(
             refused("ftp://host/run.root", &[]),
+            (
+                io::ErrorKind::InvalidInput,
+                "ftp://host/run.root: Unable to recognise URL \"ftp://host/run.root\"; a store's \
+                 URL is file:///path, memory:///path, or s3://, s3a://, gs://, az://, adl://, \
+                 azure://, abfs://, abfss://, http:// or https:// with a host"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// Errors show the URL without its query or password.
+    #[test]
+    fn errors_hide_signatures_and_passwords() {
+        assert_eq!(
+            refused("ftp://user:secret@host/run.root?sig=secret", &[]),
             (
                 io::ErrorKind::InvalidInput,
                 "ftp://host/run.root: Unable to recognise URL \"ftp://host/run.root\"; a store's \
@@ -272,6 +306,8 @@ mod tests {
         method: String,
         target: String,
         headers: Vec<(String, String)>,
+        #[cfg_attr(not(feature = "aws"), allow(dead_code, reason = "S3 uploads only"))]
+        body: Vec<u8>,
     }
 
     #[cfg(any(feature = "aws", feature = "gcp", feature = "azure"))]
@@ -288,11 +324,25 @@ mod tests {
     /// request back.
     #[cfg(any(feature = "aws", feature = "gcp", feature = "azure"))]
     fn one_head() -> (String, std::thread::JoinHandle<Request>) {
-        use std::io::{BufRead as _, BufReader, Write as _};
+        one_request(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\netag: \"v1\"\r\n\
+              last-modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nconnection: close\r\n\r\n",
+        )
+    }
+
+    /// A server that answers one request with `response`, and gives the
+    /// request back, its body read by its `Content-Length`. It waits 10 s
+    /// at most for each read, so that a test fails rather than hangs.
+    #[cfg(any(feature = "aws", feature = "gcp", feature = "azure"))]
+    fn one_request(response: &'static [u8]) -> (String, std::thread::JoinHandle<Request>) {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("address"));
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .expect("timeout");
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
             reader.read_line(&mut line).expect("request line");
@@ -310,17 +360,18 @@ mod tests {
                 let (name, value) = line.split_once(':').expect("header");
                 headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
             }
-            reader
-                .get_mut()
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\netag: \"v1\"\r\n\
-                      last-modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nconnection: close\r\n\r\n",
-                )
-                .expect("response");
+            let length = headers
+                .iter()
+                .find(|(n, _)| n == "content-length")
+                .map_or(0, |(_, v)| v.parse().expect("length"));
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("body");
+            reader.get_mut().write_all(response).expect("response");
             Request {
                 method,
                 target,
                 headers,
+                body,
             }
         });
         (base, server)
@@ -345,6 +396,7 @@ mod tests {
         service: &str,
         (method, target): (&str, &str),
         headers: &[(&str, &str)],
+        payload: &str,
     ) -> String {
         use hmac::{KeyInit as _, Mac as _};
         use sha2::{Digest as _, Sha256};
@@ -370,9 +422,8 @@ mod tests {
         });
         let signed: Vec<&str> = headers.iter().map(|(n, _)| *n).collect();
         let canonical_request = format!(
-            "{method}\n{path}\n{query}\n{canonical_headers}\n{}\n{}",
+            "{method}\n{path}\n{query}\n{canonical_headers}\n{}\n{payload}",
             signed.join(";"),
-            value("x-amz-content-sha256")
         );
         let scope = format!("{date}/{region}/{service}/aws4_request");
         let to_sign = format!(
@@ -387,11 +438,12 @@ mod tests {
         hex(&mac(&key, &to_sign))
     }
 
-    /// The test's `sigv4` gives the signature of AWS's documented example
-    /// (the one `object_store` tests its signer with).
+    /// The test's `sigv4` gives the signatures of AWS's examples: the one
+    /// `object_store` tests its signer with (from AWS's documented Python
+    /// example), and one of AWS's own test suite.
     #[cfg(feature = "aws")]
     #[test]
-    fn the_tests_sigv4_matches_aws_documented_example() {
+    fn the_tests_sigv4_matches_aws_examples() {
         let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         assert_eq!(
             sigv4(
@@ -404,35 +456,30 @@ mod tests {
                     ("x-amz-content-sha256", empty),
                     ("x-amz-date", "20220806T180134Z"),
                 ],
+                empty,
             ),
             "a3c787a7ed37f7fdfbfd2d7056a3d7c9d85e6d52a2bfbec73793c0be6e7862d4"
         );
+        // AWS's Signature Version 4 test suite, `get-vanilla`.
+        assert_eq!(
+            sigv4(
+                "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+                "us-east-1",
+                "service",
+                ("GET", "/"),
+                &[
+                    ("host", "example.amazonaws.com"),
+                    ("x-amz-date", "20150830T123600Z"),
+                ],
+                empty,
+            ),
+            "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        );
     }
 
-    /// An S3 store from a URL signs its requests: the signature the server
-    /// receives is the one `sigv4` gives.
+    /// That `request` is signed by `SigV4` with `secret`, for S3 in `region`.
     #[cfg(feature = "aws")]
-    #[test]
-    fn s3_requests_are_signed() {
-        let (base, server) = one_head();
-        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
-        let (store, path) = store_for(
-            "s3://bucket/runs/run 1.root",
-            [
-                ("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE"),
-                ("AWS_SECRET_ACCESS_KEY", secret),
-                ("AWS_REGION", "eu-west-3"),
-                ("AWS_ENDPOINT", base.as_str()),
-                ("AWS_ALLOW_HTTP", "true"),
-                ("NOT_A_STORE_OPTION", "ignored"),
-            ],
-        )
-        .expect("store");
-        let source = crate::ObjectStoreSource::new(store, path).expect("head");
-        assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
-        let request = server.join().expect("server");
-        assert_eq!(request.method, "HEAD");
-        assert_eq!(request.target, "/bucket/runs/run%201.root");
+    fn assert_sigv4(request: &Request, secret: &str, region: &str) {
         let authorization = request.header("authorization");
         let (credential, rest) = authorization
             .strip_prefix("AWS4-HMAC-SHA256 Credential=")
@@ -442,7 +489,7 @@ mod tests {
         assert_eq!(
             credential,
             format!(
-                "AKIAIOSFODNN7EXAMPLE/{}/eu-west-3/s3/aws4_request",
+                "AKIAIOSFODNN7EXAMPLE/{}/{region}/s3/aws4_request",
                 &request.header("x-amz-date")[..8]
             )
         );
@@ -455,12 +502,89 @@ mod tests {
             signature,
             sigv4(
                 secret,
-                "eu-west-3",
+                region,
                 "s3",
                 (&request.method, &request.target),
-                &headers
+                &headers,
+                request.header("x-amz-content-sha256"),
             )
         );
+    }
+
+    /// The S3 store of a URL on a local server.
+    #[cfg(feature = "aws")]
+    fn s3_store(url: &str, base: &str, secret: &str) -> (Arc<dyn ObjectStore>, Path) {
+        store_for(
+            url,
+            [
+                ("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE"),
+                ("AWS_SECRET_ACCESS_KEY", secret),
+                ("AWS_REGION", "eu-west-3"),
+                ("AWS_ENDPOINT", base),
+                ("AWS_ALLOW_HTTP", "true"),
+                ("NOT_A_STORE_OPTION", "ignored"),
+            ],
+        )
+        .expect("store")
+    }
+
+    /// An S3 store from a URL signs its requests: the signature the server
+    /// receives is the one `sigv4` gives.
+    #[cfg(feature = "aws")]
+    #[test]
+    fn s3_requests_are_signed() {
+        let (base, server) = one_head();
+        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        let (store, path) = s3_store("s3://bucket/runs/run 1.root", &base, secret);
+        let source = crate::ObjectStoreSource::new(store, path).expect("head");
+        assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
+        let request = server.join().expect("server");
+        assert_eq!(request.method, "HEAD");
+        assert_eq!(request.target, "/bucket/runs/run%201.root");
+        assert!(
+            request.header("user-agent").starts_with("rhizoid/"),
+            "{}",
+            request.header("user-agent")
+        );
+        assert_sigv4(&request, secret, "eu-west-3");
+    }
+
+    /// An upload in several parts reaches the server whole, with its
+    /// length, its SHA-256 (by the provider) and a signature over both.
+    #[cfg(feature = "aws")]
+    #[test]
+    fn s3_uploads_are_whole_and_signed() {
+        use object_store::ObjectStoreExt as _;
+        use sha2::Digest as _;
+        let (base, server) = one_request(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\netag: \"v2\"\r\nconnection: close\r\n\r\n",
+        );
+        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        let (store, path) = s3_store("s3://bucket/out.root", &base, secret);
+        let payload: object_store::PutPayload = [
+            bytes::Bytes::from_static(b"root"),
+            bytes::Bytes::from_static(b" file "),
+            bytes::Bytes::from_static(b"bytes"),
+        ]
+        .into_iter()
+        .collect();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(store.put(&path, payload)).expect("put");
+        let request = server.join().expect("server");
+        assert_eq!(
+            (request.method.as_str(), request.target.as_str()),
+            ("PUT", "/bucket/out.root")
+        );
+        assert_eq!(request.body, b"root file bytes");
+        assert_eq!(request.header("content-length"), "15");
+        assert_eq!(
+            request.header("x-amz-content-sha256"),
+            hex(&sha2::Sha256::digest(b"root file bytes"))
+        );
+        assert_sigv4(&request, secret, "eu-west-3");
     }
 
     /// A GCS store from a URL, with a service account's key, sends a token
@@ -525,6 +649,9 @@ mod tests {
     #[cfg(feature = "azure")]
     #[test]
     fn azure_requests_are_signed() {
+        use base64::Engine as _;
+        use hmac::{KeyInit as _, Mac as _};
+        use std::fmt::Write as _;
         let (base, server) = one_head();
         let (store, path) = store_for(
             "az://container/run.root",
@@ -544,12 +671,51 @@ mod tests {
             (request.method.as_str(), request.target.as_str()),
             ("HEAD", "/container/run.root")
         );
-        assert!(
-            request
-                .header("authorization")
-                .starts_with("SharedKey account:"),
-            "{}",
-            request.header("authorization")
+        // Shared Key, written here from Azure's documentation: the verb,
+        // eleven standard headers (`Content-Length` empty when 0), the
+        // `x-ms-` headers sorted, and the resource.
+        let standard = [
+            "content-encoding",
+            "content-language",
+            "content-length",
+            "content-md5",
+            "content-type",
+            "date",
+            "if-modified-since",
+            "if-match",
+            "if-none-match",
+            "if-unmodified-since",
+            "range",
+        ];
+        let mut to_sign = format!("{}\n", request.method);
+        for name in standard {
+            let value = request.header(name);
+            let value = if name == "content-length" && value == "0" {
+                ""
+            } else {
+                value
+            };
+            to_sign.push_str(value);
+            to_sign.push('\n');
+        }
+        let mut ms: Vec<&(String, String)> = request
+            .headers
+            .iter()
+            .filter(|(n, _)| n.starts_with("x-ms-"))
+            .collect();
+        ms.sort();
+        for (name, value) in ms {
+            let _ = writeln!(to_sign, "{name}:{value}");
+        }
+        to_sign.push_str("/account/container/run.root");
+        let mut mac =
+            hmac::Hmac::<sha2::Sha256>::new_from_slice(b"test-key-for-rhizoid").expect("key");
+        mac.update(to_sign.as_bytes());
+        let signature =
+            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        assert_eq!(
+            request.header("authorization"),
+            format!("SharedKey account:{signature}")
         );
     }
 

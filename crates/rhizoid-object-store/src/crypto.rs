@@ -206,7 +206,8 @@ mod tests {
         hex(ctx.finish().expect("finish"))
     }
 
-    /// FIPS 180-2's examples, the second given in two parts.
+    /// The empty message, and FIPS 180-2's two examples (the second given
+    /// in two parts).
     #[test]
     fn sha256_matches_fips_180_2() {
         assert_eq!(

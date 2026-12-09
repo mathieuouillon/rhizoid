@@ -42,28 +42,16 @@ all-features = true
 # its C (aws-lc-rs, the signing provider and reqwest's TLS provider of its
 # `aws`, `gcp`, `azure` and `http` features): `from_url` gives each store
 # rhizoid's signing (RustCrypto) and HTTP client (rhizoid-io's, graviola's
-# TLS). Pure Rust, every architecture.
+# TLS). Rust alone, on processors other than x86_64 and aarch64 too.
 [features]
 ## Amazon S3 (`s3://`).
-aws = ["object_store/aws-base", "_remote", "_sign"]
+aws = ["object_store/aws-base", "dep:sha2", "dep:hmac", "dep:reqwest", "dep:http", "dep:http-body-util", "dep:hyper", "dep:humantime", "rhizoid-io/http", "rhizoid-io/async"]
 ## Google Cloud Storage (`gs://`).
-gcp = ["object_store/gcp-base", "_remote", "_sign", "dep:rsa", "dep:rustls-pki-types"]
+gcp = ["object_store/gcp-base", "dep:sha2", "dep:hmac", "dep:rsa", "dep:rustls-pki-types", "dep:reqwest", "dep:http", "dep:http-body-util", "dep:hyper", "dep:humantime", "rhizoid-io/http", "rhizoid-io/async"]
 ## Azure Blob Storage (`az://`, `abfs://`).
-azure = ["object_store/azure-base", "_remote", "_sign"]
+azure = ["object_store/azure-base", "dep:sha2", "dep:hmac", "dep:reqwest", "dep:http", "dep:http-body-util", "dep:hyper", "dep:humantime", "rhizoid-io/http", "rhizoid-io/async"]
 ## Plain HTTP(S) and WebDAV servers.
-http = ["object_store/http-base", "_remote"]
-# What the features above share (not features to turn on yourself): the
-# HTTP client of every remote store, and the signing of the cloud ones.
-_remote = [
-    "dep:reqwest",
-    "dep:http",
-    "dep:http-body-util",
-    "dep:hyper",
-    "dep:humantime",
-    "rhizoid-io/http",
-    "rhizoid-io/async",
-]
-_sign = ["dep:sha2", "dep:hmac"]
+http = ["object_store/http-base", "dep:reqwest", "dep:http", "dep:http-body-util", "dep:hyper", "dep:humantime", "rhizoid-io/http", "rhizoid-io/async"]
 
 [dev-dependencies]
 rhizoid-io = { workspace = true, features = ["http", "async"] }

@@ -27,12 +27,14 @@
 //! `object_store`'s `aws`, `gcp`, `azure` and `http`: the stores of
 //! `from_url` sign their requests with `RustCrypto` and send them with
 //! rhizoid-io's HTTP client (graviola's TLS, the operating system's trusted
-//! roots). A store you build yourself has neither: its `build` is an error,
-//! unless your own Cargo.toml turns on `object_store`'s `aws` (or `gcp`,
-//! `azure`, `http`), which brings aws-lc-rs back. Do not turn on
-//! `object_store`'s `reqwest` alone: its client would have no TLS
-//! provider, and reqwest (built with `rustls-no-provider` by rhizoid-io)
-//! stops the program when it makes it. The README says more.
+//! roots, rhizoid's user agent unless `user_agent` is set). An S3, GCS,
+//! Azure or HTTP store you build yourself has no HTTP client (its `build`
+//! is an error) and, but for HTTP, no signing, unless your own Cargo.toml
+//! turns on `object_store`'s `aws` (or `gcp`, `azure`, `http`), which
+//! brings aws-lc-rs back. On `x86_64` and `aarch64`, do not turn on
+//! `object_store`'s `reqwest` alone, as its error advises: its client would
+//! have no TLS provider, and reqwest (built with `rustls-no-provider` by
+//! rhizoid-io) stops the program when it makes it. The README says more.
 //!
 //! # How reads are made
 //!
@@ -70,9 +72,9 @@ use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt as _};
 use rhizoid_io::io::{Coalesce, ReadCache};
 use rhizoid_source::{AsyncReadAt, FileOffset, ReadAt};
 
-#[cfg(feature = "_remote")]
+#[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
 mod connector;
-#[cfg(feature = "_sign")]
+#[cfg(any(feature = "aws", feature = "gcp", feature = "azure"))]
 mod crypto;
 mod stores;
 /// The HTTP file server of rhizoid-io's tests.
