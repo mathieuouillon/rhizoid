@@ -74,7 +74,10 @@ impl AsyncHttpSource {
     ///
     /// # Errors
     ///
-    /// As [`AsyncHttpSource::new`].
+    /// As [`AsyncHttpSource::new`]; `Unsupported`, not retried, for
+    /// `https://` with a client that has no TLS (built without any of
+    /// reqwest's TLS features, as [`client_builder`](Self::client_builder)'s
+    /// is on processors other than `x86_64` and `aarch64`).
     pub async fn with(
         url: impl Into<String>,
         client: Client,

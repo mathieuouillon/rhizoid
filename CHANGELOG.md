@@ -21,7 +21,9 @@ All notable changes, per release.
   architecture other than x86_64 and aarch64 the features build, TLS is
   that error, and reqwest is built without TLS: rhizoid's HTTP clients read
   `http://`, and its sources refuse `https://` before any request, saying
-  to give `HttpPool::with_client` a client of yours.
+  to give `HttpPool::with_client` a client of yours. A client without TLS
+  given to `AsyncHttpSource::with` or `HttpPool::with_client` is refused
+  `https://` with the same kind of error, not retried.
   reqwest is now built with `rustls-no-provider`: in a program that has
   rhizoid-io's `http`, a reqwest client made without a TLS configuration
   (by rhizoid's builders below, `tls_backend_preconfigured`, or a provider

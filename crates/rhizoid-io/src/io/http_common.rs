@@ -174,6 +174,41 @@ pub(super) fn check_tls(url: &str, tls: bool) -> io::Result<()> {
     ))
 }
 
+/// What hyper's connector says when it has no TLS and is given
+/// `https://`.
+#[cfg(not(target_arch = "wasm32"))]
+const NO_TLS: &str = "invalid URL, scheme is not http";
+
+/// Whether `e`, or what caused it, is the refusal of `https://` by a
+/// connector without TLS.
+#[cfg(not(target_arch = "wasm32"))]
+fn refused_for_no_tls(e: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(e);
+    while let Some(c) = cause {
+        if c.to_string() == NO_TLS {
+            return true;
+        }
+        cause = c.source();
+    }
+    false
+}
+
+/// The error of an `https://` request made with a client that has no TLS:
+/// what, why, and what to do.
+#[cfg(not(target_arch = "wasm32"))]
+fn client_without_tls(url: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "{url}: the HTTP client has no TLS: it was built without any of reqwest's TLS \
+             features, as rhizoid's own client is on processors other than x86_64 and \
+             aarch64; pass a reqwest client built with reqwest's rustls feature to \
+             HttpPool::with_client (AsyncHttpSource::with for async), or read the file over \
+             http://"
+        ),
+    )
+}
+
 pub(super) fn transport(e: &reqwest::Error) -> Failure {
     // `https://` on a processor without rhizoid's TLS: said plainly, from
     // deep in the error, and not retried.
@@ -185,6 +220,16 @@ pub(super) fn transport(e: &reqwest::Error) -> Failure {
                 return Failure::Fatal(super::tls::unsupported());
             }
             cause = c.source();
+        }
+        // A client without TLS (reqwest built with no TLS feature, as
+        // rhizoid's own is off x86_64 and aarch64, given to
+        // `AsyncHttpSource::with` or `HttpPool::with_client`): its
+        // connector refuses `https://`, which reqwest calls a connection
+        // error. Said plainly, and not retried.
+        if let Some(url) = e.url().filter(|u| u.scheme() == "https")
+            && refused_for_no_tls(e)
+        {
+            return Failure::Fatal(client_without_tls(url.as_str()));
         }
     }
     let err = io::Error::other(e.to_string());
@@ -320,6 +365,27 @@ pub(super) fn parse_multipart(body: &Bytes, boundary: &str) -> io::Result<Vec<(u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client without TLS given `https://` (through
+    /// `AsyncHttpSource::with` or `HttpPool::with_client`): hyper's refusal
+    /// is found however deep reqwest wraps it, and said plainly.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_client_without_tls_is_named() {
+        let deep = io::Error::other(io::Error::other(io::Error::other(NO_TLS)));
+        assert!(refused_for_no_tls(&deep));
+        assert!(!refused_for_no_tls(&io::Error::other("connection refused")));
+        let e = client_without_tls("https://h/f.root");
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            "https://h/f.root: the HTTP client has no TLS: it was built without any of \
+             reqwest's TLS features, as rhizoid's own client is on processors other than \
+             x86_64 and aarch64; pass a reqwest client built with reqwest's rustls feature to \
+             HttpPool::with_client (AsyncHttpSource::with for async), or read the file over \
+             http://"
+        );
+    }
 
     /// A client of rhizoid's without TLS (on an architecture graviola does
     /// not build for) refuses `https://` before any request, saying what
