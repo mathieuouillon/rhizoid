@@ -1011,7 +1011,7 @@ mod gsi {
 
         #[cfg(feature = "xrootd-tls")]
         {
-            let options = options(&pki).tls(super::tls::trusting(server.enable_tls()));
+            let options = options(&pki).tls(tls::trusting(server.enable_tls()));
             let url = url.replace("root://", "roots://");
             let src = XrootdSource::with(&url, options.clone()).expect("a gsi login over TLS");
             assert!(src.len().expect("len") > 0);
