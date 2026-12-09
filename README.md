@@ -307,7 +307,7 @@ directions.
 
 **They read what rhizoid writes:**
 
-- **ROOT 6.26, 6.30, 6.34 and 6.42** read its objects, trees, user classes
+- **ROOT 6.26, 6.30, 6.34, 6.36, 6.38 and 6.42** read its objects, trees, user classes
   and updated files (`RNTuple`s from 6.34; `TH1L`/`TH2L`/`TH3L` from 6.32,
   the first version with them). ROOT must read every value as its own file's
   and print no warning.

@@ -72,7 +72,7 @@ ones now read. The nightly runs it over the whole scikit-hep-testdata
 corpus against `tools/measure-allow.tsv`:
 
 ```bash
-pip install scikit-hep-testdata==0.6.9           # the version the list was made from
+pip install -r tests/cross/requirements.txt       # scikit-hep-testdata of the list
 python3 tests/cross/fetch_corpus.py everything --all   # every file, about 330 MB
 cargo build --release -p rhizoid-io --example measure
 target/release/examples/measure --out measure.tsv \

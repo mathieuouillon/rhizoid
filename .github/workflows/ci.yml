@@ -1,6 +1,11 @@
 # Every push and pull request: fast checks on three platforms, the uproot
 # and ROOT cross-checks, WASM, the MSRV, licences and the public API. The
-# slower checks run nightly (nightly.yml).
+# slower checks run nightly (nightly.yml), mutation testing in mutants.yml.
+#
+# Caches: only runs on main save them (the repository's 10 GB of caches
+# otherwise fill with pull requests' and evict main's); pull requests
+# restore main's. Third-party actions are pinned to a commit, with its
+# version in a comment (Dependabot updates both).
 name: ci
 
 on:
@@ -22,36 +27,51 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # On Linux the whole suite runs in `coverage`, under llvm-cov: here, the
+  # builds with fewer features, which it does not run.
   check:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      # Each store of rhizoid-object-store alone, its tests too.
-      - shell: bash
+      # Each store of rhizoid-object-store alone, its tests too: the same
+      # code on every system, so on Linux only.
+      - if: runner.os == 'Linux'
+        shell: bash
         run: |
           for f in aws gcp azure http; do
             cargo clippy -p rhizoid-object-store --all-targets --features "$f" -- -D warnings
           done
-      - uses: actions/setup-python@v7
+      - if: runner.os != 'Linux'
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install the uproot oracle
-        run: python -m pip install uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash
+        if: runner.os != 'Linux'
+        run: python -m pip install -r tests/cross/requirements.txt
       - name: Test (with the uproot cross-check)
+        if: runner.os != 'Linux'
         shell: bash
         run: |
-          export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
+          export RHIZOID_ORACLE_PYTHON
           RHIZOID_UI=1 cargo test --workspace --all-features
+      - name: Test with fewer features
+        shell: bash
+        run: |
           # XRootD as it is built without TLS (and GSI without TLS): what it then refuses.
           cargo test -p rhizoid-io --features xrootd,async --test xrootd
           cargo test -p rhizoid-io --features xrootd,xrootd-gsi,async --test xrootd
@@ -63,37 +83,40 @@ jobs:
           cargo test -p rhizoid-io --features dcap-gsi --test dcap
           # Object-store URLs without their features: refused, naming them.
           cargo test -p rhizoid-object-store --lib
-      - run: cargo doc --workspace --no-deps --all-features
-        env:
-          RUSTDOCFLAGS: -D warnings
 
-  # Line coverage of the whole suite (with the uproot oracle; the ROOT
-  # cross-checks run in their own job): fails below the floor, keeps the
-  # reports, and shows the total per crate in the run's summary. Measured at
-  # 88.9% when the floor was set.
+  # Line coverage of the whole suite (with the uproot oracle and the
+  # compile-fail tests; the ROOT cross-checks run in their own job): the
+  # Linux run of the tests. Fails below the floor, keeps the reports, and
+  # shows the total per crate in the run's summary. Measured at 88.9% when
+  # the floor was set.
   coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       badge: ${{ steps.summary.outputs.badge }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          tool: cargo-llvm-cov
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-llvm-cov@0.9.4
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install the uproot oracle
-        run: python -m pip install uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash
+        run: python -m pip install -r tests/cross/requirements.txt
       - name: Measure coverage
         shell: bash
         run: |
-          export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
-          cargo llvm-cov --workspace --all-features --no-report
+          RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
+          export RHIZOID_ORACLE_PYTHON
+          RHIZOID_UI=1 cargo llvm-cov --workspace --all-features --no-report
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --html --output-dir coverage
           cargo llvm-cov report --json --summary-only --output-path coverage.json
@@ -118,6 +141,7 @@ jobs:
     needs: coverage
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     concurrency: coverage-badge
@@ -141,11 +165,15 @@ jobs:
   # compile-time switch of fuzz builds only); the fuzz targets still build.
   fuzz-regressions:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             fuzz
@@ -160,31 +188,45 @@ jobs:
   # (scikit-hep-testdata) compared with uproot.
   corpus:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      # One cache with the root job (the same test builds), saved by this one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash scikit-hep-testdata
+      - run: python -m pip install -r tests/cross/requirements.txt
       - uses: actions/cache@v6
         with:
           path: corpus
-          key: corpus-${{ hashFiles('tests/cross/fetch_corpus.py') }}
+          key: corpus-${{ hashFiles('tests/cross/fetch_corpus.py', 'tests/cross/requirements.txt') }}
       - run: python tests/cross/fetch_corpus.py corpus
       - name: Compare the corpus with uproot
+        # bash: with pipefail, so that a crash of the script piped to diff fails.
+        shell: bash
+        env:
+          # Every test that reads the corpus fails without it, or past the
+          # files it cannot reach, instead of passing with nothing compared.
+          RHIZOID_CORPUS_REQUIRED: "1"
         run: |
-          export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
+          export RHIZOID_ORACLE_PYTHON
           export RHIZOID_CORPUS="$PWD/corpus" RHIZOID_CORPUS_REPORT="$PWD/corpus-report.md"
           export RHIZOID_RNTUPLE_REPORT="$PWD/rntuple-report.md"
           cargo test -p rhizoid-io --test corpus
           cargo test -p rhizoid-io --test cases --test update --test objects --test loops
-          RHIZOID_CORPUS_REQUIRED=1 cargo test -p rhizoid-io --test geometry
+          cargo test -p rhizoid-io --test geometry
           cargo test -p rhizoid-io --test rntuple
           cargo test -p rhizoid-io --features http --test sources corpus
           cargo test --release -p rhizoid-io --features async,http --test asynchronous
-          RHIZOID_CORPUS_REQUIRED=1 cargo test -p rhizoid-io --features async --test custom_streamers
+          cargo test -p rhizoid-io --features async --test custom_streamers
           # The values those tests check, as uproot reads them with KM3NeT's layouts.
           python tests/cross/uproot_km3net.py corpus/streamers | diff - tests/cross/uproot_km3net.expected
       - uses: actions/upload-artifact@v7
@@ -196,76 +238,71 @@ jobs:
             rntuple-report.md
 
   # Against ROOT: ROOT reads what we write, we read what ROOT writes, and
-  # ROOT's objects survive a rewrite; then ROOT opens every fixture.
+  # ROOT's objects survive a rewrite; then ROOT opens every fixture. The
+  # tests run under nextest, every test in a process of its own and four at
+  # a time: the slowest binary (tests/compact.rs) no longer waits for the
+  # others.
   root:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache@v6
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          path: root
-          key: root-6.42.00-ubuntu24.04-gcc13.3
-      - name: Install ROOT 6.42.00
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libtbb-dev libvdt-dev libgif-dev \
-            libxpm-dev libxft-dev libxext-dev nlohmann-json3-dev libgsl-dev libxxhash-dev
-          if [ ! -x root/bin/root ]; then
-            curl -sSfL https://root.cern/download/root_v6.42.00.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz | tar -xz
-          fi
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-tests
+          save-if: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: ./.github/actions/install-root
+        with:
+          version: 6.42.00
+          cache: "true"
       - name: Cross-check with ROOT
         run: |
-          source root/bin/thisroot.sh
-          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
-          echo "Root.Stacktrace: no" >> ~/.rootrc
           # Every test that asks ROOT, but those of the corpus and the servers.
           tests=$(grep -l RHIZOID_ROOT crates/rhizoid-io/tests/*.rs | grep -v -e coverage.rs -e xrootd.rs)
-          RHIZOID_ROOT=root cargo test -p rhizoid-io $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
-          # These need their dictionaries: ROOT cannot emulate the std::bitset of
-          # root_members.root, the classes of an RNTuple (root_ntuple_types.root,
-          # root_record_members.root), nor those of the
-          # collections in root_member_wise.root, root_member_wise_arrays.root and
-          # root_odd_objects.root, which it wrote, nor the hand-written streamers of
-          # root_empty.root's Hand and of root_custom_streamers.root. ROOT reads
-          # root_holders.root, then crashes deleting its emulated objects that
-          # point to themselves (tests/geometry.rs checks what rhizoid reads of it).
-          # Without a dictionary ROOT reads the second layout of root_layouts.root
-          # wrongly, and at times crashes (tests/layouts.rs compares with ROOT's
-          # reading through each layout's dictionary).
-          # By absolute paths: ROOT takes the name of a file a tree keeps baskets
-          # in from the tree's directory only then (from the current one else).
-          for f in "$PWD"/crates/rhizoid-io/tests/data/*.root; do
-            case "${f##*/}" in root_empty.root | root_members.root | root_member_wise.root | root_member_wise_arrays.root | root_ntuple_types.root | root_record_members.root | root_odd_objects.root | root_custom_streamers.root | root_holders.root | root_layouts.root) continue ;; esac
-            root -b -q -l "tools/root_smoke.C(\"$f\")"
-          done
-          # A tree whose branch names its baskets' file with `..`, in a directory
-          # of its own.
-          root -b -q -l "tools/root_smoke.C(\"$PWD/crates/rhizoid-io/tests/data/paths/trees/root_paths.root\")"
+          RHIZOID_ROOT=root cargo nextest run --no-fail-fast -p rhizoid-io \
+            $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
+      - name: ROOT opens every fixture
+        run: tools/root-smoke.sh
 
+  # The minimum supported Rust compiles everything, and the unit tests pass.
   msrv:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.92
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.92"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --all-targets
+      - run: cargo test --workspace --lib
       - run: cargo check -p rhizoid-io --features async,http,xrootd,xrootd-tls,xrootd-gsi
       - run: cargo check -p rhizoid-io --features dcap,dcap-gsi
 
   # The core, async reading and the browser's `fetch` source build for
-  # WASM, and the fixtures decode there exactly as natively (sync and
-  # async), under Node.
+  # WASM, and the fixtures decode there exactly as natively (sync, async,
+  # and over HTTP through `fetch` from tools/range-server.mjs), under Node.
   wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -273,20 +310,28 @@ jobs:
       - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: cargo clippy -p rhizoid-io --target wasm32-unknown-unknown --features async,http --lib --test wasm -- -D warnings
       - run: cargo build -p rhizoid-io --target wasm32-unknown-unknown
-      - run: cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async --test wasm
+      - name: Test under Node
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          RHIZOID_WASM_HTTP: http://127.0.0.1:8787
+        run: |
+          node tools/range-server.mjs crates/rhizoid-io/tests/data 8787 &
+          cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async,http --test wasm
 
   # Where graviola does not build (TLS is refused there, and http:// is
   # read by a client without TLS): every remote feature still compiles.
   other-architectures:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           targets: riscv64gc-unknown-linux-gnu, armv7-unknown-linux-gnueabihf, i686-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           for t in riscv64gc-unknown-linux-gnu armv7-unknown-linux-gnueabihf i686-unknown-linux-gnu; do
             cargo clippy -p rhizoid-io --target "$t" --lib \
@@ -300,10 +345,13 @@ jobs:
   # any crate, with every feature.
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - name: No C cryptography
         run: |
           cargo tree --locked -e normal --target all --prefix none --format '{p}' \
@@ -317,30 +365,41 @@ jobs:
   # Every crate builds as it would be published.
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       # Not cached: the crates of an earlier run have the same versions.
       - run: cargo publish --workspace --dry-run
 
   # The public API against the latest release tag. Until the crates are
   # on crates.io there are no users, and the API may break (STYLE.md: a
   # replaced API is removed, not deprecated), so the change is checked as a
-  # major one: the run lists what breaks without failing on it.
+  # major one: the run lists what breaks without failing on it, and this job
+  # cannot fail on an API change.
   semver:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-semver-checks@0.52.0
       - name: Check the API against the latest release
         run: |
           latest=$(git tag --list 'v*' --sort=-version:refname | head -1)
           if [ -n "$latest" ]; then
             echo "baseline: $latest"
-            cargo install cargo-semver-checks --locked
             cargo semver-checks --workspace --baseline-rev "$latest" --release-type major
           else
             echo "no release tag yet"

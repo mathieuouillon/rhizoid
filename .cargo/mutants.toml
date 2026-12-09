@@ -2,6 +2,10 @@
 # by rhizoid-io's, and the library by the CLI's too.
 test_workspace = true
 
+# Built and tested with every feature, as CI runs it (mutants.yml): the
+# code of each feature is mutated, and its tests run.
+all_features = true
+
 # cargo-mutants: mutants that cannot change what the library does, so no
 # test can catch them (see CONTRIBUTING.md, "Mutation testing").
 exclude_re = [
@@ -129,8 +133,6 @@ exclude_re = [
     "replace <= with > in walk",
     # Built for other systems than the one the mutants run on.
     "replace lock -> Result<std::fs::File> with Ok\\(Default::default\\(\\)\\)",
-    # Tested with the `http` feature, which the mutants are built without.
-    "replace HttpPool::with_client",
     # Nothing to add before the first element: zero elements of zeros.
     "replace > with >= in Reading<'_>::values_of",
     # Reserving for several pages at once, and taking a page's values whole
@@ -146,7 +148,8 @@ exclude_re = [
     # taken: a bound that is never reached, any of them free.
     "replace \\+ with (-|\\*) in numbers",
     # The arms of builds without `http` or `xrootd`, compiled out of the
-    # mutants' build. Their text is that of the arms they stand for.
+    # mutants' build, which has every feature. Their text is that of the
+    # arms they stand for.
     "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\") in ReadOptions::open_url",
     # The decoders of a decoder given none: an empty set, shared or leaked.
     "replace no_decoders -> &'static Decoders with Box::leak\\(Box::new\\(Default::default\\(\\)\\)\\)",

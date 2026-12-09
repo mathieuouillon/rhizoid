@@ -2,7 +2,9 @@
 //! read as **ROOT itself** reads them, over the corpus.
 //!
 //! Runs when `RHIZOID_ROOT` names a `root` executable and `RHIZOID_CORPUS`
-//! a directory of `.root` files (the fixtures in `tests/data` are added).
+//! a directory of `.root` files (the fixtures in `tests/data` are added,
+//! but those `tools/root-skip.txt` lists for every ROOT version: ROOT cannot
+//! read them without their dictionaries).
 //! For every tree, `tests/cross/root_sums.C` has ROOT read every branch of
 //! numbers the two ways ROOT reads data, entry by entry (`GetEntry` and the
 //! leaf's values) and through `TTree::Draw`, and print the number of
@@ -213,15 +215,41 @@ fn files() -> Vec<PathBuf> {
         }
     }
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let skip = without_dictionaries();
     for e in std::fs::read_dir(data)
         .expect("data")
         .filter_map(Result::ok)
     {
-        out.push(e.path());
+        if !skip.contains(&e.file_name().to_string_lossy().into_owned()) {
+            out.push(e.path());
+        }
     }
     out.retain(|p| p.extension().is_some_and(|x| x == "root"));
     out.sort();
     out
+}
+
+/// The fixtures `tools/root-skip.txt` lists for every ROOT version (a line
+/// with `before` names one the newest ROOT reads, which this test runs
+/// with): ROOT cannot read them without their classes' dictionaries.
+fn without_dictionaries() -> Vec<String> {
+    let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/root-skip.txt");
+    let text =
+        std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("read {}: {e}", list.display()));
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(
+            |l| match l.split_whitespace().collect::<Vec<_>>().as_slice() {
+                [name] => Some((*name).to_owned()),
+                [_, "before", _] => None,
+                _ => panic!(
+                    "{}: {l:?} is neither a file name nor `name before X.Y`",
+                    list.display()
+                ),
+            },
+        )
+        .collect()
 }
 
 /// The members of uproot-issue187's and issue232's split collections that
@@ -265,13 +293,20 @@ fn compare(
     // filled, `tests/gaps.rs`): ROOT reads nothing of it, or has an error and
     // the values it read last; we read only an empty selection of it. And
     // what ROOT needs a dictionary for, and misreads without (`tests/odd.rs`).
-    let holds_none = file
+    let the_tree = file.as_ref().ok().and_then(|f| f.tree(tree).ok());
+    let holds_none = the_tree
         .as_ref()
-        .ok()
-        .and_then(|f| f.tree(tree).ok())
         .is_some_and(|t| t.find_branch(branch).is_some_and(|b| t.holds_none_of(b)));
+    // A branch with fewer entries than its tree (filled alone,
+    // `tests/merge.rs`): ROOT reads its last value again for the entries
+    // past it; rhizoid refuses to read them, saying so.
+    let short = the_tree.as_ref().is_some_and(|t| {
+        t.find_branch(branch)
+            .is_some_and(|b| !b.is_empty() && b.len() < t.len())
+    });
     let why = match (name, tree, branch) {
         _ if holds_none => Some("branches that hold none of their tree's entries"),
+        _ if short => Some("entries past a branch's last, which ROOT reads as its last value"),
         ("root_odd_objects.root", "pointers", _) => Some("arrays behind pointers"),
         // Members of split collections of ALICE classes, without their
         // dictionary: ROOT's readings of the whole tree disagree with its

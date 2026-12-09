@@ -1,0 +1,40 @@
+# ROOT's binary release for Ubuntu 24.04 (gcc 13.3) from root.cern, with
+# the libraries it loads, in ./root: `root` and `root-config` on the PATH,
+# and thisroot.sh's environment, for the job's later steps. ROOT's crash
+# handler is off: its stack trace starts gdb, which can hang.
+name: Install ROOT
+description: ROOT's Ubuntu 24.04 binary release, on the PATH for later steps
+inputs:
+  version:
+    description: The release, as root.cern names it (6.42.00)
+    required: true
+  cache:
+    description: Keep it in the Actions cache ("true" for the version every push uses; others are downloaded, about 300 MB)
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - if: inputs.cache == 'true'
+      uses: actions/cache@v6
+      with:
+        path: root
+        key: root-${{ inputs.version }}-ubuntu24.04-gcc13.3
+    - name: Install ROOT ${{ inputs.version }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends libtbb-dev libvdt-dev libgif-dev \
+          libxpm-dev libxft-dev libxext-dev nlohmann-json3-dev libgsl-dev libxxhash-dev
+        if [ ! -x root/bin/root ]; then
+          curl -sSfL --retry 3 "https://root.cern/download/root_v$VERSION.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz" | tar -xz
+        fi
+        echo "Root.Stacktrace: no" >> ~/.rootrc
+        # What thisroot.sh sets, for the steps after this one.
+        before=$(env | sort)
+        # shellcheck disable=SC1091
+        source root/bin/thisroot.sh
+        echo "$ROOTSYS/bin" >> "$GITHUB_PATH"
+        comm -13 <(echo "$before") <(env | sort) | grep -E '^[A-Z][A-Z0-9_]*=' | grep -v '^PATH=' >> "$GITHUB_ENV"
+        root-config --version

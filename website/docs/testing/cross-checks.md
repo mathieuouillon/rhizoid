@@ -8,7 +8,7 @@ sidebar_position: 5
 
 | Written by rhizoid | Read by |
 |---|---|
-| objects, trees, user classes, updated files | ROOT 6.26, 6.30, 6.34, 6.42; uproot (not user classes unsplit) |
+| objects, trees, user classes, updated files | ROOT 6.26, 6.30, 6.34, 6.36, 6.38, 6.42; uproot (not user classes unsplit) |
 | `TH1L`, `TH2L`, `TH3L` | ROOT from 6.32, the first with them |
 | RNTuples | ROOT from 6.34; uproot |
 
@@ -24,9 +24,9 @@ about are still right.
 ## rhizoid reads what they write
 
 Two kinds of test: from fixtures (always), and live (when ROOT is installed), where the
-test has *this* ROOT write a file and reads it. The live ones are what makes four versions
-of ROOT meaningful: each night, ROOT 6.26, 6.30 and 6.34 in their own Docker images, and
-6.42, write histograms, profiles, graphs, functions, trees, split trees of user classes,
+test has *this* ROOT write a file and reads it. The live ones are what makes six versions
+of ROOT meaningful: each night, ROOT 6.26 and 6.30 in their own Docker images, 6.34, 6.36
+and 6.38 at their latest patch, and 6.42, write histograms, profiles, graphs, functions, trees, split trees of user classes,
 and RNTuples (from 6.34), which must read as written.
 
 Objects are compared with what ROOT prints of them (`root_dump.C`), every number exactly

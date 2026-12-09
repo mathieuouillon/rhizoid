@@ -1,0 +1,10 @@
+# The nightly survey's comparison with uproot (tests/corpus.rs over
+# tools/real-files.txt): the cross-checks' packages, and uproot's XRootD
+# client; requests and aiohttp let it read a file over HTTPS, psutil lets
+# the comparison abandon a branch that takes uproot past its memory.
+-r requirements.txt
+fsspec-xrootd==0.5.5
+xrootd==6.2.2
+psutil==7.2.2
+requests==2.34.2
+aiohttp==3.14.5

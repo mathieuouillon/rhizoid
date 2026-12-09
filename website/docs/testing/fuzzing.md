@@ -5,7 +5,8 @@ sidebar_position: 6
 # Fuzzing
 
 18 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) for
-five minutes each, every night, starting from the corpus of all the nights before.
+five minutes each, every night, starting from the corpus the nights before grew on `main`
+(minimized, and kept as an artifact of the run for 90 days).
 
 ## Decoders
 

@@ -17,9 +17,11 @@ Windows, the uproot and ROOT cross-checks, WASM, the minimum Rust version
 (1.92), licences and advisories (`cargo-deny`), the public API against the
 latest release (`cargo-semver-checks`), the fuzz findings, and a line
 coverage floor (`cargo llvm-cov`; the run's summary has the coverage of
-each crate, its `coverage` artifact the report line by line). Nightly, it adds the ROOT 6.26 to
-latest matrix, the coverage against ROOT, the crash harness, fuzzing and
-benchmarks.
+each crate, its `coverage` artifact the report line by line), and the
+mutants of the lines a pull request changes. Nightly, it adds ROOT 6.26 to
+6.42, the coverage against ROOT, the crash harness, fuzzing, benchmarks and
+the mutants of the day's changes; a failed night opens an issue
+(`website/docs/testing/continuous-integration.md`).
 
 ### The cross-checks
 
@@ -37,7 +39,9 @@ included when the corpus is in `./corpus` (or `RHIZOID_CORPUS`); without
 it, the check says what it skipped. Run them before changing a reader: the
 corpus holds encodings the fixtures do not.
 
-The corpus is `scikit-hep-testdata`'s (`pip install scikit-hep-testdata`).
+The corpus is `scikit-hep-testdata`'s, and uproot the oracle, at the
+versions `tests/cross/requirements.txt` pins
+(`pip install -r tests/cross/requirements.txt`).
 `tools/wsl-test-root.sh` runs the ROOT cross-check alone
 (`crates/rhizoid-io/tests/root.rs`); `tools/root-fixture.sh` regenerates
 the ROOT-written fixture.
@@ -72,10 +76,12 @@ target (a line in `replay_target` for each target).
 
 ### Mutation testing
 
-`cargo install cargo-mutants`. Every night, CI mutates the lines changed
-since the last release, in eight parallel jobs, and fails on a mutant no
-test catches (it takes too long for a pull request; the nightly workflow
-can be run by hand on a branch). Locally, for one file:
+`cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates
+the lines a pull request changes, every night those changed on `main` since
+the last night that passed, and every week those changed since the last
+release, in eight parallel jobs (or by hand on a branch, since a commit or
+tag given); it fails on a mutant no test catches. `.cargo/mutants.toml`
+builds them with every feature. Locally, for one file:
 
 ```text
 cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs

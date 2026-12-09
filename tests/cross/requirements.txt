@@ -1,0 +1,15 @@
+# The Python of the cross-checks: uproot as the oracle of the tests
+# (RHIZOID_ORACLE_PYTHON) and scikit-hep-testdata as their corpus
+# (tests/cross/fetch_corpus.py), at the versions CI installs:
+#
+#   python -m pip install -r tests/cross/requirements.txt
+#
+# CI's corpus caches are keyed by this file: a new version fetches again.
+uproot==5.7.8
+awkward==2.15.1
+numpy==2.5.5
+lz4==4.4.5
+zstandard==0.26.0
+xxhash==4.1.0
+# The version tools/measure-allow.tsv was made from: change both together.
+scikit-hep-testdata==0.6.9

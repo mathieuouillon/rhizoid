@@ -6,47 +6,67 @@ sidebar_position: 9
 
 ## On every push
 
-About three and a half minutes.
+About ten minutes, the Windows `check` and the `root` job the longest.
 
 | Job | What |
 |---|---|
-| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors, all tests with uproot, compile-fail tests, API docs |
-| `coverage`, `coverage-badge` | line coverage and its floor |
+| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors; all tests with uproot and the compile-fail tests on macOS and Windows (on Linux, `coverage` runs them); the builds with fewer features on all three |
+| `coverage`, `coverage-badge` | all tests on Linux, with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
 | `fuzz-regressions` | past findings, replayed as the fuzzer ran them; the targets compile |
-| `corpus` | about 40 MB of real files against uproot, over HTTP too |
-| `root` | ROOT 6.42, both directions; ROOT opens every fixture |
-| `msrv` | Rust 1.92 compiles it |
-| `wasm` | clippy, build and tests under Node |
-| `supply-chain` | licences and advisories of every dependency (`cargo-deny`) |
+| `corpus` | about 48 MB of real files against uproot, over HTTP too; a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
+| `root` | ROOT 6.42, both directions, the tests four at a time (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`) |
+| `msrv` | Rust 1.92 compiles it, and the unit tests pass |
+| `wasm` | clippy, build and tests under Node, a fixture read over HTTP through `fetch` included |
+| `other-architectures` | every remote feature compiles for RISC-V, 32-bit ARM and x86 |
+| `supply-chain` | licences and advisories of every dependency (`cargo-deny`); no C cryptography |
 | `semver` | what breaks in the API since the last tag, listed without failing until the crates are published (`cargo-semver-checks`) |
 | `package` | every crate packages, and builds as it would be published |
-| `docs` (its own workflow) | this site builds, with broken links as errors, and is published from `main` |
+| `docs` (its own workflow) | this site builds, with broken links as errors, the API documentation with warnings as errors, and the site is published from `main` |
+| `mutants` (its own workflow) | on pull requests that change library code: the lines they change, mutated |
 
 ## Every night
 
 | Job | What |
 |---|---|
-| `ROOT 6.26`, `6.30`, `6.34` | cross-checks in ROOT's own Docker images |
+| `ROOT 6.26`, `6.30`, `6.34`, `6.36`, `6.38` | cross-checks: 6.26 and 6.30 in ROOT's own Docker images, the others from root.cern's builds of their latest patch (6.34.10, 6.36.14, 6.38.06) |
 | `ROOT 6.42 (latest)` | coverage against ROOT, and the data-driven cases over the corpus |
-| `fuzz …` (18 jobs) | five minutes each, corpus kept |
-| `differential` | ROOT and uproot read what the fuzzer made rhizoid write |
+| `fuzz …` (one job a target) | five minutes each, from the corpus the nights on `main` grew, kept as an artifact for 90 days |
+| `differential` | ROOT and uproot read what the fuzzer made rhizoid write tonight |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |
-| `mutants` | the lines changed since the last release, mutated |
 | `timings` | compile times, for information |
-| `survey` | every branch of real open-data files, over XRootD: no more refused or undecoded than `tools/real-files.txt` allows, and the same values as uproot |
+| `survey` | every branch of real open-data files, over XRootD: no more refused or undecoded than `tools/real-files.txt` allows |
+| `survey-uproot` | the same files' values, the same as uproot reads them |
 | `measure` | every key, branch and RNTuple field of every scikit-hep-testdata file, and the references of the first 100 entries of each tree with a table of references, each file in a process of its own (`examples/measure.rs`): nothing refused or undecoded beyond what `tools/measure-allow.tsv` lists, no panic, no crash |
+| `report` | a failed or timed-out night opens an issue "nightly failed", or comments on the open one, naming the jobs; a night that passes closes it |
+| `mutants` (its own workflow) | the lines changed on `main` since the last night it passed (a week at most), mutated, in four parts; its own issue "mutants failed" |
 
 ## Every week
 
 | Job | What |
 |---|---|
+| `mutants` (its own workflow) | the lines changed since the last release, mutated, in eight parts; also by hand, since a commit or tag given |
 | `dcache` (its own workflow) | dCache 12.1.1 in its official image, with PostgreSQL and a test PKI made in the job: the test files put in through WebDAV and read back over `dcap://`, `gsidcap://` and `root://` logging in by GSI over TLS, refused logins (an untrusted authority, an unmapped user) checked (`tests/dcache/`). Also by hand, and on pull requests that change the dcap or XRootD clients or this setup |
 | `xrootd-gsi` (its own workflow) | Homebrew's newest XRootD on macOS, taking only GSI: `tests/data/gsi/xrootd-6.2.1/signed.sh` logs in at each `sec.level` with a delegated proxy, then with a certificate and key, reads every fixture and writes a file; fails if the test did not run, or a server did not require its signing level, refused a signature or holds no delegated proxy, and prints the servers' logs. Also by hand, and on pull requests that change the XRootD, GSI or TLS client or this setup |
 
+## Shared lists
+
+- `tools/root-skip.txt`: the fixtures ROOT cannot read without their classes' dictionaries,
+  for every version or before one. `tools/root-smoke.sh` (the `root` jobs) does not open
+  them, and `tests/coverage.rs` does not compare with ROOT's reading of them.
+- `tests/cross/requirements.txt`: uproot and its packages, and scikit-hep-testdata, at the
+  versions every job installs; the corpus caches are keyed by it.
+  `tests/cross/requirements-survey.txt` adds what the survey's uproot needs.
+- `.github/actions/install-root`: ROOT's Ubuntu 24.04 build of a version, on the `PATH`.
+
 ## Supply chain
 
-Dependabot proposes updates of the lock file and the actions, without major versions.
-`cargo-deny` fails on advisories, on licences outside an allow list and on unknown sources.
-Workflows have read-only permissions, except the jobs that publish the coverage badge and
-this site.
+Third-party actions are pinned to a commit, with its version in a comment. Dependabot
+proposes updates of the lock files, the actions and the Python packages each month,
+without major versions. `cargo-deny` fails on advisories, on licences outside an allow
+list and on unknown sources. Workflows have read-only permissions, except the jobs that
+publish the coverage badge and this site, and those that open the failure issues. The
+cargo tools CI installs are pinned too.
+
+Only runs on `main` save Rust caches: pull requests restore `main`'s, and the
+repository's 10 GB of caches is not filled by branches. Every job has a time limit.
