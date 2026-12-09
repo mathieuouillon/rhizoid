@@ -1,7 +1,8 @@
 # Fixtures of crates/rhizoid-io/tests/data that ROOT cannot read without
 # the classes' dictionaries, which it does not have when it opens them
-# alone: tools/root-smoke.sh does not open them, and tests/coverage.rs does
-# not compare with ROOT's reading of them. One file name a line; `before
+# alone, or that use a format feature the older versions refuse:
+# tools/root-smoke.sh does not open them, and tests/coverage.rs does not
+# compare with ROOT's reading of them. One file name a line; `before
 # 6.42` limits a line to the ROOT versions before that one (the newer ones
 # read the file). The tests of each file check what rhizoid reads of it
 # against ROOT's reading with the dictionaries.
@@ -28,3 +29,5 @@ root_holders.root
 root_layouts.root
 # Pointers to, and maps of, classes: they crash ROOT before 6.42.
 root_unread.root before 6.42
+# An RNTuple with a format feature flag that ROOT before 6.42 refuses.
+root_ntuple_flagged.root before 6.42
