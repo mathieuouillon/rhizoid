@@ -226,6 +226,10 @@ mod wasm {
     /// when the test is built (CI's `wasm` job), decodes as natively.
     #[cfg(feature = "http")]
     #[wasm_bindgen_test]
+    #[expect(
+        clippy::option_env_unwrap,
+        reason = "built without the server's address, the test fails, saying so"
+    )]
     async fn fetch_reads_as_natively() {
         let server = option_env!("RHIZOID_WASM_HTTP").expect(
             "built without RHIZOID_WASM_HTTP: start `node tools/range-server.mjs \
