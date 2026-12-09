@@ -30,7 +30,7 @@ About twelve minutes, the Windows `check` job being the longest (runs on `main`,
 |---|---|
 | `ROOT 6.26`, `6.30`, `6.34` | cross-checks in ROOT's own Docker images |
 | `ROOT 6.42 (latest)` | coverage against ROOT, and the data-driven cases over the corpus |
-| `fuzz …` (18 jobs) | five minutes each, corpus kept; every target but `gsi_answer` |
+| `fuzz …` (19 jobs) | five minutes each, corpus kept; every target |
 | `differential` | ROOT and uproot read what the fuzzer made rhizoid write |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |
