@@ -3,7 +3,8 @@
 Read ROOT files with [`rhizoid-io`](https://crates.io/crates/rhizoid-io)
 from any [`object_store`](https://crates.io/crates/object_store): Amazon
 S3, Google Cloud Storage, Azure Blob Storage, HTTP, or the local file
-system. Reads are range requests; several ranges go out together.
+system. Reads are range requests, coalesced within bounds; several go out
+together.
 
 ```rust,no_run
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use rhizoid_object_store::ObjectStoreSource;
 // or a builder given `with_rhizoid` (see below), with this crate's `aws`,
 // `gcp`, `azure` or `http` feature.
 let store = LocalFileSystem::new_with_prefix("/data")?;
-let source = ObjectStoreSource::new(Arc::new(store), "events.root")?;
+let source = ObjectStoreSource::open(Arc::new(store), "events.root")?;
 let file = rhizoid_io::File::from_source(source)?;
 for key in file.keys() {
     println!("{} ({})", key.name(), key.class_name());

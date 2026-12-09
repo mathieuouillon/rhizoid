@@ -200,5 +200,9 @@ It runs on the rayon pool you are in, so `ThreadPool::install` chooses how many
 threads are used. Batches keep their order: `collect` gives them as `build`
 would.
 
+With the feature, every read also decompresses and decodes its baskets and pages on
+that pool, a few per thread at a time, `column` and `read` included; baskets stored
+uncompressed are read as without it.
+
 Nothing needs rayon to be parallel, though: `Tree` is `Send + Sync`, so
 `std::thread::scope` with one branch per thread works as well.

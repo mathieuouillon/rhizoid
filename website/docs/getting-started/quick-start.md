@@ -36,8 +36,10 @@ rhizoid_io::create("events.root", |f| {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`create` opens the file, runs your closure, and closes the file whatever
-happens. Variable-length fields get a *counter* branch, as ROOT lays them
+`create` opens the file, runs your closure, and closes the file when the
+closure returns `Ok`. The tree is completed by its `finish`: call it on every
+writer. If the closure returns an error, the file is left not closed, and
+`File::open` recovers what was finished. Variable-length fields get a *counter* branch, as ROOT lays them
 out: `Muon_pt[nMuon]/F` behind `nMuon/I`.
 
 ## 2. Look at it

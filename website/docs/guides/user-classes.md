@@ -208,11 +208,10 @@ not convert to fails, the message naming the base: `rename` the field if it is m
 for another member. Written, that field would be a member of the struct's own class:
 another layout than ROOT's. Writing it is refused, at any version, where the file (as
 it was, or what was written or copied into it) or ROOT's own description has the class
-with that base: without the class's dictionary, ROOT reads the objects of one of the
-two layouts empty, and with the dictionary of the layout without the base it loses the
-other version's members of that base (with the dictionary of the layout with the base,
-it reads both right).
-The message names the member and the base. To write ROOT's layout,
+with that base. Without the class's dictionary, ROOT would read the objects of one of
+the two layouts empty. With the dictionary of the layout without the base, it would
+lose the other's members of that base. Only with the dictionary of the layout with
+the base does it read both right. The message names the member and the base. To write ROOT's layout,
 give the struct its bases with `base` fields, each a class with its own `base` fields
 down to `Object` or `Named`.
 
@@ -229,6 +228,11 @@ because a member or a base was added, removed or changed before it, the older ve
 read wrong, in ROOT's own files too (`Hit` version 1 `{fId, fE}` beside version 2
 `{fX, fId, fE}` reads version 1's `fId` as 0). With the dictionary of either version, ROOT
 reads both right.
+
+A dictionary may put schema rules in the files it writes (`#pragma read`): C++ code that
+ROOT runs to turn an older version into the newest. rhizoid runs no C++: it reads each
+object as the file describes its version, and `File::schema_rules` gives the rules'
+text, to do by hand what they say.
 
 ## In trees {#in-trees}
 
@@ -409,8 +413,8 @@ The checksum ROOT compares is in the description. Print both and compare:
 use rhizoid_io::Root;
 
 #[derive(Root)]
-#[root(class = "Hit", version = 1)]
-struct Hit { fId: i32 }
+#[root(class = "Hit", version = 1, rename_all = "root")]
+struct Hit { id: i32 }              // Int_t fId
 
 println!("{:#x}", Hit::streamer_info()?.checksum());
 # Ok::<(), rhizoid_io::Error>(())

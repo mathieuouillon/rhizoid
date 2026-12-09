@@ -105,6 +105,15 @@ a service that shows errors to the people who send it files shows them these too
   could otherwise expand a small file without end.
 - The checksums ROOT stores: LZ4 blocks, and every `RNTuple` envelope and page.
 - Decompressed sizes against what the header said.
+- The codecs, which are other crates': a panic in one is an error (`Decompress` when
+  reading, `Compress` when writing), not a crash, unless the program is built with
+  `panic = "abort"`.
+
+Deep structures do not overflow the stack. Past 64 KiB of the calling thread's stack,
+decoding goes on on a thread of its own, named `rhizoid-deep`, which the read waits
+for: a read of a deeply nested object (a geometry, a damaged file) may start one. Your
+[decoders](dynamic-objects.md#classes-with-hand-written-streamers) may run on it, so
+they should keep no state in thread-locals.
 
 [Safety](../internals/safety.md) lists each limit, and
 [fuzzing](../testing/fuzzing.md) how they are tested.

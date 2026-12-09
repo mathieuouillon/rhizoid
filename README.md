@@ -27,19 +27,20 @@
 
 rhizoid reads and writes the files of [ROOT](https://root.cern), the data format of
 high-energy physics, from Rust: histograms and any other object, `TTree`s and
-`RNTuple`s, on disk, over HTTP, XRootD or object stores, and in the browser. It
+`RNTuple`s, on disk, over HTTP, XRootD, dCache or object stores, and in the browser. It
 needs no C++ compiler, no ROOT installation and no Python, and it is checked,
 on every push and every night, against what ROOT and uproot read and write.
 
-- **Complete.** Every column type and codec ROOT writes, split and unsplit
-  trees, classes with hand-written streamers, objects pointed to more than
-  once. Of 280 real and ROOT-built test files, 275 read entirely; the other
-  five hold classes their files do not describe.
-- **Fast.** Opens a file in microseconds, and reads columns faster than
-  uproot and ROOT's `TTreeReader` ([numbers](#performance)).
-- **Safe on any input.** No `unsafe` code; lengths are checked before
-  allocating; every decoder is fuzzed every night so that no file makes it
-  panic.
+- **What ROOT writes.** Every column type and codec ROOT writes, split and
+  unsplit trees, classes with hand-written streamers, objects pointed to more
+  than once. Of 280 real and ROOT-built test files, 278 read entirely (December
+  2026); the other two hold classes their files do not describe.
+- **Measured.** Opens a file in 7 µs and reads a million floats in 1.3 ms,
+  where uproot took 6.0 ms and ROOT's `TTreeReader` 46.5 ms (one thread, an
+  AMD Ryzen 5 2600, 29 November 2026; [numbers](#performance)).
+- **Any input.** No `unsafe` code; lengths are checked before allocating;
+  the decoders of files and of XRootD's answers are fuzzed every night, and an
+  input that makes one panic is a bug, kept as a test once fixed.
 - **Portable.** Linux, macOS, Windows and WebAssembly, tested on every push.
 
 ## What it does
@@ -49,13 +50,13 @@ on every push and every night, against what ROOT and uproot read and write.
 | **Objects** | Any object reads through the class descriptions stored in the file. Histograms (TH1/TH2/TH3 of every cell type), profiles, graphs, `TF1`, `TNamed` and `TObjString` read and write as data models, like uproot's. |
 | **Hand-written streamers** | Classes whose streamers the file's descriptions do not cover read through decoders: built in for ROOT's common ones (`TCanvas`, `TTime`, …), RooFit's, KM3NeT's, STAR's events and tables (ROOT 5's `TTable`), nEXO's and JUNO's `SmartRef`; your own through `Decoders`. |
 | **Shared objects** | An object pointed to more than once reads once, the other pointers as references to it, which an index follows. Geometries read, and write back as ROOT wrote them. |
-| **Trees** | Branches read typed or untyped, flat or split (`std::vector`, `TClonesArray`s, maps, whole objects), with branch projection, entry selection and parallel batches; written flat and split. |
-| **`RNTuple`** | Every column type and encoding of format 1.0, read typed or untyped, and written from typed rows. |
+| **Trees** | Branches read typed or untyped, flat or split (`std::vector`, `TClonesArray`s, maps, whole objects), with branch projection, entry selection and parallel batches; written flat and split, from typed rows or columns; branches added. |
+| **`RNTuple`** | Every column type and encoding of format 1.0, read typed or untyped, and written from typed rows or columns. |
 | **Your types** | `#[derive(Root)]` makes a struct a row of trees and `RNTuple`s, and a class with its own description, which ROOT reads with its dictionary. An enum is a `std::variant`. |
-| **Remote and async** | HTTP(S), XRootD (`root://`, in pure Rust) and object stores (S3, GCS, Azure), synchronously or with `async`/`.await`; WASM and the browser through `fetch`. |
+| **Remote and async** | HTTP(S) and WebDAV, XRootD (`root://`, `roots://`, with tokens or GSI) and dCache (`dcap://`, `gsidcap://`) in pure Rust, and object stores (S3, GCS, Azure), synchronously or with `async`/`.await`; WASM and the browser through `fetch`. |
 | **Compression** | Every codec ROOT writes, read and written in pure Rust: zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm. |
 | **Updates** | Adds objects, subdirectories, trees and their new entries to a file all or nothing: a crash leaves the old file or the new one. |
-| **Untrusted files** | No `unsafe` code; lengths are checked before allocating; every decoder is fuzzed every night so that no input makes it panic. |
+| **Untrusted files** | No `unsafe` code; lengths are checked before allocating; the decoders of files are fuzzed every night; a codec's panic is an error. |
 
 ## Install
 
@@ -76,16 +77,11 @@ cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizo
 
 Features of `rhizoid-io`, all Rust, no C. TLS (`https://`, `roots://`,
 `gsidcap://`) is rustls with [graviola](https://crates.io/crates/graviola),
-Rust and formally verified assembly, on x86_64 processors with adx, aes, avx,
-avx2, bmi1 and pclmulqdq (Intel's Core since 2014, not every Pentium, Celeron
-or Atom; AMD's since 2017) and aarch64 ones with neon, aes, pmull and sha2
-(Apple's, most servers'; not the Raspberry Pi 4's). On other processors TLS is
-refused with an error that says so, and the rest works; on other
-architectures, where graviola does not build, `http://` is read by a client
-without TLS (`https://` then needs a reqwest client of yours, given to
-`HttpPool::with_client`). `rhizoid-object-store` is all Rust too: the
-stores it opens from a URL sign their requests with RustCrypto and use this
-TLS.
+Rust and formally verified assembly. It needs an x86_64 or aarch64 processor
+with the instructions graviola uses; on another, TLS is refused with an error
+that says so, and the rest works
+([which processors](https://mathieuouillon.github.io/rhizoid/getting-started/installation/)).
+`rhizoid-object-store` is all Rust too.
 
 | Feature | Adds |
 |---|---|
@@ -251,8 +247,8 @@ tests:
 </picture>
 
 The same files, read and written one after the other on one machine, one
-thread each. rhizoid opens a file in 7 µs and reads a million floats in
-1.3 ms; uproot writes LZ4 trees slightly faster, as it receives whole
+thread each (an AMD Ryzen 5 2600, 29 November 2026). rhizoid opens a file in
+7 µs and reads a million floats in 1.3 ms; uproot writes LZ4 trees in 0.9 times rhizoid's time, as it receives whole
 columns where rhizoid is filled row by row. The
 [full results](https://mathieuouillon.github.io/rhizoid/benchmarks/results/)
 give the times, the machine, and what to read before quoting them.
@@ -276,7 +272,7 @@ give the times, the machine, and what to read before quoting them.
 
 ```text
 rhizoid ls -l -r data.root        # list keys, recursively, with sizes
-rhizoid ls root://eospublic.cern.ch//eos/opendata/f.root  # or any http(s) URL
+rhizoid ls root://eospublic.cern.ch//eos/opendata/f.root  # https://, roots://, dcap://, gsidcap:// too
 rhizoid check data.root           # walk and decompress every record
 rhizoid dump data.root:dir/h      # print an object, member by member
 rhizoid streamers data.root       # list the class descriptions in a file
@@ -319,6 +315,8 @@ directions.
 
 **rhizoid reads what they write:**
 
+Counts of December 2026:
+
 - **As ROOT 6.42 reads it:** all 2130 branches of numbers ROOT reads in 58
   files match ([report](tests/cross/coverage-report.md)).
 - **As uproot reads it:** 4178 branches
@@ -326,7 +324,7 @@ directions.
   ([report](tests/cross/rntuple-report.md)) match, in files of ROOT versions
   from 5.23 to 6.38.
 - **Everything in every file:** each key, branch and field of the 225 files
-  of scikit-hep-testdata is read every night; 220 read entirely, and the rest
+  of scikit-hep-testdata is read every night; 223 read entirely, and the rest
   are listed in [an allow list](tools/measure-allow.tsv): anything else not
   read fails the run.
 - **Fresh from each of the four ROOT versions:** histograms, profiles,

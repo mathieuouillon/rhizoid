@@ -14,7 +14,7 @@ whenever it opens the file.
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::IfExists;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Root, WriteOptions};
+use rhizoid_io::{File, Root};
 
 #[derive(Root)]
 struct Sample { time: u64, temperature: f32 }
@@ -28,9 +28,7 @@ fn append(path: &str, samples: &[Sample]) -> rhizoid_io::Result<()> {
     })
 }
 
-WriteOptions::new().create("log.root")?.scope(|f| {
-    f.tree::<Sample>("samples")?.finish()
-})?;
+rhizoid_io::create("log.root", |f| f.tree::<Sample>("samples")?.finish())?;
 
 for minute in 0..5_u64 {
     let batch: Vec<Sample> =
