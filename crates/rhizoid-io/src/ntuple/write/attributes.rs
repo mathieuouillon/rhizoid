@@ -12,6 +12,7 @@
 
 use super::schema::cpp_type;
 use super::{NTupleState, RNTupleOptions};
+use crate::class;
 use crate::columnar::{Column, FieldType, Record};
 use crate::core::error::{Error, Result};
 use crate::ntuple::format::{AttributeSet, Locator};
@@ -47,12 +48,78 @@ pub(crate) fn check_set_name(name: &str) -> Result<()> {
             "attribute set `{name}`: names starting with `__` are kept for ROOT's own use"
         )));
     }
+    if name.contains(['/', ';']) {
+        return Err(Error::invalid_input(format!(
+            "attribute set `{name}`: `/` and `;` cannot be in the name of its anchor's key; \
+             rename it"
+        )));
+    }
     check_name(name)
+}
+
+/// Refuses fields ROOT 6.42 refuses in an attribute set, or that cannot
+/// be fields.
+fn check_fields(fields: &[(String, FieldType)]) -> Result<()> {
+    for (i, (field, ty)) in fields.iter().enumerate() {
+        if field.is_empty() || field.contains(['.', '/']) {
+            return Err(Error::invalid_input(format!(
+                "invalid field name `{field}`: a field's name is not empty and has no `.` or \
+                 `/`, which separate the names of a field's path; rename it"
+            )));
+        }
+        if fields[..i].iter().any(|(earlier, _)| earlier == field) {
+            return Err(Error::invalid_input(format!(
+                "two fields are named `{field}`: rename one"
+            )));
+        }
+        if cpp_type(ty)?.is_empty() {
+            return Err(Error::invalid_input(format!(
+                "field `{field}` is {ty}, a record without a class name or what holds one: \
+                 ROOT 6.42 refuses those in attribute sets; name the record's class"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The `RNTuple` of attribute set `name` of these fields, in directory
+/// `dir`: ROOT's meta fields, then these under `_userData`. Nothing written.
+fn schema(
+    name: &str,
+    fields: &[(String, FieldType)],
+    options: &RNTupleOptions,
+    dir: usize,
+) -> Result<NTupleState> {
+    check_set_name(name)?;
+    check_fields(fields)?;
+    let user = fields.iter().fold(Record::new(""), |r, (field, ty)| {
+        r.member(field, ty.clone())
+    });
+    let meta = [
+        ("_rangeStart".to_owned(), FieldType::Scalar(Scalar::U64)),
+        ("_rangeLen".to_owned(), FieldType::Scalar(Scalar::U64)),
+        ("_userData".to_owned(), FieldType::Record(user)),
+    ];
+    // The pages as those of the `RNTuple` it belongs to, as ROOT writes
+    // them; no description, as ROOT's has none by default.
+    let options = RNTupleOptions {
+        description: String::new(),
+        names: None,
+        precisions: Vec::new(),
+        ..options.clone()
+    };
+    NTupleState::build(name, options, &meta, dir)
+}
+
+/// The header envelope attribute set `name` of these fields would have.
+pub(crate) fn set_header(name: &str, fields: &[(String, FieldType)]) -> Result<Vec<u8>> {
+    schema(name, fields, &RNTupleOptions::new(), 0)?.header_envelope()
 }
 
 impl SetState {
     /// Attribute set `name`, of these fields, in directory `dir`, its
-    /// pages written as `options` says: its header written.
+    /// pages written as `options` says: its header written, and the
+    /// descriptions of the classes of its fields kept for the file.
     pub(crate) fn new(
         file: &mut WritableFile,
         dir: usize,
@@ -60,43 +127,12 @@ impl SetState {
         fields: Vec<(String, FieldType)>,
         options: &RNTupleOptions,
     ) -> Result<Self> {
-        check_set_name(name)?;
-        for (i, (field, ty)) in fields.iter().enumerate() {
-            if field.is_empty() || field.contains(['.', '/']) {
-                return Err(Error::invalid_input(format!(
-                    "invalid field name `{field}`"
-                )));
-            }
-            if fields[..i].iter().any(|(earlier, _)| earlier == field) {
-                return Err(Error::invalid_input(format!(
-                    "two fields are named `{field}`"
-                )));
-            }
-            if cpp_type(ty)?.is_empty() {
-                return Err(Error::invalid_input(format!(
-                    "field `{field}` is {ty}, a record without a class name or what holds one: \
-                     ROOT 6.42 refuses those in attribute sets; give the record a name"
-                )));
-            }
-        }
-        let user = fields.iter().fold(Record::new(""), |r, (field, ty)| {
-            r.member(field, ty.clone())
-        });
-        let meta = [
-            ("_rangeStart".to_owned(), FieldType::Scalar(Scalar::U64)),
-            ("_rangeLen".to_owned(), FieldType::Scalar(Scalar::U64)),
-            ("_userData".to_owned(), FieldType::Record(user)),
-        ];
-        // The pages as those of the `RNTuple` it belongs to, as ROOT
-        // writes them; no description, as ROOT's has none by default.
-        let options = RNTupleOptions {
-            description: String::new(),
-            names: None,
-            precisions: Vec::new(),
-            ..options.clone()
-        };
-        let mut ntuple = NTupleState::build(name, options, &meta, dir)?;
+        let mut ntuple = schema(name, &fields, options, dir)?;
+        let types: Vec<&FieldType> = fields.iter().map(|(_, ty)| ty).collect();
+        let infos = class::known_infos(&types, class::Holder::RNTuple);
+        file.check_records(&infos)?;
         ntuple.write_header(file)?;
+        file.register_records(&infos);
         Ok(Self {
             ntuple,
             fields,
@@ -205,5 +241,65 @@ impl SetState {
             locator: Locator::new(offset, nbytes),
             name: self.ntuple.name,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::error::ErrorKind;
+
+    /// Fields of no name, of a path's separator, of one name twice, or
+    /// of a record without a class name are refused, saying why.
+    #[test]
+    fn fields_root_refuses_are_refused() {
+        let int = FieldType::Scalar(Scalar::I32);
+        let refused = |fields: &[(&str, FieldType)]| {
+            let fields: Vec<(String, FieldType)> = fields
+                .iter()
+                .map(|(n, ty)| ((*n).to_owned(), ty.clone()))
+                .collect();
+            let e = check_fields(&fields).expect_err("refused");
+            (e.kind(), e.to_string())
+        };
+        assert_eq!(
+            refused(&[("a.b", int.clone())]),
+            (
+                ErrorKind::InvalidInput,
+                "invalid field name `a.b`: a field's name is not empty and has no `.` or `/`, \
+                 which separate the names of a field's path; rename it"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            refused(&[("a", int.clone()), ("a", int.clone())]),
+            (
+                ErrorKind::InvalidInput,
+                "two fields are named `a`: rename one".to_owned()
+            )
+        );
+        let untyped = FieldType::Vec(Box::new(FieldType::Record(
+            Record::new("").member("x", int),
+        )));
+        let (kind, message) = refused(&[("hits", untyped)]);
+        assert_eq!(kind, ErrorKind::InvalidInput);
+        assert!(
+            message.starts_with("field `hits` is ")
+                && message.ends_with(
+                    ", a record without a class name or what holds one: ROOT 6.42 refuses \
+                     those in attribute sets; name the record's class"
+                ),
+            "{message}"
+        );
+        let e = check_set_name("a/b").expect_err("a key's");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::InvalidInput,
+                "attribute set `a/b`: `/` and `;` cannot be in the name of its anchor's key; \
+                 rename it"
+                    .to_owned()
+            )
+        );
     }
 }

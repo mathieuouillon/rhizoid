@@ -122,8 +122,9 @@ impl MergeOptions {
 /// have is refused, unless it is the same in all of them
 /// ([`MergeOptions::repeated`] says otherwise). Returns the length of `to`.
 ///
-/// Nothing is decompressed but the objects that list baskets and pages, and
-/// attribute sets, so this is fast, and what is stored keeps its bytes. Only the last cycle of a
+/// Nothing is decompressed but the objects that list baskets and pages, so
+/// this is fast, and what is stored keeps its bytes; attribute sets are
+/// read and written again, as `hadd` writes them. Only the last cycle of a
 /// name is merged. A tree's index is left out.
 ///
 /// The merged file holds all its data, as ROOT's `hadd` writes it: baskets
@@ -196,8 +197,10 @@ impl MergeOptions {
 /// in the wrong basket), an `RNTuple` with suppressed columns or whose
 /// schema extension adds a column representation, a field of a class or
 /// a `std::variant` that an attribute set of a file lacks (its default
-/// value only C++ knows), and classes that the files describe differently
-/// under one version; `UnsupportedVersion` for
+/// value only C++ knows), an attribute set's field that rhizoid would
+/// write again otherwise than it is stored (of another column type, type
+/// version or checksum, as a float of fewer bits or an enum), and classes
+/// that the files describe differently under one version; `UnsupportedVersion` for
 /// an attribute set of a schema version other than 1.x; `Malformed` and `LimitExceeded` as for
 /// [`compact`](super::compact); the errors of opening a file that a branch
 /// keeps its baskets in ([`OtherFiles`](crate::OtherFiles)). On an error
@@ -802,6 +805,31 @@ fn attribute_set(
     }
     let attributes = ntuple.attributes(&set.name)?;
     let (starts, lens, fields) = attribute_entries(&attributes)?;
+    // Written again, its fields must be as they are stored.
+    let types: Vec<(String, FieldType)> = fields
+        .iter()
+        .map(|(n, ty, _)| (n.clone(), ty.clone()))
+        .collect();
+    let header = format::Header::decode(&read.header)?;
+    let ours = format::Header::decode(&crate::ntuple::write::set_header(&set.name, &types)?)?;
+    let (stored, written) = (
+        user_fields(&header.schema, &read.footer.extension)?,
+        user_fields(&ours.schema, &format::Schema::default())?,
+    );
+    if stored != written {
+        let at = stored
+            .iter()
+            .zip(&written)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let none = String::from("nothing");
+        return Err(Error::unsupported(format!(
+            "the attribute set's field {} would be written again as {}: rhizoid merges \
+             attribute sets whose fields it writes as they are stored",
+            stored.get(at).unwrap_or(&none),
+            written.get(at).unwrap_or(&none)
+        )));
+    }
     let too_many = || Error::limit_exceeded("too many entries");
     let starts = starts
         .iter()
@@ -830,7 +858,8 @@ fn attribute_set(
             Some((_, was)) if was != ty => {
                 return Err(Error::invalid_input(format!(
                     "field `{name}` of the attribute set is {ty} here and {was} in the files \
-                     before: merge sets whose fields of one name are of one type, as `hadd` does"
+                     before: rhizoid merges sets whose fields of one name are of one type \
+                     (`hadd` converts some types into others)"
                 )));
             }
             Some(_) => {}
@@ -882,6 +911,73 @@ fn attribute_entries(
         fields.push((field.name().to_owned(), ty, values));
     }
     Ok((starts, lens, fields))
+}
+
+/// What the fields under `_userData` of an attribute set of schema `schema`
+/// and schema extension `extension` are, each as text: its path, type,
+/// type version, checksum, repetitions and columns, in the order of the
+/// fields. What a merge writes again must be the same.
+fn user_fields(schema: &format::Schema, extension: &format::Schema) -> Result<Vec<String>> {
+    let fields: Vec<&format::FieldRecord> = schema.fields.iter().chain(&extension.fields).collect();
+    let columns: Vec<&format::ColumnRecord> =
+        schema.columns.iter().chain(&extension.columns).collect();
+    let id = |i: usize| u32::try_from(i).map_err(|_| Error::malformed("too many fields"));
+    let mut user = None;
+    for (i, f) in fields.iter().enumerate() {
+        if f.name == "_userData" && f.parent == id(i)? {
+            user = Some(id(i)?);
+        }
+    }
+    let user = user.ok_or_else(|| Error::malformed("an attribute set without `_userData`"))?;
+    let mut out = Vec::new();
+    // Depth first, each field's sub-fields in order; a field is visited
+    // once at most, whatever loops a damaged file has.
+    let mut stack: Vec<(u32, String)> = vec![(user, String::new())];
+    while let Some((parent, path)) = stack.pop() {
+        if out.len() > fields.len() {
+            return Err(Error::malformed("fields in a loop"));
+        }
+        let mut children = Vec::new();
+        for (i, f) in fields.iter().enumerate() {
+            let i = id(i)?;
+            if f.parent == parent && i != parent {
+                let path = if path.is_empty() {
+                    f.name.clone()
+                } else {
+                    format!("{path}.{}", f.name)
+                };
+                let kinds: Vec<String> = columns
+                    .iter()
+                    .filter(|c| c.field == i)
+                    .map(|c| {
+                        let range = c
+                            .range
+                            .map_or(String::new(), |(lo, hi)| format!(" {lo}..{hi}"));
+                        format!("{:#04x} of {} bits{range}", c.kind, c.bits)
+                    })
+                    .collect();
+                let alias = if f.type_alias.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (alias `{}`)", f.type_alias)
+                };
+                let checksum = f
+                    .checksum
+                    .map_or(String::new(), |c| format!(", checksum {c:#x}"));
+                out.push(format!(
+                    "`{path}` of type `{}`{alias}, version {}{checksum}, {} repetitions, \
+                     columns [{}]",
+                    f.type_name,
+                    f.type_version,
+                    f.repetition,
+                    kinds.join(", ")
+                ));
+                children.push((i, path));
+            }
+        }
+        stack.extend(children.into_iter().rev());
+    }
+    Ok(out)
 }
 
 /// `n` entries of field `name`'s default value, of type `ty`, as ROOT
@@ -944,6 +1040,22 @@ fn default_column(name: &str, ty: &FieldType, n: usize) -> Result<Column> {
                 .iter()
                 .enumerate()
                 .map(|(i, item)| Ok((format!("_{i}"), default_column(name, item, n)?)))
+                .collect::<Result<_>>()?,
+        },
+        // None of a class or a variant: what an empty collection holds.
+        FieldType::Record(record) if n == 0 => Column::Struct {
+            name: record.name().to_owned(),
+            len: 0,
+            fields: record
+                .members()
+                .map(|(member, ty)| Ok((member.to_owned(), default_column(name, ty, 0)?)))
+                .collect::<Result<_>>()?,
+        },
+        FieldType::Variant(items) if n == 0 => Column::Union {
+            tags: Vec::new(),
+            alternatives: items
+                .iter()
+                .map(|ty| default_column(name, ty, 0))
                 .collect::<Result<_>>()?,
         },
         FieldType::Record(record) => return Err(unknown(&format!("class `{}`", record.name()))),
@@ -1498,7 +1610,62 @@ mod tests {
         );
         let variant = FieldType::Variant(vec![FieldType::of::<i32>()]);
         let e = default_column("v", &variant, 2).expect_err("variant");
-        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Unsupported,
+                "field `v` of the attribute set is not in every file, and holds a \
+                 `std::variant`, whose default value ROOT takes from C++: merge files whose \
+                 sets have the same fields"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// The default value of each kind of field, of two entries, is what
+    /// the writer takes for that kind: zeros, empty strings and empty
+    /// collections, of classes and variants too.
+    #[test]
+    fn default_values_are_zeros_and_empty() {
+        use crate::columnar::{Bitset, Owned, Record};
+        use crate::ntuple::write::SetState;
+        let class = FieldType::Record(Record::new("Hit").member("e", FieldType::of::<f32>()));
+        let fields: Vec<(String, FieldType)> = vec![
+            (
+                "atomic".into(),
+                FieldType::of::<core::sync::atomic::AtomicI32>(),
+            ),
+            ("bits".into(), FieldType::of::<Bitset<3>>()),
+            ("owned".into(), FieldType::of::<Owned<i16>>()),
+            ("text".into(), FieldType::of::<Option<String>>()),
+            ("arrays".into(), FieldType::of::<[Vec<i32>; 2]>()),
+            ("hits".into(), FieldType::Vec(Box::new(class))),
+            (
+                "pick".into(),
+                FieldType::of::<Vec<std::collections::BTreeMap<i8, u8>>>(),
+            ),
+        ];
+        let path =
+            std::env::temp_dir().join(format!("rhizoid-defaults-{}.root", std::process::id()));
+        let mut file = WritableFile::create(&path, WriteOptions::new()).expect("create");
+        let mut set =
+            SetState::new(&mut file, 0, "s", fields.clone(), &RNTupleOptions::new()).expect("set");
+        let values = fields
+            .iter()
+            .map(|(name, ty)| default_column(name, ty, 2).expect(name))
+            .collect();
+        set.add(&mut file, &[0, 0], &[0, 0], values)
+            .expect("the writer takes the defaults");
+        set.finish(&mut file).expect("finish");
+        file.close().expect("written");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(
+            default_column("x", &FieldType::of::<[i8; 2]>(), 2).expect("array"),
+            Column::Fixed {
+                len: 2,
+                values: Scalars::I8(vec![0; 4])
+            }
+        );
     }
 
     /// The fixture's attribute set "runs", as its footer links to it.

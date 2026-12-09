@@ -412,11 +412,14 @@ pub(crate) struct FieldRecord {
     pub(crate) description: String,
     pub(crate) repetition: u64,
     pub(crate) source: Option<u32>,
+    /// The type's version, and the class's checksum ROOT stores with it.
+    pub(crate) type_version: u32,
+    pub(crate) checksum: Option<u32>,
 }
 
 fn field_record(le: &mut Le<'_>) -> Result<FieldRecord> {
     le.u32()?; // field version
-    le.u32()?; // type version
+    let type_version = le.u32()?;
     let parent = le.u32()?;
     let role = le.u16()?;
     let flags = le.u16()?;
@@ -428,9 +431,11 @@ fn field_record(le: &mut Le<'_>) -> Result<FieldRecord> {
     } else {
         None
     };
-    if flags & 0x04 != 0 {
-        le.u32()?; // ROOT streamer checksum
-    }
+    let checksum = if flags & 0x04 != 0 {
+        Some(le.u32()?) // ROOT streamer checksum
+    } else {
+        None
+    };
     Ok(FieldRecord {
         parent,
         role,
@@ -440,6 +445,8 @@ fn field_record(le: &mut Le<'_>) -> Result<FieldRecord> {
         description,
         repetition,
         source,
+        type_version,
+        checksum,
     })
 }
 

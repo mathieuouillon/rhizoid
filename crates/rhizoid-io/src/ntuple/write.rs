@@ -17,7 +17,7 @@
 //! maps, sets and tuples of `schema`.
 
 mod attributes;
-pub(crate) use attributes::SetState;
+pub(crate) use attributes::{SetState, set_header};
 mod schema;
 
 use core::fmt;
@@ -827,7 +827,7 @@ impl NTupleState {
         }
         if entries.start > entries.end {
             return Err(in_set(Error::invalid_input(format!(
-                "entries {}..{}: a range ends at or after its start",
+                "entries {}..{}: a range cannot end before its start",
                 entries.start, entries.end
             ))));
         }
@@ -1369,7 +1369,9 @@ fn attribute_fields<A: Row>(set: &str) -> Result<Vec<(String, FieldType)>> {
 /// [`DirWriter::rntuple`](crate::DirWriter::rntuple).
 ///
 /// Entries are buffered and written a cluster at a time; with the `rayon`
-/// feature, a cluster's pages are compressed in parallel. The `RNTuple` is
+/// feature, a cluster's pages are compressed in parallel. Attribute sets
+/// ([`attribute_set`](Self::attribute_set)) give values to ranges of its
+/// entries. The `RNTuple` is
 /// complete once [`finish`](Self::finish) returns. A writer dropped before
 /// `finish` writes nothing more: the `RNTuple` is not in the file, its name
 /// stays taken, and finishing the file fails with an error naming it.
@@ -1494,7 +1496,8 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("events.root");
     /// rhizoid_io::create(&path, |f| {
-    ///     let mut w = f.rntuple_with::<(f32,)>("Events", rhizoid_io::ntuple::RNTupleOptions::new().column_names(["e"]))?;
+    ///     let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["e"]);
+    ///     let mut w = f.rntuple_with::<(f32,)>("Events", options)?;
     ///     w.attribute_set::<Run>("runs")?;
     ///     for run in 1..=2 {
     ///         let first = w.len();
@@ -1514,12 +1517,15 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// # Errors
     ///
     /// `InvalidInput` for an empty name, one starting with `__` (ROOT keeps
-    /// those) or with `/` or `;`, for a field of `A` that has no C++ type
-    /// name (a record without a class name, which ROOT 6.42 refuses in an
-    /// attribute set) and for a tuple `A`, whose fields have no names;
-    /// `AlreadyExists` for a second set of one name; `Unsupported` when
-    /// the `RNTuple` is being extended (`IfExists::Extend`) and for types
-    /// an `RNTuple` field cannot have; I/O errors writing the header.
+    /// those) or holding `/` or `;` (which a key's name cannot), for a
+    /// field of `A` of no name or one holding `.` or `/`, for one that has
+    /// no C++ type name (a record without a class name, which ROOT 6.42
+    /// refuses in an attribute set) and for a tuple `A`, whose fields have
+    /// no names; `AlreadyExists` for a second set of one name;
+    /// `Unsupported` when the `RNTuple` is being extended
+    /// (`IfExists::Extend`) and for types an `RNTuple` field cannot have;
+    /// the errors of [`rntuple`](crate::DirWriter::rntuple) for a class
+    /// the file describes otherwise; I/O errors writing the header.
     pub fn attribute_set<A: Row>(&mut self, name: &str) -> Result<()> {
         let Some(state) = self.state.as_mut() else {
             return Err(Error::invalid_input("the writer is finished"));
@@ -1537,10 +1543,11 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     ///
     /// # Errors
     ///
-    /// `NotFound` for a set not made; `TypeMismatch` if `A` is not the
-    /// type the set was made with; `InvalidInput` for a range that ends
-    /// before its start or past the entries filled; I/O errors writing a
-    /// cluster of the set.
+    /// `InvalidInput` for a tuple `A` (as `attribute_set`), and for a
+    /// range that ends before its start or past the entries filled;
+    /// `NotFound` for a set not made; `TypeMismatch` if the fields of `A`
+    /// (names and types) are not the set's; I/O errors writing a cluster
+    /// of the set.
     pub fn attribute<A: Row>(&mut self, name: &str, entries: Range<u64>, value: &A) -> Result<()> {
         let filled = self.len();
         let Some(state) = self.state.as_mut() else {
@@ -1566,11 +1573,14 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
         self.len() == 0
     }
 
-    /// Writes the last cluster, the page list, the footer and the anchor.
+    /// Writes the last cluster, the page list, the attribute sets (their
+    /// last clusters, page lists, footers and anchors), the footer and the
+    /// anchor.
     ///
     /// # Errors
     ///
-    /// I/O errors.
+    /// I/O errors, of a set's naming it (`nt/runs`); `InvalidInput` for an
+    /// `RNTuple` or a set of which a cluster was not written.
     pub fn finish(mut self) -> Result<()> {
         self.flush()?;
         match self.state.take() {

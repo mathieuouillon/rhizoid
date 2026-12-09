@@ -94,8 +94,10 @@ All notable changes, per release.
   collections). A missing field of a class or a `std::variant`, whose
   default only C++ knows, is refused (`Unsupported`), and a field of one
   name and two types (`InvalidInput`). Every set is now read and written
-  again, as `hadd` writes it, where its pages were copied.
-
+  again, as `hadd` writes it, where its pages were copied; a set whose
+  field rhizoid would write otherwise than it is stored (a float of fewer
+  bits, an enum, another type version or checksum) is refused
+  (`Unsupported`), naming the field and both forms.
 - **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
   logs the client in by GSI, as dCache's GSI door and libdcap's GSI tunnel
   speak it (TLS, its records in `enc <base64>` lines, no delegation). The
