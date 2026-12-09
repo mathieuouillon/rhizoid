@@ -240,14 +240,14 @@ All notable changes, per release.
   removed), as `TTable::Streamer` writes them, at versions 3 and 4: every
   `St_<struct>` class the file does not describe, and `TGenericTable`; their
   `TTableDescriptor`s, which the tables of one class in a key share by
-  reference; and `TTableMap`. A table reads as its `TDataSet`, `fN`,
-  `fMaxIndex`, `fSize`, `descriptor` and `fTable`, its rows: objects of the
-  row's C structure (`g2t_tpc_hit_st`), a member for each column, a number
-  or an array. Columns of `unsigned short`, which `TTable::Streamer` does
-  not write, are left out of the rows, said in a diagnostic. And STAR's
-  `StTree` and `StBranch` (rootcint's streamers, which files do not
-  describe). The events of scikit-hep-testdata's `uproot-issue-418.root`
-  read whole.
+  reference; and `TTableMap`. A table reads as its `TDataSet`,
+  `descriptor`, `fN`, `fMaxIndex`, `fSize` and `fTable`, its rows: objects
+  of the row's C structure (`g2t_tpc_hit_st`), a member for each column, a
+  number or an array. Columns of `unsigned short`, which `TTable::Streamer`
+  does not write, are left out of the rows, said in a diagnostic. STAR's
+  `StTree` and `StBranch` read as rootcint's streamers write them, which
+  files do not describe. The events of scikit-hep-testdata's
+  `uproot-issue-418.root` read whole.
 - Collections of classes of templates with hand-written streamers
   (`vector<TMatrixTSym<double>>`), and bases of the elements of split
   collections (branches of type 41), also when a split collection is read

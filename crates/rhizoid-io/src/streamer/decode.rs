@@ -2406,6 +2406,9 @@ impl Nested for Decoder<'_> {
     fn pid_offset(&self) -> u16 {
         self.pid_offset
     }
+    fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()> {
+        Decoder::spend(self, r, bytes)
+    }
     fn keep(&mut self, id: u32, what: Arc<dyn Any + Send + Sync>) {
         self.kept.insert(id, what);
     }
@@ -3869,8 +3872,10 @@ mod tests {
             .insert(9, Mapped::Object(ObjectRef::new(1, "TNamed")));
         d.own = Own::Object(ObjectRef::new(0, "TList"));
         d.next_id = 5;
+        d.kept.insert(1, Arc::new(()));
         d.reset_map();
         assert!(d.mapped.is_empty());
+        assert!(d.kept.is_empty());
         assert_eq!(d.next_id, 1);
         let to = d.object_any(&mut RBuffer::new(&9_u32.to_be_bytes(), 0));
         assert_eq!(to.expect("null"), Value::Null);

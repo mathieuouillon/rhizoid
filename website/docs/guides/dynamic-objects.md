@@ -230,17 +230,27 @@ documents, and of KM3NeT's DAQ classes, with and without their namespace
 (`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
 `JDAQSummaryFrame`), of STAR's `StIOEvent`, `StTree` and `StBranch`, and of
 the `SmartRef` of nEXO's and JUNO's (`nEXO::SmartRef`, `JM::SmartRef`), each
-as the experiment's own source writes it. STAR's tables, ROOT 5's `TTable`s
-(every `St_<struct>` class the file does not describe, and `TGenericTable`),
-read as `TTable::Streamer` writes them: each is an object of its class with
-its `TDataSet`, `fN` (rows allocated), `fMaxIndex` (rows filled), `fSize`
-(bytes of a row in memory), `descriptor` (its `TTableDescriptor`, or a
-`Value::Ref` to the one an earlier table of the class in the key holds) and
-`fTable`, a list of rows. A row is an object of the C structure
-(`g2t_tpc_hit_st`), a member for each column of the descriptor: a number, or
-an array for a column of dimensions; `char` arrays stay arrays of `i8`. `THashTable`, `TOrdCollection` and `TSortedList` read as
-the collections they stream as. `TDatime`, `TBits` and `TMatrixTSym` are read
-by rhizoid's own decoding, not by `Decoders`: no decoder is needed for them.
+as the experiment's own source writes it. `THashTable`, `TOrdCollection` and
+`TSortedList` read as the collections they stream as. `TDatime`, `TBits` and
+`TMatrixTSym` are read by rhizoid's own decoding, not by `Decoders`: no
+decoder is needed for them.
+
+STAR's tables, ROOT 5's `TTable`s, read as `TTable::Streamer` writes them, at
+versions 3 and 4: every `St_<struct>` class the file does not describe (one
+it describes is read by its description), and `TGenericTable`. Each is an
+object of its class with its `TDataSet` and, in this order, `descriptor` (its
+`TTableDescriptor`, or a `Value::Ref` to the one an earlier table of the
+class in the key holds), `fN` (rows allocated), `fMaxIndex` (rows filled),
+`fSize` (bytes of a row in memory) and `fTable`, a list of rows. A row is an
+object of the C structure (`g2t_tpc_hit_st`), a member for each column of the
+descriptor: a number, or an array for a column of dimensions; `char` arrays
+stay arrays of `i8`. A column of `unsigned short`, which `TTable::Streamer`
+does not write, is left out, with a diagnostic. A descriptor's own rows are
+`tableDescriptor_st`: `fColumnName` (32 `i8`), `fIndexArray` (3 `u32`),
+`fOffset`, `fSize`, `fTypeSize`, `fDimensions` and `fType`. A column of
+`TTableMap*` holds a `TTableMap`: `fTable`, the table it maps, and `rows`, its
+row numbers (`i64`). `descriptor` and `rows` are rhizoid's names; ROOT has no
+member for either.
 
 Objects a decoder read cannot be written, nor objects that hold one: what
 rhizoid would write is the file's description of their class, which is not what

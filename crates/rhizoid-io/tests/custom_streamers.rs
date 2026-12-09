@@ -993,24 +993,7 @@ fn star_tables() {
             other => unreachable!("{other:?}"),
         };
         assert_eq!(int(descriptor, "fSize"), 64);
-        let row_bytes = int(t, "fSize");
-        let mut end = 0;
-        let mut names = Vec::new();
-        for c in rows(descriptor) {
-            let c = object(c);
-            let (at, size, type_size) = (int(c, "fOffset"), int(c, "fSize"), int(c, "fTypeSize"));
-            let dims = c
-                .get("fIndexArray")
-                .and_then(Value::as_array)
-                .expect("dims");
-            let values: i64 = (0..usize::try_from(int(c, "fDimensions")).expect("dimensions"))
-                .map(|i| dims.get(i).and_then(|v| v.as_i64()).expect("a size"))
-                .product();
-            assert_eq!(size, type_size * values, "{}", t.class());
-            assert!(at >= end && at + size <= row_bytes, "{}", t.class());
-            end = at + size;
-            names.push(chars(c, "fColumnName"));
-        }
+        let names = column_names(descriptor, int(t, "fSize"), t.class());
         for r in rows(t) {
             let r = object(r);
             assert_eq!(r.class(), text(descriptor, "fName"));
@@ -1037,6 +1020,39 @@ fn star_tables() {
         }
     }
     assert_eq!(chars(&first(tables[15]), "maker_name"), "geant");
+}
+
+/// The names of the columns of a table's descriptor, each checked: its
+/// type's size, its values, and its place in rows of `row_bytes`.
+fn column_names(descriptor: &DynObject, row_bytes: i64, class: &str) -> Vec<String> {
+    let t = class;
+    let mut end = 0;
+    let mut names = Vec::new();
+    for c in rows(descriptor) {
+        let c = object(c);
+        let (at, size, type_size) = (int(c, "fOffset"), int(c, "fSize"), int(c, "fTypeSize"));
+        let dims = c
+            .get("fIndexArray")
+            .and_then(Value::as_array)
+            .expect("dims");
+        let values: i64 = (0..usize::try_from(int(c, "fDimensions")).expect("dimensions"))
+            .map(|i| dims.get(i).and_then(|v| v.as_i64()).expect("a size"))
+            .product();
+        assert_eq!(size, type_size * values, "{t}");
+        let sizes: &[i64] = match int(c, "fType") {
+            1 | 2 | 6 => &[4],
+            3 | 7 => &[4, 8],
+            4 => &[2],
+            5 => &[8],
+            9 | 10 | 12 => &[1],
+            other => unreachable!("type {other}"),
+        };
+        assert!(sizes.contains(&type_size), "{t}");
+        assert!(at >= end && at + size <= row_bytes, "{t}");
+        end = at + size;
+        names.push(chars(c, "fColumnName"));
+    }
+    names
 }
 
 /// The rows of a table (`fTable`).

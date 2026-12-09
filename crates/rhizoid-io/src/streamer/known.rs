@@ -495,14 +495,14 @@ fn st_tree(r: &mut ObjectReader<'_>) -> Result<Value> {
 /// tableDescriptor.h`, without `NORESTRICTIONS`), 64 bytes: the descriptor
 /// of a descriptor's rows, which ROOT does not write but takes from its
 /// own dictionary.
-const DESCRIPTOR_ROW: &[(&str, Kind, usize)] = &[
-    ("fColumnName", Kind::Char, 32),
-    ("fIndexArray", Kind::UInt, 3),
-    ("fOffset", Kind::UInt, 0),
-    ("fSize", Kind::UInt, 0),
-    ("fTypeSize", Kind::UInt, 0),
-    ("fDimensions", Kind::UInt, 0),
-    ("fType", Kind::Int, 0),
+const DESCRIPTOR_ROW: &[(&str, Kind, Option<usize>)] = &[
+    ("fColumnName", Kind::Char, Some(32)),
+    ("fIndexArray", Kind::UInt, Some(3)),
+    ("fOffset", Kind::UInt, None),
+    ("fSize", Kind::UInt, None),
+    ("fTypeSize", Kind::UInt, None),
+    ("fDimensions", Kind::UInt, None),
+    ("fType", Kind::Int, None),
 ];
 
 /// The bytes of a row of `tableDescriptor_st`, `rbytes` of a descriptor.
@@ -527,11 +527,11 @@ enum Kind {
     Bool,
     /// `kNAN`, `kUShort` or no type: `TTable::Streamer` writes nothing of
     /// it.
-    Unwritten(i32),
+    Unwritten(i64),
 }
 
 impl Kind {
-    fn of(code: i32) -> Self {
+    fn of(code: i64) -> Self {
         match code {
             1 => Self::Float,
             2 => Self::Int,
@@ -545,6 +545,15 @@ impl Kind {
             11 => Self::Ptr,
             12 => Self::Bool,
             other => Self::Unwritten(other),
+        }
+    }
+
+    /// What a type `TTable::Streamer` does not write is, for messages.
+    fn unwritten(code: i64) -> String {
+        match code {
+            0 => "kNAN".to_owned(),
+            8 => "unsigned short (kUShort)".to_owned(),
+            other => format!("an unknown type ({other})"),
         }
     }
 
@@ -571,8 +580,9 @@ impl Kind {
 struct Column {
     name: Arc<str>,
     kind: Kind,
-    /// The values of an array (`fSize / fTypeSize`); 0 for one value.
-    len: usize,
+    /// The values of an array (`fSize / fTypeSize`, maybe none); `None`
+    /// for one value.
+    len: Option<usize>,
 }
 
 /// How a table's rows are written: the columns of its descriptor.
@@ -615,14 +625,18 @@ impl Layout {
             .and_then(Value::as_list)
             .ok_or_else(|| Error::malformed("a TTableDescriptor without rows"))?;
         let mut columns = Vec::with_capacity(rows.len());
+        let not_a_column = |i: usize, member: &str| {
+            Error::malformed(format!(
+                "row {i} of descriptor {row} is not a column of tableDescriptor_st: its \
+                 {member} is missing or of another type"
+            ))
+        };
         for (i, r) in rows.iter().enumerate() {
-            let c = r
-                .as_object()
-                .ok_or_else(|| Error::malformed(format!("row {i} of descriptor {row}")))?;
+            let c = r.as_object().ok_or_else(|| not_a_column(i, "row"))?;
             let field = |name: &str| {
                 c.get(name)
                     .and_then(Value::as_i64)
-                    .ok_or_else(|| Error::malformed(format!("row {i} of descriptor {row}")))
+                    .ok_or_else(|| not_a_column(i, name))
             };
             let name: Vec<u8> = match c.get("fColumnName").and_then(Value::as_array) {
                 Some(super::value::Scalars::I8(chars)) => chars
@@ -630,22 +644,24 @@ impl Layout {
                     .take_while(|&&b| b != 0)
                     .map(|&b| u8::from_ne_bytes(b.to_ne_bytes()))
                     .collect(),
-                _ => return Err(Error::malformed(format!("row {i} of descriptor {row}"))),
+                _ => return Err(not_a_column(i, "fColumnName")),
             };
             let name = String::from_utf8_lossy(&name).into_owned();
-            let code = i32::try_from(field("fType")?).unwrap_or(-1);
-            let kind = Kind::of(code);
+            let kind = Kind::of(field("fType")?);
             let (size, type_size, dims) =
                 (field("fSize")?, field("fTypeSize")?, field("fDimensions")?);
             // `fSize / sizeof(type)` values of an array, `sizeof` the
             // writer's, its `fTypeSize`: a `long` of a 32-bit machine is 4
             // bytes in memory and 8 in the buffer.
             let len = if dims == 0 || matches!(kind, Kind::Ptr | Kind::Unwritten(_)) {
-                0
+                None
             } else if type_size > 0 && size % type_size == 0 {
-                usize::try_from(size / type_size).map_err(|_| {
-                    Error::malformed(format!("column {name} of {row} of {size} bytes"))
-                })?
+                Some(usize::try_from(size / type_size).map_err(|_| {
+                    Error::malformed(format!(
+                        "column {name} of {row} says {size} bytes, more than this machine \
+                         can address"
+                    ))
+                })?)
             } else {
                 return Err(Error::malformed(format!(
                     "column {name} of {row}: {size} bytes are not a whole number of values \
@@ -670,7 +686,7 @@ impl Layout {
     fn least_row_bytes(&self) -> Option<usize> {
         self.columns.iter().try_fold(0_usize, |sum, c| {
             let bytes = match c.kind.scalar() {
-                Some((_, size)) => size.checked_mul(c.len.max(1))?,
+                Some((_, size)) => size.checked_mul(c.len.unwrap_or(1))?,
                 None if c.kind == Kind::Ptr => 4,
                 None => 0,
             };
@@ -725,8 +741,7 @@ fn ttable(r: &mut ObjectReader<'_>) -> Result<Value> {
         let layout = Arc::new(Layout::of(&o)?);
         (Value::Object(Box::new(o)), layout)
     };
-    let mut o = table(r, h.version, &layout)?;
-    o.push_member("descriptor", descriptor);
+    let o = table(r, h.version, Some(descriptor), &layout)?;
     r.finish(h)?;
     Ok(object(o))
 }
@@ -735,7 +750,7 @@ fn ttable(r: &mut ObjectReader<'_>) -> Result<Value> {
 /// without a descriptor of its rows, which are `tableDescriptor_st`.
 fn ttable_descriptor(r: &mut ObjectReader<'_>) -> Result<Value> {
     let h = r.read_header()?;
-    let o = table(r, h.version, &Layout::of_descriptors())?;
+    let o = table(r, h.version, None, &Layout::of_descriptors())?;
     r.finish(h)?;
     Ok(object(o))
 }
@@ -750,16 +765,32 @@ fn what(v: &Value) -> String {
 }
 
 /// `TTable::StreamerTable` and the rows: the `TDataSet`; `Int_t fN`, the
-/// rows allocated; `Long_t fMaxIndex`, the rows filled, and the bytes of
-/// a row in memory (`fSize`), each 8 bytes; then `fMaxIndex` rows, each
-/// column as its type: an array of its values back to back
-/// (`ReadFastArray`), or one value, or, of a `TTableMap*`, a pointer.
-fn table(r: &mut ObjectReader<'_>, version: i16, layout: &Layout) -> Result<DynObject> {
+/// rows allocated; `Long_t fMaxIndex`, the rows filled (none if not
+/// positive, as ROOT reads them), and the bytes of a row in memory
+/// (`fSize`), each 8 bytes; then `fMaxIndex` rows, each column as its
+/// type: an array of its values back to back (`ReadFastArray`), or one
+/// value, or, of a `TTableMap*`, a pointer. The table's value holds
+/// `descriptor`, the descriptor read before, first.
+fn table(
+    r: &mut ObjectReader<'_>,
+    version: i16,
+    descriptor: Option<Value>,
+    layout: &Layout,
+) -> Result<DynObject> {
     let data_set = r.read_object("TDataSet")?;
     let allocated = r.read_i32()?;
     let filled = r.read_i64()?;
     let row_bytes = r.read_i64()?;
-    let n = usize::try_from(filled).unwrap_or(0);
+    let n = if filled > 0 {
+        usize::try_from(filled).map_err(|_| {
+            Error::malformed(format!(
+                "the table says {filled} rows of {}, more than this machine can address",
+                layout.row
+            ))
+        })?
+    } else {
+        0
+    };
     // The descriptor's rows are those of the reader's dictionary, as ROOT
     // reads them: they must be those written.
     if n > 0 && layout.row_bytes.is_some_and(|b| b != row_bytes) {
@@ -771,16 +802,23 @@ fn table(r: &mut ObjectReader<'_>, version: i16, layout: &Layout) -> Result<DynO
     }
     let mut rows = Vec::new();
     if n > 0 {
-        let least = layout.least_row_bytes().filter(|&b| b > 0).ok_or_else(|| {
-            Error::unsupported(format!(
-                "the rows of {} write no bytes (or too many): TTable::Streamer writes no \
-                     unsigned short",
+        let least = layout.least_row_bytes().ok_or_else(|| {
+            Error::malformed(format!(
+                "a row of {} is larger than this machine can address",
                 layout.row
             ))
         })?;
+        if least == 0 {
+            return Err(Error::unsupported(format!(
+                "the {n} rows of {} have no column TTable::Streamer writes (it writes no \
+                 unsigned short), so they cannot be told apart",
+                layout.row
+            )));
+        }
         if n.checked_mul(least).is_none_or(|b| b > r.remaining()) {
             return Err(Error::malformed(format!(
-                "{n} rows of {} of at least {least} bytes each, with {} bytes left",
+                "the table says {n} rows of {}, of at least {least} bytes each, but {} bytes \
+                 are left",
                 layout.row,
                 r.remaining()
             )));
@@ -788,18 +826,31 @@ fn table(r: &mut ObjectReader<'_>, version: i16, layout: &Layout) -> Result<DynO
         for c in &layout.columns {
             if let Kind::Unwritten(code) = c.kind {
                 r.diagnostic(format!(
-                    "column {} of {} is of type {code} (unsigned short, or none), which \
-                     TTable::Streamer does not write: its rows leave it out",
-                    c.name, layout.row
+                    "column {} of {} is of {}, which TTable::Streamer does not write: its rows \
+                     leave it out",
+                    c.name,
+                    layout.row,
+                    Kind::unwritten(code)
                 ));
             }
         }
+        // The rows' objects, counted before they are made: a row of one
+        // byte makes an object of many.
+        let members = layout
+            .columns
+            .len()
+            .saturating_mul(size_of::<(Arc<str>, Value)>());
+        let per_row = size_of::<Value>() + size_of::<DynObject>() + members;
+        r.spend(n.saturating_mul(per_row))?;
         rows.reserve_exact(n);
         for _ in 0..n {
             rows.push(object(row(r, layout)?));
         }
     }
     let mut o = named(r, version).with_base(data_set);
+    if let Some(descriptor) = descriptor {
+        o.push_member("descriptor", descriptor);
+    }
     o.push_member("fN", Value::I32(allocated));
     o.push_member("fMaxIndex", Value::I64(filled));
     o.push_member("fSize", Value::I64(row_bytes));
@@ -812,14 +863,14 @@ fn row(r: &mut ObjectReader<'_>, layout: &Layout) -> Result<DynObject> {
     let mut o = DynObject::with_version(layout.row.clone(), 0);
     o.reserve_members(layout.columns.len());
     for c in &layout.columns {
-        let v = match c.kind.scalar() {
-            Some((type_name, _)) if c.len > 0 => r.read_array(type_name, c.len)?,
-            Some((type_name, _)) => match r.read_array(type_name, 1)? {
+        let v = match (c.kind.scalar(), c.len) {
+            (Some((type_name, _)), Some(len)) => r.read_array(type_name, len)?,
+            (Some((type_name, _)), None) => match r.read_array(type_name, 1)? {
                 Value::Array(a) => a.get(0).unwrap_or(Value::Null),
                 other => other,
             },
-            None if c.kind == Kind::Ptr => r.read_pointer()?,
-            None => continue,
+            (None, _) if c.kind == Kind::Ptr => r.read_pointer()?,
+            (None, _) => continue,
         };
         o.push_member(c.name.clone(), v);
     }
@@ -830,7 +881,8 @@ fn row(r: &mut ObjectReader<'_>, layout: &Layout) -> Result<DynObject> {
 /// `ClassDef(TTableMap,1)`), a column's map of rows of another table: a
 /// version, without a byte count (nor the `TObject`); `fTable`, the table,
 /// behind a pointer; the rows, as `TArrayL::Streamer` writes them: `Int_t`
-/// n, then n `long`s of 8 bytes.
+/// n, then n `long`s of 8 bytes. `TTableMap` is also a `vector<long>`,
+/// which has no member name: rhizoid names those rows `rows`.
 fn ttable_map(r: &mut ObjectReader<'_>) -> Result<Value> {
     let h = r.read_header()?;
     let table = r.read_pointer()?;
@@ -838,7 +890,12 @@ fn ttable_map(r: &mut ObjectReader<'_>) -> Result<Value> {
     let len = usize::try_from(n)
         .ok()
         .filter(|&k| k.saturating_mul(8) <= r.remaining())
-        .ok_or_else(|| Error::malformed(format!("a TTableMap of {n} rows")))?;
+        .ok_or_else(|| {
+            Error::malformed(format!(
+                "a TTableMap says {n} rows of 8 bytes, but {} bytes are left",
+                r.remaining()
+            ))
+        })?;
     let rows = r.read_array("long", len)?;
     r.finish(h)?;
     let mut o = named(r, h.version);
