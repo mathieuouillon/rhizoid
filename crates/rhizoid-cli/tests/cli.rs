@@ -233,8 +233,8 @@ fn urls_are_told_from_paths_by_their_scheme() {
     );
     assert_eq!(
         fails(&["ls", "svn+ssh://host/run.root"]),
-        "rhizoid: not a URL rhizoid can open (file, http, https, dav, davs, root, dcap): \
-         \"svn+ssh://host/run.root\"\n"
+        "rhizoid: not a URL rhizoid can open (file, http, https, dav, davs, root, roots, dcap, \
+         gsidcap): \"svn+ssh://host/run.root\"\n"
     );
     for path in ["://run.root", "my dir://run.root"] {
         let said = fails(&["ls", path]);
@@ -446,4 +446,32 @@ fn other_files_allow_baskets_named_elsewhere() {
     let merged = format!("{merged}:paths");
     assert_eq!(ok(&["scan", &merged, "-b", "x", "-n", "2"]), out);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A `gsidcap://` file, or prefix of other files, takes the grid's
+/// credentials from the environment, where libdcap finds them: a proxy a
+/// variable names must be there.
+#[test]
+fn gsidcap_takes_the_grids_credentials() {
+    let missing = std::env::temp_dir().join("rhizoid-cli-no-proxy");
+    let expected = format!(
+        "rhizoid: the grid's credentials in the environment: the proxy {} (X509_USER_PROXY) \
+         does not exist: make one with voms-proxy-init or grid-proxy-init, or correct the \
+         variable\n",
+        missing.display()
+    );
+    let dirs = data("root_dirs.root");
+    for args in [
+        vec!["ls", "gsidcap://door.invalid/pnfs/run.root"],
+        vec!["--other-files", "gsidcap://door.invalid/pnfs/", "ls", &dirs],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_rhizoid"))
+            .args(&args)
+            .env("X509_USER_PROXY", &missing)
+            .env_remove("X509_CERT_DIR")
+            .output()
+            .expect("run rhizoid");
+        assert!(!out.status.success(), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), expected, "{args:?}");
+    }
 }

@@ -674,7 +674,7 @@ pub(crate) mod gsi {
         key_pem: &str,
         refuse: Arc<AtomicBool>,
     ) -> Arc<ServerConfig> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = Arc::new(rustls_graviola::default_provider());
         let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
             .collect::<Result<Vec<_>, _>>()
             .expect("certificate");

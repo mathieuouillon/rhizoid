@@ -93,6 +93,7 @@ impl WriteAt for HttpSink {
     /// returns.
     fn sync(&mut self) -> io::Result<()> {
         // Shared with each attempt, not copied for it.
+        super::http_common::check_tls(&self.url, self.pool.tls)?;
         let body = Bytes::from(std::mem::take(&mut self.data));
         let sent = retrying(&self.options, &self.url, || {
             let _permit = self.pool.acquire();

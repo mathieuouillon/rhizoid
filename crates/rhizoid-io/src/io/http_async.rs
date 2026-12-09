@@ -59,16 +59,25 @@ impl AsyncHttpSource {
     /// # Errors
     ///
     /// If the server cannot be reached, the file does not exist, or the
-    /// server does not serve byte ranges.
+    /// server does not serve byte ranges; `Unsupported` for `https://` on a
+    /// processor rhizoid's TLS does not run on, and as
+    /// [`client_builder`](Self::client_builder).
     pub async fn new(url: impl Into<String>) -> io::Result<Self> {
-        Self::with(url, Self::client()?, HttpOptions::default()).await
+        let url = url.into();
+        #[cfg(not(target_arch = "wasm32"))]
+        super::http_common::check_tls(&url, super::http_common::OWN_TLS)?;
+        let client = Self::client_builder()?.build().map_err(io::Error::other)?;
+        Self::with(url, client, HttpOptions::default()).await
     }
 
     /// Opens `url` with a shared client and options.
     ///
     /// # Errors
     ///
-    /// As [`AsyncHttpSource::new`].
+    /// As [`AsyncHttpSource::new`]; `Unsupported`, not retried, for
+    /// `https://` with a client that has no TLS (built without any of
+    /// reqwest's TLS features, as [`client_builder`](Self::client_builder)'s
+    /// is on processors other than `x86_64` and `aarch64`).
     pub async fn with(
         url: impl Into<String>,
         client: Client,
@@ -96,17 +105,22 @@ impl AsyncHttpSource {
         Ok(Coalesce::new(Self::new(url).await?))
     }
 
-    /// A client as the sources make their own: rhizoid's user agent and,
-    /// on native targets, a 30 s timeout.
+    /// A builder of the client the sources make their own: rhizoid's user
+    /// agent and, on native targets, a 30 s timeout and rhizoid's TLS
+    /// (rustls with graviola, the operating system's verifier and roots),
+    /// as `HttpPool::client_builder` says. Add what every request must carry (`default_headers`), build
+    /// it, and give it to [`with`](Self::with).
     ///
     /// # Errors
     ///
-    /// If the client cannot be built (TLS initialisation).
-    pub fn client() -> io::Result<Client> {
+    /// As `HttpPool::client_builder`; none in the browser.
+    pub fn client_builder() -> io::Result<reqwest::ClientBuilder> {
         let builder = Client::builder().user_agent(concat!("rhizoid/", env!("CARGO_PKG_VERSION")));
         #[cfg(not(target_arch = "wasm32"))]
         let builder = builder.timeout(Duration::from_secs(30));
-        builder.build().map_err(io::Error::other)
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let builder = builder.tls_backend_preconfigured(super::tls::http_config()?);
+        Ok(builder)
     }
 
     /// The URL.

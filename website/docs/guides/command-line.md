@@ -9,7 +9,16 @@ cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizo
 ```
 
 Wherever a command takes a `FILE`, it takes a path or a URL (`https://…`,
-`root://…`, `dcap://…`). `FILE:path` names something inside.
+`root://…`, `roots://…`, `dcap://…`, `gsidcap://…`). `FILE:path` names something
+inside. An XRootD URL logs in with the grid's credentials where XRootD's own client
+finds them (a bearer token, over TLS, or an X.509 proxy by GSI:
+`XrootdOptions::from_env`), and a `gsidcap://` URL with the proxy where libdcap finds
+it (`DcapOptions::from_env`). TLS is rustls with graviola, in Rust: it needs an x86_64
+processor with adx, aes, avx, avx2, bmi1 and pclmulqdq (Intel's Core since 2014, not
+every Pentium, Celeron or Atom; AMD's since 2017) or an aarch64 one with neon, aes,
+pmull and sha2 (Apple's, most servers'; not the Raspberry Pi 4's). On another
+processor, `https://`, `roots://` and `gsidcap://` are refused with an error that says
+so, and the rest is read.
 
 | Command | Does |
 |---|---|
@@ -29,8 +38,9 @@ Every command takes `--other-files DIR_OR_URL`, once for each place: a directory
 prefix (`root://host//data`), that the files a tree names (of baskets and of friends) may
 be read from besides the tree's own directory, as `OtherFiles` allows them
 ([files a tree names](untrusted-files.md#files-a-tree-names)). `compact` and `merge` copy
-those baskets into the file they write. An XRootD prefix takes the grid's credentials from
-the environment, as an XRootD file does; a directory is given as a path, not a `file:` URL.
+those baskets into the file they write. An XRootD or `gsidcap://` prefix takes the grid's
+credentials from the environment, as such a file does; a directory is given as a path, not
+a `file:` URL.
 
 ## Looking around
 

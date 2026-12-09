@@ -14,9 +14,20 @@ rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.6.0"
 ```
 
 It needs **Rust 1.92** or later, and nothing else: no ROOT, no C or C++
-compiler, no system library. Every codec is Rust too. Only the TLS of the
-`xrootd-tls` and `dcap-gsi` features, aws-lc-rs, is C and assembly, built
-by Cargo.
+compiler, no system library. Every codec is Rust too, and so is TLS: rustls
+with [graviola](https://crates.io/crates/graviola), Rust and formally verified
+assembly that rustc builds.
+
+graviola runs on x86_64 processors with the adx, aes, avx, avx2, bmi1 and
+pclmulqdq instructions (Intel's Core since 2014, not every Pentium, Celeron or
+Atom; AMD's since 2017) and on aarch64 ones with neon, aes, pmull and sha2 (Apple's,
+most servers'; not the Raspberry Pi 4's). On another processor, `https://`,
+`roots://` and `gsidcap://` are refused with an `Unsupported` error that says so,
+and everything else works: local files, `http://`, `root://`, `dcap://`. On an
+architecture other than x86_64 and aarch64, reqwest is built without TLS: rhizoid's
+HTTP clients read `http://`, and `https://` is refused before any request; read it
+with a client of yours, made with reqwest's `rustls` feature and given to
+`HttpPool::with_client`.
 
 ### Features
 
@@ -25,10 +36,12 @@ by Cargo.
 | `derive` | yes | `#[derive(Root)]` | `syn`, at build time |
 | `rayon` | no | Batches read in parallel; baskets and pages decompressed and compressed in parallel | `rayon` |
 | `async` | no | `File::open_async`, async trees and `RNTuple`s, streams of batches | `futures-*` |
-| `http` | no | `https://` files, `File::open_url` | `reqwest` with rustls |
+| `http` | no | `https://` files, `File::open_url` | `reqwest` with rustls and graviola |
 | `xrootd` | no | `root://` files | nothing: it is written in this crate |
+| `xrootd-tls` | no | `roots://` files, bearer tokens | `rustls` with graviola |
+| `xrootd-gsi` | no | XRootD logins by GSI, with an X.509 proxy or a certificate and key | RustCrypto's `rsa`, `x509-cert`, `aes` |
 | `dcap` | no | dCache's `dcap://` files | nothing: it is written in this crate |
-| `dcap-gsi` | no | dCache's `gsidcap://` files, with an X.509 proxy | `rustls` (aws-lc-rs: C and assembly), RustCrypto's `rsa` and `x509-cert` |
+| `dcap-gsi` | no | dCache's `gsidcap://` files, with an X.509 proxy | `rustls` with graviola, RustCrypto's `rsa` and `x509-cert` |
 
 ```toml title="Cargo.toml"
 [dependencies.rhizoid-io]
@@ -50,6 +63,9 @@ rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag 
 
 Keep every rhizoid crate on the same tag. `rhizoid-object-store` exposes the
 types of `object_store` 0.14, so its own version number follows that crate.
+Its `aws`, `gcp`, `azure` and `http` features turn on `object_store`'s, which
+bring aws-lc-rs, C and assembly built by Cargo (it needs a C compiler): the one
+rhizoid crate that is not all Rust.
 
 ## The command
 

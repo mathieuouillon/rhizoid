@@ -164,8 +164,9 @@ fn every_source_reads_like_a_local_file() {
 fn a_pool_takes_a_client_of_yours() {
     let server = server();
     let name = "uproot_hists.root";
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
+    let client = HttpPool::client_builder()
+        .expect("builder")
+        .timeout(Duration::from_secs(20))
         .build()
         .expect("client");
     let pool = HttpPool::with_client(client, 4);
@@ -362,7 +363,8 @@ fn a_file_is_put_whole_when_it_is_finished() {
         reqwest::header::AUTHORIZATION,
         reqwest::header::HeaderValue::from_static("Bearer s3cret"),
     );
-    let client = reqwest::blocking::Client::builder()
+    let client = HttpPool::client_builder()
+        .expect("builder")
         .default_headers(headers)
         .build()
         .expect("client");

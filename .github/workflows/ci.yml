@@ -269,12 +269,38 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
 
-  # Licences and advisories of every dependency.
+  # Where graviola does not build (TLS is refused there, and http:// is
+  # read by a client without TLS): every remote feature still compiles.
+  other-architectures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv64gc-unknown-linux-gnu, armv7-unknown-linux-gnueabihf, i686-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          for t in riscv64gc-unknown-linux-gnu armv7-unknown-linux-gnueabihf i686-unknown-linux-gnu; do
+            cargo clippy -p rhizoid-io --target "$t" --lib \
+              --features http,async,xrootd,xrootd-tls,xrootd-gsi,dcap,dcap-gsi -- -D warnings
+            cargo clippy -p rhizoid-io --target "$t" --lib --features http -- -D warnings
+          done
+
+  # Licences and advisories of every dependency; and no C cryptography but
+  # object_store's (ROADMAP.md says why it stays).
   supply-chain:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: No C cryptography
+        run: |
+          deps() { cargo tree --locked -e normal --target all --prefix none --format '{p}' "$@"; }
+          # The check can fail: object_store's aws feature brings aws-lc-sys.
+          deps -p rhizoid-object-store --features aws | grep -q '^aws-lc-sys ' || exit 1
+          deps --workspace --exclude rhizoid-object-store --all-features > deps.txt
+          if grep -E '^(aws-lc-sys|ring|openssl-sys) ' deps.txt; then exit 1; fi
 
   # Every crate builds as it would be published.
   package:

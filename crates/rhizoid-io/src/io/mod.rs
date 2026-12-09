@@ -24,6 +24,11 @@ mod inline;
 mod memory;
 mod stats;
 #[cfg(all(
+    any(feature = "http", feature = "xrootd-tls", feature = "dcap-gsi"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) mod tls;
+#[cfg(all(
     any(feature = "xrootd-gsi", feature = "dcap-gsi"),
     not(target_arch = "wasm32")
 ))]

@@ -96,7 +96,8 @@
 //!   `AsyncTree`, `AsyncRNTuple` and streams of batches, over any
 //!   `AsyncReadAt` (or `LocalAsyncReadAt`, for the browser).
 //! - `http`: files over HTTP(S) — `File::open_url`, `io::HttpSource`,
-//!   `io::HttpPool` (reqwest with rustls).
+//!   `io::HttpPool` (reqwest; HTTPS by rustls with graviola, as for
+//!   `xrootd-tls`).
 //! - `xrootd`: files over XRootD (`root://`) — `File::open_url`,
 //!   `io::XrootdSource` and, with `async`, `io::AsyncXrootdSource`: the
 //!   protocol in pure Rust over TCP (sha2 signs requests for servers that
@@ -104,8 +105,16 @@
 //! - `xrootd-tls`: XRootD over TLS (`roots://`, and servers that require
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
-//!   This and `dcap-gsi` are the only features that are not pure Rust:
-//!   rustls's aws-lc-rs provider is C and assembly.
+//!   The cryptography of every TLS connection (`https://`, `roots://`,
+//!   `gsidcap://`) is graviola's: Rust and formally verified assembly that
+//!   rustc builds, no C. It runs on `x86_64` processors with adx, aes, avx,
+//!   avx2, bmi1 and pclmulqdq (Intel's Core since 2014, not every Pentium,
+//!   Celeron or Atom; AMD's since 2017) and on `aarch64` ones with neon,
+//!   aes, pmull and sha2 (not the Raspberry Pi 4's). On other processors TLS
+//!   is an `Unsupported` error that says so, and what needs no TLS is read
+//!   as before; on other architectures, rhizoid's HTTP client has no TLS
+//!   (`https://` then needs a reqwest client of yours, given to
+//!   `io::HttpPool::with_client`).
 //! - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy or a
 //!   certificate and key, the server's certificate checked against the
 //!   grid's authorities, in pure Rust: `io::XrootdOptions::x509_proxy`,
@@ -121,7 +130,7 @@
 //!   proxy, the door's certificate checked against the grid's authorities:
 //!   `io::DcapOptions::x509_proxy`, `io::DcapOptions::x509_cert_dir`,
 //!   `io::DcapOptions::from_env`, `ReadOptions::dcap`. GSI is TLS here, by
-//!   rustls (aws-lc-rs, C and assembly), as for `xrootd-tls`. No
+//!   rustls with graviola, as for `xrootd-tls`. No
 //!   delegation; Kerberos (`krbdcap://`) is `Unsupported`.
 //!
 //! [`io`] has the source adapters for any byte source: bounded

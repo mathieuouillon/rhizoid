@@ -27,10 +27,11 @@ struct Cli {
 
 impl Cli {
     /// How files are read: from the places `--other-files` gives, with the
-    /// grid's credentials when one of them is an XRootD URL.
+    /// grid's credentials when one of them is an XRootD or `gsidcap://` URL.
     fn read_options(&self) -> Result<rhizoid_io::ReadOptions> {
         let mut places = rhizoid_io::OtherFiles::new();
         let mut xrootd = false;
+        let mut gsidcap = false;
         for place in &self.other_files {
             if let Some(path) = place.strip_prefix("file:") {
                 anyhow::bail!(
@@ -40,18 +41,20 @@ impl Cli {
             }
             places = if is_url(place) {
                 xrootd |= is_xrootd(place);
+                gsidcap |= is_gsidcap(place);
                 places.url_prefix(place)
             } else {
                 places.directory(place)
             };
         }
-        let read = rhizoid_io::ReadOptions::new().other_files(places);
-        if !xrootd {
-            return Ok(read);
+        let mut read = rhizoid_io::ReadOptions::new().other_files(places);
+        if xrootd {
+            read = read.xrootd(xrootd_options()?);
         }
-        let options = rhizoid_io::io::XrootdOptions::from_env()
-            .context("the grid's credentials in the environment")?;
-        Ok(read.xrootd(options))
+        if gsidcap {
+            read = read.dcap(dcap_options()?);
+        }
+        Ok(read)
     }
 }
 
@@ -217,21 +220,40 @@ fn is_xrootd(s: &str) -> bool {
     })
 }
 
-/// Opens a local path or a URL: `http(s)://`, `dav(s)://`, `root://`
-/// (XRootD), `dcap://` (dCache), `file://`; another scheme is refused with
-/// what to use instead. The files a tree names are read as `read` allows.
+/// Whether a URL is one of dcap with GSI.
+fn is_gsidcap(s: &str) -> bool {
+    s.split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("gsidcap"))
+}
+
+/// XRootD's options with the grid's credentials, found where XRootD's own
+/// client finds them.
+fn xrootd_options() -> Result<rhizoid_io::io::XrootdOptions> {
+    rhizoid_io::io::XrootdOptions::from_env().context("the grid's credentials in the environment")
+}
+
+/// dcap's options with the grid's credentials, found where libdcap finds
+/// them.
+fn dcap_options() -> Result<rhizoid_io::io::DcapOptions> {
+    rhizoid_io::io::DcapOptions::from_env().context("the grid's credentials in the environment")
+}
+
+/// Opens a local path or a URL: `http(s)://`, `dav(s)://`, `root(s)://`
+/// (XRootD), `dcap://` and `gsidcap://` (dCache), `file://`; another scheme
+/// is refused with what to use instead. The files a tree names are read as
+/// `read` allows.
 fn open_file(path: &std::path::Path, read: &rhizoid_io::ReadOptions) -> Result<File> {
     let s = path.to_string_lossy();
     if s.starts_with("file:") {
         return Ok(read.clone().open_url(&s)?);
     }
     if is_url(&s) {
-        // The grid's credentials, for XRootD only: found where XRootD's
-        // own client finds them.
+        // The grid's credentials, for XRootD and gsidcap:// only.
         if is_xrootd(&s) {
-            let options = rhizoid_io::io::XrootdOptions::from_env()
-                .context("the grid's credentials in the environment")?;
-            return Ok(read.clone().xrootd(options).open_url(&s)?);
+            return Ok(read.clone().xrootd(xrootd_options()?).open_url(&s)?);
+        }
+        if is_gsidcap(&s) {
+            return Ok(read.clone().dcap(dcap_options()?).open_url(&s)?);
         }
         return Ok(read.clone().open_url(&s)?);
     }

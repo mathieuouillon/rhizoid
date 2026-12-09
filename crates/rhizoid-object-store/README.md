@@ -23,4 +23,17 @@ for key in file.keys() {
 ```
 
 Its types are `object_store`'s, so it makes a breaking release with each
-`object_store` major. License: MIT.
+`object_store` major.
+
+It is the one rhizoid crate that is not Rust alone: `object_store` 0.14's
+`aws`, `gcp`, `azure` and `http` features, which this crate's features of
+the same names turn on, each bring `aws-lc-rs` (C and assembly, built by
+Cargo with a C compiler), to sign requests and as the TLS provider of their
+reqwest client. `object_store`'s `*-base` features leave it out, but then
+each S3, GCS or Azure store needs a signing `CryptoProvider`, and every
+store an HTTP connector, given by hand; `object_store::parse_url_opts`
+(behind `from_url`) takes neither, and a connector cannot see the root
+certificates of `ClientOptions`. The roadmap says what doing without it
+would take. Without features (local files, `InMemory`), there is no C.
+
+License: MIT.

@@ -28,7 +28,12 @@ pub struct TlsConfig(Arc<ClientConfig>);
 
 impl TlsConfig {
     /// A configuration of yours: grid sites are often signed by
-    /// authorities (IGTF) the operating system does not know.
+    /// authorities (IGTF) the operating system does not know. Its
+    /// cryptography is the provider you build it with, as rustls is built
+    /// here without one of its own: rhizoid's is
+    /// `rustls_graviola::default_provider()`, which stops the program on a
+    /// processor graviola does not run on (`graviola::util::is_cpu_supported`
+    /// says).
     pub fn new(config: ClientConfig) -> Self {
         Self(Arc::new(config))
     }
@@ -37,10 +42,11 @@ impl TlsConfig {
     ///
     /// # Errors
     ///
-    /// If the platform's verifier cannot be set up.
+    /// If the platform's verifier cannot be set up; `Unsupported` on a
+    /// processor rhizoid's TLS (graviola) does not run on.
     pub fn platform() -> io::Result<Self> {
         use rustls_platform_verifier::BuilderVerifierExt as _;
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = super::tls::provider()?;
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(io::Error::other)?
@@ -56,7 +62,8 @@ impl TlsConfig {
     /// # Errors
     ///
     /// `InvalidData` if `pem` holds no certificate, or one that cannot be
-    /// read.
+    /// read; `Unsupported` on a processor rhizoid's TLS (graviola) does not
+    /// run on.
     pub fn from_pem(pem: &[u8]) -> io::Result<Self> {
         let mut roots = RootCertStore::empty();
         let added = add_pem(&mut roots, pem)?;
@@ -153,7 +160,7 @@ impl TlsConfig {
                 ),
             ));
         }
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = super::tls::provider()?;
         let mut verifier =
             WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider));
         if !crls.is_empty() {
@@ -183,7 +190,7 @@ impl TlsConfig {
 
     /// A configuration that trusts `roots`.
     fn trusting(roots: RootCertStore) -> io::Result<Self> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = super::tls::provider()?;
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(io::Error::other)?
