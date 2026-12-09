@@ -5,9 +5,25 @@ item follows [STYLE.md](STYLE.md): it must not crash, hide work, or add a
 second way to do something. What rhizoid supports today is in
 [the compatibility page](website/docs/reference/compatibility.md).
 
+## Remote access
+
+1. **An async dcap source.** `dcap://` and `gsidcap://` are read
+   synchronously only, where HTTP and XRootD also read with `async`
+   (`File::open_async`).
+2. **Proxy delegation over `gsidcap://`.** A door that needs the user's
+   proxy to reach other storage cannot get one from rhizoid; the XRootD
+   client delegates already (`kXGS_pxyreq`).
+3. **Updating files in place on EOS.** `io::XrootdSink::update` is
+   tested against XRootD 6.2.1, not EOS.
+4. **XRootD third-party copy** (`root://` to `root://`), so that
+   `rhizoid copy` between two sites does not route the data through the
+   client.
+5. **Retries and failover across a list of replicas**, for a file whose
+   copies are at several sites.
+
 ## Reading: what ROOT reads and rhizoid does not
 
-1. **XRootD with Kerberos login.** A server that takes only `krb5` is
+6. **XRootD with Kerberos login.** A server that takes only `krb5` is
    refused (`Unsupported`, saying why). XRootD's `krb5` sends a raw
    Kerberos AP-REQ (`krb5_mk_req_extended`, not GSSAPI) made from the
    user's MIT credential cache, so the client needs a ccache reader, a KDC
@@ -21,20 +37,26 @@ second way to do something. What rhizoid supports today is in
    kept up, or `picky-krb` gains a ccache and a KDC client, this is the
    AP-REQ built with it (XRootD's `krb5` gives no key to sign requests
    with: they are signed as after `unix`, only when the server forces it).
-2. **dcap with Kerberos** (`krbdcap://`). `dcap://` and `gsidcap://`
+7. **dcap with Kerberos** (`krbdcap://`). `dcap://` and `gsidcap://`
    work today; `krbdcap://` is refused, naming what to use instead: it
    needs a GSSAPI client that reads the user's Kerberos credentials
    cache, and there is no maintained one in pure Rust (sspi-rs reads no
-   ccache; the `krb5` crate's releases stopped in October 2026, see 1.). `ssldcap://` and `telnetdcap://`
-   (passwords) are refused too and not planned: dCache has no door for
+   ccache; the `krb5` crate's releases stopped in October 2026, see 6.).
+   `ssldcap://` and `telnetdcap://` (passwords) are refused too and not planned: dCache has no door for
    the first, and libdcap's sends a password without checking the
-   server. `gsidcap://` delegates no proxy, which a door that needs one
-   to reach other storage would want. dcap has no async source and no
-   fuzz target yet either.
+   server.
+
+## Reading and writing
+
+8. **Writing `std::tuple`** for the ROOT versions that read it: ROOT does
+   not read one on Linux (see the compatibility page). Which versions and
+   platforms do is to be checked before this is planned.
+9. **RNTuple attributes and what ROOT 6.38 and 6.40 add to RNTuple**,
+   now that the nightly reads with 6.36 and 6.38.
 
 ## Reading: classes the file does not describe
 
-3. **Decoders for the classes of the test corpus that do not read.**
+10. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
@@ -44,6 +66,40 @@ second way to do something. What rhizoid supports today is in
      tree's objects, described at version 9, but its hand-written
      `Streamer` writes something else) in `uproot-issue-607.root`: MGDO's
      source is in a private repository (github.com/mppmu/MGDO).
+
+## Code that breaks STYLE.md
+
+11. **An update dropped without `finish` or `abort` is undone in `Drop`.**
+   Make `abort` the only way to undo it, so that nothing runs hidden in
+   `Drop`.
+12. **`rhizoid-object-store`'s runtime starts without being asked.** The
+   caller passes a runtime, or starts it with a named call.
+13. **One way per task.** A file is created three ways
+   (`create(path, closure)`, `WriteOptions::create(…).scope(…)` and
+   `FileWriter`), and these pairs do one task twice: `tree`/`tree_with`,
+   `rntuple`/`rntuple_with`, `File::open`/`ReadOptions::open`,
+   `HttpSource::new`/`HttpSource::open`. Keeping one of each breaks the
+   API.
+
+## Testing
+
+14. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
+   formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
+   GSI and 15 in `merge`.
+15. **Paths nothing runs:** the WASM `fetch` source is linted, never
+   tested; the MSRV job only checks that the code compiles; the `remote`
+   example never runs.
+
+## A viewer
+
+16. **A GUI to explore ROOT files and look at what they hold**, in its own
+    crate on top of `rhizoid-io`, local and remote: the keys and
+    directories of a file, the branches of a tree and the fields of an
+    `RNTuple` with their types, the entries of either as a table, and
+    objects drawn as they are stored (histograms, graphs, functions,
+    geometries), with what fails to read shown as its error. It shows
+    what a file holds and does not compute anything: filling a histogram
+    from a column stays out, as in the library.
 
 ## Not planned
 
