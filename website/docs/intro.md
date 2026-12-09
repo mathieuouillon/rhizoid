@@ -64,7 +64,8 @@ important to know what it leaves out:
 - **It does not evaluate `TF1` formulas.** They read and write as data; ROOT
   compiles a formula written by rhizoid when it reads it.
 - **It does not log in to XRootD servers** with Kerberos. Anonymous and `unix`
-  logins, TLS, bearer tokens and GSI with an X.509 proxy work
+  logins, TLS, bearer tokens, GSI with an X.509 proxy or a certificate and key,
+  and signed requests work
   ([remote files](guides/remote-files.md#gsi-x509-proxies)).
 
 ## Why trust it

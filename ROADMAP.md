@@ -7,11 +7,20 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading: what ROOT reads and rhizoid does not
 
-1. **XRootD with Kerberos login, GSI delegation and signed requests.**
-   Anonymous, `unix`, TLS, bearer tokens and GSI proxies work today. A
-   server that asks for a delegated proxy (`kXGS_pxyreq`) or for signed
-   requests (`kXR_sigver`) is refused, and so are user certificates that
-   are not proxies and keys other than RSA.
+1. **XRootD with Kerberos login.** A server that takes only `krb5` is
+   refused (`Unsupported`, saying why). XRootD's `krb5` sends a raw
+   Kerberos AP-REQ (`krb5_mk_req_extended`, not GSSAPI) made from the
+   user's MIT credential cache, so the client needs a ccache reader, a KDC
+   client for the service ticket and the AP-REQ encoding. No maintained
+   pure-Rust crate does that (checked December 2026): `sspi` (Devolutions)
+   makes GSSAPI/SPNEGO tokens and reads no ccache; `picky-krb` has the
+   types and crypto only; `kerberos_asn1`, `kerberos_ccache` and
+   `kerberos_crypto` have had no release in years; `krb5` 1.0 appeared in
+   October 2026 with 21 releases in three days and nothing since; the rest
+   bind MIT or Heimdal in C, which rhizoid does not do. When one of them is
+   kept up, or `picky-krb` gains a ccache and a KDC client, this is the
+   AP-REQ built with it (XRootD's `krb5` gives no key to sign requests
+   with: they are signed as after `unix`, only when the server forces it).
 2. **dcap with Kerberos** (`krbdcap://`). `dcap://` and `gsidcap://`
    work today; `krbdcap://` is refused, naming what to use instead: it
    needs a GSSAPI client that reads the user's Kerberos credentials
@@ -31,9 +40,10 @@ second way to do something. What rhizoid supports today is in
    that comes back short ends in a timeout, where a real door may say
    more. There is no async source and no fuzz target for it yet.
 4. **GSI against EOS and dCache.** It is tested against a mock server, an
-   exchange recorded with XRootD 6.2.1, and once by hand against an
-   XRootD 6.2.1 server. A CI job with a real `xrootd` and a test
-   authority would keep that last check running.
+   exchange recorded with XRootD 6.2.1, and by hand against an XRootD
+   6.2.1 server (signed requests, delegation, a certificate and key:
+   `tests/data/gsi/xrootd-6.2.1/signed.sh`). A CI job with a real
+   `xrootd` and a test authority would keep that last check running.
 
 ## Reading: classes the file does not describe
 
@@ -50,51 +60,18 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: what ROOT writes and rhizoid does not
 
-6. **`TF1`s that a formula alone does not make.** `Function1::new`
-   writes a function from a formula of x and named or numbered
-   parameters. Refused today, saying what to write instead: ROOT's
-   shortcuts that add parameters (`gaus`, `expo`, `polN`, …), `NSUM` and
-   `CONV`, ranges of parameters, linear parts and lambdas. Functions
-   defined in C++ code are only written back, never built; nor is a
-   function of sampled points only, which ROOT would draw and evaluate
-   from its saved values.
-7. **RNTuple attribute sets from scratch.** `merge`, `compact` and
+6. **RNTuple attribute sets from scratch.** `merge`, `compact` and
    `copy_from` carry them, but none can be written new: ROOT 6.42 marks
    its API for them a prototype. `merge` also refuses sets of one name
    with other fields, which `hadd` merges into one set of all their
    fields; that needs every column of the set written again.
-8. **`merge` and `compact` of what they still refuse:** a tree with a
-   branch of references (`fBranchRef`), a branch with fewer entries than
-   its tree, and an RNTuple with an extended schema. The command line
-   cannot set `ReadOptions::other_files` either, so from a shell only
-   the files a tree names next to its own are read (of baskets and of
-   friends).
-9. **Objects of a tree branch whose class the file describes once.**
-   They read, but cannot be written back ("no description is known");
-   objects of a class with two layouts can.
-10. **Class versions for records with collections of `std::atomic`,
-    `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
-    a member that is an array, vector, set, map, pair or tuple of these,
-    or an optional value or pointer of one of them or of an enum
-    (`Vec<Owned<T>>`, `[AtomicI32; 3]`, `Option<Owned<T>>`, `Owned<E>`),
-    is written in RNTuples with no class version or checksum: rhizoid has
-    no ROOT name for these types yet.
-
-## Writing: safety
-
-11. **Refuse a base added or removed between class versions.** ROOT
-    6.42, without the class's dictionary, reads one of two versions
-    empty or wrong when one derives from a base and the other does not,
-    even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
-    from `TObject` reads v1 as `0 0`). rhizoid refuses only the layouts
-    where a base's members clash with the class's own.
 
 ## Dependencies
 
-12. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
-    aws-lc-rs, which is C and assembly; so the command line is built
-    without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
-    log in by GSI. A pure-Rust crypto provider for rustls would let it.
+7. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+   aws-lc-rs, which is C and assembly; so the command line is built
+   without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
+   log in by GSI. A pure-Rust crypto provider for rustls would let it.
 
 ## Not planned
 
@@ -102,3 +79,16 @@ second way to do something. What rhizoid supports today is in
 - RNTuples of ROOT's experimental releases (format 0.x).
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.
+- Class versions for records with members ROOT 6.42 makes no dictionary
+  for: a collection of `std::atomic`s, or of items holding a
+  `std::unique_ptr` other than as the item itself
+  (`Vec<Option<Owned<T>>>`, `Vec<(i32, Owned<T>)>`), and an array
+  holding a `std::unique_ptr` (ROOT makes one for an array of vectors of
+  them, `std::vector<std::unique_ptr<T>> fM[2]`, but hashes it without
+  the deleter). No C++ class of these has a version for ROOT to
+  check, so their RNTuple fields have none.
+- Building a `TF1` defined in C++ code: ROOT needs the code to evaluate
+  it, and a file holds only its parameters and saved values. Read, it is
+  written back; `Function1::sampled` writes values alone.
+- Building an `NSUM` `TF1`: ROOT stores the integral of each term over the
+  range, which only evaluating the terms gives.

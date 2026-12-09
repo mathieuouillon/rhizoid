@@ -134,7 +134,8 @@ whole objects.
   ROOT's objects read; ours are read by ROOT with its dictionary; newer versions read
   older objects; rows of trees and RNTuples.
 - `record_members.rs`: RNTuples of classes with `std::atomic`, `std::bitset`,
-  `std::unique_ptr` and `std::optional` members: the descriptions stored beside them
+  `std::unique_ptr` and `std::optional` members, and collections, arrays, pairs,
+  tuples and pointers of these and of `std::variant`: the descriptions stored beside them
   equal ROOT's; ROOT, with the classes' dictionary, prints the same of ours as of its own
   (descriptions, field versions and checksums, entries), and no warning.
 - `ui.rs`: 17 mistakes that must not compile, each with its message: a bad version, a
@@ -209,6 +210,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |
 | `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
+| `root_layouts.root`, `root_layout_once.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), and once (the first alone) |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
 | `root_flat_hit.root` | ROOT, `root_flat_hit.C` | a class with the members of its base `TObject` as its own: a class written with the base beside it is refused |
 | `root_members.root` | ROOT, `root_members.C` | rare members |
@@ -217,7 +219,8 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_ntuple.root`, `root_ntuple_packed.root`, `root_ntuple_types.root` | ROOT | RNTuples |
 | `root_ntuple_merged.root` | ROOT, `root_ntuple_merged.C` | equal pages of an RNTuple, stored once |
 | `root_ntuple_std.root` | ROOT, `root_ntuple_std.C` | `std::atomic`, `std::bitset` (of 5, 12, 70 and 128 bits) and `std::unique_ptr` fields, null ones too: what rhizoid writes for them is compared with it record for record |
-| `root_record_members.root` | ROOT, `root_record_members.C` (ACLiC) | an RNTuple of classes with `std::atomic`, `std::bitset` and `std::unique_ptr` members (of a number, a class, a `TObject`, a vector), and the description of one with `std::optional`s: rhizoid's descriptions of them are compared with ROOT's, element by element. `root_record_checksums.C` prints the checksums the unit tests compare with |
+| `root_record_members.root` | ROOT, `root_record_members.C` (ACLiC) | an RNTuple of classes with `std::atomic`, `std::bitset` and `std::unique_ptr` members (of a number, a class, a `TObject`, a vector), with vectors, arrays, pairs, tuples and pointers of these and of `std::variant`, and the descriptions of two with `std::optional`s: rhizoid's descriptions of them are compared with ROOT's, element by element. `root_record_checksums.C` prints the checksums and elements the unit tests compare with, of maps and sets of these too |
+| `root_base_checksums.root` | ROOT, `root_base_checksums.C` (ACLiC) | classes with a user base two deep and a `TObject` base: rhizoid's descriptions are compared with ROOT's element by element, the bases' checksums included |
 | `root_cycles.root` | ROOT, `root_cycles.C` | two cycles of a tree, on the same baskets |
 | `uproot_*.root` | uproot | histograms, trees, RNTuples |
 

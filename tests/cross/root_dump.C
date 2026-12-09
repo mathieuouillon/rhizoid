@@ -53,9 +53,21 @@ static std::vector<double> points(const double *p, int n)
    return p ? std::vector<double>(p, p + n) : std::vector<double>();
 }
 
+// An axis twice: as stored (fNbins, fXmin, fXmax, then fXbins, empty when
+// the bins are uniform), and as GetBinLowEdge computes its edges. Uniform
+// edges are computed, xmin + i * width, and some builds fuse that into one
+// rounding (arm64 builds do), so they may differ in the last bits from one
+// ROOT build to another; what is stored does not.
 static void dump_axis(const std::string &id, int d, const TAxis *a)
 {
    std::string n = std::to_string(d);
+   std::vector<double> stored;
+   stored.push_back(a->GetNbins());
+   stored.push_back(a->GetXmin());
+   stored.push_back(a->GetXmax());
+   std::vector<double> bins = doubles(a->GetXbins());
+   stored.insert(stored.end(), bins.begin(), bins.end());
+   floats(id, "binning" + n, stored);
    std::vector<double> e;
    for (int i = 1; i <= a->GetNbins(); ++i)
       e.push_back(a->GetBinLowEdge(i));

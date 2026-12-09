@@ -22,6 +22,8 @@ use rhizoid_io::{ErrorKind, File, FileWriter, Root, WriteOptions};
 
 mod support;
 
+use support::aclic::{BuildDir, slashes};
+
 /// The entries of `root_ntuple.C`.
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Every {
@@ -301,9 +303,6 @@ fn uproot_reads_our_ntuple_as_roots() {
     }
 }
 
-/// One `ACLiC` build at a time: the tests share the build directory.
-static ACLIC: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// A fresh `RNTuple` written by the ROOT at hand reads into the rows.
 #[test]
 fn we_read_the_ntuple_this_root_writes() {
@@ -312,17 +311,11 @@ fn we_read_the_ntuple_this_root_writes() {
     };
     let path = out("made.root");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_ntuple.C");
-    let _one = ACLIC
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let build = std::env::temp_dir().join(format!("rhizoid-aclic-{}", std::process::id()));
+    let build = BuildDir::new("ntuple-made");
     let made = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!(
-            "gSystem->SetBuildDir(\"{}\", true);",
-            build.display()
-        ))
-        .arg(format!("{}+(\"{}\")", script.display(), path.display()))
+        .arg(build.set_build_dir())
+        .arg(format!("{}+(\"{}\")", slashes(&script), slashes(&path)))
         .output()
         .expect("run root");
     let stderr = String::from_utf8_lossy(&made.stderr);
@@ -342,23 +335,15 @@ fn we_read_the_ntuple_this_root_writes() {
 
 /// What ROOT reads from an `RNTuple` (`root_ntuple.C`'s dump), checking it
 /// said nothing while reading.
-fn root_dump(root: &str, file: &Path) -> String {
+fn root_dump(root: &str, build: &BuildDir, file: &Path) -> String {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_ntuple.C");
-    let _one = ACLIC
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Per process: other test runs may be compiling the same macro.
-    let build = std::env::temp_dir().join(format!("rhizoid-aclic-{}", std::process::id()));
     let out = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!(
-            "gSystem->SetBuildDir(\"{}\", true);",
-            build.display()
-        ))
+        .arg(build.set_build_dir())
         .arg(format!(
             "{}+(\"{}\", \"t\")",
-            script.display(),
-            file.display()
+            slashes(&script),
+            slashes(file)
         ))
         .output()
         .expect("run root");
@@ -463,7 +448,8 @@ fn root_reads_our_ntuple_as_its_own() {
     let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
         return;
     };
-    let theirs = root_dump(&root, &data("root_ntuple.root"));
+    let build = BuildDir::new("ntuple-own");
+    let theirs = root_dump(&root, &build, &data("root_ntuple.root"));
     assert_eq!(split_clusters(&theirs).1, expected_dump(&rows()));
     for (name, options) in [
         ("root1.root", RNTupleOptions::default()),
@@ -474,7 +460,7 @@ fn root_reads_our_ntuple_as_its_own() {
     ] {
         let path = out(name);
         write_every(&path, &rows(), options);
-        let (clusters, rest) = split_clusters(&root_dump(&root, &path));
+        let (clusters, rest) = split_clusters(&root_dump(&root, &build, &path));
         assert_eq!(rest, split_clusters(&theirs).1, "{name}");
         let ours = File::open(&path)
             .expect("open")
@@ -557,6 +543,7 @@ fn root_reads_a_large_ntuple() {
     let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
         return;
     };
+    let build = BuildDir::new("ntuple-large");
     let path = out("large.root");
     let rows: Vec<Every> = (0..30_000).map(row).collect();
     write_every(
@@ -571,7 +558,7 @@ fn root_reads_a_large_ntuple() {
         .rntuple("t")
         .expect("rntuple");
     assert!(ntuple.clusters().len() > 4, "{:?}", ntuple.clusters());
-    let (clusters, rest) = split_clusters(&root_dump(&root, &path));
+    let (clusters, rest) = split_clusters(&root_dump(&root, &build, &path));
     assert_eq!(clusters, ntuple.clusters());
     assert!(rest == expected_dump(&rows), "ROOT read other values");
 }
@@ -594,6 +581,7 @@ fn root_and_uproot_read_zstd_pages_at_every_level() {
         RNTupleOptions::default().compression(rhizoid_io::Compression::NONE),
     );
     let theirs = python.as_deref().map(|p| uproot(p, &plain));
+    let build = root.as_ref().map(|_| BuildDir::new("ntuple-zstd"));
     for level in 1..=9 {
         let path = out(&format!("zstd_{level}.root"));
         let zstd = rhizoid_io::Compression::new(rhizoid_io::Algorithm::Zstd, level).expect("level");
@@ -603,8 +591,8 @@ fn root_and_uproot_read_zstd_pages_at_every_level() {
             size(&path) < size(&plain) / 2,
             "level {level}: not compressed"
         );
-        if let Some(root) = &root {
-            let (_, rest) = split_clusters(&root_dump(root, &path));
+        if let (Some(root), Some(build)) = (&root, &build) {
+            let (_, rest) = split_clusters(&root_dump(root, build, &path));
             assert!(
                 rest == expected_dump(&rows),
                 "level {level}: ROOT read other values"
@@ -665,8 +653,9 @@ fn ntuples_are_extended() {
     }
     assert_eq!(read_every(&path), all);
     if let Ok(root) = std::env::var("RHIZOID_ROOT") {
-        let theirs = root_dump(&root, &data("root_ntuple.root"));
-        let (clusters, rest) = split_clusters(&root_dump(&root, &path));
+        let build = BuildDir::new("ntuple-extended");
+        let theirs = root_dump(&root, &build, &data("root_ntuple.root"));
+        let (clusters, rest) = split_clusters(&root_dump(&root, &build, &path));
         assert_eq!(rest, split_clusters(&theirs).1);
         assert_eq!(clusters, [0..7, 7..14, 14..20], "ROOT's clusters");
     }

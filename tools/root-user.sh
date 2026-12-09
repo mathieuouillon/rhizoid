@@ -12,7 +12,10 @@ if [ -f /opt/rhizoid-tools/env.sh ]; then
     source /opt/rhizoid-tools/env.sh
 fi
 action=$1 file=$2
-mkdir -p /tmp/rhizoid-aclic
-root -b -q -l -e 'gSystem->SetBuildDir("/tmp/rhizoid-aclic", true);' \
+# ACLiC builds in a folder of this run's own, removed after.
+tmp=${TMPDIR:-/tmp}
+build=$(mktemp -d "${tmp%/}/rhizoid-aclic.XXXXXX")
+trap 'rm -rf "$build"' EXIT
+root -b -q -l -e "gSystem->SetBuildDir(\"${build}\", true);" \
     -e '.L tests/cross/user_classes.C+' \
-    -e "user_${action}(\"${file}\");" 2>&1 | grep -v -E '^(Processing|Info in <TUnixSystem::ACLiC>)' || true
+    -e "user_${action}(\"${file}\");" 2>&1 | grep -v -E '^(Processing|Info in <T[A-Za-z]*System::ACLiC>)' || true
