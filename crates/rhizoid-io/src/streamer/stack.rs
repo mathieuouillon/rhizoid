@@ -7,7 +7,7 @@
 //! the depth limit is lower instead.
 //!
 //! What a recursion has taken is measured by the address of a local. Under
-//! AddressSanitizer with `detect_stack_use_after_return` (the default on
+//! `AddressSanitizer` with `detect_stack_use_after_return` (the default on
 //! Linux), locals whose address is taken live on a "fake stack" on the
 //! heap, in regions of 64 KiB and more by the size of the frame, and their
 //! addresses say nothing of the depth: a recursion seemed deep at once, and
@@ -248,7 +248,7 @@ mod tests {
         });
     }
 
-    /// Under AddressSanitizer's fake stack, the frames of a collection's
+    /// Under `AddressSanitizer`'s fake stack, the frames of a collection's
     /// values were in a region 32 MiB below that of the step around them:
     /// each value went on on a thread of its own (60 000 threads, 13 s).
     /// Such steps are counted instead, and only a recursion as deep as

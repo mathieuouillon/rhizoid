@@ -182,7 +182,7 @@ mod tests {
         assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
-    /// What the fuzzer found slow under AddressSanitizer: 60 000 values of
+    /// What the fuzzer found slow under `AddressSanitizer`: 60 000 values of
     /// an enum, each of which went on on a thread of its own, its fake
     /// stack taken for a deep recursion (13 s; see `streamer::stack`).
     /// Without the sanitizer it took 20 ms before the fix as after: the
