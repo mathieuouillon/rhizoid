@@ -12,21 +12,35 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
-CI also runs, on every pull request: the tests on Linux, macOS and
-Windows, the uproot and ROOT cross-checks, WASM, the minimum Rust version
-(1.92), licences and advisories (`cargo-deny`), the public API against the
-latest release (`cargo-semver-checks`), the fuzz findings, and a line
-coverage floor (`cargo llvm-cov`; the run's summary has the coverage of
-each crate, its `coverage` artifact the report line by line). Nightly, it adds the ROOT 6.26 to
-latest matrix, the coverage against ROOT, the crash harness, fuzzing and
-benchmarks.
+CI also runs, on every pull request:
+
+- the tests on Linux, macOS and Windows, and the uproot and ROOT
+  cross-checks;
+- WASM, and the remote features on architectures graviola does not build
+  for;
+- the minimum Rust version (1.92);
+- licences and advisories (`cargo-deny`), and a check that no crate
+  depends on C cryptography (aws-lc-rs, ring, OpenSSL);
+- the public API against the latest release (`cargo-semver-checks`);
+- the fuzz findings;
+- a line coverage floor of 88 % (`cargo llvm-cov`; the run's summary has the
+  coverage of each crate, its `coverage` artifact the report line by
+  line).
+
+Nightly, it adds the ROOT 6.26 to latest matrix, the coverage against
+ROOT, the crash harness, fuzzing, mutation testing, benchmarks, every key,
+branch and field of every scikit-hep-testdata file, and every branch of
+the files of `tools/real-files.txt`.
+Weekly, the dcap and XRootD clients are run against a real dCache and a
+real XRootD server taking GSI logins (`dcache.yml`, `xrootd-gsi.yml`; also
+on pull requests that change those clients).
 
 ### The cross-checks
 
 - **uproot:** set `RHIZOID_ORACLE_PYTHON` to a Python with
   `uproot numpy awkward lz4 zstandard xxhash`.
 - **ROOT:** set `RHIZOID_ROOT=root` with ROOT 6.26 or later on the `PATH`.
-- **The corpus:** `python tests/cross/fetch_corpus.py corpus` (~44 MB), then
+- **The corpus:** `python tests/cross/fetch_corpus.py corpus` (about 72 MB), then
   `RHIZOID_CORPUS=corpus`.
   With `--all`, every scikit-hep-testdata file (~330 MB), for
   `examples/measure.rs` (see `website/docs/testing/running.md`).
@@ -40,7 +54,7 @@ corpus holds encodings the fixtures do not.
 The corpus is `scikit-hep-testdata`'s (`pip install scikit-hep-testdata`).
 `tools/wsl-test-root.sh` runs the ROOT cross-check alone
 (`crates/rhizoid-io/tests/root.rs`); `tools/root-fixture.sh` regenerates
-the ROOT-written fixture.
+the ROOT-written fixtures.
 
 ### WASM
 

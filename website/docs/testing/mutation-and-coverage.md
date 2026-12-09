@@ -10,8 +10,9 @@ Coverage says a line ran. Mutation testing asks whether anything would notice if
 wrong: [cargo-mutants](https://mutants.rs) changes the code (a `<` becomes `<=`, a function
 returns a default, a match arm disappears), and some test must fail.
 
-On a pull request, each changed line of library code is mutated. A surviving mutant fails
-the job. Locally:
+Every night, the lines of library code changed since the last release are mutated,
+in eight jobs of some hours each (a pull request would wait too long). A surviving mutant
+fails the job. The nightly workflow can be run by hand on a branch. Locally:
 
 ```bash
 cargo install cargo-mutants
@@ -19,7 +20,7 @@ cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs
 ```
 
 A mutant that cannot change what the library does is excluded in `.cargo/mutants.toml`,
-**with the reason**. There are about forty, and the reasons are worth reading:
+**with the reason**. There are about eighty, mostly of these kinds:
 
 - bit fields that share no bit, where `|` and `^` are the same operation;
 - capacity hints, which change allocations and not results;
@@ -41,11 +42,12 @@ much was counted. They now check it to the byte.
 ## Coverage {#coverage}
 
 Line coverage of the whole suite, uproot included, is measured on every push with
-`cargo llvm-cov`: **88.9 %** when the floor was set, and the job fails under **88 %**. The
+`cargo llvm-cov`: **88.9 %** when the floor was set (27 November 2026, before 1.1.0), **92.8 %**
+on `main` on 9 December 2026; the job fails under **88 %**. The
 run's summary shows each crate, and an artifact has the report line by line.
 
 The badge on the README is published by CI itself, to a branch that holds a single JSON
 file. There is no third-party service.
 
-ROOT cross-checks run in another job and are not counted, so the figure is a little low:
+ROOT cross-checks run in another job and are not counted, so the figure is lower than it would be with them:
 lines that only ROOT's files reach count as missed.

@@ -2,7 +2,16 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 1.7.0 — 2026-12-09
+
+No rhizoid crate builds C any more: TLS is graviola's, and
+`rhizoid-object-store` signs and connects in Rust. Files are read over
+dCache's dcap and `gsidcap://`, and XRootD logs in by GSI and signs
+requests; both are tested against real servers each week. Branches whose
+baskets are in other files, fields inside `RNTuple` variants and
+collections of pointers read; `merge` and `compact` take what ROOT's
+`hadd` writes. A writer or update ends only with `finish` or `abort`:
+dropped, it writes nothing (see Breaking).
 
 ### Breaking
 
@@ -124,6 +133,26 @@ All notable changes, per release.
   library's at every level, where rhizoid's own match finder made them 14
   to 17 % larger. Remove `zstd-c` from your features. Reading is still
   ruzstd's.
+- **Objects referred to more than once:** a pointer to an object already
+  read in the same key (or tree entry), or to one that contains it, reads
+  as `Value::Ref`, a reference to the object's id (`DynObject::id`), where
+  it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
+  object a reference names; `expanded()` copies them in place, and refuses
+  a reference to an object that contains it. Typed models take the copies
+  (`File::get`, typed columns), and a reference to an object around them
+  (a slice's pie, a node's mother volume), or any other that would copy
+  itself, as null. Written back, a reference is the
+  reference ROOT wrote: `TPie`, `TH2Poly` and geometries are written byte
+  for byte. `as_object()` is `None` for a reference: code that took such
+  members with it resolves them through an index.
+- The `Value::Opaque` of class `@reference:…` that stood for a pointer to
+  the key's own object, or to a branch of the same tree, is gone: those
+  are `Value::Ref`s.
+- `DynObject`'s ids are part of its equality. Every key's object, and each
+  tree entry's whole object, has id 0, which `Debug` and `rhizoid dump`
+  (`#0`) show.
+- A null array counted by a member that is not 0 is `Value::Null`, where it
+  was an empty array.
 
 ### Added
 
@@ -564,29 +593,6 @@ All notable changes, per release.
   written back with `put`: copy their keys with `copy_from`, `compact` or
   `merge`. Trees holding such objects are merged and have branches added
   as before.
-
-### Breaking
-
-- **Objects referred to more than once:** a pointer to an object already
-  read in the same key (or tree entry), or to one that contains it, reads
-  as `Value::Ref`, a reference to the object's id (`DynObject::id`), where
-  it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
-  object a reference names; `expanded()` copies them in place, and refuses
-  a reference to an object that contains it. Typed models take the copies
-  (`File::get`, typed columns), and a reference to an object around them
-  (a slice's pie, a node's mother volume), or any other that would copy
-  itself, as null. Written back, a reference is the
-  reference ROOT wrote: `TPie`, `TH2Poly` and geometries are written byte
-  for byte. `as_object()` is `None` for a reference: code that took such
-  members with it resolves them through an index.
-- The `Value::Opaque` of class `@reference:…` that stood for a pointer to
-  the key's own object, or to a branch of the same tree, is gone: those
-  are `Value::Ref`s.
-- `DynObject`'s ids are part of its equality. Every key's object, and each
-  tree entry's whole object, has id 0, which `Debug` and `rhizoid dump`
-  (`#0`) show.
-- A null array counted by a member that is not 0 is `Value::Null`, where it
-  was an empty array.
 
 ### Performance
 

@@ -22,6 +22,22 @@ For each, opening the tree computes an **interpretation** (what Rust type it rea
 as) and a **codec** (how its bytes become that). A branch that cannot be interpreted
 carries its error, and does not prevent reading the others.
 
+The list of branches is the file's claim. Each branch is built once, at most 64 deep: a
+list that refers to a branch already built, or to one that contains it, is `Malformed`.
+Past 64 KiB of a thread's stack, branches are built on a thread of their own.
+
+Several branches may have one name: the `TObject`, `fUniqueID` and `fBits` of each
+split object in a branch named without a trailing dot, for instance. Each is found: the
+first by its name, the others by their path from the tree (`ChannelSet/BLM1/TObject`),
+or, of siblings of one name, by their class (`hits.BitsHit::fBits`), as uproot names
+them. An array's counts are the branch ROOT refers to (`fBranchCount2`, a leaf's
+`fLeafCount`), not the first of its name.
+
+A branch that holds none of its tree's entries (switched off when the tree was copied,
+or added after it was filled) is left out of the tree's columns and of the objects it
+is a member of, with a diagnostic, as ROOT reads nothing into it. Read alone, it gives
+no entries.
+
 ## Baskets
 
 A basket is a record whose key is followed by a few numbers, then entries, then, if
@@ -40,10 +56,20 @@ Details that only real files teach:
 - Some baskets have no offsets where they need them: for `x[n]/F` the sizes are then
   taken from the counter branch.
 - The last baskets of a tree may be **inside the tree object** instead of in their
-  own records, not compressed.
+  own records, not compressed; in a tree filled in memory, then saved, all of them are.
+- A basket may be in **another file**, which the branch names (`TBranch::SetFile`). It
+  is read from next to the tree's file, or from a directory or URL prefix that the
+  caller allows (`ReadOptions::other_files`). The name is checked first. Refused: a
+  symbolic link out of the tree's directory, a file that is not a regular file, and,
+  next to a tree read by URL, a name with a character a server may read as another
+  path.
 - A byte of flags says whether offsets are stored, and how: none at 0, when the
-  remainder by 10 is 2, and from 80 on, where they are to be made from counts. Above 40
-  a table of *displacements* follows, which is skipped.
+  remainder by 10 is 2, and from 80 on, where they are to be made from counts.
+- A table of *displacements* may follow the offsets: where each entry was when it was
+  written, if ROOT moved it since (a circular tree does). Its flag says so above 40 in a
+  basket inside the tree object; on disk the flag is 0, and the table is there when it
+  fills what follows the offsets exactly. The tags of objects in an entry count from
+  where the entry was written.
 - An entry may be as long as its basket has offsets, so a length says nothing of which
   is which.
 - `TLeafC` strings have a one-byte length, or 255 and four bytes; an empty one may be
@@ -57,9 +83,8 @@ Values are big-endian on disk. Earlier versions decoded each basket to a vector 
 concatenated; now selected entries are decoded **straight into the final column**,
 reserved once from the number of entries and the compressed size (never more than 16
 times what is stored, since the entry count is the file's word). What a read decodes
-to is counted against a budget ([safety](safety.md)). On ROOT's own files
-this took jagged reads from 39 to 16 ms with LZ4 and from 56 to 35 ms with zlib, with
-a peak of 25 MiB. Baskets are decoded a window at a time: one without `rayon`; with
+to is counted against a budget ([safety](safety.md)). The time and memory this saved are on
+[the benchmarks page](../benchmarks/results.mdx#memory). Baskets are decoded a window at a time: one without `rayon`; with
 it, two per thread of the pool, decompressed in parallel, and no more together than
 the largest basket allowed. Their values are taken in order and their bytes released,
 so memory follows the output and not the tree. A window of baskets that are not
@@ -68,7 +93,7 @@ nothing is copied before its values are.
 
 Offsets are checked **together**, then converted: they are in order, and the last is in
 the basket, which says it of all. Only when that fails are they looked at one by one, to
-say which is wrong. The loops left have no branches, and the compiler vectorises them.
+say which is wrong. The loops left have no branches.
 
 ## Clusters
 
@@ -115,3 +140,26 @@ merging and splitting read a stored tree with one module (`tree/stored.rs`), so 
 checks (baskets that hold all the entries, clusters that end with them) the others do.
 
 A cluster that could not be written leaves the writer failed: it does not finish.
+A writer dropped before `finish` writes nothing more, and its name stays taken: the
+file's `finish` then fails, naming it, and a new file is left not closed, so that
+`File::open` recovers what was finished.
+
+`merge` and `compact` copy baskets as they are stored. Baskets in another file are
+copied into the new one, and the branch no longer names that file. Baskets that a
+tree's object keeps are written by `merge` as baskets of their own; `compact` keeps
+them in the object, unless the tree keeps baskets in another file: it is then written
+again, and they become baskets of their own. A branch with fewer entries than its tree
+stays the tree's first; merged before a file that adds entries, it is refused, as is a
+tree with a table of references after one without. Trees of Geant4's g4tools (ROOT 3's layout: counts as doubles,
+basket places in 32 bits) keep their layout. A tree with a table of references
+(`TBranchRef`) brings its file's process IDs, written again after those of the files
+before, and each basket's long key says how many came before (its pid offset).
+
+## References
+
+A tree's table of references (`TBranchRef`, made by `TTree::BranchRef`) says, for each
+entry, which branches hold the objects that a `TRef` may name. `Tree::references(entry)`
+reads that entry of the table, then each branch it names at that entry, as whole
+objects, sub-branches of split objects included. The tables of the tree's friends are
+searched after its own; a friend that cannot be opened or searched is reported in
+`References::not_searched`, not an error of the call.

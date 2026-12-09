@@ -72,7 +72,8 @@ An empty directory written by ROOT has no key list at all.
 The cycles of a name are listed together, the newest first: ROOT's `Get("h")`
 reads the first key of the name in the list, and `TDirectoryFile::AppendKey` puts
 each new cycle before the older ones. rhizoid writes key lists in that order, and
-reads the highest cycle whatever the order.
+reads the highest cycle whatever the order; of two keys of one name and cycle, the
+first listed, as ROOT does.
 
 Opening a file reads the header, the root directory's record and its key list: two
 or three small reads. Subdirectories are read when something asks for them.
@@ -93,7 +94,7 @@ Compressed data is a sequence of blocks of at most 16,777,215 bytes:
 | `ZL` | zlib | |
 | `XZ` | LZMA, as an `.xz` stream | CRC32 check |
 | `L4` | LZ4 block | preceded by an xxHash64 of the block |
-| `ZS` | Zstandard frame | |
+| `ZS` | Zstandard frame | level L written as the library's level 2 L, as ROOT asks for it |
 | `CS` | raw deflate | ROOT's old algorithm |
 
 Sizes are little-endian, the only such numbers outside RNTuples. A block that gives
@@ -102,7 +103,8 @@ more bytes than its header says is refused, not truncated.
 ## Class descriptions
 
 One record, at `fSeekInfo`, holds the list of `TStreamerInfo` objects: for each
-class and version in the file, its members. See [objects](objects.md).
+class and version in the file, its members. Files of Geant4's g4tools list them in a
+`TList` of version 4, with an option after each entry. See [objects](objects.md).
 
 ## Large files
 

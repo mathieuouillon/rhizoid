@@ -71,6 +71,9 @@ let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
 # fn main() {}
 ```
 
+A complete program is in `examples/s3.rs`:
+`cargo run -p rhizoid-object-store --features aws --example s3 -- s3://BUCKET/KEY`.
+
 Its client options apply as for `from_url`, default headers and DNS
 resolvers set in code too; root certificates added with
 `ClientOptions::with_root_certificate` cannot, and are an error, as are the

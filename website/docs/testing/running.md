@@ -8,9 +8,9 @@ sidebar_position: 2
 cargo test --workspace --all-features
 ```
 
-That runs everything that needs nothing else, in about a minute after compiling: unit,
+That runs everything that needs nothing else, unit,
 property and integration tests, documentation examples, the crash harness in debug
-mode, HTTP and XRootD against servers the tests start.
+mode, HTTP, XRootD (GSI included) and dcap against servers the tests start.
 
 ## Turning on the rest
 
@@ -23,6 +23,7 @@ mode, HTTP and XRootD against servers the tests start.
 | `RHIZOID_CORPUS_LIST` | a list of remote files, as `tools/real-files.txt` | corpus tests on real files, where they are (features `http`, `xrootd`; uproot with `fsspec-xrootd xrootd`) |
 | `RHIZOID_ORACLE_MEMORY_MB` | megabytes | the most memory uproot may take for a branch (with `psutil`); past it, the branch is one uproot cannot read |
 | `RHIZOID_CORPUS_ENTRIES` | a number (200) | how many entries of each branch the corpus tests compare |
+| `RHIZOID_COVERAGE_ENTRIES` | a number | the comparison with ROOT (`coverage.rs`) on the first entries of each tree only |
 | `RHIZOID_UI` | `1` | compile-fail tests (stable toolchain) |
 | `RHIZOID_XROOTD_NETWORK` | `1` | reading a CMS Open Data file from `eospublic.cern.ch` |
 | `RHIZOID_XROOTD_SERVER` | a URL of a directory with the fixtures | a real XRootD server |
@@ -40,7 +41,7 @@ mode, HTTP and XRootD against servers the tests start.
 ```bash
 export RHIZOID_ORACLE_PYTHON="$(which python3)"
 export RHIZOID_ROOT=root
-python3 tests/cross/fetch_corpus.py corpus     # about 71 MB, 21 of geometries
+python3 tests/cross/fetch_corpus.py corpus     # about 72 MB, 22 of geometries
 export RHIZOID_CORPUS="$PWD/corpus"
 cargo test --workspace --all-features
 ```

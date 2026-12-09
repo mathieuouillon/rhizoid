@@ -7,8 +7,8 @@ abstract: >-
 type: software
 authors:
   - name: The rhizoid contributors
-version: 1.6.0
-date-released: 2026-12-03
+version: 1.7.0
+date-released: 2026-12-09
 license: MIT
 repository-code: https://github.com/mathieuouillon/rhizoid
 keywords: [ROOT, CERN, high-energy physics, TTree, RNTuple, Rust]

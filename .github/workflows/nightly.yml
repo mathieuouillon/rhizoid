@@ -164,6 +164,7 @@ jobs:
           - zstd_levels
           - write_nested
           - edited_files
+          - gsi_answer
     runs-on: ubuntu-latest
     name: fuzz ${{ matrix.target }}
     steps:

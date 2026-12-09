@@ -9,10 +9,14 @@ file's size does not justify.
 
 ## Layers of defence
 
-1. **The language.** `#![forbid(unsafe_code)]` in every crate. A bug can give a wrong
+1. **The language.** `unsafe_code = "forbid"` in the workspace's lints, which every
+   crate takes. A bug can give a wrong
    answer or an error, not memory corruption. Of the codecs, zlib-rs (zlib, both ways)
-   and structured-zstd (Zstandard, writing only) use `unsafe` inside; Zstandard is
+   and structured-zstd (Zstandard, writing only) use `unsafe` inside. Zstandard is
    read by ruzstd, and the `zstd_levels` fuzz target runs the encoder every night.
+   graviola, the cryptography of TLS, is assembly called through `unsafe` Rust; it
+   is built for x86_64 and aarch64 only, and not called before the processor is
+   checked.
 2. **The cursor.** Every read is bounds-checked and returns a `Result`.
 3. **Lints.** `unwrap`, `panic!`, `todo!`, and casts that may truncate, wrap or lose a
    sign are denied in the whole workspace.
@@ -50,9 +54,13 @@ file's size does not justify.
 | A read whose size the file gives | the file's length, checked before the source is asked | every record |
 | XRootD control answers | 256 KiB; waits: 10, of 60 s at most | XRootD client |
 | dcap answers | door lines: 4096 bytes, 64 while one answer is awaited; pool replies: 128 KiB; data blocks: what is left of the request; `gsidcap://` token lines: 1 MiB | dcap client |
+| X.509, for GSI logins | chains: 8 authorities; a proxy file: 16 certificates, 4 MiB; files tried for one authority's hash: 16; a revocation list: 256 MiB; RSA keys of the server's chain: 2048 bits or more | `io/x509.rs` |
+| A GSI server's Diffie-Hellman group | 2048 to 8192 bits; from 512 over TLS | XRootD client |
+| A bearer token file | 64 KiB | `XrootdOptions::from_env` |
 | Directories listed by `rhizoid ls -r` | 256 deep, none twice in a path | command |
 
-Every number is far above what ROOT writes. Meeting one gives `LimitExceeded` (or
+Each limit is above what the files of the test corpus need, but the 64 levels of
+nesting on `wasm32` (ROOT writes 65 in `root_deep_lists.root`). Meeting one gives `LimitExceeded` (or
 `Malformed` where the structure is impossible).
 
 ## Counts
@@ -103,9 +111,11 @@ All of these were real, in this code, and each has a test:
 | review | `rhizoid ls -r` on a directory inside itself | 1.2.2 |
 | review | a tree of 15 KB that claims 2^40 clusters, one range made for each | 1.5.0 |
 | review | an update over records past the end a damaged header gives, or of a file damaged where nothing is read | 1.5.0 |
-| proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | Unreleased |
-| review | a tree's branches 64 deep, which took more than 512 KiB of stack to build in a debug build | Unreleased |
-| fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | Unreleased |
+| proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | 1.7.0 |
+| review | a tree's branches 64 deep, which took more than 512 KiB of stack to build in a debug build | 1.7.0 |
+| fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | 1.7.0 |
+| review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | 1.7.0 |
+| review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | 1.7.0 |
 
 Not of hostile files, but as bad, data lost without an error:
 
@@ -116,15 +126,26 @@ Not of hostile files, but as bad, data lost without an error:
 | review | a writer, after a cluster it could not write, still finished | 1.6.0 |
 | review | what was written into a directory that was removed, and what two writers wrote to one tree | 1.6.0 |
 | fuzzing (`edited_files`) | an update that adds to a damaged list of class descriptions | 1.6.0 |
+| review | what an object decoded to kept a copy of every object behind a pointer, counted in the budget again at each level, so that geometries were refused | 1.7.0 |
+| review | the decoder of an `RNTuple` streamer field kept one element's objects for the next: a tag of one could name an object of another | 1.7.0 |
+| review | the entries of whole objects in a tree written with one map of classes for all, and tags counted from the entry: a class or object named twice was named wrong | 1.7.0 |
+| review | a typed object whose own member has the name of a member of its base, written with the base's member set to its value and its own missing | 1.7.0 |
+| review | objects of the second layout of a class described twice at one version, read with the first description | 1.7.0 |
+| review | a typed model's field whose member is in a base class, read as zero or empty | 1.7.0 |
+| review | a null array counted by a member that is not 0, read as empty | 1.7.0 |
+| review | the tags of a tree entry that ROOT moved, counted from where it is, not from where it was written | 1.7.0 |
+| review | files rhizoid wrote listed a name's oldest cycle first, which ROOT then read | 1.7.0 |
+| the ROOT I/O reference (`docs/`) | an update kept only the first key of an `RNTuple` blob in several, and could write over the others; extending an `RNTuple` dropped its attribute sets | 1.7.0 |
 
-The pattern is instructive: fuzzers are excellent at single structures and weak at
-building a *chain* of consistent ones, which is what recursion needs. Since then, every
-recursive function has been reviewed for its bound, and a fuzz target builds such chains
-on purpose.
+Fuzzers find faults in single structures, and seldom build a *chain* of consistent
+ones, which is what recursion needs: most of the bounds above were found by review.
+Since then, every recursive function has been reviewed for its bound, and a fuzz target
+(`nested`) builds such chains on purpose.
 
 ## Checksums
 
 LZ4 blocks, RNTuple envelopes and RNTuple pages have checksums, and they are verified.
 Fuzz builds skip them (`--cfg fuzzing`), or the fuzzer would never get past them to the
 decoders. Otherwise the format has none: zlib streams carry an Adler-32, which is
-verified, and damage in a Zstandard or uncompressed basket can go unseen.
+verified (but in an RNTuple page whose XXH3 was checked, where it is not computed
+again), and damage in a Zstandard or uncompressed basket can go unseen.
