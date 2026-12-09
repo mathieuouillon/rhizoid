@@ -42,8 +42,10 @@ All notable changes, per release.
   at a time, as it read the fields of an `RNTuple`: its time is round
   trips to the server, not CPU. CMS 2016 MiniAOD (2354 branches) over
   XRootD from an Apple M4 Pro in Europe on 2026-12-09: 24 s, was 165 s
-  (4.1 s of CPU either way). The nightly's fuzz jobs start from their own
-  findings in `tests/data/fuzz` too.
+  (4.1 s of CPU either way). On the nightly, the whole list (26 files)
+  took 73 minutes, and its limit is 110 minutes; `survey-uproot` took 133
+  minutes, and its limit is 200. The nightly's fuzz jobs start from their
+  own findings in `tests/data/fuzz` too.
 
 ### Performance
 
