@@ -328,12 +328,11 @@ fn files_are_written_from_async_code() {
     assert_eq!(runs, (0..300).collect::<Vec<_>>());
 }
 
-/// A store built by hand, with only this crate's features, has no HTTP
-/// client of `object_store`'s (whose TLS would be C): its `build` says so,
-/// and `from_url` is the way to it.
+/// A store built by hand without `WithRhizoid` has no HTTP client (whose
+/// TLS would be C): its `build` says so.
 #[cfg(feature = "aws")]
 #[test]
-fn stores_built_by_hand_have_no_client() {
+fn stores_built_by_hand_without_rhizoid_have_no_client() {
     let e = object_store::aws::AmazonS3Builder::new()
         .with_bucket_name("bucket")
         .with_region("eu-west-3")
