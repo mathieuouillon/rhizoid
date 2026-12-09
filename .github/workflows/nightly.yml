@@ -104,6 +104,8 @@ jobs:
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
       - name: ROOT opens every fixture
+        # Even if a test failed.
+        if: ${{ !cancelled() }}
         shell: bash
         run: tools/root-smoke.sh
 
@@ -224,10 +226,12 @@ jobs:
           len="-max_len=262144"
           # Twelve edits of five bytes, after two that choose what is edited.
           if [ "${{ matrix.target }}" = edited_files ]; then len="-max_len=62 -len_control=0"; fi
-          cargo fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} $seeds -- \
+          # This cargo-fuzz is built for musl, and builds for its own target
+          # unless told: the runner's glibc, where the sanitizers work.
+          cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} $seeds -- \
             -max_total_time=300 -timeout=10 -rss_limit_mb=2048 $len
       - name: Minimize the corpus
-        run: cargo fuzz cmin ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -rss_limit_mb=2048
+        run: cargo fuzz cmin --target x86_64-unknown-linux-gnu ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -rss_limit_mb=2048
       - name: Keep the corpus
         if: always()
         uses: actions/upload-artifact@v7
