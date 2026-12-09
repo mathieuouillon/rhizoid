@@ -285,10 +285,29 @@ All notable changes, per release.
   `TPointsArray3D`, `RooAbsBinning`, `RooLinkedList`, `RooRealVar`,
   `RooRefArray`, `RooWorkspace::CodeRepo`; and KM3NeT's DAQ classes, with
   and without their namespace (`JDAQPreamble`, `JDAQHit`,
-  `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`).
+  `JDAQKeyHit`/`JDAQSnapshotHit`, `JDAQTriggeredHit`, `JDAQSummaryFrame`);
+  and, as the experiments' own streamers write them, which the files do not
+  describe, STAR's `StIOEvent` (`St_base`, version 1), read as its
+  `TObject` and `fObj`, the object it holds, and the `SmartRef` of nEXO and
+  JUNO (`nEXO::SmartRef`, `JM::SmartRef`, of JUNO's `EDMUtil`, which nEXO's
+  offline software shares), read as its `TObject`, `fPID` and `m_entry`.
+  nEXO's event headers and navigators (scikit-hep-testdata's
+  `uproot-issue475.root`, `uproot-issue475b.root`) read whole.
   `THashTable`, `TOrdCollection` and `TSortedList` read as the collections
   they stream as (`TCollection`'s and `TList`'s streamers); `TQObject` is
   read and written as the nothing its streamer writes, so pads are written.
+- STAR's tables, ROOT 5's `TTable`s (`misc/table`, which ROOT 6.10
+  removed), as `TTable::Streamer` writes them, at versions 3 and 4: every
+  `St_<struct>` class the file does not describe, and `TGenericTable`; their
+  `TTableDescriptor`s, which the tables of one class in a key share by
+  reference; and `TTableMap`. A table reads as its `TDataSet`,
+  `descriptor`, `fN`, `fMaxIndex`, `fSize` and `fTable`, its rows: objects
+  of the row's C structure (`g2t_tpc_hit_st`), a member for each column, a
+  number or an array. Columns of `unsigned short`, which `TTable::Streamer`
+  does not write, are left out of the rows, said in a diagnostic. STAR's
+  `StTree` and `StBranch` read as rootcint's streamers write them, which
+  files do not describe. The events of scikit-hep-testdata's
+  `uproot-issue-418.root` read whole.
 - Collections of classes of templates with hand-written streamers
   (`vector<TMatrixTSym<double>>`), and bases of the elements of split
   collections (branches of type 41), also when a split collection is read
@@ -363,6 +382,8 @@ All notable changes, per release.
   could not be reached (`References::not_searched`, its file or tree not
   there or its place not allowed) is the new status `noted`, listed apart
   in the summary, not a failure.
+- **`ObjectReader::pid_offset`**: the key's process-ID offset, which a
+  decoder that reads a process-ID index adds, as `TRef::Streamer` does.
 - **Project:** the ROOT tests pass with an arm64 ROOT. A ROOT built to
   fuse a multiply and an add (arm64 builds: `fmadd` in
   `TAxis::GetBinLowEdge`) computes uniform bin edges that differ in the
@@ -532,7 +553,7 @@ Reading:
   reference to it (`Value::Ref`); null, said so, where a decoder of a
   hand-written streamer reads the key's object as another value.
 - The object of a key of a class the file does not describe (`MGTRun`,
-  `StIOEvent`, `CalibrationCoefficient`, …), or of a hand-written streamer
+  `CalibrationCoefficient`, …), or of a hand-written streamer
   rhizoid has no decoder for, was refused. Read as a `Value`, it is kept as
   its bytes (`Value::Opaque`), with a diagnostic, as a member of one is;
   `get_dyn` and typed models still refuse it, saying why.

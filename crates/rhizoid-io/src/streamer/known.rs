@@ -3,6 +3,8 @@
 //! or that files do not describe, each as its own source documents it, at
 //! the versions it documents.
 
+use std::sync::Arc;
+
 use crate::core::error::{Error, Result};
 
 use super::custom::{Decoders, ObjectReader};
@@ -24,7 +26,19 @@ pub(super) fn decoders() -> Decoders {
         .register_versions("RooRealVar", 1..=10, roo_real_var)
         .register_versions("RooAbsBinning", 1..=2, roo_abs_binning)
         .register_versions("RooRefArray", 1..=1, roo_ref_array)
-        .register_versions("RooWorkspace::CodeRepo", 1..=2, roo_code_repo);
+        .register_versions("RooWorkspace::CodeRepo", 1..=2, roo_code_repo)
+        .register_versions("StIOEvent", 1..=1, st_io_event)
+        .register_versions("StBranch", 1..=1, st_branch)
+        .register_versions("StTree", 1..=1, st_tree)
+        // ROOT 5's tables, as STAR writes them: `TTable::Streamer` writes
+        // `TTable`'s version, 3 or 4, whatever the class.
+        .register_versions("TTableDescriptor", 3..=4, ttable_descriptor)
+        .register_versions("TGenericTable", 3..=4, ttable)
+        .register_prefix_versions("St_", 3..=4, ttable)
+        .register_versions("TTableMap", 1..=1, ttable_map)
+        // Its streamer writes no version.
+        .register("nEXO::SmartRef", smart_ref)
+        .register("JM::SmartRef", smart_ref);
     // KM3NeT's classes are named with their namespace, and without it
     // (older files). Their streamers write no version.
     for (class, read) in [
@@ -415,4 +429,501 @@ fn jdaq_summary_frame(r: &mut ObjectReader<'_>) -> Result<Value> {
             .with_base(status)
             .with("rates", rates),
     ))
+}
+
+// ---- STAR -------------------------------------------------------------------
+//
+// As STAR's own source writes them: `star-bnl/star-sw` on GitHub, at
+// 1ef9aae.
+
+/// `StIOEvent::Streamer` (`StRoot/St_base/StTree.cxx`, `ClassDef(StIOEvent,1)`,
+/// linked `StIOEvent-`), which the file does not describe: a version
+/// (`WriteVersion`, without a byte count), its `TObject`, then `fObj`, the
+/// object it holds, behind a pointer.
+fn st_io_event(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let tobject = r.read_object("TObject")?;
+    let held = r.read_pointer()?;
+    r.finish(h)?;
+    Ok(object(
+        named(r, h.version).with_base(tobject).with("fObj", held),
+    ))
+}
+
+/// `StBranch` (`StRoot/St_base/StTree.h`, `ClassDef(StBranch,1)`, linked
+/// without `+`): rootcint's streamer of ROOT 5, which writes no
+/// description: a header; the `TDataSet`; `Int_t fNEvents`; `TString
+/// fFile`, `fOption`. Its other members are transient (`//!`).
+fn st_branch(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let o = st_branch_members(r, h.version)?;
+    r.finish(h)?;
+    Ok(object(o))
+}
+
+fn st_branch_members(r: &mut ObjectReader<'_>, version: i16) -> Result<DynObject> {
+    let data_set = r.read_object("TDataSet")?;
+    let mut o = DynObject::with_version("StBranch", version).with_base(data_set);
+    o.push_member("fNEvents", Value::I32(r.read_i32()?));
+    o.push_member("fFile", Value::String(r.read_string()?));
+    o.push_member("fOption", Value::String(r.read_string()?));
+    Ok(o)
+}
+
+/// `StTree` (`ClassDef(StTree,1)`), rootcint's streamer as `StBranch`'s: a
+/// header; the `StBranch`, with its own header; `TString fBaseName`. The
+/// branches are the items of its `TDataSet`'s list.
+fn st_tree(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let branch = r.read_header()?;
+    let base = st_branch_members(r, branch.version)?;
+    r.finish(branch)?;
+    let mut o = named(r, h.version).with_base(base);
+    o.push_member("fBaseName", Value::String(r.read_string()?));
+    r.finish(h)?;
+    Ok(object(o))
+}
+
+// ---- ROOT 5's tables ----------------------------------------------------------
+//
+// `TTable` and `TTableDescriptor` of `misc/table` (`root-project/root`, tag
+// `v5-34-38`; ROOT 6.10 removed the package), whose `Streamer`s STAR's
+// tables (`St_<struct>`, `ClassDefTable`) and `TGenericTable` use as they
+// are. ROOT reads them only with the experiment's library.
+
+/// The rows of a `TTableDescriptor`, `tableDescriptor_st` (`misc/table/inc/
+/// tableDescriptor.h`, without `NORESTRICTIONS`), 64 bytes: the descriptor
+/// of a descriptor's rows, which ROOT does not write but takes from its
+/// own dictionary.
+const DESCRIPTOR_ROW: &[(&str, Kind, Option<usize>)] = &[
+    ("fColumnName", Kind::Char, Some(32)),
+    ("fIndexArray", Kind::UInt, Some(3)),
+    ("fOffset", Kind::UInt, None),
+    ("fSize", Kind::UInt, None),
+    ("fTypeSize", Kind::UInt, None),
+    ("fDimensions", Kind::UInt, None),
+    ("fType", Kind::Int, None),
+];
+
+/// The bytes of a row of `tableDescriptor_st`, `rbytes` of a descriptor.
+const DESCRIPTOR_ROW_BYTES: i64 = 64;
+
+/// A column's type (`TTable::EColumnType`), as `TTable::Streamer` writes
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Float,
+    Int,
+    /// `long`, 8 bytes whatever the machine that wrote it (`tobuf`).
+    Long,
+    Short,
+    Double,
+    UInt,
+    ULong,
+    UChar,
+    Char,
+    /// A `TTableMap*`, behind a pointer.
+    Ptr,
+    Bool,
+    /// `kNAN`, `kUShort` or no type: `TTable::Streamer` writes nothing of
+    /// it.
+    Unwritten(i64),
+}
+
+impl Kind {
+    fn of(code: i64) -> Self {
+        match code {
+            1 => Self::Float,
+            2 => Self::Int,
+            3 => Self::Long,
+            4 => Self::Short,
+            5 => Self::Double,
+            6 => Self::UInt,
+            7 => Self::ULong,
+            9 => Self::UChar,
+            10 => Self::Char,
+            11 => Self::Ptr,
+            12 => Self::Bool,
+            other => Self::Unwritten(other),
+        }
+    }
+
+    /// What a type `TTable::Streamer` does not write is, for messages.
+    fn unwritten(code: i64) -> String {
+        match code {
+            0 => "kNAN".to_owned(),
+            8 => "unsigned short (kUShort)".to_owned(),
+            other => format!("an unknown type ({other})"),
+        }
+    }
+
+    /// The C++ type of its values, and the bytes each takes in the buffer.
+    fn scalar(self) -> Option<(&'static str, usize)> {
+        Some(match self {
+            Self::Float => ("float", 4),
+            Self::Int => ("int", 4),
+            Self::Long => ("long", 8),
+            Self::Short => ("short", 2),
+            Self::Double => ("double", 8),
+            Self::UInt => ("unsigned int", 4),
+            Self::ULong => ("unsigned long", 8),
+            Self::UChar => ("unsigned char", 1),
+            Self::Char => ("char", 1),
+            Self::Bool => ("bool", 1),
+            Self::Ptr | Self::Unwritten(_) => return None,
+        })
+    }
+}
+
+/// A column of a table's rows.
+#[derive(Debug)]
+struct Column {
+    name: Arc<str>,
+    kind: Kind,
+    /// The values of an array (`fSize / fTypeSize`, maybe none); `None`
+    /// for one value.
+    len: Option<usize>,
+}
+
+/// How a table's rows are written: the columns of its descriptor.
+#[derive(Debug)]
+struct Layout {
+    /// The C structure of a row (`g2t_event_st`): the descriptor's name.
+    row: Arc<str>,
+    columns: Vec<Column>,
+    /// The bytes of a row the rows must be written with: those of a
+    /// descriptor's own rows, which ROOT takes from its dictionary.
+    row_bytes: Option<i64>,
+}
+
+impl Layout {
+    /// The layout of a descriptor's own rows.
+    fn of_descriptors() -> Self {
+        Self {
+            row: Arc::from("tableDescriptor_st"),
+            columns: DESCRIPTOR_ROW
+                .iter()
+                .map(|&(name, kind, len)| Column {
+                    name: Arc::from(name),
+                    kind,
+                    len,
+                })
+                .collect(),
+            row_bytes: Some(DESCRIPTOR_ROW_BYTES),
+        }
+    }
+
+    /// The layout a descriptor read as a value describes: each of its
+    /// rows (`fTable`) a column.
+    fn of(descriptor: &DynObject) -> Result<Self> {
+        let row = descriptor
+            .get("fName")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::malformed("a TTableDescriptor without a name"))?;
+        let rows = descriptor
+            .get("fTable")
+            .and_then(Value::as_list)
+            .ok_or_else(|| Error::malformed("a TTableDescriptor without rows"))?;
+        let mut columns = Vec::with_capacity(rows.len());
+        let not_a_column = |i: usize, member: &str| {
+            Error::malformed(format!(
+                "row {i} of descriptor {row} is not a column of tableDescriptor_st: its \
+                 {member} is missing or of another type"
+            ))
+        };
+        for (i, r) in rows.iter().enumerate() {
+            let c = r.as_object().ok_or_else(|| not_a_column(i, "row"))?;
+            let field = |name: &str| {
+                c.get(name)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| not_a_column(i, name))
+            };
+            let name: Vec<u8> = match c.get("fColumnName").and_then(Value::as_array) {
+                Some(super::value::Scalars::I8(chars)) => chars
+                    .iter()
+                    .take_while(|&&b| b != 0)
+                    .map(|&b| u8::from_ne_bytes(b.to_ne_bytes()))
+                    .collect(),
+                _ => return Err(not_a_column(i, "fColumnName")),
+            };
+            let name = String::from_utf8_lossy(&name).into_owned();
+            let kind = Kind::of(field("fType")?);
+            let (size, type_size, dims) =
+                (field("fSize")?, field("fTypeSize")?, field("fDimensions")?);
+            // `fSize / sizeof(type)` values of an array, `sizeof` the
+            // writer's, its `fTypeSize`: a `long` of a 32-bit machine is 4
+            // bytes in memory and 8 in the buffer.
+            let len = if dims == 0 || matches!(kind, Kind::Ptr | Kind::Unwritten(_)) {
+                None
+            } else if type_size > 0 && size % type_size == 0 {
+                Some(usize::try_from(size / type_size).map_err(|_| {
+                    Error::malformed(format!(
+                        "column {name} of {row} says {size} bytes, more than this machine \
+                         can address"
+                    ))
+                })?)
+            } else {
+                return Err(Error::malformed(format!(
+                    "column {name} of {row}: {size} bytes are not a whole number of values \
+                     of {type_size} bytes"
+                )));
+            };
+            columns.push(Column {
+                name: Arc::from(name),
+                kind,
+                len,
+            });
+        }
+        Ok(Self {
+            row: Arc::from(row),
+            columns,
+            row_bytes: None,
+        })
+    }
+
+    /// The fewest bytes a row takes in the buffer (a pointer 4, a null
+    /// one); `None` past `usize`.
+    fn least_row_bytes(&self) -> Option<usize> {
+        self.columns.iter().try_fold(0_usize, |sum, c| {
+            let bytes = match c.kind.scalar() {
+                Some((_, size)) => size.checked_mul(c.len.unwrap_or(1))?,
+                None if c.kind == Kind::Ptr => 4,
+                None => 0,
+            };
+            sum.checked_add(bytes)
+        })
+    }
+}
+
+/// A `TTable` (an `St_<struct>` of STAR, a `TGenericTable`), as
+/// `TTable::Streamer` writes it: `TTable`'s version, without a byte count;
+/// the descriptor of its rows, a `TTableDescriptor` behind a pointer (at
+/// version 4; at version 3, the object itself); then the table.
+fn ttable(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let (descriptor, layout) = if h.version > 3 {
+        match r.read_pointer()? {
+            Value::Object(o) if o.class() == "TTableDescriptor" => {
+                let layout = Arc::new(Layout::of(&o)?);
+                if let Some(id) = o.id() {
+                    r.keep(id, layout.clone());
+                }
+                (Value::Object(o), layout)
+            }
+            Value::Ref(to) => {
+                let layout = r
+                    .kept(to.id())
+                    .and_then(|l| l.downcast::<Layout>().ok())
+                    .ok_or_else(|| {
+                        Error::malformed(format!(
+                            "the descriptor of the rows refers to an object of {}, not to a \
+                             table descriptor read before",
+                            to.class()
+                        ))
+                    })?;
+                (Value::Ref(to), layout)
+            }
+            Value::Opaque { class, .. } => {
+                return Err(Error::unsupported(format!(
+                    "the descriptor of the rows, of class {class}, could not be read (the \
+                     file's diagnostics say why)"
+                )));
+            }
+            other => {
+                return Err(Error::malformed(format!(
+                    "the descriptor of the rows is {}, not a TTableDescriptor",
+                    what(&other)
+                )));
+            }
+        }
+    } else {
+        let o = r.read_object("TTableDescriptor")?;
+        let layout = Arc::new(Layout::of(&o)?);
+        (Value::Object(Box::new(o)), layout)
+    };
+    let o = table(r, h.version, Some(descriptor), &layout)?;
+    r.finish(h)?;
+    Ok(object(o))
+}
+
+/// A `TTableDescriptor`: `TTable::Streamer` as a descriptor runs it,
+/// without a descriptor of its rows, which are `tableDescriptor_st`.
+fn ttable_descriptor(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let o = table(r, h.version, None, &Layout::of_descriptors())?;
+    r.finish(h)?;
+    Ok(object(o))
+}
+
+/// How a value read where an object was expected is named in messages.
+fn what(v: &Value) -> String {
+    match v {
+        Value::Null => "a null pointer".to_owned(),
+        Value::Object(o) => format!("an object of {}", o.class()),
+        other => format!("a {}", other.type_name()),
+    }
+}
+
+/// `TTable::StreamerTable` and the rows: the `TDataSet`; `Int_t fN`, the
+/// rows allocated; `Long_t fMaxIndex`, the rows filled (none if not
+/// positive, as ROOT reads them), and the bytes of a row in memory
+/// (`fSize`), each 8 bytes; then `fMaxIndex` rows, each column as its
+/// type: an array of its values back to back (`ReadFastArray`), or one
+/// value, or, of a `TTableMap*`, a pointer. The table's value holds
+/// `descriptor`, the descriptor read before, first.
+fn table(
+    r: &mut ObjectReader<'_>,
+    version: i16,
+    descriptor: Option<Value>,
+    layout: &Layout,
+) -> Result<DynObject> {
+    let data_set = r.read_object("TDataSet")?;
+    let allocated = r.read_i32()?;
+    let filled = r.read_i64()?;
+    let row_bytes = r.read_i64()?;
+    let n = if filled > 0 {
+        usize::try_from(filled).map_err(|_| {
+            Error::malformed(format!(
+                "the table says {filled} rows of {}, more than this machine can address",
+                layout.row
+            ))
+        })?
+    } else {
+        0
+    };
+    // The descriptor's rows are those of the reader's dictionary, as ROOT
+    // reads them: they must be those written.
+    if n > 0 && layout.row_bytes.is_some_and(|b| b != row_bytes) {
+        return Err(Error::unsupported(format!(
+            "a TTableDescriptor of rows of {row_bytes} bytes, where tableDescriptor_st has \
+             {DESCRIPTOR_ROW_BYTES} (ROOT built with NORESTRICTIONS writes its names and sizes \
+             otherwise)"
+        )));
+    }
+    let mut rows = Vec::new();
+    if n > 0 {
+        let least = layout.least_row_bytes().ok_or_else(|| {
+            Error::malformed(format!(
+                "a row of {} is larger than this machine can address",
+                layout.row
+            ))
+        })?;
+        if least == 0 {
+            return Err(Error::unsupported(format!(
+                "the {n} rows of {} have no column TTable::Streamer writes (it writes no \
+                 unsigned short), so they cannot be told apart",
+                layout.row
+            )));
+        }
+        if n.checked_mul(least).is_none_or(|b| b > r.remaining()) {
+            return Err(Error::malformed(format!(
+                "the table says {n} rows of {}, of at least {least} bytes each, but {} bytes \
+                 are left",
+                layout.row,
+                r.remaining()
+            )));
+        }
+        for c in &layout.columns {
+            if let Kind::Unwritten(code) = c.kind {
+                r.diagnostic(format!(
+                    "column {} of {} is of {}, which TTable::Streamer does not write: its rows \
+                     leave it out",
+                    c.name,
+                    layout.row,
+                    Kind::unwritten(code)
+                ));
+            }
+        }
+        // The rows' objects, counted before they are made: a row of one
+        // byte makes an object of many.
+        let members = layout
+            .columns
+            .len()
+            .saturating_mul(size_of::<(Arc<str>, Value)>());
+        let per_row = size_of::<Value>() + size_of::<DynObject>() + members;
+        r.spend(n.saturating_mul(per_row))?;
+        rows.reserve_exact(n);
+        for _ in 0..n {
+            rows.push(object(row(r, layout)?));
+        }
+    }
+    let mut o = named(r, version).with_base(data_set);
+    if let Some(descriptor) = descriptor {
+        o.push_member("descriptor", descriptor);
+    }
+    o.push_member("fN", Value::I32(allocated));
+    o.push_member("fMaxIndex", Value::I64(filled));
+    o.push_member("fSize", Value::I64(row_bytes));
+    o.push_member("fTable", Value::List(rows));
+    Ok(o)
+}
+
+/// A row of a table.
+fn row(r: &mut ObjectReader<'_>, layout: &Layout) -> Result<DynObject> {
+    let mut o = DynObject::with_version(layout.row.clone(), 0);
+    o.reserve_members(layout.columns.len());
+    for c in &layout.columns {
+        let v = match (c.kind.scalar(), c.len) {
+            (Some((type_name, _)), Some(len)) => r.read_array(type_name, len)?,
+            (Some((type_name, _)), None) => match r.read_array(type_name, 1)? {
+                Value::Array(a) => a.get(0).unwrap_or(Value::Null),
+                other => other,
+            },
+            (None, _) if c.kind == Kind::Ptr => r.read_pointer()?,
+            (None, _) => continue,
+        };
+        o.push_member(c.name.clone(), v);
+    }
+    Ok(o)
+}
+
+/// `TTableMap::Streamer` (`misc/table/src/TTableMap.cxx`,
+/// `ClassDef(TTableMap,1)`), a column's map of rows of another table: a
+/// version, without a byte count (nor the `TObject`); `fTable`, the table,
+/// behind a pointer; the rows, as `TArrayL::Streamer` writes them: `Int_t`
+/// n, then n `long`s of 8 bytes. `TTableMap` is also a `vector<long>`,
+/// which has no member name: rhizoid names those rows `rows`.
+fn ttable_map(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = r.read_header()?;
+    let table = r.read_pointer()?;
+    let n = r.read_i32()?;
+    let len = usize::try_from(n)
+        .ok()
+        .filter(|&k| k.saturating_mul(8) <= r.remaining())
+        .ok_or_else(|| {
+            Error::malformed(format!(
+                "a TTableMap says {n} rows of 8 bytes, but {} bytes are left",
+                r.remaining()
+            ))
+        })?;
+    let rows = r.read_array("long", len)?;
+    r.finish(h)?;
+    let mut o = named(r, h.version);
+    o.push_member("fTable", table);
+    o.push_member("rows", rows);
+    Ok(object(o))
+}
+
+// ---- nEXO and JUNO ------------------------------------------------------------
+//
+// `SmartRef`, of the SNiPER-based offline software of JUNO (namespace `JM`)
+// and of nEXO (namespace `nEXO`), whose own source is not public: as JUNO's
+// `SmartRef::Streamer` writes it (DataModel/EDMUtil/src/SmartRef.cc of
+// junosw J23.1.0-rc2, as copied to github.com/cyc0818/JUNO at ea1eb1d).
+// nEXO's objects in scikit-hep-testdata's `uproot-issue475.root` are so
+// written: 20 bytes each, as that streamer writes them, where the file's
+// description of the class, of version 2 as JUNO's `ClassDef`, says 18.
+
+/// `SmartRef::Streamer`: no version; its `TObject`; the index of the
+/// process ID of the object referred to (`UShort_t`, offset by the key's,
+/// as `TRef`'s is), `fPID`; `Long64_t m_entry`, the entry of that object.
+fn smart_ref(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let tobject = r.read_object("TObject")?;
+    let pid = r.read_u16()?.wrapping_add(r.pid_offset());
+    let entry = r.read_i64()?;
+    let mut o = named(r, 2).with_base(tobject);
+    // Its own members: `with` would set a referenced base's `fPID` instead.
+    o.push_member("fPID", Value::U16(pid));
+    o.push_member("m_entry", Value::I64(entry));
+    Ok(object(o))
 }

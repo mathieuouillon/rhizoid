@@ -2,10 +2,11 @@
 
 TTree and RNTuple files, about 48 MB, capped at 56 MB; in DIR/streamers, the
 files of classes with hand-written streamers that `tests/custom_streamers.rs`
-reads (KM3NeT, RooFit, TTime, TMatrixTSym; about 2 MB), which uproot does not
-read whole; and, in DIR/geometries, the geometries (`TGeoManager`) that
-`tests/geometry.rs` reads (nEXO's twice, EDepSim's; about 22 MB), whose trees
-hold classes the files do not describe.
+reads (KM3NeT, RooFit, TTime, TMatrixTSym, STAR's StIOEvent; about 2 MB),
+which uproot does not read whole; and, in DIR/geometries, the geometries
+(`TGeoManager`) that `tests/geometry.rs` reads (nEXO's twice, EDepSim's;
+about 22 MB), whose trees hold classes the files do not describe (nEXO's
+SmartRef, which `tests/custom_streamers.rs` reads).
 Usage: python fetch_corpus.py DIR [--all]
 With --all, every .root file it knows (some 225, about 330 MB), uncapped and
 all in DIR (no DIR/streamers, no DIR/geometries: the tests find them in DIR
@@ -136,6 +137,8 @@ for name in [
     "uproot-issue-861.root",
     "uproot-issue-350.root",
     "uproot-issue-1610.root",
+    # STAR's StIOEvent
+    "uproot-issue-418.root",
 ]:
     try:
         path = skhep_testdata.data_path(name, cache_dir=streamers)

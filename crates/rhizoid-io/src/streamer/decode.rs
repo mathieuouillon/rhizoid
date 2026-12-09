@@ -1,5 +1,6 @@
 //! The dynamic decoder: any class, interpreted from its description.
 
+use core::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -215,6 +216,10 @@ pub(crate) struct Decoder<'s> {
     /// Whether an object of one of two layouts of its class was read: it
     /// keeps the checksum of its layout, to be written with it.
     kept_layout: bool,
+    /// What decoders learned from objects read behind pointers, by id
+    /// ([`ObjectReader::keep`](super::custom::ObjectReader::keep)), for
+    /// the objects read after them that refer to them.
+    kept: HashMap<u32, Arc<dyn Any + Send + Sync>>,
 }
 
 /// What a pointer to the object ROOT maps first, at 1, refers to.
@@ -336,6 +341,7 @@ impl<'s> Decoder<'s> {
             failed: None,
             use_decoders: true,
             kept_layout: false,
+            kept: HashMap::new(),
         }
     }
 
@@ -392,6 +398,7 @@ impl<'s> Decoder<'s> {
     pub(crate) fn reset_map(&mut self) {
         self.classes = ClassMap::default();
         self.mapped.clear();
+        self.kept.clear();
         self.next_id = 1;
         self.own = Own::None;
     }
@@ -553,14 +560,17 @@ impl<'s> Decoder<'s> {
         if !self.use_decoders {
             return false;
         }
-        let entries = self.decoders.entries(class).iter();
+        let described = self.describes(class);
+        let entries = self.decoders.entries(class, described).iter();
         let mut version = None;
-        entries.chain(Decoders::builtin().entries(class)).any(|e| {
-            e.any_version()
-                || version
-                    .get_or_insert_with(|| read_header(&mut r.clone()).map(|h| h.version).ok())
-                    .is_some_and(|v| e.reads(v))
-        })
+        entries
+            .chain(Decoders::builtin().entries(class, described))
+            .any(|e| {
+                e.any_version()
+                    || version
+                        .get_or_insert_with(|| read_header(&mut r.clone()).map(|h| h.version).ok())
+                        .is_some_and(|v| e.reads(v))
+            })
     }
 
     /// An object of `class` at the start of `r` (ending at `end`, if
@@ -578,7 +588,11 @@ impl<'s> Decoder<'s> {
             return Ok(None);
         }
         let decoders = self.decoders;
-        let (mine, builtin) = (decoders.entries(class), Decoders::builtin().entries(class));
+        let described = self.describes(class);
+        let (mine, builtin) = (
+            decoders.entries(class, described),
+            Decoders::builtin().entries(class, described),
+        );
         if mine.is_empty() && builtin.is_empty() {
             return Ok(None);
         }
@@ -2389,6 +2403,18 @@ impl Nested for Decoder<'_> {
     fn note(&mut self, r: &RBuffer<'_>, message: String) {
         Decoder::note(self, r, message);
     }
+    fn pid_offset(&self) -> u16 {
+        self.pid_offset
+    }
+    fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()> {
+        Decoder::spend(self, r, bytes)
+    }
+    fn keep(&mut self, id: u32, what: Arc<dyn Any + Send + Sync>) {
+        self.kept.insert(id, what);
+    }
+    fn kept(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.kept.get(&id).cloned()
+    }
 }
 
 /// The start of a hand-written collection: its header, the object with its
@@ -3846,8 +3872,10 @@ mod tests {
             .insert(9, Mapped::Object(ObjectRef::new(1, "TNamed")));
         d.own = Own::Object(ObjectRef::new(0, "TList"));
         d.next_id = 5;
+        d.kept.insert(1, Arc::new(()));
         d.reset_map();
         assert!(d.mapped.is_empty());
+        assert!(d.kept.is_empty());
         assert_eq!(d.next_id, 1);
         let to = d.object_any(&mut RBuffer::new(&9_u32.to_be_bytes(), 0));
         assert_eq!(to.expect("null"), Value::Null);
