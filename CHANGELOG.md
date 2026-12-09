@@ -544,6 +544,17 @@ All notable changes, per release.
 
 Reading:
 
+- **A dcap vector read that dCache ends early is reported at once, with
+  the pool's words.** dCache sends its final answer where the bytes were
+  due when a range is past the end of its copy or its disk fails; the
+  client took that answer for data and waited for the rest until the
+  timeout. It now sees the answer, reads the ranges again one at a time,
+  and reports what the pool said, or a file that changed. A single read
+  that the pool ends early is reported with the pool's message when it
+  gives one (a disk error). A missing file, which dCache's door names with
+  code 2 and no errno, is `NotFound` (it was `Other`). Tested against
+  dCache 12.1.1 in a new CI job, `dcache`.
+
 - Of two keys of one name and cycle, `get` reads the first in the key
   list, as ROOT does; it read the last. A name without a cycle is still
   its highest cycle, wherever it is in the list.

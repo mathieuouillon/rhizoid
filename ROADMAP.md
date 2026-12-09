@@ -33,12 +33,12 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading: what is tested only against stand-ins
 
-3. **dcap against a real dCache.** It is tested, `gsidcap://` too,
-   against a mock door and pool written from libdcap's and dCache's
-   sources, not against dCache:
-   the local ROOT has no dCache support to compare with. A vector read
-   that comes back short ends in a timeout, where a real door may say
-   more. There is no async source and no fuzz target for it yet.
+3. **`gsidcap://` against a real dCache.** `dcap://` is read from dCache
+   12.1.1 in CI (the `dcache` job, `tests/dcache/`); `gsidcap://` is
+   tested only against a mock door written from libdcap's and dCache's
+   sources. The job would need a test authority, a host certificate for
+   the door, a proxy and gPlazma's X.509 mapping in the container. There
+   is no async dcap source and no fuzz target for it yet.
 4. **GSI against EOS and dCache.** It is tested against a mock server, an
    exchange recorded with XRootD 6.2.1, and by hand against an XRootD
    6.2.1 server (signed requests, delegation, a certificate and key:

@@ -15,7 +15,11 @@
 //!   command (`IOCMD_ACK`), sends the bytes as blocks with their length,
 //!   and ends with `IOCMD_FIN`.
 //! - Every answer is checked against the request: the command it answers,
-//!   each block's length against what is left to send, the total. Lines
+//!   each block's length against what is left to send, the total. dCache
+//!   ends a vector read early (a range past the end of its copy, a disk
+//!   error) by sending its `IOCMD_FIN` where bytes were due: a block shaped
+//!   as that answer has the ranges read again one at a time, whose answers
+//!   say where they end, so the pool's words come back, not a timeout. Lines
 //!   are at most 4096 bytes, replies at most 128 KiB, and a door that
 //!   answers with other lines than the one awaited is given 64 of them.
 //! - One request at a time on one connection: reads from many threads take

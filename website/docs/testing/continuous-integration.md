@@ -37,6 +37,12 @@ About three and a half minutes.
 | `survey` | every branch of real open-data files, over XRootD: no more refused or undecoded than `tools/real-files.txt` allows, and the same values as uproot |
 | `measure` | every key, branch and RNTuple field of every scikit-hep-testdata file, and the references of the first 100 entries of each tree with a table of references, each file in a process of its own (`examples/measure.rs`): nothing refused or undecoded beyond what `tools/measure-allow.tsv` lists, no panic, no crash |
 
+## Every week
+
+| Job | What |
+|---|---|
+| `dcache` (its own workflow) | dCache 12.1.1 in its official image, with PostgreSQL: the test files put in through WebDAV and read back over `dcap://` (`tests/dcache/`). Also by hand, and on pull requests that change the dcap client or this setup |
+
 ## Supply chain
 
 Dependabot proposes updates of the lock file and the actions, without major versions.

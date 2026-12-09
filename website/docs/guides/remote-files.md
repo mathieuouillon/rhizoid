@@ -308,8 +308,15 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
   without authentication, `root://` or `https://`, which dCache serves too.
   Kerberos needs a GSSAPI client, of which there is no maintained one in pure
   Rust; dCache has no door for `ssldcap://`.
+- A pool that ends a read early says why in its last answer, which is the error.
+  dCache ends a vector read early (a range past the end of its copy, a disk error)
+  with that answer where the bytes were due: the client sees it and reads the
+  ranges again one at a time, whose answers say where they end, so it reports
+  what the pool said, or a file that changed, at once rather than after the
+  timeout.
 - It is tested against a test server written from the protocol (`libdcap`, and
-  dCache's door and pool), not yet against a real dCache.
+  dCache's door and pool), and in CI against dCache 12.1.1 (an anonymous door:
+  `tests/dcache/`).
 
 ### With GSI (`gsidcap://`)
 

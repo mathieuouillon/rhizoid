@@ -5,8 +5,9 @@
 //! session, and what is refused (a client not welcome, missing files,
 //! hostile or broken answers, a file that changed, other dcap schemes).
 //!
-//! It is tested against this server, written from the protocol, and not
-//! yet against a real dCache.
+//! It is tested against this server, written from the protocol, and, in
+//! `served::dcache`, against a real dCache when `RHIZOID_DCAP_URL` names
+//! one (the CI job `dcache`, `tests/dcache/README.md`).
 
 #![cfg(all(
     any(feature = "dcap", feature = "http", feature = "xrootd"),
@@ -830,6 +831,16 @@ mod served {
             None
         }
 
+        /// The door (`host:port`) and directory of `RHIZOID_DCAP_URL`, as
+        /// the client's messages name them.
+        fn door_and_dir(base: &str) -> (String, String) {
+            let (door, dir) = base
+                .strip_prefix("dcap://")
+                .and_then(|rest| rest.split_once('/'))
+                .expect("RHIZOID_DCAP_URL is dcap://host:port/dir");
+            (door.to_owned(), dir.to_owned())
+        }
+
         fn options() -> DcapOptions {
             DcapOptions::default()
                 .backoff(Duration::from_millis(100))
@@ -881,13 +892,7 @@ mod served {
             let url = format!("{base}/missing.root");
             let e = DcapSource::with(&url, options()).expect_err("missing");
             assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
-            let door = base
-                .strip_prefix("dcap://")
-                .and_then(|rest| rest.split_once('/'))
-                .map(|(door, dir)| (door.to_owned(), dir.to_owned()));
-            let Some((door, dir)) = door else {
-                panic!("RHIZOID_DCAP_URL is not dcap://host:port/dir: {base}");
-            };
+            let (door, dir) = door_and_dir(&base);
             // dCache's words, code 2 and no errno.
             assert_eq!(
                 e.to_string(),
@@ -900,9 +905,11 @@ mod served {
 
         /// The pool's copy cut short while it is read (`RHIZOID_DCAP_SHRINK`
         /// does it): dCache ends a vector read where the copy ends and sends
-        /// its `IOCMD_FIN` where bytes were due. The client sees it, reads
-        /// again on a new session and finds the file changed, at once, not
-        /// after a timeout.
+        /// its `IOCMD_FIN` where bytes were due. The client sees it and reads
+        /// the ranges again one at a time on a new session, in the same
+        /// attempt (no retry is allowed here), where the door refuses the
+        /// copy, which the pool found broken when the first transfer ended:
+        /// the door's words, at once, not a timeout.
         #[test]
         fn copies_cut_short_are_found_at_once() {
             let Some(base) = base("copies_cut_short_are_found_at_once") else {
@@ -916,7 +923,7 @@ mod served {
                 return;
             };
             let url = format!("{base}/{SHRINK}");
-            let src = DcapSource::with(&url, options().retries(1)).expect("open");
+            let src = DcapSource::with(&url, options().retries(0)).expect("open");
             assert_eq!(src.len().expect("len"), SHRINK_LEN);
             src.read_ranges(&[at(0..10), at(200_000..200_100)])
                 .expect("before");
@@ -935,12 +942,13 @@ mod served {
                 "{e}, after {:?}",
                 started.elapsed()
             );
-            assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
+            let (door, dir) = door_and_dir(&base);
+            assert_eq!(e.kind(), ErrorKind::Other, "{e}");
             assert_eq!(
                 e.to_string(),
                 format!(
-                    "{url} changed on the server while it was read ({SHRUNK_LEN} bytes, was \
-                     {SHRINK_LEN})"
+                    "the dcap door {door} cannot open /{dir}/{SHRINK}: Failed to read the file, \
+                     because file is Broken. (error 10004)"
                 )
             );
         }
