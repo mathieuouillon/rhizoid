@@ -842,6 +842,14 @@ pub(crate) mod gsi {
             conn.read_tls(&mut token.as_slice()).ok()?;
             let processed = conn.process_new_packets();
             if processed.is_err() && b.now(Fault::GsiSilentRefusal) {
+                // dCache closes with the client's next token unread, as the
+                // TLS 1.3 client sends it without waiting: a reset. Waits
+                // for it, so that the close is always one.
+                if lines.buffer().is_empty() {
+                    let inner = lines.get_ref();
+                    let _ = inner.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let _ = inner.peek(&mut [0]);
+                }
                 return None;
             }
             // An alert to the client, or the next flight.
