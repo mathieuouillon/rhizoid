@@ -104,6 +104,14 @@ pub fn gsi_answer(data: &[u8]) {
     crate::io::xrootd_gsi::fuzz_answer(data);
 }
 
+/// The dcap client's reading of what a door and a pool send: the door's
+/// lines (and GSI token lines, with `dcap-gsi`), the pool's replies and
+/// blocks. The first two bytes say how many of the rest are the door's.
+#[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
+pub fn dcap_replies(data: &[u8]) {
+    crate::io::dcap::fuzz_replies(data);
+}
+
 /// The Zstandard encoder: the first byte picks the level, and the rest
 /// is compressed and read back.
 pub fn zstd_levels(data: &[u8]) {

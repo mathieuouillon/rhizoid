@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::objects::{Axis, Hist1, Hist2, StringObject};
 use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, Value, WriteOptions};
 
+#[path = "support/corpus.rs"]
+mod corpus;
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -341,7 +344,7 @@ fn field<'a>(dump: &'a HashMap<(String, String), String>, key: &str, f: &str) ->
 
 #[test]
 fn uproot_cross_check_objects() {
-    let Ok(python) = std::env::var("RHIZOID_ORACLE_PYTHON") else {
+    let Some(python) = corpus::oracle_python() else {
         return;
     };
 
@@ -552,14 +555,12 @@ fn damaged_objects_of_keys_are_not_kept() {
 }
 
 /// A class scikit-hep-testdata's `uproot-issue-861.root` (in
-/// `RHIZOID_CORPUS`, else skipped) does not describe,
+/// `RHIZOID_CORPUS`, else skipped, unless `RHIZOID_CORPUS_REQUIRED` is set) does not
+/// describe,
 /// `CalibrationCoefficient`, is kept as its bytes.
 #[test]
 fn keys_of_undescribed_classes_in_a_real_file_are_kept() {
-    let Some(path) = std::env::var_os("RHIZOID_CORPUS")
-        .map(|d| Path::new(&d).join("uproot-issue-861.root"))
-        .filter(|p| p.exists())
-    else {
+    let Some(path) = corpus::file("uproot-issue-861.root", &[]) else {
         return;
     };
     let file = File::open(path).expect("open");
