@@ -1,0 +1,186 @@
+# Mutation testing (cargo-mutants, .cargo/mutants.toml): the library lines
+# a change touched are mutated, and a mutant no test catches fails the run.
+# What is mutated depends on why it runs:
+#
+# - a pull request: the lines it changes, in four parts;
+# - every night: the lines changed on main since the last scheduled run
+#   that passed, but no more than a week of them, in four parts;
+# - every week, and by hand: the lines changed since the last release (or
+#   since the commit or tag given), in eight parts, some hours each.
+#
+# A scheduled run that fails opens or updates an issue, "mutants failed
+# (nightly)" or "mutants failed (weekly)"; one of the same schedule that
+# passes closes it.
+name: mutants
+
+on:
+  pull_request:
+    paths:
+      - "crates/*/src/**"
+      - .cargo/mutants.toml
+      - .github/workflows/mutants.yml
+  schedule:
+    - cron: "41 1 * * *" # nightly
+    - cron: "11 3 * * 6" # weekly, on Saturdays
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Mutate the lines changed since this commit or tag (the last release if empty)
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # What to mutate: the diff, the number of parts, and their time.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The last scheduled run that passed.
+      actions: read
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      shards: ${{ steps.plan.outputs.shards }}
+      minutes: ${{ steps.plan.outputs.minutes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          BASE_REF: ${{ github.base_ref }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          latest=$(git tag --list 'v*' --sort=-version:refname | head -1)
+          if [ "$EVENT" = pull_request ]; then
+            base=$(git merge-base HEAD "origin/$BASE_REF")
+            why="the pull request"; shards=4; minutes=120
+          elif [ "$EVENT" = schedule ] && [ "$SCHEDULE" = "41 1 * * *" ]; then
+            green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?branch=main&event=schedule&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty')
+            week=$(git rev-list -1 --before='7 days ago' HEAD)
+            if [ -n "$green" ] && git merge-base --is-ancestor "$green" HEAD &&
+              { [ -z "$week" ] || ! git merge-base --is-ancestor "$green" "$week"; }; then
+              base=$green; why="the last run that passed"
+            else
+              base=${week:-$latest}; why="a week ago"
+            fi
+            shards=4; minutes=180
+          else
+            base=${SINCE:-$latest}; why="${SINCE:-the last release}"; shards=8; minutes=330
+          fi
+          if [ -z "$base" ]; then echo "nothing to compare with"; base=HEAD; fi
+          echo "Mutating the lines changed since $why ($base)" | tee -a "$GITHUB_STEP_SUMMARY"
+          git diff "$base"...HEAD -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
+          if [ -s changed.diff ]; then changed=true; else changed=false; echo "no library code changed" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          {
+            echo "changed=$changed"
+            echo "shards=$(seq -s, 0 $((shards - 1)) | sed 's/.*/[&]/')"
+            echo "minutes=$minutes"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: changed-diff
+          path: changed.diff
+          retention-days: 7
+
+  mutants:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    name: mutants ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.minutes) }}
+    env:
+      RUSTFLAGS: -D warnings
+      # Each mutant builds a copy of the workspace: without debug
+      # information, two of them fit the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      # Two copies of the workspace, with all features, fill the runner's
+      # disk; what it has installed that the job does not use makes room.
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: changed-diff
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-mutants@27.1.0
+      # The files of classes with hand-written streamers (about 2 MB), so
+      # that the paths only they reach are tested too.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Fetch the corpus of hand-written streamers
+        run: |
+          python -m pip install "$(grep '^scikit-hep-testdata==' tests/cross/requirements.txt)"
+          python - <<'PY'
+          import os, skhep_testdata
+          os.makedirs("corpus/streamers", exist_ok=True)
+          for name in ["uproot-issue407.root", "uproot-issue433-splitlevel2.root",
+                       "uproot-issue49.root", "uproot-issue-861.root",
+                       "uproot-issue-350.root", "uproot-issue-1610.root"]:
+              skhep_testdata.data_path(name, cache_dir="corpus/streamers")
+          PY
+      - name: Mutate the lines changed
+        env:
+          RHIZOID_CORPUS: ${{ github.workspace }}/corpus
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          # A mutant of a limit can make a test allocate, or write, without
+          # end: with 6 GiB of memory a process, and files of 4 GiB, the test
+          # fails (the mutant is caught) instead of the runner, which lost
+          # three shards so.
+          ulimit -v $((6 * 1024 * 1024))
+          ulimit -f $((4 * 1024 * 1024))
+          # All features: .cargo/mutants.toml says so.
+          cargo mutants --workspace --in-diff changed.diff --jobs 2 --no-shuffle --shard "$SHARD/$SHARDS"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out
+
+  report:
+    needs: [plan, mutants]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/report-failures
+        with:
+          title: mutants failed (${{ github.event.schedule == '41 1 * * *' && 'nightly' || 'weekly' }})
+          failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          dry-run: ${{ github.event_name != 'schedule' }}

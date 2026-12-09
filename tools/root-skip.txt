@@ -1,0 +1,33 @@
+# Fixtures of crates/rhizoid-io/tests/data that ROOT cannot read without
+# the classes' dictionaries, which it does not have when it opens them
+# alone, or that use a format feature the older versions refuse:
+# tools/root-smoke.sh does not open them, and tests/coverage.rs does not
+# compare with ROOT's reading of them. One file name a line; `before
+# 6.42` limits a line to the ROOT versions before that one (the newer ones
+# read the file). The tests of each file check what rhizoid reads of it
+# against ROOT's reading with the dictionaries.
+
+# ROOT cannot emulate a std::bitset.
+root_members.root
+# The classes of an RNTuple.
+root_ntuple_types.root
+root_record_members.root
+# The classes of collections that ROOT wrote with their dictionaries.
+root_member_wise.root
+root_member_wise_arrays.root
+root_odd_objects.root
+# Classes with hand-written streamers: root_empty.root's Hand, and those of
+# root_custom_streamers.root.
+root_empty.root
+root_custom_streamers.root
+# ROOT reads it, then crashes deleting its emulated objects, which point to
+# themselves (tests/geometry.rs checks what rhizoid reads of it).
+root_holders.root
+# ROOT reads the second layout wrongly, and at times crashes
+# (tests/layouts.rs compares with ROOT's reading through each layout's
+# dictionary).
+root_layouts.root
+# Pointers to, and maps of, classes: they crash ROOT before 6.42.
+root_unread.root before 6.42
+# An RNTuple with a format feature flag that ROOT before 6.42 refuses.
+root_ntuple_flagged.root before 6.42

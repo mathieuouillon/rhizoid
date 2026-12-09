@@ -1,0 +1,60 @@
+# Keeps one open issue per scheduled workflow (or per schedule of one) while
+# it fails: opens it (titled "<workflow> failed", or the title given) when a
+# run fails or is cancelled, adds a comment for each failing run after that,
+# and closes it when a run passes.
+# Each comment lists the jobs that failed, were cancelled or timed out, with
+# the run's link. The job that uses it needs `issues: write` and
+# `actions: read`.
+name: Report failures
+description: One open issue per failing scheduled workflow, closed when it passes
+inputs:
+  title:
+    description: The issue's title (default "<workflow> failed")
+    default: ""
+  failed:
+    description: Whether a job the run needs failed or was cancelled ("true" or "false")
+    required: true
+  dry-run:
+    description: Print what would be done to the issue, and do nothing ("true" or "false")
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Open, update or close the issue
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        FAILED: ${{ inputs.failed }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        TITLE: ${{ inputs.title || format('{0} failed', github.workflow) }}
+        RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        title=$TITLE
+        open=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+          --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+        jobs=$(gh run view "$GITHUB_RUN_ID" --json jobs \
+          --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "- \(.name): \(.conclusion)"')
+        body=$(printf 'Run %s (%s, commit %s):\n\n%s\n' "$RUN" "$(date -u +%Y-%m-%d)" "$GITHUB_SHA" "${jobs:-"- (no job listed: see the run)"}")
+        say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+        if [ "$FAILED" = true ]; then
+          if [ -n "$open" ]; then action="comment on issue #$open"; else action="open an issue \"$title\""; fi
+        elif [ -n "$open" ]; then
+          action="close issue #$open"
+        else
+          say "Passed, and no issue \"$title\" is open: nothing to do."
+          exit 0
+        fi
+        if [ "$DRY_RUN" = true ]; then
+          say "Dry run: would $action, with:"
+          printf '\n```\n%s\n```\n' "$body" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        if [ "$FAILED" != true ]; then
+          gh issue close "$open" --comment "Passed again: $RUN"
+        elif [ -n "$open" ]; then
+          gh issue comment "$open" --body "$body"
+        else
+          gh issue create --title "$title" --body "$body"
+        fi
+        say "Did: $action."

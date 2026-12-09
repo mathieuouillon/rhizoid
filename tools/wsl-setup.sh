@@ -16,6 +16,8 @@ NODE_VERSION=v26.13.1
 WASM_BINDGEN_VERSION=0.2.130   # must match wasm-bindgen in Cargo.lock
 MSRV=1.92
 TOOLS=/opt/rhizoid-tools
+# The repository this script is in: its tests/cross/requirements.txt.
+REPO=$(cd "$(dirname "$0")/.." && pwd)
 
 mkdir -p "$TOOLS"
 export DEBIAN_FRONTEND=noninteractive
@@ -66,7 +68,7 @@ if [ ! -x "$TOOLS/venv/bin/python" ]; then
     python3 -m venv "$TOOLS/venv"
 fi
 "$TOOLS/venv/bin/pip" install -q --upgrade pip
-"$TOOLS/venv/bin/pip" install -q uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash scikit-hep-testdata
+"$TOOLS/venv/bin/pip" install -q -r "$REPO/tests/cross/requirements.txt"
 
 step "ROOT $ROOT_VERSION"
 if [ ! -x "$TOOLS/root/bin/root" ]; then

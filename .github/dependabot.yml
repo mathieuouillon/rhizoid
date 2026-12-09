@@ -36,13 +36,30 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+  # The workflows and the composite actions (.github/actions). Third-party
+  # actions are pinned to a commit, with its version in a comment: both are
+  # updated. dtolnay/rust-toolchain is pinned to a commit of its master
+  # branch (the toolchain is its `toolchain` input), which has no versions:
+  # move it by hand.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: monthly
     groups:
       actions:
         patterns: ["*"]
     ignore:
-      # Its version is the Rust toolchain's: 1.92 is the minimum supported.
       - dependency-name: dtolnay/rust-toolchain
+  # The Python of the cross-checks, pinned in tests/cross/requirements*.txt.
+  - package-ecosystem: pip
+    directory: /tests/cross
+    schedule:
+      interval: monthly
+    groups:
+      python:
+        patterns: ["*"]
+    ignore:
+      # tools/measure-allow.tsv is made from one version: move both by hand.
+      - dependency-name: scikit-hep-testdata
