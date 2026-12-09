@@ -248,8 +248,9 @@ jobs:
   # Against ROOT: ROOT reads what we write, we read what ROOT writes, and
   # ROOT's objects survive a rewrite; then ROOT opens every fixture. The
   # tests run under nextest, every test in a process of its own and four at
-  # a time, in release: the slowest test (compact's of other writers' files,
-  # six minutes in debug) takes about as long as the others.
+  # a time, in release (measured: 4 minutes of tests, 7 in debug). The
+  # floor is tests/compact.rs's files_of_other_writers_compact, about four
+  # minutes of ROOT's own work.
   root:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
