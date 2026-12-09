@@ -277,6 +277,7 @@ jobs:
         run: |
           # Every test that asks ROOT, but those of the corpus and the servers.
           tests=$(grep -l RHIZOID_ROOT crates/rhizoid-io/tests/*.rs | grep -v -e coverage.rs -e xrootd.rs)
+          # shellcheck disable=SC2046 # one argument a word
           RHIZOID_ROOT=root cargo nextest run --no-fail-fast -p rhizoid-io \
             $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
       - name: ROOT opens every fixture

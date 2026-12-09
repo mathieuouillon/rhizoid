@@ -104,6 +104,7 @@ jobs:
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
           # --nocapture: the notes of what a version could not check (6.30
           # has no FFT handler for convolutions) show on every run.
+          # shellcheck disable=SC2086 # one argument a word
           RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests -- --nocapture
       - name: ROOT opens every fixture
         # Even if a test failed.
@@ -224,12 +225,13 @@ jobs:
               mkdir -p seeds && cp crates/rhizoid-io/tests/data/*.root crates/rhizoid-io/tests/data/fuzz/* seeds/
               seeds=seeds ;;
           esac
-          echo "corpus: $(ls fuzz/corpus/${{ matrix.target }} | wc -l) inputs"
+          echo "corpus: $(find fuzz/corpus/${{ matrix.target }} -type f | wc -l) inputs"
           len="-max_len=262144"
           # Twelve edits of five bytes, after two that choose what is edited.
           if [ "${{ matrix.target }}" = edited_files ]; then len="-max_len=62 -len_control=0"; fi
           # This cargo-fuzz is built for musl, and builds for its own target
           # unless told: the runner's glibc, where the sanitizers work.
+          # shellcheck disable=SC2086 # $seeds and $len: none, or words
           cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} $seeds -- \
             -max_total_time=300 -timeout=10 -rss_limit_mb=2048 $len
       - name: Minimize the corpus
