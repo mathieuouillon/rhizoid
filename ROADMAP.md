@@ -55,51 +55,18 @@ second way to do something. What rhizoid supports today is in
 
 ## Writing: what ROOT writes and rhizoid does not
 
-6. **`TF1`s that a formula alone does not make.** `Function1::new`
-   writes a function from a formula of x and named or numbered
-   parameters. Refused today, saying what to write instead: ROOT's
-   shortcuts that add parameters (`gaus`, `expo`, `polN`, …), `NSUM` and
-   `CONV`, ranges of parameters, linear parts and lambdas. Functions
-   defined in C++ code are only written back, never built; nor is a
-   function of sampled points only, which ROOT would draw and evaluate
-   from its saved values.
-7. **RNTuple attribute sets from scratch.** `merge`, `compact` and
+6. **RNTuple attribute sets from scratch.** `merge`, `compact` and
    `copy_from` carry them, but none can be written new: ROOT 6.42 marks
    its API for them a prototype. `merge` also refuses sets of one name
    with other fields, which `hadd` merges into one set of all their
    fields; that needs every column of the set written again.
-8. **`merge` and `compact` of what they still refuse:** a tree with a
-   branch of references (`fBranchRef`), a branch with fewer entries than
-   its tree, and an RNTuple with an extended schema. The command line
-   cannot set `ReadOptions::other_files` either, so from a shell only
-   the files a tree names next to its own are read (of baskets and of
-   friends).
-9. **Objects of a tree branch whose class the file describes once.**
-   They read, but cannot be written back ("no description is known");
-   objects of a class with two layouts can.
-10. **Class versions for records with collections of `std::atomic`,
-    `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
-    a member that is an array, vector, set, map, pair or tuple of these,
-    or an optional value or pointer of one of them or of an enum
-    (`Vec<Owned<T>>`, `[AtomicI32; 3]`, `Option<Owned<T>>`, `Owned<E>`),
-    is written in RNTuples with no class version or checksum: rhizoid has
-    no ROOT name for these types yet.
-
-## Writing: safety
-
-11. **Refuse a base added or removed between class versions.** ROOT
-    6.42, without the class's dictionary, reads one of two versions
-    empty or wrong when one derives from a base and the other does not,
-    even when no member clashes (`Hit` v1 `{fId, fE}` beside v2 deriving
-    from `TObject` reads v1 as `0 0`). rhizoid refuses only the layouts
-    where a base's members clash with the class's own.
 
 ## Dependencies
 
-12. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
-    aws-lc-rs, which is C and assembly; so the command line is built
-    without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
-    log in by GSI. A pure-Rust crypto provider for rustls would let it.
+7. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+   aws-lc-rs, which is C and assembly; so the command line is built
+   without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
+   log in by GSI. A pure-Rust crypto provider for rustls would let it.
 
 ## Not planned
 
@@ -107,3 +74,16 @@ second way to do something. What rhizoid supports today is in
 - RNTuples of ROOT's experimental releases (format 0.x).
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.
+- Class versions for records with members ROOT 6.42 makes no dictionary
+  for: a collection of `std::atomic`s, or of items holding a
+  `std::unique_ptr` other than as the item itself
+  (`Vec<Option<Owned<T>>>`, `Vec<(i32, Owned<T>)>`), and an array
+  holding a `std::unique_ptr` (ROOT makes one for an array of vectors of
+  them, `std::vector<std::unique_ptr<T>> fM[2]`, but hashes it without
+  the deleter). No C++ class of these has a version for ROOT to
+  check, so their RNTuple fields have none.
+- Building a `TF1` defined in C++ code: ROOT needs the code to evaluate
+  it, and a file holds only its parameters and saved values. Read, it is
+  written back; `Function1::sampled` writes values alone.
+- Building an `NSUM` `TF1`: ROOT stores the integral of each term over the
+  range, which only evaluating the terms gives.

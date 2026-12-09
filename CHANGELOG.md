@@ -117,8 +117,36 @@ All notable changes, per release.
     places in 32 bits) merge and compact, and keep their layout.
 
   ROOT reads every merged and compacted fixture with the values it reads
-  in the originals. Still refused: a tree with a `TBranchRef`, a branch
-  with fewer entries than its tree, an `RNTuple` with an extended schema.
+  in the originals.
+- **`merge` and `compact` take what they refused**, as `hadd` writes it:
+  - a tree with a table of references (`TBranchRef`): the table's baskets
+    are copied as the others; each tree brings its file's processes
+    (`TProcessID`s), written again as `ProcessID0`, `ProcessID1`, … after
+    those before, and a basket's long key says how many those were (its
+    pid offset; a short key has no room for it, and no reader uses it in a
+    basket). A tree with a table after one without is refused: `hadd`
+    writes a table that ROOT finds for no entry; so is one after a tree
+    whose table is short, a tree without one coming before;
+  - a branch with fewer entries than its tree (filled alone): they stay
+    the tree's first. Merged before a file that adds entries, it is
+    refused, saying why: `hadd` merges it so that ROOT reads values past
+    its last basket;
+  - an `RNTuple` whose schema was extended: the first file's extension is
+    kept, and each file's entries before its fields were added read as
+    zeros and empty, files that added them at other entries included.
+    (`hadd` writes zeros for those, as many as entries for an array of
+    several values, which ROOT 6.42 then aborts on.)
+- **`rhizoid --other-files DIR_OR_URL`**, on every command, once for each
+  place: the directories and URL prefixes that the files a tree names
+  (of baskets and of friends) may be read from, as `OtherFiles` allows
+  them; `compact` and `merge` read those baskets so. An XRootD prefix
+  takes the grid's credentials from the environment; a `file:` URL is
+  refused, saying to give the directory as a path. An error about a file
+  not allowed says the flag to use.
+- **`compact` takes a tree with a table of references, and branches with
+  fewer entries than their tree**; still refused: a tree with a table
+  whose baskets are in another file that has processes (ROOT finds those
+  the references name there, and they are not copied).
 - **Files on an XRootD server are updated in place**:
   `XrootdSink::update(url)`, or `UpdateOptions::update_xrootd(url,
   xrootd_options)`. The file is opened for update (`kXR_open_updt`), read and
@@ -139,15 +167,27 @@ All notable changes, per release.
   xmax)` then `SetParameters` make, which ROOT compiles when it reads it
   (checked against ROOT 6.42: `Eval`, parameters and names as built).
   Parameters are `[0]`, `[1]`, … or `[name]`, their values in ROOT's order
-  (`par_names`). rhizoid does not evaluate it. Refused, saying why: an empty
-  expression, values not one per parameter, `xmin` not below `xmax`, a
-  variable other than x, ROOT's shortcuts that add parameters (`gaus`,
-  `polN`, …: write them out), ranges of parameters, linear parts, lambda
-  expressions and numbered parameters with a leading zero, among others.
-  New on every `Function1`: `set_parameters`, `set_par_errors`,
-  `par_limits` and `set_par_limits`, `npx` and `set_npx`, `saved` and
-  `set_saved` (values saved from the function, given by the caller), `set_fit`, `set_title`; a function read is written back with
-  them.
+  (`par_names`). rhizoid does not evaluate it. ROOT's shortcuts (`gaus`,
+  `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`,
+  normalized, numbered, `xgaus`, `gaus[x]`) are expanded and named as ROOT
+  6.42 expands them, byte for byte; so are powers (`x^2` is stored
+  `TMath::Sq(x)`), linear parts (`x ++ sin(x)`, with ROOT's linear-fit
+  parts) and convolutions (`CONV(f,g)`, a `TF1Convolution`). Refused,
+  saying why: an empty expression, values not one per parameter, `xmin` not
+  below `xmax`, a variable other than x, a shortcut ROOT would expand into
+  something else or misname (`polar`, `pol1+pol10`, `gaus(2)` alone), `NSUM`
+  (its terms' integrals need evaluating them), ranges of parameters, linear
+  parts with parameters or powers, lambda expressions and numbered
+  parameters with a leading zero, among others. New on every `Function1`:
+  `set_parameters`, `set_par_errors`, `par_limits` and `set_par_limits`,
+  `npx` and `set_npx`, `saved` and `set_saved` (values saved from the
+  function, given by the caller), `set_fit`, `set_title`; a function read is
+  written back with them.
+- **A `TF1` of sampled points**: `Function1::sampled(name, values, xmin,
+  xmax)` writes a function of values at evenly spaced points alone, as ROOT
+  writes a function defined in C++ code, which ROOT draws and evaluates by
+  interpolating them (checked against ROOT 6.42's `Eval`). Functions
+  defined in C++ code are not built: ROOT needs their code.
 - **`merge`, `compact` and `copy_from` carry `RNTuple` attribute sets**
   (format 1.0.1, experimental in ROOT 6.42), where they refused them.
   `compact` and `copy_from` copy them as they are. `merge` makes one set of
@@ -305,6 +345,9 @@ All notable changes, per release.
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
   bounded, transient failures retried on a new session. Tested against a
   test server written from the protocol, not yet against a real dCache.
+  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
+  and `dcache://` are refused, each saying what to use instead. The
+  command line reads `dcap://` too.
   `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
   `dcache://` are refused, each saying what to use instead: Kerberos needs
   a GSSAPI client, of which there is no maintained one in pure Rust, and
@@ -323,6 +366,15 @@ All notable changes, per release.
 
 ### Changed
 
+- **The refusals of a base written as members, and the reverse, say how
+  ROOT reads such files right**: with the dictionary of the layout with the
+  base (with that of the other, ROOT loses the base's members).
+- The docs say what ROOT 6.42 misreads without a class's dictionary: an
+  older version whose members lie elsewhere in the newest (a member or a
+  base added, removed or changed before them), ROOT's own files included,
+  as `TStreamerInfo::BuildOld` reads it at the places of its own layout.
+  rhizoid writes those as ROOT does; with either version's dictionary ROOT
+  reads them right.
 - **Rust 1.92 is needed** (1.89 before), for structured-zstd.
 - **A commit that fails says how far it went.** Its error ends with what
   the file then holds: not committed (it reads as it was), not known (it
@@ -536,6 +588,31 @@ Reading:
 
 Writing:
 
+- **Records with `std::atomic`, `std::bitset`, `std::optional`,
+  `std::unique_ptr` or `std::variant` members name their class's version
+  and checksum in RNTuples**, as records of other classes did: such a field
+  had version 0 and no checksum, and the file no description of the class.
+  So do records with collections, arrays, pairs and tuples of these, and
+  optional values and pointers of them (`Vec<Owned<T>>`, `[AtomicI32; 3]`,
+  `Option<Owned<T>>`, `Owned<E>` of an enum). Both are now those ROOT 6.42
+  makes from the class's dictionary (`tests/cross/root_record_members.C`,
+  `root_record_checksums.C`): a collection of `std::unique_ptr`s is stored
+  as one of pointers (`vector<Inner*>`) and hashed by its type. ROOT reads
+  them with it as its own, without a warning. ROOT 6.42 itself refuses a
+  field of a class with a `std::optional` member, and aborts on one with a
+  map of `std::unique_ptr`s. What ROOT makes no dictionary for still has no
+  class version: a collection of `std::atomic`s (one behind a pointer or in
+  an optional value has one), or of items holding a
+  `std::unique_ptr` other than as the item itself
+  (`Vec<Option<Owned<T>>>`), and an array holding a `std::unique_ptr`;
+  nor does an array of arrays of these.
+- **Objects read from a tree are written back with their file's
+  descriptions**, as objects read from keys are: `put` of one, of a class
+  the file describes once, failed with "no description of class Track is
+  known, so it cannot be written". Whole, split, in collections
+  (`TBranchSTL` too) and in other objects, written back, they read in ROOT
+  6.42, with their classes' dictionary, as in the tree
+  (`tests/cross/root_layouts.C`).
 - **Records with `std::atomic`, `std::bitset`, `std::optional` or
   `std::unique_ptr` members name their class's version and checksum in
   RNTuples**, as records of other classes did: such a field had version 0

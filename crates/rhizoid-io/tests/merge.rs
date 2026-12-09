@@ -269,17 +269,11 @@ fn what_others_wrote_is_merged() {
         "root_in_memory.root",
         "root_odd_layout.root",
         "root_ntuple_chunked.root",
+        "root_tree_references.root",
+        "root_ntuple_extended.root",
     ] {
         assert!(!refused.iter().any(|r| r.contains(name)), "{refused:?}");
     }
-    let references = data.join("root_tree_references.root");
-    let references = references.display();
-    assert!(
-        refused.contains(&format!(
-            "{references}: a tree with a branch of references (in key `t`, in file `{references}`)"
-        )),
-        "{refused:?}"
-    );
 }
 
 #[test]
@@ -826,5 +820,432 @@ fn in_32_bits(o: &DynObject, tables: &mut usize) {
         }
         *tables += 1;
         in_32_bits(branch, tables);
+    }
+}
+
+/// The fixtures of `tests/cross/root_branch_ref.C`, `root_short_branch.C`
+/// and `root_ntuple_extended.C`.
+fn data(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name)
+}
+
+/// What ROOT finds, of each entry of tree `t` of the file at `path`, by
+/// following the reference `to_named` alone (`TBranchRef::Notify` reads the
+/// branch the table names): the name of the object, or `-`. Entries last
+/// first, so that no object read before is found instead.
+fn root_follows(dir: &Dir, path: &Path) -> Option<Vec<String>> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let script = dir.path("follow.C");
+    std::fs::write(
+        &script,
+        r#"void follow(const char *path) {
+   TFile *f = TFile::Open(path);
+   TTree *t = (TTree *)f->Get("t");
+   TRef *to = 0;
+   t->SetBranchAddress("to_named", &to);
+   for (Long64_t e = t->GetEntries() - 1; e >= 0; --e) {
+      t->GetBranch("to_named")->GetEntry(e);
+      TObject *o = to->GetObject();
+      printf("LINE %lld %s\n", e, o ? o->GetName() : "-");
+   }
+}
+"#,
+    )
+    .expect("script");
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut lines: Vec<(u64, String)> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("LINE "))
+        .filter_map(|l| {
+            let (e, name) = l.split_once(' ')?;
+            Some((e.parse().ok()?, name.to_owned()))
+        })
+        .collect();
+    lines.sort();
+    Some(lines.into_iter().map(|(_, name)| name).collect())
+}
+
+/// The names `root_branch_ref.C` gives the objects of tag `tag`, of `n`
+/// entries.
+fn named(tag: u32, n: u32) -> Vec<String> {
+    (0..n).map(|e| format!("named {tag}:{e}")).collect()
+}
+
+/// A tree with a table of references (`TBranchRef`) merges as `hadd` merges
+/// it: the table's baskets with the others, and the processes of each file
+/// (`TProcessID`s) after those of the files before. ROOT follows every
+/// reference of the merged tree, of a file's baskets in another file too.
+/// A tree without a table after one with merges; not the other way round.
+#[test]
+fn trees_with_tables_of_references_merge() {
+    let dir = Dir::new("table");
+    let (one, other, elsewhere) = (
+        data("root_branch_ref.root"),
+        data("root_branch_ref_other.root"),
+        data("root_branch_ref_elsewhere.root"),
+    );
+    // Of two processes: each file's is written, numbered after those of
+    // the files before.
+    let to = dir.path("refs.root");
+    rhizoid_io::merge([&one, &other], &to).expect("merge");
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    assert_eq!(file.tree("t").expect("tree").len(), 6);
+    let keys: Vec<String> = file
+        .keys()
+        .map(|k| format!("{} {} {}", k.class_name(), k.name(), k.title()))
+        .collect();
+    let title = |path: &Path| {
+        let file = File::open(path).expect("open");
+        let key = file
+            .keys()
+            .find(|k| k.name() == "ProcessID0")
+            .expect("process");
+        key.title().to_owned()
+    };
+    let (a, b) = (title(&one), title(&other));
+    assert_ne!(a, b);
+    assert_eq!(
+        keys,
+        [
+            format!("TProcessID ProcessID0 {a}"),
+            format!("TProcessID ProcessID1 {b}"),
+            "TTree t ".to_owned()
+        ]
+    );
+    let mut want = named(1, 3);
+    want.extend(named(4, 3));
+    if let Some(found) = root_follows(&dir, &to) {
+        assert_eq!(found, want);
+    }
+
+    // Of a file whose baskets are in another, and whose table's basket is
+    // in the tree's object, twice.
+    let to = dir.path("twice.root");
+    rhizoid_io::merge([&elsewhere, &elsewhere], &to).expect("merge");
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let tree = file.tree("t").expect("tree");
+    let es = tree.column::<i32>("e").expect("e").read(..).expect("e");
+    assert_eq!(es, (0..400).chain(0..400).collect::<Vec<_>>());
+    // Each tree brings its file's process, as ROOT's `hadd` writes it:
+    // again, of the same file.
+    let keys: Vec<String> = file
+        .keys()
+        .map(|k| format!("{} {}", k.class_name(), k.name()))
+        .collect();
+    assert_eq!(
+        keys,
+        ["TProcessID ProcessID0", "TProcessID ProcessID1", "TTree t"]
+    );
+    let mut want = named(2, 400);
+    want.extend(named(2, 400));
+    if let Some(found) = root_follows(&dir, &to) {
+        assert_eq!(found, want);
+    }
+
+    // Compacted, the tree holds the baskets it kept in another file, and
+    // ROOT follows its references.
+    let to = dir.path("compacted.root");
+    rhizoid_io::compact(&elsewhere, &to).expect("compact");
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    // It reads with no other file allowed, its process kept.
+    let es = file
+        .tree("t")
+        .expect("tree")
+        .column::<i32>("e")
+        .expect("e")
+        .read(..);
+    assert_eq!(es.expect("e"), (0..400).collect::<Vec<_>>());
+    assert!(file.keys().any(|k| k.class_name() == "TProcessID"));
+    if let Some(found) = root_follows(&dir, &to) {
+        assert_eq!(found, named(2, 400));
+    }
+}
+
+/// A tree without a table of references may follow trees with one; one
+/// with a table may not follow one without.
+#[test]
+fn trees_without_tables_follow_those_with() {
+    let dir = Dir::new("table_none");
+    let (one, other, none) = (
+        data("root_branch_ref.root"),
+        data("root_branch_ref_other.root"),
+        data("root_branch_ref_none.root"),
+    );
+    // Without a table after: those references, as in their file, name no
+    // branch.
+    let to = dir.path("then_none.root");
+    rhizoid_io::merge([&one, &none], &to).expect("merge");
+    let mut want = named(1, 3);
+    want.extend(["-"; 3].map(str::to_owned));
+    if let Some(found) = root_follows(&dir, &to) {
+        assert_eq!(found, want);
+    }
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    assert_eq!(file.tree("t").expect("tree").len(), 6);
+    // More without one: the table, short, takes no entries from them.
+    let to = dir.path("then_nones.root");
+    rhizoid_io::merge([&one, &none, &none], &to).expect("merge");
+    want.extend(["-"; 3].map(str::to_owned));
+    if let Some(found) = root_follows(&dir, &to) {
+        assert_eq!(found, want);
+    }
+    // One with a table after: ROOT would look its references up in the
+    // table's basket of the files before.
+    let e =
+        rhizoid_io::merge([&one, &none, &other], dir.path("then_one.root")).expect_err("refused");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "the tree's table of references (`TBranchRef`) holds 3 entries of the 6 in the \
+             files before, some of whose trees have none, and this file's tree has one: ROOT \
+             would look up the references of this file's entries from the table's basket \
+             that starts before them (ROOT's `hadd` merges them so). Merge the files whose \
+             trees have no table last (in key `t`, in file `{}`)",
+            other.display()
+        )
+    );
+    let e = rhizoid_io::merge([&none, &one], dir.path("none_first.root")).expect_err("refused");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "the tree has a table of references (`TBranchRef`, made by `TTree::BranchRef`) \
+             here and none in the files before: ROOT's `hadd` starts the table at this \
+             file's first entry, and ROOT then finds it for no entry, of this file or of \
+             the others. Merge the files whose trees have one first (in key `t`, in file `{}`)",
+            one.display()
+        )
+    );
+}
+
+/// What ROOT reads of branch `b` of tree `t`, entry by entry: its value,
+/// or `-` where it has none.
+fn root_reads_b(path: &Path) -> Option<Vec<String>> {
+    let out = root(
+        path,
+        "TTree *t = f.Get<TTree>(\"t\"); int b = 0; t->SetBranchAddress(\"b\", &b); \
+         for (Long64_t e = 0; e < t->GetEntries(); ++e) { \
+           if (t->GetBranch(\"b\")->GetEntry(e) > 0) printf(\"LINE %d\\n\", b); \
+           else printf(\"LINE -\\n\"); }",
+    )?;
+    Some(
+        out.lines()
+            .filter_map(|l| l.strip_prefix("LINE "))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// A branch with fewer entries than its tree (filled alone) is compacted,
+/// and merged when no file after it adds entries, as `hadd` writes it: its
+/// entries are the tree's first, the others have none. Merged before
+/// another file, `hadd` would make ROOT read values past its last basket's:
+/// that is refused, saying so.
+#[test]
+fn branches_with_fewer_entries_merge_last() {
+    let dir = Dir::new("short");
+    let (short, full) = (
+        data("root_short_branch.root"),
+        data("root_short_branch_full.root"),
+    );
+    let b_of = |first: i32, n: i32| (0..n).map(move |e| (-(first + e)).to_string());
+    let none = |n: usize| std::iter::repeat_n("-".to_owned(), n);
+
+    // Compacted: the baskets it keeps in another file are copied in.
+    let to = dir.path("compacted.root");
+    rhizoid_io::compact(&short, &to).expect("compact");
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let tree = file.tree("t").expect("tree");
+    assert_eq!(tree.len(), 400);
+    let b = tree.column::<i32>("b").expect("b").read(..300).expect("b");
+    assert_eq!(b, (0..300).map(|e| -(100 + e)).collect::<Vec<_>>());
+    let want: Vec<String> = b_of(100, 300).chain(none(100)).collect();
+    if let Some(found) = root_reads_b(&to) {
+        assert_eq!(found, want);
+    }
+
+    // Last: merged.
+    let to = dir.path("last.root");
+    rhizoid_io::merge([&full, &short], &to).expect("merge");
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let tree = file.tree("t").expect("tree");
+    assert_eq!(tree.len(), 403);
+    let a = tree.column::<i32>("a").expect("a").read(..).expect("a");
+    let want_a: Vec<i32> = (900..903).chain(100..500).collect();
+    assert_eq!(a, want_a);
+    let b = tree.column::<i32>("b").expect("b").read(..303).expect("b");
+    let want_b: Vec<i32> = (900..903).chain(100..400).map(|v| -v).collect();
+    assert_eq!(b, want_b);
+    let want: Vec<String> = b_of(900, 3)
+        .chain(b_of(100, 300))
+        .chain(none(100))
+        .collect();
+    if let Some(found) = root_reads_b(&to) {
+        assert_eq!(found, want);
+    }
+
+    // Before another: refused.
+    for (second, name) in [(&full, "full"), (&short, "short")] {
+        let e = rhizoid_io::merge([&short, second], dir.path(&format!("{name}.root")))
+            .expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "branch `b` has 300 entries of the tree's 400 in the files before, and this \
+                 file adds more: ROOT reads an entry from the basket that starts before it, \
+                 so entries 300 to 399 would read values past that basket's end (ROOT's \
+                 `hadd` merges them so). Give the file whose branch is short last (in key \
+                 `t`, in file `{}`)",
+                second.display()
+            )
+        );
+    }
+}
+
+/// What ROOT reads of the fields of `root_ntuple_extended.C`, entry by
+/// entry, as `x:late/size of late_v/late_a`.
+fn root_reads_extended(dir: &Dir, path: &Path) -> Option<Vec<String>> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let script = dir.path("extended.C");
+    std::fs::write(
+        &script,
+        r#"#include <ROOT/RNTupleReader.hxx>
+#include <array>
+#include <vector>
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
+namespace RNT = ROOT::Experimental;
+#else
+namespace RNT = ROOT;
+#endif
+void extended(const char *path) {
+   auto r = RNT::RNTupleReader::Open("nt", path);
+   auto x = r->GetView<int>("x");
+   auto late = r->GetView<int>("late");
+   auto v = r->GetView<std::vector<float>>("late_v");
+   auto a = r->GetView<std::array<int, 2>>("late_a");
+   for (auto i : r->GetEntryRange()) {
+      float sum = 0;
+      for (float f : v(i)) sum += f;
+      printf("LINE %d:%d/%d/%g/%d,%d\n", x(i), late(i), (int)v(i).size(), sum, a(i)[0], a(i)[1]);
+   }
+}
+"#,
+    )
+    .expect("script");
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Some(
+        stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("LINE "))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The entries of `root_ntuple_extended.C`, its fields added at `start`.
+fn extended(start: i32) -> Vec<String> {
+    (0..8)
+        .map(|i| {
+            let late = i >= start;
+            let (n, late_x) = if late { (i, 10 * i + 1) } else { (0, 0) };
+            let a = if late { i } else { 0 };
+            format!("{i}:{late_x}/{n}/{}/{a},{}", n * n, -a)
+        })
+        .collect()
+}
+
+/// `RNTuple`s whose schema was extended (fields added after the first
+/// entries) merge, those of files that added them at other entries too:
+/// the merged one has the first's extension, and the entries of each file
+/// before its fields were added read as zeros and empty, in rhizoid and in
+/// ROOT. (`hadd` writes zeros for them itself, as many as the entries for
+/// an array of several values too, which ROOT 6.42 then cannot read.)
+#[test]
+fn rntuples_with_extended_schemas_merge() {
+    let dir = Dir::new("extended");
+    let (late, early) = (
+        data("root_ntuple_extended.root"),
+        data("root_ntuple_extended_early.root"),
+    );
+    for (files, starts) in [
+        ([&late, &early], [6, 2]),
+        ([&early, &late], [2, 6]),
+        ([&late, &late], [6, 6]),
+    ] {
+        let to = dir.path("merged.root");
+        rhizoid_io::merge(files, &to).expect("merge");
+        let mut want = extended(starts[0]);
+        want.extend(extended(starts[1]));
+        let file = File::open(&to).expect("open");
+        assert!(file.check().expect("check").is_ok());
+        let nt = file.rntuple("nt").expect("rntuple");
+        assert_eq!(nt.len(), 16);
+        let late = nt
+            .column::<i32>("late")
+            .expect("late")
+            .read(..)
+            .expect("late");
+        let want_late: Vec<i32> = starts
+            .iter()
+            .flat_map(|&s| (0..8).map(move |i| if i >= s { 10 * i + 1 } else { 0 }))
+            .collect();
+        assert_eq!(late, want_late, "{starts:?}");
+        // Each field reads as in its file.
+        for field in ["x", "late", "late_v", "late_a"] {
+            let all = nt.read(field, ..).expect(field);
+            for (k, from) in files.iter().enumerate() {
+                let alone = File::open(from)
+                    .expect("open")
+                    .rntuple("nt")
+                    .expect("rntuple");
+                let one = alone.read(field, ..).expect(field);
+                for i in 0..8 {
+                    assert_eq!(
+                        format!("{:?}", all.get(8 * k + i)),
+                        format!("{:?}", one.get(i)),
+                        "{starts:?} {field} {k} {i}"
+                    );
+                }
+            }
+        }
+        if let Some(found) = root_reads_extended(&dir, &to) {
+            assert_eq!(found, want, "{starts:?}");
+        }
+    }
+    // Fields added before the first entry, and so in the extension with no
+    // entry before them, are not those added after.
+    let first = data("root_ntuple_extended_first.root");
+    for files in [[&first, &late], [&late, &first]] {
+        let e = rhizoid_io::merge(files, dir.path("refused.root")).expect_err("schemas");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the fields or columns of the RNTuple are not those in the files before \
+                 (a field added after the first entry, in the schema's extension, is not one \
+                 there from the start): merge files of one schema (in key `nt`, in file `{}`)",
+                files[1].display()
+            )
+        );
     }
 }

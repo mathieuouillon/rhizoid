@@ -19,7 +19,7 @@ use crate::ntuple::format;
 use crate::streamer::{self, Decoder, DynObject, Scalar, Scalars, Value};
 use crate::tree::basket::Basket;
 use crate::tree::stored::{
-    StoredBasket, basket_tables, check_entries, int, ints, items, stored_baskets, text, whole,
+    StoredBasket, basket_tables, check_not_more, int, ints, items, stored_baskets, text, whole,
 };
 use crate::tree::{BasketRef, Loc, basket_refs};
 use rhizoid_source::FileOffset;
@@ -117,10 +117,11 @@ impl CompactOptions {
 /// [`create`](crate::create), and of opening a file that a branch keeps
 /// its baskets in ([`OtherFiles`](crate::OtherFiles)); `Unsupported`
 /// for an `RNTuple` whose attribute sets cannot be read, for a file that
-/// was not closed, and for a tree that keeps baskets in another file and
-/// has a branch of references or a branch with fewer entries than its
-/// tree; `Malformed` for a tree that names a basket where its file has
-/// none; `LimitExceeded` for a record with a short key, or a basket a tree
+/// was not closed, for a branch with more entries than its tree or with
+/// entries in no basket, and for a tree with a table of references
+/// (`TBranchRef`) that keeps baskets in another file with processes
+/// (`TProcessID`s); `Malformed` for a
+/// tree that names a basket where its file has none; `LimitExceeded` for a record with a short key, or a basket a tree
 /// of ROOT 3's layout names in 32 bits, that would move past 2 GiB. On an
 /// error `to` is as it was.
 pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
@@ -167,6 +168,10 @@ pub(super) struct Mover {
     /// The files that branches of its trees keep their baskets in, by the
     /// name the branches give, opened as `file`'s options allow.
     beside: HashMap<String, Mover>,
+    /// What is added to the numbers of the processes (`TProcessID`s) that
+    /// references in the records copied name, in their keys: those of the
+    /// files merged before, as `hadd` counts them (`TKey::fPidOffset`).
+    pub(super) pid_offset: u16,
 }
 
 /// Puts `bytes` at `at` in `buffer`.
@@ -197,6 +202,7 @@ impl Mover {
             entered: HashSet::new(),
             max_key: 0,
             beside: HashMap::new(),
+            pid_offset: 0,
         })
     }
 
@@ -305,7 +311,7 @@ impl Mover {
             return Ok((to + within, None));
         }
         let stored = self.file.stored_record(FileOffset::new(start), nbytes)?;
-        let key = out.copy_record(dir, stored, cycle)?;
+        let key = out.copy_record(dir, stored, cycle, self.pid_offset)?;
         let to = key.seek_key.get();
         self.moved.insert(start, to);
         Ok((to + within, Some(key)))
@@ -353,16 +359,7 @@ impl Mover {
             &mut RBuffer::new(&object, u32::from(key.key_len)),
             &key.class_name,
         )?;
-        // Compressed as it was, whatever the file's own setting is.
-        let compression = if key.is_compressed() {
-            let stored = self.file.stored_record(key.seek_key, key.nbytes)?;
-            stored
-                .get(usize::from(key.key_len)..)
-                .and_then(compress::setting_of)
-                .unwrap_or_else(|| out.compression_setting_value())
-        } else {
-            Compression::NONE
-        };
+        let compression = self.compression_of(key, out)?;
         if names_another_file(&mut read)? {
             let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
             let entries = tree_entries(&tree)?;
@@ -421,6 +418,23 @@ impl Mover {
         out.copy_object(at, &moved_key, &object, compression)
     }
 
+    /// How the object of `key` is compressed, to write it again so,
+    /// whatever `out`'s own setting is.
+    pub(super) fn compression_of(
+        &self,
+        key: &KeyHeader,
+        out: &WritableFile,
+    ) -> Result<Compression> {
+        if !key.is_compressed() {
+            return Ok(Compression::NONE);
+        }
+        let stored = self.file.stored_record(key.seek_key, key.nbytes)?;
+        Ok(stored
+            .get(usize::from(key.key_len)..)
+            .and_then(compress::setting_of)
+            .unwrap_or_else(|| out.compression_setting_value()))
+    }
+
     /// Copies the baskets on disk of `plans` into directory `at`: those of
     /// this file in one sweep, then those of each other file. Returns
     /// where each went, by the file it was in (`None` for this one).
@@ -463,7 +477,9 @@ impl Mover {
         let mut moved = vec![(None, self.records(out, at, &here)?)];
         for (name, branch, seeks) in there {
             let in_branch = |e: Error| e.with_context(Context::Column(branch.to_owned()));
+            let pid_offset = self.pid_offset;
             let other = self.beside(name).map_err(in_branch)?;
+            other.pid_offset = pid_offset;
             if let Some(seek) = seeks.iter().find(|&&seek| !other.is_record(seek)) {
                 return Err(Error::malformed(format!(
                     "a tree with a basket at {seek} of `{name}`, where that file has no record"
@@ -490,9 +506,6 @@ impl Mover {
         tree: &mut DynObject,
         entries: i64,
     ) -> Result<()> {
-        if tree.get("fBranchRef").is_some_and(|b| !b.is_null()) {
-            return Err(Error::unsupported("a tree with a branch of references"));
-        }
         let all = u64::try_from(entries)
             .map_err(|_| Error::malformed(format!("a tree of {entries} entries")))?;
         let mut plans = Vec::new();
@@ -500,6 +513,32 @@ impl Mover {
             plans.push(Plan::of(branch, entries, all)?);
             Ok(())
         })?;
+        // ROOT finds the processes a basket's references name in the file
+        // the basket is read from; those of another file are not copied.
+        if tree.get("fBranchRef").is_some_and(|v| !v.is_null()) {
+            for plan in &plans {
+                let Plan::Listed {
+                    name,
+                    file: Some(file),
+                    ..
+                } = plan
+                else {
+                    continue;
+                };
+                let in_branch = |e: Error| e.with_context(Context::Column(name.to_owned()));
+                let other = self.beside(file).map_err(in_branch)?;
+                let root = other.file.root();
+                if root.raw_keys().iter().any(|k| k.class_name == "TProcessID") {
+                    return Err(Error::unsupported(format!(
+                        "a tree with a table of references (`TBranchRef`) whose branch \
+                         `{name}` keeps baskets in `{file}`, which has processes \
+                         (`TProcessID`s): ROOT finds those that the baskets' references name \
+                         in that file, and they are not copied. Read the tree with ROOT and \
+                         write it again in one file"
+                    )));
+                }
+            }
+        }
         let moved = self.copy_planned(out, at, &plans)?;
         let moved_in = |file: Option<&str>, seek: u64| {
             moved
@@ -551,7 +590,7 @@ impl Mover {
             let list = lists
                 .next()
                 .ok_or_else(|| Error::malformed("a branch that was not read"))?;
-            list.rewrite(branch, entries)
+            list.rewrite(branch)
         })?;
         add_bytes(tree, added);
         Ok(())
@@ -882,7 +921,7 @@ impl Plan {
         let kept = items(branch, "fBaskets").iter().any(|b| !b.is_null());
         if file.is_empty() && !kept {
             let baskets = stored_baskets(branch)?;
-            check_entries(branch, !baskets.is_empty(), entries)?;
+            check_not_more(branch, !baskets.is_empty(), entries)?;
             let seeks = baskets.iter().map(|b| {
                 u64::try_from(b.seek).map_err(|_| {
                     Error::malformed(format!("branch `{name}` has a basket at {}", b.seek))
@@ -892,14 +931,16 @@ impl Plan {
         }
         let in_branch = |e: Error| e.with_context(Context::Column(name.to_owned()));
         let refs = basket_refs(branch, all).map_err(in_branch)?;
-        check_entries(branch, !refs.is_empty(), entries)?;
+        check_not_more(branch, !refs.is_empty(), entries)?;
         // Of a branch whose entries are not all in baskets, the rest
         // would be lost.
+        let own = int(branch, "fEntries");
         if let Some(last) = refs.last()
-            && last.entries.end != all
+            && i64::try_from(last.entries.end).ok() != Some(own)
         {
             return Err(Error::unsupported(format!(
-                "branch `{name}` has baskets for {} entries of the tree's {entries}",
+                "branch `{name}` has baskets for {} of its {own} entries: the others are in \
+                 no basket, and would be lost. Read the tree with ROOT and write it again",
                 last.entries.end
             )));
         }
@@ -925,9 +966,10 @@ enum Listing {
 }
 
 impl Listing {
-    /// Rewrites the branch, of a tree of `entries`, to list its baskets
-    /// so: in this file, none kept in the tree's object.
-    fn rewrite(self, branch: &mut DynObject, entries: i64) -> Result<()> {
+    /// Rewrites the branch to list its baskets so: in this file, none kept
+    /// in the tree's object. Where the next basket would start is where its
+    /// own entries end, which may be before its tree's.
+    fn rewrite(self, branch: &mut DynObject) -> Result<()> {
         match self {
             Self::Places(to) => {
                 let mut table = ints(branch, BASKET_SEEKS);
@@ -940,7 +982,8 @@ impl Listing {
             }
             Self::Listed(baskets, added) => {
                 let n = baskets.len();
-                let (bytes, starts, seeks) = basket_tables(&baskets, (n > 0).then_some(entries));
+                let end = int(branch, "fEntries");
+                let (bytes, starts, seeks) = basket_tables(&baskets, (n > 0).then_some(end));
                 let number = |n: usize| {
                     i32::try_from(n).map_err(|_| Error::limit_exceeded("too many baskets"))
                 };
@@ -1263,24 +1306,33 @@ mod tests {
         );
     }
 
-    /// A branch whose baskets in another file hold fewer entries than its
-    /// tree is refused: the rest would be lost.
+    /// A branch in another file whose baskets hold fewer entries than it
+    /// has is refused: the rest would be lost. One with fewer entries than
+    /// its tree is copied; one with more is refused.
     #[test]
-    fn branches_of_fewer_entries_elsewhere_are_refused() {
-        let mut branch = DynObject::new("TBranch");
-        branch
-            .set("fName", "x")
-            .set("fFileName", "other.root")
-            .set("fEntries", 5_i64)
-            .set("fWriteBasket", 1_i32)
-            .set("fBasketBytes", Value::Array(Scalars::I32(vec![10, 0])))
-            .set("fBasketEntry", Value::Array(Scalars::I64(vec![0, 3])))
-            .set("fBasketSeek", Value::Array(Scalars::I64(vec![100, 0])));
-        let e = Plan::of(&branch, 5, 5).map(drop).expect_err("fewer");
+    fn branches_of_entries_in_no_basket_are_refused() {
+        let elsewhere = |entries: i64| {
+            let mut branch = DynObject::new("TBranch");
+            branch
+                .set("fName", "x")
+                .set("fFileName", "other.root")
+                .set("fEntries", entries)
+                .set("fWriteBasket", 1_i32)
+                .set("fBasketBytes", Value::Array(Scalars::I32(vec![10, 0])))
+                .set("fBasketEntry", Value::Array(Scalars::I64(vec![0, 3])))
+                .set("fBasketSeek", Value::Array(Scalars::I64(vec![100, 0])));
+            branch
+        };
+        Plan::of(&elsewhere(3), 5, 5).expect("short");
+        let e = Plan::of(&elsewhere(7), 5, 5).map(drop).expect_err("more");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(e.to_string(), "branch `x` has 7 entries of the tree's 5");
+        let e = Plan::of(&elsewhere(5), 5, 5).map(drop).expect_err("fewer");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),
-            "branch `x` has baskets for 3 entries of the tree's 5"
+            "branch `x` has baskets for 3 of its 5 entries: the others are in no basket, \
+             and would be lost. Read the tree with ROOT and write it again"
         );
     }
 }
