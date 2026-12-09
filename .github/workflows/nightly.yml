@@ -177,8 +177,11 @@ jobs:
           - write_nested
           - edited_files
           - gsi_answer
+          - dcap_replies
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Five minutes of fuzzing, after a build with TLS (dcap-gsi pulls in
+    # rustls and graviola) and before the corpus is minimized.
+    timeout-minutes: 45
     name: fuzz ${{ matrix.target }}
     permissions:
       contents: read

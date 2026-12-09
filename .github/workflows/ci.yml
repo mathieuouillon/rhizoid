@@ -175,7 +175,7 @@ jobs:
   # compile-time switch of fuzz builds only); the fuzz targets still build.
   fuzz-regressions:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -188,7 +188,7 @@ jobs:
             .
             fuzz
       - name: Replay the fuzz findings
-        run: cargo test -p rhizoid-io --features async,xrootd,xrootd-gsi,_fuzz --test fuzz_regressions
+        run: cargo test -p rhizoid-io --features async,xrootd,xrootd-gsi,dcap,dcap-gsi,_fuzz --test fuzz_regressions
         env:
           RUSTFLAGS: -D warnings --cfg fuzzing
       - name: The fuzz targets compile

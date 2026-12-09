@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # Fuzzing
 
-19 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
+20 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
 Every night, each runs for five minutes, starting from the corpus the nights before grew
 on `main` (minimized, and kept as an artifact of the run for 90 days). The findings of
 every target are replayed on every push.
