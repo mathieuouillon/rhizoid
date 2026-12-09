@@ -10,6 +10,8 @@
 #                                it: <hash>.0, .signing_policy, .namespaces
 #                                and an empty revocation list <hash>.r0, by
 #                                OpenSSL's hash and the one before 1.0
+#     vomsdir/                   empty: no VO is trusted (the xrootd door
+#                                does not start without it)
 #   proxy.pem            RFC 3820 proxy of "rhizoid user", whom gPlazma maps
 #   untrusted-proxy.pem  the same name's, from an authority dCache does
 #                        not trust
@@ -22,7 +24,7 @@ mkdir "$out"
 cd "$out"
 w=$(mktemp -d)
 trap 'rm -rf "$w"' EXIT
-mkdir -p grid-security/certificates
+mkdir -p grid-security/certificates grid-security/vomsdir
 org="/C=CH/O=rhizoid dcache"
 
 # An authority: $1 its file stem, $2 its name.
