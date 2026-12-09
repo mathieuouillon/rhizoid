@@ -770,7 +770,10 @@ fn serve(
                         frame(sid, OK, &[])
                     }
                     Ok(Err(answer)) => frame(sid, AUTHMORE, &answer),
-                    Err(e) => error(sid, 3030, &e),
+                    Err(e) => {
+                        let code = lock(&b.gsi).as_ref().map_or(3030, |g| g.refusal_code());
+                        error(sid, code, &e)
+                    }
                 }
             }
             3000 if &params[12..] != b"unix" => error(sid, 3030, "no such protocol"),

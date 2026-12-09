@@ -1108,6 +1108,26 @@ fn auth(
         if reply.status == proto::AUTHMORE {
             return Ok(AuthAnswer::More(reply.body));
         }
+        // An error that a new attempt would not mend refuses the login,
+        // whatever its code: XRootD's server says `kXR_AuthFailed`,
+        // dCache's the GSI's own (`kGSErrError`, 10026).
+        if reply.status == proto::ERROR {
+            let e = proto::parse_error(&reply.body);
+            if !e.transient() {
+                return Err(Failure::Fatal(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} login to {}: the server refused it (XRootD error {}: {}); check \
+                         that the proxy or certificate is valid (voms-proxy-info), and that \
+                         the server trusts its authority and knows its subject",
+                        name.to_uppercase(),
+                        url.endpoint(),
+                        e.code,
+                        e.message
+                    ),
+                )));
+            }
+        }
         match proto::classify(reply.status, reply.body, url) {
             Outcome::Done(_) => return Ok(AuthAnswer::Done),
             Outcome::Wait(d) => std::thread::sleep(d),

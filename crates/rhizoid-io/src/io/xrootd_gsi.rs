@@ -141,8 +141,13 @@ const OPTIONS_SIGN_REQUEST: i32 = 4;
 const VERSION_CERT_KEY: i32 = 10_600;
 /// The only cipher used for the session key.
 const CIPHER_NAME: &str = "aes-128-cbc";
-/// The only digest.
-const DIGEST_NAME: &str = "sha256";
+/// The digests the client names, as XRootD's client does: the first of
+/// the server's list that it knows (`ClientDoInit`), here SHA-256 or
+/// SHA-1 (dCache's GSI lists `sha1:md5`). Nothing is computed with it:
+/// XRootD uses the session's digest only in `Sign` and `Verify`, which the
+/// login and signed requests (`XrdSecProtect`, SHA-256 always) do not
+/// call; it is named because the server expects a choice.
+const DIGESTS: [&str; 2] = ["sha256", "sha1"];
 /// The context of a random tag's digest (`kXRSrtagCtx`,
 /// XrdSecgsiRtag.hh:61).
 const RTAG_CONTEXT: &[u8] = b"XRD-GSI-RTAG-v1";
@@ -826,14 +831,22 @@ impl Handshake {
                 "the server's GSI ciphers are {ciphers:?}; only {CIPHER_NAME} is supported"
             )));
         }
-        if let Some(digests) = global.get(MD_ALG) {
-            let digests = String::from_utf8_lossy(digests);
-            if !digests.split(':').any(|d| d == DIGEST_NAME) {
-                return Err(unsupported(format!(
-                    "the server's GSI digests are {digests:?}; only {DIGEST_NAME} is supported"
-                )));
+        // Without a list, XRootD's client takes SHA-256.
+        let digest = match global.get(MD_ALG) {
+            None => DIGESTS[0],
+            Some(digests) => {
+                let digests = String::from_utf8_lossy(digests);
+                digests
+                    .split(':')
+                    .find_map(|d| DIGESTS.into_iter().find(|&ours| ours == d))
+                    .ok_or_else(|| {
+                        unsupported(format!(
+                            "the server's GSI digests are {digests:?}; only {} are supported",
+                            DIGESTS.join(" and ")
+                        ))
+                    })?
             }
-        }
+        };
 
         // The server's certificate, checked before anything it signed.
         let certs: Vec<Cert> = pem_blocks(global.need(X509, "certificate")?)?
@@ -873,7 +886,7 @@ impl Handshake {
         global.remove(X509);
         global.remove(CIPHER);
         global.set(CIPHER_ALG, format!("{CIPHER_NAME}#16").into_bytes());
-        global.set(MD_ALG, DIGEST_NAME.as_bytes().to_vec());
+        global.set(MD_ALG, digest.as_bytes().to_vec());
         global.set(
             MAIN,
             encrypt(&agreement.key, iv, &Zeroizing::new(main.serialize())),
@@ -1269,8 +1282,12 @@ mod tests {
         };
         let mut answer = Buffer::parse(&read("server-cert.bin")).expect("answer");
         change(&mut answer, &server);
+        // Taken: "ok", and the digest named if it is not SHA-256.
         match handshake.answer_with(&answer.serialize(), &[7; 16], &[9; 64]) {
-            Ok(_) => "ok".to_owned(),
+            Ok(ours) => match Buffer::parse(&ours).expect("ours").get(MD_ALG) {
+                Some(b"sha256") => "ok".to_owned(),
+                md => format!("ok, {:?}", md.map(String::from_utf8_lossy)),
+            },
             Err(e) => e.to_string(),
         }
     }
@@ -1318,9 +1335,18 @@ mod tests {
                 answer_changed(|a, _| a.set(CIPHER_ALG, b"bf-cbc:des-ede3-cbc".to_vec())),
             ),
             (
-                "no SHA-256",
+                "neither SHA-256 nor SHA-1",
+                answer_changed(|a, _| a.set(MD_ALG, b"md5:sha512".to_vec())),
+            ),
+            (
+                "SHA-1 and MD5, as dCache",
                 answer_changed(|a, _| a.set(MD_ALG, b"sha1:md5".to_vec())),
             ),
+            (
+                "SHA-1 first",
+                answer_changed(|a, _| a.set(MD_ALG, b"md5:sha1:sha256".to_vec())),
+            ),
+            ("no digests", answer_changed(|a, _| a.remove(MD_ALG))),
             (
                 "no certificate",
                 answer_changed(|a, _| a.set(X509, Vec::new())),
@@ -1394,9 +1420,14 @@ mod tests {
                     .to_owned(),
             ),
             (
-                "no SHA-256",
-                "the server's GSI digests are \"sha1:md5\"; only sha256 is supported".to_owned(),
+                "neither SHA-256 nor SHA-1",
+                "the server's GSI digests are \"md5:sha512\"; only sha256 and sha1 are \
+                 supported"
+                    .to_owned(),
             ),
+            ("SHA-1 and MD5, as dCache", "ok, Some(\"sha1\")".to_owned()),
+            ("SHA-1 first", "ok, Some(\"sha1\")".to_owned()),
+            ("no digests", "ok".to_owned()),
             (
                 "no certificate",
                 "the server sends 0 certificates; XRootD sends its own only".to_owned(),

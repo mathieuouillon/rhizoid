@@ -252,7 +252,7 @@ pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State
             (3001, main_out.serialize()),
             (3005, sign(&signer, dh.as_bytes())),
             (3025, b"aes-128-cbc:bf-cbc:des-ede3-cbc".to_vec()),
-            (3026, b"sha256".to_vec()),
+            (3026, server.digests().0.to_vec()),
             (3022, server.cert_pem.clone().into_bytes()),
         ],
     };
@@ -364,13 +364,19 @@ fn proxy_request(proxy: &Certificate, key: &PrivateKey) -> Result<(String, CertR
 pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<Next, String> {
     let request = Buffer::parse(data)?;
     server.record(&request);
+    if server
+        .refuse_client
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err("no ca identity is recognized.".to_owned());
+    }
     if request.step != 1001 {
         return Err(format!(
             "step {} where kXGC_cert was expected",
             request.step
         ));
     }
-    if request.get(3025)? != b"aes-128-cbc#16" || request.get(3026)? != b"sha256" {
+    if request.get(3025)? != b"aes-128-cbc#16" || request.get(3026)? != server.digests().1 {
         return Err("cipher or digest".to_owned());
     }
     let puk = std::str::from_utf8(request.get(3004)?).map_err(|e| e.to_string())?;

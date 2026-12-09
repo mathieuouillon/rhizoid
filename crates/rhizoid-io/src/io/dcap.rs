@@ -1078,6 +1078,22 @@ fn open_answer(door: &mut Door, url: &Url) -> Result<(String, u16, String), Fail
             let code = arg(0).unwrap_or("?");
             let message = arg(1).unwrap_or("");
             let errno = arg(2);
+            // dCache's door refuses a login (gPlazma maps no user, or bans
+            // one) with code 2 too, its message after `internalError : `
+            // (`DCapDoorInterpreterV3`: `PermissionDeniedCacheException`
+            // in `start`, `commandFailed`).
+            let refused = errno.is_none() && code == "2" && message.starts_with("internalError : ");
+            if refused {
+                return Err(Failure::Fatal(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "the dcap door {endpoint} refused to log in the client to open /{}: \
+                         {message} (error {code}); the site may not map the client (its proxy's \
+                         subject, with gsidcap://) to a user: ask its administrators",
+                        url.path
+                    ),
+                )));
+            }
             let kind = match errno {
                 // dCache's door says a file it cannot open for reading is
                 // not there with code 2 and no errno.
@@ -1188,7 +1204,8 @@ impl DcapSource {
     ///   the errors of reading them;
     /// - when the door refuses to open the file, with its message:
     ///   `NotFound` (`ENOENT`, or code 2 and no errno, as dCache says a
-    ///   file is not there), `PermissionDenied` (`EACCES`, `EPERM`),
+    ///   file is not there), `PermissionDenied` (`EACCES`, `EPERM`, and
+    ///   a login refused, as dCache says it: code 2 and `internalError`),
     ///   `InvalidInput` (`EISDIR`), `Other` otherwise;
     /// - `InvalidData` for an answer that breaks the protocol;
     /// - network errors and timeouts, after the retries.

@@ -986,6 +986,50 @@ mod gsi {
         );
     }
 
+    /// A server that answers as dCache's xrootd door: its digests are
+    /// `sha1:md5`, and the client names `sha1` (the mock checks it); a
+    /// chain it refuses is said with its own code, `kGSErrError`, a refusal
+    /// all the same, as XRootD's `kXR_AuthFailed` is. Neither is retried.
+    #[test]
+    fn logins_dcache_refuses_are_refusals() {
+        let pki = Pki::new("like-dcache", ServerCert::CommonName, false);
+        pki.server.like_dcache.store(true, Ordering::Relaxed);
+        let server = gsi_server(&pki);
+        let src = XrootdSource::with(&server.url("uproot_hists.root"), options(&pki))
+            .expect("a gsi login, naming sha1");
+        assert!(src.len().expect("len") > 0);
+        assert_eq!(
+            *server.behaviour.gsi_users.lock().expect("users"),
+            [pki.user.as_str()]
+        );
+
+        for (like_dcache, code) in [(true, 10_026), (false, 3030)] {
+            pki.server.like_dcache.store(like_dcache, Ordering::Relaxed);
+            pki.server.refuse_client.store(true, Ordering::Relaxed);
+            let messages = pki.server.received.lock().expect("received").len();
+            let e = XrootdSource::with(&server.url("uproot_hists.root"), options(&pki))
+                .expect_err("refused");
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "GSI login to 127.0.0.1:{}: the server refused it (XRootD error {code}: no \
+                     ca identity is recognized.); check that the proxy or certificate is valid \
+                     (voms-proxy-info), and that the server trusts its authority and knows its \
+                     subject",
+                    server.port()
+                )
+            );
+            // One login, not retried: the first message and its main
+            // buffer, and the second, refused.
+            assert_eq!(
+                pki.server.received.lock().expect("received").len(),
+                messages + 3,
+                "retried"
+            );
+        }
+    }
+
     /// Writes `fill`'s file through a sink at `url`.
     fn write(url: &str, options: XrootdOptions) {
         let sink = rhizoid_io::io::XrootdSink::with(url, options).expect("open for writing");
@@ -1851,6 +1895,15 @@ mod dcache {
             .x509_cert_dir(pki.join("grid-security").join("certificates"))
     }
 
+    /// What the client says of a login the door refuses with `error`.
+    fn refusal(door: &str, error: &str) -> String {
+        format!(
+            "GSI login to {door}: the server refused it (XRootD error {error}); check that the \
+             proxy or certificate is valid (voms-proxy-info), and that the server trusts its \
+             authority and knows its subject"
+        )
+    }
+
     /// The door (`host:port`) of a directory's URL.
     fn door(base: &str) -> String {
         base.split_once("://")
@@ -1925,12 +1978,9 @@ mod dcache {
             [
                 (
                     ErrorKind::PermissionDenied,
-                    format!("GSI login to {door}: XRootD error 3010: untrusted")
+                    refusal(&door, "10026: no ca identity is recognized.")
                 ),
-                (
-                    ErrorKind::PermissionDenied,
-                    format!("GSI login to {door}: XRootD error 3010: unmapped")
-                ),
+                (ErrorKind::PermissionDenied, refusal(&door, "unmapped")),
             ]
         );
     }

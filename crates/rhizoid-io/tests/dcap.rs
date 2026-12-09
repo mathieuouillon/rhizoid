@@ -415,6 +415,14 @@ mod served {
                 ErrorKind::InvalidInput,
                 "cannot open /root_tree.root: Path is a Directory (error 17, EISDIR)",
             ),
+            // dCache's words when gPlazma maps no user.
+            (
+                "1 0 client failed 2 \"internalError : login failed\"\n",
+                ErrorKind::PermissionDenied,
+                "refused to log in the client to open /root_tree.root: internalError : login \
+                 failed (error 2); the site may not map the client (its proxy's subject, with \
+                 gsidcap://) to a user: ask its administrators",
+            ),
             (
                 "1 0 client failed 33 \"No pools available\"\n",
                 ErrorKind::Other,
@@ -1116,24 +1124,38 @@ mod served {
                     return;
                 };
                 let url = format!("{base}/root_tree.root");
-                let (door, _) = door_and_dir(&base);
+                let (door, dir) = door_and_dir(&base);
                 let refused = |proxy: &str| {
                     let e = DcapSource::with(&url, with(&pki, proxy).retries(0)).expect_err(proxy);
                     (e.kind(), e.to_string())
                 };
-                let closed = format!(
-                    "GSI login to the dcap door {door}: it closed the connection after the TLS \
-                     handshake, before answering: it refused the login; check that the proxy \
-                     is valid (voms-proxy-info) and that the door trusts its authority"
-                );
+                // The authority: the door closes the connection once the
+                // TLS handshake is done. The user: gPlazma's refusal, as
+                // the door answers the open.
                 assert_eq!(
                     [
                         refused("untrusted-proxy.pem"),
                         refused("unmapped-proxy.pem")
                     ],
                     [
-                        (ErrorKind::PermissionDenied, closed.clone()),
-                        (ErrorKind::PermissionDenied, closed),
+                        (
+                            ErrorKind::PermissionDenied,
+                            format!(
+                                "the dcap door {door}: it closed the connection after the TLS \
+                                 handshake, before answering: it refused the login; check that \
+                                 the proxy is valid (voms-proxy-info) and that the door trusts \
+                                 its authority"
+                            )
+                        ),
+                        (
+                            ErrorKind::PermissionDenied,
+                            format!(
+                                "the dcap door {door} refused to log in the client to open \
+                                 /{dir}/root_tree.root: internalError : login failed (error 2); \
+                                 the site may not map the client (its proxy's subject, with \
+                                 gsidcap://) to a user: ask its administrators"
+                            )
+                        ),
                     ]
                 );
             }
