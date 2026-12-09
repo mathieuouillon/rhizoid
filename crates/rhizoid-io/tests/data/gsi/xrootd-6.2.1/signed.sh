@@ -1,29 +1,51 @@
 #!/bin/bash
 # Signed requests (kXR_sigver), proxy delegation (kXGS_pxyreq) and a login
-# by certificate and key, against XRootD 6.2.1 from Homebrew, run by hand
-# on 2026-12-08 (macOS, OpenSSL 3.4): a gsi-only server at each signing
-# level, the client asking to delegate (`kOptsDlgPxy`: XRootD 6.2.1
-# drops the server's own `-dlgpxy:request` as it reads its configuration,
-# XrdSecProtocolgsi.cc:2742) and the server exporting the proxy to a file,
-# and `a_real_gsi_server_serves_every_fixture` reading every fixture and
-# writing a file through it. At `pedantic` every request is signed, reads
-# too, so the server checks each one.
+# by certificate and key against a real XRootD from Homebrew, 6.2.1 or
+# newer: first run by hand on 2026-12-08 (macOS, OpenSSL 3.4, XRootD
+# 6.2.1), now weekly in CI (.github/workflows/xrootd-gsi.yml). A gsi-only
+# server at each signing level, the client asking to delegate
+# (`kOptsDlgPxy`: XRootD 6.2.1 and 6.2.2 drop the server's own
+# `-dlgpxy:request` as they read their configuration, XrdSecProtocolgsi.cc
+# line 2742 in 6.2.1, 2753 in 6.2.2) and the server exporting the proxy to
+# a file, and `a_real_gsi_server_serves_every_fixture` reading every
+# fixture and writing a file through it. At `pedantic` every request is
+# signed, reads too, so the server checks each one.
 #
 # The user (of the test authority here, its key thrown away after) gets a
 # proxy that may sign one more (`-path-length 1`): xrdgsiproxy's default,
 # 0, may not (RFC 3820), and the login would fail.
 #
-# Run from anywhere; CARGO may name a wrapper (default: cargo).
+# Run from anywhere; XROOTD_BIN names XRootD's bin directory (default:
+# Homebrew's), CARGO a wrapper (default: cargo). On failure the servers'
+# logs are printed.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CRATE=$(cd "$HERE/../../../.." && pwd)
 X=${XROOTD_BIN:-/opt/homebrew/opt/xrootd/bin}
 CARGO=${CARGO:-cargo}
-"$X/xrootd" -v 2>&1 | grep -q '^v6\.2\.1' || { echo "not XRootD 6.2.1: $X" >&2; exit 1; }
+# 6.2.1 is the oldest XRootD this was run against.
+V=$({ "$X/xrootd" -v 2>&1 || true; } | sed -n 's/^v\([0-9][0-9.]*\).*/\1/p' | head -n 1)
+if [ -z "$V" ] || [ "$(printf '6.2.1\n%s\n' "$V" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != 6.2.1 ]; then
+  echo "signed.sh: needs XRootD 6.2.1 or newer, found '${V:-no version}' in $X; set XROOTD_BIN" >&2
+  exit 1
+fi
+echo "XRootD $V from $X"
 W=$(mktemp -d)
 SERVER=
-# The server stopped and the keys gone, however the script ends.
-trap '[ -n "$SERVER" ] && kill $SERVER 2>/dev/null; rm -f "$W/user.key" "$W/proxy.pem" "$W/host.key"' EXIT
+# The server stopped and the keys gone, however the script ends; on a
+# failure, the servers' logs.
+finish() {
+  local status=$?
+  [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null
+  rm -f "$W/user.key" "$W/proxy.pem" "$W/host.key"
+  if [ "$status" -ne 0 ]; then
+    for log in "$W"/signed/xrootd-*.log; do
+      [ -f "$log" ] && { echo "== $log"; tail -n 200 "$log"; }
+    done
+  fi
+  exit "$status"
+}
+trap finish EXIT
 mkdir -p "$W/data/out" "$W/dlg"
 # The host key as XRootD takes it: readable by its owner alone (git keeps
 # it 644).
@@ -61,7 +83,12 @@ C
   for _ in $(seq 50); do nc -z localhost 21096 2>/dev/null && break; sleep 0.2; done
   env X509_USER_PROXY="$W/proxy.pem" X509_CERT_DIR="$HERE/certs" \
     RHIZOID_GSI_SERVER=root://localhost:21096//  RHIZOID_GSI_WRITABLE=root://localhost:21096//out \
-    "$@" $CARGO test -p rhizoid-io --all-features --test xrootd a_real_gsi_server
+    "$@" $CARGO test -p rhizoid-io --all-features --test xrootd \
+    -- --exact a_real_gsi_server_serves_every_fixture 2>&1 | tee "$W/test.log"
+  # The test returns at once without RHIZOID_GSI_SERVER, and a filter that
+  # matches nothing passes: it must have run.
+  grep -q "test result: ok. 1 passed" "$W/test.log" ||
+    { echo "signed.sh: the test did not run at sec.level $level" >&2; exit 1; }
   kill $SERVER
   wait $SERVER 2>/dev/null || true
   SERVER=
@@ -74,5 +101,9 @@ for level in compatible standard intense pedantic; do
 done
 run pedantic RHIZOID_GSI_CERT="$W/user.pem" RHIZOID_GSI_KEY="$W/user.key"
 # No signature refused (a refusal would also fail the test).
-! grep -h "verification failed" "$W"/signed/xrootd-*.log
+ls "$W"/signed/xrootd-*.log > /dev/null
+if grep -h "verification failed" "$W"/signed/xrootd-*.log; then
+  echo "signed.sh: the server refused a signature" >&2
+  exit 1
+fi
 echo "logs in $W/signed"
