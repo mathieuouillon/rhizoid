@@ -99,8 +99,9 @@ fn main() -> Result<()> {
     walk(&index, top, 4)?;
 
     // A node points to the volume around it: a copy would hold itself.
-    let e = geometry.expanded().expect_err("a cycle");
-    println!("expanded() refuses it: {e}");
+    if let Err(e) = geometry.expanded() {
+        println!("expanded() refuses it: {e}");
+    }
     // A typed model holds copies, and such a pointer as null.
     let typed: Geometry = file.get("geometry")?;
     for node in &typed.top.nodes.items {

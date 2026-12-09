@@ -312,11 +312,13 @@ impl ReadOptions {
         self
     }
 
-    /// How `root://` URLs are opened (feature `xrootd`): retries, timeouts
-    /// and credentials, such as
+    /// How `root://` and `roots://` URLs are opened (feature `xrootd`):
+    /// retries, timeouts and credentials, such as
     /// [`XrootdOptions::from_env`](crate::io::XrootdOptions::from_env)
     /// finds. The files a tree's baskets and friends are in are opened with
-    /// them too. The default is [`XrootdOptions::default`](crate::io::XrootdOptions).
+    /// them too. The default is
+    /// [`XrootdOptions::default`](crate::io::XrootdOptions), which has no
+    /// credentials.
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
     #[must_use]
     pub fn xrootd(mut self, options: crate::io::XrootdOptions) -> Self {
@@ -485,10 +487,15 @@ impl File {
     /// Opens a remote file, with coalesced reads and a metadata cache, and
     /// the default options (see [`ReadOptions::open_url`] for others):
     ///
-    /// - `http://` and `https://` (feature `http`):
+    /// - `file://` URLs, as the local paths they name ([`File::open`]);
+    /// - `http://` and `https://`, and `WebDAV`'s `dav://` and `davs://` as
+    ///   those (feature `http`):
     ///   [`HttpSource::open`](crate::io::HttpSource::open);
     /// - `root://` and `xroot://`, as `root://host[:port]//path` (feature
-    ///   `xrootd`): [`XrootdSource::open`](crate::io::XrootdSource::open);
+    ///   `xrootd`), and `roots://` and `xroots://` (feature `xrootd-tls`):
+    ///   [`XrootdSource::open`](crate::io::XrootdSource::open), without
+    ///   credentials: give those with [`ReadOptions::xrootd`] and
+    ///   `XrootdOptions::from_env`;
     /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`), and
     ///   `gsidcap://` (feature `dcap-gsi`):
     ///   [`DcapSource::open`](crate::io::DcapSource::open). `gsidcap://`
@@ -498,9 +505,11 @@ impl File {
     /// # Errors
     ///
     /// As [`File::open`], plus network errors; `Unsupported` for a scheme
-    /// whose feature is not enabled, or another scheme: dcap with Kerberos
-    /// or a password (`krbdcap://`, `ssldcap://`, `telnetdcap://`) is
-    /// refused, naming what to use instead.
+    /// whose feature is not enabled, or another scheme: object stores
+    /// (`s3://`, `gs://`, `az://`: the `rhizoid-object-store` crate reads
+    /// them) and dcap with Kerberos or a password (`krbdcap://`,
+    /// `ssldcap://`, `telnetdcap://`) are refused, naming what to use
+    /// instead.
     #[cfg(all(
         any(feature = "http", feature = "xrootd", feature = "dcap"),
         not(target_arch = "wasm32")

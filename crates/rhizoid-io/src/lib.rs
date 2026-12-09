@@ -85,6 +85,29 @@
 //! Decoding never panics and never indexes past a buffer; lengths read from
 //! the file are checked before allocating (see [`ReadLimits`]).
 //!
+//! # Errors
+//!
+//! Every [`Error`] has an [`ErrorKind`] that a program can match:
+//! `Malformed` for a damaged file, `LimitExceeded`, `NotFound`,
+//! `PermissionDenied` (a server, or a credential, refused), `Unsupported`,
+//! `InvalidInput`, `Decompress` and `Compress`, among others. An error of a
+//! source or sink keeps its kind (`NotFound`, `PermissionDenied`,
+//! `Unsupported`, `InvalidInput`); others are `Io`. The message says what
+//! failed and where: the key, branch, field or entry, the file and the byte
+//! offset ([`Error::context`]).
+//!
+//! # Writing ends with a call
+//!
+//! Work that can fail is a call that returns its error, never a `Drop`.
+//! A file is completed by [`FileWriter::finish`] (or ended without it by
+//! [`FileWriter::abort`]), a tree or an `RNTuple` by its writer's `finish`;
+//! [`create`] and [`update`] finish the file when their closure returns
+//! `Ok`, and abort it when it fails. A writer dropped before `finish`
+//! writes nothing more, and the file's `finish` then fails, naming it. A
+//! new file dropped or aborted is left "not closed", which [`File::open`]
+//! recovers; an update that is not committed leaves the file reading as it
+//! was, and `abort` gives it back its size too.
+//!
 //! # Crate features
 //!
 //! - `derive` (default): `#[derive(Root)]` (crate `rhizoid-derive`).
@@ -101,7 +124,10 @@
 //! - `xrootd`: files over XRootD (`root://`) — `File::open_url`,
 //!   `io::XrootdSource` and, with `async`, `io::AsyncXrootdSource`: the
 //!   protocol in pure Rust over TCP (sha2 signs requests for servers that
-//!   require it). Anonymous and `unix` logins.
+//!   require it). Anonymous and `unix` logins. The library reads no
+//!   environment: `io::XrootdOptions::from_env`, given to
+//!   `ReadOptions::xrootd`, finds the credentials XRootD's own client
+//!   would (a token, the grid's proxy and authorities).
 //! - `xrootd-tls`: XRootD over TLS (`roots://`, and servers that require
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.

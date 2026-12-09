@@ -2,11 +2,18 @@
 //! `rhizoid-source`), adapters that make remote reads cheap
 //! ([`Coalesce`], [`ReadCache`]), and remote sources: HTTP(S) with the
 //! `http` feature ([`HttpSource`], [`HttpPool`]), XRootD (`root://`) with
-//! the `xrootd` feature ([`XrootdSource`]), dCache's dcap (`dcap://`) with
-//! the `dcap` feature ([`DcapSource`]), and `gsidcap://` with `dcap-gsi`.
+//! the `xrootd` feature ([`XrootdSource`]) and `roots://` with
+//! `xrootd-tls`, dCache's dcap (`dcap://`) with the `dcap` feature
+//! ([`DcapSource`]), and `gsidcap://` with `dcap-gsi`. Their options
+//! ([`XrootdOptions`], [`DcapOptions`]) have no credentials by default:
+//! their `from_env` finds them where XRootD's and dCache's own clients do.
 //!
 //! Adapters compose: a remote file is typically read through
 //! `ReadCache<Coalesce<HttpSource>>`, which [`HttpSource::open`] builds.
+//!
+//! Sinks are written to: [`MemorySink`], and with their features
+//! `HttpSink` (a new file, sent whole when it is finished) and `XrootdSink`
+//! (a new file on an XRootD server, or one updated there in place).
 
 mod cache;
 mod coalesce;
