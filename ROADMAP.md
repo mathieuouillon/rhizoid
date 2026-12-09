@@ -25,7 +25,7 @@ second way to do something. What rhizoid supports today is in
    work today; `krbdcap://` is refused, naming what to use instead: it
    needs a GSSAPI client that reads the user's Kerberos credentials
    cache, and there is no maintained one in pure Rust (sspi-rs reads no
-   ccache; krb5-rs is not released). `ssldcap://` and `telnetdcap://`
+   ccache; the `krb5` crate's releases stopped in October 2026, see 1.). `ssldcap://` and `telnetdcap://`
    (passwords) are refused too and not planned: dCache has no door for
    the first, and libdcap's sends a password without checking the
    server. `gsidcap://` delegates no proxy, which a door that needs one

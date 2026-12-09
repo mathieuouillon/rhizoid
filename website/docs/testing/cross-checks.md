@@ -11,6 +11,8 @@ sidebar_position: 5
 | objects, trees, user classes, updated files | ROOT 6.26, 6.30, 6.34, 6.36, 6.38, 6.42; uproot (not user classes unsplit) |
 | `TH1L`, `TH2L`, `TH3L` | ROOT from 6.32, the first with them |
 | RNTuples | ROOT from 6.34; uproot |
+| `TF1`s built from a formula or from sampled points | ROOT 6.42: `Eval`, parameters and names as built |
+| `RNTuple` attribute sets, written new and merged | ROOT 6.42, which marks them experimental |
 
 Reading means: every value, compared with what rhizoid meant to write or with what ROOT
 reads from its own file of the same content. And **no warning**: any line with `Warning
@@ -29,6 +31,10 @@ of ROOT meaningful: each night, ROOT 6.26 and 6.30 in their own Docker images, 6
 and 6.38 at their latest patch, and 6.42, write histograms, profiles, graphs, functions, trees, split trees of user classes,
 and RNTuples (from 6.34), which must read as written.
 
+A test that compiles a macro (ACLiC) builds it in a folder of its own, removed when the
+test ends, so that two runs at once, from two checkouts, do not break each other's
+builds.
+
 Objects are compared with what ROOT prints of them (`root_dump.C`), every number exactly
 (printed to 17 digits), with one exception: the edges of uniform bins, which ROOT computes
 as `xmin + i·width`. A ROOT built to fuse that into one rounding (arm64 builds do) gives
@@ -41,7 +47,7 @@ stores (number of bins, limits, variable edges) is compared exactly.
 
 Fixtures are what we thought of. The corpus is what we did not: files from real
 experiments and real bug reports, from [scikit-hep-testdata](https://github.com/scikit-hep/scikit-hep-testdata),
-written by ROOT 5.23 to 6.38.
+written by ROOT 5.23 to 6.38: the 58 files `fetch_corpus.py corpus` fetches.
 
 | Judge | Compared | Result |
 |---|---|---|

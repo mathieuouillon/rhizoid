@@ -10,19 +10,19 @@ About ten minutes, the Windows `check` and the `root` job the longest.
 
 | Job | What |
 |---|---|
-| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors; all tests with uproot and the compile-fail tests on macOS and Windows (on Linux, `coverage` runs them); the builds with fewer features on all three |
+| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and, on Linux, for each store of `rhizoid-object-store` alone); all tests with uproot and the compile-fail tests on macOS and Windows (on Linux, `coverage` runs them); then on all three the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
 | `coverage`, `coverage-badge` | all tests on Linux, with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
-| `fuzz-regressions` | past findings, replayed as the fuzzer ran them; the targets compile |
-| `corpus` | about 48 MB of real files against uproot, over HTTP too; a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
-| `root` | ROOT 6.42, both directions, the tests four at a time (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`) |
+| `fuzz-regressions` | past findings of every target, replayed as the fuzzer ran them; the targets compile |
+| `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`); a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
+| `root` | ROOT 6.42, both directions, the tests four at a time (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
 | `msrv` | Rust 1.92 compiles it, and the unit tests pass |
-| `wasm` | clippy, build and tests under Node, a fixture read over HTTP through `fetch` included |
-| `other-architectures` | every remote feature compiles for RISC-V, 32-bit ARM and x86 |
-| `supply-chain` | licences and advisories of every dependency (`cargo-deny`); no C cryptography |
+| `wasm` | clippy, build and tests under Node, a fixture read over HTTP through `fetch` included (`tools/range-server.mjs`) |
+| `other-architectures` | clippy of every remote feature on riscv64, armv7 and i686, where graviola is not built: TLS is refused there, and `http://` is read by a client without TLS |
+| `supply-chain` | licences and advisories of every dependency (`cargo-deny`); no C cryptography in any crate with every feature: the job fails if aws-lc-sys, aws-lc-fips-sys, ring or openssl-sys is a dependency, or if rustls-graviola or rsa is not (the check would then look among the wrong crates) |
 | `semver` | what breaks in the API since the last tag, listed without failing until the crates are published (`cargo-semver-checks`) |
 | `package` | every crate packages, and builds as it would be published |
-| `docs` (its own workflow) | this site builds, with broken links as errors, the API documentation with warnings as errors, and the site is published from `main` |
-| `mutants` (its own workflow) | on pull requests that change library code: the lines they change, mutated |
+| `build` (workflow `docs.yml`) | this site builds, with broken links as errors, the API documentation with warnings as errors, and the site is published from `main` |
+| `mutants` (workflow `mutants.yml`) | on pull requests that change library code: the lines they change, mutated |
 
 ## Every night
 
@@ -30,7 +30,7 @@ About ten minutes, the Windows `check` and the `root` job the longest.
 |---|---|
 | `ROOT 6.26`, `6.30`, `6.34`, `6.36`, `6.38` | cross-checks: 6.26 and 6.30 in ROOT's own Docker images, the others from root.cern's builds of their latest patch (6.34.10, 6.36.14, 6.38.06) |
 | `ROOT 6.42 (latest)` | coverage against ROOT, and the data-driven cases over the corpus |
-| `fuzz …` (one job a target) | five minutes each, from the corpus the nights on `main` grew, kept as an artifact for 90 days |
+| `fuzz …` (18 jobs) | five minutes each, from the corpus the nights on `main` grew, kept as an artifact for 90 days; every target but `gsi_answer` |
 | `differential` | ROOT and uproot read what the fuzzer made rhizoid write tonight |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |
@@ -39,15 +39,15 @@ About ten minutes, the Windows `check` and the `root` job the longest.
 | `survey-uproot` | the same files' values, the same as uproot reads them |
 | `measure` | every key, branch and RNTuple field of every scikit-hep-testdata file, and the references of the first 100 entries of each tree with a table of references, each file in a process of its own (`examples/measure.rs`): nothing refused or undecoded beyond what `tools/measure-allow.tsv` lists, no panic, no crash |
 | `report` | a failed or timed-out night opens an issue "nightly failed", or comments on the open one, naming the jobs; a night that passes closes it |
-| `mutants` (its own workflow) | the lines changed on `main` since the last night it passed (a week at most), mutated, in four parts; its own issue "mutants failed" |
+| `mutants` (workflow `mutants.yml`) | the lines changed on `main` since the last night it passed (a week at most), mutated, in four parts; its own issue "mutants failed" |
 
 ## Every week
 
 | Job | What |
 |---|---|
-| `mutants` (its own workflow) | the lines changed since the last release, mutated, in eight parts; also by hand, since a commit or tag given |
-| `dcache` (its own workflow) | dCache 12.1.1 in its official image, with PostgreSQL and a test PKI made in the job: the test files put in through WebDAV and read back over `dcap://`, `gsidcap://` and `root://` logging in by GSI over TLS, refused logins (an untrusted authority, an unmapped user) checked (`tests/dcache/`). Also by hand, and on pull requests that change the dcap or XRootD clients or this setup |
-| `xrootd-gsi` (its own workflow) | Homebrew's newest XRootD on macOS, taking only GSI: `tests/data/gsi/xrootd-6.2.1/signed.sh` logs in at each `sec.level` with a delegated proxy, then with a certificate and key, reads every fixture and writes a file; fails if the test did not run, or a server did not require its signing level, refused a signature or holds no delegated proxy, and prints the servers' logs. Also by hand, and on pull requests that change the XRootD, GSI or TLS client or this setup |
+| `mutants` (workflow `mutants.yml`) | the lines changed since the last release, mutated, in eight parts; also by hand, since a commit or tag given |
+| `dcap` (workflow `dcache.yml`) | dCache 12.1.1 in its official image, with PostgreSQL and a test PKI made in the job: the test files put in through WebDAV and read back over `dcap://`, `gsidcap://` and `root://` logging in by GSI over TLS, refused logins (an untrusted authority, an unmapped user) checked (`tests/dcache/`). Also by hand, and on pull requests that change the dcap or XRootD clients or this setup |
+| `gsi` (workflow `xrootd-gsi.yml`) | Homebrew's newest XRootD on macOS, taking only GSI: `tests/data/gsi/xrootd-6.2.1/signed.sh` logs in at each `sec.level` with a delegated proxy, then with a certificate and key, reads every fixture and writes a file; fails if the test did not run, or a server did not require its signing level, refused a signature or holds no delegated proxy, and prints the servers' logs. Also by hand, and on pull requests that change the XRootD, GSI or TLS client or this setup |
 
 ## Shared lists
 

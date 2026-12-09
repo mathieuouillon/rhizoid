@@ -234,22 +234,23 @@ fn files() -> Vec<PathBuf> {
 /// with): ROOT cannot read them without their classes' dictionaries.
 fn without_dictionaries() -> Vec<String> {
     let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/root-skip.txt");
-    let text =
-        std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("read {}: {e}", list.display()));
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(
-            |l| match l.split_whitespace().collect::<Vec<_>>().as_slice() {
-                [name] => Some((*name).to_owned()),
-                [_, "before", _] => None,
-                _ => panic!(
-                    "{}: {l:?} is neither a file name nor `name before X.Y`",
-                    list.display()
-                ),
-            },
-        )
-        .collect()
+    let text = std::fs::read_to_string(&list).expect("read tools/root-skip.txt");
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        assert!(
+            matches!(words.as_slice(), [_] | [_, "before", _]),
+            "{}: {line:?} is neither a file name nor `name before X.Y`",
+            list.display()
+        );
+        if let [name] = words.as_slice() {
+            out.push((*name).to_owned());
+        }
+    }
+    out
 }
 
 /// The members of uproot-issue187's and issue232's split collections that
