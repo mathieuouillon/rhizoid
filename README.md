@@ -65,14 +65,14 @@ repository:
 
 ```toml
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.6.0" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.7.0" }
 ```
 
 or `branch = "main"` for what the [changelog](CHANGELOG.md) lists as
 unreleased. The command line:
 
 ```text
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.7.0 rhizoid-cli
 ```
 
 Features of `rhizoid-io`, all Rust, no C. TLS (`https://`, `roots://`,

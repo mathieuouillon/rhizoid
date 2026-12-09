@@ -4,6 +4,39 @@ All notable changes, per release.
 
 ## Unreleased
 
+### Added
+
+- **Project:** the nightly cross-checks ROOT 6.36.14 and 6.38.06 too, and
+  6.34 at 6.34.10 (root.cern's builds; Docker Hub has only the `.00`
+  releases). A failed or timed-out scheduled night opens an issue, "nightly
+  failed", or comments on the open one; a night that passes closes it.
+- **Project:** mutation testing has its own workflow (`mutants.yml`): a pull
+  request's changed lines, each night the lines changed since the last
+  night that passed (a week at most), each week those since the last
+  release. `.cargo/mutants.toml` builds the mutants with every feature.
+- **Project:** the fuzz corpora are kept as 90-day artifacts of the nights
+  on `main` (the Actions cache evicted them within a day); only `main`
+  saves Rust caches.
+- **Project:** one list, `tools/root-skip.txt`, names the fixtures ROOT
+  cannot read without their dictionaries (`tools/root-smoke.sh`,
+  `tests/coverage.rs`); `tests/cross/requirements.txt` pins the Python of
+  every job. The `root` job runs its tests under nextest; the `wasm` job
+  reads a fixture over HTTP through `fetch`; the MSRV job runs the unit
+  tests. Every job has a time limit, and third-party actions are pinned to
+  commits.
+
+
+## 1.7.0 — 2026-12-09
+
+No rhizoid crate builds C any more: TLS is graviola's, and
+`rhizoid-object-store` signs and connects in Rust. Files are read over
+dCache's dcap and `gsidcap://`, and XRootD logs in by GSI and signs
+requests; both are tested against real servers each week. Branches whose
+baskets are in other files, fields inside `RNTuple` variants and
+collections of pointers read; `merge` and `compact` take what ROOT's
+`hadd` writes. A writer or update ends only with `finish` or `abort`:
+dropped, it writes nothing (see Breaking).
+
 ### Breaking
 
 - **TLS is graviola's: no rhizoid crate builds C cryptography.**
@@ -124,6 +157,26 @@ All notable changes, per release.
   library's at every level, where rhizoid's own match finder made them 14
   to 17 % larger. Remove `zstd-c` from your features. Reading is still
   ruzstd's.
+- **Objects referred to more than once:** a pointer to an object already
+  read in the same key (or tree entry), or to one that contains it, reads
+  as `Value::Ref`, a reference to the object's id (`DynObject::id`), where
+  it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
+  object a reference names; `expanded()` copies them in place, and refuses
+  a reference to an object that contains it. Typed models take the copies
+  (`File::get`, typed columns), and a reference to an object around them
+  (a slice's pie, a node's mother volume), or any other that would copy
+  itself, as null. Written back, a reference is the
+  reference ROOT wrote: `TPie`, `TH2Poly` and geometries are written byte
+  for byte. `as_object()` is `None` for a reference: code that took such
+  members with it resolves them through an index.
+- The `Value::Opaque` of class `@reference:…` that stood for a pointer to
+  the key's own object, or to a branch of the same tree, is gone: those
+  are `Value::Ref`s.
+- `DynObject`'s ids are part of its equality. Every key's object, and each
+  tree entry's whole object, has id 0, which `Debug` and `rhizoid dump`
+  (`#0`) show.
+- A null array counted by a member that is not 0 is `Value::Null`, where it
+  was an empty array.
 
 ### Added
 
@@ -504,25 +557,6 @@ All notable changes, per release.
   with a certificate and key (`tests/data/gsi/xrootd-6.2.1/signed.sh`,
   which now takes XRootD 6.2.1 or newer and fails if the test did not
   run).
-- **Project:** the nightly cross-checks ROOT 6.36.14 and 6.38.06 too, and
-  6.34 at 6.34.10 (root.cern's builds; Docker Hub has only the `.00`
-  releases). A failed or timed-out scheduled night opens an issue, "nightly
-  failed", or comments on the open one; a night that passes closes it.
-- **Project:** mutation testing has its own workflow (`mutants.yml`): a pull
-  request's changed lines, each night the lines changed since the last
-  night that passed (a week at most), each week those since the last
-  release. `.cargo/mutants.toml` builds the mutants with every feature.
-- **Project:** the fuzz corpora are kept as 90-day artifacts of the nights
-  on `main` (the Actions cache evicted them within a day); only `main`
-  saves Rust caches.
-- **Project:** one list, `tools/root-skip.txt`, names the fixtures ROOT
-  cannot read without their dictionaries (`tools/root-smoke.sh`,
-  `tests/coverage.rs`); `tests/cross/requirements.txt` pins the Python of
-  every job. The `root` job runs its tests under nextest; the `wasm` job
-  reads a fixture over HTTP through `fetch`; the MSRV job runs the unit
-  tests. Every job has a time limit, and third-party actions are pinned to
-  commits.
-
 ### Changed
 
 - **The refusals of a base written as members, and the reverse, say how
@@ -569,29 +603,6 @@ All notable changes, per release.
   written back with `put`: copy their keys with `copy_from`, `compact` or
   `merge`. Trees holding such objects are merged and have branches added
   as before.
-
-### Breaking
-
-- **Objects referred to more than once:** a pointer to an object already
-  read in the same key (or tree entry), or to one that contains it, reads
-  as `Value::Ref`, a reference to the object's id (`DynObject::id`), where
-  it was a copy of the object. `ObjectIndex` (`obj.index()`) finds the
-  object a reference names; `expanded()` copies them in place, and refuses
-  a reference to an object that contains it. Typed models take the copies
-  (`File::get`, typed columns), and a reference to an object around them
-  (a slice's pie, a node's mother volume), or any other that would copy
-  itself, as null. Written back, a reference is the
-  reference ROOT wrote: `TPie`, `TH2Poly` and geometries are written byte
-  for byte. `as_object()` is `None` for a reference: code that took such
-  members with it resolves them through an index.
-- The `Value::Opaque` of class `@reference:…` that stood for a pointer to
-  the key's own object, or to a branch of the same tree, is gone: those
-  are `Value::Ref`s.
-- `DynObject`'s ids are part of its equality. Every key's object, and each
-  tree entry's whole object, has id 0, which `Debug` and `rhizoid dump`
-  (`#0`) show.
-- A null array counted by a member that is not 0 is `Value::Null`, where it
-  was an empty array.
 
 ### Performance
 

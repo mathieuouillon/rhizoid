@@ -176,6 +176,7 @@ jobs:
           - zstd_levels
           - write_nested
           - edited_files
+          - gsi_answer
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: fuzz ${{ matrix.target }}

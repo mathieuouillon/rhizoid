@@ -5,10 +5,9 @@ sidebar_position: 6
 # Fuzzing
 
 19 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
-Every night, 18 of them run for five minutes each, starting from the corpus the nights
-before grew on `main` (minimized, and kept as an artifact of the run for 90 days);
-`gsi_answer` is not in the nightly's list. The findings of every target are replayed on
-every push.
+Every night, each runs for five minutes, starting from the corpus the nights before grew
+on `main` (minimized, and kept as an artifact of the run for 90 days). The findings of
+every target are replayed on every push.
 
 ## Decoders
 

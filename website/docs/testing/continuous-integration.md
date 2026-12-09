@@ -28,7 +28,7 @@ sidebar_position: 9
 |---|---|
 | `ROOT 6.26.14`, `6.30.06`, `6.34.10`, `6.36.14`, `6.38.06` | cross-checks: 6.26 and 6.30 in ROOT's own Docker images, the others from root.cern's builds of their latest patch (Docker Hub has only their `.00`) |
 | `ROOT 6.42 (latest), coverage and cases` | coverage against ROOT, and the data-driven cases over the corpus |
-| `fuzz …` (18 jobs) | five minutes each, from the corpus the nights on `main` grew, kept as an artifact for 90 days; every target but `gsi_answer` |
+| `fuzz …` (19 jobs) | five minutes each for every target, from the corpus the nights on `main` grew, kept as an artifact for 90 days |
 | `differential` | ROOT and uproot read what the fuzzer made rhizoid write tonight |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |

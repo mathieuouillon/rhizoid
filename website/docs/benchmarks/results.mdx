@@ -184,6 +184,6 @@ Opening a file and reading a tree did not change: within −4 and +3 %.
 | the page a batch ends in is kept | 10 times faster batches of an RNTuple | 1.6.0 |
 | baskets that are not compressed are read in place | 20 to 60 % less time | 1.6.0 |
 | a directory's names in a set | `put` in constant time | 1.6.0 |
-| zlib pages of RNTuples inflated in one call, without zlib's Adler-32 when the page's checksum vouches for it; 8-byte columns put together from two halves of four | about 20 % less time reading compressed RNTuple columns | after 1.6.0 |
-| with `rayon`, baskets and pages decompressed and decoded on its pool, a few per thread at a time, and baskets compressed so | jagged tree columns read in a third of the time with zlib, three quarters with LZ4; RNTuple columns in about half; trees written with zlib in under half | after 1.6.0 |
-| objects of a class share its name and its members' names | a member-wise collection of 94 MB peaks at 1.7 GB of memory, where it took 4.7 GB | after 1.6.0 |
+| zlib pages of RNTuples inflated in one call, without zlib's Adler-32 when the page's checksum vouches for it; 8-byte columns put together from two halves of four | about 20 % less time reading compressed RNTuple columns | 1.7.0 |
+| with `rayon`, baskets and pages decompressed and decoded on its pool, a few per thread at a time, and baskets compressed so | jagged tree columns read in a third of the time with zlib, three quarters with LZ4; RNTuple columns in about half; trees written with zlib in under half | 1.7.0 |
+| objects of a class share its name and its members' names | a member-wise collection of 94 MB peaks at 1.7 GB of memory, where it took 4.7 GB | 1.7.0 |

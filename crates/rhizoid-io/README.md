@@ -7,7 +7,7 @@ stored in each file, so classes the crate has never seen still read.
 
 ```toml
 [dependencies]
-rhizoid-io = "1.6"
+rhizoid-io = "1.7"
 ```
 
 ## Histograms and other objects
