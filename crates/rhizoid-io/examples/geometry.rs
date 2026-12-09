@@ -99,8 +99,10 @@ fn main() -> Result<()> {
     walk(&index, top, 4)?;
 
     // A node points to the volume around it: a copy would hold itself.
-    let e = geometry.expanded().expect_err("a cycle");
-    println!("expanded() refuses it: {e}");
+    match geometry.expanded() {
+        Err(e) => println!("expanded() refuses it: {e}"),
+        Ok(_) => return Err(rhizoid_io::Error::custom("expanded() copied a cycle")),
+    }
     // A typed model holds copies, and such a pointer as null.
     let typed: Geometry = file.get("geometry")?;
     for node in &typed.top.nodes.items {

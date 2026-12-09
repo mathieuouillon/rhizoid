@@ -10,19 +10,23 @@ provoke.
 
 | Module | Tests | Mostly about |
 |---|---:|---|
-| `streamer::custom` | 27 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
-| `compress` | 14 | each codec, block limits, damaged blocks, stored sizes |
-| `ntuple::format` | 13 | envelopes, frames, schema extensions, what is refused |
-| `io::xrootd_proto` | 11 | parsing every answer, URLs, limits |
-| `streamer::info` | 10 | classification of elements, checksums, odd type names |
-| `streamer` | 9 | the embedded descriptions, what a file must store |
-| `rhizoid-source` | 9 | sources and sinks, inverted ranges, shared sources |
-| `streamer::decode` | 7 | references, depth, opaque members, copies without bound |
-| `core::directory`, `core::time` | 6 each | both key forms, dates outside their range |
-| `io::xrootd`, `tree::select`, `write::update` | 6 each | demultiplexing; selections; commit order |
-| `columnar`, `core::buffer`, `io::coalesce` | 5 each | column conversions; the cursor; merging |
-| `core::{error, header, key}`, `streamer::frame`, `io::cache`, `ntuple::pages`, `tree::basket` | 4 each | structures at their edges |
-| others | 1 to 3 each | |
+| `streamer::decode` | 47 | references, depth, opaque members, copies without bound, tags, process IDs |
+| `streamer::custom` | 35 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
+| `tree` | 31 | branches: names and paths, twins, counts by reference, baskets in the tree object, depth |
+| `streamer::info`, `compress` | 22 each | classification of elements, checksums, odd type names; each codec, block limits, damaged blocks, a codec's panic |
+| `io::xrootd_gsi` | 18 | GSI: the wire layout, a recorded server's answer, chains, revocation lists, hosts, Diffie-Hellman, against OpenSSL |
+| `objects::function` | 17 | `TF1`s built from formulas and points, written as ROOT writes them; what ROOT would expand wrongly, refused |
+| `ntuple::format` | 16 | envelopes, frames, schema extensions, what is refused |
+| `io::xrootd_proto` | 14 | parsing every answer, URLs, limits |
+| `write::update`, `ntuple` | 13 each | commit order, free space, sinks refused; budgets, blobs in several keys, feature flags |
+| `rhizoid-source` | 11 | sources and sinks, inverted ranges, shared sources |
+| `streamer`, `tree::objects`, `ntuple::write` | 10 each | the embedded descriptions; split objects; pages and metadata as ROOT writes them |
+| `tree::basket`, `streamer::frame`, `write::merge`, `read`, `io::xrootd`, `core::error`, `class` | 8 or 9 each | baskets; frames; attribute sets merged; selections; demultiplexing; messages; record descriptions as ROOT's |
+| `io::dcap` | 7 | URLs, door lines, plans, ids as libdcap gives them |
+| others | 1 to 6 each | |
+
+The other crates have theirs: `rhizoid-object-store` 31 (signatures against published
+vectors, client options), `rhizoid-cli` 5, and `examples/measure.rs` 3.
 
 A taste of what they check:
 
@@ -46,12 +50,13 @@ breaks it.
 | `core::key` | key headers, small and large, read back as written |
 | `io::coalesce` | whatever the ranges, the merged requests hold them all and fetch no more than the bound allows |
 | `streamer` | a packed `Double32_t` comes back within one step of its range |
-| `tree::select` | selections of random ranges and lists are sorted, disjoint and hold exactly the entries a set of integers holds, under `union`, `intersect` and `and_then` |
+| `read` | selections of random ranges and lists are sorted, disjoint and hold exactly the entries a set of integers holds, under `union`, `intersect` and `and_then` |
+| `objects::function` | no expression crashes or hangs the rewriting of a `TF1`'s formula |
 | `tests/trees.rs` | a tree with random bytes changed reads, or fails, but never panics |
 | `tests/rntuple.rs` | the same for RNTuples |
 | `tests/objects.rs` | the same for objects (300 cases a run) |
 | `tests/asynchronous.rs` | a file cut and damaged at random gives the same result, or the same error, through both APIs |
 
-The selection law is a *model*: a set of integers, obviously right, against interval
-arithmetic, which is fast. The fuzz targets with laws
+The selection law is a *model*: a set of integers, simple enough to check by reading,
+against the interval arithmetic the library uses. The fuzz targets with laws
 ([fuzzing](fuzzing.md#laws)) are the same idea at the scale of whole files.

@@ -15,16 +15,16 @@ run on ROOT 6.42.00 with 0 failures, and the full log is in
 [`format/tests/EXPECTED_OUTPUT_6.42.txt`](../format/tests/EXPECTED_OUTPUT_6.42.txt). Behaviour seen only in
 those runs is labelled **observed (6.42)**.
 
-## Corrections to the brief
+## Points that are often wrong
 
-| Claim in the brief | What the sources and tests show |
+| Point | What the sources and tests show |
 |---|---|
 | "RNTuple binary specification v1.0.x" | ROOT 6.42.00 writes format **1.1.0.2**: anchor version and `RNTuple.hxx` `kVersion*`, plus Part 1 §2.6. The 1.0.x series covers 6.34–6.40. |
 | "approx. zipped page size", "approx. uncompressed cluster size" options | No such options exist. `RNTupleWriteOptions` has `ApproxZippedClusterSize`, `MaxUnzippedClusterSize`, `InitialUnzippedPageSize`, `MaxUnzippedPageSize` and `PageBufferBudget` (§2.2). |
 | `RNTupleReadOptions` "page coalescing" | Not a public option. The public ones are `ClusterCache`, `UseImplicitMT`, `MetadataMode` and `EnableMetrics`. The cluster bunch size is reachable only via `Internal::RNTupleReadOptionsManip` (§2.2). |
 | "RNTuple eliminates `TKey` overhead per basket" | Only partly true. Pages are still stored in `TKey` records (class `RBlob`), but one `RBlob` can hold many pages. Observed (6.42): 4 `RBlob` records vs 593 `TBasket` records for the same 200k events (Test 4, §1.3). |
 | "`ROOT::RNTuple` in `ROOT::` from 6.36, Experimental before" | The anchor class `ROOT::RNTuple` has been in `ROOT::` since **6.34**. `RNTupleReader`, `RNTupleWriter` and `RNTupleModel` moved in **6.36** (Part 1 §5.4). The tests guard on that split. |
-| "verify the Snapshot default (101 vs 505)" | It depends on the version and the output format: 404 in 6.14, 101 in 6.16–6.36, 505 in 6.38, then 101 (TTree) or 505 (RNTuple) from 6.40. Test 4 asserts the value for the running version. |
+| Snapshot's default compression | It depends on the version and the output format: 404 in 6.14, 101 in 6.16–6.36, 505 in 6.38, then 101 (TTree) or 505 (RNTuple) from 6.40. Test 4 asserts the value for the running version. |
 | `TBufferMerger` queue and auto-save tuning | The queue was removed in **6.32**. `GetQueueSize()`, `GetBuffered()`, `GetAutoSave()` and `SetAutoSave()` are stubs marked `_R__DEPRECATED_LATER("The queuing mechanism in TBufferMerger was removed in ROOT v6.32")` (`ROOT/TBufferMerger.hxx`, 6.42). |
 | Schema evolution `EventV1` → `EventV2` as two class names | Evolution applies to **one class name across versions**. Test 3 uses `SchemaEvent` v1 and v2 in two processes. A process cannot load two versions of one class. |
 
@@ -430,7 +430,7 @@ Native C++ rewrites without Python:
 
 ## 6. Diagnostic scripts
 
-The diagnostics requested for this part are the tests themselves:
+The diagnostics are the tests themselves:
 
 | Request | Where |
 |---|---|

@@ -1,5 +1,5 @@
-//! Reads batches asynchronously, decoding each on another thread while the
-//! next one is fetched.
+//! Reads the clusters of a tree from an async source, and decodes each on a
+//! blocking thread while the next is read.
 //!
 //! ```text
 //! cargo run -p rhizoid-io --features async --example stream

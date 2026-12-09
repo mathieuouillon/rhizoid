@@ -10,7 +10,7 @@ use rhizoid_io::columnar::Scalars;
 use rhizoid_io::tree::Branch;
 use rhizoid_io::{DynObject, File, Value, WriteOptions};
 
-/// Inspect and check CERN ROOT files, local or over HTTP(S).
+/// Inspect and check CERN ROOT files: local, or over HTTP(S), XRootD or dcap.
 #[derive(Debug, Parser)]
 #[command(name = "rhizoid", version, about)]
 struct Cli {
