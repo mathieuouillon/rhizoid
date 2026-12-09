@@ -172,10 +172,40 @@ reads one: its fields are `_rangeStart` and `_rangeLen`, the entries an entry
 is of, and the set's own under `_userData`.
 
 `compact` and `copy_from` copy them with their `RNTuple`. `merge` makes one set of
-each name, as ROOT's `hadd` does, the ranges of each file's entries moved past the
-entries of the files before it (a set that a file lacks still counts that file's
-entries, which ROOT 6.42 does not). rhizoid does not write new attribute sets: ROOT's
-API for writing them is a prototype that may change.
+each name, of all the fields of its sets, as ROOT's `hadd` does: the ranges of each
+file's entries moved past the entries of the files before it, a field a file's set
+lacks taking its default value there (a set that a file lacks still counts that
+file's entries, which ROOT 6.42 does not).
+
+`RNTupleWriter::attribute_set` makes a new one, of the fields of a struct that
+derives `Root`, and `RNTupleWriter::attribute` gives it an entry: values for a range
+of the entries filled so far, as ROOT's `CommitRange` does. Ranges may nest, overlap
+or be empty. The set is written with its `RNTuple`, by `finish`, as ROOT 6.42's
+`RNTupleWriter::CreateAttributeSet` writes one (schema version 1.0). ROOT marks that
+API a prototype that may change; only ROOT 6.42 and later read the sets.
+
+```rust
+#[derive(rhizoid_io::Root)]
+struct Run {
+    run: i32,
+    tag: String,
+}
+
+# let dir = std::env::temp_dir().join(format!("rhizoid-guide-attrs-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# let path = dir.join("run.root");
+rhizoid_io::create(&path, |f| {
+    let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["e"]);
+    let mut w = f.rntuple_with::<(f32,)>("Events", options)?;
+    w.attribute_set::<Run>("runs")?;
+    let first = w.len();
+    w.extend([(1.5,), (2.5,)])?;
+    w.attribute("runs", first..w.len(), &Run { run: 1, tag: "physics".into() })?;
+    w.finish()
+})?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), rhizoid_io::Error>(())
+```
 
 ```rust,no_run
 use rhizoid_io::File;

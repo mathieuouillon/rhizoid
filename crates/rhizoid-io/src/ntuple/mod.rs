@@ -2289,6 +2289,8 @@ fn fuzz_record(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
         description: String::new(),
         repetition: 0,
         source: None,
+        type_version: 0,
+        checksum: None,
     });
     let columns = (1..=members).map(|field| ColumnRecord {
         kind: 0x0C,
@@ -2337,6 +2339,8 @@ fn fuzz_schema(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
                 description: String::new(),
                 repetition: c.one_of(&[0, 0, 0, 0, 1, 3, 1000, 1 << 33]),
                 source: None,
+                type_version: 0,
+                checksum: None,
             }
         })
         .collect();
@@ -2522,6 +2526,8 @@ mod tests {
             description: String::new(),
             repetition,
             source: None,
+            type_version: 0,
+            checksum: None,
         }
     }
 

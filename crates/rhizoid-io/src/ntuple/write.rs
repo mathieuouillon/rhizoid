@@ -4,8 +4,9 @@
 //! fields (format 1.1.0.2, `tests/cross/root_ntuple.C`): the header
 //! envelope first; then, cluster by cluster, one `RBlob` holding the
 //! cluster's pages, each compressed on its own and followed by its XXH3
-//! checksum; at the end, the page list and the footer envelopes and the
-//! anchor (`ROOT::RNTuple`), the only key in the directory.
+//! checksum; at the end, the page list, the attribute sets (see
+//! `attributes`), the footer envelope and the anchor (`ROOT::RNTuple`),
+//! the only key in the directory.
 //!
 //! Fields: numbers and `bool` (one column each, split encodings as ROOT
 //! chooses them), `std::array<T, N>` (`[T; N]`), `std::vector<T>`
@@ -15,9 +16,12 @@
 //! offset column, as `std::optional<T>`), and the records, variants,
 //! maps, sets and tuples of `schema`.
 
+mod attributes;
+pub(crate) use attributes::{SetState, set_header};
 mod schema;
 
 use core::fmt;
+use core::ops::Range;
 use std::borrow::Borrow;
 
 use super::format::{AttributeSet, COLLECTION, ClusterGroup, FOOTER, HEADER, LEAF, PAGE_LIST};
@@ -565,6 +569,8 @@ pub(crate) fn shifted_page(kind: u16, raw: &[u8], n: usize, shift: u64) -> Resul
 
 /// The byte-plane split: byte `b` of element `i` goes to `b·n + i`. A plane
 /// at a time, of elements of a fixed size, so that the loop is vectorised:
+/// The byte-plane split: byte `b` of element `i` goes to `b·n + i`. A plane
+/// at a time, of elements of a fixed size, so that the loop is vectorised:
 /// this is much of the time of writing a column.
 fn planes<const S: usize>(elements: &[[u8; S]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(elements.len() * S);
@@ -614,6 +620,8 @@ pub(crate) struct NTupleState {
     dir: usize,
     /// The `RNTuple` this one continues (update mode).
     extends: Option<Extends>,
+    /// Its attribute sets, in the order they were made.
+    sets: Vec<SetState>,
 }
 
 /// What an `RNTuple` being extended had: its key (replaced at finish) and
@@ -650,6 +658,23 @@ impl NTupleState {
                 return Err(file.taken(dir, key, "ROOT::RNTuple", options.if_exists));
             }
         }
+        let mut state = Self::build(name, options, fields, dir)?;
+        if let Some(key) = existing {
+            state.continue_from(file, key)?;
+            return Ok(state);
+        }
+        state.write_header(file)?;
+        Ok(state)
+    }
+
+    /// An `RNTuple` named `name` of these fields, to be written in
+    /// directory `dir`: its fields and columns, nothing written yet.
+    fn build(
+        name: &str,
+        options: RNTupleOptions,
+        fields: &[(String, FieldType)],
+        dir: usize,
+    ) -> Result<Self> {
         let mut specs: Vec<FieldSpec> = Vec::new();
         let mut columns: Vec<ColumnSpec> = Vec::new();
         let mut applied = vec![false; options.precisions.len()];
@@ -682,11 +707,10 @@ impl NTupleState {
                 "RNTuple `{name}` has no float field `{path}`"
             )));
         }
-        let fields = specs;
-        let mut state = Self {
+        Ok(Self {
             name: name.to_owned(),
             options,
-            fields,
+            fields: specs,
             columns,
             nodes,
             failed: false,
@@ -702,19 +726,20 @@ impl NTupleState {
             header_checksum: 0,
             dir,
             extends: None,
-        };
-        if let Some(key) = existing {
-            state.continue_from(file, key)?;
-            return Ok(state);
-        }
-        let header = state.header_envelope()?;
-        state.header_checksum = u64::from_le_bytes(
+            sets: Vec::new(),
+        })
+    }
+
+    /// Writes the header envelope.
+    fn write_header(&mut self, file: &mut WritableFile) -> Result<()> {
+        let header = self.header_envelope()?;
+        self.header_checksum = u64::from_le_bytes(
             header[header.len() - 8..]
                 .try_into()
                 .map_err(|_| Error::malformed("envelope"))?,
         );
-        state.header = file.append_envelope(dir, &header, state.options.max_key_size)?;
-        Ok(state)
+        self.header = file.append_envelope(self.dir, &header, self.options.max_key_size)?;
+        Ok(())
     }
 
     fn header_envelope(&self) -> Result<Vec<u8>> {
@@ -767,6 +792,92 @@ impl NTupleState {
     /// The number of entries so far.
     pub(crate) fn entries(&self) -> u64 {
         self.entries
+    }
+
+    /// Makes attribute set `name` of the fields `fields`: its header is
+    /// written now, its entries with this `RNTuple`.
+    pub(crate) fn attribute_set(
+        &mut self,
+        file: &mut WritableFile,
+        name: &str,
+        fields: Vec<(String, FieldType)>,
+    ) -> Result<()> {
+        let key = if name.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}/{name}", self.name)
+        };
+        let made = (|| {
+            if self.extends.is_some() {
+                return Err(Error::unsupported(format!(
+                    "RNTuple `{}` is being extended: attribute sets are written with a new RNTuple only",
+                    self.name
+                )));
+            }
+            if self.sets.iter().any(|s| s.name() == name) {
+                return Err(Error::already_exists(format!(
+                    "RNTuple `{}` has an attribute set `{name}` already",
+                    self.name
+                )));
+            }
+            SetState::new(file, self.dir, name, fields, &self.options)
+        })();
+        self.sets
+            .push(made.map_err(|e| e.with_context(Context::Key(key)))?);
+        Ok(())
+    }
+
+    /// Adds to attribute set `name` an entry: the range `entries` of
+    /// this `RNTuple`'s, of which `filled` are filled so far, and the
+    /// values `values`, a column of one entry for each of the set's fields
+    /// `fields`.
+    pub(crate) fn attribute(
+        &mut self,
+        file: &mut WritableFile,
+        (name, entries, filled): (&str, Range<u64>, u64),
+        fields: &[(String, FieldType)],
+        values: Vec<Column>,
+    ) -> Result<()> {
+        let Some(set) = self.sets.iter_mut().find(|s| s.name() == name) else {
+            return Err(Error::not_found(format!(
+                "RNTuple `{}` has no attribute set `{name}`: make it first, with `attribute_set`",
+                self.name
+            )));
+        };
+        let key = format!("{}/{name}", self.name);
+        let in_set = |e: Error| e.with_context(Context::Key(key.clone()));
+        if set.fields() != fields {
+            let types = |fields: &[(String, FieldType)]| {
+                let fields: Vec<String> =
+                    fields.iter().map(|(n, ty)| format!("{n}: {ty}")).collect();
+                format!("({})", fields.join(", "))
+            };
+            return Err(in_set(Error::type_mismatch(format!(
+                "the attribute set holds {}, not {}",
+                types(set.fields()),
+                types(fields)
+            ))));
+        }
+        if entries.start > entries.end {
+            return Err(in_set(Error::invalid_input(format!(
+                "entries {}..{}: a range cannot end before its start",
+                entries.start, entries.end
+            ))));
+        }
+        if entries.end > filled {
+            return Err(in_set(Error::invalid_input(format!(
+                "entries {}..{} of an RNTuple of {filled} entries so far: a range is of entries \
+                 filled before it, as ROOT's `CommitRange` takes them",
+                entries.start, entries.end
+            ))));
+        }
+        set.add(
+            file,
+            &[entries.start],
+            &[entries.end - entries.start],
+            values,
+        )
+        .map_err(in_set)
     }
 
     /// The state of an `RNTuple` of these fields: a new one or, in update
@@ -1094,7 +1205,8 @@ impl NTupleState {
             .map_or_else(String::new, |(field, _)| field.name.clone())
     }
 
-    /// Writes the last cluster, the page list, the footer and the anchor.
+    /// Writes the last cluster, the page list, its attribute sets, the
+    /// footer and the anchor.
     pub(crate) fn finish(mut self, file: &mut WritableFile) -> Result<()> {
         file.close_name(self.dir, &self.name);
         self.check_written()?;
@@ -1108,6 +1220,42 @@ impl NTupleState {
         {
             return Ok(()); // nothing added: the RNTuple stays as it was
         }
+        let mut groups = self
+            .extends
+            .as_ref()
+            .map(|e| e.groups.clone())
+            .unwrap_or_default();
+        // The groups of the RNTuple continued, then the new clusters'.
+        groups.push(self.page_list(file)?);
+        // Its attribute sets, as ROOT writes them: after its own clusters,
+        // before the footer that links to them.
+        let mut sets = Vec::with_capacity(self.sets.len());
+        for set in core::mem::take(&mut self.sets) {
+            let key = format!("{}/{}", self.name, set.name());
+            sets.push(
+                set.finish(file)
+                    .map_err(|e| e.with_context(Context::Key(key)))?,
+            );
+        }
+        let footer = file.append_envelope(
+            self.dir,
+            &footer(self.header_checksum, &groups, &sets, &[])?,
+            self.options.max_key_size,
+        )?;
+        file.put_anchor(
+            self.dir,
+            &self.name,
+            &anchor(self.header, footer, self.options.max_key_size),
+        )?;
+        if let Some(e) = self.extends.take() {
+            file.continue_key(self.dir, &e.key);
+        }
+        Ok(())
+    }
+
+    /// Writes the page list of the clusters written: the cluster group
+    /// that links to it.
+    fn page_list(&self, file: &mut WritableFile) -> Result<ClusterGroup> {
         let setting = self.compression(file).setting();
         let compression = u32::try_from(setting).unwrap_or(0);
         let mut b = Le::default();
@@ -1139,15 +1287,8 @@ impl NTupleState {
             &Le::envelope(PAGE_LIST, &b.0),
             self.options.max_key_size,
         )?;
-
-        // The groups of the RNTuple continued, then the new clusters'.
         let first_new = self.extends.as_ref().map_or(0, |e| e.first_new);
-        let mut groups = self
-            .extends
-            .as_ref()
-            .map(|e| e.groups.clone())
-            .unwrap_or_default();
-        groups.push(ClusterGroup {
+        Ok(ClusterGroup {
             first_entry: first_new,
             entries: self.entries - first_new,
             num_clusters: u32::try_from(self.clusters.len()).map_err(|_| too_large())?,
@@ -1155,22 +1296,7 @@ impl NTupleState {
                 len: page_list.len,
                 locator: super::format::Locator::new(page_list.offset, page_list.nbytes),
             },
-        });
-        let footer = file.append_envelope(
-            self.dir,
-            &footer(self.header_checksum, &groups, &[], &[])?,
-            self.options.max_key_size,
-        )?;
-
-        file.put_anchor(
-            self.dir,
-            &self.name,
-            &anchor(self.header, footer, self.options.max_key_size),
-        )?;
-        if let Some(e) = self.extends.take() {
-            file.continue_key(self.dir, &e.key);
-        }
-        Ok(())
+        })
     }
 }
 
@@ -1259,12 +1385,26 @@ fn anchor(header: Written, footer: Written, max_key_size: u64) -> Vec<u8> {
     a
 }
 
+/// The fields of attribute set `set`, whose entries are values of `A`.
+fn attribute_fields<A: Row>(set: &str) -> Result<Vec<(String, FieldType)>> {
+    let fields = crate::element::row_fields::<A>();
+    if fields.iter().any(|f| f.name.is_empty()) {
+        return Err(Error::invalid_input(format!(
+            "attribute set `{set}`: a tuple has no field names; \
+             make the set's entries of a struct that derives `Root`"
+        )));
+    }
+    Ok(fields.into_iter().map(|f| (f.name, f.ty)).collect())
+}
+
 /// Writes rows of `R` to an `RNTuple`, from
 /// [`FileWriter::rntuple`](crate::FileWriter::rntuple) or
 /// [`DirWriter::rntuple`](crate::DirWriter::rntuple).
 ///
 /// Entries are buffered and written a cluster at a time; with the `rayon`
-/// feature, a cluster's pages are compressed in parallel. The `RNTuple` is
+/// feature, a cluster's pages are compressed in parallel. Attribute sets
+/// ([`attribute_set`](Self::attribute_set)) give values to ranges of its
+/// entries. The `RNTuple` is
 /// complete once [`finish`](Self::finish) returns. A writer dropped before
 /// `finish` writes nothing more: the `RNTuple` is not in the file, its name
 /// stays taken, and finishing the file fails with an error naming it.
@@ -1366,6 +1506,94 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
         rows.into_iter().try_for_each(|r| self.fill(r))
     }
 
+    /// Makes attribute set `name`, whose entries are values of `A`, each
+    /// for a range of this `RNTuple`'s entries: an `RNTuple` of its own,
+    /// which [`RNTuple::attributes`](crate::ntuple::RNTuple::attributes)
+    /// reads, written as ROOT 6.42's `RNTupleWriter::CreateAttributeSet`
+    /// writes one. Its fields are those of `A`, under `_userData`, after
+    /// `_rangeStart` and `_rangeLen`. Its header is written now; its
+    /// entries, given by [`attribute`](Self::attribute), with this
+    /// `RNTuple`, by [`finish`](Self::finish).
+    ///
+    /// ROOT 6.42 marks its attribute sets a prototype, which may change:
+    /// this writes the format it writes, schema version 1.0, which only
+    /// ROOT 6.42 and later read.
+    ///
+    /// ```
+    /// #[derive(rhizoid_io::Root)]
+    /// struct Run {
+    ///     run: i32,
+    ///     tag: String,
+    /// }
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-attrs-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("events.root");
+    /// rhizoid_io::create(&path, |f| {
+    ///     let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["e"]);
+    ///     let mut w = f.rntuple_with::<(f32,)>("Events", options)?;
+    ///     w.attribute_set::<Run>("runs")?;
+    ///     for run in 1..=2 {
+    ///         let first = w.len();
+    ///         w.extend([(1.5,), (2.5,), (3.5,)])?;
+    ///         w.attribute("runs", first..w.len(), &Run { run, tag: format!("run {run}") })?;
+    ///     }
+    ///     w.finish()
+    /// })?;
+    /// let events = rhizoid_io::File::open(&path)?.rntuple("Events")?;
+    /// let runs = events.attributes("runs")?;
+    /// assert_eq!(runs.column::<u64>("_rangeStart")?.read(..)?, [0, 3]);
+    /// assert_eq!(runs.column::<i32>("_userData.run")?.read(..)?, [1, 2]);
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty name, one starting with `__` (ROOT keeps
+    /// those) or holding `/` or `;` (which a key's name cannot), for a
+    /// field of `A` of no name or one holding `.` or `/`, for one that has
+    /// no C++ type name (a record without a class name, which ROOT 6.42
+    /// refuses in an attribute set) and for a tuple `A`, whose fields have
+    /// no names; `AlreadyExists` for a second set of one name;
+    /// `Unsupported` when the `RNTuple` is being extended
+    /// (`IfExists::Extend`) and for types an `RNTuple` field cannot have;
+    /// the errors of [`rntuple`](crate::DirWriter::rntuple) for a class
+    /// the file describes otherwise; I/O errors writing the header.
+    pub fn attribute_set<A: Row>(&mut self, name: &str) -> Result<()> {
+        let Some(state) = self.state.as_mut() else {
+            return Err(Error::invalid_input("the writer is finished"));
+        };
+        let fields = attribute_fields::<A>(name)?;
+        self.target.with(|f| state.attribute_set(f, name, fields))
+    }
+
+    /// Adds to attribute set `name` (see
+    /// [`attribute_set`](Self::attribute_set)) an entry: `value`, for the
+    /// entries `entries` of this `RNTuple`, which must be filled already
+    /// (from 0 to [`len`](Self::len)), as ROOT's `CommitRange` takes
+    /// them. Ranges may overlap, nest, be empty or come in any order; the
+    /// set keeps them in the order they are added, as ROOT does.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a tuple `A` (as `attribute_set`), and for a
+    /// range that ends before its start or past the entries filled;
+    /// `NotFound` for a set not made; `TypeMismatch` if the fields of `A`
+    /// (names and types) are not the set's; I/O errors writing a cluster
+    /// of the set.
+    pub fn attribute<A: Row>(&mut self, name: &str, entries: Range<u64>, value: &A) -> Result<()> {
+        let filled = self.len();
+        let Some(state) = self.state.as_mut() else {
+            return Err(Error::invalid_input("the writer is finished"));
+        };
+        let fields = attribute_fields::<A>(name)?;
+        let mut one = A::Builder::default();
+        one.push(value);
+        let values = field_columns(one.take());
+        self.target
+            .with(|f| state.attribute(f, (name, entries, filled), &fields, values))
+    }
+
     /// The number of entries appended.
     #[must_use]
     pub fn len(&self) -> u64 {
@@ -1378,11 +1606,14 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
         self.len() == 0
     }
 
-    /// Writes the last cluster, the page list, the footer and the anchor.
+    /// Writes the last cluster, the page list, the attribute sets (their
+    /// last clusters, page lists, footers and anchors), the footer and the
+    /// anchor.
     ///
     /// # Errors
     ///
-    /// I/O errors.
+    /// I/O errors, of a set's naming it (`nt/runs`); `InvalidInput` for an
+    /// `RNTuple` or a set of which a cluster was not written.
     pub fn finish(mut self) -> Result<()> {
         self.flush()?;
         match self.state.take() {

@@ -625,6 +625,51 @@ fn attribute_entries(nt: &rhizoid_io::ntuple::RNTuple, name: &str) -> Vec<String
         .collect()
 }
 
+/// The C++ that prints the value `v` of an attribute set's field of type
+/// `type`, of the types the tests write: `?` for others.
+const PRINT_VALUE: &str = r#"if (type == "std::string") printf(" %s", v.GetPtr<std::string>()->c_str());
+        else if (type == "std::int32_t") printf(" %d", *v.GetPtr<std::int32_t>());
+        else if (type == "float") printf(" %g", *v.GetPtr<float>());
+        else if (type == "std::vector<float>") {
+          printf(" [");
+          const std::vector<float> &x = *v.GetPtr<std::vector<float>>();
+          for (std::size_t k = 0; k < x.size(); ++k) printf(" %g", x[k]);
+          printf(" ]");
+        }
+        else if (type == "std::vector<std::string>") {
+          printf(" [");
+          const std::vector<std::string> &x = *v.GetPtr<std::vector<std::string>>();
+          for (std::size_t k = 0; k < x.size(); ++k) printf(" '%s'", x[k].c_str());
+          printf(" ]");
+        }
+        else if (type == "std::vector<std::vector<std::int32_t>>") {
+          printf(" [");
+          const std::vector<std::vector<std::int32_t>> &x = *v.GetPtr<std::vector<std::vector<std::int32_t>>>();
+          for (std::size_t k = 0; k < x.size(); ++k) {
+            printf(" [");
+            for (std::size_t l = 0; l < x[k].size(); ++l) printf(" %d", x[k][l]);
+            printf(" ]");
+          }
+          printf(" ]");
+        }
+        else if (type == "std::array<std::int16_t,2>") {
+          const std::array<std::int16_t, 2> &x = *v.GetPtr<std::array<std::int16_t, 2>>();
+          printf(" [ %d %d ]", x[0], x[1]);
+        }
+        else if (type == "std::array<std::string,2>") {
+          const std::array<std::string, 2> &x = *v.GetPtr<std::array<std::string, 2>>();
+          printf(" [ '%s' '%s' ]", x[0].c_str(), x[1].c_str());
+        }
+        else if (type == "std::optional<double>") {
+          const std::optional<double> &x = *v.GetPtr<std::optional<double>>();
+          if (x.has_value()) printf(" %g", *x); else printf(" none");
+        }
+        else if (type == "std::pair<std::int32_t,float>") {
+          const std::pair<std::int32_t, float> &x = *v.GetPtr<std::pair<std::int32_t, float>>();
+          printf(" (%d %g)", x.first, x.second);
+        }
+        else printf(" ?");"#;
+
 /// What ROOT reads of `nt` in the file at `path`: whether it reads
 /// attribute sets (`attrs 1`, from 6.42 on), its entries and, then, each
 /// entry of each attribute set: its range and its values. The macro is
@@ -638,8 +683,11 @@ fn root_attributes(dir: &Path, path: &Path) -> Option<String> {
         format!(
             r#"#include <ROOT/RNTupleReader.hxx>
 #include <TROOT.h>
+#include <array>
 #include <cstdio>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
 namespace RNT = ROOT::Experimental;
@@ -664,10 +712,7 @@ void {name}(const char *p) {{
       printf("%s %llu %llu", n.c_str(), (unsigned long long)range.GetStart(), (unsigned long long)range.GetLength());
       for (auto &v : *entry) {{
         const std::string type = v.GetField().GetTypeName();
-        if (type == "std::string") printf(" %s", v.GetPtr<std::string>()->c_str());
-        else if (type == "std::int32_t") printf(" %d", *v.GetPtr<std::int32_t>());
-        else if (type == "float") printf(" %g", *v.GetPtr<float>());
-        else printf(" ?");
+{PRINT_VALUE}
       }}
       printf("\n");
     }}
@@ -847,29 +892,83 @@ fn attribute_sets_are_copied() {
     }
 }
 
-/// Attribute sets of one name but other fields are not merged: ROOT's
-/// `hadd` makes one of all their fields, this merge refuses them, as it
-/// refuses `RNTuple`s of other fields.
+/// What ROOT reads of the file `hadd` (beside `RHIZOID_ROOT`) makes of
+/// the files `from`, written in `dir`. `None` without `RHIZOID_ROOT`, or
+/// without `hadd` (`hadd.exe` on Windows) beside it, which it says.
+#[expect(clippy::print_stderr, reason = "says the comparison is skipped")]
+fn hadd_attributes(dir: &Path, from: &[&Path]) -> Option<String> {
+    let root = PathBuf::from(std::env::var("RHIZOID_ROOT").ok()?);
+    let hadd = root.with_file_name(if cfg!(windows) { "hadd.exe" } else { "hadd" });
+    if !hadd.is_file() {
+        eprintln!(
+            "not compared with `hadd`: none beside RHIZOID_ROOT, at `{}`",
+            hadd.display()
+        );
+        return None;
+    }
+    let to = dir.join("hadd.root");
+    let out = std::process::Command::new(hadd)
+        .arg("-f")
+        .arg(&to)
+        .args(from)
+        .output()
+        .expect("run hadd");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    root_attributes(dir, &to)
+}
+
+/// Attribute sets of one name but other fields are merged into one of all
+/// their fields, as ROOT's `hadd` merges them: those of the first file,
+/// then those a later file adds; the entries of a file that has not a
+/// field take its default value (here an empty string, or 0). ROOT reads
+/// the same of the merged file as of `hadd`'s.
 #[test]
-fn attribute_sets_of_other_fields_are_refused() {
+fn attribute_sets_of_other_fields_are_merged() {
     let dir = Scratch::new("other");
     let (one, other) = (
         data("root_ntuple_attributes.root"),
         data("root_ntuple_attributes_other.root"),
     );
+    let (one, other) = (one.as_path(), other.as_path());
     let to = dir.0.join("merged.root");
-    let e = rhizoid_io::merge([&one, &other], &to).expect_err("other fields");
-    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    rhizoid_io::merge([one, other], &to).expect("merge");
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let nt = file.rntuple("nt").expect("nt");
     assert_eq!(
-        e.to_string(),
-        format!(
-            "the attribute set has other fields or columns than in the files before \
-             (ROOT's `hadd` merges such sets into one of all their fields; this merge does not) \
-             (in key `nt/runs`, in file `{}`)",
-            other.display()
-        )
+        attribute_entries(&nt, "runs"),
+        [
+            "Some(U64(0)) Some(U64(3)) Some(String(\"first\")) Some(I32(1))",
+            "Some(U64(3)) Some(U64(3)) Some(String(\"second\")) Some(I32(2))",
+            "Some(U64(6)) Some(U64(2)) Some(String(\"\")) Some(I32(4))",
+        ]
     );
-    assert!(!to.exists());
+    let want = "entries 8\nruns 0 3 first 1\nruns 3 3 second 2\nruns 6 2  4";
+    root_reads_attributes(&dir.0, &to, want);
+    if let Some(hadd) = hadd_attributes(&dir.0, &[one, other]) {
+        assert_eq!(Some(hadd), root_attributes(&dir.0, &to));
+    }
+
+    // A field the files before had not: their entries take its default.
+    rhizoid_io::merge([other, one], &to).expect("merge");
+    let nt = File::open(&to).expect("open").rntuple("nt").expect("nt");
+    assert_eq!(
+        attribute_entries(&nt, "runs"),
+        [
+            "Some(U64(0)) Some(U64(2)) Some(I32(4)) Some(String(\"\"))",
+            "Some(U64(2)) Some(U64(3)) Some(I32(1)) Some(String(\"first\"))",
+            "Some(U64(5)) Some(U64(3)) Some(I32(2)) Some(String(\"second\"))",
+        ]
+    );
+    let want = "entries 8\nruns 0 2 4 \nruns 2 3 1 first\nruns 5 3 2 second";
+    root_reads_attributes(&dir.0, &to, want);
+    if let Some(hadd) = hadd_attributes(&dir.0, &[other, one]) {
+        assert_eq!(Some(hadd), root_attributes(&dir.0, &to));
+    }
 }
 
 /// Compacted, an `RNTuple` keeps its attribute sets, which ROOT reads as
@@ -905,5 +1004,656 @@ fn attribute_sets_are_compacted() {
         if let Some(read) = root_attributes(&dir.0, &to) {
             assert_eq!(Some(read), root_attributes(&dir.0, &from), "{name}");
         }
+    }
+}
+
+/// What ROOT's descriptors say of `nt` in the file at `path` and of each
+/// of its attribute sets: names, entries, cluster groups, then each field
+/// (its path, type, structure, versions, repetitions, whether it has a
+/// type checksum) and its columns (type, bits, index, representation,
+/// first element). `None` without `RHIZOID_ROOT`, or with a ROOT before
+/// 6.42, which has no attribute sets.
+fn root_attribute_schema(dir: &Path, path: &Path) -> Option<String> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let name = "root_attribute_schema";
+    let script = dir.join(format!("{name}.C"));
+    std::fs::write(
+        &script,
+        format!(
+            r#"#include <ROOT/RNTupleReader.hxx>
+#include <TROOT.h>
+#include <cstdio>
+#include <string>
+#include <vector>
+#if ROOT_VERSION_CODE >= ROOT_VERSION(6, 42, 0)
+#include <ROOT/RNTupleAttrReading.hxx>
+void fields(const ROOT::RNTupleDescriptor &d, ROOT::DescriptorId_t id, const std::string &path) {{
+  for (const auto &f : d.GetFieldIterable(id)) {{
+    std::string p = path.empty() ? f.GetFieldName() : path + "." + f.GetFieldName();
+    printf("field %s '%s' %d %u %u %llu %d\n", p.c_str(), f.GetTypeName().c_str(), (int)f.GetStructure(),
+           f.GetFieldVersion(), f.GetTypeVersion(), (unsigned long long)f.GetNRepetitions(),
+           f.GetTypeChecksum().has_value() ? 1 : 0);
+    for (const auto &c : d.GetColumnIterable(f.GetId()))
+      printf("  column %d %u %u %u %llu\n", (int)c.GetType(), c.GetBitsOnStorage(), c.GetIndex(),
+             c.GetRepresentationIndex(), (unsigned long long)c.GetFirstElementIndex());
+    fields(d, f.GetId(), p);
+  }}
+}}
+void dump(const ROOT::RNTupleDescriptor &d) {{
+  printf("%s '%s' %llu entries, %zu groups\n", d.GetName().c_str(), d.GetDescription().c_str(),
+         (unsigned long long)d.GetNEntries(), d.GetNClusterGroups());
+  fields(d, d.GetFieldZeroId(), "");
+}}
+#endif
+void {name}(const char *p) {{
+#if ROOT_VERSION_CODE >= ROOT_VERSION(6, 42, 0)
+  auto r = ROOT::RNTupleReader::Open("nt", p);
+  dump(r->GetDescriptor());
+  std::vector<std::string> names;
+  for (const auto &s : r->GetDescriptor().GetAttrSetIterable()) {{
+    printf("set %s %u.%u\n", s.GetName().c_str(), s.GetSchemaVersionMajor(), s.GetSchemaVersionMinor());
+    names.push_back(s.GetName());
+  }}
+  for (const auto &n : names) dump(r->OpenAttributeSet(n)->GetDescriptor());
+#endif
+}}
+"#
+        ),
+    )
+    .expect("macro");
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    std::fs::remove_file(&script).ok();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in stderr
+        .lines()
+        .filter(|l| !l.contains("Attributes are experimental"))
+    {
+        assert!(
+            !line.contains("Error") && !line.contains("Warning"),
+            "{stderr}"
+        );
+    }
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|l| !l.contains("Processing"))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The entries of an attribute set of `root_ntuple_attributes.root`.
+#[derive(rhizoid_io::Root, Clone)]
+struct Run {
+    tag: String,
+    run: i32,
+}
+
+/// An attribute set written new is the one ROOT 6.42 writes for the same
+/// calls (`root_ntuple_attributes.C`): rhizoid reads the same entries,
+/// and ROOT the same fields, columns and entries.
+#[test]
+fn attribute_sets_are_written_as_root_writes_them() {
+    let dir = Scratch::new("write");
+    let to = dir.0.join("written.root");
+    rhizoid_io::create(&to, |f| {
+        let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["x"]);
+        let mut w = f.rntuple_with::<(i32,)>("nt", options)?;
+        w.attribute_set::<Run>("runs")?;
+        for (run, tag) in [(1, "first"), (2, "second")] {
+            let first = w.len();
+            for e in 0..3 {
+                w.fill((3 * (run - 1) + e,))?;
+            }
+            let tag = tag.to_owned();
+            w.attribute("runs", first..w.len(), &Run { tag, run })?;
+        }
+        w.finish()
+    })
+    .expect("write");
+    let fixture = data("root_ntuple_attributes.root");
+    let (ours, theirs) = (
+        File::open(&to).expect("open"),
+        File::open(&fixture).expect("open"),
+    );
+    assert!(ours.check().expect("check").is_ok());
+    let (a, b) = (
+        ours.rntuple("nt").expect("nt"),
+        theirs.rntuple("nt").expect("nt"),
+    );
+    assert_eq!(a.attribute_sets().collect::<Vec<_>>(), ["runs"]);
+    assert_eq!(attribute_entries(&a, "runs"), attribute_entries(&b, "runs"));
+    root_reads_attributes(
+        &dir.0,
+        &to,
+        "entries 6\nruns 0 3 first 1\nruns 3 3 second 2",
+    );
+    if let Some(schema) = root_attribute_schema(&dir.0, &to) {
+        assert!(schema.contains("\nset runs 1.0\n"), "{schema}");
+        assert_eq!(Some(schema), root_attribute_schema(&dir.0, &fixture));
+    }
+}
+
+/// The entries of an attribute set of other fields.
+#[derive(rhizoid_io::Root, Clone)]
+struct Calib {
+    scale: f32,
+}
+
+/// Ranges may nest, overlap, be empty and come in any order; a set may
+/// have no entry, and its entries may be many clusters. ROOT reads them as
+/// written, each set in the order it was made, its entries in the order
+/// they were added.
+#[test]
+fn attribute_sets_take_any_ranges() {
+    let dir = Scratch::new("ranges");
+    let to = dir.0.join("ranges.root");
+    rhizoid_io::create(&to, |f| {
+        // Clusters of the sets of a few entries each.
+        let options = rhizoid_io::ntuple::RNTupleOptions::new()
+            .column_names(["x"])
+            .cluster_bytes(64);
+        let mut w = f.rntuple_with::<(i32,)>("nt", options)?;
+        w.attribute_set::<Calib>("calib")?;
+        w.attribute_set::<Run>("runs")?;
+        w.attribute_set::<Calib>("none")?;
+        w.extend((0..10).map(|x| (x,)))?;
+        for (range, scale) in [(2..5, 0.5), (0..10, 1.0), (4..8, 2.0), (6..6, 3.0)] {
+            w.attribute("calib", range, &Calib { scale })?;
+        }
+        for run in 0..10 {
+            let tag = format!("r{run}");
+            w.attribute(
+                "runs",
+                run..run + 1,
+                &Run {
+                    tag,
+                    run: i32::try_from(run).expect("small"),
+                },
+            )?;
+        }
+        w.finish()
+    })
+    .expect("write");
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let nt = file.rntuple("nt").expect("nt");
+    assert_eq!(
+        nt.attribute_sets().collect::<Vec<_>>(),
+        ["calib", "runs", "none"]
+    );
+    let runs = nt.attributes("runs").expect("runs");
+    assert!(runs.clusters().len() > 1, "{:?}", runs.clusters());
+    assert_eq!(nt.attributes("none").expect("none").len(), 0);
+    let mut want =
+        String::from("entries 10\ncalib 2 3 0.5\ncalib 0 10 1\ncalib 4 4 2\ncalib 6 0 3");
+    for run in 0..10 {
+        write!(want, "\nruns {run} 1 r{run} {run}").expect("write");
+    }
+    root_reads_attributes(&dir.0, &to, &want);
+
+    // Merged with itself: "none" still has no entry.
+    let merged = dir.0.join("merged.root");
+    rhizoid_io::merge([&to, &to], &merged).expect("merge");
+    let file = File::open(&merged).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let nt = file.rntuple("nt").expect("nt");
+    assert_eq!(nt.attributes("none").expect("none").len(), 0);
+    assert_eq!(nt.attributes("calib").expect("calib").len(), 8);
+}
+
+/// A tuple row, for the refusal of its fields with no names.
+type Unnamed = (i32,);
+
+/// What cannot be an attribute set or an entry of one is refused, saying
+/// why, and the `RNTuple` is written without it.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one refusal after another")]
+fn attribute_sets_refuse_what_root_refuses() {
+    let dir = Scratch::new("refused");
+    let to = dir.0.join("refused.root");
+    let message = |e: rhizoid_io::Error| (e.kind(), e.to_string());
+    rhizoid_io::create(&to, |f| {
+        let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["x"]);
+        let mut w = f.rntuple_with::<(i32,)>("nt", options)?;
+        let made = |w: &mut rhizoid_io::ntuple::RNTupleWriter<'_, (i32,)>, name: &str| {
+            message(w.attribute_set::<Run>(name).expect_err(name))
+        };
+        assert_eq!(
+            made(&mut w, ""),
+            (
+                ErrorKind::InvalidInput,
+                "an attribute set needs a name (in key `nt`)".to_owned()
+            )
+        );
+        assert_eq!(
+            made(&mut w, "__runs"),
+            (
+                ErrorKind::InvalidInput,
+                "attribute set `__runs`: names starting with `__` are kept for ROOT's own use \
+                 (in key `nt/__runs`)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            made(&mut w, "a/b"),
+            (
+                ErrorKind::InvalidInput,
+                "attribute set `a/b`: `/` and `;` cannot be in the name of its anchor's key; \
+                 rename it (in key `nt/a/b`)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            message(w.attribute_set::<Unnamed>("t").expect_err("tuple")),
+            (
+                ErrorKind::InvalidInput,
+                "attribute set `t`: a tuple has no field names; make the set's entries of a \
+                 struct that derives `Root`"
+                    .to_owned()
+            )
+        );
+        w.attribute_set::<Run>("runs")?;
+        assert_eq!(
+            made(&mut w, "runs"),
+            (
+                ErrorKind::AlreadyExists,
+                "RNTuple `nt` has an attribute set `runs` already (in key `nt/runs`)".to_owned()
+            )
+        );
+        w.extend([(1,), (2,)])?;
+        let run = Run {
+            tag: "a".to_owned(),
+            run: 1,
+        };
+        assert_eq!(
+            message(w.attribute("calib", 0..1, &run).expect_err("not made")),
+            (
+                ErrorKind::NotFound,
+                "RNTuple `nt` has no attribute set `calib`: make it first, with `attribute_set`"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            message(
+                w.attribute("runs", 0..1, &Calib { scale: 1.0 })
+                    .expect_err("other type")
+            ),
+            (
+                ErrorKind::TypeMismatch,
+                "the attribute set holds (tag: String, run: i32), not (scale: f32) \
+                 (in key `nt/runs`)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            message(w.attribute("runs", 0..3, &run).expect_err("past")),
+            (
+                ErrorKind::InvalidInput,
+                "entries 0..3 of an RNTuple of 2 entries so far: a range is of entries filled \
+                 before it, as ROOT's `CommitRange` takes them (in key `nt/runs`)"
+                    .to_owned()
+            )
+        );
+        #[expect(clippy::reversed_empty_ranges, reason = "the range refused")]
+        let backwards = 2..1;
+        assert_eq!(
+            message(w.attribute("runs", backwards, &run).expect_err("backwards")),
+            (
+                ErrorKind::InvalidInput,
+                "entries 2..1: a range cannot end before its start (in key `nt/runs`)".to_owned()
+            )
+        );
+        w.attribute("runs", 0..2, &run)?;
+        w.finish()
+    })
+    .expect("write");
+    let nt = File::open(&to).expect("open").rntuple("nt").expect("nt");
+    assert_eq!(nt.attribute_sets().collect::<Vec<_>>(), ["runs"]);
+    assert_eq!(nt.attributes("runs").expect("runs").len(), 1);
+}
+
+/// An `RNTuple` being extended (in an update) has no new attribute set.
+#[test]
+fn attribute_sets_are_not_made_when_extending() {
+    let dir = Scratch::new("extended");
+    let to = dir.0.join("extended.root");
+    let message = |e: rhizoid_io::Error| (e.kind(), e.to_string());
+    rhizoid_io::create(&to, |f| {
+        f.put_rntuple("other", [("y", Column::from(vec![0_i32]))])
+    })
+    .expect("write");
+    let e = rhizoid_io::update(&to, |f| {
+        let options = rhizoid_io::ntuple::RNTupleOptions::new()
+            .column_names(["y"])
+            .if_exists(rhizoid_io::IfExists::Extend);
+        let mut w = f.rntuple_with::<(i32,)>("other", options)?;
+        w.attribute_set::<Run>("runs")
+    })
+    .expect_err("extended");
+    assert_eq!(
+        message(e),
+        (
+            ErrorKind::Unsupported,
+            "RNTuple `other` is being extended: attribute sets are written with a new \
+             RNTuple only (in key `other/runs`)"
+                .to_owned()
+        )
+    );
+    let file = File::open(&to).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let other = file.rntuple("other").expect("other");
+    assert_eq!((other.len(), other.attribute_sets().len()), (1, 0));
+}
+
+/// An attribute set of one field.
+#[derive(rhizoid_io::Root, Clone)]
+struct Few {
+    a: i32,
+}
+
+/// An attribute set of that field and many more, of every kind of
+/// collection.
+#[derive(rhizoid_io::Root, Clone)]
+struct Many {
+    a: i32,
+    v: Vec<f32>,
+    n: Vec<String>,
+    vv: Vec<Vec<i32>>,
+    arr: [i16; 2],
+    sarr: [String; 2],
+    o: Option<f64>,
+    p: (i32, f32),
+}
+
+/// A file of `nt` (an `int x`, of `n` entries) whose attribute set "s"
+/// gives `value` to all its entries.
+fn with_set<A: rhizoid_io::Row>(path: &Path, n: i32, value: &A) {
+    rhizoid_io::create(path, |f| {
+        let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["x"]);
+        let mut w = f.rntuple_with::<(i32,)>("nt", options)?;
+        w.attribute_set::<A>("s")?;
+        w.extend((0..n).map(|x| (x,)))?;
+        w.attribute("s", 0..w.len(), value)?;
+        w.finish()
+    })
+    .expect("write");
+}
+
+/// Merged, the entries of a file whose set lacks fields take their
+/// default values, whatever their kind, before or after those of the file
+/// that has them; ROOT reads the merged file as `hadd`'s.
+#[test]
+fn attribute_sets_of_other_fields_take_defaults() {
+    let dir = Scratch::new("defaults");
+    let (few, many) = (dir.0.join("few.root"), dir.0.join("many.root"));
+    with_set(&few, 2, &Few { a: 7 });
+    with_set(
+        &many,
+        3,
+        &Many {
+            a: 8,
+            v: vec![1.5],
+            n: vec!["n".to_owned()],
+            vv: vec![vec![1, 2], vec![]],
+            arr: [3, 4],
+            sarr: ["s".to_owned(), String::new()],
+            o: Some(2.5),
+            p: (5, 6.5),
+        },
+    );
+    let to = dir.0.join("merged.root");
+    for (from, first) in [([&few, &many], 0), ([&many, &few], 1)] {
+        rhizoid_io::merge(from, &to).expect("merge");
+        let file = File::open(&to).expect("open");
+        assert!(file.check().expect("check").is_ok());
+        let nt = file.rntuple("nt").expect("nt");
+        let pair = |a: &str, b: &str| {
+            format!(
+                "Some(Object(DynObject {{ class: \"std::pair<std::int32_t,float>\", version: 0, \
+                 bases: [], members: [(\"_0\", I32({a})), (\"_1\", F32({b}))] }}))"
+            )
+        };
+        let few = format!(
+            "Some(I32(7)) Some(Array(F32([]))) Some(List([])) Some(List([])) \
+             Some(Array(I16([0, 0]))) Some(List([String(\"\"), String(\"\")])) \
+             Some(Array(F64([]))) {}",
+            pair("0", "0.0")
+        );
+        let many = format!(
+            "Some(I32(8)) Some(Array(F32([1.5]))) Some(List([String(\"n\")])) \
+             Some(List([Array(I32([1, 2])), Array(I32([]))])) Some(Array(I16([3, 4]))) \
+             Some(List([String(\"s\"), String(\"\")])) Some(Array(F64([2.5]))) {}",
+            pair("5", "6.5")
+        );
+        let want = if first == 0 {
+            [
+                format!("Some(U64(0)) Some(U64(2)) {few}"),
+                format!("Some(U64(2)) Some(U64(3)) {many}"),
+            ]
+        } else {
+            [
+                format!("Some(U64(0)) Some(U64(3)) {many}"),
+                format!("Some(U64(3)) Some(U64(2)) {few}"),
+            ]
+        };
+        assert_eq!(attribute_entries(&nt, "s"), want);
+        let few = "7 [ ] [ ] [ ] [ 0 0 ] [ '' '' ] none (0 0)";
+        let many = "8 [ 1.5 ] [ 'n' ] [ [ 1 2 ] [ ] ] [ 3 4 ] [ 's' '' ] 2.5 (5 6.5)";
+        let want = if first == 0 {
+            format!("entries 5\ns 0 2 {few}\ns 2 3 {many}")
+        } else {
+            format!("entries 5\ns 0 3 {many}\ns 3 2 {few}")
+        };
+        root_reads_attributes(&dir.0, &to, &want);
+        if let Some(hadd) = hadd_attributes(&dir.0, &from.map(PathBuf::as_path)) {
+            assert_eq!(Some(hadd), root_attributes(&dir.0, &to));
+        }
+    }
+}
+
+/// That field, of another type.
+#[derive(rhizoid_io::Root, Clone)]
+struct FewFloat {
+    a: f32,
+}
+
+/// That field, with a map and a set, which ROOT reads only with their
+/// dictionaries.
+#[derive(rhizoid_io::Root, Clone)]
+struct Keyed {
+    a: i32,
+    m: std::collections::BTreeMap<i32, String>,
+    s: std::collections::BTreeSet<u8>,
+}
+
+/// Maps and sets missing from a file are empty; a field of one name and
+/// two types is refused, as `hadd` refuses it.
+#[test]
+fn attribute_sets_of_other_types_are_refused() {
+    let dir = Scratch::new("types");
+    let (few, keyed, float) = (
+        dir.0.join("few.root"),
+        dir.0.join("keyed.root"),
+        dir.0.join("float.root"),
+    );
+    with_set(&few, 1, &Few { a: 7 });
+    let m = [(1, "one".to_owned())].into();
+    with_set(
+        &keyed,
+        1,
+        &Keyed {
+            a: 8,
+            m,
+            s: [9].into(),
+        },
+    );
+    with_set(&float, 1, &FewFloat { a: 0.5 });
+    let to = dir.0.join("merged.root");
+    let keyed_entry = "Some(I32(8)) Some(List([Object(DynObject { class: \
+                       \"std::pair<std::int32_t,std::string>\", version: 0, bases: [], \
+                       members: [(\"_0\", I32(1)), (\"_1\", String(\"one\"))] })])) \
+                       Some(Array(U8([9])))";
+    let few_entry = "Some(I32(7)) Some(List([])) Some(Array(U8([])))";
+    for (from, want) in [
+        (
+            [&keyed, &few],
+            [
+                format!("Some(U64(0)) Some(U64(1)) {keyed_entry}"),
+                format!("Some(U64(1)) Some(U64(1)) {few_entry}"),
+            ],
+        ),
+        (
+            [&few, &keyed],
+            [
+                format!("Some(U64(0)) Some(U64(1)) {few_entry}"),
+                format!("Some(U64(1)) Some(U64(1)) {keyed_entry}"),
+            ],
+        ),
+    ] {
+        rhizoid_io::merge(from, &to).expect("merge");
+        let file = File::open(&to).expect("open");
+        assert!(file.check().expect("check").is_ok());
+        let nt = file.rntuple("nt").expect("nt");
+        assert_eq!(attribute_entries(&nt, "s"), want);
+    }
+    let refused = dir.0.join("refused.root");
+    let e = rhizoid_io::merge([&few, &float], &refused).expect_err("two types");
+    assert!(!refused.exists());
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "field `a` of the attribute set is f32 here and i32 in the files before: rhizoid \
+             merges sets whose fields of one name are of one type (`hadd` converts some types \
+             into others) (in key `nt/s`, in file `{}`)",
+            float.display()
+        )
+    );
+}
+
+/// Which attribute sets are written again is known before anything is
+/// written: of three files whose third alone has other fields, the set is
+/// written again from the first, and nothing of it copied stays in the
+/// file, unused: the merged file has the records of its compacted copy,
+/// which holds only what something points to, and no gaps. It holds the
+/// entries of the merge of the first two (whose set is copied) with the
+/// third; ROOT reads it as `hadd`'s.
+#[test]
+fn attribute_sets_differing_in_a_later_file_leave_no_bytes_unused() {
+    let dir = Scratch::new("third");
+    let (one, other) = (
+        data("root_ntuple_attributes.root"),
+        data("root_ntuple_attributes_other.root"),
+    );
+    let to = dir.0.join("three.root");
+    rhizoid_io::merge([&one, &one, &other], &to).expect("three");
+    let compacted = dir.0.join("small.root");
+    rhizoid_io::compact(&to, &compacted).expect("compact");
+    let check = |path: &Path| {
+        let report = File::open(path).expect("open").check().expect("check");
+        assert!(report.is_ok(), "{report:?}");
+        (report.records, report.gaps, report.gap_bytes)
+    };
+    // `compact` copies only the records something points to.
+    assert_eq!(
+        check(&to),
+        check(&compacted),
+        "no record of the merge is unused"
+    );
+    assert_eq!(check(&to).1, 0, "no gap in the merge");
+    let two = dir.0.join("two.root");
+    rhizoid_io::merge([&one, &one], &two).expect("two");
+    let again = dir.0.join("again.root");
+    rhizoid_io::merge([&two, &other], &again).expect("again");
+    let read = |path: &Path| {
+        let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
+        attribute_entries(&nt, "runs")
+    };
+    assert_eq!(read(&to), read(&again));
+    // `hadd` takes a file once.
+    let copy = dir.0.join("copy.root");
+    std::fs::copy(&one, &copy).expect("copy");
+    if let Some(hadd) = hadd_attributes(&dir.0, &[&one, &copy, &other]) {
+        assert_eq!(Some(hadd), root_attributes(&dir.0, &to));
+    }
+}
+
+/// Attribute sets of one name whose fields and columns are the same in
+/// every file are copied, as they are stored: here a float truncated to 20
+/// bits (`Real32Trunc`), which rhizoid does not write so. They read back
+/// as they were, each range moved by the entries of the files before, and
+/// ROOT reads them, of the column type and bits they were stored with.
+#[test]
+fn attribute_sets_of_the_same_fields_are_copied() {
+    let dir = Scratch::new("copied");
+    let from = data("root_ntuple_attributes_truncated.root");
+    let to = dir.0.join("merged.root");
+    rhizoid_io::merge([&from, &from], &to).expect("copied");
+    let nt = File::open(&to).expect("open").rntuple("nt").expect("nt");
+    assert_eq!(nt.len(), 4);
+    assert_eq!(
+        attribute_entries(&nt, "calib"),
+        [
+            "Some(U64(0)) Some(U64(2)) Some(F32(0.5))",
+            "Some(U64(2)) Some(U64(2)) Some(F32(0.5))"
+        ]
+    );
+    root_reads_attributes(&dir.0, &to, "entries 4\ncalib 0 2 0.5\ncalib 2 2 0.5");
+    if let Some(hadd) = hadd_attributes(&dir.0, &[&from, &from]) {
+        assert_eq!(Some(hadd), root_attributes(&dir.0, &to));
+    }
+    if let (Some(merged), Some(stored)) = (
+        root_attribute_schema(&dir.0, &to),
+        root_attribute_schema(&dir.0, &from),
+    ) {
+        let set = |dump: &str| dump[dump.find("calib '").expect("calib")..].to_owned();
+        assert_eq!(
+            set(&merged),
+            set(&stored).replacen("1 entries, 1 groups", "2 entries, 2 groups", 1)
+        );
+        assert!(
+            set(&merged).contains("field _userData.scale 'float' 1 0 0 0 0\n  column 28 20 "),
+            "{merged}"
+        );
+    }
+}
+
+/// Attribute sets of one name but other fields are written again, of all
+/// their fields; one whose field rhizoid would write otherwise than it is
+/// stored, here a float truncated to 20 bits, is refused, saying which
+/// field, of which file, and what to do; whichever file comes first (the
+/// other has an `int run` too, both written by ROOT 6.42), of which the
+/// first file's set is named.
+#[test]
+fn attribute_sets_written_otherwise_are_refused() {
+    let dir = Scratch::new("otherwise");
+    let from = data("root_ntuple_attributes_truncated.root");
+    let other = data("root_ntuple_attributes_truncated_other.root");
+    let to = dir.0.join("merged.root");
+    for order in [
+        vec![&from, &other],
+        vec![&other, &from],
+        vec![&from, &from, &other],
+    ] {
+        let e = rhizoid_io::merge(&order, &to).expect_err("truncated");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the attribute set's field `scale` of type `float`, version 0, 0 repetitions, \
+                 columns [0x1c of 20 bits] would be written again as `scale` of type `float`, \
+                 version 0, 0 repetitions, columns [0x18 of 32 bits]: the set's fields or \
+                 columns differ between the files, so it is written again, and rhizoid writes \
+                 again only fields it writes as they are stored; merge files whose sets have \
+                 the same fields, stored alike (in key `nt/calib`, in file `{}`)",
+                order[0].display()
+            )
+        );
+        assert!(!to.exists());
     }
 }
