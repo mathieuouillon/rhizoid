@@ -478,7 +478,7 @@ impl DhOffer {
             .saturating_add(top);
         let min = if tls { MIN_DH_BITS_TLS } else { MIN_DH_BITS };
         if !(min..=MAX_DH_BITS).contains(&bits) {
-            let tls = if tls || bits < MIN_DH_BITS_TLS || bits > MAX_DH_BITS {
+            let tls = if tls || !(MIN_DH_BITS_TLS..=MAX_DH_BITS).contains(&bits) {
                 String::new()
             } else {
                 format!(
