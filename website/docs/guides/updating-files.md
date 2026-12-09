@@ -54,8 +54,9 @@ assert!(File::open("f.root")?.get_dyn("b").is_err());
 Without the closure, a `FileWriter` from `FileWriter::update` is committed by
 `finish`, or undone by `abort`. `abort` returns an error if the update cannot
 be undone: the copy of a `copy_on_write` update cannot be removed, or the file
-cannot be given its size back. An update dropped without either is undone too,
-as a last resort, but an error doing so is lost there.
+cannot be given its size back. Call one of them. An update dropped without either
+is still undone when it is dropped, as a last resort, and an error doing so is
+lost: that is work out of sight, which `abort` makes explicit.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -262,7 +263,7 @@ differs from a local file:
 |---|---|---|
 | Others while it is updated | writers fail at once; readers read the old file (Unix) | the server lets nobody else open it: a reader is refused, and an update of a file being read is too |
 | `abort` | gives the file its size back | truncates it on the server; if the connection is lost, it cannot, and says so: the file reads as it was, with bytes past its end |
-| Dropped without `finish` or `abort` | undone, as a last resort | closed, not undone: it reads as it was, with bytes past its end |
+| Dropped without `finish` or `abort` (call `abort` instead) | undone when dropped, as a last resort; an error is lost | closed, not undone: it reads as it was, with bytes past its end |
 | A 60-byte write happens whole | disks do | the server's storage must: a plain XRootD server on a disk does; storage that spreads a file over servers may not |
 | `copy_on_write` | yes | no (`Unsupported`): the server has no copy to make |
 

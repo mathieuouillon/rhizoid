@@ -87,7 +87,7 @@ a value is an error. That is deliberate: convert once you have it.
 - **There is no current directory.** Nothing is registered anywhere: a tree or
   a histogram belongs to the variable that holds it.
 - **Reads take `&self`.** A `File`, a `Tree` and an `RNTuple` can be shared
-  between threads and cloned for almost nothing. There is no
+  between threads and cloned by copying an `Arc`. There is no
   `EnableThreadSafety`.
 - **Nothing is written behind your back.** No data is written when a value goes
   out of scope: a tree is completed by its writer's `finish`, and a file closed by

@@ -127,7 +127,8 @@ assert_eq!(file.get::<Named>("note;7").unwrap_err().kind(), ErrorKind::NotFound)
 ```
 
 Writing a name twice keeps both, as ROOT does, and lists the newest first, where
-ROOT's `Get` looks.
+ROOT's `Get` looks. A damaged or hand-made file may have two keys of one name and
+cycle: `"h;2"` then reads the first in the key list, as ROOT does.
 
 ## Writing a file
 
@@ -202,8 +203,9 @@ assert!(file.contains("ok") && !file.contains("events"));
 is what the closure is given, and it can be held as a value: for a writer
 kept in a struct, or one that outlives a function. Its methods take `&self`,
 so several trees are filled side by side. You must call `finish`, or `abort` to
-undo an update. A dropped `FileWriter` is a file that was not closed, or an update
-undone without a way to report an error.
+undo an update. A `FileWriter` dropped without either leaves a new file not closed.
+An update dropped so is still undone when it is dropped, a last resort that cannot
+report an error: call `abort`.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

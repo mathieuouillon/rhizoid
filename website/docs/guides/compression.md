@@ -37,13 +37,12 @@ does not build. `Compression::new` checks at run time.
 | Setting | When |
 |---|---|
 | zlib 2 (default) | Most files: the ratio and speeds below; read by every ROOT version |
-| LZ4 4 | Files read many times: a jagged tree column of the [benchmarks](../benchmarks/results.mdx) reads in half the time; larger files |
+| LZ4 4 | Files read many times: a jagged tree column of the [benchmarks](../benchmarks/results.mdx) read in half the time (AMD Ryzen 5 2600, 29 November 2026); larger files |
 | Zstandard 5 | Between the two; ROOT's general recommendation (505) |
 | LZMA 7 | Archives: the smallest, slowest to write and to read |
 | none | Data that does not compress, or a fast local disk |
 
-Measured on 80 MB of ROOT's `Event` data, one thread, on an AMD Ryzen 5 2600, on 29
-November 2026 (see [benchmarks](../benchmarks/results.mdx)):
+Measured on 80 MB of ROOT's `Event` data, one thread, on 29 November 2026 (see [benchmarks](../benchmarks/results.mdx)):
 
 | Encoder | Ratio | Write | Read |
 |---|---|---|---|
@@ -87,8 +86,8 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
 
 In a tree, each basket is compressed separately, so its size is a compromise
 between ratio and the cost of reading a few entries. The default is 128 kB of
-uncompressed data. Reading 100 entries of a jagged branch of a million takes
-0.15 ms with it, against 20 ms when a basket held a branch's whole part of a
+uncompressed data. Reading 100 entries of a jagged branch of a million took
+0.15 ms with it (29 November 2026), against 20 ms when a basket held a branch's whole part of a
 cluster, for files 1 to 2 % larger (13 to 29 % with LZMA, which needs large
 blocks).
 

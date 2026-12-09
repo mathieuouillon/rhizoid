@@ -76,7 +76,7 @@ On the command line, `rhizoid dump hists.root:g` does this.
 
 | `Value` | C++ member |
 |---|---|
-| `Null` | a null pointer |
+| `Null` | a null pointer; an array behind a pointer that is null though its count member is not 0 (a `TGeoMixture`'s `fNatoms`), written back as that null pointer |
 | `Bool`, `I8` … `U64`, `F32`, `F64` | basic types (`Float16_t` and `Double32_t` are unpacked) |
 | `String` | `TString`, `std::string`, `char*` |
 | `Array` | an array of a basic type, fixed or counted, and `std::vector` of one |
@@ -206,7 +206,7 @@ let point = file.get_dyn("point")?;
 # Ok::<(), rhizoid_io::Error>(())
 ```
 
-The reader has the numbers ROOT writes (big-endian), strings, headers
+The reader (`ObjectReader`) has the numbers ROOT writes (big-endian), strings, headers
 (`read_header`, then `finish` to check the byte count; that of a header the object
 starts with is checked anyway), the objects inside (`read_object`,
 `read_whole`, `read_pointer`, `read_value`), read as their own decoders or
@@ -214,7 +214,10 @@ descriptions say, and the key's process-ID offset (`pid_offset`), which a
 streamer that reads a process-ID index adds, as `TRef`'s does. Where the
 object's end is known, the reader ends there. Where an object is expected
 (a base, an `RNTuple` field, `read_object`), a decoder must return
-`Value::Object`. An `Arc<Decoders>` can be shared by several options.
+`Value::Object`. An `Arc<Decoders>` can be shared by several options. A
+decoder may run on the `rhizoid-deep` thread a deep read starts
+([untrusted files](untrusted-files.md#what-is-checked)): keep no state in
+thread-locals.
 
 `register_versions` limits a decoder to some versions of its class, read ahead
 from the object's header: a class whose streamer writes no version first is

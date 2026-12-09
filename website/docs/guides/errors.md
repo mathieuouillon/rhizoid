@@ -98,7 +98,7 @@ assert_eq!(
 
 | Kind | Typical cause | What to do |
 |---|---|---|
-| `Io` | disk, network, a locked file | the system's error, if any, is in `source()` |
+| `Io` | disk, network, a locked file, a TLS certificate that does not check | the system's error, if any, is in `source()` |
 | `UnexpectedEof` | a truncated file, read | get the file again |
 | `NotRootFile` | not a ROOT file | check the path |
 | `Malformed` | an inconsistent structure | report it, with the file, if ROOT reads it |
@@ -107,7 +107,7 @@ assert_eq!(
 | `Compress` | a codec's error or bug, caught while writing | report it, with the data |
 | `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow, or than the format can hold | raise the limit if you trust the file; write smaller |
 | `NotFound`, `InvalidPath` | a name, a cycle, a path; a file, URL or credential that is not there | list the keys; check the path or the URL |
-| `PermissionDenied` | a server refused the login or the file; a proxy, token or key others can read; a certificate that does not check | the message says which; fix the credential, or ask the site |
+| `PermissionDenied` | a server refused the login or the file; a proxy, token or key others can read; a grid certificate that does not check (GSI) | the message says which; fix the credential, or ask the site |
 | `Unsupported` | a feature or type not handled; two layouts of a class; a base written as members, or as a `base` field where the file has the base's members as the class's own; a class of ROOT's in another layout; a file not closed, to write from; a login the server asks for that rhizoid has not (Kerberos); TLS on a processor graviola does not run on ([compatibility](../reference/compatibility.md#remote)) | see the message |
 | `Strict` | strict mode met an irregularity | read leniently if you accept it |
 | `ClassMismatch` | `get::<Hist1<f32>>` on a `TH1D`; a path through an object | ask for the right type |

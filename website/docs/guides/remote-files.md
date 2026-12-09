@@ -160,7 +160,7 @@ let file = ReadOptions::new()
 |---|---|
 | The bearer token | `BEARER_TOKEN`; the file `BEARER_TOKEN_FILE` names; `bt_u<uid>` in `XDG_RUNTIME_DIR`, then in `/tmp` |
 | The grid's authorities | `XrdSecGSICADIR`; `X509_CERT_DIR`; `/etc/grid-security/certificates` if it is there |
-| A bundle of authorities for TLS | `X509_CERT_FILE` |
+| A bundle of authorities for TLS | `X509_CERT_FILE` (left out where rhizoid's TLS cannot run) |
 | The X.509 proxy (GSI) | `XrdSecGSIUSERPROXY`; `X509_USER_PROXY`; `/tmp/x509up_u<uid>` if it is there |
 
 `<uid>` is the user's effective id (on Unix). A file or directory that a variable
@@ -431,8 +431,9 @@ options, `UpdateOptions::update_xrootd`. Object stores have
 [their own sink](object-stores.md).
 
 A sink of your own implements `WriteAt` (crate `rhizoid-source`): `write_all_at`
-and `flush`. `finish` calls `sync` (a sink without it is `Unsupported`, which a new
-file allows and an update does not), then `close`, once, last: a sink that holds a
+and `flush`. A new file's `finish` calls `sync` (a sink without it is `Unsupported`,
+which a new file allows and an update does not), then `close`, once, last, as an
+update's commit does: a sink that holds a
 file open on a server closes it there and reports the server's error. An update
 (`UpdateOptions::update_in`) also needs `set_len`, to give the file its size back
 when it is aborted; a sink without it, such as one that sends whole files, is refused
