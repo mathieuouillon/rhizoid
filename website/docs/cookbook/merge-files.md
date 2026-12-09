@@ -44,9 +44,9 @@ From a shell: `rhizoid merge all.root job*.root`.
   whose set lacks a field take its default value (zero, empty); one that only C++ knows
   (a class, a `std::variant`) is refused (`Unsupported`), and so is a field of one name
   and two types (`InvalidInput`) and one rhizoid would write otherwise than it is stored
-  (a float of fewer bits, an enum: `Unsupported`). Every set's entries are held in
-  memory until the merged file is written, as `hadd` holds them, in case a later file's
-  set differs; what was copied of a set written again stays in the file, unused. A set
+  (a float of fewer bits, an enum: `Unsupported`). The entries of a set written
+  again are held in memory until the merged file is written, as `hadd` holds them;
+  which sets are written again is known first, from every file's headers and footers. A set
   that a file lacks still counts that file's entries, which ROOT 6.42's `hadd` does not.
 - A class that two files have at the same version must be described alike in both
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).

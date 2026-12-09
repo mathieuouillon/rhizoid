@@ -1536,6 +1536,40 @@ fn attribute_sets_of_other_types_are_refused() {
     );
 }
 
+/// Which attribute sets are written again is known before anything is
+/// written: of three files whose third alone has other fields, the set is
+/// written again from the first, and nothing of it copied stays in the
+/// file, unused. The merged file is as long as the merge of the first two
+/// (whose set is copied) with the third, which holds the same; ROOT reads
+/// it as `hadd`'s.
+#[test]
+fn attribute_sets_differing_in_a_later_file_leave_no_bytes_unused() {
+    let dir = Scratch::new("third");
+    let (one, other) = (
+        data("root_ntuple_attributes.root"),
+        data("root_ntuple_attributes_other.root"),
+    );
+    // Of names of one length, which the files keep.
+    let to = dir.0.join("three.root");
+    let len = rhizoid_io::merge([&one, &one, &other], &to).expect("three");
+    let two = dir.0.join("two.root");
+    rhizoid_io::merge([&one, &one], &two).expect("two");
+    let again = dir.0.join("fresh.root");
+    let fresh = rhizoid_io::merge([&two, &other], &again).expect("again");
+    assert_eq!(len, fresh);
+    let read = |path: &Path| {
+        let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
+        attribute_entries(&nt, "runs")
+    };
+    assert_eq!(read(&to), read(&again));
+    // `hadd` takes a file once.
+    let copy = dir.0.join("copy.root");
+    std::fs::copy(&one, &copy).expect("copy");
+    if let Some(hadd) = hadd_attributes(&dir.0, &[&one, &copy, &other]) {
+        assert_eq!(Some(hadd), root_attributes(&dir.0, &to));
+    }
+}
+
 /// Attribute sets of one name whose fields and columns are the same in
 /// every file are copied, as they are stored: here a float truncated to 20
 /// bits (`Real32Trunc`), which rhizoid does not write so. They read back

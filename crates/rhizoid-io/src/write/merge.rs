@@ -99,6 +99,7 @@ impl MergeOptions {
         if from.is_empty() {
             return Err(Error::invalid_input("no files to merge"));
         }
+        let mut again = sets_written_again(&from, &self.read);
         super::replace(to, |create| {
             let mut merge: Option<Merge> = None;
             for path in &from {
@@ -106,9 +107,13 @@ impl MergeOptions {
                 let file = self.read.clone().open(path)?;
                 let merge = match &mut merge {
                     Some(merge) => merge,
-                    None => merge.insert(Merge::new(&file, self.clone(), &mut *create)?),
+                    None => merge.insert(Merge::new(
+                        &file,
+                        (self.clone(), core::mem::take(&mut again)),
+                        &mut *create,
+                    )?),
                 };
-                merge.add(&file, path.as_ref()).map_err(in_file)?;
+                merge.add(&file).map_err(in_file)?;
             }
             merge
                 .ok_or_else(|| Error::malformed("a merge of no file"))?
@@ -145,10 +150,11 @@ impl MergeOptions {
 /// set of other fields in some files is written again, as `hadd` writes
 /// it: its fields are those of the first file's set, then those each later
 /// file adds, and the entries of a file whose set lacks a field take its
-/// default value (zeros, empty strings and collections). So that any set
-/// can be, every set's entries are read and held in memory until the merged
-/// file is written (as `hadd` holds them); what was copied of a set
-/// written again stays in the file, unused. A set that a file lacks still
+/// default value (zeros, empty strings and collections); its entries are
+/// read and held in memory until the merged file is written, as `hadd`
+/// holds them. Which sets are written again is known before anything is
+/// written: the anchors, headers and footers of every file are read
+/// first. A set that a file lacks still
 /// counts that file's entries, which ROOT 6.42 does not.
 ///
 /// As `hadd` merges them too: a tree's table of references (`TBranchRef`)
@@ -255,20 +261,22 @@ struct Ntuple {
     deferred: Vec<(usize, u64)>,
 }
 
-/// An attribute set being merged: copied while every file's set has the
-/// fields and columns of the first's, written again from its entries, as
-/// ROOT's `RNTupleMerger` writes it, once one has others.
+/// An attribute set being merged: copied, or written again from its
+/// entries, as ROOT's `RNTupleMerger` writes it, if its fields or columns
+/// are not alike in every file (see [`sets_written_again`]).
 struct MergedSet {
     name: String,
     /// Its schema version, of the first file that has it.
     version: (u16, u16),
-    /// The set copied, its pages as they are stored, while every file's
-    /// set has the fields and columns of the first's; `None` once one has
-    /// others.
-    copied: Option<CopiedSet>,
-    /// Its entries, read: what it is written again from once a file's set
-    /// has other fields; or why they cannot be, of a file before.
-    entries: Result<SetEntries>,
+    how: SetMerge,
+}
+
+/// How an attribute set is merged.
+enum SetMerge {
+    /// Its pages copied, as they are stored.
+    Copied(CopiedSet),
+    /// Its entries read, to be written again.
+    WrittenAgain(SetEntries),
 }
 
 /// An attribute set copied: an `RNTuple` of its own.
@@ -358,6 +366,82 @@ impl Opened {
     }
 }
 
+/// The attribute sets of the files at `from` to write again, as ROOT's
+/// `RNTupleMerger` writes them: those whose fields or columns are not alike
+/// in every file that has them, each named by its `RNTuple`'s path then its
+/// own name. The others are copied. Only anchors, headers and footers are
+/// read; what cannot be is left to the merge, which refuses it, saying why.
+fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<String> {
+    let mut first: HashMap<String, (Vec<u8>, format::Schema)> = HashMap::new();
+    let mut again = HashSet::new();
+    for path in from {
+        let Ok(file) = options.clone().open(path) else {
+            continue;
+        };
+        let Ok(mut mover) = Mover::new(&file) else {
+            continue;
+        };
+        let mut entered = HashSet::new();
+        let mut dirs = vec![file.root()];
+        while let Some(dir) = dirs.pop() {
+            let mut last: HashMap<&str, &KeyHeader> = HashMap::new();
+            for key in dir.raw_keys() {
+                let kept = last.entry(key.name.as_str()).or_insert(key);
+                if key.cycle > kept.cycle {
+                    *kept = key;
+                }
+            }
+            for key in last.into_values() {
+                if key.is_directory() {
+                    // A crafted file may have a directory in itself.
+                    if entered.insert(key.seek_key.get())
+                        && let Ok(sub) = dir.subdir(&key.name)
+                    {
+                        dirs.push(sub);
+                    }
+                    continue;
+                }
+                if !matches!(
+                    key.class_name.as_str(),
+                    "ROOT::RNTuple" | "ROOT::Experimental::RNTuple"
+                ) {
+                    continue;
+                }
+                let Ok(object) = file.read_object(key, &key.name) else {
+                    continue;
+                };
+                let Ok(read) = Opened::new(&mut mover, object) else {
+                    continue;
+                };
+                let main_key = mover.max_key;
+                for set in &read.footer.attribute_sets {
+                    mover.max_key = main_key;
+                    let id = format!("{}/{}", dir.full_path(&key.name), set.name);
+                    let object = mover.envelope(
+                        set.locator.offset,
+                        set.locator.nbytes,
+                        u64::from(set.anchor_len),
+                    );
+                    let Ok(set) = object.and_then(|o| Opened::new(&mut mover, o)) else {
+                        continue;
+                    };
+                    match first.get(&id) {
+                        Some((schema, extension)) => {
+                            if *schema != set.schema || *extension != set.extension {
+                                again.insert(id);
+                            }
+                        }
+                        None => {
+                            first.insert(id, (set.schema, set.extension));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    again
+}
+
 /// The columns of an `RNTuple` of header `header` and schema extension
 /// `extension` that start after its first entries (deferred), and how many
 /// elements an entry has in each: those of a field not in a collection, as
@@ -416,14 +500,15 @@ struct Merge {
     entered: HashSet<u64>,
     /// The processes (`TProcessID`s) written so far.
     processes: u16,
-    /// The path of the file being added.
-    path: PathBuf,
+    /// The attribute sets written again, by their `RNTuple`'s path and
+    /// their name (see [`sets_written_again`]); the others are copied.
+    again: HashSet<String>,
 }
 
 impl Merge {
     fn new(
         first: &File,
-        options: MergeOptions,
+        (options, again): (MergeOptions, HashSet<String>),
         create: impl FnOnce(WriteOptions) -> Result<WritableFile>,
     ) -> Result<Self> {
         let setting = first.header().compression_setting();
@@ -437,13 +522,11 @@ impl Merge {
             order: Vec::new(),
             entered: HashSet::new(),
             processes: 0,
-            path: PathBuf::new(),
+            again,
         })
     }
 
-    /// Adds `file`, read from `path`.
-    fn add(&mut self, file: &File, path: &Path) -> Result<()> {
-        path.clone_into(&mut self.path);
+    fn add(&mut self, file: &File) -> Result<()> {
         let mut mover = Mover::new(file)?;
         let set = file.streamer_set()?;
         self.out.add_descriptions(&set)?;
@@ -668,12 +751,9 @@ impl Merge {
         let before = all.entries;
         append_clusters(&mut self.out, mover, at, all, &read, None)?;
         let sets = &read.footer.attribute_sets;
-        // Read as an `RNTuple` of the reader, for the entries of its sets.
-        let reader = if sets.is_empty() {
-            None
-        } else {
-            Some(dir.rntuple(&format!("{};{}", key.name, key.cycle)))
-        };
+        // Read as an `RNTuple` of the reader, for the entries of its sets
+        // written again.
+        let mut reader = None;
         for (i, set) in sets.iter().enumerate() {
             let in_set =
                 |e: Error| e.with_context(Context::Key(format!("{}/{}", key.name, set.name)));
@@ -683,11 +763,16 @@ impl Merge {
             {
                 return Err(in_set(Error::malformed("two attribute sets of this name")));
             }
-            let reader = reader
-                .as_ref()
-                .ok_or_else(|| Error::malformed("an RNTuple not read"))?;
+            let id = format!("{}/{}", dir.full_path(&key.name), set.name);
+            let from = if self.again.contains(&id) {
+                if reader.is_none() {
+                    reader = Some(dir.rntuple(&format!("{};{}", key.name, key.cycle))?);
+                }
+                reader.as_ref()
+            } else {
+                None
+            };
             let to = (&mut self.out, at);
-            let from = (reader, self.path.as_path(), key.name.as_str());
             attribute_set(to, mover, from, all, set, before).map_err(in_set)?;
         }
         Ok(())
@@ -713,37 +798,39 @@ impl Merge {
         let options = RNTupleOptions::new();
         for set in ntuple.sets {
             let key = |e: Error| e.with_context(Context::Key(format!("{name}/{}", set.name)));
-            if let Some(copied) = set.copied {
-                let copied = copied.ntuple;
-                let footer = crate::ntuple::write::footer(
-                    copied.checksum,
-                    &copied.groups,
-                    &[],
-                    &copied.extension.0,
-                )
-                .map_err(key)?;
-                let written = self
-                    .out
-                    .append_envelope(dir, &footer, copied.max_key)
+            let entries = match set.how {
+                SetMerge::WrittenAgain(entries) => entries,
+                SetMerge::Copied(copied) => {
+                    let copied = copied.ntuple;
+                    let footer = crate::ntuple::write::footer(
+                        copied.checksum,
+                        &copied.groups,
+                        &[],
+                        &copied.extension.0,
+                    )
                     .map_err(key)?;
-                let mut anchor = copied.anchor;
-                rewrite_anchor(&mut anchor, copied.seek_header, written, copied.max_key)
-                    .map_err(key)?;
-                let (offset, nbytes) = self
-                    .out
-                    .append_attribute_anchor(dir, &set.name, &anchor)
-                    .map_err(key)?;
-                sets.push(format::AttributeSet {
-                    version: set.version,
-                    anchor_len: u32::try_from(anchor.len()).map_err(|_| {
-                        Error::limit_exceeded("an attribute anchor of 4 GiB or more")
-                    })?,
-                    locator: format::Locator::new(offset, nbytes),
-                    name: set.name,
-                });
-                continue;
-            }
-            let entries = set.entries.map_err(key)?;
+                    let written = self
+                        .out
+                        .append_envelope(dir, &footer, copied.max_key)
+                        .map_err(key)?;
+                    let mut anchor = copied.anchor;
+                    rewrite_anchor(&mut anchor, copied.seek_header, written, copied.max_key)
+                        .map_err(key)?;
+                    let (offset, nbytes) = self
+                        .out
+                        .append_attribute_anchor(dir, &set.name, &anchor)
+                        .map_err(key)?;
+                    sets.push(format::AttributeSet {
+                        version: set.version,
+                        anchor_len: u32::try_from(anchor.len()).map_err(|_| {
+                            Error::limit_exceeded("an attribute anchor of 4 GiB or more")
+                        })?,
+                        locator: format::Locator::new(offset, nbytes),
+                        name: set.name,
+                    });
+                    continue;
+                }
+            };
             let mut state = SetState::new(&mut self.out, dir, &set.name, entries.fields, &options)
                 .map_err(key)?;
             state
@@ -892,20 +979,19 @@ fn shifted_page(
 /// merged so far (a new set if none before had it), as ROOT's
 /// `RNTupleMerger` does: its ranges are of the entries of this file, which
 /// start after `before` of the files before, so each `_rangeStart` is made
-/// larger by that. `ntuple` is the `RNTuple` as the reader opened it, of
-/// key `key` of the file at `path`.
+/// larger by that.
 ///
-/// While every file's set has the fields and columns of the first's, its
-/// pages are copied, as they are stored, each `_rangeStart` page written
-/// again. Its entries are read too: once a file's set has others, the set
-/// is written again from them, of all the fields (a field the files before
-/// had not is added, their entries taking its default value, and one they
-/// had that this file has not takes its default value in this file's
-/// entries), as `hadd` writes it.
+/// Without `ntuple`, its pages are copied, as they are stored, each
+/// `_rangeStart` page written again. With `ntuple`, the `RNTuple` as the
+/// reader opened it, its entries are read, to be written again of all the
+/// fields of the files' sets (a field the files before had not is added,
+/// their entries taking its default value, and one they had that this file
+/// has not takes its default value in this file's entries), as `hadd`
+/// writes it.
 fn attribute_set(
     (out, at): (&mut WritableFile, usize),
     mover: &mut Mover,
-    (ntuple, path, key): (&Result<RNTuple>, &Path, &str),
+    ntuple: Option<&RNTuple>,
     main: &mut Ntuple,
     set: &format::AttributeSet,
     before: u64,
@@ -930,14 +1016,17 @@ fn attribute_set(
         return Err(Error::malformed("an attribute set with attribute sets"));
     }
     if !main.sets.iter().any(|s| s.name == set.name) {
-        main.sets.push(MergedSet {
-            name: set.name.clone(),
-            version: set.version,
-            copied: Some(CopiedSet {
+        let how = match ntuple {
+            Some(_) => SetMerge::WrittenAgain(SetEntries::default()),
+            None => SetMerge::Copied(CopiedSet {
                 range_start: range_start(&read.header)?,
                 ntuple: read.start(out, mover, at)?,
             }),
-            entries: Ok(SetEntries::default()),
+        };
+        main.sets.push(MergedSet {
+            name: set.name.clone(),
+            version: set.version,
+            how,
         });
     }
     let merged = main
@@ -945,34 +1034,23 @@ fn attribute_set(
         .iter_mut()
         .find(|s| s.name == set.name)
         .ok_or_else(|| Error::malformed("an attribute set not kept"))?;
-    if let Some(copied) = &mut merged.copied {
-        if read.is_like(&copied.ntuple) {
+    match (&mut merged.how, ntuple) {
+        (SetMerge::Copied(copied), None) if read.is_like(&copied.ntuple) => {
             let (column, kind) = copied.range_start;
             let shift = Some((column, kind, before));
             append_clusters(out, mover, at, &mut copied.ntuple, &read, shift)?;
-        } else {
-            // Written again from its entries: what was copied of the
-            // files before stays in the file, of no key.
-            merged.copied = None;
+        }
+        (SetMerge::WrittenAgain(entries), Some(ntuple)) => {
+            entries.add(ntuple, &read, &set.name, before)?;
+        }
+        // The files were read twice, and differently.
+        _ => {
+            return Err(Error::malformed(
+                "an attribute set whose fields or columns changed while it was merged",
+            ));
         }
     }
     mover.max_key = main_key;
-    if let Ok(entries) = &mut merged.entries {
-        let added = match ntuple {
-            Ok(ntuple) => entries.add(ntuple, &read, &set.name, before),
-            Err(e) => Err(e.replicate()),
-        };
-        if let Err(e) = added {
-            // Where it comes from, if it is given when a later file comes.
-            let key = Context::Key(format!("{key}/{}", set.name));
-            merged.entries = Err(e.with_context(key).with_context(Context::file(path)));
-        }
-    }
-    // Written again, it must be read: if a file's set cannot be, the merge
-    // is refused, saying why.
-    if merged.copied.is_none() && merged.entries.is_err() {
-        return core::mem::replace(&mut merged.entries, Ok(SetEntries::default())).map(drop);
-    }
     Ok(())
 }
 
@@ -1661,9 +1739,9 @@ pub(crate) fn twice(
     create: impl FnOnce(WriteOptions) -> Result<WritableFile>,
 ) -> Result<()> {
     let options = MergeOptions::new().repeated(Repeated::Cycles);
-    let mut merge = Merge::new(file, options, create)?;
-    merge.add(file, Path::new(file.name()))?;
-    merge.add(file, Path::new(file.name()))?;
+    let mut merge = Merge::new(file, (options, HashSet::new()), create)?;
+    merge.add(file)?;
+    merge.add(file)?;
     merge.finish()
 }
 

@@ -98,8 +98,8 @@ All notable changes, per release.
   and both forms) if rhizoid would write a field otherwise than it is
   stored (a float of fewer bits, an enum, another type version or
   checksum). A set whose fields and columns are the same in every file is still
-  copied, its pages as they are stored; every set's entries are now read
-  and held in memory too, in case a later file's set differs.
+  copied, its pages as they are stored, and not read: which sets are written
+  again is known first, from the headers and footers of every file.
 - **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
   logs the client in by GSI, as dCache's GSI door and libdcap's GSI tunnel
   speak it (TLS, its records in `enc <base64>` lines, no delegation). The
