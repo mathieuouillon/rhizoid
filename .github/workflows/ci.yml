@@ -204,8 +204,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
+      # One cache with the root job (the same test builds), saved by this one.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: linux-tests
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
@@ -248,9 +250,10 @@ jobs:
   # Against ROOT: ROOT reads what we write, we read what ROOT writes, and
   # ROOT's objects survive a rewrite; then ROOT opens every fixture. The
   # tests run under nextest, every test in a process of its own and four at
-  # a time, in release (measured: 4 minutes of tests, 7 in debug). The
-  # floor is tests/compact.rs's files_of_other_writers_compact, about four
-  # minutes of ROOT's own work.
+  # a time: about 7 minutes of tests either way, debug or release (measured:
+  # release took 4 to 7, and 2 to 3 minutes more to build). The floor is
+  # tests/compact.rs's files_of_other_writers_compact, minutes of ROOT's own
+  # work, which runs alongside the others.
   root:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -261,7 +264,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: linux-tests
+          save-if: false
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@0.9.152
@@ -273,7 +277,7 @@ jobs:
         run: |
           # Every test that asks ROOT, but those of the corpus and the servers.
           tests=$(grep -l RHIZOID_ROOT crates/rhizoid-io/tests/*.rs | grep -v -e coverage.rs -e xrootd.rs)
-          RHIZOID_ROOT=root cargo nextest run --release --no-fail-fast -p rhizoid-io \
+          RHIZOID_ROOT=root cargo nextest run --no-fail-fast -p rhizoid-io \
             $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
       - name: ROOT opens every fixture
         run: tools/root-smoke.sh

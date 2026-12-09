@@ -12,7 +12,7 @@ sidebar_position: 9
 | `coverage`, `coverage-badge` | all tests on Linux but the documentation examples (which `check` runs), with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
 | `fuzz-regressions` | past findings of every target, replayed as the fuzzer ran them; the targets compile |
 | `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`); a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
-| `root` | ROOT 6.42, both directions, the tests four at a time in release (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
+| `root` | ROOT 6.42, both directions, the tests four at a time (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
 | `msrv` | Rust 1.92 compiles it, and the unit tests pass |
 | `wasm` | clippy, build and tests under Node, a fixture read over HTTP through `fetch` included (`tools/range-server.mjs`) |
 | `other-architectures` | clippy of every remote feature on riscv64, armv7 and i686, where graviola is not built: TLS is refused there, and `http://` is read by a client without TLS |
