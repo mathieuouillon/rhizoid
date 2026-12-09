@@ -29,8 +29,8 @@ second way to do something. What rhizoid supports today is in
    (passwords) are refused too and not planned: dCache has no door for
    the first, and libdcap's sends a password without checking the
    server. `gsidcap://` delegates no proxy, which a door that needs one
-   to reach other storage would want. dcap has no async source and no
-   fuzz target yet either.
+   to reach other storage would want. dcap has no async source yet
+   either.
 
 ## Reading: classes the file does not describe
 
