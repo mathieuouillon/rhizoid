@@ -43,17 +43,9 @@ second way to do something. What rhizoid supports today is in
    source; ROOT cannot read them without the experiment's library either.
    Until then they are kept as their bytes, with a diagnostic.
 
-## Writing: what ROOT writes and rhizoid does not
-
-6. **RNTuple attribute sets from scratch.** `merge`, `compact` and
-   `copy_from` carry them, but none can be written new: ROOT 6.42 marks
-   its API for them a prototype. `merge` also refuses sets of one name
-   with other fields, which `hadd` merges into one set of all their
-   fields; that needs every column of the set written again.
-
 ## Dependencies
 
-7. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+6. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
    aws-lc-rs, which is C and assembly; so the command line is built
    without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
    log in by GSI. A pure-Rust crypto provider for rustls would let it.

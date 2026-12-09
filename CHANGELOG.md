@@ -79,6 +79,23 @@ All notable changes, per release.
 
 ### Added
 
+- **RNTuple attribute sets written new**: `RNTupleWriter::attribute_set::<A>`
+  makes a set of the fields of `A` (a struct that derives `Root`), and
+  `RNTupleWriter::attribute(name, range, &value)` gives it an entry for a
+  range of the entries filled so far. The set is written with its
+  `RNTuple`, by `finish`, as ROOT 6.42's `CreateAttributeSet` and
+  `CommitRange` write one (schema version 1.0, the same fields, columns and
+  hidden anchor; checked with ROOT). ROOT marks that API a prototype which
+  may change.
+- **`merge` merges attribute sets of one name but other fields** into one
+  of all their fields, as `hadd` does, where it refused them: the fields of
+  the first file's set, then those later files add; the entries of a file
+  whose set lacks a field take its default value (zeros, empty strings and
+  collections). A missing field of a class or a `std::variant`, whose
+  default only C++ knows, is refused (`Unsupported`), and a field of one
+  name and two types (`InvalidInput`). Every set is now read and written
+  again, as `hadd` writes it, where its pages were copied.
+
 - **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
   logs the client in by GSI, as dCache's GSI door and libdcap's GSI tunnel
   speak it (TLS, its records in `enc <base64>` lines, no delegation). The
@@ -193,12 +210,8 @@ All notable changes, per release.
   `compact` and `copy_from` copy them as they are. `merge` makes one set of
   each name, as ROOT's `RNTupleMerger` (`hadd`) does: its entries in the
   order of the files, each `_rangeStart` moved by the entries of the files
-  before its own (its pages written again; the others copied as they are).
-  A set that a file in the middle lacks still counts that file's entries,
-  which ROOT 6.42 does not. Sets of one name but other fields are refused
-  (`InvalidInput`), where `hadd` merges them into one of all their fields.
-  Writing attribute sets from scratch is not supported: ROOT 6.42 marks its
-  API for it a prototype that may change without notice.
+  before its own, written again. A set that a file in the middle lacks
+  still counts that file's entries, which ROOT 6.42 does not.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
   proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The

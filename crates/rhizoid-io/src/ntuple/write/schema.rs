@@ -67,7 +67,7 @@ fn plain(scalar: Scalar) -> Scalar {
 
 /// The C++ type ROOT names a type with: none (`""`) for a record that has
 /// no name, and for what holds one.
-fn cpp_type(ty: &FieldType) -> Result<String> {
+pub(super) fn cpp_type(ty: &FieldType) -> Result<String> {
     // A template of the names of its arguments, if they all have one.
     let of = |template: &str, items: &[&FieldType], rest: &str| -> Result<String> {
         let names = items

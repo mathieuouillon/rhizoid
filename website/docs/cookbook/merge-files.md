@@ -38,10 +38,13 @@ From a shell: `rhizoid merge all.root job*.root`.
   first, `Repeated::Cycles` all of them, as `h;1`, `h;2`, ….
 - Trees must have the same branches, and `RNTuple`s the same fields (`InvalidInput`).
 - An `RNTuple`'s attribute sets are merged as ROOT's `hadd` merges them: one set of each
-  name, whose ranges are moved by the entries of the files before. Sets of one name must
-  have the same fields (`InvalidInput`); `hadd` would merge them into one of all their
-  fields. A set that a file lacks still counts that file's entries, which ROOT 6.42's
-  `hadd` does not.
+  name, of all the fields of its sets, read and written again, whose ranges are moved by
+  the entries of the files before. The entries of a file whose set lacks a field take
+  its default value (zero, empty); one that only C++ knows (a class, a `std::variant`)
+  is refused (`Unsupported`), and so is a field of one name and two types
+  (`InvalidInput`). The sets are held in memory until the merged file is written, as
+  `hadd` holds them. A set that a file lacks still counts that file's entries, which
+  ROOT 6.42's `hadd` does not.
 - A class that two files have at the same version must be described alike in both
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
