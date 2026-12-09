@@ -102,7 +102,9 @@ jobs:
           # hold strings or lists, in files of their own too.
           tests="$tests --test tree_strings --test writing --test any_hist --test loops --test other_files"
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
-          RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
+          # --nocapture: the notes of what a version could not check (6.30
+          # has no FFT handler for convolutions) show on every run.
+          RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests -- --nocapture
       - name: ROOT opens every fixture
         # Even if a test failed.
         if: ${{ !cancelled() }}
