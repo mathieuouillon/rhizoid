@@ -90,6 +90,17 @@ second way to do something. What rhizoid supports today is in
    tested; the MSRV job only checks that the code compiles; the `remote`
    example never runs.
 
+## A viewer
+
+16. **A GUI to explore ROOT files and look at what they hold**, in its own
+    crate on top of `rhizoid-io`, local and remote: the keys and
+    directories of a file, the branches of a tree and the fields of an
+    `RNTuple` with their types, the entries of either as a table, and
+    objects drawn as they are stored (histograms, graphs, functions,
+    geometries), with what fails to read shown as its error. It shows
+    what a file holds and does not compute anything: filling a histogram
+    from a column stays out, as in the library.
+
 ## Not planned
 
 - Running EOS in CI: EOS takes GSI logins through XRootD's own GSI
