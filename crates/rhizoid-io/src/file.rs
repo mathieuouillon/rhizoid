@@ -282,7 +282,7 @@ impl ReadOptions {
                  open the file over root:// (XRootD)"
             ))),
             _ => Err(Error::unsupported(format!(
-                "not a URL rhizoid can open (file, http, https, dav, davs, root, dcap): {url:?}"
+                "not a URL rhizoid can open (file, http, https, dav, davs, root, roots, dcap, gsidcap): {url:?}"
             ))),
         }
     }

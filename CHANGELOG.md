@@ -6,27 +6,33 @@ All notable changes, per release.
 
 ### Breaking
 
-- **TLS is graviola's: no crate but `rhizoid-object-store` links C.**
+- **TLS is graviola's: only `rhizoid-object-store` builds C cryptography.**
   rustls's aws-lc-rs provider (C and assembly) is replaced by graviola's
   (`rustls-graviola`: Rust and formally verified assembly that rustc
-  builds) for every TLS connection: `https://` (reqwest is now built with
-  `rustls-no-provider`, and each client given graviola's configuration),
-  `roots://` and `gsidcap://`. graviola runs on x86_64 processors with
-  adx, aes, avx, avx2, bmi1 and pclmulqdq (Intel's since 2014, AMD's since
-  2017) and on aarch64 ones with neon, aes, pmull and sha2; on another
-  processor, TLS is an `Unsupported` error that says so, checked before
-  graviola is called (it would stop the program), and `http://`,
-  `root://` and `dcap://` work as before. On an architecture other than
-  x86_64 and aarch64 the features build, and TLS is that error;
-  `HttpPool::new` is too, since reqwest makes no client without TLS.
-  `XrootdOptions::from_env` skips `X509_CERT_FILE` where there is no TLS.
-  A reqwest client made with reqwest's own `Client::builder()` has no
-  provider now: start it from the new `HttpPool::client_builder()` (for
-  `HttpPool::with_client`) or `AsyncHttpSource::client_builder()`, which
-  replaces `AsyncHttpSource::client()`; `TlsConfig::new` takes a
-  configuration built with a provider of yours.
+  builds) for every TLS connection: `https://`, `roots://` and
+  `gsidcap://`. graviola runs on x86_64 processors with adx, aes, avx,
+  avx2, bmi1 and pclmulqdq (Intel's Core since 2014, not every Pentium,
+  Celeron or Atom; AMD's since 2017) and on aarch64 ones with neon, aes,
+  pmull and sha2 (not the Raspberry Pi 4's). On another processor TLS is
+  an `Unsupported` error that says so, checked before graviola is called
+  (it would stop the program): `http://`, `root://` and `dcap://` work as
+  before, the XRootD client no longer tells servers it can do TLS, and
+  `XrootdOptions::from_env` leaves `X509_CERT_FILE` out. On an
+  architecture other than x86_64 and aarch64 the features build and TLS
+  is that error; `HttpPool::new` is too, since reqwest makes no client
+  without TLS (give `HttpPool::with_client` a client of yours).
+  reqwest is now built with `rustls-no-provider`: in a program that has
+  rhizoid-io's `http`, a reqwest client made without a TLS configuration
+  (by rhizoid's builders below, `tls_backend_preconfigured`, or a provider
+  installed as the process's default) stops the program. `TlsConfig::new`
+  takes a configuration built with a provider of yours.
   `rhizoid-object-store`'s `aws`, `gcp`, `azure` and `http` features keep
   `object_store`'s aws-lc-rs: its README and ROADMAP.md say why.
+- **HTTP clients of yours start from rhizoid's builders.**
+  `HttpPool::client_builder()` (for `HttpPool::with_client`) and
+  `AsyncHttpSource::client_builder()` (for `AsyncHttpSource::with`), which
+  replaces `AsyncHttpSource::client()`, give reqwest's builder with
+  rhizoid's user agent, timeout and TLS.
 - **An update of a sink is undone by `abort`, and needs `WriteAt::set_len`.**
   `UpdateOptions::update_in` gives the file its size back through the new
   `WriteAt::set_len` when the update is aborted, where it left what it had
@@ -105,7 +111,6 @@ All notable changes, per release.
   `dcap-gsi`; a `gsidcap://` file or `--other-files` prefix takes the grid's
   credentials from `DcapOptions::from_env()`, as XRootD's do from
   `XrootdOptions::from_env()`.
-
 - **RNTuple attribute sets written new**: `RNTupleWriter::attribute_set::<A>`
   makes a set of the fields of `A` (a struct that derives `Root`), and
   `RNTupleWriter::attribute(name, range, &value)` gives it an entry for a

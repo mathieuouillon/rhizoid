@@ -54,7 +54,10 @@ const TLS_REQUIREMENTS: u32 = 0x0F00_0000;
 /// `kXR_protocol` request: return the signing requirements, TLS can be
 /// done, TLS is wanted.
 pub(super) const SEC_REQS: u8 = 0x01;
+// Said only by a client that has TLS (`xrootd-tls`).
+#[cfg_attr(not(feature = "xrootd-tls"), allow(dead_code))]
 pub(super) const ABLE_TLS: u8 = 0x02;
+#[cfg_attr(not(feature = "xrootd-tls"), allow(dead_code))]
 pub(super) const WANT_TLS: u8 = 0x04;
 
 /// The most elements in one `kXR_readv` (`XrdProto::maxRvecsz`).

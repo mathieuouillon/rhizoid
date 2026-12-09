@@ -98,9 +98,11 @@ xrootd = ["dep:rustix", "dep:sha2"]
 ## login (`ztn`, which needs TLS): rustls, with the platform's certificates
 ## unless you give others. Its cryptography is graviola's (Rust and formally
 ## verified assembly, no C), which runs on x86_64 processors with adx, aes,
-## avx, avx2, bmi1 and pclmulqdq (Intel since 2014, AMD since 2017) and on
-## aarch64 ones with neon, aes, pmull and sha2; on others, and on other
-## architectures, TLS is an `Unsupported` error (the rest works).
+## avx, avx2, bmi1 and pclmulqdq (Intel's Core since 2014, not every
+## Pentium, Celeron or Atom; AMD's since 2017) and on aarch64 ones with
+## neon, aes, pmull and sha2 (not the Raspberry Pi 4's). On other
+## processors TLS is an `Unsupported` error and the rest works; on other
+## architectures, `http://` too needs a reqwest client of yours.
 xrootd-tls = [
     "xrootd",
     "dep:rustls",

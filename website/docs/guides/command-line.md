@@ -14,10 +14,11 @@ inside. An XRootD URL logs in with the grid's credentials where XRootD's own cli
 finds them (a bearer token, over TLS, or an X.509 proxy by GSI:
 `XrootdOptions::from_env`), and a `gsidcap://` URL with the proxy where libdcap finds
 it (`DcapOptions::from_env`). TLS is rustls with graviola, in Rust: it needs an x86_64
-processor with adx, aes, avx, avx2, bmi1 and pclmulqdq (Intel's since 2014, AMD's
-since 2017) or an aarch64 one with neon, aes, pmull and sha2; on another, `https://`,
-`roots://` and `gsidcap://` are refused with an error that says so, and the rest is
-read.
+processor with adx, aes, avx, avx2, bmi1 and pclmulqdq (Intel's Core since 2014, not
+every Pentium, Celeron or Atom; AMD's since 2017) or an aarch64 one with neon, aes,
+pmull and sha2 (Apple's, most servers'; not the Raspberry Pi 4's). On another
+processor, `https://`, `roots://` and `gsidcap://` are refused with an error that says
+so, and the rest is read; on another architecture, `http(s)://` is refused too.
 
 | Command | Does |
 |---|---|

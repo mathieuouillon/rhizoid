@@ -19,14 +19,14 @@ with [graviola](https://crates.io/crates/graviola), Rust and formally verified
 assembly that rustc builds.
 
 graviola runs on x86_64 processors with the adx, aes, avx, avx2, bmi1 and
-pclmulqdq instructions (Intel's since Broadwell, 2014; AMD's since Zen, 2017) and
-on aarch64 ones with neon, aes, pmull and sha2 (Apple's, most servers'; not the
-Raspberry Pi 4's). On another processor or architecture, `https://`, `roots://`
-and `gsidcap://` are refused with an `Unsupported` error that says so, and
-everything else works: local files, `http://`, `root://`, `dcap://`. On an
+pclmulqdq instructions (Intel's Core since 2014, not every Pentium, Celeron or
+Atom; AMD's since 2017) and on aarch64 ones with neon, aes, pmull and sha2 (Apple's,
+most servers'; not the Raspberry Pi 4's). On another processor, `https://`,
+`roots://` and `gsidcap://` are refused with an `Unsupported` error that says so,
+and everything else works: local files, `http://`, `root://`, `dcap://`. On an
 architecture other than x86_64 and aarch64, `HttpPool::new` is that error too
-(reqwest builds no client without TLS): give `HttpPool::with_client` a client of
-yours.
+(reqwest builds no client without TLS), so `http://` needs a client of yours, made
+with reqwest's `rustls` feature and given to `HttpPool::with_client`.
 
 ### Features
 

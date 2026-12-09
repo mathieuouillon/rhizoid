@@ -279,11 +279,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: No C cryptography
         run: |
-          for c in aws-lc-sys ring openssl-sys; do
-            out=$(cargo tree --workspace --exclude rhizoid-object-store --all-features \
-              -e normal --target all -i "$c" 2>/dev/null || true)
-            if [ -n "$out" ]; then echo "$out"; echo "$c is linked"; exit 1; fi
-          done
+          deps() { cargo tree --locked -e normal --target all --prefix none --format '{p}' "$@"; }
+          # The check can fail: object_store's aws feature brings aws-lc-sys.
+          deps -p rhizoid-object-store --features aws | grep -q '^aws-lc-sys ' || exit 1
+          deps --workspace --exclude rhizoid-object-store --all-features > deps.txt
+          if grep -E '^(aws-lc-sys|ring|openssl-sys) ' deps.txt; then exit 1; fi
 
   # Every crate builds as it would be published.
   package:

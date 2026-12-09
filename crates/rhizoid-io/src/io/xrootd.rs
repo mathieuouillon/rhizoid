@@ -120,7 +120,8 @@ impl XrootdOptions {
     ///   `XrdSecGSICADIR`, `X509_CERT_DIR`, then
     ///   `/etc/grid-security/certificates` if it is there;
     /// - a bundle of authorities for TLS (with `xrootd-tls`):
-    ///   `X509_CERT_FILE`;
+    ///   `X509_CERT_FILE`, left out on a processor rhizoid's TLS does not
+    ///   run on (a server that wants TLS is then refused, saying why);
     /// - the X.509 proxy (with `xrootd-gsi`): `XrdSecGSIUSERPROXY`,
     ///   `X509_USER_PROXY`, then `/tmp/x509up_u<uid>` if it is there and is
     ///   not a link.
@@ -142,19 +143,28 @@ impl XrootdOptions {
     /// can read it, or it is not the user's) or the bundle of authorities;
     /// `PermissionDenied` if the default proxy is a link.
     pub fn from_env() -> io::Result<Self> {
+        #[cfg(feature = "xrootd-tls")]
+        let tls = super::tls::cpu_supported();
+        #[cfg(not(feature = "xrootd-tls"))]
+        let tls = false;
         Self::default().with_env(
             &|name| std::env::var_os(name),
             super::xrootd_env::effective_uid(),
+            tls,
         )
     }
 
     /// These options, with what [`from_env`](Self::from_env) finds with
-    /// `var` for the variables and `uid` for the user.
+    /// `var` for the variables and `uid` for the user; the bundle of
+    /// authorities only if rhizoid's TLS runs here (`tls`).
     pub(super) fn with_env(
         mut self,
         var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
         uid: Option<u32>,
+        tls: bool,
     ) -> io::Result<Self> {
+        #[cfg(not(feature = "xrootd-tls"))]
+        let _ = tls;
         let found = super::xrootd_env::lookup(var, uid)?;
         if found.token.is_some() {
             self.token = found.token;
@@ -163,23 +173,23 @@ impl XrootdOptions {
         if found.cert_dir.is_some() {
             self.x509_cert_dir = found.cert_dir;
         }
+        // Where rhizoid's TLS cannot run, there is nothing to trust it for:
+        // a server that wants TLS is refused, saying why, and the others
+        // are read.
         #[cfg(feature = "xrootd-tls")]
-        if let Some(file) = found.cert_file {
-            match super::xrootd_tls::TlsConfig::from_pem_file(&file) {
-                Ok(config) => self.tls = Some(config),
-                // No TLS on this processor: a server that wants it is
-                // refused with this error then, and the others are read.
-                Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
-                Err(e) => {
-                    return Err(io::Error::new(
-                        e.kind(),
-                        format!(
-                            "the bundle of authorities {} (X509_CERT_FILE): {e}",
-                            file.display()
-                        ),
-                    ));
-                }
-            }
+        if let Some(file) = found.cert_file
+            && tls
+        {
+            let config = super::xrootd_tls::TlsConfig::from_pem_file(&file).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "the bundle of authorities {} (X509_CERT_FILE): {e}",
+                        file.display()
+                    ),
+                )
+            })?;
+            self.tls = Some(config);
         }
         #[cfg(feature = "xrootd-gsi")]
         if let Some(proxy) = found.proxy {
@@ -804,17 +814,32 @@ fn no_tls(url: &Url) -> Failure {
     ))
 }
 
+/// What the client says of TLS in `kXR_protocol`: able only where it has
+/// TLS (a configuration of the caller's, or rhizoid's on a processor it
+/// runs on), so that a server that upgrades the clients able to does not
+/// make a `root://` read fail; wanting it, there or not at all.
+#[cfg(feature = "xrootd-tls")]
+fn tls_flags(options: &XrootdOptions, want_tls: bool, cpu_supported: bool) -> io::Result<u8> {
+    if options.tls.is_none() && !cpu_supported {
+        return if want_tls {
+            Err(super::tls::unsupported())
+        } else {
+            Ok(0)
+        };
+    }
+    Ok(proto::ABLE_TLS | if want_tls { proto::WANT_TLS } else { 0 })
+}
+
 /// Connects, shakes hands and checks the protocol answer; goes to TLS when
 /// the server says to, which it does when `want_tls` asks.
 fn connect(url: &Url, options: &XrootdOptions, want_tls: bool) -> Result<Connection, Failure> {
     let want_tls = want_tls || url.tls;
     // The server's signing requirements are asked for always.
+    #[cfg(feature = "xrootd-tls")]
     let flags = proto::SEC_REQS
-        | if cfg!(feature = "xrootd-tls") {
-            proto::ABLE_TLS | if want_tls { proto::WANT_TLS } else { 0 }
-        } else {
-            0
-        };
+        | tls_flags(options, want_tls, super::tls::cpu_supported()).map_err(Failure::Fatal)?;
+    #[cfg(not(feature = "xrootd-tls"))]
+    let flags = proto::SEC_REQS;
     let addrs = url.endpoint().to_socket_addrs().map_err(Failure::Retry)?;
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
     let mut stream = None;
@@ -1716,6 +1741,67 @@ pub(crate) fn fuzz_stream(data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without rhizoid's TLS, the client says it is not able to (so that
+    /// a server does not upgrade a `root://` read it cannot do), and a
+    /// `roots://` read is refused before connecting, saying why; a
+    /// configuration of the caller's is used as it is.
+    #[cfg(feature = "xrootd-tls")]
+    #[test]
+    fn tls_is_offered_only_where_it_runs() {
+        let none = XrootdOptions::default();
+        assert_eq!(tls_flags(&none, false, false).expect("plain"), 0);
+        let e = tls_flags(&none, true, false).expect_err("roots://");
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(e.to_string(), super::super::tls::unsupported().to_string());
+        assert_eq!(
+            tls_flags(&none, false, true).expect("able"),
+            proto::ABLE_TLS
+        );
+        assert_eq!(
+            tls_flags(&none, true, true).expect("wanted"),
+            proto::ABLE_TLS | proto::WANT_TLS
+        );
+        let config = rustls::ClientConfig::builder_with_provider(
+            super::super::tls::provider().expect("provider"),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        let given = XrootdOptions::default().tls(super::super::TlsConfig::new(config));
+        assert_eq!(
+            tls_flags(&given, true, false).expect("given"),
+            proto::ABLE_TLS | proto::WANT_TLS
+        );
+    }
+
+    /// `X509_CERT_FILE` is read where rhizoid's TLS runs, and left out
+    /// where it does not.
+    #[cfg(feature = "xrootd-tls")]
+    #[test]
+    fn the_bundle_of_authorities_needs_tls() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-cert-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("bundle.pem");
+        std::fs::write(&file, b"no certificate").expect("write");
+        let var = |name: &str| (name == "X509_CERT_FILE").then(|| file.clone().into_os_string());
+        let skipped = XrootdOptions::default()
+            .with_env(&var, None, false)
+            .expect("left out");
+        assert!(skipped.tls.is_none());
+        let e = XrootdOptions::default()
+            .with_env(&var, None, true)
+            .expect_err("read");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the bundle of authorities {} (X509_CERT_FILE): no certificate in the PEM given",
+                file.display()
+            )
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn plans_batch_small_ranges_and_split_large_ones() {

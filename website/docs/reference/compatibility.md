@@ -128,7 +128,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 
 TLS (`https://`, `roots://`, `gsidcap://`) is rustls with graviola, Rust and formally
 verified assembly, no C. It runs on x86_64 processors with the adx, aes, avx, avx2,
-bmi1 and pclmulqdq instructions (Intel's since Broadwell, 2014; AMD's since Zen, 2017)
+bmi1 and pclmulqdq instructions (Intel's Core since 2014, not every Pentium, Celeron or
+Atom; AMD's since 2017)
 and on aarch64 ones with neon, aes, pmull and sha2 (Apple's, most servers'; not the
 Raspberry Pi 4's). On another processor those URLs are refused with an `Unsupported`
 error that says so, and `http://`, `root://` and `dcap://` are read as anywhere; on

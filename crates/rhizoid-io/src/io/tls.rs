@@ -17,17 +17,19 @@ use rustls::crypto::CryptoProvider;
 #[cfg(target_arch = "x86_64")]
 const UNSUPPORTED: &str = "TLS cannot be used on this computer: rhizoid's TLS is graviola's, \
     which needs an x86_64 processor with the adx, aes, avx, avx2, bmi1 and pclmulqdq instructions \
-    (Intel's since Broadwell, 2014; AMD's since Zen, 2017), and this one lacks some; read the \
-    file without TLS (root://, dcap://, http://), or from a computer that has them";
+    (Intel's Core since Broadwell, 2014, not every Pentium, Celeron or Atom; AMD's since Zen, \
+    2017), and this one lacks some; use a URL without TLS (root://, dcap://, http://), or a \
+    computer that has them";
 #[cfg(target_arch = "aarch64")]
 const UNSUPPORTED: &str = "TLS cannot be used on this computer: rhizoid's TLS is graviola's, \
     which needs an aarch64 processor with the neon, aes, pmull and sha2 instructions (Apple's, \
-    and most servers'; not the Raspberry Pi 4's), and this one lacks some; read the file \
-    without TLS (root://, dcap://, http://), or from a computer that has them";
+    and most servers'; not the Raspberry Pi 4's), and this one lacks some; use a URL without \
+    TLS (root://, dcap://, http://), or a computer that has them";
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 const UNSUPPORTED: &str = "TLS cannot be used on this computer: rhizoid's TLS is graviola's, \
-    which runs on x86_64 and aarch64 processors only, and this one is neither; read the file \
-    without TLS (root://, dcap://, http://), or from a computer that has one";
+    which runs on x86_64 and aarch64 processors only, and this one is neither; use a URL without \
+    TLS (root://, dcap://; http:// needs a reqwest client of yours, given to \
+    HttpPool::with_client), or a computer that has one";
 
 /// Whether graviola runs on this processor.
 pub(crate) fn cpu_supported() -> bool {
@@ -133,9 +135,9 @@ fn refusing() -> io::Result<rustls::ClientConfig> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "an HTTP client of rhizoid's cannot be made on this computer: its TLS is graviola's, \
-         which runs on x86_64 and aarch64 processors only, and this one is neither; give \
-         HttpPool::with_client (or AsyncHttpSource::with) a reqwest client of yours, made with \
-         reqwest's `rustls` feature",
+         which runs on x86_64 and aarch64 processors only, and this one is neither; read with \
+         HttpSource::with, giving it HttpPool::with_client over a reqwest client built with \
+         reqwest's rustls feature (AsyncHttpSource::with for async)",
     ))
 }
 
@@ -156,13 +158,17 @@ impl rustls::crypto::SupportedKxGroup for Refuse {
 }
 
 #[cfg(test)]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod tests {
     use super::*;
 
     #[test]
     fn graviola_runs_where_the_tests_do() {
-        assert!(cpu_supported());
-        assert!(provider().is_ok());
+        // Under an emulator without the instructions, there is nothing to
+        // check here: the other tests see the refusal.
+        if cpu_supported() {
+            assert!(provider().is_ok());
+        }
     }
 
     #[test]
@@ -174,16 +180,17 @@ mod tests {
             e.to_string(),
             "TLS cannot be used on this computer: rhizoid's TLS is graviola's, which needs an \
              aarch64 processor with the neon, aes, pmull and sha2 instructions (Apple's, and most \
-             servers'; not the Raspberry Pi 4's), and this one lacks some; read the file without \
-             TLS (root://, dcap://, http://), or from a computer that has them"
+             servers'; not the Raspberry Pi 4's), and this one lacks some; use a URL without TLS \
+             (root://, dcap://, http://), or a computer that has them"
         );
         #[cfg(target_arch = "x86_64")]
         assert_eq!(
             e.to_string(),
             "TLS cannot be used on this computer: rhizoid's TLS is graviola's, which needs an \
              x86_64 processor with the adx, aes, avx, avx2, bmi1 and pclmulqdq instructions \
-             (Intel's since Broadwell, 2014; AMD's since Zen, 2017), and this one lacks some; read \
-             the file without TLS (root://, dcap://, http://), or from a computer that has them"
+             (Intel's Core since Broadwell, 2014, not every Pentium, Celeron or Atom; AMD's since \
+             Zen, 2017), and this one lacks some; use a URL without TLS (root://, dcap://, \
+             http://), or a computer that has them"
         );
     }
 
@@ -199,21 +206,22 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("address").port();
+        // The `http://` request only: the `https://` one connects (the
+        // listener, kept, takes it in its backlog) and is refused before
+        // anything is sent.
         let server = std::thread::spawn(move || {
-            // The `http://` request, then the `https://` one, whose
-            // handshake never starts.
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut request = [0; 1024];
-                if stream.read(&mut request).unwrap_or(0) > 0 {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
-                    );
-                }
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0; 1024];
+            if stream.read(&mut request).unwrap_or(0) > 0 {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                );
             }
+            listener
         });
         let client = reqwest::blocking::Client::builder()
             .tls_backend_preconfigured(http_config_on(false).expect("config"))
+            .no_proxy()
             .build()
             .expect("client");
         let plain = client
@@ -221,6 +229,7 @@ mod tests {
             .send()
             .expect("http://");
         assert_eq!(plain.text().expect("body"), "ok");
+        let _listener = server.join().expect("server");
         let e = client
             .get(format!("https://127.0.0.1:{port}/"))
             .send()
@@ -230,6 +239,5 @@ mod tests {
         };
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
         assert_eq!(e.to_string(), UNSUPPORTED);
-        server.join().expect("server");
     }
 }

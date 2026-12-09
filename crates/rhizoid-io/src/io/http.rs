@@ -115,8 +115,11 @@ impl HttpPool {
     /// A pool over a client of yours, with the given cap on requests in
     /// flight (at least 1): for what every request must carry (an
     /// `Authorization` header, set with the client's default headers), a
-    /// proxy, certificates, or other timeouts. Start it from
-    /// [`client_builder`](Self::client_builder).
+    /// proxy, or other timeouts. Start it from
+    /// [`client_builder`](Self::client_builder); for other trusted
+    /// certificates, give it a `rustls::ClientConfig` of yours, built with
+    /// `rustls_graviola::default_provider()`, with
+    /// `tls_backend_preconfigured`.
     pub fn with_client(client: Client, max_in_flight: usize) -> Self {
         Self {
             client,
@@ -183,7 +186,9 @@ impl HttpSource {
     /// # Errors
     ///
     /// If the server cannot be reached, the file does not exist, or the
-    /// server does not serve byte ranges.
+    /// server does not serve byte ranges; `Unsupported` for `https://` on a
+    /// processor rhizoid's TLS does not run on, and as
+    /// [`HttpPool::new`].
     pub fn new(url: impl Into<String>) -> io::Result<Self> {
         Self::with(url, HttpPool::new()?, HttpOptions::default())
     }
