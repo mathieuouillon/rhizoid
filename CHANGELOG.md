@@ -93,11 +93,13 @@ All notable changes, per release.
   whose set lacks a field take its default value (zeros, empty strings and
   collections). A missing field of a class or a `std::variant`, whose
   default only C++ knows, is refused (`Unsupported`), and a field of one
-  name and two types (`InvalidInput`). Every set is now read and written
-  again, as `hadd` writes it, where its pages were copied; a set whose
-  field rhizoid would write otherwise than it is stored (a float of fewer
-  bits, an enum, another type version or checksum) is refused
-  (`Unsupported`), naming the field and both forms.
+  name and two types (`InvalidInput`). Such a set is read and written
+  again, as `hadd` writes it, and refused (`Unsupported`, naming the field
+  and both forms) if rhizoid would write a field otherwise than it is
+  stored (a float of fewer bits, an enum, another type version or
+  checksum). A set whose fields are the same in every file is still
+  copied, its pages as they are stored; every set's entries are now read
+  and held in memory too, in case a later file's set differs.
 - **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
   logs the client in by GSI, as dCache's GSI door and libdcap's GSI tunnel
   speak it (TLS, its records in `enc <base64>` lines, no delegation). The
@@ -212,8 +214,9 @@ All notable changes, per release.
   `compact` and `copy_from` copy them as they are. `merge` makes one set of
   each name, as ROOT's `RNTupleMerger` (`hadd`) does: its entries in the
   order of the files, each `_rangeStart` moved by the entries of the files
-  before its own, written again. A set that a file in the middle lacks
-  still counts that file's entries, which ROOT 6.42 does not.
+  before its own (its pages written again; the others copied as they are).
+  A set that a file in the middle lacks still counts that file's entries,
+  which ROOT 6.42 does not.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
   proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The

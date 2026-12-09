@@ -893,10 +893,19 @@ fn attribute_sets_are_copied() {
 }
 
 /// What ROOT reads of the file `hadd` (beside `RHIZOID_ROOT`) makes of
-/// the files `from`, written in `dir`. `None` without `RHIZOID_ROOT`.
+/// the files `from`, written in `dir`. `None` without `RHIZOID_ROOT`, or
+/// without `hadd` (`hadd.exe` on Windows) beside it, which it says.
+#[expect(clippy::print_stderr, reason = "says the comparison is skipped")]
 fn hadd_attributes(dir: &Path, from: &[&Path]) -> Option<String> {
     let root = PathBuf::from(std::env::var("RHIZOID_ROOT").ok()?);
-    let hadd = root.with_file_name("hadd");
+    let hadd = root.with_file_name(if cfg!(windows) { "hadd.exe" } else { "hadd" });
+    if !hadd.is_file() {
+        eprintln!(
+            "not compared with `hadd`: none beside RHIZOID_ROOT, at `{}`",
+            hadd.display()
+        );
+        return None;
+    }
     let to = dir.join("hadd.root");
     let out = std::process::Command::new(hadd)
         .arg("-f")
@@ -1527,25 +1536,71 @@ fn attribute_sets_of_other_types_are_refused() {
     );
 }
 
-/// A set whose field rhizoid would write again otherwise than it is stored
-/// (`tests/cross/root_ntuple_attributes_truncated.C`: a float of 20 bits)
-/// is not merged, saying which field and how; nothing is written.
+/// Attribute sets of one name whose fields and columns are the same in
+/// every file are copied, as they are stored: here a float truncated to 20
+/// bits (`Real32Trunc`), which rhizoid does not write so. They read back
+/// as they were, each range moved by the entries of the files before, and
+/// ROOT reads them, of the column type and bits they were stored with.
+#[test]
+fn attribute_sets_of_the_same_fields_are_copied() {
+    let dir = Scratch::new("copied");
+    let from = data("root_ntuple_attributes_truncated.root");
+    let to = dir.0.join("merged.root");
+    rhizoid_io::merge([&from, &from], &to).expect("copied");
+    let nt = File::open(&to).expect("open").rntuple("nt").expect("nt");
+    assert_eq!(nt.len(), 4);
+    assert_eq!(
+        attribute_entries(&nt, "calib"),
+        [
+            "Some(U64(0)) Some(U64(2)) Some(F32(0.5))",
+            "Some(U64(2)) Some(U64(2)) Some(F32(0.5))"
+        ]
+    );
+    root_reads_attributes(&dir.0, &to, "entries 4\ncalib 0 2 0.5\ncalib 2 2 0.5");
+    if let (Some(merged), Some(stored)) = (
+        root_attribute_schema(&dir.0, &to),
+        root_attribute_schema(&dir.0, &from),
+    ) {
+        let set = |dump: &str| dump[dump.find("calib '").expect("calib")..].to_owned();
+        assert_eq!(
+            set(&merged),
+            set(&stored).replacen("1 entries, 1 groups", "2 entries, 2 groups", 1)
+        );
+        assert!(
+            set(&merged).contains("field _userData.scale 'float' 1 0 0 0 0\n  column 28 20 "),
+            "{merged}"
+        );
+    }
+}
+
+/// Attribute sets of one name but other fields are written again, of all
+/// their fields; one whose field rhizoid would write otherwise than it is
+/// stored, here a float truncated to 20 bits, is refused, saying which
+/// field, of which file, and what to do; whichever file comes first (the
+/// other has an `int run` too, both written by ROOT 6.42), of which the
+/// first file's set is named.
 #[test]
 fn attribute_sets_written_otherwise_are_refused() {
     let dir = Scratch::new("otherwise");
     let from = data("root_ntuple_attributes_truncated.root");
+    let other = data("root_ntuple_attributes_truncated_other.root");
     let to = dir.0.join("merged.root");
-    let e = rhizoid_io::merge([&from], &to).expect_err("truncated");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
-    assert_eq!(
-        e.to_string(),
-        format!(
-            "the attribute set's field `scale` of type `float`, version 0, 0 repetitions, \
-             columns [0x1c of 20 bits] would be written again as `scale` of type `float`, \
-             version 0, 0 repetitions, columns [0x18 of 32 bits]: rhizoid merges attribute \
-             sets whose fields it writes as they are stored (in key `nt/calib`, in file `{}`)",
-            from.display()
-        )
-    );
-    assert!(!to.exists());
+    for order in [[&from, &other], [&other, &from]] {
+        let e = rhizoid_io::merge(order, &to).expect_err("truncated");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the attribute set's field `scale` of type `float`, version 0, 0 repetitions, \
+                 columns [0x1c of 20 bits] would be written again as `scale` of type `float`, \
+                 version 0, 0 repetitions, columns [0x18 of 32 bits]: rhizoid copies the sets \
+                 of one name whose fields and columns are those of every file, and writes \
+                 again, of all their fields, only those whose fields it writes as they are \
+                 stored; merge files whose sets have the same fields (in key `nt/calib`, in \
+                 file `{}`)",
+                order[0].display()
+            )
+        );
+        assert!(!to.exists());
+    }
 }

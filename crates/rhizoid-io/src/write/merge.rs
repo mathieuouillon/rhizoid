@@ -19,6 +19,7 @@ use crate::file::{Directory, File, ReadOptions, split_cycle};
 use crate::ntuple::RNTuple;
 use crate::ntuple::RNTupleOptions;
 use crate::ntuple::format;
+use crate::ntuple::pages::kind;
 use crate::ntuple::write::MAX_KEY_SIZE;
 use crate::ntuple::write::SetState;
 use crate::streamer::Scalar;
@@ -107,7 +108,7 @@ impl MergeOptions {
                     Some(merge) => merge,
                     None => merge.insert(Merge::new(&file, self.clone(), &mut *create)?),
                 };
-                merge.add(&file).map_err(in_file)?;
+                merge.add(&file, path.as_ref()).map_err(in_file)?;
             }
             merge
                 .ok_or_else(|| Error::malformed("a merge of no file"))?
@@ -123,8 +124,9 @@ impl MergeOptions {
 /// ([`MergeOptions::repeated`] says otherwise). Returns the length of `to`.
 ///
 /// Nothing is decompressed but the objects that list baskets and pages, so
-/// this is fast, and what is stored keeps its bytes; attribute sets are
-/// read and written again, as `hadd` writes them. Only the last cycle of a
+/// this is fast, and what is stored keeps its bytes, but the
+/// `_rangeStart` pages of attribute sets, and the attribute sets written
+/// again (see below). Only the last cycle of a
 /// name is merged. A tree's index is left out.
 ///
 /// The merged file holds all its data, as ROOT's `hadd` writes it: baskets
@@ -138,12 +140,16 @@ impl MergeOptions {
 /// An `RNTuple`'s attribute sets are merged as ROOT's `RNTupleMerger`
 /// (`hadd`) merges them: one set of each name, in the order they come, its
 /// entries those of the files in order, each `_rangeStart` moved by the
-/// entries of the files before its own. Its fields are those of the first
-/// file's set, then those each later file's adds; the entries of a file
-/// whose set lacks a field take its default value (zeros, empty strings
-/// and collections). Sets are read, held in memory until the merged file
-/// is written (as `hadd` holds them), and written again. A set that a file
-/// lacks still counts that file's entries, which ROOT 6.42 does not.
+/// entries of the files before its own. A set whose fields and columns
+/// are the same in every file is copied, its pages as they are stored. A
+/// set of other fields in some files is written again, as `hadd` writes
+/// it: its fields are those of the first file's set, then those each later
+/// file adds, and the entries of a file whose set lacks a field take its
+/// default value (zeros, empty strings and collections). So that it can
+/// be, every set's entries are read and held in memory until the merged
+/// file is written (as `hadd` holds them); what was copied of a set
+/// written again stays in the file, unused. A set that a file lacks still
+/// counts that file's entries, which ROOT 6.42 does not.
 ///
 /// As `hadd` merges them too: a tree's table of references (`TBranchRef`)
 /// is a branch like the others, and the processes of each file
@@ -197,9 +203,10 @@ impl MergeOptions {
 /// in the wrong basket), an `RNTuple` with suppressed columns or whose
 /// schema extension adds a column representation, a field of a class or
 /// a `std::variant` that an attribute set of a file lacks (its default
-/// value only C++ knows), an attribute set's field that rhizoid would
-/// write again otherwise than it is stored (of another column type, type
-/// version or checksum, as a float of fewer bits or an enum), and classes
+/// value only C++ knows), a field of an attribute set written again
+/// (of other fields in some files) that rhizoid would write otherwise than
+/// it is stored (of another column type, type version or checksum, as a
+/// float of fewer bits or an enum), and classes
 /// that the files describe differently under one version; `UnsupportedVersion` for
 /// an attribute set of a schema version other than 1.x; `Malformed` and `LimitExceeded` as for
 /// [`compact`](super::compact); the errors of opening a file that a branch
@@ -247,10 +254,33 @@ struct Ntuple {
     deferred: Vec<(usize, u64)>,
 }
 
-/// An attribute set being merged, as ROOT's `RNTupleMerger` merges them:
-/// its entries read, to be written again with the `RNTuple`.
+/// An attribute set being merged: copied while every file's set has the
+/// fields and columns of the first's, written again from its entries, as
+/// ROOT's `RNTupleMerger` writes it, once one has others.
 struct MergedSet {
     name: String,
+    /// Its schema version, of the first file that has it.
+    version: (u16, u16),
+    /// The set copied, its pages as they are stored, while every file's
+    /// set has the fields and columns of the first's; `None` once one has
+    /// others.
+    copied: Option<CopiedSet>,
+    /// Its entries, read: what it is written again from once a file's set
+    /// has other fields; or why they cannot be, of a file before.
+    entries: Result<SetEntries>,
+}
+
+/// An attribute set copied: an `RNTuple` of its own.
+struct CopiedSet {
+    /// Its column of `_rangeStart`, and that column's type.
+    range_start: (usize, u16),
+    ntuple: Ntuple,
+}
+
+/// The entries of an attribute set, read, as ROOT's `RNTupleMerger` holds
+/// them to write them again.
+#[derive(Default)]
+struct SetEntries {
     /// The fields under `_userData`: those of the first file that has the
     /// set, then those each later file adds.
     fields: Vec<(String, FieldType)>,
@@ -385,6 +415,8 @@ struct Merge {
     entered: HashSet<u64>,
     /// The processes (`TProcessID`s) written so far.
     processes: u16,
+    /// The path of the file being added.
+    path: PathBuf,
 }
 
 impl Merge {
@@ -404,10 +436,13 @@ impl Merge {
             order: Vec::new(),
             entered: HashSet::new(),
             processes: 0,
+            path: PathBuf::new(),
         })
     }
 
-    fn add(&mut self, file: &File) -> Result<()> {
+    /// Adds `file`, read from `path`.
+    fn add(&mut self, file: &File, path: &Path) -> Result<()> {
+        path.clone_into(&mut self.path);
         let mut mover = Mover::new(file)?;
         let set = file.streamer_set()?;
         self.out.add_descriptions(&set)?;
@@ -630,13 +665,13 @@ impl Merge {
         // The entries of the files before: where those of this one start,
         // which its attribute sets' ranges count from.
         let before = all.entries;
-        append_clusters(&mut self.out, mover, at, all, &read)?;
+        append_clusters(&mut self.out, mover, at, all, &read, None)?;
         let sets = &read.footer.attribute_sets;
-        // Read as an `RNTuple` of the reader, for the values of its sets.
+        // Read as an `RNTuple` of the reader, for the entries of its sets.
         let reader = if sets.is_empty() {
             None
         } else {
-            Some(dir.rntuple(&format!("{};{}", key.name, key.cycle))?)
+            Some(dir.rntuple(&format!("{};{}", key.name, key.cycle)))
         };
         for (i, set) in sets.iter().enumerate() {
             let in_set =
@@ -650,7 +685,9 @@ impl Merge {
             let reader = reader
                 .as_ref()
                 .ok_or_else(|| Error::malformed("an RNTuple not read"))?;
-            attribute_set(mover, reader, all, set, before).map_err(in_set)?;
+            let to = (&mut self.out, at);
+            let from = (reader, self.path.as_path(), key.name.as_str());
+            attribute_set(to, mover, from, all, set, before).map_err(in_set)?;
         }
         Ok(())
     }
@@ -669,16 +706,44 @@ impl Merge {
 
     fn write_ntuple(&mut self, dir: usize, name: &str, ntuple: Ntuple) -> Result<()> {
         // Its attribute sets first, as ROOT writes them: its footer links
-        // to their anchors. Their pages are those of the file's setting,
+        // to their anchors. Those written again are of the file's setting,
         // in keys of ROOT's default size.
         let mut sets = Vec::with_capacity(ntuple.sets.len());
         let options = RNTupleOptions::new();
         for set in ntuple.sets {
             let key = |e: Error| e.with_context(Context::Key(format!("{name}/{}", set.name)));
-            let mut state =
-                SetState::new(&mut self.out, dir, &set.name, set.fields, &options).map_err(key)?;
+            if let Some(copied) = set.copied {
+                let copied = copied.ntuple;
+                let footer = crate::ntuple::write::footer(
+                    copied.checksum,
+                    &copied.groups,
+                    &[],
+                    &copied.extension.0,
+                )?;
+                let written = self.out.append_envelope(dir, &footer, copied.max_key)?;
+                let mut anchor = copied.anchor;
+                rewrite_anchor(&mut anchor, copied.seek_header, written, copied.max_key)?;
+                let (offset, nbytes) = self.out.append_attribute_anchor(dir, &set.name, &anchor)?;
+                sets.push(format::AttributeSet {
+                    version: set.version,
+                    anchor_len: u32::try_from(anchor.len()).map_err(|_| {
+                        Error::limit_exceeded("an attribute anchor of 4 GiB or more")
+                    })?,
+                    locator: format::Locator::new(offset, nbytes),
+                    name: set.name,
+                });
+                continue;
+            }
+            let entries = set.entries.map_err(key)?;
+            let mut state = SetState::new(&mut self.out, dir, &set.name, entries.fields, &options)
+                .map_err(key)?;
             state
-                .add(&mut self.out, &set.starts, &set.lens, set.values)
+                .add(
+                    &mut self.out,
+                    &entries.starts,
+                    &entries.lens,
+                    entries.values,
+                )
                 .map_err(key)?;
             sets.push(state.finish(&mut self.out).map_err(key)?);
         }
@@ -698,19 +763,23 @@ impl Merge {
 }
 
 /// Adds the clusters of `read` to those of `all`, the same `RNTuple` of
-/// the files before: their pages copied.
+/// the files before: their pages copied, or, of the column `shift` names,
+/// written again with each value made larger by the entries it gives.
 fn append_clusters(
     out: &mut WritableFile,
     mover: &mut Mover,
     at: usize,
     all: &mut Ntuple,
     read: &Opened,
+    shift: Option<(usize, u16, u64)>,
 ) -> Result<()> {
     let before = (all.entries, all.elements.clone());
     let too_many = || Error::limit_exceeded("too many entries");
+    let shift = shift.filter(|&(.., by)| by > 0);
     for group in &read.footer.groups {
+        let skip = shift.map(|(column, ..)| column);
         let (mut list, clusters) =
-            mover.page_list(out, at, (group.page_list, read.checksum), all.max_key)?;
+            mover.page_list(out, at, (group.page_list, read.checksum), skip, all.max_key)?;
         // The header it belongs to, then each cluster's first entry and
         // each column's first element.
         super::compact::put(&mut list, 8, &all.checksum.to_le_bytes())?;
@@ -737,6 +806,14 @@ fn append_clusters(
                 super::compact::put(&mut list, column.at, &stored.to_le_bytes())?;
                 let own: u64 = column.pages.iter().map(|p| p.elements).sum();
                 *total = (*total).max(first.saturating_add(own));
+            }
+            if let Some((column, kind, by)) = shift {
+                let pages = cluster.columns.get(column).map(|c| c.pages.as_slice());
+                // A page of no entries is nowhere, as in a copy.
+                for page in pages.unwrap_or_default().iter().filter(|p| p.elements > 0) {
+                    let (offset, nbytes) = shifted_page(out, mover, at, (page, kind), by)?;
+                    page.locator.rewrite(&mut list, offset, nbytes)?;
+                }
             }
         }
         // Of a column added after the first entries, those of a cluster in
@@ -768,17 +845,56 @@ fn append_clusters(
     Ok(())
 }
 
-/// Adds the entries of attribute set `set` of `ntuple`, an `RNTuple` of a
-/// file being added, to those of the set of its name in `main`, the
-/// `RNTuple` merged so far (a new set if none before had it), as ROOT's
+/// Writes again a page of 64-bit entry numbers of column type `kind`, each
+/// made larger by `by`, compressed as the file's setting says. Where it
+/// went, and its size.
+fn shifted_page(
+    out: &mut WritableFile,
+    mover: &Mover,
+    at: usize,
+    (page, kind): (&format::Page, u16),
+    by: u64,
+) -> Result<(u64, u64)> {
+    let n = usize::try_from(page.elements).map_err(|_| Error::malformed("a page's elements"))?;
+    let len = page
+        .elements
+        .checked_mul(8)
+        .ok_or_else(|| Error::malformed(format!("a page of {} elements", page.elements)))?;
+    let raw = mover.page(page, len)?;
+    let shifted = crate::ntuple::write::shifted_page(kind, &raw, n, by)?
+        .ok_or_else(|| Error::unsupported("entry numbers of another type than 64-bit integers"))?;
+    let stored = crate::compress::compress_basket(out.compression_setting_value(), &shifted)?;
+    let mut blob = stored.unwrap_or_else(|| shifted.clone());
+    let nbytes = blob.len() as u64;
+    if page.checksum {
+        let sum = xxhash_rust::xxh3::xxh3_64(&blob);
+        blob.extend_from_slice(&sum.to_le_bytes());
+    }
+    let obj_len =
+        u32::try_from(shifted.len()).map_err(|_| Error::limit_exceeded("a page of 4 GiB"))?;
+    let offset = out.append_chunked(at, &blob, obj_len, MAX_KEY_SIZE)?;
+    Ok((offset, nbytes))
+}
+
+/// Adds the entries of attribute set `set`, of an `RNTuple` of a file
+/// being added, to those of the set of its name in `main`, the `RNTuple`
+/// merged so far (a new set if none before had it), as ROOT's
 /// `RNTupleMerger` does: its ranges are of the entries of this file, which
 /// start after `before` of the files before, so each `_rangeStart` is made
-/// larger by that; a field the files before had not is added, their
-/// entries taking its default value, and one they had that this file has
-/// not takes its default value in this file's entries.
+/// larger by that. `ntuple` is the `RNTuple` as the reader opened it, of
+/// key `key` of the file at `path`.
+///
+/// While every file's set has the fields and columns of the first's, its
+/// pages are copied, as they are stored, each `_rangeStart` page written
+/// again. Its entries are read too: once a file's set has others, the set
+/// is written again from them, of all the fields (a field the files before
+/// had not is added, their entries taking its default value, and one they
+/// had that this file has not takes its default value in this file's
+/// entries), as `hadd` writes it.
 fn attribute_set(
+    (out, at): (&mut WritableFile, usize),
     mover: &mut Mover,
-    ntuple: &RNTuple,
+    (ntuple, path, key): (&Result<RNTuple>, &Path, &str),
     main: &mut Ntuple,
     set: &format::AttributeSet,
     before: u64,
@@ -799,50 +915,18 @@ fn attribute_set(
         u64::from(set.anchor_len),
     )?;
     let read = Opened::new(mover, object)?;
-    mover.max_key = main_key;
     if !read.footer.attribute_sets.is_empty() || read.footer.attribute_error.is_some() {
         return Err(Error::malformed("an attribute set with attribute sets"));
     }
-    let attributes = ntuple.attributes(&set.name)?;
-    let (starts, lens, fields) = attribute_entries(&attributes)?;
-    // Written again, its fields must be as they are stored.
-    let types: Vec<(String, FieldType)> = fields
-        .iter()
-        .map(|(n, ty, _)| (n.clone(), ty.clone()))
-        .collect();
-    let header = format::Header::decode(&read.header)?;
-    let ours = format::Header::decode(&crate::ntuple::write::set_header(&set.name, &types)?)?;
-    let (stored, written) = (
-        user_fields(&header.schema, &read.footer.extension)?,
-        user_fields(&ours.schema, &format::Schema::default())?,
-    );
-    if stored != written {
-        let at = stored
-            .iter()
-            .zip(&written)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let none = String::from("nothing");
-        return Err(Error::unsupported(format!(
-            "the attribute set's field {} would be written again as {}: rhizoid merges \
-             attribute sets whose fields it writes as they are stored",
-            stored.get(at).unwrap_or(&none),
-            written.get(at).unwrap_or(&none)
-        )));
-    }
-    let too_many = || Error::limit_exceeded("too many entries");
-    let starts = starts
-        .iter()
-        .map(|s| s.checked_add(before).ok_or_else(too_many))
-        .collect::<Result<Vec<u64>>>()?;
-    let n = starts.len();
     if !main.sets.iter().any(|s| s.name == set.name) {
         main.sets.push(MergedSet {
             name: set.name.clone(),
-            fields: Vec::new(),
-            starts: Vec::new(),
-            lens: Vec::new(),
-            values: Vec::new(),
+            version: set.version,
+            copied: Some(CopiedSet {
+                range_start: range_start(&read.header)?,
+                ntuple: read.start(out, mover, at)?,
+            }),
+            entries: Ok(SetEntries::default()),
         });
     }
     let merged = main
@@ -850,35 +934,132 @@ fn attribute_set(
         .iter_mut()
         .find(|s| s.name == set.name)
         .ok_or_else(|| Error::malformed("an attribute set not kept"))?;
-    let had = merged.starts.len();
-    // The fields of this file the files before had not: their entries
-    // take the default value.
-    for (name, ty, _) in &fields {
-        match merged.fields.iter().find(|(f, _)| f == name) {
-            Some((_, was)) if was != ty => {
-                return Err(Error::invalid_input(format!(
-                    "field `{name}` of the attribute set is {ty} here and {was} in the files \
-                     before: rhizoid merges sets whose fields of one name are of one type \
-                     (`hadd` converts some types into others)"
-                )));
-            }
-            Some(_) => {}
-            None => {
-                merged.values.push(default_column(name, ty, had)?);
-                merged.fields.push((name.clone(), ty.clone()));
-            }
+    if let Some(copied) = &mut merged.copied {
+        if read.is_like(&copied.ntuple) {
+            let (column, kind) = copied.range_start;
+            let shift = Some((column, kind, before));
+            append_clusters(out, mover, at, &mut copied.ntuple, &read, shift)?;
+        } else {
+            // Written again from its entries: what was copied of the
+            // files before stays in the file, of no key.
+            merged.copied = None;
         }
     }
-    for ((name, ty), values) in merged.fields.iter().zip(&mut merged.values) {
-        let more = match fields.iter().find(|(f, ..)| f == name) {
-            Some((.., column)) => column.clone(),
-            None => default_column(name, ty, n)?,
+    mover.max_key = main_key;
+    if let Ok(entries) = &mut merged.entries {
+        let added = match ntuple {
+            Ok(ntuple) => entries.add(ntuple, &read, &set.name, before),
+            Err(e) => Err(Error::new(e.kind(), e.to_string())),
         };
-        values.append(more)?;
+        if let Err(e) = added {
+            // Where it comes from, if it is given when a later file comes.
+            let key = Context::Key(format!("{key}/{}", set.name));
+            merged.entries = Err(e.with_context(key).with_context(Context::file(path)));
+        }
     }
-    merged.starts.extend(starts);
-    merged.lens.extend(lens);
+    // Written again, it must be read: if a file's set cannot be, the merge
+    // is refused, saying why.
+    if merged.copied.is_none() && merged.entries.is_err() {
+        return core::mem::replace(&mut merged.entries, Ok(SetEntries::default())).map(drop);
+    }
     Ok(())
+}
+
+impl SetEntries {
+    /// Adds the entries of attribute set `name` of `ntuple`, `read` as
+    /// stored, whose ranges are of entries that start after `before`.
+    fn add(&mut self, ntuple: &RNTuple, read: &Opened, name: &str, before: u64) -> Result<()> {
+        let attributes = ntuple.attributes(name)?;
+        let (starts, lens, fields) = attribute_entries(&attributes)?;
+        // Written again, its fields must be as they are stored.
+        let types: Vec<(String, FieldType)> = fields
+            .iter()
+            .map(|(n, ty, _)| (n.clone(), ty.clone()))
+            .collect();
+        let header = format::Header::decode(&read.header)?;
+        let ours = format::Header::decode(&crate::ntuple::write::set_header(name, &types)?)?;
+        let (stored, written) = (
+            user_fields(&header.schema, &read.footer.extension)?,
+            user_fields(&ours.schema, &format::Schema::default())?,
+        );
+        if stored != written {
+            let at = stored
+                .iter()
+                .zip(&written)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let none = String::from("nothing");
+            return Err(Error::unsupported(format!(
+                "the attribute set's field {} would be written again as {}: rhizoid copies the \
+             sets of one name whose fields and columns are those of every file, and writes \
+             again, of all their fields, only those whose fields it writes as they are stored; \
+             merge files whose sets have the same fields",
+                stored.get(at).unwrap_or(&none),
+                written.get(at).unwrap_or(&none)
+            )));
+        }
+        let too_many = || Error::limit_exceeded("too many entries");
+        let starts = starts
+            .iter()
+            .map(|s| s.checked_add(before).ok_or_else(too_many))
+            .collect::<Result<Vec<u64>>>()?;
+        let n = starts.len();
+        let had = self.starts.len();
+        // The fields of this file the files before had not: their entries
+        // take the default value.
+        for (field, ty, _) in &fields {
+            match self.fields.iter().find(|(f, _)| f == field) {
+                Some((_, was)) if was != ty => {
+                    return Err(Error::invalid_input(format!(
+                        "field `{field}` of the attribute set is {ty} here and {was} in the files \
+                     before: rhizoid merges sets whose fields of one name are of one type \
+                     (`hadd` converts some types into others)"
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    self.values.push(default_column(field, ty, had)?);
+                    self.fields.push((field.clone(), ty.clone()));
+                }
+            }
+        }
+        for ((field, ty), values) in self.fields.iter().zip(&mut self.values) {
+            let more = match fields.iter().find(|(f, ..)| f == field) {
+                Some((.., column)) => column.clone(),
+                None => default_column(field, ty, n)?,
+            };
+            values.append(more)?;
+        }
+        self.starts.extend(starts);
+        self.lens.extend(lens);
+        Ok(())
+    }
+}
+
+/// The column of an attribute set's `_rangeStart`, the first entry of the
+/// range each of its entries is of, and that column's type.
+fn range_start(header: &[u8]) -> Result<(usize, u16)> {
+    let header = format::Header::decode(header)?;
+    let fields = &header.schema.fields;
+    let field = fields
+        .iter()
+        .enumerate()
+        .position(|(i, f)| f.name == "_rangeStart" && usize::try_from(f.parent).ok() == Some(i));
+    let field = field.ok_or_else(|| Error::malformed("an attribute set without `_rangeStart`"))?;
+    let mut columns = header
+        .schema
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| usize::try_from(c.field).ok() == Some(field));
+    match (columns.next(), columns.next()) {
+        (Some((i, c)), None) if matches!(c.kind, kind::UINT64 | kind::SPLIT_UINT64) => {
+            Ok((i, c.kind))
+        }
+        _ => Err(Error::unsupported(
+            "an attribute set whose `_rangeStart` is not one column of 64-bit integers",
+        )),
+    }
 }
 
 /// The entries of attribute set `set`: the first entry and the length of
@@ -1470,8 +1651,8 @@ pub(crate) fn twice(
 ) -> Result<()> {
     let options = MergeOptions::new().repeated(Repeated::Cycles);
     let mut merge = Merge::new(file, options, create)?;
-    merge.add(file)?;
-    merge.add(file)?;
+    merge.add(file, Path::new(file.name()))?;
+    merge.add(file, Path::new(file.name()))?;
     merge.finish()
 }
 
@@ -1538,6 +1719,16 @@ mod tests {
         let at = usize::try_from(at).expect("small");
         bytes[at..at + object.len()].copy_from_slice(&object);
         std::fs::write(to, bytes).expect("write");
+    }
+
+    /// The header of `nt` in the file at `path`.
+    fn header_of(path: &Path) -> Vec<u8> {
+        let file = File::open(path).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let object = file.read_object(key, "nt").expect("anchor");
+        let mut mover = Mover::new(&file).expect("mover");
+        Opened::new(&mut mover, object).expect("nt").header
     }
 
     /// The columns of fields added after the first entries take as many
@@ -1666,6 +1857,44 @@ mod tests {
                 values: Scalars::I8(vec![0; 4])
             }
         );
+    }
+
+    /// An attribute set's `_rangeStart` is a field of one column of 64-bit
+    /// unsigned integers; another is refused, saying so.
+    #[test]
+    fn range_starts_are_columns_of_64_bit_integers() {
+        let e = range_start(&header_of(&attributes_fixture())).expect_err("none");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Malformed,
+                "an attribute set without `_rangeStart`".to_owned()
+            )
+        );
+        let path =
+            std::env::temp_dir().join(format!("rhizoid-range-start-{}.root", std::process::id()));
+        crate::create(&path, |f| {
+            f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_i64]))])
+        })
+        .expect("write");
+        let e = range_start(&header_of(&path)).expect_err("signed");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Unsupported,
+                "an attribute set whose `_rangeStart` is not one column of 64-bit integers"
+                    .to_owned()
+            )
+        );
+        crate::create(&path, |f| {
+            f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_u64]))])
+        })
+        .expect("write");
+        assert_eq!(
+            range_start(&header_of(&path)).expect("u64"),
+            (0, kind::SPLIT_UINT64)
+        );
+        std::fs::remove_file(&path).ok();
     }
 
     /// The fixture's attribute set "runs", as its footer links to it.

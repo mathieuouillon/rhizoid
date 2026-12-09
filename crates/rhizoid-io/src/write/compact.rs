@@ -665,13 +665,14 @@ impl Mover {
         }
     }
 
-    /// Copies the pages of a page list into keys of at most `out_key`
-    /// bytes, and reads it with their new places.
+    /// Copies the pages of a page list, but those of column `skip`, into
+    /// keys of at most `out_key` bytes, and reads it with their new places.
     pub(super) fn page_list(
         &mut self,
         out: &mut WritableFile,
         dir: usize,
         (link, checksum): (format::EnvLink, u64),
+        skip: Option<usize>,
         out_key: u64,
     ) -> Result<(Vec<u8>, Vec<format::Cluster>)> {
         let mut list = self.envelope(link.locator.offset, link.locator.nbytes, link.len)?;
@@ -680,8 +681,9 @@ impl Mover {
         // after it.
         let pages: Vec<(format::Locator, u64)> = clusters
             .iter()
-            .flat_map(|cluster| &cluster.columns)
-            .flat_map(|column| &column.pages)
+            .flat_map(|cluster| cluster.columns.iter().enumerate())
+            .filter(|&(i, _)| Some(i) != skip)
+            .flat_map(|(_, column)| &column.pages)
             .filter(|page| page.locator.nbytes > 0)
             .map(|page| {
                 let checksum = if page.checksum { 8 } else { 0 };
@@ -711,6 +713,37 @@ impl Mover {
             locator.rewrite(&mut list, to, locator.nbytes)?;
         }
         Ok((list, clusters))
+    }
+
+    /// The bytes of a page of `len` bytes unpacked, checked against its
+    /// checksum when it has one, and decompressed.
+    pub(super) fn page(&self, page: &format::Page, len: u64) -> Result<Vec<u8>> {
+        let nbytes = page.locator.nbytes;
+        let stored = nbytes.saturating_add(if page.checksum { 8 } else { 0 });
+        if len > self.file.max_object_bytes() || stored > self.file.max_object_bytes() {
+            return Err(Error::limit_exceeded(format!("a page of {len} bytes")));
+        }
+        let offset = page.locator.offset;
+        let bytes = crate::ntuple::read_blob(&self.file, offset, stored, self.max_key)?;
+        let n = usize::try_from(nbytes).map_err(|_| Error::malformed("a page size"))?;
+        let (data, sum) = bytes
+            .split_at_checked(n)
+            .ok_or_else(|| Error::unexpected_eof(format!("a page of {nbytes} bytes")))?;
+        if page.checksum
+            && crate::CHECKSUMS
+            && sum.first_chunk::<8>().map(|s| u64::from_le_bytes(*s))
+                != Some(xxhash_rust::xxh3::xxh3_64(data))
+        {
+            return Err(Error::malformed(format!(
+                "the checksum of the page at {offset} does not match"
+            )));
+        }
+        let len = usize::try_from(len).map_err(|_| Error::malformed("a page size"))?;
+        if data.len() >= len {
+            Ok(data.get(..len).unwrap_or_default().to_vec())
+        } else {
+            compress::decompress(data, len)
+        }
     }
 
     /// Copies the header of an `RNTuple` into keys of at most `out_key`
@@ -793,7 +826,7 @@ impl Mover {
         let seek_header = self.header(out, dir, anchor, self.max_key)?;
         for group in &read.groups {
             let link = group.page_list;
-            let (mut list, _) = self.page_list(out, dir, (link, checksum), self.max_key)?;
+            let (mut list, _) = self.page_list(out, dir, (link, checksum), None, self.max_key)?;
             format::reseal(&mut list)?;
             let written = out.append_envelope(dir, &list, self.max_key)?;
             // The link is the envelope's length, then its locator.

@@ -38,14 +38,16 @@ From a shell: `rhizoid merge all.root job*.root`.
   first, `Repeated::Cycles` all of them, as `h;1`, `h;2`, ….
 - Trees must have the same branches, and `RNTuple`s the same fields (`InvalidInput`).
 - An `RNTuple`'s attribute sets are merged as ROOT's `hadd` merges them: one set of each
-  name, of all the fields of its sets, read and written again, whose ranges are moved by
-  the entries of the files before. The entries of a file whose set lacks a field take
-  its default value (zero, empty); one that only C++ knows (a class, a `std::variant`)
-  is refused (`Unsupported`), and so is a field of one name and two types
-  (`InvalidInput`) and one rhizoid would write otherwise than it is stored (a float of
-  fewer bits, an enum: `Unsupported`). The sets are held in memory until the merged file is written, as
-  `hadd` holds them. A set that a file lacks still counts that file's entries, which
-  ROOT 6.42's `hadd` does not.
+  name, whose ranges are moved by the entries of the files before. A set whose fields are
+  the same in every file is copied, its pages as they are stored. A set of other fields
+  in some files is read and written again, of all their fields: the entries of a file
+  whose set lacks a field take its default value (zero, empty); one that only C++ knows
+  (a class, a `std::variant`) is refused (`Unsupported`), and so is a field of one name
+  and two types (`InvalidInput`) and one rhizoid would write otherwise than it is stored
+  (a float of fewer bits, an enum: `Unsupported`). Every set's entries are held in
+  memory until the merged file is written, as `hadd` holds them, in case a later file's
+  set differs; what was copied of a set written again stays in the file, unused. A set
+  that a file lacks still counts that file's entries, which ROOT 6.42's `hadd` does not.
 - A class that two files have at the same version must be described alike in both
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
