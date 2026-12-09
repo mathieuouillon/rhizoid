@@ -53,10 +53,11 @@
 //! the stream can be changed, or `gsi` stripped from the server's offer.
 //!
 //! Tested against `tests/support/gsi_server.rs` (written from
-//! `XrdSecProtocolgsi.cc`), and against an exchange recorded between
-//! XRootD 6.2.1's `xrdfs` and `xrootd` (`tests/data/gsi/xrootd-6.2.1`), and,
-//! in the CI job `dcache`, against dCache 12.1.1's xrootd door
-//! (`tests/dcache/README.md`).
+//! `XrdSecProtocolgsi.cc`), against an exchange recorded between
+//! XRootD 6.2.1's `xrdfs` and `xrootd` (`tests/data/gsi/xrootd-6.2.1`),
+//! weekly in CI against a real `xrootd`
+//! (`tests/data/gsi/xrootd-6.2.1/signed.sh`), and in the CI job `dcache`
+//! against dCache 12.1.1's xrootd door (`tests/dcache/README.md`).
 
 use std::fmt::{self, Write as _};
 use std::io;

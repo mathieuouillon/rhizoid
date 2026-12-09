@@ -264,11 +264,12 @@ let file = rhizoid_io::File::from_source(source)?;
   passphrase; sending the proxy's key itself (`kOptsFwdPxy`); Kerberos (`krb5`).
 - Tested against a mock server written from XRootD's sources (which requires
   signed requests and asks for delegation), against an exchange recorded
-  between XRootD 6.2.1's own client and server, and against an XRootD 6.2.1
-  server: reads and a write at every signing level, a delegated proxy, a
-  certificate and key (`tests/data/gsi/xrootd-6.2.1/signed.sh`); and in CI
-  against dCache 12.1.1's xrootd door over TLS (`tests/dcache/`). Not yet
-  against EOS.
+  between XRootD 6.2.1's own client and server, and weekly in CI against
+  Homebrew's newest XRootD server: reads and a write at every signing level,
+  a delegated proxy, a certificate and key
+  (`tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS takes GSI logins through
+  XRootD's own GSI plugin, the one tested here. dCache's xrootd door (its own
+  GSI) is tested in CI too, over TLS (`tests/dcache/`).
 
 ## dCache (`dcap://`)
 

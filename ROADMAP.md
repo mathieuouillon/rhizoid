@@ -35,10 +35,11 @@ second way to do something. What rhizoid supports today is in
 ## Reading: what is tested only against stand-ins
 
 3. **GSI against EOS.** It is tested against a mock server, an
-   exchange recorded with XRootD 6.2.1, and by hand against an XRootD
-   6.2.1 server (signed requests, delegation, a certificate and key:
-   `tests/data/gsi/xrootd-6.2.1/signed.sh`). A CI job with a real
-   `xrootd` and a test authority would keep that last check running.
+   exchange recorded with XRootD 6.2.1, and weekly in CI against
+   Homebrew's newest XRootD (the `xrootd-gsi` job: signed requests,
+   delegation, a certificate and key,
+   `tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS takes GSI logins through
+   XRootD's own GSI plugin, which that job tests, so EOS itself is not run.
    Against dCache's xrootd door (its own GSI, over TLS) the `dcache` CI
    job tests it (`tests/dcache/`).
 

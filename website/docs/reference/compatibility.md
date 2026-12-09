@@ -112,8 +112,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | HTTP, HTTPS; WebDAV (`dav://`, `davs://`); `file://` | yes; HTTPS where rhizoid's TLS runs (below) |
 | XRootD, anonymous or `unix` | yes |
 | XRootD over TLS (`roots://`), bearer tokens (`ztn`) | with the `xrootd-tls` feature, where rhizoid's TLS runs (below) |
-| XRootD with GSI (X.509 proxies, or a certificate and key) | with the `xrootd-gsi` feature; RSA keys (as XRootD's GSI); the proxy delegated when allowed (`XrootdOptions::delegate_proxy`); dCache's xrootd door taken over TLS only (its GSI's Diffie-Hellman group has 512 bits); tested against a mock server, a recorded XRootD 6.2.1 exchange, an XRootD 6.2.1 server and dCache 12.1.1's xrootd door (CI), not yet EOS |
-| XRootD signed requests (`kXR_sigver`, `sec.level`) | yes, at every level, with the GSI session key or, when forced, without; checked against XRootD 6.2.1 |
+| XRootD with GSI (X.509 proxies, or a certificate and key) | with the `xrootd-gsi` feature; RSA keys (as XRootD's GSI); the proxy delegated when allowed (`XrootdOptions::delegate_proxy`); dCache's xrootd door taken over TLS only (its GSI's Diffie-Hellman group has 512 bits); tested against a mock server, a recorded XRootD 6.2.1 exchange and, weekly in CI, Homebrew's newest XRootD server (EOS takes GSI logins through the same plugin) and dCache 12.1.1's xrootd door |
+| XRootD signed requests (`kXR_sigver`, `sec.level`) | yes, at every level, with the GSI session key or, when forced, without; the GSI-keyed ones checked weekly in CI against Homebrew's newest XRootD, the bare one against XRootD 6.2.1's own `XrdSecProtect` |
 | XRootD with Kerberos | no: no maintained pure-Rust Kerberos client |
 | S3, GCS, Azure | with `rhizoid-object-store` |
 | Writing to S3, GCS, Azure | new files, with `rhizoid-object-store` |

@@ -318,13 +318,14 @@ All notable changes, per release.
   over TLS, which then protects the login (dCache's GSI uses a fixed
   512-bit group). The digest named is the first of the server's that is
   SHA-256 or SHA-1, as XRootD's client chooses (dCache offers `sha1:md5`;
-  nothing is computed with it). Any error answering the login that a new
-  attempt would not mend is a refused login, `PermissionDenied` (dCache
-  says its GSI's own code, 10026, where XRootD says `kXR_AuthFailed`).
+  nothing is computed with it). A login the server refuses
+  (`kXR_AuthFailed`, `kXR_NotAuthorized`, or a code of GSI's own, from
+  10000, as dCache sends) is `PermissionDenied`, not retried.
   GSI does not protect the data: use `roots://`. Tested against a mock
-  server, an exchange recorded with XRootD 6.2.1, against an XRootD 6.2.1
-  server, and in the `dcache` CI job against dCache 12.1.1's xrootd door
-  over TLS; not yet against EOS.
+  server, an exchange recorded with XRootD 6.2.1, weekly in CI against
+  Homebrew's newest XRootD server (EOS takes GSI logins through the same
+  XRootD plugin), and in the `dcache` CI job against dCache 12.1.1's
+  xrootd door over TLS.
 - **Signed XRootD requests** (`kXR_sigver`, feature `xrootd`): a server
   that requires them (`sec.level`) gets each request its level and
   overrides name signed as `XrdSecProtect` signs it: SHA-256 of the
@@ -498,6 +499,11 @@ All notable changes, per release.
   compiles a macro has a folder of its own, removed when it ends, and so
   has each run of `tools/root-user.sh`. It was `/tmp/rhizoid-aclic` for
   all, and runs from two checkouts at once broke each other's builds.
+- **Project:** a weekly CI job, `xrootd-gsi`, logs in by GSI to Homebrew's
+  newest XRootD on macOS at each `sec.level`, with a delegated proxy and
+  with a certificate and key (`tests/data/gsi/xrootd-6.2.1/signed.sh`,
+  which now takes XRootD 6.2.1 or newer and fails if the test did not
+  run).
 
 ### Changed
 
