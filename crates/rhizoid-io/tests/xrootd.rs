@@ -1817,6 +1817,125 @@ fn a_real_gsi_server_serves_every_fixture() {
     }
 }
 
+/// dCache's xrootd door, which logs in by GSI (dCache's own, in Java) over
+/// TLS: `RHIZOID_DCACHE_XROOTD_URL` names a directory of it holding the
+/// fixtures and `RHIZOID_DCACHE_PKI` the credentials `tests/dcache/pki.sh`
+/// made for it, as the CI job `dcache` sets them (`tests/dcache/README.md`).
+/// Unset, these tests say so and pass.
+#[cfg(all(feature = "xrootd-gsi", feature = "xrootd-tls"))]
+#[expect(clippy::print_stderr, reason = "says what is skipped")]
+mod dcache {
+    use super::*;
+
+    /// The directory's URL and the credentials' directory, or `None`
+    /// (said) when the URL is not set.
+    fn base(test: &str) -> Option<(String, PathBuf)> {
+        let Ok(url) = std::env::var("RHIZOID_DCACHE_XROOTD_URL") else {
+            eprintln!(
+                "{test}: skipped, RHIZOID_DCACHE_XROOTD_URL is not set (a root:// directory of \
+                 a real dCache holding the fixtures: see tests/dcache/README.md)"
+            );
+            return None;
+        };
+        let pki = std::env::var_os("RHIZOID_DCACHE_PKI")
+            .expect("RHIZOID_DCACHE_PKI names what tests/dcache/pki.sh made");
+        Some((url.trim_end_matches('/').to_owned(), PathBuf::from(pki)))
+    }
+
+    /// Logging in with the proxy `proxy` of `pki`.
+    fn with(pki: &Path, proxy: &str) -> XrootdOptions {
+        XrootdOptions::default()
+            .backoff(Duration::from_millis(100))
+            .timeout(Duration::from_secs(30))
+            .x509_proxy(pki.join(proxy))
+            .x509_cert_dir(pki.join("grid-security").join("certificates"))
+    }
+
+    /// The door (`host:port`) of a directory's URL.
+    fn door(base: &str) -> String {
+        base.split_once("://")
+            .and_then(|(_, rest)| rest.split_once('/'))
+            .map(|(door, _)| door.to_owned())
+            .expect("the URL is root://host:port//dir")
+    }
+
+    /// Every fixture reads as it does locally, through `File::open_url`
+    /// with the options and through the source, whole and in vector reads
+    /// (on the pool the door redirects to, over TLS too).
+    #[test]
+    fn fixtures_read_after_a_gsi_login() {
+        let Some((base, pki)) = base("fixtures_read_after_a_gsi_login") else {
+            return;
+        };
+        for name in FIXTURES {
+            let url = format!("{base}/{name}");
+            let bytes = std::fs::read(data(name)).expect("fixture");
+            let local = fingerprint(&File::open(data(name)).expect("local"));
+            let file = rhizoid_io::ReadOptions::new()
+                .xrootd(with(&pki, "proxy.pem"))
+                .open_url(&url)
+                .expect("open_url");
+            assert_eq!(fingerprint(&file), local, "{url}");
+            let src = XrootdSource::with(&url, with(&pki, "proxy.pem")).expect("a gsi login");
+            let len = u64::try_from(bytes.len()).expect("len");
+            assert_eq!(src.len().expect("len"), len, "{url}");
+            assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
+            let rs = ranges(len, 3000);
+            let got = src
+                .read_ranges(&rs.iter().cloned().map(at).collect::<Vec<_>>())
+                .expect("readv");
+            for (r, g) in rs.iter().zip(&got) {
+                let want = &bytes
+                    [usize::try_from(r.start).expect("start")..usize::try_from(r.end).expect("end")];
+                assert_eq!(&g[..], want, "{url}: {r:?}");
+            }
+        }
+    }
+
+    /// A file that is not there: the door's words.
+    #[test]
+    fn missing_files_are_named() {
+        let Some((base, pki)) = base("missing_files_are_named") else {
+            return;
+        };
+        let e = XrootdSource::with(&format!("{base}/missing.root"), with(&pki, "proxy.pem"))
+            .expect_err("missing");
+        assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+        assert_eq!(e.to_string(), "XRootD error 3011: No such file");
+    }
+
+    /// A proxy of an authority dCache does not trust, and one of a user
+    /// gPlazma does not map: refused, not retried, and said.
+    #[test]
+    fn logins_dcache_refuses_say_why() {
+        let Some((base, pki)) = base("logins_dcache_refuses_say_why") else {
+            return;
+        };
+        let url = format!("{base}/root_tree.root");
+        let door = door(&base);
+        let refused = |proxy: &str| {
+            let e = XrootdSource::with(&url, with(&pki, proxy).retries(0)).expect_err(proxy);
+            (e.kind(), e.to_string())
+        };
+        assert_eq!(
+            [
+                refused("untrusted-proxy.pem"),
+                refused("unmapped-proxy.pem")
+            ],
+            [
+                (
+                    ErrorKind::PermissionDenied,
+                    format!("GSI login to {door}: XRootD error 3010: untrusted")
+                ),
+                (
+                    ErrorKind::PermissionDenied,
+                    format!("GSI login to {door}: XRootD error 3010: unmapped")
+                ),
+            ]
+        );
+    }
+}
+
 /// A public file from CERN Open Data (CMS `NanoAOD`, 19 MB), opened through
 /// the EOS manager's redirect. Reads the tree's metadata and two columns.
 #[test]

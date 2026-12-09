@@ -1,7 +1,7 @@
 #!/bin/bash
 # Waits for the dCache of the `dcache` CI job (README.md) to take files,
 # then puts the test files in /data through its WebDAV door, and waits for
-# the dcap door. Run from the workspace's root.
+# the dcap, GSI dcap and xrootd doors. Run from the workspace's root.
 set -eu
 data=crates/rhizoid-io/tests/data
 webdav=http://localhost:8080/data
@@ -33,13 +33,16 @@ curl --silent --show-error --fail --connect-timeout 5 --max-time 60 -T "$data/up
 head -c 300001 /dev/urandom > /tmp/shrink.bin
 curl --silent --show-error --fail --connect-timeout 5 --max-time 60 -T /tmp/shrink.bin "$webdav/shrink.bin"
 
-tries=0
-until running && (exec 3<>/dev/tcp/localhost/22125) 2>/dev/null; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 60 ]; then
-    echo "seed.sh: the dcap door took no connection on port 22125 in 5 minutes" >&2
-    exit 1
-  fi
-  sleep 5
+# The doors: dcap, GSI dcap, xrootd.
+for port in 22125 22128 1094; do
+  tries=0
+  until running && (exec 3<>/dev/tcp/localhost/$port) 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 60 ]; then
+      echo "seed.sh: no door took a connection on port $port in 5 minutes" >&2
+      exit 1
+    fi
+    sleep 5
+  done
 done
 echo "seed.sh: dCache holds the test files"

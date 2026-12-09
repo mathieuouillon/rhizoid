@@ -876,13 +876,14 @@ mod served {
             None
         }
 
-        /// The door (`host:port`) and directory of `RHIZOID_DCAP_URL`, as
-        /// the client's messages name them.
+        /// The door (`host:port`) and directory of a directory's URL
+        /// (`dcap://host:port/dir`, or `gsidcap://`), as the client's
+        /// messages name them.
         fn door_and_dir(base: &str) -> (String, String) {
             let (door, dir) = base
-                .strip_prefix("dcap://")
-                .and_then(|rest| rest.split_once('/'))
-                .expect("RHIZOID_DCAP_URL is dcap://host:port/dir");
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split_once('/'))
+                .expect("the URL is dcap://host:port/dir or gsidcap://host:port/dir");
             (door.to_owned(), dir.to_owned())
         }
 
@@ -1008,6 +1009,132 @@ mod served {
                     && said.ends_with(" ended a vector read after 10 of its 210 bytes)"),
                 "{said}"
             );
+        }
+
+        /// `gsidcap://` (feature `dcap-gsi`): `RHIZOID_GSIDCAP_URL` names
+        /// the same directory through dCache's GSI dcap door, and
+        /// `RHIZOID_DCACHE_PKI` the credentials `tests/dcache/pki.sh` made
+        /// for it: the authorities in `grid-security/certificates`, the
+        /// proxy of the user gPlazma maps (`proxy.pem`), and two it
+        /// refuses. Unset, these tests say so and pass.
+        #[cfg(feature = "dcap-gsi")]
+        mod gsi {
+            use std::io::ErrorKind;
+            use std::path::{Path, PathBuf};
+
+            use rhizoid_io::File;
+            use rhizoid_io::io::{DcapOptions, DcapSource, ReadAt};
+
+            use super::super::{FIXTURES, at, data, fingerprint, ranges};
+            use super::{ODD_NAME, door_and_dir, options};
+
+            /// The directory's URL and the credentials' directory, or
+            /// `None` (said) when the URL is not set.
+            fn base(test: &str) -> Option<(String, PathBuf)> {
+                let Ok(url) = std::env::var("RHIZOID_GSIDCAP_URL") else {
+                    eprintln!(
+                        "{test}: skipped, RHIZOID_GSIDCAP_URL is not set (a gsidcap:// \
+                         directory of a real dCache holding the fixtures: see \
+                         tests/dcache/README.md)"
+                    );
+                    return None;
+                };
+                let pki = std::env::var_os("RHIZOID_DCACHE_PKI")
+                    .expect("RHIZOID_DCACHE_PKI names what tests/dcache/pki.sh made");
+                Some((url.trim_end_matches('/').to_owned(), PathBuf::from(pki)))
+            }
+
+            /// Logging in with the proxy `proxy` of `pki`.
+            fn with(pki: &Path, proxy: &str) -> DcapOptions {
+                options()
+                    .x509_proxy(pki.join(proxy))
+                    .x509_cert_dir(pki.join("grid-security").join("certificates"))
+            }
+
+            /// Every fixture reads as it does locally, through
+            /// `File::open_url` with the options and through the source,
+            /// whole and in vector reads.
+            #[test]
+            fn fixtures_read_through_gsi() {
+                let Some((base, pki)) = base("fixtures_read_through_gsi") else {
+                    return;
+                };
+                for (name, stored) in FIXTURES
+                    .iter()
+                    .map(|n| (*n, *n))
+                    .chain([("uproot_trees.root", ODD_NAME)])
+                {
+                    let bytes = std::fs::read(data(name)).expect("fixture");
+                    let local = fingerprint(&File::open(data(name)).expect("local"));
+                    let url = format!("{base}/{stored}");
+                    let file = rhizoid_io::ReadOptions::new()
+                        .dcap(with(&pki, "proxy.pem"))
+                        .open_url(&url)
+                        .expect("open_url");
+                    assert_eq!(fingerprint(&file), local, "{url}");
+                    let src = DcapSource::with(&url, with(&pki, "proxy.pem")).expect("open");
+                    let len = src.len().expect("len");
+                    assert_eq!(len, u64::try_from(bytes.len()).expect("len"), "{url}");
+                    assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
+                    let rs = ranges(len, 2500);
+                    let got = src
+                        .read_ranges(&rs.iter().cloned().map(at).collect::<Vec<_>>())
+                        .expect("vector read");
+                    for (r, g) in rs.iter().zip(&got) {
+                        let want = &bytes[usize::try_from(r.start).expect("start")
+                            ..usize::try_from(r.end).expect("end")];
+                        assert_eq!(&g[..], want, "{url}: {r:?}");
+                    }
+                }
+            }
+
+            /// A file that is not there: the door's words, as on the plain
+            /// door.
+            #[test]
+            fn missing_files_are_named_through_gsi() {
+                let Some((base, pki)) = base("missing_files_are_named_through_gsi") else {
+                    return;
+                };
+                let url = format!("{base}/missing.root");
+                let e = DcapSource::with(&url, with(&pki, "proxy.pem")).expect_err("missing");
+                assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+                let (door, dir) = door_and_dir(&base);
+                assert_eq!(
+                    e.to_string(),
+                    format!(
+                        "the dcap door {door} cannot open /{dir}/missing.root: No such file or \
+                         directory (error 2)"
+                    )
+                );
+            }
+
+            /// A proxy of an authority dCache does not trust, and one of a
+            /// user gPlazma does not map: refused, not retried, and said.
+            #[test]
+            fn logins_dcache_refuses_say_why() {
+                let Some((base, pki)) = base("logins_dcache_refuses_say_why") else {
+                    return;
+                };
+                let url = format!("{base}/root_tree.root");
+                let (door, _) = door_and_dir(&base);
+                let refused = |proxy: &str| {
+                    let e = DcapSource::with(&url, with(&pki, proxy).retries(0))
+                        .expect_err(proxy);
+                    (e.kind(), e.to_string())
+                };
+                let closed = format!(
+                    "GSI login to the dcap door {door}: it closed the connection after the TLS \
+                     handshake, before answering: it refused the login; check that the proxy \
+                     is valid (voms-proxy-info) and that the door trusts its authority"
+                );
+                assert_eq!(
+                    [refused("untrusted-proxy.pem"), refused("unmapped-proxy.pem")],
+                    [
+                        (ErrorKind::PermissionDenied, closed.clone()),
+                        (ErrorKind::PermissionDenied, closed),
+                    ]
+                );
+            }
         }
     }
 }

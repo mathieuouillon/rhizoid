@@ -1,0 +1,3 @@
+# The user of tests/dcache/pki.sh's proxy.pem; "rhizoid stranger" is not
+# here, and the doors refuse them.
+"dn:/C=CH/O=rhizoid dcache/CN=rhizoid user" username:rhizoid uid:1000 gid:1000,true
