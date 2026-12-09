@@ -568,6 +568,24 @@ Reading:
 
 Writing:
 
+- **Records with `std::atomic`, `std::bitset`, `std::optional`,
+  `std::unique_ptr` or `std::variant` members name their class's version
+  and checksum in RNTuples**, as records of other classes did: such a field
+  had version 0 and no checksum, and the file no description of the class.
+  So do records with collections, arrays, pairs and tuples of these, and
+  optional values and pointers of them (`Vec<Owned<T>>`, `[AtomicI32; 3]`,
+  `Option<Owned<T>>`, `Owned<E>` of an enum). Both are now those ROOT 6.42
+  makes from the class's dictionary (`tests/cross/root_record_members.C`,
+  `root_record_checksums.C`): a collection of `std::unique_ptr`s is stored
+  as one of pointers (`vector<Inner*>`) and hashed by its type. ROOT reads
+  them with it as its own, without a warning. ROOT 6.42 itself refuses a
+  field of a class with a `std::optional` member, and aborts on one with a
+  map of `std::unique_ptr`s. What ROOT makes no dictionary for still has no
+  class version: a collection of `std::atomic`s (one behind a pointer or in
+  an optional value has one), or of items holding a
+  `std::unique_ptr` other than as the item itself
+  (`Vec<Option<Owned<T>>>`), and an array holding a `std::unique_ptr`;
+  nor does an array of arrays of these.
 - **Objects read from a tree are written back with their file's
   descriptions**, as objects read from keys are: `put` of one, of a class
   the file describes once, failed with "no description of class Track is

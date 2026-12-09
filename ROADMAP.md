@@ -50,17 +50,10 @@ second way to do something. What rhizoid supports today is in
    its API for them a prototype. `merge` also refuses sets of one name
    with other fields, which `hadd` merges into one set of all their
    fields; that needs every column of the set written again.
-7. **Class versions for records with collections of `std::atomic`,
-   `std::bitset`, `std::optional` or `std::unique_ptr`.** A record with
-   a member that is an array, vector, set, map, pair or tuple of these,
-   or an optional value or pointer of one of them or of an enum
-   (`Vec<Owned<T>>`, `[AtomicI32; 3]`, `Option<Owned<T>>`, `Owned<E>`),
-   is written in RNTuples with no class version or checksum: rhizoid has
-   no ROOT name for these types yet.
 
 ## Dependencies
 
-8. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
+7. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
    aws-lc-rs, which is C and assembly; so the command line is built
    without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
    log in by GSI. A pure-Rust crypto provider for rustls would let it.
@@ -71,6 +64,14 @@ second way to do something. What rhizoid supports today is in
 - RNTuples of ROOT's experimental releases (format 0.x).
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.
+- Class versions for records with members ROOT 6.42 makes no dictionary
+  for: a collection of `std::atomic`s, or of items holding a
+  `std::unique_ptr` other than as the item itself
+  (`Vec<Option<Owned<T>>>`, `Vec<(i32, Owned<T>)>`), and an array
+  holding a `std::unique_ptr` (ROOT makes one for an array of vectors of
+  them, `std::vector<std::unique_ptr<T>> fM[2]`, but hashes it without
+  the deleter). No C++ class of these has a version for ROOT to
+  check, so their RNTuple fields have none.
 - Building a `TF1` defined in C++ code: ROOT needs the code to evaluate
   it, and a file holds only its parameters and saved values. Read, it is
   written back; `Function1::sampled` writes values alone.
