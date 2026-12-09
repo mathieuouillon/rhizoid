@@ -13,6 +13,15 @@ All notable changes, per release.
   `read/value_jagged_f32/tree_lz4` benchmarks (a million entries), on an
   Apple M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms in 1.7.0, 1.83 ms in
   1.6.0), lists of floats 20.9 ms (35.6 ms in 1.7.0, 21.4 ms in 1.6.0).
+- Under AddressSanitizer with `detect_stack_use_after_return` (its default
+  on Linux), objects no longer start a thread each. The depth of a
+  recursion is measured by the address of a local, which the sanitizer
+  moves to a "fake stack" on the heap: each of the 60 000 values of a
+  collection seemed deep and was decoded on a thread of its own. Steps
+  more than 64 KiB apart are now counted instead of measured. The `nested`
+  fuzz target's input `nested-a-thread-per-value.bin`, with the sanitizer,
+  on an Apple M4 Pro on 2026-12-09: 5.8 s before, 0.23 s after (13 s on
+  the nightly's Linux runner, past libFuzzer's 10 s limit).
 ### Added
 
 - **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client

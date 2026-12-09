@@ -5,6 +5,16 @@
 //! [`HOP_STACK`]; and so on, past [`HOP_BUDGET`] of that one. Stacks grow
 //! down on every target this runs on. On `wasm32`, which has no threads,
 //! the depth limit is lower instead.
+//!
+//! What a recursion has taken is measured by the address of a local. Under
+//! AddressSanitizer with `detect_stack_use_after_return` (the default on
+//! Linux), locals whose address is taken live on a "fake stack" on the
+//! heap, in regions of 64 KiB and more by the size of the frame, and their
+//! addresses say nothing of the depth: a recursion seemed deep at once, and
+//! each of 60 000 values of a collection started a thread (13 s for 11
+//! bytes of input). When a step is more than [`FIRST`] away from the one
+//! around it, which on a real stack it never is, the thread counts steps
+//! instead, as if each took [`STEP`].
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -19,48 +29,122 @@ mod native {
     pub(super) const HOP_STACK: usize = 16 << 20;
     /// What it may take of it.
     pub(super) const HOP_BUDGET: usize = 12 << 20;
+    /// What a step is taken to take of the stack where addresses do not
+    /// measure it: 32 steps of the first thread, 6144 of a thread of its
+    /// own.
+    pub(super) const STEP: usize = 2 << 10;
+
+    /// The recursion of a thread.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct State {
+        /// Where its outermost step is.
+        pub(super) base: usize,
+        /// What it may take below that.
+        pub(super) budget: usize,
+        /// How many of its steps are open.
+        pub(super) open: u32,
+        /// Where its innermost open step is.
+        pub(super) last: usize,
+        /// Whether the addresses of this thread were found not to be of a
+        /// stack, so that steps are counted instead.
+        pub(super) counted: bool,
+    }
+
+    impl State {
+        pub(super) const fn new(budget: usize, counted: bool) -> Self {
+            Self {
+                base: 0,
+                budget,
+                open: 0,
+                last: 0,
+                counted,
+            }
+        }
+
+        /// A step at `here`: the state inside it, or `Err` with the state to
+        /// keep when the step goes on on a thread of its own.
+        pub(super) fn step(self, here: usize) -> Result<Self, Self> {
+            if self.open == 0 {
+                return Ok(Self {
+                    base: here,
+                    last: here,
+                    open: 1,
+                    ..self
+                });
+            }
+            // On a stack, a step is near the one around it: below it, or in
+            // the same frame when the two are inlined into one. A step of
+            // more than `FIRST` is taken as not of a stack.
+            let counted = self.counted || here.abs_diff(self.last) > FIRST;
+            let deep = if counted {
+                let most = u32::try_from(self.budget / STEP).unwrap_or(u32::MAX);
+                self.open >= most
+            } else {
+                self.base.saturating_sub(here) > self.budget
+            };
+            if deep {
+                return Err(Self { counted, ..self });
+            }
+            Ok(Self {
+                open: self.open + 1,
+                last: here,
+                counted,
+                ..self
+            })
+        }
+
+        /// The state once a step that started from `self` has ended in
+        /// `inner`: as before it, but for what was found of the addresses.
+        pub(super) fn closed(self, inner: Self) -> Self {
+            Self {
+                counted: self.counted || inner.counted,
+                ..self
+            }
+        }
+    }
 
     thread_local! {
-        /// Where the outermost recursion of the thread started, what it may
-        /// take below that, and how many of its steps are open.
-        static STACK: Cell<(usize, usize, u32)> = const { Cell::new((0, FIRST, 0)) };
+        /// The recursion of the thread.
+        pub(super) static STACK: Cell<State> = const { Cell::new(State::new(FIRST, false)) };
     }
 
     /// Closes a step, however it ends.
-    struct Step;
+    struct Step(State);
 
     impl Drop for Step {
         fn drop(&mut self) {
-            STACK.with(|s| {
-                let (base, budget, open) = s.get();
-                s.set((base, budget, open.saturating_sub(1)));
-            });
+            STACK.with(|s| s.set(self.0.closed(s.get())));
         }
     }
 
     pub(crate) fn deeper<R: Send>(f: impl FnOnce() -> R + Send) -> R {
         let mark = 0_u8;
         let here = core::ptr::from_ref(&mark) as usize;
-        let (base, budget, open) = STACK.get();
-        let base = if open == 0 { here } else { base };
-        if base.saturating_sub(here) > budget {
-            return hop(f);
+        let before = STACK.get();
+        match before.step(here) {
+            Ok(inner) => {
+                STACK.set(inner);
+                let _step = Step(before);
+                f()
+            }
+            Err(kept) => {
+                STACK.set(kept);
+                hop(kept.counted, f)
+            }
         }
-        STACK.set((base, budget, open + 1));
-        let _step = Step;
-        f()
     }
 
-    /// Runs `f` on a thread of a stack of its own.
+    /// Runs `f` on a thread of a stack of its own, which counts steps if
+    /// this one does.
     #[cold]
-    fn hop<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    fn hop<R: Send>(counted: bool, f: impl FnOnce() -> R + Send) -> R {
         let slot = Mutex::new(Some(f));
         let ran = std::thread::scope(|s| {
             let spawned = std::thread::Builder::new()
                 .name("rhizoid-deep".to_owned())
                 .stack_size(HOP_STACK)
                 .spawn_scoped(s, || {
-                    STACK.set((0, HOP_BUDGET, 0));
+                    STACK.set(State::new(HOP_BUDGET, counted));
                     let f = slot.lock().ok().and_then(|mut f| f.take());
                     f.map(|f| f())
                 });
@@ -106,7 +190,7 @@ pub(crate) fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + '
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::native::{FIRST, HOP_BUDGET};
+    use super::native::{FIRST, HOP_BUDGET, STACK, STEP, State};
     use super::*;
 
     fn down(n: u32) -> (u32, usize) {
@@ -128,7 +212,10 @@ mod tests {
             let here = std::thread::current().id();
             let shallow = deeper(|| std::thread::current().id());
             assert_eq!(shallow, here);
-            down(20_000).0
+            let deepest = down(20_000).0;
+            // A real stack is measured by its addresses.
+            assert!(!STACK.get().counted);
+            deepest
         });
         assert_eq!(run, 20_000);
         const { assert!(FIRST < HOP_BUDGET) };
@@ -159,5 +246,45 @@ mod tests {
             let below = plain_down(start, || deeper(|| std::thread::current().id()));
             assert_eq!(below, here);
         });
+    }
+
+    /// Under AddressSanitizer's fake stack, the frames of a collection's
+    /// values were in a region 32 MiB below that of the step around them:
+    /// each value went on on a thread of its own (60 000 threads, 13 s).
+    /// Such steps are counted instead, and only a recursion as deep as
+    /// `FIRST / STEP` steps goes on on a thread of its own.
+    #[test]
+    fn addresses_that_are_not_of_a_stack_are_counted() {
+        let region = 8 << 20;
+        let outer = State::new(FIRST, false)
+            .step(5 * region + 64)
+            .expect("the first step stays");
+        let mut state = outer;
+        let mut hops = 0;
+        for i in 0..60_000_usize {
+            match state.step(region + (i % 1024) * 64) {
+                Ok(inner) => state = state.closed(inner),
+                Err(kept) => {
+                    hops += 1;
+                    state = kept;
+                }
+            }
+        }
+        assert_eq!(hops, 0);
+        assert!(state.counted);
+        assert_eq!(state.open, 1);
+        let mut steps = 0;
+        while let Ok(inner) = state.step(region) {
+            state = inner;
+            steps += 1;
+        }
+        assert_eq!(steps, FIRST / STEP - 1);
+        // On a stack, steps near each other are measured, not counted.
+        let mut real = State::new(FIRST, false).step(1 << 30).expect("first");
+        while let Ok(inner) = real.step(real.last - 1000) {
+            real = inner;
+        }
+        assert!(!real.counted);
+        assert_eq!(real.base - real.last, 65_000);
     }
 }

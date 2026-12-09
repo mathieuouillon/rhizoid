@@ -82,6 +82,14 @@ on where it is, and a stack too small for it overflows. A reader's own
 `Decoders` may run on such a thread, so they should keep no state in
 thread-locals.
 
+What a recursion has taken is measured by the address of a local. Under
+AddressSanitizer with `detect_stack_use_after_return` (its default on
+Linux), locals live on a "fake stack" on the heap, whose addresses do not
+measure the depth. When a step is more than 64 KiB from the one around it,
+which on a real stack it is not, the thread counts steps instead, as if
+each took 2 KiB: it goes on on a thread of its own after 32 steps, and
+after 6144 on that one.
+
 ## Cycles
 
 Structures can point to themselves: a class that is its own base, a directory whose
@@ -116,6 +124,7 @@ All of these were real, in this code, and each has a test:
 | fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | 1.7.0 |
 | review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | 1.7.0 |
 | review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | 1.7.0 |
+| fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 

@@ -182,6 +182,21 @@ mod tests {
         assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
+    /// What the fuzzer found slow under AddressSanitizer: 60 000 values of
+    /// an enum, each of which went on on a thread of its own, its fake
+    /// stack taken for a deep recursion (13 s; see `streamer::stack`).
+    /// Without the sanitizer it took 20 ms before the fix as after: the
+    /// bound is what the nightly's fuzz job checks, with
+    /// `tests/data/fuzz/nested-a-thread-per-value.bin` among its seeds.
+    #[test]
+    fn values_of_a_collection_take_no_thread_each() {
+        let values: &[u8] = &[0x30, 0x78, 0x85, 0x78, 0x1b, 0xe4, 0x20, 0x80, 0x80, 0x03];
+        let start = std::time::Instant::now();
+        super::nested_objects(values);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
     /// The Zstandard encoder's target, on every run: bytes of little and of
     /// much repetition, at the level their first byte picks.
     #[test]
