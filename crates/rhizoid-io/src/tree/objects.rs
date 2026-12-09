@@ -194,11 +194,20 @@ impl Tree {
         };
         if values {
             let budget = budget_of(self.file.read_budget());
+            // Numbers and strings hold no object: their values are not gone
+            // over again (that took 40% of reading floats as values).
+            let plain = matches!(
+                column,
+                Column::Values(_)
+                    | Column::Fixed { .. }
+                    | Column::Jagged { .. }
+                    | Column::Strings(_)
+            );
             let mut values = column.into_values(&budget)?;
             // Objects keep the file's descriptions, and those of a class
             // with two layouts the one they were read with, to be written
             // with them again.
-            if let Ok(set) = self.file.streamer_set() {
+            if !plain && let Ok(set) = self.file.streamer_set() {
                 for value in &mut values {
                     super::keep_source(value, &set);
                 }
