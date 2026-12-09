@@ -1997,7 +1997,10 @@ mod dcache {
                     ErrorKind::PermissionDenied,
                     refusal(&door, "10026: no ca identity is recognized.")
                 ),
-                (ErrorKind::PermissionDenied, refusal(&door, "unmapped")),
+                (
+                    ErrorKind::PermissionDenied,
+                    refusal(&door, "3010: login failed")
+                ),
             ]
         );
     }
