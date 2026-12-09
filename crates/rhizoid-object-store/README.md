@@ -11,8 +11,9 @@ use std::sync::Arc;
 use object_store::local::LocalFileSystem;
 use rhizoid_object_store::ObjectStoreSource;
 
-// Any store: S3, GCS and Azure need `object_store`'s `aws`, `gcp` or
-// `azure` feature in your own Cargo.toml.
+// Any store. For S3, GCS, Azure and HTTP, `ObjectStoreSource::from_url`,
+// or a builder given `with_rhizoid` (see below), with this crate's `aws`,
+// `gcp`, `azure` or `http` feature.
 let store = LocalFileSystem::new_with_prefix("/data")?;
 let source = ObjectStoreSource::new(Arc::new(store), "events.root")?;
 let file = rhizoid_io::File::from_source(source)?;
@@ -25,15 +26,63 @@ for key in file.keys() {
 Its types are `object_store`'s, so it makes a breaking release with each
 `object_store` major.
 
-It is the one rhizoid crate that is not Rust alone: `object_store` 0.14's
-`aws`, `gcp`, `azure` and `http` features, which this crate's features of
-the same names turn on, each bring `aws-lc-rs` (C and assembly, built by
-Cargo with a C compiler), to sign requests and as the TLS provider of their
-reqwest client. `object_store`'s `*-base` features leave it out, but then
-each S3, GCS or Azure store needs a signing `CryptoProvider`, and every
-store an HTTP connector, given by hand; `object_store::parse_url_opts`
-(behind `from_url`) takes neither, and a connector cannot see the root
-certificates of `ClientOptions`. The roadmap says what doing without it
-would take. Without features (local files, `InMemory`), there is no C.
+Like every rhizoid crate it is Rust alone, with every feature: no C
+compiler is needed. Its `aws`, `gcp`, `azure` and `http` features turn on
+`object_store`'s `*-base` ones, which leave out the aws-lc-rs (C) that
+`object_store`'s `aws`, `gcp`, `azure` and `http` bring. The stores
+`ObjectStoreSource::from_url` makes sign their requests with RustCrypto
+(SHA-256, HMAC-SHA256, RS256), and send them with rhizoid-io's HTTP client
+(TLS by rustls with graviola, the operating system's trusted roots), set up
+from the options the URL and the environment give, as `object_store` sets
+up its own, with rhizoid's user agent unless `user_agent` is set. Options
+this client cannot honour are an error that names them:
+`allow_invalid_certificates`, `disable_system_certificates`, `http2_only`
+(rhizoid's TLS does not offer HTTP/2, so requests go over HTTP/1.1), and
+`proxy_ca_certificate` with a proxy (add the proxy's authority to the
+system's roots instead). Where rhizoid's TLS cannot run (processors other
+than x86_64 and aarch64, where graviola does not build, and those without
+the instructions graviola needs), these stores refuse `https://` with an
+error that says so, and read `http://` endpoints given `allow_http`.
+
+Stores you build yourself, for options a URL cannot give (credentials,
+retries, client options set in code), get the same signing and client from
+`WithRhizoid::with_rhizoid`, on the builder:
+
+```rust,no_run
+# #[cfg(feature = "aws")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use std::sync::Arc;
+
+use object_store::aws::AmazonS3Builder;
+use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+
+let store = AmazonS3Builder::new()
+    .with_bucket_name("runs")
+    .with_region("eu-west-3")
+    .with_access_key_id("AKIA…")
+    .with_secret_access_key("…")
+    .with_rhizoid()
+    .build()?;
+let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
+# Ok(())
+# }
+# #[cfg(not(feature = "aws"))]
+# fn main() {}
+```
+
+Its client options apply as for `from_url`, default headers and DNS
+resolvers set in code too; root certificates added with
+`ClientOptions::with_root_certificate` cannot, and are an error, as are the
+options above: nothing set is dropped. rhizoid's TLS trusts the operating
+system's roots: add the certificate there (on Unix systems but macOS, iOS and Android, `SSL_CERT_FILE` or
+`SSL_CERT_DIR`, if set, replace the system's roots for all of rhizoid's TLS:
+name a bundle that holds the system's roots and yours). Without `with_rhizoid`, the builder
+has no HTTP client with this crate's features alone: its `build` is an
+error ("no built-in HTTP transport"). Do not follow that error's advice to
+turn on `object_store`'s `reqwest`: on x86_64 and aarch64, where
+rhizoid-io's reqwest is built with `rustls-no-provider`, reqwest would stop
+the program when the store makes its client.
+
+Without features (local files, `InMemory`) the crate makes no requests.
 
 License: MIT.

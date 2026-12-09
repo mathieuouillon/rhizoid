@@ -6,7 +6,7 @@ All notable changes, per release.
 
 ### Breaking
 
-- **TLS is graviola's: only `rhizoid-object-store` builds C cryptography.**
+- **TLS is graviola's: no rhizoid crate builds C cryptography.**
   rustls's aws-lc-rs provider (C and assembly) is replaced by graviola's
   (`rustls-graviola`: Rust and formally verified assembly that rustc
   builds) for every TLS connection: `https://`, `roots://` and
@@ -29,8 +29,26 @@ All notable changes, per release.
   (by rhizoid's builders below, `tls_backend_preconfigured`, or a provider
   installed as the process's default) stops the program. `TlsConfig::new`
   takes a configuration built with a provider of yours.
-  `rhizoid-object-store`'s `aws`, `gcp`, `azure` and `http` features keep
-  `object_store`'s aws-lc-rs: its README and ROADMAP.md say why.
+  `rhizoid-object-store` too, below.
+- **`rhizoid-object-store` is Rust alone, with every feature.** Its `aws`,
+  `gcp`, `azure` and `http` features turn on `object_store`'s `aws-base`,
+  `gcp-base`, `azure-base` and `http-base`, not `aws`, `gcp`, `azure` and
+  `http`, which brought aws-lc-rs (C and assembly, built with a C compiler).
+  `ObjectStoreSource::from_url` makes each store itself, for the URLs
+  `object_store::parse_url_opts` recognises and with the same options from
+  the environment, and gives it a signing provider (SHA-256, HMAC-SHA256,
+  and RS256 for Google's service accounts, PKCS#8 or PKCS#1 keys: RustCrypto)
+  and rhizoid-io's HTTP client (graviola's TLS, the operating system's
+  trusted roots, rhizoid's user agent unless `user_agent` is set), set up
+  from the store's options as `object_store`'s own. Options it cannot honour
+  are an `Unsupported` error that names them: `allow_invalid_certificates`,
+  `disable_system_certificates`, `http2_only`, and `proxy_ca_certificate`
+  with a proxy. A URL of a store whose feature is off is an `Unsupported`
+  error that names the feature; errors show URLs without their query or
+  password. The features now build on processors other than x86_64 and
+  aarch64 too; there, these stores refuse `https://` with an error that
+  says so, not retried. A store built by hand gets the same with
+  `WithRhizoid` (below); without it, its `build` is an error.
 - **HTTP clients of yours start from rhizoid's builders.**
   `HttpPool::client_builder()` (for `HttpPool::with_client`) and
   `AsyncHttpSource::client_builder()` (for `AsyncHttpSource::with`), which
@@ -108,6 +126,21 @@ All notable changes, per release.
   ruzstd's.
 
 ### Added
+
+- **Stores built by hand without C: `rhizoid_object_store::WithRhizoid`.**
+  `with_rhizoid()` on `object_store`'s `AmazonS3Builder`,
+  `GoogleCloudStorageBuilder`, `MicrosoftAzureBuilder` or `HttpBuilder` (with
+  the crate's feature of the same name) gives it the signing and HTTP client
+  of `from_url`, which now builds its stores this way. Client options set in
+  code apply, default headers and DNS resolvers too; what the client cannot
+  apply is an error that names it, never dropped
+  (`object_store::Error::NotSupported` from `build`, `Unsupported` from
+  `from_url`): root certificates (rhizoid's TLS trusts the operating
+  system's roots), a user agent that is not ASCII text, or an option of a
+  newer `object_store`. With `with_timeout_disabled`, requests have no
+  timeout, where rhizoid-io's 30 s stayed.
+  `https://` on a processor graviola cannot run on now fails at once, where
+  `object_store` retried it.
 
 - **The `rhizoid` command reads `roots://` and `gsidcap://`, and logs in
   by token and GSI.** It is built with `xrootd-tls`, `xrootd-gsi` and
@@ -426,13 +459,15 @@ All notable changes, per release.
   `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
   and `dcache://` are refused, each saying what to use instead. The
   command line reads `dcap://` too.
+  bounded, transient failures retried on a new session. Tested against a
+  test server written from the protocol, not yet against a real dCache.
   `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
   `dcache://` are refused, each saying what to use instead: Kerberos needs
   a GSSAPI client, of which there is no maintained one in pure Rust, and
   dCache has no door for `ssldcap://`. The client says who it is as
   libdcap does: its process id and, on Unix, the user's and group's ids
   (`-uid`, `-gid`), which a door uses as the owner of what is written. The
-  command line reads `dcap://` too (not `gsidcap://`).
+  command line reads `dcap://` too.
 - **Project:** the nightly follows the references of the corpus's trees.
   `examples/measure.rs` calls `Tree::references` on the first
   `MEASURE_REF_ENTRIES` entries (100 by default) of every tree with a table
@@ -548,6 +583,8 @@ All notable changes, per release.
 
 Reading:
 
+- `rhizoid-object-store`'s `from_url` passes over environment variables
+  whose name or value is not Unicode, where it stopped the program.
 - Of two keys of one name and cycle, `get` reads the first in the key
   list, as ROOT does; it read the last. A name without a cycle is still
   its highest cycle, wherever it is in the list.

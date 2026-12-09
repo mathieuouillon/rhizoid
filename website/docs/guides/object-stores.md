@@ -25,8 +25,10 @@ assert_eq!(file.tree("events")?.len(), 1001);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-With the `aws`, `gcp` or `azure` feature, from a URL, configured from the
-environment:
+With the `aws`, `gcp`, `azure` or `http` feature, from a URL, configured from
+the environment as `object_store::parse_url_opts` configures it
+(`AWS_REGION`, `GOOGLE_SERVICE_ACCOUNT_KEY`, `AZURE_STORAGE_ACCOUNT_NAME`,
+`ALLOW_HTTP`, …):
 
 ```rust,no_run
 use rhizoid_io::{File, ReadOptions};
@@ -39,6 +41,63 @@ let file = File::from_source(source)?;
 # Ok(())
 # }
 ```
+
+The store signs its requests with RustCrypto (SHA-256, HMAC-SHA256, and RS256
+for a Google service account's key) and sends them with rhizoid's HTTP client:
+TLS by rustls with graviola, checked against the operating system's trusted
+roots, and rhizoid's user agent unless `USER_AGENT` is set. Its options apply
+as they do to `object_store`'s own client, but for four it cannot honour,
+which are an error that names them: `allow_invalid_certificates`,
+`disable_system_certificates`, `http2_only` (rhizoid's TLS does not offer
+HTTP/2, so requests go over HTTP/1.1), and `proxy_ca_certificate` with a proxy
+(add the proxy's authority to the system's roots instead). Where rhizoid's TLS
+cannot run (processors other than x86_64 and aarch64, and those without the
+instructions graviola needs), `https://` is refused with an error that says
+so; `http://` endpoints are read, given `ALLOW_HTTP=true`.
+
+## Stores you build
+
+For what a URL cannot give (credentials, retries, client options set in
+code), build the store yourself and call `with_rhizoid` on its builder: it
+gets the same signing and HTTP client as `from_url`'s, with no C.
+
+```rust,no_run
+# #[cfg(feature = "aws")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use std::sync::Arc;
+
+use object_store::aws::AmazonS3Builder;
+use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+
+let store = AmazonS3Builder::new()
+    .with_bucket_name("runs")
+    .with_region("eu-west-3")
+    .with_access_key_id("AKIA…")
+    .with_secret_access_key("…")
+    .with_rhizoid()
+    .build()?;
+let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
+# Ok(())
+# }
+# #[cfg(not(feature = "aws"))]
+# fn main() {}
+```
+
+It works on `object_store`'s S3, GCS, Azure and HTTP builders, each with this
+crate's feature of the same name. Client options apply as for `from_url`,
+default headers and DNS resolvers set in code too. What the client cannot
+apply is an error that names it, never dropped: the options above, and root
+certificates added with `ClientOptions::with_root_certificate`. rhizoid's TLS
+trusts the operating system's roots: add the certificate there (on Unix systems
+but macOS, iOS and Android, `SSL_CERT_FILE` or `SSL_CERT_DIR`, if set, replace
+the system's roots for all of rhizoid's TLS: name a bundle that holds the
+system's roots and yours).
+
+Without `with_rhizoid`, a builder has no HTTP client: its `build` is an error
+("no built-in HTTP transport"). Do not follow its advice to turn on
+`object_store`'s `reqwest` feature: on x86_64 and aarch64, reqwest, built by
+rhizoid-io with `rustls-no-provider`, would stop the program when the store
+makes its client.
 
 ## Writing
 
