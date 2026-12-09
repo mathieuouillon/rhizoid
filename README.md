@@ -327,7 +327,7 @@ Counts of December 2026:
   of scikit-hep-testdata is read every night; 223 read entirely, and the rest
   are listed in [an allow list](tools/measure-allow.tsv): anything else not
   read fails the run.
-- **Fresh from each of the four ROOT versions:** histograms, profiles,
+- **Fresh from each of the six ROOT versions:** histograms, profiles,
   graphs, functions, trees and split trees of user classes, and `RNTuple`s
   from 6.34, composed types included, read as written.
 - **Files written by uproot** are kept with their expected values.

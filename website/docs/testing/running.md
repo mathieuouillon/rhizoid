@@ -8,7 +8,7 @@ sidebar_position: 2
 cargo test --workspace --all-features
 ```
 
-That runs everything that needs nothing else, unit,
+That runs everything that needs nothing else: unit,
 property and integration tests, documentation examples, the crash harness in debug
 mode, HTTP, XRootD (GSI included) and dcap against servers the tests start.
 

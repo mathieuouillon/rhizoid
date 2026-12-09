@@ -73,7 +73,7 @@ important to know what it leaves out:
 A file library that is almost right is dangerous, so the project's rule is
 that a change is done when the other implementations agree:
 
-- ROOT 6.26, 6.30, 6.34 and 6.42 read what rhizoid writes, value by value,
+- ROOT 6.26, 6.30, 6.34, 6.36, 6.38 and 6.42 read what rhizoid writes, value by value,
   without printing a warning. uproot reads it too.
 - rhizoid reads what those ROOT versions write, as they write it, and agrees
   with ROOT 6.42 on 2130 branches and with uproot on 4178 branches and 1938

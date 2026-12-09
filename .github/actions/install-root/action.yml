@@ -31,10 +31,11 @@ runs:
           curl -sSfL --retry 3 "https://root.cern/download/root_v$VERSION.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz" | tar -xz
         fi
         echo "Root.Stacktrace: no" >> ~/.rootrc
-        # What thisroot.sh sets, for the steps after this one.
+        # What thisroot.sh sets, for the steps after this one; not PYTHONPATH,
+        # which would give the uproot oracle's Python ROOT's modules.
         before=$(env | sort)
         # shellcheck disable=SC1091
         source root/bin/thisroot.sh
         echo "$ROOTSYS/bin" >> "$GITHUB_PATH"
-        comm -13 <(echo "$before") <(env | sort) | grep -E '^[A-Z][A-Z0-9_]*=' | grep -v '^PATH=' >> "$GITHUB_ENV"
+        comm -13 <(echo "$before") <(env | sort) | grep -E '^[A-Z][A-Z0-9_]*=' | grep -v -e '^PATH=' -e '^PYTHONPATH=' >> "$GITHUB_ENV"
         root-config --version

@@ -2,7 +2,8 @@
 // server does: HEAD and GET, one range a request (206, with Content-Range),
 // several refused (416: the client then asks for one at a time), an ETag
 // that If-Match must match. For the WASM test of `AsyncHttpSource`, which
-// reads through the runtime's `fetch` (CI's `wasm` job). Node, no packages.
+// reads through Node's `fetch` (CI's `wasm` job): no CORS preflight is
+// answered, so a browser could not use it. Node, no packages.
 //
 //   node tools/range-server.mjs crates/rhizoid-io/tests/data 8787
 import { createServer } from "node:http";

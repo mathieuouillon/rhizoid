@@ -8,8 +8,9 @@
 # - every week, and by hand: the lines changed since the last release (or
 #   since the commit or tag given), in eight parts, some hours each.
 #
-# A scheduled run that fails opens or updates an issue "mutants failed"; one
-# that passes closes it.
+# A scheduled run that fails opens or updates an issue, "mutants failed
+# (nightly)" or "mutants failed (weekly)"; one of the same schedule that
+# passes closes it.
 name: mutants
 
 on:
@@ -180,5 +181,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/report-failures
         with:
+          title: mutants failed (${{ github.event.schedule == '41 1 * * *' && 'nightly' || 'weekly' }})
           failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
           dry-run: ${{ github.event_name != 'schedule' }}

@@ -4,32 +4,30 @@ sidebar_position: 9
 
 # Continuous integration
 
-## On every push
-
-About ten minutes, the Windows `check` and the `root` job the longest.
+## On every pull request, and every push to `main`
 
 | Job | What |
 |---|---|
-| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and, on Linux, for each store of `rhizoid-object-store` alone); all tests with uproot and the compile-fail tests on macOS and Windows (on Linux, `coverage` runs them); then on all three the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
-| `coverage`, `coverage-badge` | all tests on Linux, with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
+| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and, on Linux, for each store of `rhizoid-object-store` alone); all tests with uproot and the compile-fail tests on macOS and Windows, under `cargo nextest`, and the documentation examples on all three (the other tests on Linux, `coverage` runs); then on all three the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
+| `coverage`, `coverage-badge` | all tests on Linux but the documentation examples (which `check` runs), with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
 | `fuzz-regressions` | past findings of every target, replayed as the fuzzer ran them; the targets compile |
 | `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`); a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
-| `root` | ROOT 6.42, both directions, the tests four at a time (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
+| `root` | ROOT 6.42, both directions, the tests four at a time in release (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
 | `msrv` | Rust 1.92 compiles it, and the unit tests pass |
 | `wasm` | clippy, build and tests under Node, a fixture read over HTTP through `fetch` included (`tools/range-server.mjs`) |
 | `other-architectures` | clippy of every remote feature on riscv64, armv7 and i686, where graviola is not built: TLS is refused there, and `http://` is read by a client without TLS |
 | `supply-chain` | licences and advisories of every dependency (`cargo-deny`); no C cryptography in any crate with every feature: the job fails if aws-lc-sys, aws-lc-fips-sys, ring or openssl-sys is a dependency, or if rustls-graviola or rsa is not (the check would then look among the wrong crates) |
 | `semver` | what breaks in the API since the last tag, listed without failing until the crates are published (`cargo-semver-checks`) |
 | `package` | every crate packages, and builds as it would be published |
-| `build` (workflow `docs.yml`) | this site builds, with broken links as errors, the API documentation with warnings as errors, and the site is published from `main` |
+| `build` (workflow `docs.yml`) | this site builds, with broken links as errors, the API documentation with warnings as errors, the example programs run, and the site is published from `main` |
 | `mutants` (workflow `mutants.yml`) | on pull requests that change library code: the lines they change, mutated |
 
 ## Every night
 
 | Job | What |
 |---|---|
-| `ROOT 6.26`, `6.30`, `6.34`, `6.36`, `6.38` | cross-checks: 6.26 and 6.30 in ROOT's own Docker images, the others from root.cern's builds of their latest patch (6.34.10, 6.36.14, 6.38.06) |
-| `ROOT 6.42 (latest)` | coverage against ROOT, and the data-driven cases over the corpus |
+| `ROOT 6.26.14`, `6.30.06`, `6.34.10`, `6.36.14`, `6.38.06` | cross-checks: 6.26 and 6.30 in ROOT's own Docker images, the others from root.cern's builds of their latest patch (Docker Hub has only their `.00`) |
+| `ROOT 6.42 (latest), coverage and cases` | coverage against ROOT, and the data-driven cases over the corpus |
 | `fuzz …` (18 jobs) | five minutes each, from the corpus the nights on `main` grew, kept as an artifact for 90 days; every target but `gsi_answer` |
 | `differential` | ROOT and uproot read what the fuzzer made rhizoid write tonight |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
@@ -39,7 +37,7 @@ About ten minutes, the Windows `check` and the `root` job the longest.
 | `survey-uproot` | the same files' values, the same as uproot reads them |
 | `measure` | every key, branch and RNTuple field of every scikit-hep-testdata file, and the references of the first 100 entries of each tree with a table of references, each file in a process of its own (`examples/measure.rs`): nothing refused or undecoded beyond what `tools/measure-allow.tsv` lists, no panic, no crash |
 | `report` | a failed or timed-out night opens an issue "nightly failed", or comments on the open one, naming the jobs; a night that passes closes it |
-| `mutants` (workflow `mutants.yml`) | the lines changed on `main` since the last night it passed (a week at most), mutated, in four parts; its own issue "mutants failed" |
+| `mutants` (workflow `mutants.yml`) | the lines changed on `main` since the last night it passed (a week at most), mutated, in four parts; its own issue "mutants failed (nightly)" (and "(weekly)" for the weekly run) |
 
 ## Every week
 
@@ -61,12 +59,15 @@ About ten minutes, the Windows `check` and the `root` job the longest.
 
 ## Supply chain
 
-Third-party actions are pinned to a commit, with its version in a comment. Dependabot
-proposes updates of the lock files, the actions and the Python packages each month,
-without major versions. `cargo-deny` fails on advisories, on licences outside an allow
-list and on unknown sources. Workflows have read-only permissions, except the jobs that
-publish the coverage badge and this site, and those that open the failure issues. The
-cargo tools CI installs are pinned too.
+Third-party actions are pinned to a commit, with its version in a comment;
+`dtolnay/rust-toolchain`, pinned to a commit of its master branch, is moved by hand.
+Each month Dependabot proposes updates of the lock files (without major versions), of
+the actions and of the Python pins (scikit-hep-testdata is moved by hand, with
+`tools/measure-allow.tsv`). `cargo-deny` fails on advisories, on licences outside an
+allow list and on unknown sources. The cargo tools CI installs are pinned too.
+Workflows have read-only permissions, except the jobs that publish the coverage badge
+and this site, those that open the failure issues, and `release-plz.yml`, run by hand,
+which opens the release pull request and tags it.
 
 Only runs on `main` save Rust caches: pull requests restore `main`'s, and the
 repository's 10 GB of caches is not filled by branches. Every job has a time limit.

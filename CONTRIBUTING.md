@@ -28,16 +28,17 @@ CI also runs, on every pull request:
   line);
 - the mutants of the library lines the pull request changes.
 
-Nightly, it adds ROOT 6.26 to 6.42, the coverage against ROOT, the crash
-harness, fuzzing, the mutants of the day's changes, benchmarks, every key,
+Nightly, it adds ROOT 6.26 to 6.38, the coverage against ROOT 6.42, the
+crash harness, fuzzing, the mutants of the lines changed since the last
+night that passed (a week of them at most), benchmarks, every key,
 branch and field of every scikit-hep-testdata file, and every branch of
 the files of `tools/real-files.txt`; a failed night opens an issue
 (`website/docs/testing/continuous-integration.md`).
 
 ### The cross-checks
 
-- **uproot:** set `RHIZOID_ORACLE_PYTHON` to a Python with
-  `uproot numpy awkward lz4 zstandard xxhash`.
+- **uproot:** set `RHIZOID_ORACLE_PYTHON` to a Python with the packages of
+  `tests/cross/requirements.txt`.
 - **ROOT:** set `RHIZOID_ROOT=root` with ROOT 6.26 or later on the `PATH`.
 - **The corpus:** `python tests/cross/fetch_corpus.py corpus` (about 72 MB), then
   `RHIZOID_CORPUS=corpus`.
@@ -88,10 +89,10 @@ target (a line in `replay_target` for each target).
 ### Mutation testing
 
 `cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates
-the lines a pull request changes, every night those changed on `main` since
-the last night that passed, and every week those changed since the last
-release, in eight parallel jobs (or by hand on a branch, since a commit or
-tag given); it fails on a mutant no test catches. `.cargo/mutants.toml`
+the lines a pull request changes and, every night, those changed on `main`
+since the last night that passed, in four parallel jobs; every week, those
+changed since the last release, in eight (or by hand on a branch, since a
+commit or tag given). It fails on a mutant no test catches. `.cargo/mutants.toml`
 builds them with every feature. Locally, for one file:
 
 ```text

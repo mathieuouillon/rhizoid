@@ -504,6 +504,24 @@ All notable changes, per release.
   with a certificate and key (`tests/data/gsi/xrootd-6.2.1/signed.sh`,
   which now takes XRootD 6.2.1 or newer and fails if the test did not
   run).
+- **Project:** the nightly cross-checks ROOT 6.36.14 and 6.38.06 too, and
+  6.34 at 6.34.10 (root.cern's builds; Docker Hub has only the `.00`
+  releases). A failed or timed-out scheduled night opens an issue, "nightly
+  failed", or comments on the open one; a night that passes closes it.
+- **Project:** mutation testing has its own workflow (`mutants.yml`): a pull
+  request's changed lines, each night the lines changed since the last
+  night that passed (a week at most), each week those since the last
+  release. `.cargo/mutants.toml` builds the mutants with every feature.
+- **Project:** the fuzz corpora are kept as 90-day artifacts of the nights
+  on `main` (the Actions cache evicted them within a day); only `main`
+  saves Rust caches.
+- **Project:** one list, `tools/root-skip.txt`, names the fixtures ROOT
+  cannot read without their dictionaries (`tools/root-smoke.sh`,
+  `tests/coverage.rs`); `tests/cross/requirements.txt` pins the Python of
+  every job. The `root` job runs its tests under nextest; the `wasm` job
+  reads a fixture over HTTP through `fetch`; the MSRV job runs the unit
+  tests. Every job has a time limit, and third-party actions are pinned to
+  commits.
 
 ### Changed
 

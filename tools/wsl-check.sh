@@ -5,7 +5,7 @@
 # WASM tests under Node, docs, the MSRV, and a ROOT smoke test (ROOT opens the
 # fixtures and a file we write).
 #
-# The corpus: python tests/cross/fetch_corpus.py corpus  (~44 MB)
+# The corpus: python tests/cross/fetch_corpus.py corpus  (~72 MB)
 #
 # Run from the repository root:
 #   wsl -d Ubuntu-24.04 -u root -- bash tools/wsl-check.sh

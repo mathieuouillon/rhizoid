@@ -1,12 +1,16 @@
-# Keeps one open issue per scheduled workflow while it fails: opens it
-# (titled "<workflow> failed") when a run fails or is cancelled, adds a
-# comment for each failing run after that, and closes it when a run passes.
+# Keeps one open issue per scheduled workflow (or per schedule of one) while
+# it fails: opens it (titled "<workflow> failed", or the title given) when a
+# run fails or is cancelled, adds a comment for each failing run after that,
+# and closes it when a run passes.
 # Each comment lists the jobs that failed, were cancelled or timed out, with
 # the run's link. The job that uses it needs `issues: write` and
 # `actions: read`.
 name: Report failures
 description: One open issue per failing scheduled workflow, closed when it passes
 inputs:
+  title:
+    description: The issue's title (default "<workflow> failed")
+    default: ""
   failed:
     description: Whether a job the run needs failed or was cancelled ("true" or "false")
     required: true
@@ -23,10 +27,10 @@ runs:
         GH_REPO: ${{ github.repository }}
         FAILED: ${{ inputs.failed }}
         DRY_RUN: ${{ inputs.dry-run }}
-        WORKFLOW: ${{ github.workflow }}
+        TITLE: ${{ inputs.title || format('{0} failed', github.workflow) }}
         RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
-        title="$WORKFLOW failed"
+        title=$TITLE
         open=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
           --jq "map(select(.title == \"$title\")) | .[0].number // empty")
         jobs=$(gh run view "$GITHUB_RUN_ID" --json jobs \

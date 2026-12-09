@@ -2,7 +2,7 @@
 # ROOT opens every fixture of crates/rhizoid-io/tests/data with
 # tools/root_smoke.C, four at a time: all but those tools/root-skip.txt lists
 # for this ROOT version, and the RNTuples only from ROOT 6.34. Prints each
-# failure whole, and exits 1 if any. Run from the repository's root, with
+# failure whole, and fails if any does. Run from the repository's root, with
 # `root` and `root-config` on the PATH.
 #
 #   tools/root-smoke.sh

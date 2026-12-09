@@ -137,7 +137,7 @@ jobs:
       - run: python tests/cross/fetch_corpus.py corpus
       - name: Coverage against ROOT, and the cases against every source
         run: |
-          export RHIZOID_ROOT=root RHIZOID_CORPUS="$PWD/corpus"
+          export RHIZOID_ROOT=root RHIZOID_CORPUS="$PWD/corpus" RHIZOID_CORPUS_REQUIRED=1
           export RHIZOID_COVERAGE_REPORT="$PWD/coverage-report.md"
           RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
           export RHIZOID_ORACLE_PYTHON
@@ -232,6 +232,8 @@ jobs:
           path: fuzz/corpus/${{ matrix.target }}
           retention-days: 90
           if-no-files-found: ignore
+          # A re-run of the job replaces it.
+          overwrite: true
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -243,7 +245,7 @@ jobs:
   # wrote.
   differential:
     needs: fuzz
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

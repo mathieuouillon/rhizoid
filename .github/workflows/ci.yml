@@ -2,10 +2,11 @@
 # and ROOT cross-checks, WASM, the MSRV, licences and the public API. The
 # slower checks run nightly (nightly.yml), mutation testing in mutants.yml.
 #
-# Caches: only runs on main save them (the repository's 10 GB of caches
-# otherwise fill with pull requests' and evict main's); pull requests
+# Rust caches: only runs on main save them (the repository's 10 GB of
+# caches otherwise fill with pull requests' and evict main's); pull requests
 # restore main's. Third-party actions are pinned to a commit, with its
-# version in a comment (Dependabot updates both).
+# version in a comment (Dependabot updates both; dtolnay/rust-toolchain,
+# pinned to a commit of its master branch, is moved by hand).
 name: ci
 
 on:
@@ -27,8 +28,8 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # On Linux the whole suite runs in `coverage`, under llvm-cov: here, the
-  # builds with fewer features, which it does not run.
+  # On Linux the whole suite runs in `coverage`, under llvm-cov, but the
+  # documentation examples: here, those and the builds with fewer features.
   check:
     strategy:
       fail-fast: false
@@ -56,6 +57,10 @@ jobs:
             cargo clippy -p rhizoid-object-store --all-targets --features "$f" -- -D warnings
           done
       - if: runner.os != 'Linux'
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest@0.9.152
+      - if: runner.os != 'Linux'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -68,7 +73,12 @@ jobs:
         run: |
           RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
           export RHIZOID_ORACLE_PYTHON
-          RHIZOID_UI=1 cargo test --workspace --all-features
+          # Every test in a process of its own, as many at a time as there
+          # are cores (not the documentation examples: the next step).
+          RHIZOID_UI=1 cargo nextest run --workspace --all-features --no-fail-fast
+      # Neither nextest nor llvm-cov runs them.
+      - name: The documentation examples
+        run: cargo test --workspace --all-features --doc
       - name: Test with fewer features
         shell: bash
         run: |
@@ -184,7 +194,7 @@ jobs:
       - name: The fuzz targets compile
         run: cargo check --manifest-path fuzz/Cargo.toml --bins
 
-  # Every branch of ~48 MB of ROOT-written files
+  # Every branch of ~72 MB of ROOT-written files
   # (scikit-hep-testdata) compared with uproot.
   corpus:
     runs-on: ubuntu-latest
@@ -194,10 +204,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
-      # One cache with the root job (the same test builds), saved by this one.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-tests
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
@@ -240,8 +248,8 @@ jobs:
   # Against ROOT: ROOT reads what we write, we read what ROOT writes, and
   # ROOT's objects survive a rewrite; then ROOT opens every fixture. The
   # tests run under nextest, every test in a process of its own and four at
-  # a time: the slowest binary (tests/compact.rs) no longer waits for the
-  # others.
+  # a time, in release: the slowest test (compact's of other writers' files,
+  # six minutes in debug) takes about as long as the others.
   root:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -252,8 +260,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-tests
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@0.9.152
@@ -265,12 +272,13 @@ jobs:
         run: |
           # Every test that asks ROOT, but those of the corpus and the servers.
           tests=$(grep -l RHIZOID_ROOT crates/rhizoid-io/tests/*.rs | grep -v -e coverage.rs -e xrootd.rs)
-          RHIZOID_ROOT=root cargo nextest run --no-fail-fast -p rhizoid-io \
+          RHIZOID_ROOT=root cargo nextest run --release --no-fail-fast -p rhizoid-io \
             $(for t in $tests; do echo --test "$(basename "$t" .rs)"; done)
       - name: ROOT opens every fixture
         run: tools/root-smoke.sh
 
-  # The minimum supported Rust compiles everything, and the unit tests pass.
+  # The minimum supported Rust compiles everything, and the unit tests pass
+  # (with the default features).
   msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 20

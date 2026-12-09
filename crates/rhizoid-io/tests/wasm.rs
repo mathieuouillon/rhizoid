@@ -227,13 +227,11 @@ mod wasm {
     #[cfg(feature = "http")]
     #[wasm_bindgen_test]
     async fn fetch_reads_as_natively() {
-        let Some(server) = option_env!("RHIZOID_WASM_HTTP") else {
-            panic!(
-                "built without RHIZOID_WASM_HTTP: start `node tools/range-server.mjs \
-                 crates/rhizoid-io/tests/data 8787` and build with \
-                 RHIZOID_WASM_HTTP=http://127.0.0.1:8787"
-            );
-        };
+        let server = option_env!("RHIZOID_WASM_HTTP").expect(
+            "built without RHIZOID_WASM_HTTP: start `node tools/range-server.mjs \
+             crates/rhizoid-io/tests/data 8787` and build with \
+             RHIZOID_WASM_HTTP=http://127.0.0.1:8787",
+        );
         let (name, _) = FIXTURES[0];
         let source = rhizoid_io::io::AsyncHttpSource::open(format!("{server}/{name}"))
             .await
