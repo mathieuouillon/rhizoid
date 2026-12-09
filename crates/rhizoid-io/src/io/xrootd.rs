@@ -1173,6 +1173,7 @@ fn login_gsi(
         host: &url.host,
         user: url.user.as_deref(),
         delegate: options.delegate_proxy,
+        tls: conn.is_tls(),
     };
     let (mut handshake, first) =
         Handshake::start(&login, offer, proxy, authorities).map_err(context)?;

@@ -113,14 +113,36 @@ fn rtag_value(tag: &[u8], version: i32) -> Vec<u8> {
     }
 }
 
-fn dh_group() -> (BoxedMontyParams, BoxedUint) {
-    let (_, der) = x509_cert::der::pem::decode_vec(DH_PARAMS.as_bytes()).expect("DH PEM");
-    // SEQUENCE (4 bytes of header) { INTEGER p (4 bytes of header, 385
-    // bytes: a 0 then 384), INTEGER g }.
-    let p = &der[9..9 + 384];
-    let p = BoxedUint::from_be_slice(p, 3072).expect("p");
-    let g = BoxedUint::from_be_slice(&[5], 3072).expect("g");
-    (BoxedMontyParams::new_vartime(Odd::new(p).expect("odd")), g)
+/// dCache's Diffie-Hellman group (xrootd4j's `DHSession`, the same since
+/// its first version): a 512-bit prime, generator 2.
+const DCACHE_DH_PARAMS: &str = "-----BEGIN DH PARAMETERS-----
+MEYCQQCoN51v/+hjoLFHDCbdGkUL4gOa8IOxulv6HS9bKokIAtjE1GaNFI01uySx
+rxrTdcfAO2GqhT9Waa7yZ9ogh12TAgEC
+-----END DH PARAMETERS-----
+";
+
+/// The server's Diffie-Hellman group: its text, its parameters, its
+/// generator and the prime's bytes. XRootD's (3072 bits), or dCache's.
+fn dh_group(server: &GsiServer) -> (&'static str, BoxedMontyParams, BoxedUint, usize) {
+    let dcache = server
+        .like_dcache
+        .load(std::sync::atomic::Ordering::Relaxed);
+    // SEQUENCE { INTEGER p (a 0 then its bytes), INTEGER g }: the headers
+    // are 4 and 4 bytes long for XRootD's, 2 and 2 for dCache's.
+    let (text, start, len, g) = if dcache {
+        (DCACHE_DH_PARAMS, 5, 64, 2)
+    } else {
+        (DH_PARAMS, 9, 384, 5)
+    };
+    let (_, der) = x509_cert::der::pem::decode_vec(text.as_bytes()).expect("DH PEM");
+    let p = BoxedUint::from_be_slice(&der[start..start + len], 3072).expect("p");
+    let g = BoxedUint::from_be_slice(&[g], 3072).expect("g");
+    (
+        text,
+        BoxedMontyParams::new_vartime(Odd::new(p).expect("odd")),
+        g,
+        len,
+    )
 }
 
 /// What the server keeps between the first two messages.
@@ -225,7 +247,7 @@ pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State
     };
     main_out.step = 2001;
 
-    let (params, g) = dh_group();
+    let (dh_text, params, g, _) = dh_group(server);
     let mut exponent = [0u8; 32];
     getrandom::fill(&mut exponent).expect("random");
     let exponent = BoxedUint::from_be_slice(&exponent, 3072).expect("x");
@@ -241,7 +263,7 @@ pub(crate) fn certreq(server: &GsiServer, data: &[u8]) -> Result<(Vec<u8>, State
             hex
         });
     let dh = format!(
-        "{DH_PARAMS}---BPUB---{}---EPUB---",
+        "{dh_text}---BPUB---{}---EPUB---",
         hex.trim_start_matches('0')
     );
 
@@ -401,15 +423,15 @@ pub(crate) fn cert(server: &GsiServer, state: &State, data: &[u8]) -> Result<Nex
                 .ok_or("a value that is not hexadecimal")
         })
         .collect::<Result<_, _>>()?;
-    let (params, _) = dh_group();
+    let (_, params, _, len) = dh_group(server);
     let y = BoxedUint::from_be_slice(&bytes, 3072).map_err(|e| e.to_string())?;
     let secret = BoxedMontyForm::new(y, &params)
         .pow_bounded_exp(&state.exponent, 256)
         .retrieve();
     let secret = secret.to_be_bytes();
-    // 384 bytes, the prime's; `sslnopad` drops the leading zeros.
+    // The prime's length; `sslnopad` drops the leading zeros.
     let secret = secret
-        .get(secret.len().saturating_sub(384)..)
+        .get(secret.len().saturating_sub(len)..)
         .unwrap_or_default();
     let secret = if server.padded {
         secret

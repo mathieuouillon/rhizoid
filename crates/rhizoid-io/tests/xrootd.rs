@@ -451,7 +451,7 @@ mod tls {
     use super::*;
 
     /// A client configuration that trusts `cert` and nothing else.
-    fn trusting(cert: rustls::pki_types::CertificateDer<'static>) -> TlsConfig {
+    pub(super) fn trusting(cert: rustls::pki_types::CertificateDer<'static>) -> TlsConfig {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).expect("a certificate");
         let provider = Arc::new(rustls_graviola::default_provider());
@@ -986,47 +986,64 @@ mod gsi {
         );
     }
 
-    /// A server that answers as dCache's xrootd door: its digests are
-    /// `sha1:md5`, and the client names `sha1` (the mock checks it); a
-    /// chain it refuses is said with its own code, `kGSErrError`, a refusal
-    /// all the same, as XRootD's `kXR_AuthFailed` is. Neither is retried.
+    /// A server that answers as dCache's xrootd door: a 512-bit
+    /// Diffie-Hellman group, taken over TLS only; the digests `sha1:md5`,
+    /// and the client names `sha1` (the mock checks it); a chain it refuses
+    /// said with its own code, `kGSErrError`, a refusal all the same, as
+    /// XRootD's `kXR_AuthFailed` is. None is retried.
     #[test]
-    fn logins_dcache_refuses_are_refusals() {
+    fn logins_to_dcache_s_gsi() {
         let pki = Pki::new("like-dcache", ServerCert::CommonName, false);
         pki.server.like_dcache.store(true, Ordering::Relaxed);
         let server = gsi_server(&pki);
-        let src = XrootdSource::with(&server.url("uproot_hists.root"), options(&pki))
-            .expect("a gsi login, naming sha1");
-        assert!(src.len().expect("len") > 0);
+        let url = server.url("uproot_hists.root");
+        let e = XrootdSource::with(&url, options(&pki)).expect_err("512 bits in the clear");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
-            *server.behaviour.gsi_users.lock().expect("users"),
-            [pki.user.as_str()]
+            e.to_string(),
+            format!(
+                "GSI login to 127.0.0.1:{}: the server's Diffie-Hellman group has a 512-bit \
+                 prime; 2048 to 8192 bits are accepted, or from 512 over TLS, which then \
+                 protects the login: open the file with roots://",
+                server.port()
+            )
         );
 
-        for (like_dcache, code) in [(true, 10_026), (false, 3030)] {
-            pki.server.like_dcache.store(like_dcache, Ordering::Relaxed);
+        #[cfg(feature = "xrootd-tls")]
+        {
+            let options = options(&pki).tls(super::tls::trusting(server.enable_tls()));
+            let url = url.replace("root://", "roots://");
+            let src = XrootdSource::with(&url, options.clone()).expect("a gsi login over TLS");
+            assert!(src.len().expect("len") > 0);
+            assert_eq!(
+                *server.behaviour.gsi_users.lock().expect("users"),
+                [pki.user.as_str()]
+            );
+
             pki.server.refuse_client.store(true, Ordering::Relaxed);
-            let messages = pki.server.received.lock().expect("received").len();
-            let e = XrootdSource::with(&server.url("uproot_hists.root"), options(&pki))
-                .expect_err("refused");
-            assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
-            assert_eq!(
-                e.to_string(),
-                format!(
-                    "GSI login to 127.0.0.1:{}: the server refused it (XRootD error {code}: no \
-                     ca identity is recognized.); check that the proxy or certificate is valid \
-                     (voms-proxy-info), and that the server trusts its authority and knows its \
-                     subject",
-                    server.port()
-                )
-            );
-            // One login, not retried: the first message and its main
-            // buffer, and the second, refused.
-            assert_eq!(
-                pki.server.received.lock().expect("received").len(),
-                messages + 3,
-                "retried"
-            );
+            for (like_dcache, code) in [(true, 10_026), (false, 3030)] {
+                pki.server.like_dcache.store(like_dcache, Ordering::Relaxed);
+                let messages = pki.server.received.lock().expect("received").len();
+                let e = XrootdSource::with(&url, options.clone()).expect_err("refused");
+                assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
+                assert_eq!(
+                    e.to_string(),
+                    format!(
+                        "GSI login to 127.0.0.1:{}: the server refused it (XRootD error {code}: \
+                         no ca identity is recognized.); check that the proxy or certificate is \
+                         valid (voms-proxy-info), and that the server trusts its authority and \
+                         knows its subject",
+                        server.port()
+                    )
+                );
+                // One login, not retried: the first message and its main
+                // buffer, and the second, refused.
+                assert_eq!(
+                    pki.server.received.lock().expect("received").len(),
+                    messages + 3,
+                    "retried"
+                );
+            }
         }
     }
 
