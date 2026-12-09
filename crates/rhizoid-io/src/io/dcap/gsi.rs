@@ -187,9 +187,14 @@ fn refused_proxy() -> io::Error {
     )
 }
 
-/// The line was closed or reset: how a door's refusal may reach the client
-/// while it still writes.
+/// The line was closed or reset, as a read or a write finds it: how a
+/// door's refusal reaches the client. macOS may answer a write to a socket
+/// it is tearing down after a reset with `EPROTOTYPE`.
 fn closed(e: &io::Error) -> bool {
+    #[cfg(target_vendor = "apple")]
+    if e.raw_os_error() == Some(libc::EPROTOTYPE) {
+        return true;
+    }
     matches!(
         e.kind(),
         io::ErrorKind::ConnectionReset
@@ -543,5 +548,22 @@ mod tests {
         for bad in [&b"Z"[..], b"Zm9vY", b"Zm 9", b"Zm=v", b"Zg==="] {
             assert_eq!(base64_decode(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_closed_line_is_told_from_other_errors() {
+        for kind in [
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::BrokenPipe,
+            io::ErrorKind::UnexpectedEof,
+        ] {
+            assert!(closed(&kind.into()), "{kind:?}");
+        }
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::InvalidInput] {
+            assert!(!closed(&kind.into()), "{kind:?}");
+        }
+        #[cfg(target_vendor = "apple")]
+        assert!(closed(&io::Error::from_raw_os_error(libc::EPROTOTYPE)));
     }
 }

@@ -346,9 +346,9 @@ let file = ReadOptions::new()
 - The door's certificate must name the host of the URL as written: `libdcap`
   checks the name the door's address resolves to instead, so a door reached by
   an alias its certificate does not name is refused here.
-- A door that closes the line after the handshake, before answering, refused
-  the proxy (dCache sends no TLS alert): that is `PermissionDenied`, not
-  retried.
+- A door that closes or resets the line after the handshake, before answering,
+  refused the proxy (dCache sends no TLS alert): that is `PermissionDenied`,
+  not retried.
 - The proxy's key must be RSA of 2048 bits or more. The proxy file must be the
   user's own and readable by no one else.
 - Only the door's line is authenticated: the pool's connection is plain, as with
