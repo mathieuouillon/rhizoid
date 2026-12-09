@@ -182,6 +182,7 @@ const LONG_HISTOGRAMS: [&str; 3] = ["TH1L", "TH2L", "TH3L"];
 /// with FFTW), which a convolution (`CONV`, `TF1Convolution`) evaluates
 /// with: ROOT 6.30's Docker image, which the nightly runs, is built without
 /// FFTW.
+#[expect(clippy::panic, reason = "a test's message")]
 fn has_fft(root: &str) -> bool {
     let out = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
@@ -789,11 +790,7 @@ fn root_reads_root_objects_we_rewrite() {
 /// What `root_functions.C` prints: `(function, field)` → the rest.
 /// `allowed` are lines this ROOT is expected to print; any other error or
 /// warning fails the test.
-fn root_functions(
-    root: &str,
-    file: &Path,
-    allowed: &[&str],
-) -> BTreeMap<(String, String), String> {
+fn root_functions(root: &str, file: &Path, allowed: &[&str]) -> BTreeMap<(String, String), String> {
     let out = run_root(root, "root_functions.C", file);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1009,6 +1006,7 @@ fn root_evaluates_functions_we_build() {
 /// it reads its own, evaluations included. A ROOT that cannot evaluate a
 /// convolution (no Fourier transform) checks the others, and says so.
 #[test]
+#[expect(clippy::print_stderr, reason = "says what is not checked")]
 fn root_reads_functions_of_every_kind_as_its_own() {
     let Some(root) = root() else { return };
     let fft = has_fft(&root);
