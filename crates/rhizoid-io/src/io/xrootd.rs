@@ -1537,14 +1537,18 @@ pub struct XrootdSource {
 }
 
 impl XrootdSource {
-    /// Opens `url` (`root://host[:port]//path`) with the default options.
+    /// Opens `url` (`root://host[:port]//path`, or `roots://` with the
+    /// `xrootd-tls` feature) with the default options: no token, no proxy
+    /// (see [`with`](Self::with) and [`XrootdOptions::from_env`]).
     ///
     /// # Errors
     ///
-    /// If the URL is not a `root://` URL, the server cannot be reached,
-    /// the file does not exist or is a directory, or the server asks for
-    /// authentication other than `unix` or for TLS (`Unsupported`); with
-    /// the options of [`with`](Self::with), `PermissionDenied` if the
+    /// If the URL is not a `root://` or `roots://` URL, the server cannot
+    /// be reached, or the file does not exist or is a directory;
+    /// `Unsupported` if the server asks for a login these options and
+    /// features cannot make (the message names what it asked for, and what
+    /// is supported), or for TLS without the `xrootd-tls` feature or on a
+    /// processor rhizoid's TLS does not run on; `PermissionDenied` if the
     /// server's certificate does not check or the server refuses the
     /// login.
     pub fn new(url: &str) -> io::Result<Self> {

@@ -6,9 +6,12 @@
 //! [`AsyncReadAt`], [`LocalAsyncReadAt`]) and positioned writes ([`WriteAt`]),
 //! all addressed by a [`FileOffset`]. It knows nothing about the ROOT format.
 //!
-//! It is deliberately tiny and aims to stay at 1.x forever, so that anyone
-//! writing a source (a storage system, a test double, a cache) can depend on it
-//! alone, without depending on `rhizoid-io`.
+//! It is small, and stays at 1.x, so that anyone writing a source (a
+//! storage system, a test double, a cache) can depend on it alone, without
+//! depending on `rhizoid-io`. A sink that files are updated in needs
+//! [`WriteAt::sync`] and [`WriteAt::set_len`], which are `Unsupported` by
+//! default; [`WriteAt::close`] is called once, last, when a file is
+//! finished.
 //!
 //! # Usage
 //!

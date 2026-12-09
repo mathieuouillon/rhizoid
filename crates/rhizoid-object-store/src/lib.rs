@@ -33,7 +33,13 @@
 //! set in code apply, and those rhizoid's client cannot apply (root
 //! certificates among them) are an error that names them. Without it, an
 //! S3, GCS, Azure or HTTP builder has no HTTP client: its `build` is an
-//! error.
+//! error. Where rhizoid's TLS cannot run (a processor without the
+//! instructions graviola needs, or an architecture other than `x86_64` and
+//! `aarch64`), these stores refuse `https://` at once, with an error that
+//! says so, and are not retried.
+//!
+//! The example `s3` (`examples/s3.rs`) reads a file through an S3 store
+//! built in code.
 //!
 //! # How reads are made
 //!
