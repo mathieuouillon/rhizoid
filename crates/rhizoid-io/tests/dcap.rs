@@ -419,9 +419,10 @@ mod served {
             (
                 "1 0 client failed 2 \"internalError : login failed\"\n",
                 ErrorKind::PermissionDenied,
-                "refused to log in the client to open /root_tree.root: internalError : login \
-                 failed (error 2); the site may not map the client (its proxy's subject, with \
-                 gsidcap://) to a user: ask its administrators",
+                "refused the client permission to open /root_tree.root: internalError : login \
+                 failed (error 2); the site may not map the client to a user (with gsidcap://, \
+                 the proxy's subject: voms-proxy-info -identity), or not let it open the file: \
+                 ask its administrators",
             ),
             (
                 "1 0 client failed 33 \"No pools available\"\n",
@@ -441,9 +442,12 @@ mod served {
         ];
         for (line, kind, says) in refused {
             *b.open_answer.lock().expect("answer") = Some(line.to_owned());
+            let sessions = b.sessions.load(Ordering::Relaxed);
             let e = DcapSource::with(&url, fast()).expect_err(line);
             assert_eq!(e.kind(), kind, "{line}");
             assert_eq!(e.to_string(), format!("the dcap door {door} {says}"));
+            // Refused, not retried.
+            assert_eq!(b.sessions.load(Ordering::Relaxed), sessions + 1, "{line}");
         }
 
         b.fail(Fault::Reject, 1);
@@ -1126,7 +1130,17 @@ mod served {
                 let url = format!("{base}/root_tree.root");
                 let (door, dir) = door_and_dir(&base);
                 let refused = |proxy: &str| {
-                    let e = DcapSource::with(&url, with(&pki, proxy).retries(0)).expect_err(proxy);
+                    // Not retried: a retry would wait 20 s first.
+                    let started = std::time::Instant::now();
+                    let e = DcapSource::with(
+                        &url,
+                        with(&pki, proxy).backoff(std::time::Duration::from_secs(20)),
+                    )
+                    .expect_err(proxy);
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(10),
+                        "{proxy}: retried"
+                    );
                     (e.kind(), e.to_string())
                 };
                 // The authority: the door closes the connection once the
@@ -1150,10 +1164,11 @@ mod served {
                         (
                             ErrorKind::PermissionDenied,
                             format!(
-                                "the dcap door {door} refused to log in the client to open \
+                                "the dcap door {door} refused the client permission to open \
                                  /{dir}/root_tree.root: internalError : login failed (error 2); \
-                                 the site may not map the client (its proxy's subject, with \
-                                 gsidcap://) to a user: ask its administrators"
+                                 the site may not map the client to a user (with gsidcap://, the \
+                                 proxy's subject: voms-proxy-info -identity), or not let it open \
+                                 the file: ask its administrators"
                             )
                         ),
                     ]

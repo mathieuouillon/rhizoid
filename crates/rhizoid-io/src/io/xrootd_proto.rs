@@ -362,7 +362,7 @@ pub(super) fn parse_error(body: &[u8]) -> ServerError {
 
 impl ServerError {
     /// Whether a new attempt (on a new connection) may succeed.
-    pub(super) fn transient(&self) -> bool {
+    fn transient(&self) -> bool {
         matches!(
             self.code,
             3004 // kXR_FileNotOpen: the server restarted

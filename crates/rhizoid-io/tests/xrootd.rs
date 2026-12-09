@@ -1008,6 +1008,9 @@ mod gsi {
                 server.port()
             )
         );
+        // Refused once its offer was read, not retried.
+        assert_eq!(pki.server.received.lock().expect("received").len(), 2);
+        assert!(server.behaviour.gsi_users.lock().expect("users").is_empty());
 
         #[cfg(feature = "xrootd-tls")]
         {
@@ -1020,22 +1023,33 @@ mod gsi {
                 [pki.user.as_str()]
             );
 
+            // dCache's GSI code, XRootD's kXR_AuthFailed, kXR_NotAuthorized
+            // (dCache's for a user it does not map): refusals; another
+            // error keeps its kind (kXR_Unsupported).
             pki.server.refuse_client.store(true, Ordering::Relaxed);
-            for (like_dcache, code) in [(true, 10_026), (false, 3030)] {
-                pki.server.like_dcache.store(like_dcache, Ordering::Relaxed);
+            let says = |source: &str, code: i32| {
+                format!(
+                    "GSI login to 127.0.0.1:{}: the server refused it ({source} error {code}: no \
+                     ca identity is recognized.); check that the proxy or certificate is valid \
+                     (voms-proxy-info), and that the server trusts its authority and knows its \
+                     subject",
+                    server.port()
+                )
+            };
+            for (code, kind, message) in [
+                (10_026, ErrorKind::PermissionDenied, says("GSI", 10_026)),
+                (3030, ErrorKind::PermissionDenied, says("XRootD", 3030)),
+                (3010, ErrorKind::PermissionDenied, says("XRootD", 3010)),
+                (
+                    3013,
+                    ErrorKind::Unsupported,
+                    "XRootD error 3013: no ca identity is recognized.".to_owned(),
+                ),
+            ] {
+                pki.server.refusal.store(code, Ordering::Relaxed);
                 let messages = pki.server.received.lock().expect("received").len();
                 let e = XrootdSource::with(&url, options.clone()).expect_err("refused");
-                assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
-                assert_eq!(
-                    e.to_string(),
-                    format!(
-                        "GSI login to 127.0.0.1:{}: the server refused it (XRootD error {code}: \
-                         no ca identity is recognized.); check that the proxy or certificate is \
-                         valid (voms-proxy-info), and that the server trusts its authority and \
-                         knows its subject",
-                        server.port()
-                    )
-                );
+                assert_eq!((e.kind(), e.to_string()), (kind, message), "{code}");
                 // One login, not retried: the first message and its main
                 // buffer, and the second, refused.
                 assert_eq!(
@@ -1915,7 +1929,7 @@ mod dcache {
     /// What the client says of a login the door refuses with `error`.
     fn refusal(door: &str, error: &str) -> String {
         format!(
-            "GSI login to {door}: the server refused it (XRootD error {error}); check that the \
+            "GSI login to {door}: the server refused it ({error}); check that the \
              proxy or certificate is valid (voms-proxy-info), and that the server trusts its \
              authority and knows its subject"
         )
@@ -1984,7 +1998,14 @@ mod dcache {
         let url = format!("{base}/root_tree.root");
         let door = door(&base);
         let refused = |proxy: &str| {
-            let e = XrootdSource::with(&url, with(&pki, proxy).retries(0)).expect_err(proxy);
+            // Not retried: a retry would wait 20 s first.
+            let started = std::time::Instant::now();
+            let e = XrootdSource::with(&url, with(&pki, proxy).backoff(Duration::from_secs(20)))
+                .expect_err(proxy);
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{proxy}: retried"
+            );
             (e.kind(), e.to_string())
         };
         assert_eq!(
@@ -1995,11 +2016,11 @@ mod dcache {
             [
                 (
                     ErrorKind::PermissionDenied,
-                    refusal(&door, "10026: no ca identity is recognized.")
+                    refusal(&door, "GSI error 10026: no ca identity is recognized.")
                 ),
                 (
                     ErrorKind::PermissionDenied,
-                    refusal(&door, "3010: login failed")
+                    refusal(&door, "XRootD error 3010: login failed")
                 ),
             ]
         );

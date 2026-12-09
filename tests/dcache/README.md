@@ -34,8 +34,9 @@ image is for linux/amd64 only.
   the XRootD ones `RHIZOID_DCACHE_XROOTD_URL=root://localhost:1094//data`;
   both take their credentials from `RHIZOID_DCACHE_PKI`, the directory
   `pki.sh` made.
-- The job checks that the six dcap tests and the three XRootD ones ran: a
-  filter that matches none passes.
+- The job checks that the six dcap tests and the three XRootD ones ran
+  and that none said it was skipped: a filter that matches none passes,
+  and so does a test whose variable is not set.
 - The image is pinned by tag, PostgreSQL by major version.
 - Whatever happens, the job prints dCache's log.
 
@@ -134,7 +135,8 @@ job; nothing of it is committed):
   rhizoid takes over TLS only; it offers the digests `sha1:md5`; it
   refuses an untrusted authority with the GSI's own code 10026
   (`kGSErrError`, "no ca identity is recognized.") and an unmapped user
-  with `kXR_NotAuthorized` ("login failed").
+  with `kXR_NotAuthorized` ("login failed"). rhizoid says both are a
+  refused login (`PermissionDenied`), not retried.
 
 ## `shrink.sh`
 

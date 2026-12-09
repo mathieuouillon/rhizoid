@@ -46,7 +46,7 @@
 //! servers older than XRootD's protocol version 10400 (XRootD 4.6), whose
 //! Diffie-Hellman values are not signed. A Diffie-Hellman group of fewer
 //! than 2048 bits is refused, except over TLS, which then protects the
-//! login: from 512 bits, dCache's (xrootd4j's GSI, in Java, uses a fixed
+//! login if it checks the server: from 512 bits, dCache's (xrootd4j's GSI, in Java, uses a fixed
 //! 512-bit group). The server's certificate must have an RSA key, and its
 //! authorities must sign with RSA and SHA-2. GSI
 //! authenticates the login, not the data: without TLS or signed requests,
@@ -166,9 +166,10 @@ const RTAG_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 /// use 3072 since 5.4; older ones made 512-bit groups, which give no
 /// protection.
 const MIN_DH_BITS: u32 = 2048;
-/// The smallest over TLS, which then protects the login (the server's
-/// certificate checked as for GSI): dCache's GSI (xrootd4j's `DHSession`)
-/// uses a fixed 512-bit group to this day.
+/// The smallest over TLS, which then protects the login as long as it
+/// checks the server's certificate (rhizoid's configurations do; one given
+/// to `XrootdOptions::tls` must too): dCache's GSI (xrootd4j's
+/// `DHSession`) uses a fixed 512-bit group to this day.
 const MIN_DH_BITS_TLS: u32 = 512;
 /// The largest, which bounds the work a server can ask for.
 const MAX_DH_BITS: u32 = 8192;

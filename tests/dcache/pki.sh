@@ -73,6 +73,7 @@ sans="DNS:localhost,IP:127.0.0.1,DNS:$(hostname)"
 fqdn=$(hostname -f 2>/dev/null || true)
 [ -n "$fqdn" ] && [ "$fqdn" != "$(hostname)" ] && sans="$sans,DNS:$fqdn"
 for ip in $(hostname -I 2>/dev/null || true); do
+  # IPv4 only: dCache gives the runner's pool an IPv4 address.
   case $ip in *:*) ;; *) sans="$sans,IP:$ip" ;; esac
 done
 issue host "$org/CN=localhost" ca \

@@ -249,7 +249,10 @@ impl XrootdOptions {
     /// How TLS is set up: the certificates trusted, above all. It comes
     /// before [`x509_cert_dir`](Self::x509_cert_dir) for TLS. The default
     /// is the grid's authorities when a directory of them is given, the
-    /// operating system's ([`TlsConfig::platform`]) otherwise.
+    /// operating system's ([`TlsConfig::platform`]) otherwise. A GSI login
+    /// over TLS takes Diffie-Hellman groups from 512 bits (dCache's), on
+    /// the strength of TLS: a configuration given here must check the
+    /// server's certificate.
     ///
     /// [`TlsConfig::platform`]: super::TlsConfig::platform
     #[cfg(feature = "xrootd-tls")]
@@ -1108,16 +1111,18 @@ fn auth(
         if reply.status == proto::AUTHMORE {
             return Ok(AuthAnswer::More(reply.body));
         }
-        // An error that a new attempt would not mend refuses the login,
-        // whatever its code: XRootD's server says `kXR_AuthFailed`,
-        // dCache's the GSI's own (`kGSErrError`, 10026).
+        // A refused login: XRootD's server says `kXR_AuthFailed` (3030),
+        // dCache `kXR_NotAuthorized` (3010) for a user gPlazma does not
+        // map, and the GSI's own codes (`kGSErr*`, from 10000: 10026 for
+        // an authority it does not trust). Other errors keep their kinds.
         if reply.status == proto::ERROR {
             let e = proto::parse_error(&reply.body);
-            if !e.transient() {
+            if matches!(e.code, 3010 | 3030 | 10_000..=10_099) {
+                let source = if e.code >= 10_000 { "GSI" } else { "XRootD" };
                 return Err(Failure::Fatal(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!(
-                        "{} login to {}: the server refused it (XRootD error {}: {}); check \
+                        "{} login to {}: the server refused it ({source} error {}: {}); check \
                          that the proxy or certificate is valid (voms-proxy-info), and that \
                          the server trusts its authority and knows its subject",
                         name.to_uppercase(),
@@ -1538,7 +1543,10 @@ impl XrootdSource {
     ///
     /// If the URL is not a `root://` URL, the server cannot be reached,
     /// the file does not exist or is a directory, or the server asks for
-    /// authentication other than `unix` or for TLS (`Unsupported`).
+    /// authentication other than `unix` or for TLS (`Unsupported`); with
+    /// the options of [`with`](Self::with), `PermissionDenied` if the
+    /// server's certificate does not check or the server refuses the
+    /// login.
     pub fn new(url: &str) -> io::Result<Self> {
         Self::with(url, XrootdOptions::default())
     }

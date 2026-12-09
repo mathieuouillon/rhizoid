@@ -21,7 +21,7 @@
 #![allow(dead_code, reason = "each test file uses part of it")]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rcgen::{
@@ -149,14 +149,16 @@ pub(crate) struct GsiServer {
     pub(crate) options: Mutex<Vec<i32>>,
     /// The proxies delegated, in PEM.
     pub(crate) delegated: Mutex<Vec<String>>,
-    /// Answers as dCache's xrootd door (its own GSI, in Java): it offers
-    /// the digests `sha1:md5`, so the client names `sha1`, and refuses a
-    /// login with the GSI's own error code, `kGSErrError` (10026), where
-    /// XRootD's server says `kXR_AuthFailed` (3030).
+    /// Answers as dCache's xrootd door (its own GSI, in Java): its
+    /// 512-bit Diffie-Hellman group, and the digests `sha1:md5`, so the
+    /// client names `sha1`.
     pub(crate) like_dcache: AtomicBool,
     /// Refuses the client's chain, as dCache does one from an authority
     /// it does not trust (with its words).
     pub(crate) refuse_client: AtomicBool,
+    /// The error code of a refused login: XRootD's `kXR_AuthFailed`
+    /// (3030) by default; dCache's GSI says `kGSErrError` (10026).
+    pub(crate) refusal: AtomicI32,
 }
 
 impl GsiServer {
@@ -181,11 +183,7 @@ impl GsiServer {
 
     /// The error code of a refused login (`kXR_error`).
     pub(crate) fn refusal_code(&self) -> i32 {
-        if self.like_dcache.load(Ordering::Relaxed) {
-            10_026
-        } else {
-            3030
-        }
+        self.refusal.load(Ordering::Relaxed)
     }
 
     /// The server's offer, as `&P=` gives it.
@@ -316,6 +314,7 @@ impl Pki {
             delegated: Mutex::new(Vec::new()),
             like_dcache: AtomicBool::new(false),
             refuse_client: AtomicBool::new(false),
+            refusal: AtomicI32::new(3030),
         };
         Self {
             dir,
