@@ -33,14 +33,13 @@
 /// (`with_client_options`, or the builder's own `with_*`) apply as they do
 /// to `object_store`'s own client. Those it cannot apply are an error of
 /// `build` (or of the first request whose client needs them) that names
-/// them: root certificates (`ClientOptions::with_root_certificate`; add
-/// them to the system's), `allow_invalid_certificates`,
+/// them (`object_store::Error::NotSupported`): root certificates
+/// (`ClientOptions::with_root_certificate`; add them to the system's), `allow_invalid_certificates`,
 /// `disable_system_certificates`, `http2_only`, `proxy_ca_certificate` with
 /// a proxy. Requests carry rhizoid's user agent unless one is set.
 ///
 /// Without it, a builder has no HTTP client with this crate's features
-/// alone (`build` fails with "no built-in HTTP transport"); `object_store`'s
-/// own (its `aws`, `gcp`, `azure` or `http` feature) brings aws-lc-rs, C.
+/// alone: `build` fails with "no built-in HTTP transport".
 /// [`ObjectStoreSource::from_url`](crate::ObjectStoreSource::from_url)
 /// builds its stores this way.
 pub trait WithRhizoid: sealed::Sealed + Sized {

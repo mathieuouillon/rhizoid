@@ -87,9 +87,11 @@ It works on `object_store`'s S3, GCS, Azure and HTTP builders, each with this
 crate's feature of the same name. Client options apply as for `from_url`,
 default headers and DNS resolvers set in code too. What the client cannot
 apply is an error that names it, never dropped: the options above, and root
-certificates added with `ClientOptions::with_root_certificate` (rhizoid's TLS
-trusts the operating system's roots: add the certificate there; on Linux,
-`SSL_CERT_FILE` can name the file of roots to trust instead).
+certificates added with `ClientOptions::with_root_certificate`. rhizoid's TLS
+trusts the operating system's roots: add the certificate there (on Unix systems
+but macOS, iOS and Android, `SSL_CERT_FILE` or `SSL_CERT_DIR`, if set, replace
+the system's roots for all of rhizoid's TLS: name a bundle that holds the
+system's roots and yours).
 
 Without `with_rhizoid`, a builder has no HTTP client: its `build` is an error
 ("no built-in HTTP transport"). Do not follow its advice to turn on

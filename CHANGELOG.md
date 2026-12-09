@@ -41,7 +41,7 @@ All notable changes, per release.
   and rhizoid-io's HTTP client (graviola's TLS, the operating system's
   trusted roots, rhizoid's user agent unless `user_agent` is set), set up
   from the store's options as `object_store`'s own. Options it cannot honour
-  are an `InvalidInput` error that names them: `allow_invalid_certificates`,
+  are an `Unsupported` error that names them: `allow_invalid_certificates`,
   `disable_system_certificates`, `http2_only`, and `proxy_ca_certificate`
   with a proxy. A URL of a store whose feature is off is an `Unsupported`
   error that names the feature; errors show URLs without their query or
@@ -133,9 +133,12 @@ All notable changes, per release.
   the crate's feature of the same name) gives it the signing and HTTP client
   of `from_url`, which now builds its stores this way. Client options set in
   code apply, default headers and DNS resolvers too; what the client cannot
-  apply is an error that names it, never dropped: root certificates
-  (`Unsupported`: rhizoid's TLS trusts the operating system's roots), a user
-  agent that is no header value, or an option of a newer `object_store`.
+  apply is an error that names it, never dropped
+  (`object_store::Error::NotSupported` from `build`, `Unsupported` from
+  `from_url`): root certificates (rhizoid's TLS trusts the operating
+  system's roots), a user agent that is not ASCII text, or an option of a
+  newer `object_store`. With `with_timeout_disabled`, requests have no
+  timeout, where rhizoid-io's 30 s stayed.
   `https://` on a processor graviola cannot run on now fails at once, where
   `object_store` retried it.
 

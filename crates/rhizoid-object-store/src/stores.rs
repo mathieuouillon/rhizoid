@@ -47,6 +47,18 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
         let e = e.to_string().replace(parsed.as_str(), &shown(url));
         io::Error::new(io::ErrorKind::InvalidInput, format!("{}: {e}", shown(url)))
     };
+    // What rhizoid's client cannot apply is `Unsupported`; the rest of a
+    // store that cannot be built, `InvalidInput`.
+    #[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
+    let unbuilt = |e: object_store::Error| {
+        let unsupported = matches!(e, object_store::Error::NotSupported { .. });
+        let e = invalid(&e);
+        if unsupported {
+            io::Error::new(io::ErrorKind::Unsupported, e.to_string())
+        } else {
+            e
+        }
+    };
     let (scheme, path) = ObjectStoreScheme::parse(&parsed).map_err(|e| {
         invalid(&format_args!(
             "{e}; a store's URL is file:///path, memory:///path, or s3://, s3a://, gs://, \
@@ -64,7 +76,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
             configured!(object_store::aws::AmazonS3Builder::new(), url, options)
                 .with_rhizoid()
                 .build()
-                .map_err(|e| invalid(&e))?,
+                .map_err(unbuilt)?,
         ),
         #[cfg(feature = "gcp")]
         ObjectStoreScheme::GoogleCloudStorage => Arc::new(
@@ -75,7 +87,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
             )
             .with_rhizoid()
             .build()
-            .map_err(|e| invalid(&e))?,
+            .map_err(unbuilt)?,
         ),
         #[cfg(feature = "azure")]
         ObjectStoreScheme::MicrosoftAzure => Arc::new(
@@ -86,7 +98,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
             )
             .with_rhizoid()
             .build()
-            .map_err(|e| invalid(&e))?,
+            .map_err(unbuilt)?,
         ),
         #[cfg(feature = "http")]
         ObjectStoreScheme::Http => Arc::new(
@@ -97,7 +109,7 @@ pub(crate) fn store_for<K: AsRef<str>, V: Into<String>>(
             )
             .with_rhizoid()
             .build()
-            .map_err(|e| invalid(&e))?,
+            .map_err(unbuilt)?,
         ),
         other => return Err(feature_off(url, &other)),
     };
@@ -289,12 +301,12 @@ mod tests {
                 &[("ALLOW_INVALID_CERTIFICATES", "true")]
             ),
             (
-                io::ErrorKind::InvalidInput,
-                "https://example.com/run.root: Generic rhizoid-object-store error: the option \
+                io::ErrorKind::Unsupported,
+                "https://example.com/run.root: Operation not supported: the option \
                  `allow_invalid_certificates` is set, but rhizoid's TLS always checks \
                  certificates against the operating system's trusted roots; unset it (its \
-                 environment variable, such as ALLOW_INVALID_CERTIFICATES), or build the store \
-                 with object_store's own TLS (see the crate's documentation)"
+                 environment variable, such as ALLOW_INVALID_CERTIFICATES); to trust a \
+                 certificate authority of your own, add it to the system's roots"
                     .to_owned()
             )
         );

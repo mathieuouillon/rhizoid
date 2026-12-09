@@ -67,8 +67,7 @@ Its `aws`, `gcp`, `azure` and `http` features are all Rust, as every rhizoid
 crate is: they turn on `object_store`'s `*-base` features, without the aws-lc-rs
 (C) of its `aws`, `gcp`, `azure` and `http`, and the stores
 `ObjectStoreSource::from_url` opens sign with RustCrypto and use rhizoid's TLS.
-Turning on `object_store`'s own `aws` (or `gcp`, `azure`, `http`) in your
-Cargo.toml, for stores you build yourself, brings aws-lc-rs back; see
+Stores you build yourself get the same with `with_rhizoid`; see
 [object stores](../guides/object-stores.md#stores-you-build).
 
 ## The command

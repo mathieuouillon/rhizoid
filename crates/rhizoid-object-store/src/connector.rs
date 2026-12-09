@@ -125,14 +125,28 @@ fn debug_fields(debug: &str) -> Option<Vec<(&str, &str)>> {
 
 /// Refuses options the connector cannot read back, set in code: root
 /// certificates, a field of a newer `object_store`, a user agent that is
-/// not a header value.
+/// not text.
 fn unreadable(options: &ClientOptions) -> object_store::Result<()> {
-    let (set, default) = (
-        format!("{options:?}"),
-        format!("{:?}", ClientOptions::default()),
-    );
+    check(
+        &format!("{options:?}"),
+        &format!("{:?}", ClientOptions::default()),
+        options.get_config_value(&Key::UserAgent).is_some(),
+    )
+}
+
+/// [`unreadable`], on the `Debug` text of the options and of the default
+/// ones, and whether the user agent, if set, reads back.
+fn check(set: &str, default: &str, agent_reads: bool) -> object_store::Result<()> {
+    // The DNS resolver, last, is read back by `dns_resolver`; its `Debug`
+    // text is the user's, and could hold anything.
+    let cut = |s: &str| {
+        s.rfind(", dns_resolver: ")
+            .and_then(|i| s.get(..i))
+            .map_or_else(|| s.to_owned(), |head| format!("{head} }}"))
+    };
+    let (set, default) = (cut(set), cut(default));
     let (Some(set), Some(default)) = (debug_fields(&set), debug_fields(&default)) else {
-        return Err(error(
+        return Err(unsupported(
             "the store's client options cannot be checked: object_store prints them in a form \
              rhizoid-object-store does not know, so it refuses them rather than drop one it \
              cannot read; please report it to rhizoid"
@@ -148,8 +162,9 @@ fn unreadable(options: &ClientOptions) -> object_store::Result<()> {
                 "root certificates were added to the store's client options \
                  (`ClientOptions::with_root_certificate`), which rhizoid's TLS cannot take: it \
                  trusts the operating system's roots only. Add the certificate to the system's \
-                 roots (on Linux and other Unix systems but macOS, those of the file named by \
-                 SSL_CERT_FILE are trusted in their place), and remove it from the options"
+                 roots, and remove it from the options (on Unix systems but macOS, iOS and \
+                 Android, SSL_CERT_FILE or SSL_CERT_DIR, if set, replace the system's roots for \
+                 all of rhizoid's TLS: name a bundle that holds the system's roots and yours)"
                     .to_owned(),
             ));
         }
@@ -159,10 +174,10 @@ fn unreadable(options: &ClientOptions) -> object_store::Result<()> {
         )));
     }
     let agent_set = set.iter().any(|(n, v)| *n == "user_agent" && *v != "None");
-    if agent_set && options.get_config_value(&Key::UserAgent).is_none() {
-        return Err(error(
-            "the option `user_agent` is not a valid header value (visible ASCII characters); \
-             correct it"
+    if agent_set && !agent_reads {
+        return Err(unsupported(
+            "the client option `user_agent` (set in code, or by USER_AGENT) is not text of \
+             visible ASCII characters, which rhizoid's client takes only; correct it"
                 .to_owned(),
         ));
     }
@@ -224,11 +239,11 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
     // TLS is rhizoid-io's, set up already: its options cannot be applied.
     for key in [Key::AllowInvalidCertificates, Key::NoSystemCertificates] {
         if flag(options, key)? {
-            return Err(error(format!(
+            return Err(unsupported(format!(
                 "the option `{}` is set, but rhizoid's TLS always checks certificates against \
                  the operating system's trusted roots; unset it (its environment variable, such \
-                 as {}), or build the store with object_store's own TLS (see the crate's \
-                 documentation)",
+                 as {}); to trust a certificate authority of your own, add it to the system's \
+                 roots",
                 key.as_ref(),
                 key.as_ref().to_ascii_uppercase()
             )));
@@ -249,7 +264,7 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
             // Not the URL, which may hold a password.
             .map_err(|e| error(format!("the option `proxy_url` cannot be used: {e}")))?;
         if options.get_config_value(&Key::ProxyCaCertificate).is_some() {
-            return Err(error(
+            return Err(unsupported(
                 "the option `proxy_ca_certificate` is set, but rhizoid's TLS trusts the operating \
                  system's roots only; add the proxy's certificate authority to the system's, and \
                  unset the option"
@@ -262,11 +277,9 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
         builder = builder.proxy(proxy);
     }
 
-    // rhizoid-io's builder has a 30 s timeout; object_store's options
-    // have one too unless removed in code.
-    if let Some(t) = duration(options, Key::Timeout)? {
-        builder = builder.timeout(t);
-    }
+    // rhizoid-io's builder has a 30 s timeout: removed when the options
+    // have none (`with_timeout_disabled`), as far as tokio's timers go.
+    builder = builder.timeout(duration(options, Key::Timeout)?.unwrap_or(Duration::MAX));
     if let Some(t) = duration(options, Key::ConnectTimeout)? {
         builder = builder.connect_timeout(t);
     }
@@ -307,7 +320,7 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
         builder = builder.http1_only();
     }
     if flag(options, Key::Http2Only)? {
-        return Err(error(
+        return Err(unsupported(
             "the option `http2_only` is set, but rhizoid's TLS does not offer HTTP/2 in its \
              handshake (ALPN), which servers need to speak it over TLS; unset it (its \
              environment variable, such as HTTP2_ONLY)"
@@ -498,14 +511,23 @@ fn http_error(e: reqwest::Error) -> HttpError {
         }
         source = cause.source();
     }
-    // TLS refused on this processor (rhizoid-io's error, see
-    // [`TLS_REFUSED`]): retrying cannot help.
-    if refuses_tls(&e) {
-        kind = HttpErrorKind::Unknown;
-    }
+    let kind = not_retried_if_tls_refused(&e, kind);
     // Without the URL, whose query may hold a signature; object_store adds
     // it to its own error where it is not one.
     HttpError::new(kind, e.without_url())
+}
+
+/// `kind`, but `Unknown` (not retried) if `e` is rhizoid-io's refusal of
+/// TLS on this processor (see [`TLS_REFUSED`]): retrying cannot help.
+fn not_retried_if_tls_refused(
+    e: &(dyn std::error::Error + 'static),
+    kind: HttpErrorKind,
+) -> HttpErrorKind {
+    if refuses_tls(e) {
+        HttpErrorKind::Unknown
+    } else {
+        kind
+    }
 }
 
 /// How rhizoid-io's error starts when TLS cannot run on this processor
@@ -529,7 +551,8 @@ mod tests {
     use super::*;
 
     /// Every field of `ClientOptions` is read, or is `root_certificates`
-    /// (refused when set), and every name in [`READ`] is a field: a field
+    /// (a field with `object_store`'s `reqwest` feature only, refused when
+    /// set), and every name in [`READ`] is a field: a field
     /// added or removed by a new `object_store`, or a change of its
     /// `Debug` form, fails this test.
     #[test]
@@ -550,9 +573,6 @@ mod tests {
         );
         let stale: Vec<&&str> = READ.iter().filter(|n| !names.contains(n)).collect();
         assert!(stale.is_empty(), "fields that are no longer: {stale:?}");
-        // The tests have object_store's `reqwest` feature: the field of root
-        // certificates is there.
-        assert!(names.contains(&"root_certificates"));
     }
 
     #[test]
@@ -567,28 +587,97 @@ mod tests {
         assert_eq!(debug_fields("ClientOptions { a }"), None);
     }
 
-    /// Root certificates set in code are refused, not dropped.
+    /// The `Debug` text of default options, with `field: value` put after
+    /// `user_agent`.
+    fn with_field(field: &str) -> String {
+        format!("{:?}", ClientOptions::default()).replacen(
+            "user_agent: None",
+            &format!("user_agent: None, {field}"),
+            1,
+        )
+    }
+
+    fn checked(set: &str) -> String {
+        check(set, &format!("{:?}", ClientOptions::default()), true)
+            .expect_err("refused")
+            .to_string()
+    }
+
+    /// Root certificates set in code (`ClientOptions::with_root_certificate`,
+    /// with `object_store`'s `reqwest` feature, as they print) are refused,
+    /// not dropped.
     #[test]
     fn root_certificates_are_refused() {
-        let pem = include_bytes!("../../rhizoid-io/tests/data/gsi/ca.pem");
-        let certificate = object_store::Certificate::from_pem(pem).expect("certificate");
         assert_eq!(
-            refused(&ClientOptions::new().with_root_certificate(certificate)),
+            checked(&with_field(
+                "root_certificates: [Certificate(Certificate { original: Der([48]) })]"
+            )),
             "Operation not supported: root certificates were added to the store's client \
              options (`ClientOptions::with_root_certificate`), which rhizoid's TLS cannot take: \
              it trusts the operating system's roots only. Add the certificate to the system's \
-             roots (on Linux and other Unix systems but macOS, those of the file named by \
-             SSL_CERT_FILE are trusted in their place), and remove it from the options"
+             roots, and remove it from the options (on Unix systems but macOS, iOS and Android, \
+             SSL_CERT_FILE or SSL_CERT_DIR, if set, replace the system's roots for all of \
+             rhizoid's TLS: name a bundle that holds the system's roots and yours)"
         );
+        // None, as by default: nothing to refuse.
+        let none = with_field("root_certificates: []");
+        assert!(check(&none, &with_field("root_certificates: []"), true).is_ok());
+    }
+
+    /// A field of a newer `object_store` that is set is refused; options
+    /// printed in a form not known are all refused (fail closed).
+    #[test]
+    fn options_that_cannot_be_read_are_refused() {
+        assert_eq!(
+            checked(&with_field("tls_version: Some(\"1.3\")")),
+            "Operation not supported: the store's client option `tls_version` is set, which \
+             rhizoid-object-store cannot read (it is newer than this release knows); unset it, \
+             or report it to rhizoid"
+        );
+        let unknown = "Operation not supported: the store's client options cannot be checked: \
+             object_store prints them in a form rhizoid-object-store does not know, so it \
+             refuses them rather than drop one it cannot read; please report it to rhizoid";
+        assert_eq!(checked("Options { user_agent: None }"), unknown);
+        assert_eq!(checked(&with_field("root_certificates: [(")), unknown);
+        // A resolver's own text, whatever it is, is not parsed.
+        let resolver = format!("{:?}", ClientOptions::default())
+            .replace("dns_resolver: None", "dns_resolver: Some(Odd(\"(]\"))");
+        assert!(resolver.contains("Odd"), "{resolver}");
+        assert!(check(&resolver, &format!("{:?}", ClientOptions::default()), true).is_ok());
     }
 
     #[test]
-    fn a_user_agent_that_is_no_header_value_is_refused() {
+    fn a_user_agent_that_is_no_text_is_refused() {
         assert_eq!(
             refused(&ClientOptions::new().with_config(Key::UserAgent, "a\u{7}b")),
-            "Generic rhizoid-object-store error: the option `user_agent` is not a valid header \
-             value (visible ASCII characters); correct it"
+            "Operation not supported: the client option `user_agent` (set in code, or by \
+             USER_AGENT) is not text of visible ASCII characters, which rhizoid's client takes \
+             only; correct it"
         );
+    }
+
+    /// Without a timeout in the options (`with_timeout_disabled`), the
+    /// client has none either: rhizoid-io's 30 s is lifted, and requests
+    /// run.
+    #[test]
+    fn a_disabled_timeout_is_applied() {
+        let options = ClientOptions::new()
+            .with_allow_http(true)
+            .with_timeout_disabled();
+        assert_eq!(options.get_config_value(&Key::Timeout), None);
+        let client = client(&options).expect("client");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("a free port")
+            .port();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let e = rt
+            .block_on(async { client.get(format!("http://127.0.0.1:{port}/")).send().await })
+            .expect_err("nothing listens");
+        assert!(e.is_connect(), "{e}");
     }
 
     /// rhizoid-io's refusal of TLS on a processor graviola cannot run on is
@@ -605,6 +694,15 @@ mod tests {
         let outer = std::io::Error::other(inner);
         assert!(refuses_tls(&outer));
         assert!(!refuses_tls(&std::io::Error::other("connection refused")));
+        assert_eq!(
+            not_retried_if_tls_refused(&outer, HttpErrorKind::Connect),
+            HttpErrorKind::Unknown
+        );
+        let refused = std::io::Error::other("connection refused");
+        assert_eq!(
+            not_retried_if_tls_refused(&refused, HttpErrorKind::Connect),
+            HttpErrorKind::Connect
+        );
     }
 
     fn refused(options: &ClientOptions) -> String {
@@ -619,19 +717,19 @@ mod tests {
     fn tls_options_that_cannot_apply_are_refused() {
         assert_eq!(
             refused(&ClientOptions::new().with_allow_invalid_certificates(true)),
-            "Generic rhizoid-object-store error: the option `allow_invalid_certificates` is \
+            "Operation not supported: the option `allow_invalid_certificates` is \
              set, but rhizoid's TLS always checks certificates against the operating system's \
              trusted roots; unset it (its environment variable, such as \
-             ALLOW_INVALID_CERTIFICATES), or build the store with object_store's own TLS (see \
-             the crate's documentation)"
+             ALLOW_INVALID_CERTIFICATES); to trust a certificate authority of your own, add it to \
+             the system's roots"
         );
         assert_eq!(
             refused(&ClientOptions::new().with_config(Key::NoSystemCertificates, "yes")),
-            "Generic rhizoid-object-store error: the option `disable_system_certificates` is \
+            "Operation not supported: the option `disable_system_certificates` is \
              set, but rhizoid's TLS always checks certificates against the operating system's \
              trusted roots; unset it (its environment variable, such as \
-             DISABLE_SYSTEM_CERTIFICATES), or build the store with object_store's own TLS (see \
-             the crate's documentation)"
+             DISABLE_SYSTEM_CERTIFICATES); to trust a certificate authority of your own, add it to \
+             the system's roots"
         );
         assert_eq!(
             refused(
@@ -639,7 +737,7 @@ mod tests {
                     .with_proxy_url("http://proxy.example:3128")
                     .with_proxy_ca_certificate("-----BEGIN CERTIFICATE-----")
             ),
-            "Generic rhizoid-object-store error: the option `proxy_ca_certificate` is set, but \
+            "Operation not supported: the option `proxy_ca_certificate` is set, but \
              rhizoid's TLS trusts the operating system's roots only; add the proxy's \
              certificate authority to the system's, and unset the option"
         );
@@ -649,7 +747,7 @@ mod tests {
     fn http2_only_is_refused() {
         assert_eq!(
             refused(&ClientOptions::new().with_http2_only()),
-            "Generic rhizoid-object-store error: the option `http2_only` is set, but rhizoid's \
+            "Operation not supported: the option `http2_only` is set, but rhizoid's \
              TLS does not offer HTTP/2 in its handshake (ALPN), which servers need to speak it \
              over TLS; unset it (its environment variable, such as HTTP2_ONLY)"
         );

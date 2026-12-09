@@ -11,8 +11,9 @@ use std::sync::Arc;
 use object_store::local::LocalFileSystem;
 use rhizoid_object_store::ObjectStoreSource;
 
-// Any store. For S3, GCS, Azure and HTTP, `ObjectStoreSource::from_url`
-// with this crate's `aws`, `gcp`, `azure` or `http` feature (see below).
+// Any store. For S3, GCS, Azure and HTTP, `ObjectStoreSource::from_url`,
+// or a builder given `with_rhizoid` (see below), with this crate's `aws`,
+// `gcp`, `azure` or `http` feature.
 let store = LocalFileSystem::new_with_prefix("/data")?;
 let source = ObjectStoreSource::new(Arc::new(store), "events.root")?;
 let file = rhizoid_io::File::from_source(source)?;
@@ -69,16 +70,18 @@ let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
 # fn main() {}
 ```
 
-Its client options apply as for `from_url`; root certificates added with
-`ClientOptions::with_root_certificate` cannot (rhizoid's TLS trusts the
-operating system's roots: add them there) and are an error, as are the
-options above. Nothing set is dropped. Without `with_rhizoid`, the builder
+Its client options apply as for `from_url`, default headers and DNS
+resolvers set in code too; root certificates added with
+`ClientOptions::with_root_certificate` cannot, and are an error, as are the
+options above: nothing set is dropped. rhizoid's TLS trusts the operating
+system's roots: add the certificate there (on Unix systems but macOS, iOS and Android, `SSL_CERT_FILE` or
+`SSL_CERT_DIR`, if set, replace the system's roots for all of rhizoid's TLS:
+name a bundle that holds the system's roots and yours). Without `with_rhizoid`, the builder
 has no HTTP client with this crate's features alone: its `build` is an
 error ("no built-in HTTP transport"). Do not follow that error's advice to
 turn on `object_store`'s `reqwest`: on x86_64 and aarch64, where
 rhizoid-io's reqwest is built with `rustls-no-provider`, reqwest would stop
-the program when the store makes its client. (`object_store`'s `aws`,
-`gcp`, `azure` or `http` features would work, and bring aws-lc-rs, C.)
+the program when the store makes its client.
 
 Without features (local files, `InMemory`) the crate makes no requests.
 

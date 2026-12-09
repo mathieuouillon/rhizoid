@@ -327,3 +327,24 @@ fn files_are_written_from_async_code() {
     assert_eq!(title, "from a task");
     assert_eq!(runs, (0..300).collect::<Vec<_>>());
 }
+
+/// A store built by hand without `WithRhizoid` has no HTTP client (whose
+/// TLS would be C): its `build` says so.
+#[cfg(feature = "aws")]
+#[test]
+fn stores_built_by_hand_without_rhizoid_have_no_client() {
+    let e = object_store::aws::AmazonS3Builder::new()
+        .with_bucket_name("bucket")
+        .with_region("eu-west-3")
+        .with_access_key_id("AKIAIOSFODNN7EXAMPLE")
+        .with_secret_access_key("secret")
+        .build()
+        .expect_err("no client");
+    // object_store's own advice, to turn on its `reqwest` feature, would
+    // stop the program: the crate's documentation says why.
+    assert_eq!(
+        e.to_string(),
+        "Operation not supported: no built-in HTTP transport: enable the `reqwest` feature or \
+         supply a custom HttpConnector via `.with_http_connector(...)`"
+    );
+}
