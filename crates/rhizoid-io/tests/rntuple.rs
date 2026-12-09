@@ -1539,9 +1539,10 @@ fn attribute_sets_of_other_types_are_refused() {
 /// Which attribute sets are written again is known before anything is
 /// written: of three files whose third alone has other fields, the set is
 /// written again from the first, and nothing of it copied stays in the
-/// file, unused. The merged file is as long as the merge of the first two
-/// (whose set is copied) with the third, which holds the same; ROOT reads
-/// it as `hadd`'s.
+/// file, unused: the merged file has the records of its compacted copy,
+/// which holds only what something points to, and no gaps. It holds the
+/// entries of the merge of the first two (whose set is copied) with the
+/// third; ROOT reads it as `hadd`'s.
 #[test]
 fn attribute_sets_differing_in_a_later_file_leave_no_bytes_unused() {
     let dir = Scratch::new("third");
@@ -1549,14 +1550,26 @@ fn attribute_sets_differing_in_a_later_file_leave_no_bytes_unused() {
         data("root_ntuple_attributes.root"),
         data("root_ntuple_attributes_other.root"),
     );
-    // Of names of one length, which the files keep.
     let to = dir.0.join("three.root");
-    let len = rhizoid_io::merge([&one, &one, &other], &to).expect("three");
+    rhizoid_io::merge([&one, &one, &other], &to).expect("three");
+    let compacted = dir.0.join("small.root");
+    rhizoid_io::compact(&to, &compacted).expect("compact");
+    let check = |path: &Path| {
+        let report = File::open(path).expect("open").check().expect("check");
+        assert!(report.is_ok(), "{report:?}");
+        (report.records, report.gaps, report.gap_bytes)
+    };
+    // `compact` copies only the records something points to.
+    assert_eq!(
+        check(&to),
+        check(&compacted),
+        "no record of the merge is unused"
+    );
+    assert_eq!(check(&to).1, 0, "no gap in the merge");
     let two = dir.0.join("two.root");
     rhizoid_io::merge([&one, &one], &two).expect("two");
-    let again = dir.0.join("fresh.root");
-    let fresh = rhizoid_io::merge([&two, &other], &again).expect("again");
-    assert_eq!(len, fresh);
+    let again = dir.0.join("again.root");
+    rhizoid_io::merge([&two, &other], &again).expect("again");
     let read = |path: &Path| {
         let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
         attribute_entries(&nt, "runs")

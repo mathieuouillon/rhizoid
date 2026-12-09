@@ -153,9 +153,9 @@ impl MergeOptions {
 /// default value (zeros, empty strings and collections); its entries are
 /// read and held in memory until the merged file is written, as `hadd`
 /// holds them. Which sets are written again is known before anything is
-/// written: the anchors, headers and footers of every file are read
-/// first. A set that a file lacks still
-/// counts that file's entries, which ROOT 6.42 does not.
+/// written, from the anchors, headers and footers of every file, read
+/// first. A set that a file lacks still counts that file's entries, which
+/// ROOT 6.42 does not.
 ///
 /// As `hadd` merges them too: a tree's table of references (`TBranchRef`)
 /// is a branch like the others, and the processes of each file
@@ -371,8 +371,8 @@ impl Opened {
 /// in every file that has them, each named by its `RNTuple`'s path then its
 /// own name. The others are copied. Only anchors, headers and footers are
 /// read; what cannot be is left to the merge, which refuses it, saying why.
-fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<String> {
-    let mut first: HashMap<String, (Vec<u8>, format::Schema)> = HashMap::new();
+fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<(String, String)> {
+    let mut first: HashMap<(String, String), (Vec<u8>, format::Schema)> = HashMap::new();
     let mut again = HashSet::new();
     for path in from {
         let Ok(file) = options.clone().open(path) else {
@@ -416,7 +416,7 @@ fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<String
                 let main_key = mover.max_key;
                 for set in &read.footer.attribute_sets {
                     mover.max_key = main_key;
-                    let id = format!("{}/{}", dir.full_path(&key.name), set.name);
+                    let id = (dir.full_path(&key.name), set.name.clone());
                     let object = mover.envelope(
                         set.locator.offset,
                         set.locator.nbytes,
@@ -502,13 +502,13 @@ struct Merge {
     processes: u16,
     /// The attribute sets written again, by their `RNTuple`'s path and
     /// their name (see [`sets_written_again`]); the others are copied.
-    again: HashSet<String>,
+    again: HashSet<(String, String)>,
 }
 
 impl Merge {
     fn new(
         first: &File,
-        (options, again): (MergeOptions, HashSet<String>),
+        (options, again): (MergeOptions, HashSet<(String, String)>),
         create: impl FnOnce(WriteOptions) -> Result<WritableFile>,
     ) -> Result<Self> {
         let setting = first.header().compression_setting();
@@ -763,7 +763,7 @@ impl Merge {
             {
                 return Err(in_set(Error::malformed("two attribute sets of this name")));
             }
-            let id = format!("{}/{}", dir.full_path(&key.name), set.name);
+            let id = (dir.full_path(&key.name), set.name.clone());
             let from = if self.again.contains(&id) {
                 if reader.is_none() {
                     reader = Some(dir.rntuple(&format!("{};{}", key.name, key.cycle))?);
@@ -1043,7 +1043,7 @@ fn attribute_set(
         (SetMerge::WrittenAgain(entries), Some(ntuple)) => {
             entries.add(ntuple, &read, &set.name, before)?;
         }
-        // The files were read twice, and differently.
+        // A file changed between the first read of its headers and the merge.
         _ => {
             return Err(Error::malformed(
                 "an attribute set whose fields or columns changed while it was merged",

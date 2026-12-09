@@ -46,8 +46,9 @@ From a shell: `rhizoid merge all.root job*.root`.
   and two types (`InvalidInput`) and one rhizoid would write otherwise than it is stored
   (a float of fewer bits, an enum: `Unsupported`). The entries of a set written
   again are held in memory until the merged file is written, as `hadd` holds them;
-  which sets are written again is known first, from every file's headers and footers. A set
-  that a file lacks still counts that file's entries, which ROOT 6.42's `hadd` does not.
+  which sets are written again is known first, from the anchors, headers and footers of
+  every file. A set that a file lacks still counts that file's entries, which ROOT
+  6.42's `hadd` does not.
 - A class that two files have at the same version must be described alike in both
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
