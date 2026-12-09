@@ -82,7 +82,8 @@ fn event(i: u8) -> UserEvent {
 }
 
 /// Our description of a class equals the one ROOT wrote from its
-/// dictionary: every element, and the checksum ROOT checks.
+/// dictionary: every element (the `TNamed` and `TObject` bases' checksums
+/// included), and the checksum ROOT checks.
 #[test]
 fn descriptions_are_root_s() {
     let file = File::open(data("root_user.root")).expect("open");
@@ -99,16 +100,7 @@ fn descriptions_are_root_s() {
             "{} checksum",
             ours.class_name()
         );
-        assert_eq!(ours.class_version(), root.class_version());
-        assert_eq!(ours.elements().len(), root.elements().len());
-        for (a, b) in ours.elements().iter().zip(root.elements()) {
-            assert_eq!(
-                (a.name(), a.type_name(), a.type_code(), a.kind()),
-                (b.name(), b.type_name(), b.type_code(), b.kind()),
-                "{}",
-                ours.class_name()
-            );
-        }
+        assert_eq!(&*ours, root, "{}", ours.class_name());
     }
 }
 

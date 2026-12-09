@@ -588,6 +588,14 @@ Reading:
 
 Writing:
 
+- **The description of a class with a base says the base's checksum**, as
+  ROOT's does: the base's element (`TStreamerBase`) held 0 where ROOT
+  stores the checksum of the base's layout (`fBaseCheckSum`, in
+  `fMaxIndex[1]`), for classes derived with `#[root(base)]` (a user base,
+  `TObject` or `TNamed`). ROOT finds the layout of a base without a
+  `ClassDef` by it, and compares it between descriptions. ROOT 6.42's
+  descriptions and ours are now the same element by element
+  (`tests/cross/root_base_checksums.C`).
 - **Records with `std::atomic`, `std::bitset`, `std::optional`,
   `std::unique_ptr` or `std::variant` members name their class's version
   and checksum in RNTuples**, as records of other classes did: such a field

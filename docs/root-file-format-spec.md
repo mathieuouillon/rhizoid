@@ -597,7 +597,7 @@ extra fields:
 
 | Subclass (version) | Extra persistent fields | Typical `fType` |
 |---|---|---|
-| `TStreamerBase` (3) | `Int32 fBaseVersion` | 0 (`kBase`); 66 for `TObject`, 67 for `TNamed` |
+| `TStreamerBase` (3) | `Int32 fBaseVersion` (`fBaseCheckSum`, the base's checksum, is kept in the element's `fMaxIndex[1]`) | 0 (`kBase`); 66 for `TObject`, 67 for `TNamed` |
 | `TStreamerBasicType` (2) | — | 1–19, plus 20 for fixed arrays |
 | `TStreamerBasicPointer` (2) | `Int32 fCountVersion`, `TString fCountName`, `TString fCountClass` | 40 + basic type (`//[fN]` arrays) |
 | `TStreamerLoop` (2) | Same as above | 501 (`kStreamLoop`) |
