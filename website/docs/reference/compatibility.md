@@ -133,5 +133,5 @@ Atom; AMD's since 2017)
 and on aarch64 ones with neon, aes, pmull and sha2 (Apple's, most servers'; not the
 Raspberry Pi 4's). On another processor those URLs are refused with an `Unsupported`
 error that says so, and `http://`, `root://` and `dcap://` are read as anywhere; on
-another architecture, `HttpPool::new` is that error too (give `HttpPool::with_client`
-a client of yours).
+another architecture, rhizoid's HTTP client has no TLS, and `https://` needs a client
+of yours (`HttpPool::with_client`).

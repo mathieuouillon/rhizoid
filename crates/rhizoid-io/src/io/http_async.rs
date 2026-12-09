@@ -63,6 +63,9 @@ impl AsyncHttpSource {
     /// processor rhizoid's TLS does not run on, and as
     /// [`client_builder`](Self::client_builder).
     pub async fn new(url: impl Into<String>) -> io::Result<Self> {
+        let url = url.into();
+        #[cfg(not(target_arch = "wasm32"))]
+        super::http_common::check_tls(&url, super::http_common::OWN_TLS)?;
         let client = Self::client_builder()?.build().map_err(io::Error::other)?;
         Self::with(url, client, HttpOptions::default()).await
     }
@@ -111,9 +114,9 @@ impl AsyncHttpSource {
     pub fn client_builder() -> io::Result<reqwest::ClientBuilder> {
         let builder = Client::builder().user_agent(concat!("rhizoid/", env!("CARGO_PKG_VERSION")));
         #[cfg(not(target_arch = "wasm32"))]
-        let builder = builder
-            .tls_backend_preconfigured(super::tls::http_config()?)
-            .timeout(Duration::from_secs(30));
+        let builder = builder.timeout(Duration::from_secs(30));
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let builder = builder.tls_backend_preconfigured(super::tls::http_config()?);
         Ok(builder)
     }
 

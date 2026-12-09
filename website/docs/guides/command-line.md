@@ -18,7 +18,7 @@ processor with adx, aes, avx, avx2, bmi1 and pclmulqdq (Intel's Core since 2014,
 every Pentium, Celeron or Atom; AMD's since 2017) or an aarch64 one with neon, aes,
 pmull and sha2 (Apple's, most servers'; not the Raspberry Pi 4's). On another
 processor, `https://`, `roots://` and `gsidcap://` are refused with an error that says
-so, and the rest is read; on another architecture, `http(s)://` is refused too.
+so, and the rest is read.
 
 | Command | Does |
 |---|---|

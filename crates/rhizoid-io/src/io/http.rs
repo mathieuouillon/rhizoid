@@ -28,8 +28,9 @@ use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use super::http_common::{
-    Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
+    Failure, HttpOptions, OWN_TLS, assemble, boundary, check_part, check_status, check_tls,
+    content_range, header, invalid, parse_multipart, range_spec, refuses_multi_range, transport,
+    validator,
 };
 use super::{Coalesce, ReadCache};
 
@@ -40,6 +41,9 @@ use super::{Coalesce, ReadCache};
 pub struct HttpPool {
     pub(super) client: Client,
     permits: Arc<Permits>,
+    /// Whether the client can do `https://`: a client of yours is taken
+    /// to; rhizoid's has TLS where graviola builds.
+    pub(super) tls: bool,
 }
 
 #[derive(Debug)]
@@ -79,7 +83,10 @@ impl HttpPool {
             .timeout(timeout)
             .build()
             .map_err(io::Error::other)?;
-        Ok(Self::with_client(client, max_in_flight))
+        Ok(Self {
+            tls: OWN_TLS,
+            ..Self::with_client(client, max_in_flight)
+        })
     }
 
     /// A builder of the client the pool makes its own: rhizoid's user
@@ -99,17 +106,22 @@ impl HttpPool {
     /// `http://`, and refuses `https://` with an `Unsupported` error that
     /// says why.
     ///
+    /// On an architecture other than `x86_64` and `aarch64`, where graviola
+    /// does not build, reqwest is built without TLS and so is this client:
+    /// it reads `http://`, and the sources refuse `https://` before any
+    /// request, saying to pass a client of yours (built with reqwest's
+    /// `rustls` feature) to [`with_client`](Self::with_client).
+    ///
     /// # Errors
     ///
-    /// If the platform's verifier cannot be set up; `Unsupported` on an
-    /// architecture other than `x86_64` and `aarch64`, where rhizoid has no
-    /// TLS at all (give [`with_client`](Self::with_client) a client made
-    /// with reqwest's `rustls` feature).
+    /// If the platform's verifier cannot be set up.
     pub fn client_builder() -> io::Result<reqwest::blocking::ClientBuilder> {
-        Ok(Client::builder()
-            .tls_backend_preconfigured(super::tls::http_config()?)
+        let builder = Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent(concat!("rhizoid/", env!("CARGO_PKG_VERSION"))))
+            .user_agent(concat!("rhizoid/", env!("CARGO_PKG_VERSION")));
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let builder = builder.tls_backend_preconfigured(super::tls::http_config()?);
+        Ok(builder)
     }
 
     /// A pool over a client of yours, with the given cap on requests in
@@ -127,6 +139,7 @@ impl HttpPool {
                 free: Mutex::new(max_in_flight.max(1)),
                 freed: Condvar::new(),
             }),
+            tls: true,
         }
     }
 
@@ -199,8 +212,10 @@ impl HttpSource {
     ///
     /// As [`HttpSource::new`].
     pub fn with(url: impl Into<String>, pool: HttpPool, options: HttpOptions) -> io::Result<Self> {
+        let url = url.into();
+        check_tls(&url, pool.tls)?;
         let mut source = Self {
-            url: url.into(),
+            url,
             pool,
             options,
             len: 0,

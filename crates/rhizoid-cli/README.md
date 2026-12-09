@@ -6,7 +6,7 @@ local path or a URL: `http(s)://`, `root(s)://` (XRootD, with a bearer token
 or GSI), `dcap://` or `gsidcap://` (dCache). Its TLS is graviola's, in Rust, on
 x86_64 and aarch64 processors that have the instructions it needs; on other
 processors, `https://`, `roots://` and `gsidcap://` are refused with an error
-that says so, and on other architectures `http://` too.
+that says so, and the rest is read.
 
 ```text
 cargo install rhizoid-cli

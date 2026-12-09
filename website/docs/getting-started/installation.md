@@ -24,9 +24,10 @@ Atom; AMD's since 2017) and on aarch64 ones with neon, aes, pmull and sha2 (Appl
 most servers'; not the Raspberry Pi 4's). On another processor, `https://`,
 `roots://` and `gsidcap://` are refused with an `Unsupported` error that says so,
 and everything else works: local files, `http://`, `root://`, `dcap://`. On an
-architecture other than x86_64 and aarch64, `HttpPool::new` is that error too
-(reqwest builds no client without TLS), so `http://` needs a client of yours, made
-with reqwest's `rustls` feature and given to `HttpPool::with_client`.
+architecture other than x86_64 and aarch64, reqwest is built without TLS: rhizoid's
+HTTP clients read `http://`, and `https://` is refused before any request; read it
+with a client of yours, made with reqwest's `rustls` feature and given to
+`HttpPool::with_client`.
 
 ### Features
 

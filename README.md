@@ -81,8 +81,9 @@ avx2, bmi1 and pclmulqdq (Intel's Core since 2014, not every Pentium, Celeron
 or Atom; AMD's since 2017) and aarch64 ones with neon, aes, pmull and sha2
 (Apple's, most servers'; not the Raspberry Pi 4's). On other processors TLS is
 refused with an error that says so, and the rest works; on other
-architectures, `http://` too needs a reqwest client of yours
-(`HttpPool::with_client`). `rhizoid-object-store` is the exception:
+architectures, where graviola does not build, `http://` is read by a client
+without TLS (`https://` then needs a reqwest client of yours, given to
+`HttpPool::with_client`). `rhizoid-object-store` is the exception:
 `object_store` brings aws-lc-rs (C) with its cloud features.
 
 | Feature | Adds |

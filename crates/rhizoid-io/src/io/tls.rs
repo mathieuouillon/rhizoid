@@ -9,9 +9,13 @@
 //! without TLS work as before.
 
 use std::io;
+#[cfg(any(
+    feature = "xrootd-tls",
+    feature = "dcap-gsi",
+    all(feature = "http", any(target_arch = "x86_64", target_arch = "aarch64")),
+    test
+))]
 use std::sync::Arc;
-
-use rustls::crypto::CryptoProvider;
 
 /// Why TLS cannot be used here, and what to do.
 #[cfg(target_arch = "x86_64")]
@@ -28,10 +32,15 @@ const UNSUPPORTED: &str = "TLS cannot be used on this computer: rhizoid's TLS is
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 const UNSUPPORTED: &str = "TLS cannot be used on this computer: rhizoid's TLS is graviola's, \
     which runs on x86_64 and aarch64 processors only, and this one is neither; use a URL without \
-    TLS (root://, dcap://; http:// needs a reqwest client of yours, given to \
-    HttpPool::with_client), or a computer that has one";
+    TLS (root://, dcap://, http://), or a computer that has one";
 
 /// Whether graviola runs on this processor.
+#[cfg(any(
+    feature = "xrootd-tls",
+    feature = "dcap-gsi",
+    all(feature = "http", any(target_arch = "x86_64", target_arch = "aarch64")),
+    test
+))]
 pub(crate) fn cpu_supported() -> bool {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
@@ -61,13 +70,19 @@ pub(crate) fn is_unsupported(message: &str) -> bool {
 ///
 /// `Unsupported` where graviola cannot run (see the module).
 #[cfg(any(feature = "xrootd-tls", feature = "dcap-gsi", test))]
-pub(crate) fn provider() -> io::Result<Arc<CryptoProvider>> {
+pub(crate) fn provider() -> io::Result<Arc<rustls::crypto::CryptoProvider>> {
     provider_on(cpu_supported())
 }
 
 /// [`provider`], on a processor graviola runs on or not: what tests give
 /// to see the error of the other kind.
-pub(crate) fn provider_on(cpu_supported: bool) -> io::Result<Arc<CryptoProvider>> {
+#[cfg(any(
+    feature = "xrootd-tls",
+    feature = "dcap-gsi",
+    all(feature = "http", any(target_arch = "x86_64", target_arch = "aarch64")),
+    test
+))]
+pub(crate) fn provider_on(cpu_supported: bool) -> io::Result<Arc<rustls::crypto::CryptoProvider>> {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if cpu_supported {
         return Ok(Arc::new(rustls_graviola::default_provider()));
@@ -87,16 +102,14 @@ pub(crate) fn provider_on(cpu_supported: bool) -> io::Result<Arc<CryptoProvider>
 ///
 /// # Errors
 ///
-/// If the platform's verifier cannot be set up; `Unsupported` on an
-/// architecture graviola does not build for, where there is no provider at
-/// all to make a configuration with.
-#[cfg(feature = "http")]
+/// If the platform's verifier cannot be set up.
+#[cfg(all(feature = "http", any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) fn http_config() -> io::Result<rustls::ClientConfig> {
     http_config_on(cpu_supported())
 }
 
 /// [`http_config`], on a processor graviola runs on or not.
-#[cfg(feature = "http")]
+#[cfg(all(feature = "http", any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) fn http_config_on(cpu_supported: bool) -> io::Result<rustls::ClientConfig> {
     use rustls::ClientConfig;
     use rustls_platform_verifier::BuilderVerifierExt as _;
@@ -114,7 +127,7 @@ pub(crate) fn http_config_on(cpu_supported: bool) -> io::Result<rustls::ClientCo
 /// A configuration whose every handshake fails with [`unsupported`].
 #[cfg(all(feature = "http", any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn refusing() -> io::Result<rustls::ClientConfig> {
-    let provider = CryptoProvider {
+    let provider = rustls::crypto::CryptoProvider {
         kx_groups: vec![&Refuse],
         ..rustls_graviola::default_provider()
     };
@@ -125,20 +138,6 @@ fn refusing() -> io::Result<rustls::ClientConfig> {
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth(),
     )
-}
-
-#[cfg(all(
-    feature = "http",
-    not(any(target_arch = "x86_64", target_arch = "aarch64"))
-))]
-fn refusing() -> io::Result<rustls::ClientConfig> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "an HTTP client of rhizoid's cannot be made on this computer: its TLS is graviola's, \
-         which runs on x86_64 and aarch64 processors only, and this one is neither; read with \
-         HttpSource::with, giving it HttpPool::with_client over a reqwest client built with \
-         reqwest's rustls feature (AsyncHttpSource::with for async)",
-    ))
 }
 
 /// The key exchange of [`refusing`].

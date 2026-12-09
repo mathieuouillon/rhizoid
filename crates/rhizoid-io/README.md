@@ -90,8 +90,8 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
   and on aarch64 ones with neon, aes, pmull and sha2 (Apple's, most
   servers'; not the Raspberry Pi 4's). On other processors TLS is an
   `Unsupported` error that says so, and the rest works; on other
-  architectures, `http://` too needs a reqwest client of yours
-  (`HttpPool::with_client`).
+  architectures, rhizoid's HTTP client has no TLS (`https://` then needs a
+  reqwest client of yours, given to `HttpPool::with_client`).
 - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy or a certificate
   and key, the server's certificate checked against the grid's authorities,
   the proxy delegated when allowed, with RustCrypto.

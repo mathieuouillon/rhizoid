@@ -37,9 +37,9 @@ libc = "0.2"
 rustix = { version = "1.1", optional = true, default-features = false, features = ["std", "process"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# TLS without a provider of reqwest's or rustls's own (aws-lc-rs, ring: C):
-# graviola's, given to each client.
-reqwest = { workspace = true, optional = true, features = ["blocking", "rustls-no-provider"] }
+# Its TLS only where graviola builds (below); elsewhere a client without
+# TLS, for `http://`.
+reqwest = { workspace = true, optional = true, features = ["blocking"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12"] }
 rustls-platform-verifier = { version = "0.7", optional = true }
 # GSI (X.509 proxies) for XRootD logins, all RustCrypto, pure Rust.
@@ -58,6 +58,9 @@ zeroize = { version = "1.8", optional = true, default-features = false, features
 # only, and runs on their processors with the instructions it needs; TLS is
 # an `Unsupported` error elsewhere.
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+# TLS without a provider of reqwest's or rustls's own (aws-lc-rs, ring: C):
+# graviola's, given to each client.
+reqwest = { workspace = true, optional = true, features = ["rustls-no-provider"] }
 graviola = { version = "0.4.6", optional = true }
 rustls-graviola = { version = "0.4.6", optional = true }
 
@@ -102,7 +105,8 @@ xrootd = ["dep:rustix", "dep:sha2"]
 ## Pentium, Celeron or Atom; AMD's since 2017) and on aarch64 ones with
 ## neon, aes, pmull and sha2 (not the Raspberry Pi 4's). On other
 ## processors TLS is an `Unsupported` error and the rest works; on other
-## architectures, `http://` too needs a reqwest client of yours.
+## architectures, rhizoid's HTTP client has no TLS (`https://` then needs a
+## reqwest client of yours).
 xrootd-tls = [
     "xrootd",
     "dep:rustls",

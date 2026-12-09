@@ -18,9 +18,10 @@ All notable changes, per release.
   (it would stop the program): `http://`, `root://` and `dcap://` work as
   before, the XRootD client no longer tells servers it can do TLS, and
   `XrootdOptions::from_env` leaves `X509_CERT_FILE` out. On an
-  architecture other than x86_64 and aarch64 the features build and TLS
-  is that error; `HttpPool::new` is too, since reqwest makes no client
-  without TLS (give `HttpPool::with_client` a client of yours).
+  architecture other than x86_64 and aarch64 the features build, TLS is
+  that error, and reqwest is built without TLS: rhizoid's HTTP clients read
+  `http://`, and its sources refuse `https://` before any request, saying
+  to give `HttpPool::with_client` a client of yours.
   reqwest is now built with `rustls-no-provider`: in a program that has
   rhizoid-io's `http`, a reqwest client made without a TLS configuration
   (by rhizoid's builders below, `tls_backend_preconfigured`, or a provider
