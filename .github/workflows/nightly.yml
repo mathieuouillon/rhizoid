@@ -320,10 +320,11 @@ jobs:
       - run: cargo test --release -p rhizoid-io --test crash --test update
 
   # Real files, over XRootD from eospublic.cern.ch: what rhizoid cannot
-  # read of them must not grow (examples/survey.rs).
+  # read of them must not grow (examples/survey.rs). Each of the two
+  # surveys takes over two hours, most of it on the network.
   survey:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -351,7 +352,7 @@ jobs:
   # The same files' values, as uproot reads them over XRootD.
   survey-uproot:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
