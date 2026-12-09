@@ -34,6 +34,9 @@ The header lists **fields**, as a flat list in which each names its parent, and
 | variant | `std::variant<…>` | a switch column; a child per alternative |
 | streamer | a class streamed whole | an index and a byte column |
 | repeated | `std::array<T, N>` | those of its child, N times as long |
+| atomic | `std::atomic<T>` | those of its one child |
+| bitset | `std::bitset<N>` | a bit column, N bits an entry |
+| pointer | `std::unique_ptr<T>` | a collection of none or one item |
 
 Nesting is limited to 256 levels; a deeper schema is refused when it is opened.
 
@@ -62,7 +65,8 @@ in the order of the files, each `_rangeStart` moved by the entries of the files 
 its own. A set whose fields and columns are the same in every file is copied page by
 page, its `_rangeStart` pages written again; otherwise it is read and written again,
 with the fields of all, and an entry whose file's set lacks a field takes the field's
-default. Which sets are written again is known before anything is written, from the
+default (a missing field of a class or a `std::variant`, whose default only C++ knows,
+is refused). Which sets are written again is known before anything is written, from the
 anchors, headers and footers of every file.
 
 ## Collections
@@ -85,7 +89,8 @@ of several, the column is sized once. A batch that ends inside a page would deco
 again for the next, so a reader keeps the last page of each column that the next batch
 needs, decoded: the one it ends in, or the one with the offset before the next entry.
 Only readers do: a `read` keeps nothing, nor does an async one, which fetches what it
-needs before it decodes.
+needs before it decodes. With `rayon`, compressed pages are decompressed and decoded
+on its pool, a few per thread at a time.
 
 What was kept is found again by the whole description of the page, its length included.
 ROOT stores equal pages of a cluster **once**, and pages of 64 and of 61 bits that are all
@@ -97,7 +102,7 @@ of this compared places, and a review found it giving values of the wrong page.
 | Encoding | What it does | Used for |
 |---|---|---|
 | plain | little-endian values | |
-| split | all first bytes, then all second bytes, … | most numbers: compresses better |
+| split | all first bytes, then all second bytes, … | most numbers |
 | zigzag + split | small negative numbers become small positive ones | signed integers |
 | delta + split | differences, restarted on every page | index columns |
 | bit | eight booleans to a byte | `bool` |
@@ -127,3 +132,8 @@ Continuing an RNTuple in an update writes new cluster groups and a new footer, a
 new anchor over the same header. The update keeps every key of a blob written in
 several, and the anchors of the `RNTuple`'s attribute sets; it refuses to extend an
 `RNTuple` that has attribute sets.
+
+`merge` keeps the first file's schema extension, and the entries of a file before its
+fields were added read as zeros and empty. A blob in several keys is read whole and
+written again: by `compact` in as many keys, by `merge` in keys of 1 GiB, as `hadd`
+writes them.

@@ -23,7 +23,7 @@ CI also runs, on every pull request:
   depends on C cryptography (aws-lc-rs, ring, OpenSSL);
 - the public API against the latest release (`cargo-semver-checks`);
 - the fuzz findings;
-- a line coverage floor (`cargo llvm-cov`; the run's summary has the
+- a line coverage floor of 88 % (`cargo llvm-cov`; the run's summary has the
   coverage of each crate, its `coverage` artifact the report line by
   line).
 
@@ -54,7 +54,7 @@ corpus holds encodings the fixtures do not.
 The corpus is `scikit-hep-testdata`'s (`pip install scikit-hep-testdata`).
 `tools/wsl-test-root.sh` runs the ROOT cross-check alone
 (`crates/rhizoid-io/tests/root.rs`); `tools/root-fixture.sh` regenerates
-the ROOT-written fixture.
+the ROOT-written fixtures.
 
 ### WASM
 

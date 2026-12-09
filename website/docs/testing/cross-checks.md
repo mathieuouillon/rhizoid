@@ -47,7 +47,7 @@ stores (number of bins, limits, variable edges) is compared exactly.
 
 Fixtures are what we thought of. The corpus is what we did not: files from real
 experiments and real bug reports, from [scikit-hep-testdata](https://github.com/scikit-hep/scikit-hep-testdata),
-written by ROOT 5.23 to 6.38.
+written by ROOT 5.23 to 6.38: the 58 files `fetch_corpus.py corpus` fetches.
 
 | Judge | Compared | Result |
 |---|---|---|

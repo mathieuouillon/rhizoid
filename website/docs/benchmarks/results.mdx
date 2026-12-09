@@ -40,10 +40,10 @@ jagged array here is 0 to 8 floats; a million of them hold 4 million.
 
 - **The data is synthetic.** The floats count up by 0.5 and do not compress: both tree files store that
   branch as it is, so the *floats, tree* rows measure copying and byte-swapping, and say nothing about
-  zlib or LZ4. The jagged branch does compress (20 MB to 3.8 MB) and is the fairer test.
+  zlib or LZ4. The jagged branch does compress (20 MB to 3.8 MB) and is the test where the codec matters.
 - **ROOT is read entry by entry** with `TTreeReader`, its ordinary interface. `RDataFrame` and implicit
   multithreading use more cores than the one everyone has here.
-- **uproot's time includes building an awkward array**, its natural output. The times are uproot's best of
+- **uproot's time includes building an awkward array**, its default output. The times are uproot's best of
   five and rhizoid's mean.
 - **uproot writes LZ4 trees faster**, narrowly. It receives whole columns and writes them in one piece;
   rhizoid is filled row by row.
@@ -112,7 +112,9 @@ The price is a file 1 to 2 % larger with zlib, LZ4 and Zstandard, and 13 to 29 %
 
 ## 1.6.0 against 1.5.0
 
-The commits of 1.6.0, before its release, against 1.5.0: run in turn, three times each.
+The commits of 1.6.0, before its release, against 1.5.0: run in turn, three times each,
+on 1 December 2026 at commit `66bdd49`, on an Apple M4 Pro (macOS, files in the page
+cache), as the next table.
 
 | Benchmark | 1.5.0 | 1.6.0 | Time |
 |---|---:|---:|---:|
@@ -146,7 +148,7 @@ compresses poorly, against the commit before the last of these changes:
 | opening a tree | 0.13 ms | **0.11 ms** | −16 % |
 | reading trees compressed with zlib | | | within 3 % |
 
-Where a codec does the work, as in the last line, there is little left to gain.
+Where a codec does the work, as in the last line, the time changed by under 3 %.
 1 December 2026, commit `66bdd49`. Apple M4 Pro, macOS, files in the page cache.
 
 ## 1.5.0 against 1.4.1

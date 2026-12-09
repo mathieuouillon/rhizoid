@@ -8,10 +8,13 @@ exhaust the program reading it.
 
 For any input bytes, reading with `rhizoid-io`:
 
-- never panics and never aborts;
-- uses no `unsafe` code of its own (`#![forbid(unsafe_code)]` in every
-  crate); a panic inside a codec, another crate's, is returned as an error
-  (in a program built to unwind);
+- never panics and never aborts, with the two exceptions
+  `website/docs/internals/safety.md` gives: a codec's panic in a program
+  built with `panic = "abort"`, and deep recursion when no thread can be
+  started;
+- uses no `unsafe` code of its own (`unsafe_code = "forbid"` in the
+  workspace's lints, which every crate takes); a panic inside a codec,
+  another crate's, is returned as an error;
 - checks every length and count read from a file against `ReadLimits`
   before allocating (`ReadLimits::untrusted()` for files you do not
   trust), and fails with `LimitExceeded` rather than allocating what the

@@ -49,5 +49,5 @@ run's summary shows each crate, and an artifact has the report line by line.
 The badge on the README is published by CI itself, to a branch that holds a single JSON
 file. There is no third-party service.
 
-ROOT cross-checks run in another job and are not counted, so the figure is a little low:
+ROOT cross-checks run in another job and are not counted, so the figure is lower than it would be with them:
 lines that only ROOT's files reach count as missed.

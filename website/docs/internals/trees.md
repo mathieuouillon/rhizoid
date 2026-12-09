@@ -83,9 +83,8 @@ Values are big-endian on disk. Earlier versions decoded each basket to a vector 
 concatenated; now selected entries are decoded **straight into the final column**,
 reserved once from the number of entries and the compressed size (never more than 16
 times what is stored, since the entry count is the file's word). What a read decodes
-to is counted against a budget ([safety](safety.md)). On ROOT's own files,
-measured for 1.2.0 ([memory](../benchmarks/results.mdx#memory)), this took jagged reads from 39 to 16 ms with LZ4 and from 56 to 35 ms with zlib, with
-a peak of 25 MiB. Baskets are decoded a window at a time: one without `rayon`; with
+to is counted against a budget ([safety](safety.md)). The time and memory this saved are on
+[the benchmarks page](../benchmarks/results.mdx#memory). Baskets are decoded a window at a time: one without `rayon`; with
 it, two per thread of the pool, decompressed in parallel, and no more together than
 the largest basket allowed. Their values are taken in order and their bytes released,
 so memory follows the output and not the tree. A window of baskets that are not
@@ -94,7 +93,7 @@ nothing is copied before its values are.
 
 Offsets are checked **together**, then converted: they are in order, and the last is in
 the basket, which says it of all. Only when that fails are they looked at one by one, to
-say which is wrong. The loops left have no branches, and the compiler vectorises them.
+say which is wrong. The loops left have no branches.
 
 ## Clusters
 
@@ -148,7 +147,10 @@ file's `finish` then fails, naming it, and a new file is left not closed, so tha
 `merge` and `compact` copy baskets as they are stored. Baskets in another file are
 copied into the new one, and the branch no longer names that file. Baskets that a
 tree's object keeps are written by `merge` as baskets of their own; `compact` keeps
-them in the object. Trees of Geant4's g4tools (ROOT 3's layout: counts as doubles,
+them in the object, unless the tree keeps baskets in another file: it is then written
+again, and they become baskets of their own. A branch with fewer entries than its tree
+stays the tree's first; merged before a file that adds entries, it is refused, as is a
+tree with a table of references after one without. Trees of Geant4's g4tools (ROOT 3's layout: counts as doubles,
 basket places in 32 bits) keep their layout. A tree with a table of references
 (`TBranchRef`) brings its file's process IDs, written again after those of the files
 before, and each basket's long key says how many came before (its pid offset).

@@ -9,7 +9,8 @@ file's size does not justify.
 
 ## Layers of defence
 
-1. **The language.** `#![forbid(unsafe_code)]` in every crate. A bug can give a wrong
+1. **The language.** `unsafe_code = "forbid"` in the workspace's lints, which every
+   crate takes. A bug can give a wrong
    answer or an error, not memory corruption. Of the codecs, zlib-rs (zlib, both ways)
    and structured-zstd (Zstandard, writing only) use `unsafe` inside. Zstandard is
    read by ruzstd, and the `zstd_levels` fuzz target runs the encoder every night.
@@ -58,7 +59,8 @@ file's size does not justify.
 | A bearer token file | 64 KiB | `XrootdOptions::from_env` |
 | Directories listed by `rhizoid ls -r` | 256 deep, none twice in a path | command |
 
-Every number is far above what ROOT writes. Meeting one gives `LimitExceeded` (or
+Each limit is above what the files of the test corpus need, but the 64 levels of
+nesting on `wasm32` (ROOT writes 65 in `root_deep_lists.root`). Meeting one gives `LimitExceeded` (or
 `Malformed` where the structure is impossible).
 
 ## Counts
@@ -128,6 +130,11 @@ Not of hostile files, but as bad, data lost without an error:
 | review | the decoder of an `RNTuple` streamer field kept one element's objects for the next: a tag of one could name an object of another | after 1.6.0 |
 | review | the entries of whole objects in a tree written with one map of classes for all, and tags counted from the entry: a class or object named twice was named wrong | after 1.6.0 |
 | review | a typed object whose own member has the name of a member of its base, written with the base's member set to its value and its own missing | after 1.6.0 |
+| review | objects of the second layout of a class described twice at one version, read with the first description | after 1.6.0 |
+| review | a typed model's field whose member is in a base class, read as zero or empty | after 1.6.0 |
+| review | a null array counted by a member that is not 0, read as empty | after 1.6.0 |
+| review | the tags of a tree entry that ROOT moved, counted from where it is, not from where it was written | after 1.6.0 |
+| review | files rhizoid wrote listed a name's oldest cycle first, which ROOT then read | after 1.6.0 |
 | the ROOT I/O reference (`docs/`) | an update kept only the first key of an `RNTuple` blob in several, and could write over the others; extending an `RNTuple` dropped its attribute sets | after 1.6.0 |
 
 Fuzzers find faults in single structures, and seldom build a *chain* of consistent
@@ -140,4 +147,5 @@ Since then, every recursive function has been reviewed for its bound, and a fuzz
 LZ4 blocks, RNTuple envelopes and RNTuple pages have checksums, and they are verified.
 Fuzz builds skip them (`--cfg fuzzing`), or the fuzzer would never get past them to the
 decoders. Otherwise the format has none: zlib streams carry an Adler-32, which is
-verified, and damage in a Zstandard or uncompressed basket can go unseen.
+verified (but in an RNTuple page whose XXH3 was checked, where it is not computed
+again), and damage in a Zstandard or uncompressed basket can go unseen.

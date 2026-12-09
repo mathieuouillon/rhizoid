@@ -33,7 +33,7 @@ is classified once into an `ElementKind` (a scalar, a fixed or counted array, a
 string, a base, an object, a pointer, an STL collection, …), and the decoder
 interprets the list. There are no per-class decoders apart from the classes ROOT
 itself streams by hand: `TObject`, `TString`, arrays (`TArrayD` …), `TList` and its
-relatives, `TRef`, and STL collections; and the decoders of
+relatives, `TRef`, `TRefArray`, `TExMap`, and STL collections; and the decoders of
 `streamer::Decoders` (`streamer/custom.rs`), for classes whose hand-written
 streamers the file does not describe: built in (`streamer/known.rs`: `TCanvas`,
 RooFit's, KM3NeT's, STAR's `StIOEvent` and tables, `SmartRef`, …), or registered by
@@ -54,7 +54,9 @@ a diagnostic. Typed models refuse those, saying why.
 Descriptions are per version, so an object is decoded as the version it was written
 with. Turning it into a Rust struct happens afterwards, **by member name**, which is
 why a derived class reads any version and why histograms from ROOT 5 read into the
-same `Hist1` as today's.
+same `Hist1` as today's. A field the class lacks is looked for in each base in turn, its
+own members before its bases, as uproot does. Schema rules (`#pragma read`) are kept as
+their text (`File::schema_rules`): they are C++, which rhizoid does not run.
 
 ### Packed floats
 
@@ -91,6 +93,12 @@ back equal. The encoder notes where it starts each object with an id, and
 writes a reference as the tag of that position. Typed models take copies
 (`expanded`), charged against a budget of their own; a reference to an
 object around it is refused there.
+
+A `TRef` names an object by its process ID and unique ID. A referenced object's
+`fPID` is the index of its process ID, offset by its key's as ROOT does
+(`ObjectReader::pid_offset`); `File::references` finds the object among the file's
+keys, `Tree::references` in a tree's entry. A null array counted by a member that is
+not 0 is `Value::Null`, written back as the null pointer it was.
 
 ## Writing
 

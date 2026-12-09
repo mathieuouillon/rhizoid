@@ -21,8 +21,8 @@ Reading is by position, so there is no shared cursor and no lock. `FileOffset` i
 type of its own: the compiler tells an offset in a file from a length or a position
 in a buffer.
 
-`read_ranges` is where remote performance comes from. A branch read is one call with
-every basket it needs; the source decides how to serve it.
+A branch read is one `read_ranges` call with every basket it needs; the source decides
+how to serve it: in one request, several, or in parallel.
 
 Adapters wrap a source and are sources themselves:
 
@@ -54,7 +54,14 @@ part's `Content-Range` is checked, and parts may come in any order.
 The clients are reqwest's, built by rhizoid with its user agent, timeout and TLS. A
 client of the caller's starts from the same builder (`HttpPool::client_builder`,
 `AsyncHttpSource::client_builder`). reqwest is built with `rustls-no-provider`: it
-brings no cryptography of its own, and each client is given graviola's (below).
+brings no cryptography of its own, and each client is given graviola's (below). A
+reqwest client made without a TLS configuration would stop the program, which is why
+a client of the caller's starts from these builders.
+
+`File::open_url` and the command line open `file://` and WebDAV URLs (`dav://`,
+`davs://`), as ROOT does. Object-store URLs, ROOT's old file daemon, and `ssldcap://`,
+`krbdcap://`, `telnetdcap://`, `dcaps://` and `dcache://` are refused, each saying
+what to use instead.
 
 ## XRootD
 
@@ -66,13 +73,15 @@ feeds with arbitrary bytes.
 
 ### Logins
 
-A server offers its login protocols; the client tries them in its own order, whatever
-the server's: a bearer token (`ztn`, over TLS) when one was given, then `gsi`, then
-`unix`. `XrootdOptions::default()` holds no token and no proxy; the library reads the
+A server offers its login protocols; the client picks one in its own order, whatever
+the server's: `ztn` (a bearer token, over TLS) when a token was given, else `gsi` when
+a proxy or a certificate was given, else `unix`. A refused login is not followed by
+another protocol. `XrootdOptions::default()` holds no token and no proxy; the library reads the
 environment only when the caller asks (`XrootdOptions::from_env`), where XRootD's own
 client looks.
 
-`gsi` is XRootD's `XrdSecgsi`, written from its sources. It takes two round trips.
+`gsi` is XRootD's `XrdSecgsi`, written from its sources. It takes two round trips,
+three when a proxy is delegated.
 The client asks for the server's certificate. It checks it against the grid's
 authorities (`XrootdOptions::x509_cert_dir`, with their revocation lists) and the
 host it connected to, and checks the server's signatures. It agrees on a session key
@@ -80,7 +89,8 @@ by Diffie-Hellman, and sends the user's proxy chain, encrypted with that key. Ke
 are RSA, as XRootD's GSI takes no other. The server's Diffie-Hellman group must have
 2048 bits or more. dCache's GSI uses a fixed group of 512 bits, which protects
 nothing by itself: it is taken from 512 bits only over TLS, which then protects the
-login, since rhizoid's TLS checks the server's certificate. A login the server
+login, as long as the TLS configuration (rhizoid's, or one given with
+`XrootdOptions::tls`) checks the server's certificate. A login the server
 refuses is `PermissionDenied`, not retried.
 
 When the caller allows it (`XrootdOptions::delegate_proxy(true)`), a server that asks
@@ -93,10 +103,15 @@ refused. GSI authenticates the login, not the data: `roots://` protects the data
 
 A server configured with `sec.level` names, in its `kXR_protocol` answer, the requests
 it wants signed. Each such request is preceded, on the same stream, by a `kXR_sigver`:
-a sequence number and the SHA-256 of that number, the request and its data, encrypted
-with the GSI session key, or bare after a `unix` or token login when the server forces
-signing. The server reads the two together and wants the numbers to grow, so the
-connection signs and writes both under one lock.
+a sequence number and the SHA-256 of that number, the request's 24-byte header and its
+data (a write's data only when the server asks, `kXR_secOData`), encrypted with the GSI
+session key, or bare after a `unix` or token login when the server forces signing. The server reads the two together and wants the numbers to grow, so the
+connection signs and writes both under one lock. A server's refusal of a signature
+(`kXR_SigVerErr`) is `PermissionDenied`.
+
+`XrootdOptions::tls` takes a TLS configuration of the caller's (`TlsConfig::new`, built
+with a provider of theirs); without one, `roots://` trusts `x509_cert_dir` with its
+revocation lists, or the operating system's roots.
 
 ### Writing
 
@@ -126,7 +141,8 @@ gave its challenge over the authenticated line.
 A vector read that the pool ends early (dCache sends its last answer where bytes were
 due) is read again one range at a time, and its error gives the pool's or door's
 words, not a timeout. A file the door does not find (dCache's code 2) is `NotFound`;
-a user the site does not map is `PermissionDenied`.
+a user the site does not map is `PermissionDenied`. The client says who it is as
+libdcap does: its process id and, on Unix, the user's and group's ids.
 
 ## TLS
 
@@ -156,6 +172,9 @@ accounts) and sends them through `rhizoid-io`'s HTTP client, set up from the sto
 client options. An option that client cannot apply (root certificates, invalid
 certificates allowed, HTTP/2 only, among others) is an error that names it, never
 dropped. Without `with_rhizoid()`, a builder has no HTTP client and its `build` fails.
+A URL of a store whose feature is off is `Unsupported`, naming the feature; errors show
+URLs without their query or password. `https://` on a processor graviola cannot run on
+fails at once, where `object_store` would retry it.
 
 Each range is one `get`, ten at a time, each carrying the `ETag` seen at open so that
 a file replaced while it is read is an error. `object_store`'s own `get_ranges` is not
@@ -197,7 +216,7 @@ sequenceDiagram
   walks every record, however small.
 - At most 4096 rounds, so a hostile file cannot loop.
 
-Cancellation is free: dropping the future drops the bytes. Nothing holds a lock across
+Dropping the future drops the bytes fetched; nothing else is to undo. Nothing holds a lock across
 an await.
 
 The equivalence of the two APIs is tested on every file at hand, and fuzzed: the

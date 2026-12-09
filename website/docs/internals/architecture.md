@@ -55,7 +55,7 @@ flowchart TB
 | `core` | header, keys, directories, free list, dates, the record walker, cursors over bytes |
 | `compress` | ROOT's compressed blocks and every codec |
 | `streamer` | class descriptions, the object decoder and encoder, dynamic objects, references between objects (`refs`), the larger stack of deep recursion (`stack`), decoders of hand-written streamers (`custom`, `known`) |
-| `objects` | data models: histograms, profiles, graphs, strings |
+| `objects` | data models: histograms, profiles, graphs, strings, functions (`TF1`s from a formula or sampled points) |
 | `tree` | trees: branches, baskets, writers, split objects, the table of references (`ref_table`), and (`stored`) the tree objects of files |
 | `read` | what trees, `RNTuple`s and chains share: selections, readers, batches, rows |
 | `ntuple` | RNTuples: envelopes, pages, fields, reader, writer |
@@ -86,16 +86,20 @@ against a limit.
 
 **An error says what, then where.** Its kind follows from its cause, through one constructor
 a kind. Each layer adds what it knows as context, on the way up: the byte, the class, the
-member, the column, the key, the file, each once.
+member, the column, the key, the file, each once. An `io::Error` from a source keeps
+its kind through `File` (`NotFound`, `PermissionDenied`, `Unsupported`,
+`InvalidInput`); a codec's failure while writing is `Compress`.
 
-**Handles are cheap.** `File`, `Tree` and `RNTuple` are reference-counted, and
-reads take `&self`. `rhizoid-io` has no global state: no current directory, no
+**Handles are reference-counted.** `File`, `Tree` and `RNTuple` are cloned without
+copying, and reads take `&self`. `rhizoid-io` has no global state: no current directory, no
 registry, no thread pool of its own (with `rayon`, work goes to the pool the call
 runs in), and it reads no environment variable unless called for it
-(`XrootdOptions::from_env`, `DcapOptions::from_env`). Two threads are started
+(`XrootdOptions::from_env`, `DcapOptions::from_env`). Some threads are started
 without being asked for, and their documentation says so: the
-[`rhizoid-deep` thread](safety.md#deep-recursion) of deep recursion, and the
-runtime of two threads that `rhizoid-object-store`'s sync sources share.
+[`rhizoid-deep` thread](safety.md#deep-recursion) of deep recursion, a reader thread
+for each XRootD connection (`rhizoid-xrootd`) and one for each async XRootD open,
+scoped threads for `HttpPool`'s parallel reads, and the runtime of two threads that
+`rhizoid-object-store`'s sync sources share.
 
 **No work in `Drop`.** Work that can fail is a call that returns a `Result`:
 `finish`, `close`, `commit`, `abort`. `Drop` releases what a value holds (memory, a

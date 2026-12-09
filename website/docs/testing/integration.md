@@ -183,11 +183,12 @@ whole objects.
   tuples and pointers of these and of `std::variant`: the descriptions stored beside them
   equal ROOT's; ROOT, with the classes' dictionary, prints the same of ours as of its own
   (descriptions, field versions and checksums, entries), and no warning.
-- `ui.rs`: 17 mistakes that must not compile, each with its message: a bad version, a
-  counter that is not earlier, a generic class, a writer that outlives its file, a writer
+- `ui.rs`: 18 mistakes that must not compile, each with its message: a bad version, a
+  counter that is not earlier, a generic class, a type that holds itself (`Owned<Self>`,
+  `Vec<Self>`), a writer that outlives its file, a writer
   used after `finish`, a row of the wrong type…
 
-### `update.rs`, `crash.rs`
+### Changing files
 
 - `remove.rs`, `compact.rs`, `merge.rs`: what is removed is gone and its space used again;
   compacted and merged files hold what they did, of ROOT and uproot too; what does not go
@@ -216,7 +217,9 @@ directory handle of one file refused by another.
   is one request; futures are `Send`; damage fails the same way.
 - `xrootd.rs`: a server written for the tests that speaks the protocol: vector reads,
   partial answers, redirections with tokens, logins, waits, asynchronous answers, lost
-  connections, refusals. `a_real_gsi_server_serves_every_fixture` logs in to a real
+  connections, refusals, GSI logins and delegation, requests signed at each
+  `sec.level`, updates in place (commit, abort by `kXR_truncate`, lost connections, and
+  a real server's under `RHIZOID_XROOTD_WRITABLE`). `a_real_gsi_server_serves_every_fixture` logs in to a real
   gsi-only `xrootd` when `RHIZOID_GSI_SERVER` is the URL of a directory with the fixtures on one (the
   `xrootd-gsi` job of [continuous integration](continuous-integration.md#every-week),
   through `tests/data/gsi/xrootd-6.2.1/signed.sh`); unset, it says so and passes.
