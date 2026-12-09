@@ -174,7 +174,10 @@ impl Axis {
     }
 
     /// The `nbins + 1` bin edges, as ROOT computes them (`GetBinLowEdge`,
-    /// and `GetBinUpEdge` of the last bin).
+    /// and `GetBinUpEdge` of the last bin). Uniform edges are
+    /// `min + i·width`, rounded after the product and after the sum as
+    /// ROOT's code is written; a ROOT built to fuse the two (arm64 builds
+    /// do) computes edges that may differ from these in the last bits.
     pub fn edges(&self) -> Vec<f64> {
         if self.is_variable() {
             return self.bins.clone();

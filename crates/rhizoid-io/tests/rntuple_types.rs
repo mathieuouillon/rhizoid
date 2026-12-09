@@ -9,6 +9,10 @@ use rhizoid_io::columnar::{Column, Jagged};
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, Value};
 
+mod support;
+
+use support::aclic::{BuildDir, slashes};
+
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_types.root")
 }
@@ -325,21 +329,17 @@ fn we_read_the_types_this_root_writes() {
     let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
         return;
     };
-    let build = std::env::temp_dir().join(format!("rhizoid-types-{}", std::process::id()));
-    std::fs::create_dir_all(&build).expect("build dir");
-    let path = build.join("made.root");
+    let build = BuildDir::new("ntuple-types");
+    let path = build.path().join("made.root");
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_ntuple_types.C");
     let made = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!(
-            "gSystem->SetBuildDir(\"{}\", true);",
-            build.display()
-        ))
+        .arg(build.set_build_dir())
         .arg("-e")
-        .arg(format!(".L {}+", script.display()))
+        .arg(format!(".L {}+", slashes(&script)))
         .arg("-e")
-        .arg(format!("ntuple_types(\"{}\");", path.display()))
+        .arg(format!("ntuple_types(\"{}\");", slashes(&path)))
         .output()
         .expect("run root");
     let stderr = String::from_utf8_lossy(&made.stderr);
@@ -360,8 +360,6 @@ fn we_read_the_types_this_root_writes() {
         compared += 1;
     }
     assert_eq!(compared, 20);
-    drop(made);
-    std::fs::remove_dir_all(&build).expect("remove");
 }
 
 #[test]

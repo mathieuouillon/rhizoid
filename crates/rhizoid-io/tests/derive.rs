@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::objects::{Named, Object};
 use rhizoid_io::{File, Root};
 
+mod support;
+
+use support::aclic::{BuildDir, user_classes};
+
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
@@ -176,27 +180,14 @@ fn our_user_objects_read_back() {
 /// does not warn (the checksums match).
 #[test]
 fn root_reads_our_user_objects() {
-    if std::env::var_os("RHIZOID_ROOT").is_none() {
+    let Ok(root) = std::env::var("RHIZOID_ROOT") else {
         return;
-    }
+    };
     let dir = TempDir::new("root");
     let path = dir.0.join("ours.root");
     write_ours(&path);
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = std::process::Command::new("bash")
-        .arg(repo.join("tools/root-user.sh"))
-        .arg("dump")
-        .arg(&path)
-        .current_dir(&repo)
-        .output()
-        .expect("run root");
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        assert!(
-            !(line.contains("Error in <") || line.contains("Warning in <")),
-            "ROOT complained: {line}"
-        );
-    }
+    let build = BuildDir::new("derive");
+    let text = user_classes(&root, &build, "dump", &path);
     let expected = std::fs::read_to_string(data("root_user.txt")).expect("ROOT's own reading");
     assert_eq!(
         text.lines()

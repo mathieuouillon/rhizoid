@@ -363,6 +363,18 @@ All notable changes, per release.
   could not be reached (`References::not_searched`, its file or tree not
   there or its place not allowed) is the new status `noted`, listed apart
   in the summary, not a failure.
+- **Project:** the ROOT tests pass with an arm64 ROOT. A ROOT built to
+  fuse a multiply and an add (arm64 builds: `fmadd` in
+  `TAxis::GetBinLowEdge`) computes uniform bin edges that differ in the
+  last bits from those of a build that rounds twice (x86-64 ones without
+  FMA): 2.2e-16 where the other gives 0. `tests/cross/root_dump.C` now
+  prints what an axis stores (`binning`: `fNbins`, `fXmin`, `fXmax`,
+  `fXbins`), compared exactly; edges computed by a live ROOT are compared
+  within 4 ε of the axis's largest edge, and those of the fixture exactly.
+- **Project:** test runs do not share ACLiC's build folder. Each test that
+  compiles a macro has a folder of its own, removed when it ends, and so
+  has each run of `tools/root-user.sh`. It was `/tmp/rhizoid-aclic` for
+  all, and runs from two checkouts at once broke each other's builds.
 
 ### Changed
 

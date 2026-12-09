@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::objects::{Named, Object};
 use rhizoid_io::{File, Root};
 
+mod support;
+
+use support::aclic::{BuildDir, slashes};
+
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
@@ -391,11 +395,6 @@ fn other_versions_with_their_base_are_written() {
     assert_eq!(hit.f64("fId").expect("fId"), 70.0);
 }
 
-/// A path in a C++ string: `/` for Windows' `\\`.
-fn slashes(path: &Path) -> String {
-    path.display().to_string().replace('\\', "/")
-}
-
 /// What ROOT reads, without the class's dictionary, of the `Hit` of
 /// `hit2` and of the one in `ev0`: their unique ID and their `fId`, by
 /// the layout of the class ROOT builds from the file's descriptions.
@@ -466,20 +465,16 @@ fn a_later_version_with_its_base_is_read_by_root() {
     let ours = root_reads(&root, &t.0);
     assert!(ours.contains("hit2 7 70\nev0 9 42\n"), "{ours}");
     let flat = Temp::user("roots-flat");
-    let build = std::env::temp_dir().join(format!("rhizoid-aclic-bases-{}", std::process::id()));
+    let build = BuildDir::new("base-as-members");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let run = std::process::Command::new(&root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!(
-            "gSystem->SetBuildDir(\"{}\", true);",
-            slashes(&build)
-        ))
+        .arg(build.set_build_dir())
         .args(["-e", ".L tests/cross/root_base_as_members.C+", "-e"])
         .arg(format!("base_as_members_write(\"{}\");", slashes(&flat.0)))
         .current_dir(&repo)
         .output()
         .expect("run root");
-    std::fs::remove_dir_all(&build).ok();
     assert!(
         run.status.success(),
         "{}",
@@ -891,23 +886,16 @@ fn a_base_beside_its_members_is_read_empty_by_root() {
     let read = root_reads_hits(&root, &ours.0, &["hit1", "flat"]);
     assert!(read.contains("hit1 42 1 9\nflat 50 4 5\n"), "{read}");
     let mixed = Temp::flat("root-mixed");
-    let build = std::env::temp_dir().join(format!(
-        "rhizoid-aclic-members-as-base-{}",
-        std::process::id()
-    ));
+    let build = BuildDir::new("members-as-base");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let run = std::process::Command::new(&root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!(
-            "gSystem->SetBuildDir(\"{}\", true);",
-            slashes(&build)
-        ))
+        .arg(build.set_build_dir())
         .args(["-e", ".L tests/cross/root_members_as_base.C+", "-e"])
         .arg(format!("members_as_base_write(\"{}\");", slashes(&mixed.0)))
         .current_dir(&repo)
         .output()
         .expect("run root");
-    std::fs::remove_dir_all(&build).ok();
     assert!(
         run.status.success(),
         "{}",

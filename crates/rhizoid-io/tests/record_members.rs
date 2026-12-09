@@ -19,6 +19,10 @@ use rhizoid_io::columnar::{Bitset, Owned};
 use rhizoid_io::objects::Object;
 use rhizoid_io::{ErrorKind, File, Root};
 
+mod support;
+
+use support::aclic::{BuildDir, slashes};
+
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
@@ -479,21 +483,13 @@ fn objects_and_trees_refuse_them() {
     .expect("create");
 }
 
-/// A path in a C++ string: `/` for Windows' `\\`.
-fn slashes(path: &Path) -> String {
-    path.display().to_string().replace('\\', "/")
-}
-
 /// What ROOT, with the classes' dictionary, prints of a file
 /// (`members_dump`), checking it said nothing while reading.
-fn root_dump(root: &str, build: &Path, file: &Path) -> String {
+fn root_dump(root: &str, build: &BuildDir, file: &Path) -> String {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
-        .arg(format!(
-            "gSystem->SetBuildDir(\"{}\", true);",
-            slashes(build)
-        ))
+        .arg(build.set_build_dir())
         .args(["-e", ".L tests/cross/root_record_members.C+", "-e"])
         .arg(format!("members_dump(\"{}\");", slashes(file)))
         .current_dir(&repo)
@@ -537,8 +533,7 @@ fn root_reads_our_records_as_its_own() {
     let dir = Dir::new("root");
     let path = dir.0.join("ours.root");
     write_ours(&path);
-    // ACLiC builds the macro in a folder of this test's own.
-    let build = dir.0.join("aclic");
+    let build = BuildDir::new("record-members");
     let theirs = root_dump(&root, &build, &data("root_record_members.root"));
     let ours = root_dump(&root, &build, &path);
     // ROOT's own: each class described as its dictionary has it, and

@@ -29,6 +29,14 @@ of ROOT meaningful: each night, ROOT 6.26, 6.30 and 6.34 in their own Docker ima
 6.42, write histograms, profiles, graphs, functions, trees, split trees of user classes,
 and RNTuples (from 6.34), which must read as written.
 
+Objects are compared with what ROOT prints of them (`root_dump.C`), every number exactly
+(printed to 17 digits), with one exception: the edges of uniform bins, which ROOT computes
+as `xmin + i·width`. A ROOT built to fuse that into one rounding (arm64 builds do) gives
+edges that differ in the last bits from those of one that rounds twice (x86-64 builds
+without FMA, and rhizoid's `Axis::edges`): 2.2e-16 where the other gives 0. So edges
+computed by the ROOT at hand agree within 4 ε of the axis's largest edge. What the axis
+stores (number of bins, limits, variable edges) is compared exactly.
+
 ## The corpus {#the-corpus}
 
 Fixtures are what we thought of. The corpus is what we did not: files from real
