@@ -51,6 +51,11 @@ file's length before sending, so a 416 there is no range past the end. A 501 to 
 range is not retried. Every
 part's `Content-Range` is checked, and parts may come in any order.
 
+The clients are reqwest's, built by rhizoid with its user agent, timeout and TLS. A
+client of the caller's starts from the same builder (`HttpPool::client_builder`,
+`AsyncHttpSource::client_builder`). reqwest is built with `rustls-no-provider`: it
+brings no cryptography of its own, and each client is given graviola's (below).
+
 ## XRootD
 
 The protocol is a stream of requests with a 2-byte stream id. One thread reads
@@ -58,6 +63,48 @@ responses and hands each to the request that waits for it, so one connection car
 many reads. Partial answers, redirections, waits and asynchronous answers are states
 of that demultiplexer. Parsing is in a module without I/O, which is what a fuzz target
 feeds with arbitrary bytes.
+
+### Logins
+
+A server offers its login protocols; the client tries them in its own order, whatever
+the server's: a bearer token (`ztn`, over TLS) when one was given, then `gsi`, then
+`unix`. `XrootdOptions::default()` holds no token and no proxy; the library reads the
+environment only when the caller asks (`XrootdOptions::from_env`), where XRootD's own
+client looks.
+
+`gsi` is XRootD's `XrdSecgsi`, written from its sources. It takes two round trips.
+The client asks for the server's certificate. It checks it against the grid's
+authorities (`XrootdOptions::x509_cert_dir`, with their revocation lists) and the
+host it connected to, and checks the server's signatures. It agrees on a session key
+by Diffie-Hellman, and sends the user's proxy chain, encrypted with that key. Keys
+are RSA, as XRootD's GSI takes no other. The server's Diffie-Hellman group must have
+2048 bits or more. dCache's GSI uses a fixed group of 512 bits, which protects
+nothing by itself: it is taken from 512 bits only over TLS, which then protects the
+login, since rhizoid's TLS checks the server's certificate. A login the server
+refuses is `PermissionDenied`, not retried.
+
+When the caller allows it (`XrootdOptions::delegate_proxy(true)`), a server that asks
+gets a delegated proxy: it sends a certificate request for a key of its own, and the
+client signs a new RFC 3820 proxy for it with the user's proxy, as XRootD's
+`XrdCryptosslX509SignProxyReq` does. A server that asks when it is not allowed is
+refused. GSI authenticates the login, not the data: `roots://` protects the data.
+
+### Signed requests
+
+A server configured with `sec.level` names, in its `kXR_protocol` answer, the requests
+it wants signed. Each such request is preceded, on the same stream, by a `kXR_sigver`:
+a sequence number and the SHA-256 of that number, the request and its data, encrypted
+with the GSI session key, or bare after a `unix` or token login when the server forces
+signing. The server reads the two together and wants the numbers to grow, so the
+connection signs and writes both under one lock.
+
+### Writing
+
+`XrootdSink` writes a new file, and updates one in place
+([the update protocol](updates.md#an-update-over-xrootd)): the file is opened for
+update and read and written on one handle. `finish` closes it (`WriteAt::close`,
+`kXR_close`) and reports the close's error; a sink dropped unfinished still closes its
+handle, and no one hears of an error.
 
 ## dcap
 
@@ -75,6 +122,45 @@ sends one record holding `0` (no delegation), then each control line as one line
 whole records. The door's certificate is checked by the same code as XRootD's GSI
 login (`io/x509.rs`). The pool's connection is the same as for `dcap://`: the door
 gave its challenge over the authenticated line.
+
+A vector read that the pool ends early (dCache sends its last answer where bytes were
+due) is read again one range at a time, and its error gives the pool's or door's
+words, not a timeout. A file the door does not find (dCache's code 2) is `NotFound`;
+a user the site does not map is `PermissionDenied`.
+
+## TLS
+
+Every TLS connection (`https://`, `roots://`, `gsidcap://`) is rustls with graviola's
+cryptography: Rust and formally verified assembly that rustc builds, no C. Servers
+are checked against the operating system's trusted roots (`rustls-platform-verifier`),
+or against the grid's authorities: for `roots://` when `XrootdOptions::x509_cert_dir`
+names them, and always for a `gsidcap://` door.
+
+graviola runs on x86_64 processors with adx, aes, avx, avx2, bmi1 and pclmulqdq,
+and on aarch64 ones with neon, aes, pmull and sha2. On another processor it would stop
+the program, so the processor is checked first (`io/tls.rs`), and TLS is an
+`Unsupported` error that says why and what to use instead. Connections without TLS
+(`http://`, `root://`, `dcap://`) work as before, and the XRootD client does not tell
+servers it can do TLS. On architectures other than x86_64 and aarch64, graviola is not
+built and reqwest is built without TLS: rhizoid's HTTP sources read `http://` and
+refuse `https://` before any request, saying to give a client of the caller's. A
+client without TLS given `https://` is refused the same way, not retried.
+
+## Object stores
+
+`rhizoid-object-store` reads and writes through the `object_store` crate, with its
+`*-base` features only: those without aws-lc-rs. Each store that
+`ObjectStoreSource::from_url` makes, or that a builder given `with_rhizoid()` builds,
+signs its requests with RustCrypto (SHA-256, HMAC-SHA256, RS256 for Google's service
+accounts) and sends them through `rhizoid-io`'s HTTP client, set up from the store's
+client options. An option that client cannot apply (root certificates, invalid
+certificates allowed, HTTP/2 only, among others) is an error that names it, never
+dropped. Without `with_rhizoid()`, a builder has no HTTP client and its `build` fails.
+
+Each range is one `get`, ten at a time, each carrying the `ETag` seen at open so that
+a file replaced while it is read is an error. `object_store`'s own `get_ranges` is not
+used: it merges ranges across gaps of 1 MiB, which on interleaved baskets downloads
+most of a file. `Coalesce` merges within rhizoid's bounds instead.
 
 ## Async {#async}
 

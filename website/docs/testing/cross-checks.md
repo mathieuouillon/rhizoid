@@ -11,6 +11,8 @@ sidebar_position: 5
 | objects, trees, user classes, updated files | ROOT 6.26, 6.30, 6.34, 6.42; uproot (not user classes unsplit) |
 | `TH1L`, `TH2L`, `TH3L` | ROOT from 6.32, the first with them |
 | RNTuples | ROOT from 6.34; uproot |
+| `TF1`s built from a formula or from sampled points | ROOT 6.42: `Eval`, parameters and names as built |
+| `RNTuple` attribute sets, written new and merged | ROOT 6.42, which marks them experimental |
 
 Reading means: every value, compared with what rhizoid meant to write or with what ROOT
 reads from its own file of the same content. And **no warning**: any line with `Warning
@@ -28,6 +30,10 @@ test has *this* ROOT write a file and reads it. The live ones are what makes fou
 of ROOT meaningful: each night, ROOT 6.26, 6.30 and 6.34 in their own Docker images, and
 6.42, write histograms, profiles, graphs, functions, trees, split trees of user classes,
 and RNTuples (from 6.34), which must read as written.
+
+A test that compiles a macro (ACLiC) builds it in a folder of its own, removed when the
+test ends, so that two runs at once, from two checkouts, do not break each other's
+builds.
 
 Objects are compared with what ROOT prints of them (`root_dump.C`), every number exactly
 (printed to 17 digits), with one exception: the edges of uniform bins, which ROOT computes

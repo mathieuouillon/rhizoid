@@ -45,7 +45,9 @@ lenient mode moves there and records a diagnostic, as ROOT does, and strict mode
 fails. This is what makes one misunderstood member a local problem.
 
 A member of a class whose bytes cannot be interpreted is kept whole
-(`Value::Opaque`), thanks to the same count; so is one a decoder gives up on.
+(`Value::Opaque`), thanks to the same count; so is one a decoder gives up on, and so
+is the object of a key whose class the file does not describe, read as a `Value`, with
+a diagnostic. Typed models refuse those, saying why.
 
 ### Schema evolution
 

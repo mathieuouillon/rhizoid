@@ -9,7 +9,9 @@ exhaust the program reading it.
 For any input bytes, reading with `rhizoid-io`:
 
 - never panics and never aborts;
-- uses no `unsafe` code (`#![forbid(unsafe_code)]` in every crate);
+- uses no `unsafe` code of its own (`#![forbid(unsafe_code)]` in every
+  crate); a panic inside a codec, another crate's, is returned as an error
+  (in a program built to unwind);
 - checks every length and count read from a file against `ReadLimits`
   before allocating (`ReadLimits::untrusted()` for files you do not
   trust), and fails with `LimitExceeded` rather than allocating what the
@@ -17,9 +19,18 @@ For any input bytes, reading with `rhizoid-io`:
 - verifies the checksums ROOT stores (LZ4 blocks, `RNTuple` envelopes and
   pages).
 
-These hold for every decoder, which are fuzzed every night (`fuzz/`); each
-input that ever broke one is replayed on every CI run
+The same holds for what a server sends (HTTP, XRootD, a GSI login, dcap):
+it is checked and bounded as a file is.
+
+These hold for every decoder, which are fuzzed (`fuzz/`, most targets every
+night); each input that ever broke one is replayed on every CI run
 (`crates/rhizoid-io/tests/fuzz_regressions.rs`).
+
+No crate builds C code, cryptography included: TLS is graviola's (Rust and
+formally verified assembly), GSI and the object stores' signatures
+RustCrypto's. graviola needs certain instructions of x86_64 and aarch64
+processors; on others TLS is an `Unsupported` error, checked before
+graviola is called.
 
 A crash, hang, abort, unbounded allocation or out-of-bounds read on some
 input is a security bug. So is a file written by rhizoid that another

@@ -6,18 +6,20 @@ sidebar_position: 9
 
 ## On every push
 
-About three and a half minutes.
+About twelve minutes, the Windows `check` job being the longest (runs on `main`,
+9 December 2026, with their caches).
 
 | Job | What |
 |---|---|
-| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors, all tests with uproot, compile-fail tests, API docs |
+| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and for each store of `rhizoid-object-store` alone), all tests with uproot, compile-fail tests, API docs; then the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
 | `coverage`, `coverage-badge` | line coverage and its floor |
-| `fuzz-regressions` | past findings, replayed as the fuzzer ran them; the targets compile |
-| `corpus` | about 40 MB of real files against uproot, over HTTP too |
-| `root` | ROOT 6.42, both directions; ROOT opens every fixture |
+| `fuzz-regressions` | past findings of every target, replayed as the fuzzer ran them; the targets compile |
+| `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`) |
+| `root` | ROOT 6.42, both directions; ROOT opens every fixture (`tools/root_smoke.C`), but those it cannot read without their dictionaries |
 | `msrv` | Rust 1.92 compiles it |
 | `wasm` | clippy, build and tests under Node |
-| `supply-chain` | licences and advisories of every dependency (`cargo-deny`) |
+| `other-architectures` | clippy of every remote feature on riscv64, armv7 and i686, where graviola is not built: TLS is refused there, and `http://` is read by a client without TLS |
+| `supply-chain` | licences and advisories of every dependency (`cargo-deny`); no C cryptography in any crate with every feature: the job fails if aws-lc-sys, aws-lc-fips-sys, ring or openssl-sys is a dependency, or if rustls-graviola or rsa is not (the check would then look among the wrong crates) |
 | `semver` | what breaks in the API since the last tag, listed without failing until the crates are published (`cargo-semver-checks`) |
 | `package` | every crate packages, and builds as it would be published |
 | `docs` (its own workflow) | this site builds, with broken links as errors, and is published from `main` |
@@ -28,7 +30,7 @@ About three and a half minutes.
 |---|---|
 | `ROOT 6.26`, `6.30`, `6.34` | cross-checks in ROOT's own Docker images |
 | `ROOT 6.42 (latest)` | coverage against ROOT, and the data-driven cases over the corpus |
-| `fuzz …` (18 jobs) | five minutes each, corpus kept |
+| `fuzz …` (18 jobs) | five minutes each, corpus kept; every target but `gsi_answer` |
 | `differential` | ROOT and uproot read what the fuzzer made rhizoid write |
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |

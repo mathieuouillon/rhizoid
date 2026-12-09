@@ -40,7 +40,30 @@ Nesting is limited to 256 levels; a deeper schema is refused when it is opened.
 Columns may have several *representations* (the writer changed its encoding between
 clusters), may be *deferred* (a field added after some clusters were written reads as
 zero before), and fields may be *projected* (views of other fields). The footer may
-extend the schema. All of these are read.
+extend the schema. All of these are read, and so are the files ROOT 6.42 merges from
+parts whose collections took other representations (feature flag 0, format 1.1).
+
+A page or an envelope larger than a key (ROOT's `MaxKeySize`, 1 GiB by default) is
+stored in several keys, the first naming the others at its end.
+
+## Attribute sets
+
+From format 1.0.1, an `RNTuple` may have **attribute sets**: each an `RNTuple` of its
+own, whose entries give values to ranges of the main one's entries. Its fields are
+`_rangeStart` and `_rangeLen`, then `_userData`, a record of the set's fields. Its
+anchor is a key of the directory that no key list names; the main `RNTuple`'s footer
+links to it. ROOT 6.42 marks them experimental, and its writing API a prototype.
+
+rhizoid reads them (`RNTuple::attribute_sets`), and writes them as ROOT 6.42 writes
+them: the set's header when it is made, its clusters, page list, footer and anchor by
+the main `RNTuple`'s `finish`, before that one's footer. `compact` and `copy_from`
+copy sets as they are. `merge` makes one set of each name, as `hadd` does: its entries
+in the order of the files, each `_rangeStart` moved by the entries of the files before
+its own. A set whose fields and columns are the same in every file is copied page by
+page, its `_rangeStart` pages written again; otherwise it is read and written again,
+with the fields of all, and an entry whose file's set lacks a field takes the field's
+default. Which sets are written again is known before anything is written, from the
+anchors, headers and footers of every file.
 
 ## Collections
 
@@ -82,6 +105,10 @@ of this compared places, and a review found it giving values of the wrong page.
 | truncated | a float's top bits | `Real32Trunc` |
 | quantized | integers over a range | `Real32Quant` |
 
+The last three are written too, for `float` fields that ask for them
+(`RNTupleOptions::float_precision`), as ROOT's `SetHalfPrecision`, `SetTruncated` and
+`SetQuantized` write them.
+
 ## Writing
 
 The header envelope is written first, then clusters as rows arrive: each column's
@@ -93,5 +120,10 @@ writes it. The page list, footer and anchor come at the end.
 The anchor is what makes it visible, so an interrupted writer leaves no RNTuple rather
 than a broken one.
 
+A writer dropped before `finish` writes nothing more: no anchor, so no `RNTuple`, and
+the file's `finish` fails, naming it.
+
 Continuing an RNTuple in an update writes new cluster groups and a new footer, and a
-new anchor over the same header.
+new anchor over the same header. The update keeps every key of a blob written in
+several, and the anchors of the `RNTuple`'s attribute sets; it refuses to extend an
+`RNTuple` that has attribute sets.

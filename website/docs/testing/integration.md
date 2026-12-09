@@ -4,8 +4,8 @@ sidebar_position: 4
 
 # Integration tests
 
-Each file of `crates/rhizoid-io/tests` is a program using the public API only. All of
-them, with every test:
+Each file of `crates/rhizoid-io/tests` is a program using the public API only: 63
+files, about 620 tests. By subject, with the main tests of some:
 
 ## Reading
 
@@ -77,6 +77,39 @@ so a bug in one path shows as a difference. Adding a case needs no Rust.
 
 Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 
+### Objects and classes
+
+- `classes.rs`: ROOT's own classes, which rhizoid has no model of, read as objects
+  from a file with their descriptions and from one without; schema rules; references in
+  STL collections.
+- `custom_streamers.rs`: classes whose hand-written streamers the file does not
+  describe, read by the built-in decoders and by a reader's own; with the corpus, the
+  classes of KM3NeT, RooFit, STAR, nEXO and JUNO, against what uproot reads of them.
+- `geometry.rs`: geometries (`TGeoManager`), objects that point to one another, from
+  ROOT and, with the corpus, nEXO's and EDepSim's.
+- `referenced.rs`: split objects a `TRef` refers to, whose `fBits` carries a process ID.
+- `layouts.rs`: a class described with two layouts at one version: each object read
+  with its own, and written again with it.
+- `base_members.rs`, `bases_as_members.rs`, `base_checksums.rs`: typed models find
+  members in the bases of their class; a class written with a base's members as its
+  own, or the reverse, is refused, saying why; descriptions say each base's checksum,
+  as ROOT's.
+- `loops.rs`, `member_wise.rs`, `member_wise_arrays.rs`, `object_arrays.rs`: arrays
+  of objects counted by a member, collections streamed member by member, fixed arrays
+  of them, and fixed arrays of objects in a split `TClonesArray`.
+- `any_hist.rs`: histograms of any class, read as their own cells or wider ones, and
+  written back as that class.
+
+### Trees
+
+- `other_files.rs`: a branch that keeps its baskets in another file, read next to the
+  tree's file or from where `ReadOptions::other_files` allows, and refused elsewhere.
+- `switched_off.rs`, `unread.rs`: branches that hold none of their tree's entries;
+  branches ROOT writes that rhizoid once could not read.
+- `chain.rs`, `reading.rs`, `tolerant.rs`, `bounds.rs`: chains of files; patterns,
+  messages and paths; rows read from files that differ from them; what a crafted file
+  costs to open.
+
 ## Writing
 
 ### `objects.rs`, `round_trip.rs`
@@ -113,6 +146,18 @@ refused; `std::atomic`, `std::bitset` and `std::unique_ptr` fields from rows and
 columns. ROOT reads them with its checks on, through `RNTupleReader` and
 `RNTupleInspector`, without a warning; the atomics, bitsets and pointers through their
 C++ types, as it reads its own (`root_ntuple_std.C`).
+
+### `writing.rs`, `writing_split.rs`, `columns.rs`, `nested.rs`, `tree_strings.rs`
+
+Columns, rows, paths and existing trees; collections of classes, maps, pairs and sets as
+ROOT splits them; columns typed at run time; nested arrays; collections of strings.
+ROOT reads each.
+
+### `ntuple_records.rs`, `ntuple_nested.rs`, `ntuple_variants.rs`
+
+`RNTuple` fields of user classes, of nested collections, optional values and maps, and
+of enums as `std::variant`s: read back as written, and shown by ROOT with the same
+values.
 
 ### `split.rs`
 
@@ -200,7 +245,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 
 | Crate | Tests |
 |---|---|
-| `rhizoid-cli` | 8: each command's output and exit code, directories inside themselves |
+| `rhizoid-cli` | 15: each command's output and exit code, directories inside themselves |
 | `rhizoid-object-store` | 6: a local store reads like a local file; async like sync; a replaced object is refused; files are uploaded whole, from sync and async code; a builder without `with_rhizoid` has no client. In the crate, 31: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; errors classed for retries as `object_store` classes them; URLs and their errors |
 
 ## Fixtures
@@ -233,6 +278,18 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_record_members.root` | ROOT, `root_record_members.C` (ACLiC) | an RNTuple of classes with `std::atomic`, `std::bitset` and `std::unique_ptr` members (of a number, a class, a `TObject`, a vector), with vectors, arrays, pairs, tuples and pointers of these and of `std::variant`, and the descriptions of two with `std::optional`s: rhizoid's descriptions of them are compared with ROOT's, element by element. `root_record_checksums.C` prints the checksums and elements the unit tests compare with, of maps and sets of these too |
 | `root_base_checksums.root` | ROOT, `root_base_checksums.C` (ACLiC) | classes with a user base two deep and a `TObject` base: rhizoid's descriptions are compared with ROOT's element by element, the bases' checksums included |
 | `root_cycles.root` | ROOT, `root_cycles.C` | two cycles of a tree, on the same baskets |
+| `root_custom_streamers.root`, `root_empty.root` | ROOT, `root_custom_streamers.C`, `root_empty.C` | classes whose hand-written streamers the file does not describe |
+| `root_in_memory.root` | ROOT, `root_in_memory.C` | a tree filled in memory, then saved: every basket in the tree object |
+| `root_switched_off.root` | ROOT, `root_switched_off.C` | a tree copied with branches switched off |
+| `root_short_branch*.root` | ROOT, `root_short_branch.C` | a branch with fewer entries than its tree |
+| `paths/trees/root_paths.root` | ROOT, `root_paths.C` | a branch whose baskets are in a file of a sibling directory, named with `..` |
+| `root_references.root`, `root_tree_references.root`, `root_stl_references.root`, `root_referenced.root` | ROOT, macros of the same names | `TRef`s and `TRefArray`s in keys, trees and STL collections; a tree's table of references; referenced split objects |
+| `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees |
+| `root_member_wise_arrays.root`, `root_object_arrays.root` | ROOT, macros of the same names | fixed arrays of member-wise collections; fixed arrays of objects in a split `TClonesArray` |
+| `root_function_kinds.root` | ROOT, `root_function_kinds.C` | a `TF1` of each kind rhizoid builds: shortcuts, linear parts, sampled points, `CONV` |
+| `root_rules.root` | ROOT, `root_rules.C` | a schema rule embedded in the class descriptions |
+| `root_ntuple_attributes*.root` | ROOT, `root_ntuple_attributes*.C` | `RNTuple` attribute sets, of the same fields and of others, merged |
+| `root_ntuple_chunked.root`, `root_ntuple_extended*.root`, `root_ntuple_flagged.root` | ROOT, macros of the same names | `RNTuple` pages and headers in several keys; a schema extended; feature flag 0 |
 | `uproot_*.root` | uproot | histograms, trees, RNTuples |
 
 The macros are in `tests/cross`, so each can be made again with another ROOT.

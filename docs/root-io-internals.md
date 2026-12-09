@@ -15,9 +15,11 @@ run on ROOT 6.42.00 with 0 failures, and the full log is in
 [`format/tests/EXPECTED_OUTPUT_6.42.txt`](../format/tests/EXPECTED_OUTPUT_6.42.txt). Behaviour seen only in
 those runs is labelled **observed (6.42)**.
 
-## Corrections to the brief
+## Common claims, corrected
 
-| Claim in the brief | What the sources and tests show |
+Claims often made about ROOT's I/O, and what the sources and the tests show.
+
+| Claim | What the sources and tests show |
 |---|---|
 | "RNTuple binary specification v1.0.x" | ROOT 6.42.00 writes format **1.1.0.2**: anchor version and `RNTuple.hxx` `kVersion*`, plus Part 1 §2.6. The 1.0.x series covers 6.34–6.40. |
 | "approx. zipped page size", "approx. uncompressed cluster size" options | No such options exist. `RNTupleWriteOptions` has `ApproxZippedClusterSize`, `MaxUnzippedClusterSize`, `InitialUnzippedPageSize`, `MaxUnzippedPageSize` and `PageBufferBudget` (§2.2). |
@@ -430,7 +432,7 @@ Native C++ rewrites without Python:
 
 ## 6. Diagnostic scripts
 
-The diagnostics requested for this part are the tests themselves:
+The diagnostics are the tests themselves:
 
 | Request | Where |
 |---|---|

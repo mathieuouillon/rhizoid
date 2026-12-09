@@ -30,26 +30,27 @@ flowchart TB
 
 | Layer | What it checks | How many | Runs |
 |---|---|---|---|
-| [Unit tests](unit.md) | one module at a time | about 240 | every push, 3 systems |
-| [Property tests](unit.md#property-tests) | laws, on random input | 10 groups | every push |
-| [Integration tests](integration.md) | the public API, end to end | about 330, in 46 files | every push |
-| Documentation examples | each Rust example of this site, the READMEs and the API docs | about 150 | every push |
-| Compile-fail tests | mistakes the compiler must refuse | 17 | every push |
+| [Unit tests](unit.md) | one module at a time | about 550 | every push, 3 systems |
+| [Property tests](unit.md#property-tests) | laws, on random input | 11 groups | every push |
+| [Integration tests](integration.md) | the public API, end to end | about 640, in 65 files | every push |
+| Documentation examples | each Rust example of this site, the READMEs and the API docs | about 190 | every push |
+| Compile-fail tests | mistakes the compiler must refuse | 18 | every push |
 | [Data-driven cases](integration.md#cases) | a table of files and answers, through every source | 4 tables | every push |
 | [Cross-checks with ROOT](cross-checks.md) | both directions, every value | 4 ROOT versions | every push (one), every night (four) |
 | [Cross-checks with uproot](cross-checks.md) | both directions | | every push |
-| [Corpus](cross-checks.md#the-corpus) | thousands of branches of real files | 58 files | every push |
-| [Fuzzing](fuzzing.md) | no input breaks a decoder | 18 targets | every night |
+| [Corpus](cross-checks.md#the-corpus) | thousands of branches of real files | 58 files | every push; every file of scikit-hep-testdata every night |
+| [Fuzzing](fuzzing.md) | no input breaks a decoder | 19 targets | every night (18), every push (findings) |
 | [Crash harness](crash.md) | every crash of an update | every subset of writes | every push |
-| [Mutation testing](mutation-and-coverage.md) | that a test notices a change | changed lines | every pull request |
+| [Mutation testing](mutation-and-coverage.md) | that a test notices a change | lines changed since the last release | every night |
 | [Coverage](mutation-and-coverage.md#coverage) | that lines run | floor of 88 % | every push |
-| WASM | the same values as native, and its depth limit | 5 tests, under Node | every push |
+| WASM | the same values as native, and its depth limit | 4 tests, under Node | every push |
+| [Real servers](continuous-integration.md#every-week) | dCache's dcap, GSI dcap and xrootd doors; XRootD's GSI | 2 jobs | every week |
 | [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 15 operations | every night |
 
 ## Principles
 
 **A change is done when ROOT and uproot agree with it.** A round trip through one's own
-code proves very little: the same misunderstanding writes and reads.
+code cannot show a misunderstanding: the same one writes and reads.
 
 **A bug becomes a file.** Every input that ever broke something is kept and replayed.
 
