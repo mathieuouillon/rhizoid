@@ -58,7 +58,8 @@ important to know what it leaves out:
 - **It does not run C++.** There is no interpreter and no dictionary. Classes
   whose bytes only their C++ streamer understands read with a
   [decoder](guides/dynamic-objects.md#classes-with-hand-written-streamers):
-  built in for ROOT's common ones and KM3NeT's, one you register for yours,
+  built in for ROOT's common ones and some experiments' (KM3NeT, STAR,
+  nEXO, JUNO), one you register for yours,
   else as [opaque members](guides/dynamic-objects.md#opaque-members).
 - **It does not evaluate `TF1` formulas.** They read and write as data; ROOT
   compiles a formula written by rhizoid when it reads it.

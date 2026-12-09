@@ -47,7 +47,7 @@ on every push and every night, against what ROOT and uproot read and write.
 | | |
 |---|---|
 | **Objects** | Any object reads through the class descriptions stored in the file. Histograms (TH1/TH2/TH3 of every cell type), profiles, graphs, `TF1`, `TNamed` and `TObjString` read and write as data models, like uproot's. |
-| **Hand-written streamers** | Classes whose streamers the file's descriptions do not cover read through decoders: built in for ROOT's common ones (`TCanvas`, `TTime`, …), RooFit's and KM3NeT's; your own through `Decoders`. |
+| **Hand-written streamers** | Classes whose streamers the file's descriptions do not cover read through decoders: built in for ROOT's common ones (`TCanvas`, `TTime`, …), RooFit's, KM3NeT's, STAR's events and tables (ROOT 5's `TTable`), nEXO's and JUNO's `SmartRef`; your own through `Decoders`. |
 | **Shared objects** | An object pointed to more than once reads once, the other pointers as references to it, which an index follows. Geometries read, and write back as ROOT wrote them. |
 | **Trees** | Branches read typed or untyped, flat or split (`std::vector`, `TClonesArray`s, maps, whole objects), with branch projection, entry selection and parallel batches; written flat and split. |
 | **`RNTuple`** | Every column type and encoding of format 1.0, read typed or untyped, and written from typed rows. |

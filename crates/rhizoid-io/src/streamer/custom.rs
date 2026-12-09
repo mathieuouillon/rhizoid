@@ -2,6 +2,7 @@
 //! class descriptions do not say: [`Decoders`], and the [`ObjectReader`]
 //! they read with.
 
+use core::any::Any;
 use core::fmt;
 use core::ops::{Bound, RangeBounds};
 use std::collections::HashMap;
@@ -79,6 +80,11 @@ pub(crate) type ReadFn =
 #[derive(Clone, Default)]
 pub struct Decoders {
     by_class: HashMap<String, Vec<Entry>>,
+    /// Decoders of the classes whose names start so (`St_`, STAR's
+    /// tables), which the file does not describe, and no decoder of their
+    /// own name reads: registered only by the built-in decoders
+    /// (`known.rs`); the first that matches reads.
+    by_prefix: Vec<(String, Vec<Entry>)>,
 }
 
 #[derive(Clone)]
@@ -100,11 +106,19 @@ impl Entry {
 
 impl fmt::Debug for Decoders {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut classes: Vec<&str> = self.classes().collect();
+        let mut classes: Vec<&str> = self.by_class.keys().map(String::as_str).collect();
         classes.sort_unstable();
-        f.debug_struct("Decoders")
-            .field("classes", &classes)
-            .finish()
+        let prefixes: Vec<String> = self
+            .by_prefix
+            .iter()
+            .map(|(p, _)| format!("{p}*"))
+            .collect();
+        let mut d = f.debug_struct("Decoders");
+        d.field("classes", &classes);
+        if !prefixes.is_empty() {
+            d.field("prefixes", &prefixes);
+        }
+        d.finish()
     }
 }
 
@@ -163,6 +177,33 @@ impl Decoders {
         self
     }
 
+    /// Decodes the objects of the classes whose names start with
+    /// `prefix`, at `versions`, with `read`: those the file does not
+    /// describe and no decoder of their own name reads. A prefix
+    /// registered first comes first.
+    #[must_use]
+    pub(super) fn register_prefix_versions(
+        mut self,
+        prefix: &str,
+        versions: impl RangeBounds<i16>,
+        read: impl Fn(&mut ObjectReader<'_>) -> Result<Value>
+        + Send
+        + Sync
+        + RefUnwindSafe
+        + UnwindSafe
+        + 'static,
+    ) -> Self {
+        let entry = Entry {
+            versions: (
+                versions.start_bound().cloned(),
+                versions.end_bound().cloned(),
+            ),
+            read: Arc::new(read),
+        };
+        self.by_prefix.push((prefix.to_owned(), vec![entry]));
+        self
+    }
+
     /// Adds the decoders of `other`, which come first.
     #[must_use]
     pub fn merge(mut self, other: Self) -> Self {
@@ -171,33 +212,50 @@ impl Decoders {
             entries.append(mine);
             *mine = entries;
         }
+        let mut prefixes = other.by_prefix;
+        prefixes.append(&mut self.by_prefix);
+        self.by_prefix = prefixes;
         self
     }
 
-    /// Whether a decoder of `class` is registered, at some version.
+    /// Whether a decoder is registered under the name `class`, at some
+    /// version. The built-in decoders also read the `St_<struct>` classes
+    /// a file does not describe, by their prefix (see
+    /// [`builtin`](Self::builtin)): `contains` does not count those.
     pub fn contains(&self, class: &str) -> bool {
         self.by_class.contains_key(class)
     }
 
-    /// The classes decoders are registered for.
+    /// The classes decoders are registered for, by name: not the
+    /// `St_<struct>` classes the built-in decoders read by their prefix.
     pub fn classes(&self) -> impl Iterator<Item = &str> {
         self.by_class.keys().map(String::as_str)
     }
 
     /// The decoders built in: those of ROOT's classes the file does not
     /// describe as they are written, and of experiments' classes whose
-    /// layouts their own readers document. Every file is read with them.
+    /// layouts their own sources or readers document; and of STAR's
+    /// tables, ROOT 5's `TTable`s, by their names (`St_<struct>`) where the
+    /// file does not describe them. Every file is read with them.
     pub fn builtin() -> &'static Self {
         static SET: OnceLock<Decoders> = OnceLock::new();
         SET.get_or_init(super::known::decoders)
     }
 
-    /// The decoders of `class`, the first first.
-    pub(crate) fn entries(&self, class: &str) -> &[Entry] {
-        if self.by_class.is_empty() {
+    /// The decoders of `class`, the first first: of its name, else, if
+    /// the file does not describe it (`described`), of the first prefix
+    /// its name starts with.
+    pub(crate) fn entries(&self, class: &str, described: bool) -> &[Entry] {
+        if let Some(entries) = self.by_class.get(class) {
+            return entries;
+        }
+        if described {
             return &[];
         }
-        self.by_class.get(class).map_or(&[], Vec::as_slice)
+        self.by_prefix
+            .iter()
+            .find(|(prefix, _)| class.starts_with(prefix.as_str()))
+            .map_or(&[], |(_, entries)| entries.as_slice())
     }
 }
 
@@ -250,6 +308,10 @@ pub(crate) trait Nested {
     fn value(&mut self, r: &mut RBuffer<'_>, type_name: &str) -> Result<Value>;
     fn finish(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, class: &str) -> Result<()>;
     fn note(&mut self, r: &RBuffer<'_>, message: String);
+    fn pid_offset(&self) -> u16;
+    fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()>;
+    fn keep(&mut self, id: u32, what: Arc<dyn Any + Send + Sync>);
+    fn kept(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>>;
 }
 
 macro_rules! reads {
@@ -441,10 +503,40 @@ impl ObjectReader<'_> {
         Ok(Value::Array(super::read_array(&mut self.r, s, n)?))
     }
 
+    /// The `fPidOffset` of the key the object is read from
+    /// (`TBuffer::GetPidOffset`), 0 where there is none. A streamer that
+    /// reads a process-ID index adds it, as `TRef::Streamer` does.
+    pub fn pid_offset(&self) -> u16 {
+        self.d.pid_offset()
+    }
+
     /// Notes an irregularity, which [`File::diagnostics`](crate::File::diagnostics)
     /// reports.
     pub fn diagnostic(&mut self, message: impl Into<String>) {
         self.d.note(&self.r, message.into());
+    }
+
+    /// Counts `bytes` of values about to be made against the read's
+    /// budget, before they are: many small objects from few bytes.
+    ///
+    /// # Errors
+    ///
+    /// `LimitExceeded` past the budget.
+    pub(crate) fn spend(&mut self, bytes: usize) -> Result<()> {
+        self.d.spend(&self.r, bytes)
+    }
+
+    /// Keeps `what` a decoder learned from the object of id `id` (read
+    /// behind a pointer), for objects read after it in the same key (or
+    /// tree entry) that refer to it: STAR's tables share the descriptor of
+    /// their rows so.
+    pub(crate) fn keep(&mut self, id: u32, what: Arc<dyn Any + Send + Sync>) {
+        self.d.keep(id, what);
+    }
+
+    /// What was kept of the object of id `id`, if anything.
+    pub(crate) fn kept(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.d.kept(id)
     }
 }
 
@@ -893,6 +985,710 @@ mod tests {
             .map(|m| f.get(m).and_then(Value::as_i64));
         assert_eq!(got, [1, 2, 3, 4, 5].map(Some));
         assert_eq!(f.get("rates"), Some(&Value::Array(Scalars::U8(rates))));
+    }
+
+    /// nEXO's and JUNO's `SmartRef`: no version, a `TObject`, the process
+    /// ID's index (offset by the key's), the entry. STAR's `StIOEvent`: a
+    /// version without a byte count, a `TObject`, the object it holds
+    /// behind a pointer.
+    #[test]
+    fn experiments_references_and_events() {
+        let set = none();
+        let tobject = [0, 1, 0, 0, 0, 6, 3, 0, 0, 0];
+        let smart_ref = be(&[&tobject, &[0, 1], &7_i64.to_be_bytes()]);
+        for class in ["nEXO::SmartRef", "JM::SmartRef"] {
+            let r = builtin_read(&set, &smart_ref, class);
+            assert_eq!((r.class(), r.version()), (class, 2));
+            let got = ["fUniqueID", "fPID", "m_entry"].map(|m| r.get(m).and_then(Value::as_i64));
+            assert_eq!(got, [Some(6), Some(1), Some(7)]);
+        }
+        // Referenced (kIsReferenced): the `TObject`'s own index, then the
+        // reference's; both offset by the key's, wrapping as `UShort_t`.
+        let referenced = be(&[
+            &[0, 1, 0, 0, 0, 6, 3, 0, 0, 0x10, 0, 5],
+            &[0xff, 0xff],
+            &7_i64.to_be_bytes(),
+        ]);
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).pid_offset(3);
+        let mut bytes = RBuffer::new(&referenced, 0);
+        let r = d.object(&mut bytes, "nEXO::SmartRef").expect("a SmartRef");
+        assert_eq!(bytes.remaining(), 0);
+        let own: Vec<_> = r
+            .members()
+            .map(|(n, v)| (n.to_owned(), v.clone()))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                ("fPID".to_owned(), Value::U16(2)),
+                ("m_entry".to_owned(), Value::I64(7))
+            ]
+        );
+        let base = &r.bases()[0];
+        assert_eq!(base.get("fPID"), Some(&Value::U16(8)));
+        // Short by a byte: an error of the class, not a panic.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &smart_ref[..19],
+            "nEXO::SmartRef",
+        );
+        let e = v.expect_err("short");
+        assert_eq!(
+            e.to_string(),
+            "unexpected end of buffer (needed 8, had 7) (in class nEXO::SmartRef)"
+        );
+
+        let event = be(&[&[0, 1], &tobject, &[0, 0, 0, 0]]);
+        let e = builtin_read(&set, &event, "StIOEvent");
+        assert_eq!((e.class(), e.version()), ("StIOEvent", 1));
+        assert_eq!(e.get("fUniqueID").and_then(Value::as_i64), Some(6));
+        assert_eq!(e.get("fObj"), Some(&Value::Null));
+        // Cut inside the pointer: an error of the class.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &be(&[&[0, 1], &tobject, &[0, 0]]),
+            "StIOEvent",
+        );
+        assert_eq!(
+            v.expect_err("short").to_string(),
+            "unexpected end of buffer (needed 4, had 2) (in class StIOEvent)"
+        );
+        // Of a version STAR did not write: declined, not misread.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &be(&[&[0, 2], &tobject, &[0, 0, 0, 0]]),
+            "StIOEvent",
+        );
+        assert_eq!(
+            v.expect_err("version 2").to_string(),
+            "no description of class StIOEvent version 2 (in class StIOEvent)"
+        );
+    }
+
+    // ---- STAR's trees and ROOT 5's tables ----------------------------------
+
+    /// `TDataSet` as STAR's files describe it: a `TNamed`, `fParent`,
+    /// `fList`.
+    fn star_set() -> StreamerSet {
+        StreamerSet::new(vec![StreamerInfo::new_class(
+            9,
+            "TDataSet",
+            1,
+            vec![
+                StreamerElement::new_base("TNamed", 1, ""),
+                StreamerElement::new_pointer("fParent", "TDataSet", true),
+                StreamerElement::new_pointer("fList", "TSeqCollection", true),
+            ],
+            |_, _| None,
+        )])
+    }
+
+    fn tstring(s: &str) -> Vec<u8> {
+        let mut out = vec![u8::try_from(s.len()).expect("short")];
+        out.extend_from_slice(s.as_bytes());
+        out
+    }
+
+    /// A `TDataSet` named `name`, of no parent and no list.
+    fn data_set(name: &str) -> Vec<u8> {
+        let tobject = [0, 1, 0, 0, 0, 0, 3, 0, 0, 0];
+        let named = framed(1, &be(&[&tobject, &tstring(name), &tstring("")]));
+        framed(1, &be(&[&named, &[0; 8]]))
+    }
+
+    /// A row of a `TTableDescriptor`: a column.
+    fn column(name: &str, kind: i32, dims: &[u32], at: u32, size: u32, type_size: u32) -> Vec<u8> {
+        let mut out = name.as_bytes().to_vec();
+        out.resize(32, 0);
+        for i in 0..3 {
+            out.extend_from_slice(&dims.get(i).copied().unwrap_or(0).to_be_bytes());
+        }
+        let n = u32::try_from(dims.len()).expect("few");
+        for v in [at, size, type_size, n] {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        out.extend_from_slice(&kind.to_be_bytes());
+        out
+    }
+
+    /// What `TTable::StreamerTable` writes, then the rows.
+    fn table_body(name: &str, n: i64, row_bytes: i64, rows: &[u8]) -> Vec<u8> {
+        let allocated = i32::try_from(n + 1).expect("few");
+        be(&[
+            &data_set(name),
+            &allocated.to_be_bytes(),
+            &n.to_be_bytes(),
+            &row_bytes.to_be_bytes(),
+            rows,
+        ])
+    }
+
+    /// `hit_st`: `int id; float x[3]; unsigned short flag; long n; long
+    /// l[2];` of a 32-bit machine (`long` of 4 bytes, 32 in all).
+    fn hit_columns() -> Vec<u8> {
+        be(&[
+            &column("id", 2, &[], 0, 4, 4),
+            &column("x", 1, &[3], 4, 12, 4),
+            &column("flag", 8, &[], 16, 2, 2),
+            &column("n", 3, &[], 20, 4, 4),
+            &column("l", 3, &[2], 24, 8, 4),
+        ])
+    }
+
+    /// The descriptor behind a pointer (a new class tag), of `columns`
+    /// (`n` of them) with rows of `row_bytes`.
+    fn descriptor(n: i64, row_bytes: i64, columns: &[u8]) -> Vec<u8> {
+        counted(&be(&[
+            &0xFFFF_FFFF_u32.to_be_bytes(),
+            b"TTableDescriptor\0",
+            &[0, 4],
+            &table_body("hit_st", n, row_bytes, columns),
+        ]))
+    }
+
+    /// Two rows of `hit_st`: 40 bytes each, `long`s of 8 bytes.
+    fn hit_rows() -> Vec<u8> {
+        let mut rows = Vec::new();
+        for i in 1..=2_i32 {
+            rows.extend_from_slice(&i.to_be_bytes());
+            for x in [0.5_f32, 1.5, 2.5] {
+                rows.extend_from_slice(&x.to_be_bytes());
+            }
+            for l in [-7_i64, 8, 9] {
+                rows.extend_from_slice(&l.to_be_bytes());
+            }
+        }
+        rows
+    }
+
+    fn hits(desc: &[u8], rows: &[u8]) -> Vec<u8> {
+        be(&[&[0, 4], desc, &table_body("hits", 2, 32, rows)])
+    }
+
+    /// STAR's tables, as `TTable::Streamer` writes them: `TTable`'s
+    /// version, the descriptor behind a pointer, the `TDataSet`, the
+    /// counts, the rows by the descriptor's columns. A second table of the
+    /// class refers to the first's descriptor.
+    #[test]
+    fn star_tables_are_read_by_their_descriptors() {
+        let set = star_set();
+        let bytes = hits(&descriptor(5, 64, &hit_columns()), &hit_rows());
+        let (v, left, diagnostics) =
+            read(&Decoders::new(), &set, OnMismatch::Fail, &bytes, "St_hit");
+        assert_eq!((left, diagnostics), (0, 1));
+        let table = match v {
+            Ok(Value::Object(o)) => o,
+            other => unreachable!("{other:?}"),
+        };
+        assert_eq!((table.class(), table.version()), ("St_hit", 4));
+        assert_eq!(table.get("fName").and_then(Value::as_str), Some("hits"));
+        let counts = ["fN", "fMaxIndex", "fSize"].map(|m| table.get(m).and_then(Value::as_i64));
+        assert_eq!(counts, [Some(3), Some(2), Some(32)]);
+        let rows = table.get("fTable").and_then(Value::as_list).expect("rows");
+        assert_eq!(rows.len(), 2);
+        let row = rows[1].as_object().expect("a row");
+        assert_eq!(row.class(), "hit_st");
+        let names: Vec<&str> = row.members().map(|(n, _)| n).collect();
+        assert_eq!(names, ["id", "x", "n", "l"]);
+        assert_eq!(row.get("id"), Some(&Value::I32(2)));
+        assert_eq!(
+            row.get("x"),
+            Some(&Value::Array(Scalars::F32(vec![0.5, 1.5, 2.5])))
+        );
+        assert_eq!(row.get("n"), Some(&Value::I64(-7)));
+        assert_eq!(row.get("l"), Some(&Value::Array(Scalars::I64(vec![8, 9]))));
+        let desc = table
+            .get("descriptor")
+            .and_then(Value::as_object)
+            .expect("descriptor");
+        assert_eq!(desc.class(), "TTableDescriptor");
+        let columns = desc
+            .get("fTable")
+            .and_then(Value::as_list)
+            .expect("columns");
+        assert_eq!(columns.len(), 5);
+        let x_column = columns[1].as_object().expect("a column");
+        assert_eq!(
+            x_column.get("fIndexArray"),
+            Some(&Value::Array(Scalars::U32(vec![3, 0, 0])))
+        );
+
+        // Two tables of one class behind pointers: the second refers to
+        // the class (at 6) and to the first's descriptor (at 19).
+        let first = counted(&be(&[&0xFFFF_FFFF_u32.to_be_bytes(), b"St_hit\0", &bytes]));
+        let second = counted(&be(&[
+            &0x8000_0006_u32.to_be_bytes(),
+            &[0, 4],
+            &19_u32.to_be_bytes(),
+            &table_body("more", 2, 32, &hit_rows()),
+        ]));
+        let pair = Decoders::new().register("Pair", |r| {
+            Ok(Value::List(vec![r.read_pointer()?, r.read_pointer()?]))
+        });
+        let (v, left, diagnostics) = read(
+            &pair,
+            &set,
+            OnMismatch::Fail,
+            &be(&[&first, &second]),
+            "Pair",
+        );
+        assert_eq!((left, diagnostics), (0, 2));
+        let v = v.expect("two tables");
+        let tables = v.as_list().expect("a pair");
+        let (one, two) = (
+            tables[0].as_object().expect("a table"),
+            tables[1].as_object().expect("a table"),
+        );
+        let id = one
+            .get("descriptor")
+            .and_then(Value::as_object)
+            .and_then(DynObject::id)
+            .expect("an id");
+        let to = two
+            .get("descriptor")
+            .and_then(Value::as_object_ref)
+            .expect("a ref");
+        assert_eq!((to.id(), to.class()), (id, "TTableDescriptor"));
+        assert_eq!(two.get("fName").and_then(Value::as_str), Some("more"));
+        assert_eq!(two.get("fTable"), one.get("fTable"));
+    }
+
+    /// A damaged table is an error saying what is wrong, never a panic.
+    #[test]
+    fn damaged_star_tables_are_errors() {
+        let set = star_set();
+        let message = |bytes: &[u8]| {
+            let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, bytes, "St_hit");
+            v.expect_err("damaged").to_string()
+        };
+        let desc = descriptor(5, 64, &hit_columns());
+        let rows = hit_rows();
+        // Each cut short.
+        let whole = hits(&desc, &rows);
+        for cut in 1..whole.len() {
+            let (v, ..) = read(
+                &Decoders::new(),
+                &set,
+                OnMismatch::Fail,
+                &whole[..cut],
+                "St_hit",
+            );
+            assert!(v.is_err(), "cut at {cut}");
+        }
+        assert_eq!(
+            message(&hits(&desc, &rows[..79])),
+            "the table says 2 rows of hit_st, of at least 40 bytes each, but 79 bytes are left \
+             (in class St_hit)"
+        );
+        // A count past `usize` on a 32-bit machine.
+        #[cfg(target_pointer_width = "64")]
+        let huge = be(&[
+            &[0, 4],
+            &desc,
+            &data_set("hits"),
+            &[0, 0, 0, 1],
+            &i64::MAX.to_be_bytes(),
+            &32_i64.to_be_bytes(),
+        ]);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            message(&huge),
+            "the table says 9223372036854775807 rows of hit_st, of at least 40 bytes each, but \
+             0 bytes are left (in class St_hit)"
+        );
+        let uneven = descriptor(1, 64, &column("x", 1, &[3], 0, 13, 4));
+        assert_eq!(
+            message(&hits(&uneven, &rows)),
+            "column x of hit_st: 13 bytes are not a whole number of values of 4 bytes \
+             (in class St_hit)"
+        );
+        // No descriptor.
+        assert_eq!(
+            message(&hits(&[0; 4], &rows)),
+            "the descriptor of the rows is a null pointer, not a TTableDescriptor \
+             (in class St_hit)"
+        );
+        // A descriptor of rows of another layout: kept as its bytes, said
+        // why.
+        let other = hits(&descriptor(5, 40, &hit_columns()), &rows);
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail);
+        let e = d
+            .whole(&mut RBuffer::new(&other, 0), "St_hit")
+            .expect_err("kept");
+        assert_eq!(
+            e.to_string(),
+            "the descriptor of the rows, of class TTableDescriptor, could not be read (the \
+             file's diagnostics say why) (in class St_hit)"
+        );
+        let said: Vec<String> = d
+            .into_diagnostics()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].ends_with(
+                "kept an object of class TTableDescriptor undecoded: a TTableDescriptor of rows \
+                 of 40 bytes, where tableDescriptor_st has 64 (ROOT built with NORESTRICTIONS \
+                 writes its names and sizes otherwise) (in class TTableDescriptor)"
+            ),
+            "{said:?}"
+        );
+        // Of columns that write nothing.
+        let unwritten = descriptor(1, 64, &column("flag", 8, &[], 0, 2, 2));
+        assert_eq!(
+            message(&hits(&unwritten, &rows)),
+            "the 2 rows of hit_st have no column TTable::Streamer writes (it writes no \
+             unsigned short), so they cannot be told apart (in class St_hit)"
+        );
+        // Of a version older than 3: declined, not misread.
+        let mut old = hits(&desc, &rows);
+        old[1] = 2;
+        assert_eq!(
+            message(&old),
+            "no description of class St_hit version 2 (in class St_hit)"
+        );
+        old[1] = 5;
+        assert_eq!(
+            message(&old),
+            "no description of class St_hit version 5 (in class St_hit)"
+        );
+    }
+
+    /// A descriptor that is another object, or refers to one, is an error.
+    #[test]
+    fn star_table_descriptors_of_other_objects() {
+        let set = star_set();
+        let rows = hit_rows();
+        let message = |bytes: &[u8]| {
+            let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, bytes, "St_hit");
+            v.expect_err("damaged").to_string()
+        };
+        assert_eq!(
+            message(&hits(&tagged_named(), &rows)),
+            "the descriptor of the rows is an object of TNamed, not a TTableDescriptor \
+             (in class St_hit)"
+        );
+        let pair = Decoders::new().register("Pair", |r| {
+            Ok(Value::List(vec![r.read_pointer()?, r.read_pointer()?]))
+        });
+        let table = counted(&be(&[
+            &0xFFFF_FFFF_u32.to_be_bytes(),
+            b"St_hit\0",
+            &[0, 4],
+            &2_u32.to_be_bytes(),
+            &table_body("hits", 2, 32, &rows),
+        ]));
+        let (v, ..) = read(
+            &pair,
+            &set,
+            OnMismatch::Fail,
+            &be(&[&tagged_named(), &table]),
+            "Pair",
+        );
+        assert_eq!(
+            v.expect_err("not a descriptor").to_string(),
+            "the descriptor of the rows refers to an object of TNamed, not to a table \
+             descriptor read before (in class St_hit)"
+        );
+        // An array whose bytes are no whole number of values.
+        let odd = descriptor(1, 64, &column("x", 1, &[3], 0, 12, 0));
+        assert_eq!(
+            message(&hits(&odd, &rows)),
+            "column x of hit_st: 12 bytes are not a whole number of values of 0 bytes \
+             (in class St_hit)"
+        );
+    }
+
+    /// Reads `bytes` as an `St_hit` table, with the diagnostics.
+    fn read_hits(set: &StreamerSet, bytes: &[u8]) -> (Box<DynObject>, Vec<String>) {
+        let mut d = Decoder::new(set, builtin(), OnMismatch::Fail);
+        let mut r = RBuffer::new(bytes, 0);
+        let v = d.whole(&mut r, "St_hit");
+        assert_eq!(r.remaining(), 0);
+        let said = d
+            .into_diagnostics()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        match v {
+            Ok(Value::Object(o)) => (o, said),
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    /// At version 3 the descriptor is the object itself, not behind a
+    /// pointer. Columns of every type `TTable::Streamer` writes: arrays of
+    /// no values read nothing; `unsigned short` is not written, said so.
+    #[test]
+    fn star_tables_of_each_column_type() {
+        let set = star_set();
+        let inline = be(&[
+            &[0, 3],
+            &[0, 3],
+            &table_body("hit_st", 5, 64, &hit_columns()),
+            &table_body("hits", 2, 32, &hit_rows()),
+        ]);
+        let (t, said) = read_hits(&set, &inline);
+        assert_eq!(t.version(), 3);
+        assert_eq!(
+            said,
+            [
+                "column flag of hit_st is of unsigned short (kUShort), which TTable::Streamer \
+              does not write: its rows leave it out"
+            ]
+        );
+        let d = t
+            .get("descriptor")
+            .and_then(Value::as_object)
+            .expect("inline");
+        assert_eq!((d.class(), d.version()), ("TTableDescriptor", 3));
+        let members: Vec<&str> = t.members().map(|(n, _)| n).collect();
+        assert_eq!(
+            members,
+            ["descriptor", "fN", "fMaxIndex", "fSize", "fTable"]
+        );
+        let rows = t.get("fTable").and_then(Value::as_list).expect("rows");
+        let row = rows[0].as_object().expect("a row");
+        assert_eq!(row.get("l"), Some(&Value::Array(Scalars::I64(vec![8, 9]))));
+
+        let columns = be(&[
+            &column("s", 4, &[], 0, 2, 2),
+            &column("d", 5, &[], 8, 8, 8),
+            &column("u", 6, &[], 16, 4, 4),
+            &column("ul", 7, &[], 24, 8, 8),
+            &column("uc", 9, &[], 32, 1, 1),
+            &column("c", 10, &[4], 33, 4, 1),
+            &column("b", 12, &[], 37, 1, 1),
+            &column("none", 2, &[0], 40, 0, 4),
+            &column("nan", 0, &[], 40, 0, 0),
+        ]);
+        let row = be(&[
+            &(-3_i16).to_be_bytes(),
+            &2.5_f64.to_be_bytes(),
+            &7_u32.to_be_bytes(),
+            &u64::MAX.to_be_bytes(),
+            &[200],
+            b"ab\0\0",
+            &[1],
+        ]);
+        let bytes = be(&[
+            &[0, 4],
+            &descriptor(9, 64, &columns),
+            &table_body("all", 1, 40, &row),
+        ]);
+        let (t, said) = read_hits(&set, &bytes);
+        assert_eq!(
+            said,
+            [
+                "column nan of hit_st is of kNAN, which TTable::Streamer does not write: its \
+              rows leave it out"
+            ]
+        );
+        let rows = t.get("fTable").and_then(Value::as_list).expect("rows");
+        let row = rows[0].as_object().expect("a row");
+        let got: Vec<(&str, &Value)> = row.members().collect();
+        assert_eq!(
+            got,
+            [
+                ("s", &Value::I16(-3)),
+                ("d", &Value::F64(2.5)),
+                ("u", &Value::U32(7)),
+                ("ul", &Value::U64(u64::MAX)),
+                ("uc", &Value::U8(200)),
+                ("c", &Value::Array(Scalars::I8(vec![97, 98, 0, 0]))),
+                ("b", &Value::Bool(true)),
+                ("none", &Value::Array(Scalars::I32(Vec::new()))),
+            ]
+        );
+    }
+
+    /// A column of `TTableMap*`: each row's map behind a pointer, or null.
+    /// Tables of no rows (or a negative count, as ROOT reads it) read none.
+    #[test]
+    fn star_tables_of_maps_and_of_no_rows() {
+        let set = star_set();
+        let columns = be(&[
+            &column("id", 2, &[], 0, 4, 4),
+            &column("m", 11, &[], 8, 8, 8),
+        ]);
+        let map = counted(&be(&[
+            &0xFFFF_FFFF_u32.to_be_bytes(),
+            b"TTableMap\0",
+            &[0, 1],
+            &[0; 4],
+            &1_i32.to_be_bytes(),
+            &5_i64.to_be_bytes(),
+        ]));
+        let rows = be(&[&1_i32.to_be_bytes(), &map, &2_i32.to_be_bytes(), &[0; 4]]);
+        let bytes = be(&[
+            &[0, 4],
+            &descriptor(2, 64, &columns),
+            &table_body("maps", 2, 16, &rows),
+        ]);
+        let (t, said) = read_hits(&set, &bytes);
+        assert!(said.is_empty(), "{said:?}");
+        let rows = t.get("fTable").and_then(Value::as_list).expect("rows");
+        let first = rows[0]
+            .as_object()
+            .and_then(|r| r.get("m"))
+            .and_then(Value::as_object);
+        let first = first.expect("a map");
+        assert_eq!(first.class(), "TTableMap");
+        assert_eq!(
+            first.get("rows"),
+            Some(&Value::Array(Scalars::I64(vec![5])))
+        );
+        assert_eq!(
+            rows[1].as_object().and_then(|r| r.get("m")),
+            Some(&Value::Null)
+        );
+        // Cut: a row is at least 8 bytes (a null pointer is 4).
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &be(&[
+                &[0, 4],
+                &descriptor(2, 64, &columns),
+                &table_body("maps", 2, 16, &[0; 15]),
+            ]),
+            "St_hit",
+        );
+        assert_eq!(
+            v.expect_err("short").to_string(),
+            "the table says 2 rows of hit_st, of at least 8 bytes each, but 15 bytes are left \
+             (in class St_hit)"
+        );
+
+        let unwritten = descriptor(1, 64, &column("flag", 8, &[], 0, 2, 2));
+        for n in [0, -1] {
+            let bytes = be(&[&[0, 4], &unwritten, &table_body("none", n, 2, &[])]);
+            let (t, said) = read_hits(&set, &bytes);
+            assert!(said.is_empty(), "{said:?}");
+            assert_eq!(t.get("fTable"), Some(&Value::List(Vec::new())));
+            assert_eq!(t.get("fMaxIndex"), Some(&Value::I64(n)));
+        }
+    }
+
+    /// The prefix reads what no decoder of the class's own name reads, a
+    /// reader's first; it is kept when decoders are merged, and shown.
+    #[test]
+    fn star_tables_by_their_prefix() {
+        let set = star_set();
+        let bytes = hits(&descriptor(5, 64, &hit_columns()), &hit_rows());
+        let mine = Decoders::new().register("St_hit", |r| {
+            r.skip(r.remaining())?;
+            Ok(Value::I32(7))
+        });
+        let (v, ..) = read(&mine, &set, OnMismatch::Fail, &bytes, "St_hit");
+        assert_eq!(v.expect("mine"), Value::I32(7));
+        let merged = Decoders::new().merge(Decoders::builtin().clone());
+        let (v, left, _) = read(&merged, &set, OnMismatch::Fail, &bytes, "St_hit");
+        assert_eq!(left, 0);
+        assert!(matches!(v, Ok(Value::Object(o)) if o.class() == "St_hit"));
+        assert!(!Decoders::builtin().contains("St_hit"));
+        let shown = format!("{:?}", Decoders::builtin());
+        assert!(shown.ends_with(r#"prefixes: ["St_*"] }"#), "{shown}");
+        assert_eq!(format!("{:?}", Decoders::new()), "Decoders { classes: [] }");
+    }
+
+    /// An `St_` class the file describes is read as described: STAR's
+    /// tables are not.
+    #[test]
+    fn described_star_classes_are_not_tables() {
+        let set = empties(&[("St_described", 4)]);
+        let o = builtin_read(&set, &framed(4, &[]), "St_described");
+        assert_eq!((o.class(), o.version()), ("St_described", 4));
+        assert!(!o.is_decoded());
+    }
+
+    /// STAR's `StTree` and `StBranch`, of rootcint's streamers: headers,
+    /// the `TDataSet`, `fNEvents`, `fFile`, `fOption`; the tree's
+    /// `fBaseName`. `TTableMap`: a version, the table behind a pointer, a
+    /// `TArrayL`.
+    #[test]
+    fn star_trees_and_table_maps() {
+        let set = star_set();
+        let branch = be(&[
+            &data_set("bfcTree"),
+            &2_i32.to_be_bytes(),
+            &tstring(""),
+            &tstring("CONST"),
+        ]);
+        let tree = framed(1, &be(&[&framed(1, &branch), &tstring("output")]));
+        let t = builtin_read(&set, &tree, "StTree");
+        assert_eq!((t.class(), t.version()), ("StTree", 1));
+        assert_eq!(t.bases()[0].class(), "StBranch");
+        assert_eq!(t.get("fName").and_then(Value::as_str), Some("bfcTree"));
+        assert_eq!(t.get("fNEvents"), Some(&Value::I32(2)));
+        assert_eq!(t.get("fOption").and_then(Value::as_str), Some("CONST"));
+        assert_eq!(t.get("fBaseName").and_then(Value::as_str), Some("output"));
+        let b = builtin_read(&set, &framed(1, &branch), "StBranch");
+        assert_eq!(b.get("fFile").and_then(Value::as_str), Some(""));
+        // A branch whose byte count says less than it holds.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &be(&[&framed(1, &branch[..branch.len() - 1]), &[0]]),
+            "StBranch",
+        );
+        assert_eq!(
+            v.expect_err("short").to_string(),
+            "byte count mismatch (object ends at 55, read up to 56) (in class StBranch)"
+        );
+        // A tree whose branch's byte count says one byte more.
+        let mut inner = framed(1, &branch);
+        inner[3] += 1;
+        let tree = framed(1, &be(&[&inner, &tstring("output")]));
+        let (v, ..) = read(&Decoders::new(), &set, OnMismatch::Fail, &tree, "StTree");
+        assert_eq!(
+            v.expect_err("misread").to_string(),
+            "byte count mismatch (object ends at 63, read up to 62) (in class StTree)"
+        );
+        // Versions STAR did not write: declined.
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &framed(2, &branch),
+            "StBranch",
+        );
+        assert_eq!(
+            v.expect_err("version 2").to_string(),
+            "no description of class StBranch version 2 (in class StBranch)"
+        );
+
+        let map = be(&[
+            &[0, 1],
+            &[0; 4],
+            &2_i32.to_be_bytes(),
+            &[0; 7],
+            &[4],
+            &[0; 7],
+            &[5],
+        ]);
+        let m = builtin_read(&set, &map, "TTableMap");
+        assert_eq!(m.get("fTable"), Some(&Value::Null));
+        assert_eq!(m.get("rows"), Some(&Value::Array(Scalars::I64(vec![4, 5]))));
+        let (v, ..) = read(
+            &Decoders::new(),
+            &set,
+            OnMismatch::Fail,
+            &be(&[&[0, 1], &[0; 4], &1000_i32.to_be_bytes()]),
+            "TTableMap",
+        );
+        assert_eq!(
+            v.expect_err("short").to_string(),
+            "a TTableMap says 1000 rows of 8 bytes, but 0 bytes are left (in class TTableMap)"
+        );
     }
 
     #[test]

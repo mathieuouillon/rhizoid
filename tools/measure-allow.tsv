@@ -2,18 +2,6 @@
 # corpus, at scikit-hep-testdata==0.6.9 (the nightly measure job pins it):
 # file, kind, path, status, a tab between. Remake it with --write-allow; a run
 # names the lines no longer needed.
-uproot-issue-418.root	key	geantBranch.0000000123.0000000322;1 [StIOEvent]	undecoded
-uproot-issue-418.root	key	bfcTree.0000002000;1 [StIOEvent]	undecoded
 uproot-issue-607.root	branch	MGTree;1 [TTree]:event [TBranchObject]	refused
 uproot-issue-607.root	key	run;1 [MGTRun]	undecoded
 uproot-issue-861.root	key	Energy/Calibration_0;1 [CalibrationCoefficient]	undecoded
-uproot-issue475.root	branch	Event/Sim/SimHeader;1 [TTree]:SimHeader [TBranchElement]	refused
-uproot-issue475.root	branch	Event/Sim/SimHeader;1 [TTree]:m_event [TBranchElement]	refused
-uproot-issue475.root	branch	Event/Elec/ElecHeader;1 [TTree]:ElecHeader [TBranchElement]	refused
-uproot-issue475.root	branch	Event/Elec/ElecHeader;1 [TTree]:m_event [TBranchElement]	refused
-uproot-issue475.root	branch	Meta/navigator;1 [TTree]:EvtNavigator [TBranchElement]	undecoded
-uproot-issue475.root	branch	Meta/navigator;1 [TTree]:m_refs [TBranchElement]	undecoded
-uproot-issue475b.root	branch	Event/Sim/SimHeader;1 [TTree]:SimHeader [TBranchElement]	refused
-uproot-issue475b.root	branch	Event/Sim/SimHeader;1 [TTree]:m_event [TBranchElement]	refused
-uproot-issue475b.root	branch	Meta/navigator;1 [TTree]:EvtNavigator [TBranchElement]	undecoded
-uproot-issue475b.root	branch	Meta/navigator;1 [TTree]:m_refs [TBranchElement]	undecoded

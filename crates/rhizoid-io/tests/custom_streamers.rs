@@ -6,12 +6,13 @@
 //!   streamer of its own and loop members. Expected values are what the
 //!   macro wrote, as ROOT reads them back.
 //! - Files of scikit-hep-testdata, in `RHIZOID_CORPUS` (or its `streamers`
-//!   directory, where `tests/cross/fetch_corpus.py` puts them); skipped
-//!   when absent, unless `RHIZOID_CORPUS_REQUIRED` is set. The `KM3NeT`
+//!   or `geometries` directory, where `tests/cross/fetch_corpus.py` puts
+//!   them); skipped when absent, unless `RHIZOID_CORPUS_REQUIRED` is set. The `KM3NeT`
 //!   values are what `tests/cross/uproot_km3net.py` prints: uproot reading
 //!   with the layouts of `KM3NeT`'s own readers (km3io, KM3io.jl). The
-//!   others are ROOT's (`TTime`, `RooFitResult`) or uproot's
-//!   (`TMatrixTSym`).
+//!   others are ROOT's (`TTime`, `RooFitResult`), uproot's
+//!   (`TMatrixTSym`), or, for STAR's and nEXO's, those of the bytes, as
+//!   ROOT 6.42 dumps them and the keys' names say.
 
 use std::path::{Path, PathBuf};
 
@@ -28,9 +29,13 @@ fn fixture() -> PathBuf {
 fn find(name: &str) -> Option<PathBuf> {
     let found = std::env::var("RHIZOID_CORPUS").ok().and_then(|dir| {
         let dir = PathBuf::from(dir);
-        [dir.join("streamers").join(name), dir.join(name)]
-            .into_iter()
-            .find(|p| p.exists())
+        [
+            dir.join("streamers").join(name),
+            dir.join("geometries").join(name),
+            dir.join(name),
+        ]
+        .into_iter()
+        .find(|p| p.exists())
     });
     assert!(
         found.is_some() || std::env::var_os("RHIZOID_CORPUS_REQUIRED").is_none(),
@@ -842,4 +847,262 @@ fn symmetric_matrices_in_vectors() {
     // Symmetric: the first column is the first row.
     let column: Vec<f64> = (0..6).map(|i| elements[6 * i]).collect();
     assert_eq!(column, row);
+}
+
+/// STAR's `StIOEvent`s: the event of a branch, a list holding the event's
+/// header (`StEvtHddr`, which the file describes) and STAR's tables, and
+/// the tree of branches (rootcint's streamers of `StTree` and `StBranch`).
+/// The header holds the run and event of its key's name
+/// (`<branch>.<run>.<event>`). The unique IDs are what STAR's
+/// `StIO::Write` sets, its key's `StUKey::GetSum`. Every byte is read: no
+/// diagnostic, each object ends where its byte count says.
+#[test]
+fn star_io_events() {
+    let Some(path) = find("uproot-issue-418.root") else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    let event = file
+        .get_dyn("geantBranch.0000000123.0000000322")
+        .expect("an StIOEvent");
+    assert_eq!((event.class(), event.version()), ("StIOEvent", 1));
+    assert_eq!(int(&event, "fUniqueID"), 313);
+    let held = object(event.get("fObj").expect("fObj"));
+    assert_eq!(held.class(), "TList");
+    let items = list(held.get("fObjects").expect("fObjects"));
+    assert_eq!(items.len(), 17);
+    let header = object(&items[0]);
+    assert_eq!(header.class(), "StEvtHddr");
+    assert_eq!(text(header, "fName"), "RunEvent");
+    assert_eq!(int(header, "mRunNumber"), 123);
+    assert_eq!(int(header, "mEventNumber"), 322);
+    assert_eq!(text(header, "mEventType"), "pythia.");
+    assert!(!has_opaque(event.get("fObj").expect("fObj")));
+
+    // The tree of branches: rootcint's streamers of `StTree` and
+    // `StBranch`.
+    let tree = file.get_dyn("bfcTree.0000002000").expect("an StIOEvent");
+    assert_eq!((tree.class(), tree.version()), ("StIOEvent", 1));
+    assert_eq!(int(&tree, "fUniqueID"), 2000);
+    let st_tree = object(tree.get("fObj").expect("fObj"));
+    assert_eq!((st_tree.class(), st_tree.version()), ("StTree", 1));
+    assert_eq!(text(st_tree, "fName"), "bfcTree");
+    assert_eq!(int(st_tree, "fNEvents"), 2);
+    assert_eq!(text(st_tree, "fBaseName"), "output");
+    let branches = object(st_tree.get("fList").expect("fList"));
+    let got: Vec<(&str, &str, i64, &str, &str)> = list(branches.get("fObjects").expect("items"))
+        .iter()
+        .map(|b| {
+            let b = object(b);
+            assert_eq!(b.class(), "StBranch");
+            (
+                text(b, "fName"),
+                text(b, "fTitle"),
+                int(b, "fNEvents"),
+                text(b, "fFile"),
+                text(b, "fOption"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("eventBranch", ".StBranch", 1, ".none output.event.root", ""),
+            (
+                "histBranch",
+                ".StBranch",
+                1,
+                ".none output.hist.root",
+                "CONST"
+            ),
+            (
+                "runcoBranch",
+                ".StBranch",
+                1,
+                ".none output.runco.root",
+                "CONST"
+            ),
+            ("geantBranch", ".StBranch", 1, "output.geant.root", ""),
+        ]
+    );
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+}
+
+/// STAR's tables (`St_<struct>`, ROOT 5's `TTable`s) of the event, which
+/// ROOT reads only with STAR's library: each has as many rows as its
+/// `fMaxIndex` says, each of its descriptor's columns. The descriptors are
+/// whole: each column lies in the row of `fSize` bytes, after the one
+/// before, and holds its values (`fSize` is `fTypeSize` times the
+/// dimensions). Tables of one class share the first one's descriptor.
+/// Values agree across tables: the event's number is the header's; the
+/// first vertex's daughters are the generator's final-state tracks; the
+/// hits refer to tracks there are.
+#[test]
+fn star_tables() {
+    let Some(path) = find("uproot-issue-418.root") else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    let event = file
+        .get_dyn("geantBranch.0000000123.0000000322")
+        .expect("an StIOEvent");
+    let held = object(event.get("fObj").expect("fObj"));
+    let items = list(held.get("fObjects").expect("fObjects"));
+    let tables: Vec<&DynObject> = items[1..].iter().map(object).collect();
+    let got: Vec<(&str, &str, usize)> = tables
+        .iter()
+        .map(|t| (t.class(), text(t, "fName"), rows(t).len()))
+        .collect();
+    let expected = [
+        ("St_g2t_event", "g2t_event", 1),
+        ("St_particle", "particle", 153),
+        ("St_g2t_vertex", "g2t_vertex", 55),
+        ("St_g2t_track", "g2t_track", 169),
+        ("St_g2t_pythia", "g2t_pythia", 1),
+        ("St_g2t_tpc_hit", "g2t_tpc_hit", 2597),
+        ("St_g2t_ctf_hit", "g2t_tfr_hit", 58),
+        ("St_g2t_emc_hit", "g2t_emc_hit", 118),
+        ("St_g2t_emc_hit", "g2t_smd_hit", 23),
+        ("St_g2t_emc_hit", "g2t_eem_hit", 220),
+        ("St_g2t_emc_hit", "g2t_esm_hit", 145),
+        ("St_g2t_vpd_hit", "g2t_vpd_hit", 29),
+        ("St_g2t_emc_hit", "g2t_zdc_hit", 149),
+        ("St_g2t_ctf_hit", "g2t_bbc_hit", 35),
+        ("St_g2t_emc_hit", "g2t_fpd_hit", 868),
+        ("St_dst_bfc_status", "BfcStatus", 67),
+    ];
+    assert_eq!(got, expected);
+    let mut descriptors: Vec<(&str, &DynObject)> = Vec::new();
+    for t in &tables {
+        assert_eq!(t.version(), 4, "{}", t.class());
+        let filled = int(t, "fMaxIndex");
+        assert_eq!(usize::try_from(filled).ok(), Some(rows(t).len()));
+        assert!(filled <= int(t, "fN"), "{}", t.class());
+        let descriptor = match t.get("descriptor").expect("a descriptor") {
+            Value::Object(d) => {
+                descriptors.push((t.class(), d));
+                &**d
+            }
+            Value::Ref(to) => {
+                let (_, d) = descriptors
+                    .iter()
+                    .find(|(class, d)| *class == t.class() && d.id() == Some(to.id()))
+                    .expect("the descriptor of the first table of the class");
+                d
+            }
+            other => unreachable!("{other:?}"),
+        };
+        assert_eq!(int(descriptor, "fSize"), 64);
+        let names = column_names(descriptor, int(t, "fSize"), t.class());
+        for r in rows(t) {
+            let r = object(r);
+            assert_eq!(r.class(), text(descriptor, "fName"));
+            let members: Vec<&str> = r.members().map(|(n, _)| n).collect();
+            assert_eq!(members, names, "{}", t.class());
+        }
+    }
+    assert_eq!(descriptors.len(), 10);
+    let first = |t: &DynObject| object(&rows(t)[0]).clone();
+    let g2t_event = first(tables[0]);
+    assert_eq!(int(&g2t_event, "n_event"), 322);
+    assert_eq!(int(&g2t_event, "n_track_eg_fs"), 73);
+    assert_eq!(int(&first(tables[2]), "n_daughter"), 73);
+    assert_eq!(
+        int(&first(tables[4]), "subprocess_id"),
+        int(&g2t_event, "subprocess_id")
+    );
+    assert_eq!(int(&first(tables[1]), "idhep"), 2212);
+    let tracks = i64::try_from(rows(tables[3]).len()).expect("tracks");
+    for hits in &tables[5..15] {
+        for hit in rows(hits) {
+            let track = int(object(hit), "track_p");
+            assert!((1..=tracks).contains(&track), "{track}");
+        }
+    }
+    assert_eq!(chars(&first(tables[15]), "maker_name"), "geant");
+}
+
+/// The names of the columns of a table's descriptor, each checked: its
+/// type's size, its values, and its place in rows of `row_bytes`.
+fn column_names(descriptor: &DynObject, row_bytes: i64, class: &str) -> Vec<String> {
+    let t = class;
+    let mut end = 0;
+    let mut names = Vec::new();
+    for c in rows(descriptor) {
+        let c = object(c);
+        let (at, size, type_size) = (int(c, "fOffset"), int(c, "fSize"), int(c, "fTypeSize"));
+        let dims = c
+            .get("fIndexArray")
+            .and_then(Value::as_array)
+            .expect("dims");
+        let values: i64 = (0..usize::try_from(int(c, "fDimensions")).expect("dimensions"))
+            .map(|i| dims.get(i).and_then(|v| v.as_i64()).expect("a size"))
+            .product();
+        assert_eq!(size, type_size * values, "{t}");
+        let sizes: &[i64] = match int(c, "fType") {
+            1 | 2 | 6 => &[4],
+            3 | 7 => &[4, 8],
+            4 => &[2],
+            5 => &[8],
+            9 | 10 | 12 => &[1],
+            other => unreachable!("type {other}"),
+        };
+        assert!(sizes.contains(&type_size), "{t}");
+        assert!(at >= end && at + size <= row_bytes, "{t}");
+        end = at + size;
+        names.push(chars(c, "fColumnName"));
+    }
+    names
+}
+
+/// The rows of a table (`fTable`).
+fn rows(t: &DynObject) -> &[Value] {
+    t.get("fTable").and_then(Value::as_list).expect("rows")
+}
+
+/// A `char` array member, as the C string it holds.
+fn chars(o: &DynObject, name: &str) -> String {
+    let a = o.get(name).and_then(Value::as_array).expect(name);
+    let bytes: Vec<u8> = (0..a.len())
+        .map(|i| u8::try_from(a.get(i).and_then(|v| v.as_i64()).expect("a char")).expect("a byte"))
+        .take_while(|&b| b != 0)
+        .collect();
+    String::from_utf8(bytes).expect("ASCII")
+}
+
+/// nEXO's `SmartRef`s, 20 bytes each as JUNO's `SmartRef::Streamer`
+/// writes them (a `TObject`, the process ID's index, the entry): as the
+/// member of the headers of each event, and behind the pointers of the
+/// event navigator. Each refers to the entry of the same event; the
+/// values are those of the baskets' bytes, as ROOT 6.42 dumps them (ROOT,
+/// without nEXO's library, reads 18 bytes of each and misreads them).
+#[test]
+fn nexo_smart_refs() {
+    let Some(path) = find("uproot-issue475.root") else {
+        return;
+    };
+    let file = File::open(path).expect("open");
+    let fields = |o: &DynObject| {
+        assert_eq!((o.class(), o.version()), ("nEXO::SmartRef", 2));
+        (int(o, "fUniqueID"), int(o, "fPID"), int(o, "m_entry"))
+    };
+    for (tree, first_id) in [("Event/Sim/SimHeader", 2), ("Event/Elec/ElecHeader", 4)] {
+        let tree = file.tree(tree).expect("tree");
+        let refs = values(&tree, "m_event");
+        assert_eq!(refs.len(), 10);
+        for (e, r) in (0_i64..).zip(&refs) {
+            assert_eq!(fields(object(r)), (first_id + 4 * e, 0, e), "entry {e}");
+        }
+        for header in values(&tree, tree.branches()[0].name()) {
+            assert!(!has_opaque(&header), "{header:?}");
+        }
+    }
+    let navigator = file.tree("Meta/navigator").expect("navigator");
+    for (e, refs) in (0_i64..).zip(&values(&navigator, "m_refs")) {
+        let refs = list(refs);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(fields(object(&refs[0])), (1 + 4 * e, 0, e), "entry {e}");
+        assert_eq!(fields(object(&refs[1])), (3 + 4 * e, 0, e), "entry {e}");
+    }
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
 }

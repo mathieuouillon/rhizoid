@@ -47,11 +47,16 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading: classes the file does not describe
 
-5. **Decoders for the classes of the test corpus that do not read:**
-   STAR's `StIOEvent` and `CalibrationCoefficient`, MGDO's `MGTRun` and
-   `MGTEvent`, nEXO's `SmartRef`. Each needs the experiment's `Streamer`
-   source; ROOT cannot read them without the experiment's library either.
-   Until then they are kept as their bytes, with a diagnostic.
+5. **Decoders for the classes of the test corpus that do not read.**
+   Until then they are kept as their bytes, with a diagnostic (the
+   branch of `MGTEvent`s is refused); ROOT cannot read them without the
+   experiment's library either.
+   - `CalibrationCoefficient` (`uproot-issue-861.root`, version 5): CAEN's
+     CoMPASS writes it; its source is not public.
+   - MGDO's `MGTRun` (a key, version 2, not described) and `MGTEvent` (a
+     tree's objects, described at version 9, but its hand-written
+     `Streamer` writes something else) in `uproot-issue-607.root`: MGDO's
+     source is in a private repository (github.com/mppmu/MGDO).
 
 ## Dependencies
 
