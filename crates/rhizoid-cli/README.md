@@ -25,4 +25,9 @@ rhizoid compact worn.root small.root   # a copy without free space
 rhizoid merge all.root run*.root       # the trees of several files as one
 ```
 
+Every command takes `--other-files DIR_OR_URL`, once for each place: a
+directory or a URL prefix that the files a tree names (of baskets kept
+elsewhere, of friends) may be read from. XRootD and `gsidcap://` URLs log in
+with the grid's credentials where XRootD's client and libdcap find them.
+
 It exits with status 1 and a one-line message on error. License: MIT.
