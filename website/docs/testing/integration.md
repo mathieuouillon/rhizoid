@@ -178,7 +178,11 @@ directory handle of one file refused by another.
   schemes and their messages. With `dcap-gsi`, the door is a GSI door: TLS in
   `enc` lines, a client certificate required, the delegation byte and the framing
   of each line checked; doors whose certificates are for another host, untrusted
-  or expired are refused, as is a door that refuses the proxy.
+  or expired are refused, as is a door that refuses the proxy. Its
+  `served::dcache` tests read files from a real dCache when `RHIZOID_DCAP_URL`
+  names a directory of one (the `dcache` job of
+  [continuous integration](continuous-integration.md#every-week), which also sets
+  `RHIZOID_DCAP_SHRINK`); unset, they say so and pass.
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 

@@ -450,6 +450,15 @@ All notable changes, per release.
   and `File::open_url`. Written in Rust from the protocol, without
   authentication: the door is asked to open the file, the pool it names is
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
+  bounded, transient failures retried on a new session. A vector read
+  that the pool ends early (dCache sends its last answer where bytes were
+  due) is read again one range at a time and reported with the pool's or
+  door's words, not after a timeout; a missing file (dCache's code 2, no
+  errno) is `NotFound`. Tested against a test server written from the
+  protocol, and in a CI job, `dcache`, against dCache 12.1.1.
+  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
+  and `dcache://` are refused, each saying what to use instead. The
+  command line reads `dcap://` too.
   bounded, transient failures retried on a new session. Tested against a
   test server written from the protocol, not yet against a real dCache.
   `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and

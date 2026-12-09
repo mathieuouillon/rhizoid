@@ -5,8 +5,9 @@
 //! session, and what is refused (a client not welcome, missing files,
 //! hostile or broken answers, a file that changed, other dcap schemes).
 //!
-//! It is tested against this server, written from the protocol, and not
-//! yet against a real dCache.
+//! It is tested against this server, written from the protocol, and, in
+//! `served::dcache`, against a real dCache when `RHIZOID_DCAP_URL` names
+//! one (the CI job `dcache`, `tests/dcache/README.md`).
 
 #![cfg(all(
     any(feature = "dcap", feature = "http", feature = "xrootd"),
@@ -377,8 +378,8 @@ mod served {
         assert_eq!(
             e.to_string(),
             format!(
-                "the dcap door {door} cannot open /missing.root: no such file or directory \
-                 (error 2, ENOENT)"
+                "the dcap door {door} cannot open /missing.root: No such file or directory \
+                 (error 2)"
             )
         );
         // Through `File::open_url`, the URL is named.
@@ -387,13 +388,23 @@ mod served {
         assert_eq!(
             e.to_string(),
             format!(
-                "the dcap door {door} cannot open /missing.root: no such file or directory \
-                 (error 2, ENOENT) (in file `{url}`)"
+                "the dcap door {door} cannot open /missing.root: No such file or directory \
+                 (error 2) (in file `{url}`)"
             )
         );
 
         let url = server.url("root_tree.root");
         let refused = [
+            (
+                "1 0 client failed 2 \"Not yours\" EACCES\n",
+                ErrorKind::PermissionDenied,
+                "cannot open /root_tree.root: Not yours (error 2, EACCES)",
+            ),
+            (
+                "1 0 client failed 10001 \"File not found\" ENOENT\n",
+                ErrorKind::NotFound,
+                "cannot open /root_tree.root: File not found (error 10001, ENOENT)",
+            ),
             (
                 "1 0 client failed 19 \"Permission denied\" EACCES\n",
                 ErrorKind::PermissionDenied,
@@ -610,7 +621,6 @@ mod served {
                 "sent a block of 214 bytes, with 210 left to send",
                 true,
             ),
-            (Fault::Short, "sent 100 of the 200 bytes of a read", false),
             (
                 Fault::HugeReply,
                 "sent a reply of 1073741824 bytes (from 4 to 131072)",
@@ -645,6 +655,19 @@ mod served {
             );
             assert_eq!(sessions(), before + 1, "{says}");
         }
+
+        // A copy shorter than the pool said: the bytes that came, and why.
+        b.fail(Fault::Short, 1);
+        let e = src.read_at(one.clone()).expect_err("short");
+        assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the dcap pool {} sent 100 of the 200 bytes at 100: its copy of the file is \
+                 shorter than the size it gave (damaged or replaced); ask the site to check it",
+                pool()
+            )
+        );
 
         // Answers of the pool, byte by byte.
         let int = |v: i32| v.to_be_bytes().to_vec();
@@ -717,6 +740,275 @@ mod served {
         // As it was before, it reads again.
         assert_eq!(&src.read_at(one).expect("again")[..], &bytes[100..300]);
         server.check();
+    }
+
+    /// A pool that sends fewer bytes than asked, as dCache does: a read
+    /// ends its data early and says why in its `IOCMD_FIN`; a vector read
+    /// sends its `IOCMD_FIN` where the bytes go on, which is read again a
+    /// range at a time: the bytes, or what the pool said, never a wait for
+    /// bytes that do not come.
+    #[test]
+    fn short_answers_say_why() {
+        let server = server();
+        let b = &server.behaviour;
+        let name = "uproot_trees.root";
+        let bytes = std::fs::read(data(name)).expect("fixture");
+        let url = server.url(name);
+        let one = at(100..300);
+        let many = [at(10..20), at(1000..1200)];
+        let pool = || format!("127.0.0.1:{}", b.pool_port.load(Ordering::Relaxed));
+        let count = |n: &std::sync::atomic::AtomicUsize| n.load(Ordering::Relaxed);
+        let src = DcapSource::with(&url, fast().retries(1)).expect("open");
+
+        // A vector read ended after its first range, a disk that fails once
+        // midway (its `IOCMD_FIN` within the bytes left, or longer), a mover
+        // interrupted (`IOCMD_ACK` with -1): read again, a range at a time,
+        // on a new session, at once (not after the 10 s of `fast`).
+        let cases = [
+            (Fault::ShortVector, many.to_vec()),
+            (Fault::DiskError, many.to_vec()),
+            (Fault::DiskError, vec![at(10..20), at(30..40)]),
+            (Fault::Interrupted, many.to_vec()),
+        ];
+        for (fault, asked) in cases {
+            let (sessions, singles, vectors) =
+                (count(&b.sessions), count(&b.reads), count(&b.readvs));
+            b.fail(fault, 1);
+            let started = std::time::Instant::now();
+            let got = src.read_ranges(&asked).expect("read again");
+            assert!(started.elapsed() < Duration::from_secs(5), "{fault:?}");
+            for (r, g) in asked.iter().zip(&got) {
+                let r = usize::try_from(r.start.get()).expect("start")
+                    ..usize::try_from(r.end.get()).expect("end");
+                assert_eq!(&g[..], &bytes[r], "{fault:?}");
+            }
+            assert_eq!(count(&b.sessions), sessions + 1, "{fault:?}");
+            assert_eq!(count(&b.reads), singles + 2, "{fault:?}");
+            assert_eq!(count(&b.readvs), vectors + 1, "{fault:?}");
+        }
+
+        // A disk that keeps failing: the pool's words, after the retries; for
+        // a vector read, with what started the reading again.
+        b.fail(Fault::DiskError, usize::MAX);
+        let e = src.read_at(one.clone()).expect_err("disk");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the dcap pool {} failed the read: FIN : SEEK_READ failed (IO not ok) (error 204) \
+                 (after 1 retries) for {url}",
+                pool()
+            )
+        );
+        let e = src.read_ranges(&many).expect_err("disk").to_string();
+        // The vector read was on a pool of its own, whose port is not known
+        // here.
+        let (head, tail) = (
+            format!(
+                "the dcap pool {} failed the read: FIN : SEEK_READ failed (IO not ok) (error 204) \
+                 (reading again a range at a time, as the dcap pool 127.0.0.1:",
+                pool()
+            ),
+            format!(
+                " ended a vector read after 105 of its 210 bytes: FIN : READV failed (IO not ok) \
+                 (error 204)) (after 1 retries) for {url}"
+            ),
+        );
+        let port = e
+            .strip_prefix(head.as_str())
+            .and_then(|rest| rest.strip_suffix(tail.as_str()));
+        assert!(port.is_some_and(|p| p.parse::<u16>().is_ok()), "{e}");
+        b.fail(Fault::DiskError, 0);
+        assert_eq!(&src.read_at(one).expect("after")[..], &bytes[100..300]);
+
+        // Data shaped as the pool's end of a vector read (`IOCMD_FIN` to
+        // `IOCMD_READV`, no error), in a block of its own, is read again a
+        // range at a time, and right.
+        let fin: Vec<u8> = [12_i32, 7, 13, 0]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let file: Vec<u8> = [&fin[4..], &fin[4..], b"tail"].concat();
+        let server = Server::start(vec![("fin.root".to_owned(), file.clone())]);
+        server.behaviour.block.store(12, Ordering::Relaxed);
+        let src = DcapSource::with(&server.url("fin.root"), fast()).expect("open");
+        let got = src
+            .read_ranges(&[at(0..12), at(12..28)])
+            .expect("data like a FIN");
+        assert_eq!(&got[0][..], &file[..12]);
+        assert_eq!(&got[1][..], &file[12..]);
+        let fb = &server.behaviour;
+        assert_eq!(fb.reads.load(Ordering::Relaxed), 2);
+        assert_eq!(fb.readvs.load(Ordering::Relaxed), 1);
+        assert_eq!(fb.sessions.load(Ordering::Relaxed), 2);
+        server.check();
+    }
+
+    /// Against a real dCache: `RHIZOID_DCAP_URL` names a directory of its
+    /// anonymous `dcap://` door that holds the fixtures, as the CI job
+    /// `dcache` seeds it (`tests/dcache/README.md`).
+    /// Unset, these tests say so and pass.
+    #[expect(clippy::print_stderr, reason = "says what is skipped")]
+    mod dcache {
+        use std::io::ErrorKind;
+        use std::time::{Duration, Instant};
+
+        use rhizoid_io::File;
+        use rhizoid_io::io::{DcapOptions, DcapSource, ReadAt};
+
+        use super::{FIXTURES, at, data, fingerprint, ranges};
+
+        /// The fixture stored under a name that needs percent-encoding.
+        const ODD_NAME: &str = "my run #1.root";
+        /// The file `RHIZOID_DCAP_SHRINK` cuts short, and its sizes.
+        const SHRINK: &str = "shrink.bin";
+        const SHRINK_LEN: u64 = 300_001;
+        const SHRUNK_LEN: u64 = 100_000;
+
+        /// The directory's URL, or `None` (said) when it is not set.
+        fn base(test: &str) -> Option<String> {
+            if let Ok(url) = std::env::var("RHIZOID_DCAP_URL") {
+                return Some(url.trim_end_matches('/').to_owned());
+            }
+            eprintln!(
+                "{test}: skipped, RHIZOID_DCAP_URL is not set (a dcap:// directory of a real \
+                 dCache holding the fixtures: see tests/dcache/README.md)"
+            );
+            None
+        }
+
+        /// The door (`host:port`) and directory of `RHIZOID_DCAP_URL`, as
+        /// the client's messages name them.
+        fn door_and_dir(base: &str) -> (String, String) {
+            let (door, dir) = base
+                .strip_prefix("dcap://")
+                .and_then(|rest| rest.split_once('/'))
+                .expect("RHIZOID_DCAP_URL is dcap://host:port/dir");
+            (door.to_owned(), dir.to_owned())
+        }
+
+        fn options() -> DcapOptions {
+            DcapOptions::default()
+                .backoff(Duration::from_millis(100))
+                .timeout(Duration::from_secs(30))
+        }
+
+        /// Every fixture reads as it does locally: through `File::open_url`,
+        /// whole, and in vector reads of more than 1024 ranges.
+        #[test]
+        fn fixtures_read_as_local_files() {
+            let Some(base) = base("fixtures_read_as_local_files") else {
+                return;
+            };
+            for (name, stored) in FIXTURES
+                .iter()
+                .map(|n| (*n, *n))
+                .chain([("uproot_trees.root", ODD_NAME)])
+            {
+                let bytes = std::fs::read(data(name)).expect("fixture");
+                let local = fingerprint(&File::open(data(name)).expect("local"));
+                let url = format!("{base}/{stored}");
+                assert_eq!(
+                    fingerprint(&File::open_url(&url).expect("open_url")),
+                    local,
+                    "{url}"
+                );
+                let src = DcapSource::with(&url, options()).expect("open");
+                let len = src.len().expect("len");
+                assert_eq!(len, u64::try_from(bytes.len()).expect("len"), "{url}");
+                assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
+                let rs = ranges(len, 2500);
+                let got = src
+                    .read_ranges(&rs.iter().cloned().map(at).collect::<Vec<_>>())
+                    .expect("vector read");
+                for (r, g) in rs.iter().zip(&got) {
+                    let want = &bytes[usize::try_from(r.start).expect("start")
+                        ..usize::try_from(r.end).expect("end")];
+                    assert_eq!(&g[..], want, "{url}: {r:?}");
+                }
+            }
+        }
+
+        /// A file that is not there: the door's words.
+        #[test]
+        fn missing_files_are_named() {
+            let Some(base) = base("missing_files_are_named") else {
+                return;
+            };
+            let url = format!("{base}/missing.root");
+            let e = DcapSource::with(&url, options()).expect_err("missing");
+            assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+            let (door, dir) = door_and_dir(&base);
+            // dCache's words, code 2 and no errno.
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the dcap door {door} cannot open /{dir}/missing.root: No such file or \
+                     directory (error 2)"
+                )
+            );
+        }
+
+        /// The pool's copy cut short while it is read (`RHIZOID_DCAP_SHRINK`
+        /// does it): dCache ends a vector read where the copy ends and sends
+        /// its `IOCMD_FIN` where bytes were due. The client sees it and reads
+        /// the ranges again one at a time on a new session, in the same
+        /// attempt (no retry is allowed here), where the door refuses the
+        /// copy, which the pool found broken when the first transfer ended
+        /// (or the pool gives its new size): their words, with what
+        /// started the reading again, at once, not a timeout.
+        #[test]
+        fn copies_cut_short_are_found_at_once() {
+            let Some(base) = base("copies_cut_short_are_found_at_once") else {
+                return;
+            };
+            let Ok(shrink) = std::env::var("RHIZOID_DCAP_SHRINK") else {
+                eprintln!(
+                    "copies_cut_short_are_found_at_once: skipped, RHIZOID_DCAP_SHRINK is not set \
+                     (the path of a program that cuts the pool's copy of {SHRINK} to {SHRUNK_LEN} bytes)"
+                );
+                return;
+            };
+            let url = format!("{base}/{SHRINK}");
+            let src = DcapSource::with(&url, options().retries(0)).expect("open");
+            assert_eq!(src.len().expect("len"), SHRINK_LEN);
+            src.read_ranges(&[at(0..10), at(200_000..200_100)])
+                .expect("before");
+            let status = std::process::Command::new(&shrink)
+                .status()
+                .expect("RHIZOID_DCAP_SHRINK runs");
+            assert!(status.success(), "{shrink}: {status}");
+            let started = Instant::now();
+            let e = src
+                .read_ranges(&[at(0..10), at(150_000..150_100), at(250_000..250_100)])
+                .expect_err("cut short");
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{e}, after {:?}",
+                started.elapsed()
+            );
+            // The pool marks the copy broken when the first transfer ends,
+            // which may be after the client asks again: the door refuses
+            // the copy, or the pool gives its new size.
+            let (door, dir) = door_and_dir(&base);
+            let said = e.to_string();
+            let changed = format!(
+                "{base}/{SHRINK} changed on the server while it was read ({SHRUNK_LEN} bytes, was \
+                 {SHRINK_LEN}) ("
+            );
+            let refused = format!(
+                "the dcap door {door} cannot open /{dir}/{SHRINK}: Failed to read the file, \
+                 because file is Broken. (error 10004) ("
+            );
+            assert!(
+                said.starts_with(&refused) || said.starts_with(&changed),
+                "{said}"
+            );
+            assert!(
+                said.contains("(reading again a range at a time, as the dcap pool ")
+                    && said.ends_with(" ended a vector read after 10 of its 210 bytes)"),
+                "{said}"
+            );
+        }
     }
 }
 
