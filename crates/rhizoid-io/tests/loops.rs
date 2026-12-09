@@ -6,6 +6,9 @@ use std::path::Path;
 
 use rhizoid_io::{DynObject, File, ObjectRef, Value};
 
+#[path = "support/corpus.rs"]
+mod corpus;
+
 fn open() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_loops.root");
     File::open(path).expect("open")
@@ -245,10 +248,7 @@ fn pointers_and_strings_are_written_back() {
 /// the function reads with it.
 #[test]
 fn strings_of_root_5_formulas_are_read() {
-    let Some(path) = std::env::var_os("RHIZOID_CORPUS")
-        .map(|d| Path::new(&d).join("uproot-issue-181.root"))
-        .filter(|p| p.exists())
-    else {
+    let Some(path) = corpus::file("uproot-issue-181.root", &[]) else {
         return;
     };
     let file = File::open(path).expect("open");

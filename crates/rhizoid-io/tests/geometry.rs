@@ -10,6 +10,9 @@ use std::path::Path;
 
 use rhizoid_io::{DynObject, ErrorKind, File, ObjectIndex, Value};
 
+#[path = "support/corpus.rs"]
+mod corpus;
+
 fn items<'v>(o: &'v DynObject, member: &str) -> &'v [Value] {
     o.get(member)
         .and_then(Value::as_object)
@@ -246,16 +249,8 @@ fn entries_refer_to_their_own_object() {
 /// A geometry of the corpus: in its `geometries` folder (as
 /// `tests/cross/fetch_corpus.py` puts them), or in it. With
 /// `RHIZOID_CORPUS_REQUIRED`, one missing is an error.
-fn corpus(name: &str) -> Option<File> {
-    let dir = Path::new(&std::env::var_os("RHIZOID_CORPUS")?).to_path_buf();
-    let found = [dir.join("geometries").join(name), dir.join(name)]
-        .into_iter()
-        .find(|p| p.exists());
-    assert!(
-        found.is_some() || std::env::var_os("RHIZOID_CORPUS_REQUIRED").is_none(),
-        "{name} is not in the corpus"
-    );
-    found.map(|p| File::open(p).expect("open"))
+fn geometry(name: &str) -> Option<File> {
+    corpus::file(name, &["geometries"]).map(|p| File::open(p).expect("open"))
 }
 
 /// nEXO's geometry (`uproot-issue475.root`, `uproot-issue475b.root`):
@@ -264,7 +259,7 @@ fn corpus(name: &str) -> Option<File> {
 #[test]
 fn nexo_geometries_are_read() {
     for name in ["uproot-issue475.root", "uproot-issue475b.root"] {
-        let Some(file) = corpus(name) else {
+        let Some(file) = geometry(name) else {
             continue;
         };
         let geometry = file.get_dyn("nEXOGeometry").expect("geometry");
@@ -303,7 +298,7 @@ fn nexo_geometries_are_read() {
 /// read as ROOT reads it, and written back as ROOT wrote it.
 #[test]
 fn an_edepsim_geometry_is_read() {
-    let Some(file) = corpus("uproot-issue510b.root") else {
+    let Some(file) = geometry("uproot-issue510b.root") else {
         return;
     };
     let geometry = file.get_dyn("EDepSimGeometry").expect("geometry");

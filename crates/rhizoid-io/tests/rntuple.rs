@@ -4,6 +4,8 @@
 //! URLs of the list `RHIZOID_CORPUS_LIST` names (as tests/corpus.rs reads
 //! it), over their first `RHIZOID_CORPUS_ENTRIES` entries (300).
 
+#[path = "support/corpus.rs"]
+mod corpus;
 mod support;
 
 use std::collections::HashMap;
@@ -299,32 +301,27 @@ fn compare_file(python: &str, path: &str, t: &mut Tally) {
 
 #[test]
 fn rntuples_match_uproot() {
-    let Ok(python) = std::env::var("RHIZOID_ORACLE_PYTHON") else {
+    let Some(python) = corpus::oracle_python() else {
         return;
     };
-    let mut files = vec![fixture().to_string_lossy().into_owned()];
-    if let Ok(list) = std::env::var("RHIZOID_CORPUS_LIST") {
-        // The URL last on each line; `#` starts a comment.
-        let text = std::fs::read_to_string(&list).expect("corpus list");
-        files.extend(
-            text.lines()
-                .map(|l| l.split('#').next().unwrap_or_default().trim())
-                .filter_map(|l| l.split_whitespace().last())
-                .map(str::to_owned),
-        );
-    } else if let Ok(dir) = std::env::var("RHIZOID_CORPUS") {
-        let mut more: Vec<String> = std::fs::read_dir(dir)
-            .expect("dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "root"))
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        more.sort();
-        files.extend(more);
-    }
     let mut t = Tally::default();
+    compare_file(&python, &fixture().to_string_lossy(), &mut t);
+    let files: Vec<String> = corpus::list()
+        .or_else(|| {
+            corpus::root_files().map(|files| {
+                files
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    // The corpus's files whose RNTuples were compared.
+    let mut compared = 0;
     for path in &files {
+        let before = t.ntuples;
         compare_file(&python, path, &mut t);
+        compared += usize::from(t.ntuples > before);
     }
     let mut report = format!(
         "{} RNTuples: {} fields match uproot, {} unsupported, {} read where uproot cannot, {} differ\n",
@@ -347,6 +344,7 @@ fn rntuples_match_uproot() {
         std::fs::write(out, &report).expect("report");
     }
     assert!(t.differs.is_empty(), "{report}");
+    corpus::check_compared(files.len(), compared, &t.skipped);
 }
 
 #[path = "support/small_stack.rs"]

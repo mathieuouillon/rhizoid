@@ -11,6 +11,9 @@ use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{DynObject, ErrorKind, File, MergeOptions, Repeated, Root, Value, WriteOptions};
 
+#[path = "support/corpus.rs"]
+mod corpus;
+
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "MgHit", version = 1)]
 struct Hit {
@@ -747,15 +750,11 @@ fn max_key_size(file: &File) -> Option<u64> {
 /// `RHIZOID_CORPUS`, else skipped). ROOT's `hadd` merges them too.
 #[test]
 fn trees_of_g4tools_merge() {
-    let Some(corpus) = std::env::var_os("RHIZOID_CORPUS") else {
-        return;
-    };
     let dir = Dir::new("g4tools");
     for name in ["uproot-issue-250.root", "uproot-from-geant4.root"] {
-        let from = Path::new(&corpus).join(name);
-        if !from.exists() {
+        let Some(from) = corpus::file(name, &[]) else {
             continue;
-        }
+        };
         let (merged_to, compacted_to) = (dir.path(name), dir.path(&format!("c_{name}")));
         rhizoid_io::merge([&from, &from], &merged_to).expect(name);
         rhizoid_io::compact(&from, &compacted_to).expect(name);

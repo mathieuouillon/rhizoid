@@ -14,6 +14,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
+#[path = "support/corpus.rs"]
+mod corpus;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -714,33 +716,24 @@ fn uproot_network(why: &str) -> bool {
     .any(|w| why.contains(w))
 }
 
-/// The files to compare: the `.root` files of `RHIZOID_CORPUS`, or the
-/// URLs of the list `RHIZOID_CORPUS_LIST` names.
-fn corpus() -> Option<Vec<String>> {
-    if let Ok(list) = std::env::var("RHIZOID_CORPUS_LIST") {
-        let text = std::fs::read_to_string(&list).expect("corpus list");
-        let urls = text
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or_default().trim())
-            .filter_map(|l| l.split_whitespace().last())
-            .map(str::to_owned)
-            .collect();
-        return Some(urls);
-    }
-    let dir = std::env::var("RHIZOID_CORPUS").ok()?;
-    let mut files: Vec<String> = std::fs::read_dir(&dir)
-        .expect("corpus dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "root"))
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    files.sort();
-    Some(files)
+/// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`
+/// names, or the `.root` files of `RHIZOID_CORPUS`.
+fn files() -> Option<Vec<String>> {
+    corpus::list().or_else(|| {
+        corpus::root_files().map(|files| {
+            files
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        })
+    })
 }
 
+/// With `RHIZOID_CORPUS_REQUIRED`, also fails when it compared no file, or
+/// when the network failed for too many (`support/corpus.rs`).
 #[test]
 fn corpus_matches_uproot() {
-    let (Some(files), Ok(python)) = (corpus(), std::env::var("RHIZOID_ORACLE_PYTHON")) else {
+    let (Some(files), Some(python)) = (files(), corpus::oracle_python()) else {
         return;
     };
     let mut total = Tally::default();
@@ -767,4 +760,5 @@ fn corpus_matches_uproot() {
         total.uproot_failed.len(),
         out.display()
     );
+    corpus::check_compared(files.len(), rows.len(), &total.skipped);
 }

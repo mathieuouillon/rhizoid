@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::File;
 use rhizoid_io::streamer::StreamerInfo;
 
+#[path = "support/corpus.rs"]
+mod corpus;
+
 fn files() -> Vec<PathBuf> {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let mut out: Vec<PathBuf> = [
@@ -26,15 +29,7 @@ fn files() -> Vec<PathBuf> {
     .iter()
     .map(|n| data.join(n))
     .collect();
-    if let Ok(dir) = std::env::var("RHIZOID_CORPUS") {
-        let mut more: Vec<PathBuf> = std::fs::read_dir(dir)
-            .expect("corpus")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "root"))
-            .collect();
-        more.sort();
-        out.extend(more);
-    }
+    out.extend(corpus::root_files().unwrap_or_default());
     out
 }
 

@@ -21,27 +21,16 @@ use rhizoid_io::streamer::Decoders;
 use rhizoid_io::tree::Tree;
 use rhizoid_io::{DynObject, Error, ErrorKind, File, ReadOptions, Value};
 
+#[path = "support/corpus.rs"]
+mod corpus;
+
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_custom_streamers.root")
 }
 
 /// A file of the corpus, if there; required with `RHIZOID_CORPUS_REQUIRED`.
 fn find(name: &str) -> Option<PathBuf> {
-    let found = std::env::var("RHIZOID_CORPUS").ok().and_then(|dir| {
-        let dir = PathBuf::from(dir);
-        [
-            dir.join("streamers").join(name),
-            dir.join("geometries").join(name),
-            dir.join(name),
-        ]
-        .into_iter()
-        .find(|p| p.exists())
-    });
-    assert!(
-        found.is_some() || std::env::var_os("RHIZOID_CORPUS_REQUIRED").is_none(),
-        "{name} is not in RHIZOID_CORPUS"
-    );
-    found
+    corpus::file(name, &["streamers", "geometries"])
 }
 
 fn values(tree: &Tree, name: &str) -> Vec<Value> {

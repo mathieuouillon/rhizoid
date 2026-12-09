@@ -380,6 +380,17 @@ fn connect(endpoint: &str, what: &str, timeout: Duration) -> Result<TcpStream, F
     )))
 }
 
+/// A line to the door or a pool, as a session speaks on it: what it reads,
+/// what it sends, and when its reads end. A socket ([`Timed`], the GSI
+/// tunnel); in fuzz builds, bytes in memory.
+trait Wire: Read {
+    /// Sends `bytes` (in one token of the GSI tunnel).
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
+
+    /// Ends the reads at `deadline`.
+    fn set_deadline(&mut self, deadline: Instant);
+}
+
 /// A connection whose reads end at a deadline, so that a timeout bounds a
 /// whole answer, not each piece of it (which a server sending a byte at a
 /// time would make endless).
@@ -421,6 +432,16 @@ impl Timed {
     }
 }
 
+impl Wire for Timed {
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.stream.write_all(bytes)
+    }
+
+    fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = deadline;
+    }
+}
+
 impl Read for Timed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = self.deadline.saturating_duration_since(Instant::now());
@@ -443,17 +464,15 @@ enum Control {
     Gsi(Box<gsi::Tunnel>),
 }
 
-impl Control {
-    /// Sends `bytes`, in one token of the tunnel.
+impl Wire for Control {
     fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         match self {
-            Self::Plain(timed) => timed.stream.write_all(bytes),
+            Self::Plain(timed) => timed.send(bytes),
             #[cfg(feature = "dcap-gsi")]
             Self::Gsi(tunnel) => tunnel.send(bytes),
         }
     }
 
-    /// Ends the reads at `deadline`.
     fn set_deadline(&mut self, deadline: Instant) {
         match self {
             Self::Plain(timed) => timed.deadline = deadline,
@@ -518,13 +537,13 @@ struct Line {
 
 /// The door's control line.
 #[derive(Debug)]
-struct Door {
-    reader: BufReader<Control>,
+struct Door<W = Control> {
+    reader: BufReader<W>,
     endpoint: String,
     timeout: Duration,
 }
 
-impl Door {
+impl<W: Wire> Door<W> {
     fn send(&mut self, line: &str) -> Result<(), Failure> {
         self.reader
             .get_mut()
@@ -589,8 +608,8 @@ impl Door {
 
 /// The pool's data connection.
 #[derive(Debug)]
-struct Pool {
-    reader: BufReader<Timed>,
+struct Pool<W = Timed> {
+    reader: BufReader<W>,
     endpoint: String,
     timeout: Duration,
 }
@@ -611,10 +630,12 @@ fn command_name(cmd: i32) -> &'static str {
     }
 }
 
-impl Pool {
+impl<W: Wire> Pool<W> {
     /// Starts the time the answer to a request may take.
     fn arm(&mut self) {
-        self.reader.get_mut().deadline = Instant::now() + self.timeout;
+        self.reader
+            .get_mut()
+            .set_deadline(Instant::now() + self.timeout);
     }
 
     fn io(&self, e: &io::Error) -> Failure {
@@ -622,11 +643,7 @@ impl Pool {
     }
 
     fn send(&mut self, bytes: &[u8]) -> Result<(), Failure> {
-        self.reader
-            .get_mut()
-            .stream
-            .write_all(bytes)
-            .map_err(|e| self.io(&e))
+        self.reader.get_mut().send(bytes).map_err(|e| self.io(&e))
     }
 
     fn int(&mut self) -> Result<i32, Failure> {
@@ -990,9 +1007,36 @@ fn open_session(url: &Url, options: &DcapOptions) -> Result<Session, Failure> {
     let control = Control::Plain(timed);
     let mut door = Door {
         reader: BufReader::new(control),
-        endpoint: endpoint.clone(),
+        endpoint,
         timeout: options.timeout,
     };
+    let (host, port, challenge) = hello_and_open(&mut door, url)?;
+    let pool_endpoint = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let stream = connect(&pool_endpoint, "pool", options.timeout)?;
+    let mut pool = Pool {
+        reader: BufReader::new(Timed::new(stream, options.timeout)),
+        endpoint: pool_endpoint,
+        timeout: options.timeout,
+    };
+    let len = pool_hello(&mut pool, &challenge)?;
+    Ok(Session {
+        _door: door,
+        pool,
+        len,
+    })
+}
+
+/// Says hello to the door and asks it to open the file: the pool to
+/// connect to, with its challenge.
+fn hello_and_open<W: Wire>(
+    door: &mut Door<W>,
+    url: &Url,
+) -> Result<(String, u16, String), Failure> {
+    let endpoint = door.endpoint.clone();
     let ids = Ids::of_process();
     // As libdcap 2.47 says it (`sayHello`): version 2.47.12, and who we
     // are.
@@ -1018,37 +1062,26 @@ fn open_session(url: &Url, options: &DcapOptions) -> Result<Session, Failure> {
     // last, as libdcap ends every command (`ascii_open_conversation`).
     door.send(&format!(
         "{SESSION} 0 client open \"{target}\" r 0.0.0.0 0 -timeout={} -passive{}\n",
-        options.timeout.as_secs().max(1),
+        door.timeout.as_secs().max(1),
         ids.uid()
     ))?;
-    let (host, port, challenge) = open_answer(&mut door, url)?;
-    let pool_endpoint = if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let stream = connect(&pool_endpoint, "pool", options.timeout)?;
-    let mut pool = Pool {
-        reader: BufReader::new(Timed::new(stream, options.timeout)),
-        endpoint: pool_endpoint,
-        timeout: options.timeout,
-    };
+    open_answer(door, url)
+}
+
+/// Tells the pool the session and the door's `challenge`; the size of the
+/// file.
+fn pool_hello<W: Wire>(pool: &mut Pool<W>, challenge: &str) -> Result<u64, Failure> {
     let challenge_len = i32::try_from(challenge.len()).unwrap_or(i32::MAX);
     let mut hello = Vec::with_capacity(8 + challenge.len());
     hello.extend_from_slice(&SESSION.to_be_bytes());
     hello.extend_from_slice(&challenge_len.to_be_bytes());
     hello.extend_from_slice(challenge.as_bytes());
     pool.send(&hello)?;
-    let len = pool.size()?;
-    Ok(Session {
-        _door: door,
-        pool,
-        len,
-    })
+    pool.size()
 }
 
 /// The door's answer to `open`: the pool to connect to, with its challenge.
-fn open_answer(door: &mut Door, url: &Url) -> Result<(String, u16, String), Failure> {
+fn open_answer<W: Wire>(door: &mut Door<W>, url: &Url) -> Result<(String, u16, String), Failure> {
     let endpoint = door.endpoint.clone();
     let line = door.answer(
         SESSION,
@@ -1405,6 +1438,73 @@ impl ReadAt for DcapSource {
                 None => Err(io::Error::other("a piece was not read")),
             })
             .collect()
+    }
+}
+
+/// Bytes in memory as a door's or a pool's line, for the fuzz target:
+/// what the client sends goes nowhere, and the bytes end every read.
+#[cfg(feature = "_fuzz")]
+struct Replay<'a>(&'a [u8]);
+
+#[cfg(feature = "_fuzz")]
+impl Read for Replay<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(feature = "_fuzz")]
+impl Wire for Replay<'_> {
+    fn send(&mut self, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn set_deadline(&mut self, _: Instant) {}
+}
+
+/// Fuzz entry: what a door and a pool send the client. The first two bytes
+/// (big-endian) are how many of the rest the door sends, the pool sends
+/// what is left. The door's bytes are read as the answers to `hello` and
+/// `open` (and, with `dcap-gsi`, as GSI token lines); the pool's as the
+/// answer to the session's hello, then to single and vector reads, until
+/// one fails, as a session ends at its first failure.
+#[cfg(feature = "_fuzz")]
+pub(crate) fn fuzz_replies(data: &[u8]) {
+    let Some((n, rest)) = data.split_first_chunk::<2>() else {
+        return;
+    };
+    let n = usize::from(u16::from_be_bytes(*n)).min(rest.len());
+    let (door_bytes, pool_bytes) = rest.split_at(n);
+    #[cfg(feature = "dcap-gsi")]
+    gsi::fuzz_tokens(door_bytes);
+    let timeout = Duration::from_secs(1);
+    let Ok(url) = Url::parse("dcap://door.example.org/pnfs/example.org/f.root") else {
+        return;
+    };
+    let mut door = Door {
+        reader: BufReader::new(Replay(door_bytes)),
+        endpoint: url.endpoint(),
+        timeout,
+    };
+    let _ = hello_and_open(&mut door, &url);
+    let mut pool = Pool {
+        reader: BufReader::new(Replay(pool_bytes)),
+        endpoint: "pool.example.org:33115".to_owned(),
+        timeout,
+    };
+    if pool_hello(&mut pool, "challenge").is_err() {
+        return;
+    }
+    let requests: [&[(u64, usize)]; 4] = [
+        &[(0, 64)],
+        &[(0, 16), (100, 48)],
+        &[(8, 1)],
+        &[(0, 1), (1, 1), (2, 1)],
+    ];
+    for pieces in requests {
+        if pool.read(pieces).is_err() {
+            return;
+        }
     }
 }
 

@@ -21,6 +21,7 @@ Any bytes must give a value or an error, within 10 seconds and 2 GiB.
 | `rntuple_envelopes` | anchors, headers, footers, page lists |
 | `rntuple_pages` | a page of any column type, width and count |
 | `xrootd_responses` | what a server sends, through the parser and the demultiplexer |
+| `dcap_replies` | what a dCache door and pool send: the door's lines and GSI token lines, the pool's replies and data blocks to single and vector reads |
 | `compact` | a whole file, copied without its free space: every offset followed is the file's claim |
 
 ## Structures

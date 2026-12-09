@@ -19,7 +19,7 @@ mode, HTTP and XRootD against servers the tests start.
 | `RHIZOID_ORACLE_PYTHON` | a Python with `uproot numpy awkward lz4 zstandard xxhash` | uproot cross-checks |
 | `RHIZOID_ROOT` | a `root` executable, 6.26 or later | ROOT cross-checks |
 | `RHIZOID_CORPUS` | a directory of `.root` files | corpus tests |
-| `RHIZOID_CORPUS_REQUIRED` | `1` | corpus tests that skip a missing file fail instead (`custom_streamers`, `geometry`) |
+| `RHIZOID_CORPUS_REQUIRED` | `1` | corpus tests fail instead of skipping: a corpus, an oracle or a file not there, no file compared, or the network failing for more than a quarter of the files (`tests/support/corpus.rs`) |
 | `RHIZOID_CORPUS_LIST` | a list of remote files, as `tools/real-files.txt` | corpus tests on real files, where they are (features `http`, `xrootd`; uproot with `fsspec-xrootd xrootd`) |
 | `RHIZOID_ORACLE_MEMORY_MB` | megabytes | the most memory uproot may take for a branch (with `psutil`); past it, the branch is one uproot cannot read |
 | `RHIZOID_CORPUS_ENTRIES` | a number (200) | how many entries of each branch the corpus tests compare |

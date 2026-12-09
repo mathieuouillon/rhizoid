@@ -18,7 +18,7 @@
 mod cache;
 mod coalesce;
 #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
-mod dcap;
+pub(crate) mod dcap;
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http;
 #[cfg(all(feature = "http", feature = "async"))]
