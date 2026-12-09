@@ -97,9 +97,10 @@ second way to do something. What rhizoid supports today is in
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and
     objects drawn as they are stored (histograms, graphs, functions,
-    geometries), with what fails to read shown as its error. It shows
-    what a file holds and does not compute anything: filling a histogram
-    from a column stays out, as in the library.
+    geometries), with what fails to read shown as its error, and a
+    tree's branch or an `RNTuple`'s field plotted as a histogram, as
+    ROOT's browser draws one. The filling is the viewer's own, for what
+    it shows: `rhizoid-io` stays I/O only and gains no histogramming.
 
 ## Not planned
 
