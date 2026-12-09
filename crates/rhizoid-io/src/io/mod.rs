@@ -11,7 +11,7 @@
 //! Adapters compose: a remote file is typically read through
 //! `ReadCache<Coalesce<HttpSource>>`, which [`HttpSource::open`] builds.
 //!
-//! Sinks are written to: [`MemorySink`], and with their features
+//! Files are written through sinks: [`MemorySink`], and with their features
 //! `HttpSink` (a new file, sent whole when it is finished) and `XrootdSink`
 //! (a new file on an XRootD server, or one updated there in place).
 

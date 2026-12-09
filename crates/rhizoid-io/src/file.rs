@@ -487,7 +487,8 @@ impl File {
     /// Opens a remote file, with coalesced reads and a metadata cache, and
     /// the default options (see [`ReadOptions::open_url`] for others):
     ///
-    /// - `file://` URLs, as the local paths they name ([`File::open`]);
+    /// - `file:` URLs (`file:///p`, `file://localhost/p`, `file:/p`), as
+    ///   the local paths they name ([`File::open`]);
     /// - `http://` and `https://`, and `WebDAV`'s `dav://` and `davs://` as
     ///   those (feature `http`):
     ///   [`HttpSource::open`](crate::io::HttpSource::open);

@@ -45,7 +45,14 @@
 //!   subdirectories; [`update`] adds objects, directories, trees (and to
 //!   an existing one, entries or branches) and `RNTuple`s to an existing file, all or nothing:
 //!   the file reads as it was until the update is complete, even after a
-//!   crash, and other writers are locked out meanwhile.
+//!   crash, and other writers are locked out meanwhile. [`merge`] and
+//!   [`compact`] copy files, their baskets and pages as they are stored.
+//! - **What ROOT's files refer to**: a tree's branches whose baskets are
+//!   in other files, and its friends, are read from the places
+//!   [`ReadOptions::other_files`] allows; [`File::references`] and
+//!   [`Tree::references`] find the objects that `TRef`s name; classes whose
+//!   hand-written streamers the file does not describe are read by
+//!   [`streamer::Decoders`] ([`ReadOptions::decoders`]), some built in.
 //!
 //! # Usage
 //!
@@ -83,7 +90,9 @@
 //! # Untrusted input
 //!
 //! Decoding never panics and never indexes past a buffer; lengths read from
-//! the file are checked before allocating (see [`ReadLimits`]).
+//! the file are checked before allocating (see [`ReadLimits`]). A codec
+//! that panics on a block is an error (`Decompress`, or `Compress` when
+//! writing), unless the program is built with `panic = "abort"`.
 //!
 //! # Errors
 //!
@@ -92,21 +101,27 @@
 //! `PermissionDenied` (a server, or a credential, refused), `Unsupported`,
 //! `InvalidInput`, `Decompress` and `Compress`, among others. An error of a
 //! source or sink keeps its kind (`NotFound`, `PermissionDenied`,
-//! `Unsupported`, `InvalidInput`); others are `Io`. The message says what
-//! failed and where: the key, branch, field or entry, the file and the byte
-//! offset ([`Error::context`]).
+//! `Unsupported`, `InvalidInput`, `UnexpectedEof`); others are `Io`. The
+//! message says what failed and where: the key, the class and member, the
+//! column (a branch or a field), the file and the byte offset, which
+//! [`Error::context`] lists, innermost first.
 //!
 //! # Writing ends with a call
 //!
-//! Work that can fail is a call that returns its error, never a `Drop`.
-//! A file is completed by [`FileWriter::finish`] (or ended without it by
+//! Work that can fail is a call that returns its error. A `Drop` only
+//! releases what a value holds (a lock, a connection), with the one last
+//! resort below. A file is completed by [`FileWriter::finish`] (or ended without it by
 //! [`FileWriter::abort`]), a tree or an `RNTuple` by its writer's `finish`;
 //! [`create`] and [`update`] finish the file when their closure returns
 //! `Ok`, and abort it when it fails. A writer dropped before `finish`
 //! writes nothing more, and the file's `finish` then fails, naming it. A
 //! new file dropped or aborted is left "not closed", which [`File::open`]
-//! recovers; an update that is not committed leaves the file reading as it
-//! was, and `abort` gives it back its size too.
+//! recovers, with a diagnostic (unless reading is strict). An update that
+//! is not committed leaves the file reading as it was. `abort` gives it
+//! back its size, and returns the error if it cannot; dropping a local
+//! update does the same as a last resort, the error lost, and dropping one
+//! through a sink or over XRootD leaves what it appended past the file's
+//! end.
 //!
 //! # Crate features
 //!
@@ -147,8 +162,9 @@
 //!   `io::XrootdOptions::x509_cert_and_key`,
 //!   `io::XrootdOptions::x509_cert_dir`, `io::XrootdOptions::from_env`, and
 //!   `io::XrootdOptions::delegate_proxy` to delegate the proxy to a server
-//!   that asks. RSA keys; Kerberos is `Unsupported`. See the remote-files
-//!   guide.
+//!   that asks. RSA keys; Kerberos is `Unsupported`. See the
+//!   [remote-files guide](https://mathieuouillon.github.io/rhizoid/guides/remote-files/)
+//!   and the example `remote` (`examples/remote.rs`).
 //! - `dcap`: files over dCache's own protocol (`dcap://`) —
 //!   `File::open_url`, `io::DcapSource`, `io::DcapOptions`: the protocol in
 //!   pure Rust over TCP, without authentication.
