@@ -32,20 +32,9 @@ second way to do something. What rhizoid supports today is in
    to reach other storage would want. dcap has no async source and no
    fuzz target yet either.
 
-## Reading: what is tested only against stand-ins
-
-3. **GSI against EOS.** It is tested against a mock server, an
-   exchange recorded with XRootD 6.2.1, and weekly in CI against
-   Homebrew's newest XRootD (the `xrootd-gsi` job: signed requests,
-   delegation, a certificate and key,
-   `tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS takes GSI logins through
-   XRootD's own GSI plugin, which that job tests, so EOS itself is not run.
-   Against dCache's xrootd door (its own GSI, over TLS) the `dcache` CI
-   job tests it (`tests/dcache/`).
-
 ## Reading: classes the file does not describe
 
-4. **Decoders for the classes of the test corpus that do not read.**
+3. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
@@ -58,6 +47,10 @@ second way to do something. What rhizoid supports today is in
 
 ## Not planned
 
+- Running EOS in CI: EOS takes GSI logins through XRootD's own GSI
+  plugin, which the weekly `xrootd-gsi` job tests against Homebrew's
+  newest XRootD (`tests/data/gsi/xrootd-6.2.1/signed.sh`); dCache's
+  xrootd door, its own GSI over TLS, is tested by the `dcache` job.
 - ROOT 3 and 4 split `TClonesArray`s (`TBranchClones`).
 - RNTuples of ROOT's experimental releases (format 0.x).
 - Evaluating tree aliases' formulas, adding histograms when merging, or
