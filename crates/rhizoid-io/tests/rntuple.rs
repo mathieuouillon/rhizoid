@@ -1557,6 +1557,9 @@ fn attribute_sets_of_the_same_fields_are_copied() {
         ]
     );
     root_reads_attributes(&dir.0, &to, "entries 4\ncalib 0 2 0.5\ncalib 2 2 0.5");
+    if let Some(hadd) = hadd_attributes(&dir.0, &[&from, &from]) {
+        assert_eq!(Some(hadd), root_attributes(&dir.0, &to));
+    }
     if let (Some(merged), Some(stored)) = (
         root_attribute_schema(&dir.0, &to),
         root_attribute_schema(&dir.0, &from),
@@ -1585,19 +1588,22 @@ fn attribute_sets_written_otherwise_are_refused() {
     let from = data("root_ntuple_attributes_truncated.root");
     let other = data("root_ntuple_attributes_truncated_other.root");
     let to = dir.0.join("merged.root");
-    for order in [[&from, &other], [&other, &from]] {
-        let e = rhizoid_io::merge(order, &to).expect_err("truncated");
+    for order in [
+        vec![&from, &other],
+        vec![&other, &from],
+        vec![&from, &from, &other],
+    ] {
+        let e = rhizoid_io::merge(&order, &to).expect_err("truncated");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),
             format!(
                 "the attribute set's field `scale` of type `float`, version 0, 0 repetitions, \
                  columns [0x1c of 20 bits] would be written again as `scale` of type `float`, \
-                 version 0, 0 repetitions, columns [0x18 of 32 bits]: rhizoid copies the sets \
-                 of one name whose fields and columns are those of every file, and writes \
-                 again, of all their fields, only those whose fields it writes as they are \
-                 stored; merge files whose sets have the same fields (in key `nt/calib`, in \
-                 file `{}`)",
+                 version 0, 0 repetitions, columns [0x18 of 32 bits]: the set's fields or \
+                 columns differ between the files, so it is written again, and rhizoid writes \
+                 again only fields it writes as they are stored; merge files whose sets have \
+                 the same fields, stored alike (in key `nt/calib`, in file `{}`)",
                 order[0].display()
             )
         );

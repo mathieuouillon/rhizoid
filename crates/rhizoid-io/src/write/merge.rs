@@ -124,9 +124,9 @@ impl MergeOptions {
 /// ([`MergeOptions::repeated`] says otherwise). Returns the length of `to`.
 ///
 /// Nothing is decompressed but the objects that list baskets and pages, so
-/// this is fast, and what is stored keeps its bytes, but the
-/// `_rangeStart` pages of attribute sets, and the attribute sets written
-/// again (see below). Only the last cycle of a
+/// this is fast, and what is stored keeps its bytes, except the
+/// `_rangeStart` pages of attribute sets and the sets written again (see
+/// below). Only the last cycle of a
 /// name is merged. A tree's index is left out.
 ///
 /// The merged file holds all its data, as ROOT's `hadd` writes it: baskets
@@ -145,8 +145,8 @@ impl MergeOptions {
 /// set of other fields in some files is written again, as `hadd` writes
 /// it: its fields are those of the first file's set, then those each later
 /// file adds, and the entries of a file whose set lacks a field take its
-/// default value (zeros, empty strings and collections). So that it can
-/// be, every set's entries are read and held in memory until the merged
+/// default value (zeros, empty strings and collections). So that any set
+/// can be, every set's entries are read and held in memory until the merged
 /// file is written (as `hadd` holds them); what was copied of a set
 /// written again stays in the file, unused. A set that a file lacks still
 /// counts that file's entries, which ROOT 6.42 does not.
@@ -206,7 +206,8 @@ impl MergeOptions {
 /// value only C++ knows), a field of an attribute set written again
 /// (of other fields in some files) that rhizoid would write otherwise than
 /// it is stored (of another column type, type version or checksum, as a
-/// float of fewer bits or an enum), and classes
+/// float of fewer bits or an enum), an attribute set whose `_rangeStart`
+/// is not one column of 64-bit integers, and classes
 /// that the files describe differently under one version; `UnsupportedVersion` for
 /// an attribute set of a schema version other than 1.x; `Malformed` and `LimitExceeded` as for
 /// [`compact`](super::compact); the errors of opening a file that a branch
@@ -719,11 +720,19 @@ impl Merge {
                     &copied.groups,
                     &[],
                     &copied.extension.0,
-                )?;
-                let written = self.out.append_envelope(dir, &footer, copied.max_key)?;
+                )
+                .map_err(key)?;
+                let written = self
+                    .out
+                    .append_envelope(dir, &footer, copied.max_key)
+                    .map_err(key)?;
                 let mut anchor = copied.anchor;
-                rewrite_anchor(&mut anchor, copied.seek_header, written, copied.max_key)?;
-                let (offset, nbytes) = self.out.append_attribute_anchor(dir, &set.name, &anchor)?;
+                rewrite_anchor(&mut anchor, copied.seek_header, written, copied.max_key)
+                    .map_err(key)?;
+                let (offset, nbytes) = self
+                    .out
+                    .append_attribute_anchor(dir, &set.name, &anchor)
+                    .map_err(key)?;
                 sets.push(format::AttributeSet {
                     version: set.version,
                     anchor_len: u32::try_from(anchor.len()).map_err(|_| {
@@ -810,7 +819,9 @@ fn append_clusters(
             if let Some((column, kind, by)) = shift {
                 let pages = cluster.columns.get(column).map(|c| c.pages.as_slice());
                 // A page of no entries is nowhere, as in a copy.
-                for page in pages.unwrap_or_default().iter().filter(|p| p.elements > 0) {
+                // Every page the list did not copy, of `nbytes > 0`.
+                let stored = |p: &&format::Page| p.locator.nbytes > 0;
+                for page in pages.unwrap_or_default().iter().filter(stored) {
                     let (offset, nbytes) = shifted_page(out, mover, at, (page, kind), by)?;
                     page.locator.rewrite(&mut list, offset, nbytes)?;
                 }
@@ -949,7 +960,7 @@ fn attribute_set(
     if let Ok(entries) = &mut merged.entries {
         let added = match ntuple {
             Ok(ntuple) => entries.add(ntuple, &read, &set.name, before),
-            Err(e) => Err(Error::new(e.kind(), e.to_string())),
+            Err(e) => Err(e.replicate()),
         };
         if let Err(e) = added {
             // Where it comes from, if it is given when a later file comes.
@@ -990,10 +1001,10 @@ impl SetEntries {
                 .count();
             let none = String::from("nothing");
             return Err(Error::unsupported(format!(
-                "the attribute set's field {} would be written again as {}: rhizoid copies the \
-             sets of one name whose fields and columns are those of every file, and writes \
-             again, of all their fields, only those whose fields it writes as they are stored; \
-             merge files whose sets have the same fields",
+                "the attribute set's field {} would be written again as {}: the set's fields or \
+             columns differ between the files, so it is written again, and rhizoid writes \
+             again only fields it writes as they are stored; merge files whose sets have the \
+             same fields, stored alike",
                 stored.get(at).unwrap_or(&none),
                 written.get(at).unwrap_or(&none)
             )));

@@ -97,7 +97,7 @@ All notable changes, per release.
   again, as `hadd` writes it, and refused (`Unsupported`, naming the field
   and both forms) if rhizoid would write a field otherwise than it is
   stored (a float of fewer bits, an enum, another type version or
-  checksum). A set whose fields are the same in every file is still
+  checksum). A set whose fields and columns are the same in every file is still
   copied, its pages as they are stored; every set's entries are now read
   and held in memory too, in case a later file's set differs.
 - **`gsidcap://` files**, with the new `dcap-gsi` feature: dcap whose door
@@ -214,7 +214,8 @@ All notable changes, per release.
   `compact` and `copy_from` copy them as they are. `merge` makes one set of
   each name, as ROOT's `RNTupleMerger` (`hadd`) does: its entries in the
   order of the files, each `_rangeStart` moved by the entries of the files
-  before its own (its pages written again; the others copied as they are).
+  before its own (its `_rangeStart` pages written again, the others copied as they are,
+  when its fields and columns are the same in every file).
   A set that a file in the middle lacks still counts that file's entries,
   which ROOT 6.42 does not.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with

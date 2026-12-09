@@ -5,6 +5,7 @@
 // `int run` too, 1: the same set of other fields. The fixtures of
 // `attribute_sets_of_the_same_fields_are_copied` and
 // `attribute_sets_written_otherwise_are_refused` in `tests/rntuple.rs`.
+// It needs ROOT 6.42 or later, the first with attribute sets.
 //
 //   root -b -q -l 'tests/cross/root_ntuple_attributes_truncated.C("root_ntuple_attributes_truncated.root")'
 //   root -b -q -l 'tests/cross/root_ntuple_attributes_truncated.C("root_ntuple_attributes_truncated_other.root", true)'

@@ -38,8 +38,8 @@ From a shell: `rhizoid merge all.root job*.root`.
   first, `Repeated::Cycles` all of them, as `h;1`, `h;2`, ….
 - Trees must have the same branches, and `RNTuple`s the same fields (`InvalidInput`).
 - An `RNTuple`'s attribute sets are merged as ROOT's `hadd` merges them: one set of each
-  name, whose ranges are moved by the entries of the files before. A set whose fields are
-  the same in every file is copied, its pages as they are stored. A set of other fields
+  name, whose ranges are moved by the entries of the files before. A set whose fields and
+  columns are the same in every file is copied, its pages as they are stored. A set of other fields
   in some files is read and written again, of all their fields: the entries of a file
   whose set lacks a field take its default value (zero, empty); one that only C++ knows
   (a class, a `std::variant`) is refused (`Unsupported`), and so is a field of one name
