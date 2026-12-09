@@ -25,20 +25,20 @@ CI also runs, on every pull request:
 - the fuzz findings;
 - a line coverage floor of 88 % (`cargo llvm-cov`; the run's summary has the
   coverage of each crate, its `coverage` artifact the report line by
-  line).
+  line);
+- the mutants of the library lines the pull request changes.
 
-Nightly, it adds the ROOT 6.26 to latest matrix, the coverage against
-ROOT, the crash harness, fuzzing, mutation testing, benchmarks, every key,
+Nightly, it adds ROOT 6.26 to 6.38, the coverage against ROOT 6.42, the
+crash harness, fuzzing, the mutants of the lines changed since the last
+night that passed (a week of them at most), benchmarks, every key,
 branch and field of every scikit-hep-testdata file, and every branch of
-the files of `tools/real-files.txt`.
-Weekly, the dcap and XRootD clients are run against a real dCache and a
-real XRootD server taking GSI logins (`dcache.yml`, `xrootd-gsi.yml`; also
-on pull requests that change those clients).
+the files of `tools/real-files.txt`; a failed night opens an issue
+(`website/docs/testing/continuous-integration.md`).
 
 ### The cross-checks
 
-- **uproot:** set `RHIZOID_ORACLE_PYTHON` to a Python with
-  `uproot numpy awkward lz4 zstandard xxhash`.
+- **uproot:** set `RHIZOID_ORACLE_PYTHON` to a Python with the packages of
+  `tests/cross/requirements.txt`.
 - **ROOT:** set `RHIZOID_ROOT=root` with ROOT 6.26 or later on the `PATH`.
 - **The corpus:** `python tests/cross/fetch_corpus.py corpus` (about 72 MB), then
   `RHIZOID_CORPUS=corpus`.
@@ -51,7 +51,9 @@ included when the corpus is in `./corpus` (or `RHIZOID_CORPUS`); without
 it, the check says what it skipped. Run them before changing a reader: the
 corpus holds encodings the fixtures do not.
 
-The corpus is `scikit-hep-testdata`'s (`pip install scikit-hep-testdata`).
+The corpus is `scikit-hep-testdata`'s, and uproot the oracle, at the
+versions `tests/cross/requirements.txt` pins
+(`pip install -r tests/cross/requirements.txt`).
 `tools/wsl-test-root.sh` runs the ROOT cross-check alone
 (`crates/rhizoid-io/tests/root.rs`); `tools/root-fixture.sh` regenerates
 the ROOT-written fixtures.
@@ -86,10 +88,12 @@ target (a line in `replay_target` for each target).
 
 ### Mutation testing
 
-`cargo install cargo-mutants`. Every night, CI mutates the lines changed
-since the last release, in eight parallel jobs, and fails on a mutant no
-test catches (it takes too long for a pull request; the nightly workflow
-can be run by hand on a branch). Locally, for one file:
+`cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates
+the lines a pull request changes and, every night, those changed on `main`
+since the last night that passed, in four parallel jobs; every week, those
+changed since the last release, in eight (or by hand on a branch, since a
+commit or tag given). It fails on a mutant no test catches. `.cargo/mutants.toml`
+builds them with every feature. Locally, for one file:
 
 ```text
 cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs

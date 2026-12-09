@@ -10,9 +10,11 @@ Coverage says a line ran. Mutation testing asks whether anything would notice if
 wrong: [cargo-mutants](https://mutants.rs) changes the code (a `<` becomes `<=`, a function
 returns a default, a match arm disappears), and some test must fail.
 
-Every night, the lines of library code changed since the last release are mutated,
-in eight jobs of some hours each (a pull request would wait too long). A surviving mutant
-fails the job. The nightly workflow can be run by hand on a branch. Locally:
+On a pull request, each changed line of library code is mutated. A surviving mutant fails
+the job. Every night, the lines changed on `main` since the last night that passed (a week
+of them at most) are mutated, and every week those changed since the last release
+(`.github/workflows/mutants.yml`; a failed scheduled run opens an issue). The mutants are
+built with every feature, as `.cargo/mutants.toml` says. Locally:
 
 ```bash
 cargo install cargo-mutants

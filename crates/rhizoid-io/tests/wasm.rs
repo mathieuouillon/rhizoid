@@ -4,7 +4,8 @@
 //! Natively, this file checks the digests recorded in
 //! `tests/data/fingerprints.txt` (`RHIZOID_BLESS=1` rewrites them). On
 //! WASM, run with `wasm-bindgen-test-runner` (see CI), it checks the same
-//! digests.
+//! digests; with the `http` feature, also of a fixture read over HTTP
+//! through `fetch`.
 
 #![cfg(feature = "async")]
 
@@ -218,6 +219,33 @@ mod wasm {
                 "{name}"
             );
         }
+    }
+
+    /// `AsyncHttpSource` through the runtime's `fetch`: a fixture served by
+    /// `tools/range-server.mjs`, at the address `RHIZOID_WASM_HTTP` names
+    /// when the test is built (CI's `wasm` job), decodes as natively.
+    #[cfg(feature = "http")]
+    #[wasm_bindgen_test]
+    #[expect(
+        clippy::option_env_unwrap,
+        reason = "built without the server's address, the test fails, saying so"
+    )]
+    async fn fetch_reads_as_natively() {
+        let server = option_env!("RHIZOID_WASM_HTTP").expect(
+            "built without RHIZOID_WASM_HTTP: start `node tools/range-server.mjs \
+             crates/rhizoid-io/tests/data 8787` and build with \
+             RHIZOID_WASM_HTTP=http://127.0.0.1:8787",
+        );
+        let (name, _) = FIXTURES[0];
+        let source = rhizoid_io::io::AsyncHttpSource::open(format!("{server}/{name}"))
+            .await
+            .expect("open over fetch");
+        let file = File::open_local_async(source).await.expect("open");
+        assert_eq!(
+            Some(digest(&fingerprint_async(&file).await).as_str()),
+            recorded(name),
+            "{name}"
+        );
     }
 
     #[wasm_bindgen_test]

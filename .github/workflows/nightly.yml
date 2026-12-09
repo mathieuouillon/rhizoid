@@ -1,29 +1,35 @@
 # Nightly: what is too slow or too wide for
 # every pull request.
 #
-# - roots: ROOT 6.26, 6.30, 6.34 and the latest read what we write (TTrees
-#   and objects from 6.26, RNTuples from 6.34) and we read what they write,
-#   in ROOT's own images;
+# - roots: ROOT 6.26, 6.30, 6.34, 6.36 and 6.38 read what we write (TTrees
+#   and objects from 6.26, RNTuples from 6.34) and we read what they write:
+#   6.26 and 6.30 in ROOT's own images, the others from root.cern's builds
+#   of their latest patch;
+# - latest: ROOT 6.42, the newest: coverage against ROOT (every branch of
+#   the corpus as ROOT reads it, tests/coverage.rs), and the data-driven
+#   cases against every source, corpus included; the reports are kept as
+#   artifacts;
 # - benchmarks: against the last tag, on the same machine;
 # - fuzz: every fuzz target for five minutes, from the corpus it grew;
 # - differential: ROOT and uproot read the files the write_rows corpus
 #   makes rhizoid write;
-# - coverage: every branch of the corpus as ROOT reads it
-#   (tests/coverage.rs), and the data-driven cases against every source,
-#   corpus included; the reports are kept as artifacts;
 # - crash: the update crash harness in release mode;
-# - mutants: the lines changed since the last release, mutated, in eight
-#   parts (hours for a large change: too slow for a pull request);
 # - timings: `cargo build --timings` for rhizoid-io (an alert, not a gate);
 # - survey: every branch of real experiment files on CERN Open Data, no
-#   more refused or kept undecoded than tools/real-files.txt allows, and
-#   their values the same as uproot reads (tests/corpus.rs);
+#   more refused or kept undecoded than tools/real-files.txt allows
+#   (examples/survey.rs); survey-uproot: their values the same as uproot
+#   reads (tests/corpus.rs);
 # - measure: every key, branch and RNTuple field of every scikit-hep-testdata
 #   file, and the references of the first 100 entries of each tree with a
 #   table of references, each file in a process of its own: nothing not ok
 #   beyond what tools/measure-allow.tsv lists, no panic, no crash
 #   (examples/measure.rs);
-#   the item list is kept as an artifact.
+#   the item list is kept as an artifact;
+# - report: a scheduled run that fails, or that a timeout cancels, opens an
+#   issue "nightly failed" (or comments on the open one); one that passes
+#   closes it. A run started by hand prints what it would do instead.
+#
+# Mutation testing has a workflow of its own (mutants.yml).
 name: nightly
 
 on:
@@ -33,6 +39,11 @@ on:
 
 permissions:
   contents: read
+
+# One run at a time on a branch: a second waits.
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -49,22 +60,39 @@ jobs:
           - root: "6.30.06"
             image: rootproject/root:6.30.06-ubuntu22.04
             rntuple: false
-          - root: "6.34.00"
-            image: rootproject/root:6.34.00-ubuntu24.04
+          # Docker Hub has 6.34.00, 6.36.00 and 6.38.00 only: the latest
+          # patches are root.cern's builds for Ubuntu 24.04.
+          - root: "6.34.10"
             rntuple: true
-    runs-on: ubuntu-latest
+          - root: "6.36.14"
+            rntuple: true
+          - root: "6.38.06"
+            rntuple: true
+    runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
+    timeout-minutes: 30
     name: ROOT ${{ matrix.root }}
     steps:
       - name: Tools the image lacks
+        if: matrix.image
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends curl ca-certificates git build-essential
+          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
+          echo "Root.Stacktrace: no" >> ~/.rootrc
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          key: root-${{ matrix.root }}
+          toolchain: stable
+      # One cache per image; the builds on the runner share one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: roots-${{ matrix.image && matrix.root || 'ubuntu24.04' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.image != '' || matrix.root == '6.38.06') }}
+      - if: ${{ !matrix.image }}
+        uses: ./.github/actions/install-root
+        with:
+          version: ${{ matrix.root }}
       - name: Cross-check with ROOT ${{ matrix.root }}
         shell: bash
         run: |
@@ -74,62 +102,50 @@ jobs:
           # hold strings or lists, in files of their own too.
           tests="$tests --test tree_strings --test writing --test any_hist --test loops --test other_files"
           if [ "${{ matrix.rntuple }}" = "true" ]; then tests="$tests --test ntuple_write --test rntuple_types"; fi
-          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
-          echo "Root.Stacktrace: no" >> ~/.rootrc
-          RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests
-          # By absolute paths, from which ROOT finds the files trees keep baskets in.
-          for f in "$PWD"/crates/rhizoid-io/tests/data/*.root; do
-            # These need their dictionaries: ROOT cannot emulate the
-            # std::bitset of root_members.root, nor the classes of an RNTuple, nor
-            # those of some collections (root_unread.root's pointers and maps of
-            # classes crash these versions; 6.42 reads them), nor classes with
-            # hand-written streamers or member-wise arrays compiled by ACLiC;
-            # nor root_holders.root, whose emulated objects point to
-            # themselves: ROOT reads it, then crashes deleting them; nor the
-            # second layout of root_layouts.root, which it misreads.
-            case "$f" in
-              *root_members.root | *root_member_wise.root | *root_member_wise_arrays.root | *root_ntuple_types.root | *root_record_members.root | *root_odd_objects.root | *root_unread.root | *root_empty.root | *root_custom_streamers.root | *root_holders.root | *root_layouts.root) continue ;;
-              *rntuple*|*ntuple*) [ "${{ matrix.rntuple }}" = "true" ] || continue ;;
-            esac
-            root -b -q -l "tools/root_smoke.C(\"$f\")"
-          done
+          # --nocapture: the notes of what a version could not check (6.30
+          # has no FFT handler for convolutions) show on every run.
+          # shellcheck disable=SC2086 # one argument a word
+          RHIZOID_ROOT=root cargo test --no-fail-fast -p rhizoid-io $tests -- --nocapture
+      - name: ROOT opens every fixture
+        # Even if a test failed.
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: tools/root-smoke.sh
 
   latest:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     name: ROOT 6.42 (latest), coverage and cases
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache@v6
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          path: root
-          key: root-6.42.00-ubuntu24.04-gcc13.3
-      - name: Install ROOT 6.42.00
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libtbb-dev libvdt-dev libgif-dev \
-            libxpm-dev libxft-dev libxext-dev nlohmann-json3-dev libgsl-dev libxxhash-dev
-          if [ ! -x root/bin/root ]; then
-            curl -sSfL https://root.cern/download/root_v6.42.00.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz | tar -xz
-          fi
+          toolchain: stable
+      # The release builds of the night share one cache, saved by this job
+      # (all features: the others build a part of it).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: nightly-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/install-root
+        with:
+          version: 6.42.00
+          cache: "true"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash scikit-hep-testdata
+      - run: python -m pip install -r tests/cross/requirements.txt
       - uses: actions/cache@v6
         with:
           path: corpus
-          key: corpus-${{ hashFiles('tests/cross/fetch_corpus.py') }}
+          key: corpus-${{ hashFiles('tests/cross/fetch_corpus.py', 'tests/cross/requirements.txt') }}
       - run: python tests/cross/fetch_corpus.py corpus
       - name: Coverage against ROOT, and the cases against every source
         run: |
-          source root/bin/thisroot.sh
-          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
-          echo "Root.Stacktrace: no" >> ~/.rootrc
-          export RHIZOID_ROOT=root RHIZOID_CORPUS="$PWD/corpus"
+          export RHIZOID_ROOT=root RHIZOID_CORPUS="$PWD/corpus" RHIZOID_CORPUS_REQUIRED=1
           export RHIZOID_COVERAGE_REPORT="$PWD/coverage-report.md"
-          export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
+          export RHIZOID_ORACLE_PYTHON
           cargo test --release -p rhizoid-io --all-features --test coverage --test cases
       - uses: actions/upload-artifact@v7
         if: always()
@@ -138,9 +154,10 @@ jobs:
           path: coverage-report.md
 
   # Each fuzz target (fuzz/) for five minutes, from the corpus the earlier
-  # nights grew (kept in the Actions cache, minimized after each run): the
-  # minutes add up. A crash fails the job; its input is kept as an
-  # artifact, to add to crates/rhizoid-io/tests/data/fuzz.
+  # nights on main grew: minimized after each run and kept as an artifact
+  # for 90 days (the Actions cache evicted it within a day); the minutes add
+  # up. A crash fails the job; its input is kept as an artifact, to add to
+  # crates/rhizoid-io/tests/data/fuzz.
   fuzz:
     strategy:
       fail-fast: false
@@ -165,21 +182,41 @@ jobs:
           - write_nested
           - edited_files
           - gsi_answer
+          - dcap_replies
     runs-on: ubuntu-latest
+    # Five minutes of fuzzing, after a build with TLS (dcap-gsi pulls in
+    # rustls and graviola) and before the corpus is minimized.
+    timeout-minutes: 45
     name: fuzz ${{ matrix.target }}
+    permissions:
+      contents: read
+      # The corpus of the last night on main, an artifact of its run.
+      actions: read
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-      - run: cargo install cargo-fuzz --locked
-      - name: Restore the corpus
-        uses: actions/cache/restore@v6
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
-          restore-keys: fuzz-corpus-${{ matrix.target }}-
+          tool: cargo-fuzz@0.13.2
+      - name: Restore the corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "fuzz/corpus/$TARGET"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fuzz-corpus-$TARGET&per_page=30" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")][0].workflow_run.id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "fuzz-corpus-$TARGET" --dir "fuzz/corpus/$TARGET"
+          else
+            echo "no corpus of $TARGET kept from main yet"
+          fi
       - name: Fuzz ${{ matrix.target }}
         run: |
           seeds=""
@@ -188,21 +225,27 @@ jobs:
               mkdir -p seeds && cp crates/rhizoid-io/tests/data/*.root crates/rhizoid-io/tests/data/fuzz/* seeds/
               seeds=seeds ;;
           esac
-          mkdir -p fuzz/corpus/${{ matrix.target }}
-          echo "corpus: $(ls fuzz/corpus/${{ matrix.target }} | wc -l) inputs"
+          echo "corpus: $(find fuzz/corpus/${{ matrix.target }} -type f | wc -l) inputs"
           len="-max_len=262144"
           # Twelve edits of five bytes, after two that choose what is edited.
           if [ "${{ matrix.target }}" = edited_files ]; then len="-max_len=62 -len_control=0"; fi
-          cargo fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} $seeds -- \
+          # This cargo-fuzz is built for musl, and builds for its own target
+          # unless told: the runner's glibc, where the sanitizers work.
+          # shellcheck disable=SC2086 # $seeds and $len: none, or words
+          cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} $seeds -- \
             -max_total_time=300 -timeout=10 -rss_limit_mb=2048 $len
       - name: Minimize the corpus
-        run: cargo fuzz cmin ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -rss_limit_mb=2048
+        run: cargo fuzz cmin --target x86_64-unknown-linux-gnu ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -rss_limit_mb=2048
       - name: Keep the corpus
         if: always()
-        uses: actions/cache/save@v6
+        uses: actions/upload-artifact@v7
         with:
+          name: fuzz-corpus-${{ matrix.target }}
           path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          retention-days: 90
+          if-no-files-found: ignore
+          # A re-run of the job replaces it.
+          overwrite: true
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -210,48 +253,39 @@ jobs:
           path: fuzz/artifacts
 
   # Differential: ROOT and uproot read the files write_rows writes from the
-  # corpus the fuzzer grew, and must find exactly the rows rhizoid wrote.
+  # corpus the fuzzer grew tonight, and must find exactly the rows rhizoid
+  # wrote.
   differential:
     needs: fuzz
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-      - name: Restore the write_rows corpus
-        id: corpus
-        uses: actions/cache/restore@v6
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tonight's write_rows corpus
+        uses: actions/download-artifact@v8
         with:
+          name: fuzz-corpus-write_rows
           path: fuzz/corpus/write_rows
-          key: fuzz-corpus-write_rows-${{ github.run_id }}
-          restore-keys: fuzz-corpus-write_rows-
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/install-root
         with:
-          path: root
-          key: root-6.42.00-ubuntu24.04-gcc13.3
-      - name: Install ROOT 6.42.00
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libtbb-dev libvdt-dev libgif-dev \
-            libxpm-dev libxft-dev libxext-dev nlohmann-json3-dev libgsl-dev libxxhash-dev
-          if [ ! -x root/bin/root ]; then
-            curl -sSfL https://root.cern/download/root_v6.42.00.Linux-ubuntu24.04-x86_64-gcc13.3.tar.gz | tar -xz
-          fi
+          version: 6.42.00
+          cache: "true"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install uproot==5.7.8 numpy awkward==2.15.1 lz4 zstandard xxhash
+      - run: python -m pip install -r tests/cross/requirements.txt
       - name: ROOT and uproot read what rhizoid wrote
         run: |
-          if [ ! -d fuzz/corpus/write_rows ]; then echo "no corpus yet"; exit 0; fi
           cargo run --release --manifest-path fuzz/Cargo.toml --example differential -- \
             fuzz/corpus/write_rows differential-out 500
-          source root/bin/thisroot.sh
-          # A crash ends ROOT at once: its stack trace starts gdb, which can hang.
-          echo "Root.Stacktrace: no" >> ~/.rootrc
           python fuzz/differential/check.py differential-out --root root
 
   # The benchmarks (crates/rhizoid-io/benches), of the last tag and of this
@@ -259,55 +293,84 @@ jobs:
   # fails the job.
   benchmarks:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the last tag, to compare with
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - name: Benchmark the last tag and this commit, on this machine
         shell: bash
         run: bash tools/bench-compare.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
   crash:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: nightly-release
+          save-if: false
       - run: cargo test --release -p rhizoid-io --test crash --test update
 
   # Real files, over XRootD from eospublic.cern.ch: what rhizoid cannot
-  # read of them must not grow (examples/survey.rs).
+  # read of them must not grow (examples/survey.rs). Each of the two
+  # surveys takes over two hours, most of it on the network.
   survey:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: nightly-release
+          save-if: false
       - run: cargo build --release -p rhizoid-io --features http,xrootd --example survey
       - name: Read every branch of the files the list names
-        # Left time for the comparison and the summary, past an outage.
-        timeout-minutes: 75
         shell: bash
         run: |
           cargo run --release -p rhizoid-io --features http,xrootd --example survey -- \
             --list tools/real-files.txt | tee survey.txt
-      - uses: actions/setup-python@v7
-        if: always()
-        with:
-          python-version: "3.12"
-      # uproot reads the same files over XRootD; requests and aiohttp let it
-      # read a file over HTTPS (Belle II's, listed commented out for now);
-      # psutil lets the script abandon a branch that takes uproot past its
-      # memory.
-      - run: python -m pip install uproot==5.7.8 awkward==2.15.1 numpy lz4 zstandard xxhash fsspec-xrootd xrootd psutil requests aiohttp
-        if: always()
-      - name: Compare their values with uproot's
+      - name: Summary
         if: always()
         shell: bash
         run: |
-          export RHIZOID_ORACLE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          if [ -f survey.txt ]; then
+            { echo '```'; grep -E '^###|branches:|WORSE|better|cannot|::warning' survey.txt || true; echo '```'; } \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # The same files' values, as uproot reads them over XRootD.
+  survey-uproot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: nightly-release
+          save-if: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r tests/cross/requirements-survey.txt
+      - name: Compare their values with uproot's
+        shell: bash
+        run: |
+          RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
+          export RHIZOID_ORACLE_PYTHON
           export RHIZOID_CORPUS_LIST="$PWD/tools/real-files.txt" RHIZOID_ORACLE_MEMORY_MB=3000
           export RHIZOID_CORPUS_ENTRIES=20
           export RHIZOID_CORPUS_REPORT="$PWD/real-files-report.md"
@@ -317,10 +380,6 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [ -f survey.txt ]; then
-            { echo '```'; grep -E '^###|branches:|WORSE|better|cannot|::warning' survey.txt || true; echo '```'; } \
-              >> "$GITHUB_STEP_SUMMARY"
-          fi
           if [ -f real-files-report.md ]; then cat real-files-report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if [ -f real-rntuples-report.txt ]; then
             { echo '```'; cat real-rntuples-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -334,23 +393,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      # The version tools/measure-allow.tsv was made from.
-      SKHEP_TESTDATA: "0.6.9"
       MEASURE_TIMEOUT: "120"
       MEASURE_REF_ENTRIES: "100"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: nightly-release
+          save-if: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      # scikit-hep-testdata at the version tools/measure-allow.tsv was made
+      # from: tests/cross/requirements.txt pins it.
       - uses: actions/cache@v6
         id: corpus
         with:
           path: ${{ runner.temp }}/corpus
-          key: measure-corpus-${{ env.SKHEP_TESTDATA }}-${{ hashFiles('tests/cross/fetch_corpus.py') }}
-      - run: python -m pip install "scikit-hep-testdata==$SKHEP_TESTDATA"
+          key: measure-corpus-${{ hashFiles('tests/cross/fetch_corpus.py', 'tests/cross/requirements.txt') }}
+      - run: python -m pip install "$(grep '^scikit-hep-testdata==' tests/cross/requirements.txt)"
         if: steps.corpus.outputs.cache-hit != 'true'
       - run: python tests/cross/fetch_corpus.py "$RUNNER_TEMP/corpus" --all
         if: steps.corpus.outputs.cache-hit != 'true'
@@ -359,7 +423,6 @@ jobs:
         timeout-minutes: 100
         shell: bash
         run: |
-          set -o pipefail
           target/release/examples/measure --out measure.tsv \
             --allow tools/measure-allow.tsv "$RUNNER_TEMP/corpus" | tee measure.md
       - name: Summary
@@ -378,83 +441,30 @@ jobs:
 
   timings:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - run: cargo build -p rhizoid-io --timings
       - uses: actions/upload-artifact@v7
         with:
           name: cargo-timings
           path: target/cargo-timings/cargo-timing.html
 
-  # Mutation testing of what changed since the last release: a mutant no
-  # test catches fails the job. Run by hand on a branch (workflow_dispatch)
-  # before a release, or wait for the night after the merge.
-  mutants:
-    # Some thousand mutants since a release at a minute and a half each: in
-    # eight parts, each of them some hours.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    name: mutants ${{ matrix.shard }}/8
+  report:
+    needs: [roots, latest, fuzz, differential, benchmarks, crash, survey, survey-uproot, measure, timings]
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 330
-    env:
-      RUSTFLAGS: -D warnings
-      # Each mutant builds a copy of the workspace: without debug
-      # information, two of them fit the runner's disk.
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
     steps:
-      # Two copies of the workspace, with all features, fill the runner's
-      # disk; what it has installed that the job does not use makes room.
-      - name: Make room on the disk
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/report-failures
         with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-mutants
-      # The files of classes with hand-written streamers (about 2 MB), so
-      # that the paths only they reach are tested too.
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Fetch the corpus of hand-written streamers
-        run: |
-          python -m pip install scikit-hep-testdata
-          python - <<'PY'
-          import os, skhep_testdata
-          os.makedirs("corpus/streamers", exist_ok=True)
-          for name in ["uproot-issue407.root", "uproot-issue433-splitlevel2.root",
-                       "uproot-issue49.root", "uproot-issue-861.root",
-                       "uproot-issue-350.root", "uproot-issue-1610.root"]:
-              skhep_testdata.data_path(name, cache_dir="corpus/streamers")
-          PY
-      - name: Mutate the lines changed since the last release
-        env:
-          RHIZOID_CORPUS: ${{ github.workspace }}/corpus
-        run: |
-          # A mutant of a limit can make a test allocate, or write, without
-          # end: with 6 GiB of memory a process, and files of 4 GiB, the test
-          # fails (the mutant is caught) instead of the runner, which lost
-          # three shards so.
-          ulimit -v $((6 * 1024 * 1024))
-          ulimit -f $((4 * 1024 * 1024))
-          latest=$(git tag --list 'v*' --sort=-version:refname | head -1)
-          if [ -z "$latest" ]; then echo "no release tag yet"; exit 0; fi
-          git diff "$latest"... -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
-          if [ ! -s changed.diff ]; then echo "no library code changed since $latest"; exit 0; fi
-          cargo mutants --workspace --all-features --in-diff changed.diff --jobs 2 --no-shuffle \
-            --shard ${{ matrix.shard }}/8
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: mutants-${{ matrix.shard }}
-          path: mutants.out
+          failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          dry-run: ${{ github.event_name != 'schedule' }}

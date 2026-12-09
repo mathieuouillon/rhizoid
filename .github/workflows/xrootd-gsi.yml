@@ -52,8 +52,12 @@ jobs:
           # The proxy's extension is printed with OpenSSL 3, not LibreSSL.
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
           echo "XROOTD_BIN=$(brew --prefix xrootd)/bin" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the test
         run: cargo test -p rhizoid-io --all-features --test xrootd --no-run
       # Fails if the test did not run, if a server did not require its
