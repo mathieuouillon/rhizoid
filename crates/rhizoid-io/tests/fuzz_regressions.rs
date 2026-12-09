@@ -90,9 +90,10 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
 /// The targets whose input is raw bytes, by the prefix of the names of
 /// their inputs here (`<target>-…`). `rntuple_pages` takes structured
 /// input (`Arbitrary`), which is not replayed.
-const TARGETS: [&str; 10] = [
+const TARGETS: [&str; 11] = [
     "basket",
     "compact",
+    "dcap_replies",
     "decompress",
     "gsi_answer",
     "nested",
@@ -123,6 +124,8 @@ fn replay_target(path: &Path, data: &[u8]) {
     match target_of(path) {
         Some("basket") => __fuzz::basket(data),
         Some("compact") => __fuzz::compact(data),
+        #[cfg(feature = "dcap")]
+        Some("dcap_replies") => __fuzz::dcap_replies(data),
         Some("decompress") => __fuzz::decompress(data),
         #[cfg(feature = "xrootd-gsi")]
         Some("gsi_answer") => __fuzz::gsi_answer(data),

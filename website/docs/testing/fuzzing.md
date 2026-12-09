@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # Fuzzing
 
-19 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
+20 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
 Every night, each runs for five minutes, starting from the corpus of all the
 nights before. The
 findings of every target are replayed on every push.
@@ -24,6 +24,7 @@ Any bytes must give a value or an error, within 10 seconds and 2 GiB.
 | `rntuple_pages` | a page of any column type, width and count |
 | `xrootd_responses` | what a server sends, through the parser and the demultiplexer |
 | `gsi_answer` | what a server answers a GSI login: its certificate and chain, checked against the authorities of a recorded exchange, its signatures and its Diffie-Hellman value |
+| `dcap_replies` | what a dCache door and pool send: the door's lines and GSI token lines, the pool's replies and data blocks to single and vector reads |
 | `compact` | a whole file, copied without its free space: every offset followed is the file's claim |
 
 ## Structures

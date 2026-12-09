@@ -7,7 +7,7 @@
 //! Rust code.
 //!
 //! A case names a file (in `tests/data`, else in `RHIZOID_CORPUS`, else it
-//! is skipped) and one check:
+//! is skipped, unless `RHIZOID_CORPUS_REQUIRED` is set) and one check:
 //!
 //! ```toml
 //! [[case]]
@@ -31,6 +31,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/corpus.rs"]
+mod corpus;
 mod support;
 
 use std::collections::BTreeMap;
@@ -311,8 +313,7 @@ fn find(name: &str) -> Option<PathBuf> {
     if data.exists() {
         return Some(data);
     }
-    let corpus = PathBuf::from(std::env::var("RHIZOID_CORPUS").ok()?).join(name);
-    corpus.exists().then_some(corpus)
+    corpus::file(name, &[])
 }
 
 #[test]

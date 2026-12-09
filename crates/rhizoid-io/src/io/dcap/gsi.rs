@@ -29,7 +29,7 @@
 //!
 //! [`DcapOptions::x509_cert_dir`]: super::DcapOptions::x509_cert_dir
 
-use std::io::{self, BufRead as _, BufReader, Read, Write as _};
+use std::io::{self, BufRead, BufReader, Read, Write as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -271,6 +271,60 @@ fn with_provider(
         .map_err(io::Error::other)
 }
 
+/// Reads a token of the door, `enc <base64>` on a line of at most
+/// [`MAX_TOKEN_LINE`] bytes; `None` if the door closed the line between two.
+fn read_token(lines: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    lines.take(MAX_TOKEN_LINE).read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') {
+        return Err(
+            if u64::try_from(line.len()).unwrap_or(u64::MAX) >= MAX_TOKEN_LINE {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("a GSI token line longer than {MAX_TOKEN_LINE} bytes"),
+                )
+            } else {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the door closed the connection inside a GSI token",
+                )
+            },
+        );
+    }
+    // The line's end only: `enc ` with nothing after it is an empty
+    // token.
+    let text = line.strip_suffix(b"\n").unwrap_or(&line);
+    let text = text.strip_suffix(b"\r").unwrap_or(text);
+    let Some(encoded) = text.strip_prefix(b"enc ") else {
+        let shown = String::from_utf8_lossy(text.get(..80).unwrap_or(text)).into_owned();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the door sent {shown:?} where a GSI token (`enc <base64>`) was expected: is \
+                 it a gsidcap door?"
+            ),
+        ));
+    };
+    base64_decode(encoded).map(Some).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the door sent a GSI token that is not base64",
+        )
+    })
+}
+
+/// Fuzz entry: a door's token lines, read until one is refused or the
+/// line ends.
+#[cfg(feature = "_fuzz")]
+pub(super) fn fuzz_tokens(data: &[u8]) {
+    let mut lines = data;
+    // Every token read takes a line, of one byte or more.
+    while let Ok(Some(_)) = read_token(&mut lines) {}
+}
+
 /// The GSI tunnel on the door's line: TLS, its records as `enc` lines.
 pub(super) struct Tunnel {
     lines: BufReader<Timed>,
@@ -434,48 +488,10 @@ impl Tunnel {
     /// Reads the door's next token; `false` if the door closed the line
     /// between two.
     fn next_token(&mut self) -> io::Result<bool> {
-        let mut line = Vec::new();
-        (&mut self.lines)
-            .take(MAX_TOKEN_LINE)
-            .read_until(b'\n', &mut line)?;
-        if line.is_empty() {
+        let Some(token) = read_token(&mut self.lines)? else {
             return Ok(false);
-        }
-        if line.last() != Some(&b'\n') {
-            return Err(
-                if u64::try_from(line.len()).unwrap_or(u64::MAX) >= MAX_TOKEN_LINE {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("a GSI token line longer than {MAX_TOKEN_LINE} bytes"),
-                    )
-                } else {
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "the door closed the connection inside a GSI token",
-                    )
-                },
-            );
-        }
-        // The line's end only: `enc ` with nothing after it is an empty
-        // token.
-        let text = line.strip_suffix(b"\n").unwrap_or(&line);
-        let text = text.strip_suffix(b"\r").unwrap_or(text);
-        let Some(encoded) = text.strip_prefix(b"enc ") else {
-            let shown = String::from_utf8_lossy(text.get(..80).unwrap_or(text)).into_owned();
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the door sent {shown:?} where a GSI token (`enc <base64>`) was expected: is \
-                     it a gsidcap door?"
-                ),
-            ));
         };
-        self.token = base64_decode(encoded).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the door sent a GSI token that is not base64",
-            )
-        })?;
+        self.token = token;
         self.taken = 0;
         Ok(true)
     }
