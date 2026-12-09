@@ -249,7 +249,10 @@ impl XrootdOptions {
     /// How TLS is set up: the certificates trusted, above all. It comes
     /// before [`x509_cert_dir`](Self::x509_cert_dir) for TLS. The default
     /// is the grid's authorities when a directory of them is given, the
-    /// operating system's ([`TlsConfig::platform`]) otherwise.
+    /// operating system's ([`TlsConfig::platform`]) otherwise. A GSI login
+    /// over TLS takes Diffie-Hellman groups from 512 bits (dCache's), on
+    /// the strength of TLS: a configuration given here must check the
+    /// server's certificate.
     ///
     /// [`TlsConfig::platform`]: super::TlsConfig::platform
     #[cfg(feature = "xrootd-tls")]
@@ -1108,6 +1111,28 @@ fn auth(
         if reply.status == proto::AUTHMORE {
             return Ok(AuthAnswer::More(reply.body));
         }
+        // A refused login: XRootD's server says `kXR_AuthFailed` (3030),
+        // dCache `kXR_NotAuthorized` (3010) for a user gPlazma does not
+        // map, and the GSI's own codes (`kGSErr*`, from 10000: 10026 for
+        // an authority it does not trust). Other errors keep their kinds.
+        if reply.status == proto::ERROR {
+            let e = proto::parse_error(&reply.body);
+            if matches!(e.code, 3010 | 3030 | 10_000..=10_099) {
+                let source = if e.code >= 10_000 { "GSI" } else { "XRootD" };
+                return Err(Failure::Fatal(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} login to {}: the server refused it ({source} error {}: {}); check \
+                         that the proxy or certificate is valid (voms-proxy-info), and that \
+                         the server trusts its authority and knows its subject",
+                        name.to_uppercase(),
+                        url.endpoint(),
+                        e.code,
+                        e.message
+                    ),
+                )));
+            }
+        }
         match proto::classify(reply.status, reply.body, url) {
             Outcome::Done(_) => return Ok(AuthAnswer::Done),
             Outcome::Wait(d) => std::thread::sleep(d),
@@ -1153,6 +1178,7 @@ fn login_gsi(
         host: &url.host,
         user: url.user.as_deref(),
         delegate: options.delegate_proxy,
+        tls: conn.is_tls(),
     };
     let (mut handshake, first) =
         Handshake::start(&login, offer, proxy, authorities).map_err(context)?;
@@ -1517,7 +1543,10 @@ impl XrootdSource {
     ///
     /// If the URL is not a `root://` URL, the server cannot be reached,
     /// the file does not exist or is a directory, or the server asks for
-    /// authentication other than `unix` or for TLS (`Unsupported`).
+    /// authentication other than `unix` or for TLS (`Unsupported`); with
+    /// the options of [`with`](Self::with), `PermissionDenied` if the
+    /// server's certificate does not check or the server refuses the
+    /// login.
     pub fn new(url: &str) -> io::Result<Self> {
         Self::with(url, XrootdOptions::default())
     }

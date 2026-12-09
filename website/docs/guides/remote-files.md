@@ -230,7 +230,14 @@ let file = rhizoid_io::File::from_source(source)?;
 - The server's Diffie-Hellman value and its signature of the client's random tag
   are checked with its key; the session key that encrypts the proxy's chain is
   AES-128. Servers older than GSI version 10400 (XRootD 4.6), which do not sign
-  their Diffie-Hellman value, and groups under 2048 bits are refused.
+  their Diffie-Hellman value, are refused, and so are groups under 2048 bits,
+  except over TLS (`roots://`, or a server that requires TLS), which then
+  protects the login: there groups from 512 bits are taken, as dCache's xrootd
+  door needs (its GSI uses a fixed 512-bit group). The digest named is SHA-256,
+  or SHA-1 for a server that offers no SHA-256 (dCache).
+- A login the server refuses (XRootD's `kXR_AuthFailed` or `kXR_NotAuthorized`,
+  or an error code of GSI's own, as dCache sends for an authority it does not
+  trust) is a `PermissionDenied` error, not retried.
 - GSI authenticates the login only. Without `roots://` the data is not
   encrypted, and someone in the path can change it, or strip `gsi` from the
   server's offer so that another login is used. Use `roots://` (feature
@@ -261,7 +268,8 @@ let file = rhizoid_io::File::from_source(source)?;
   Homebrew's newest XRootD server: reads and a write at every signing level,
   a delegated proxy, a certificate and key
   (`tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS takes GSI logins through
-  XRootD's own GSI plugin, the one tested here; not yet tested against dCache.
+  XRootD's own GSI plugin, the one tested here. dCache's xrootd door (its own
+  GSI) is tested in CI too, over TLS (`tests/dcache/`).
 
 ## dCache (`dcap://`)
 
@@ -316,8 +324,8 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
   at once rather than after the timeout. A single read the pool ends early is an
   error with the pool's words when it gives some.
 - It is tested against a test server written from the protocol (`libdcap`, and
-  dCache's door and pool), and in CI against dCache 12.1.1 (an anonymous door:
-  `tests/dcache/`).
+  dCache's door and pool), and in CI against dCache 12.1.1 (an anonymous door
+  and a GSI door: `tests/dcache/`).
 
 ### With GSI (`gsidcap://`)
 
@@ -356,7 +364,9 @@ let file = ReadOptions::new()
   an alias its certificate does not name is refused here.
 - A door that closes or resets the line after the handshake, before answering,
   refused the proxy (dCache sends no TLS alert): that is `PermissionDenied`,
-  not retried.
+  not retried. A user the site does not map to one of its own is refused when
+  the file is opened (dCache's door says code 2 and `internalError : login
+  failed`): that is `PermissionDenied` too, not `NotFound`.
 - The proxy's key must be RSA of 2048 bits or more. The proxy file must be the
   user's own and readable by no one else.
 - Only the door's line is authenticated: the pool's connection is plain, as with

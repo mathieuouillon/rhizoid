@@ -1,8 +1,10 @@
-# dcap against a real dCache: the official image, with PostgreSQL for its
-# namespace, an anonymous dcap door and a WebDAV door to put the test files
-# in (tests/dcache/README.md); rhizoid's dcap client reads them back
-# (`served::dcache` in crates/rhizoid-io/tests/dcap.rs). Weekly, by hand,
-# and on pull requests that change the client or this setup.
+# dcap, gsidcap and GSI XRootD against a real dCache: the official image,
+# with PostgreSQL for its namespace, a test PKI made here, an anonymous dcap
+# door, a GSI dcap door, a GSI xrootd door over TLS and a WebDAV door to put
+# the test files in (tests/dcache/README.md); rhizoid's dcap and XRootD
+# clients read them back (`served::dcache` in crates/rhizoid-io/tests/dcap.rs,
+# `dcache` in crates/rhizoid-io/tests/xrootd.rs). Weekly, by hand, and on
+# pull requests that change the clients or this setup.
 name: dcache
 
 on:
@@ -14,7 +16,12 @@ on:
       - .github/workflows/dcache.yml
       - crates/rhizoid-io/src/io/dcap.rs
       - crates/rhizoid-io/src/io/dcap/**
+      - crates/rhizoid-io/src/io/tls.rs
+      - crates/rhizoid-io/src/io/x509.rs
+      - crates/rhizoid-io/src/io/xrootd*.rs
+      - crates/rhizoid-io/src/io/xrootd_gsi/**
       - crates/rhizoid-io/tests/dcap*.rs
+      - crates/rhizoid-io/tests/xrootd.rs
       - crates/rhizoid-io/tests/support/dcap_server.rs
       - tests/dcache/**
 
@@ -50,30 +57,57 @@ jobs:
           --health-retries 20
     steps:
       - uses: actions/checkout@v7
+      - name: Make the test PKI
+        # The host key for dCache's user alone: 994, as the image's
+        # Dockerfile makes it (`dcache:x:994:1000`).
+        run: |
+          tests/dcache/pki.sh "$RUNNER_TEMP/pki"
+          sudo chown 994 "$RUNNER_TEMP/pki/grid-security/hostkey.pem"
+          sudo chmod 400 "$RUNNER_TEMP/pki/grid-security/hostkey.pem"
       - name: Start dCache
         run: |
           docker run --detach --name dcache --network host \
             -v "$PWD/tests/dcache/docker-layout.conf:/opt/dcache/etc/layouts/docker-layout.conf:ro" \
             -v "$PWD/tests/dcache/init.sh:/dcache.init.d/00-init.sh:ro" \
+            -v "$PWD/tests/dcache/gplazma:/gplazma:ro" \
+            -v "$RUNNER_TEMP/pki/grid-security:/etc/grid-security:ro" \
             "$DCACHE_IMAGE" dcacheDomain
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build the tests
-        run: cargo test -p rhizoid-io --features dcap --test dcap --no-run
+        run: cargo test -p rhizoid-io --features dcap-gsi,xrootd-gsi,xrootd-tls --test dcap --test xrootd --no-run
       - name: Put the test files in dCache
+        id: seed
         run: tests/dcache/seed.sh
-      - name: Read them over dcap
+      - name: Read them over dcap and gsidcap
         env:
           RHIZOID_DCAP_URL: dcap://localhost:22125/data
           RHIZOID_DCAP_SHRINK: ${{ github.workspace }}/tests/dcache/shrink.sh
-        # All three must run: a filter that matches nothing passes.
+          RHIZOID_GSIDCAP_URL: gsidcap://localhost:22128/data
+          RHIZOID_DCACHE_PKI: ${{ runner.temp }}/pki
+        # All six must run: a filter that matches nothing passes, and so
+        # does a test that says it is skipped.
         run: |
-          cargo test -p rhizoid-io --features dcap --test dcap served::dcache -- --nocapture \
-            2>&1 | tee test.log
-          grep -q "test result: ok. 3 passed" test.log
+          cargo test -p rhizoid-io --features dcap-gsi,xrootd-gsi,xrootd-tls --test dcap \
+            served::dcache -- --nocapture 2>&1 | tee dcap.log
+          grep -q "test result: ok. 6 passed" dcap.log
+          if grep ": skipped, RHIZOID_" dcap.log; then exit 1; fi
+      - name: Read them over XRootD with GSI
+        # Even if the dcap tests failed.
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        env:
+          RHIZOID_DCACHE_XROOTD_URL: root://localhost:1094//data
+          RHIZOID_DCACHE_PKI: ${{ runner.temp }}/pki
+        # All three must run, none skipped.
+        run: |
+          cargo test -p rhizoid-io --features dcap-gsi,xrootd-gsi,xrootd-tls --test xrootd \
+            dcache:: -- --nocapture 2>&1 | tee xrootd.log
+          grep -q "test result: ok. 3 passed" xrootd.log
+          if grep ": skipped, RHIZOID_" xrootd.log; then exit 1; fi
       - name: dCache's logs
         if: always()
         run: |
           docker ps --all
           docker logs dcache 2>&1 | tail -n 400
           docker exec dcache sh -c 'ls -l /opt/dcache/var/log; tail -n 200 /opt/dcache/var/log/*' || true
+          docker exec -e JAVA=/usr/bin/java dcache /opt/dcache/bin/dcache check-config || true

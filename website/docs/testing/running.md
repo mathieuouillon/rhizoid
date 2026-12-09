@@ -27,6 +27,8 @@ mode, HTTP and XRootD against servers the tests start.
 | `RHIZOID_XROOTD_NETWORK` | `1` | reading a CMS Open Data file from `eospublic.cern.ch` |
 | `RHIZOID_XROOTD_SERVER` | a URL of a directory with the fixtures | a real XRootD server |
 | `RHIZOID_XROOTD_WRITABLE` | a URL of a directory that can be written | updates in place on a real XRootD server |
+| `RHIZOID_DCAP_URL`, `RHIZOID_DCAP_SHRINK` | a `dcap://` URL of a directory with the fixtures; a program that cuts a pool's copy short | a real dCache's anonymous dcap door (`tests/dcache/`) |
+| `RHIZOID_GSIDCAP_URL`, `RHIZOID_DCACHE_XROOTD_URL`, `RHIZOID_DCACHE_PKI` | `gsidcap://` and `root://` URLs of that directory; the directory `tests/dcache/pki.sh` made | a real dCache's GSI dcap and xrootd doors |
 | `RHIZOID_GSI_SERVER` | a URL of a directory with the fixtures | a real gsi-only XRootD server (`tests/data/gsi/xrootd-6.2.1/signed.sh` sets these four) |
 | `RHIZOID_GSI_WRITABLE` | a URL of a directory that can be written | a file written there by GSI and read back |
 | `RHIZOID_GSI_DELEGATE` | `1` | the proxy delegated to the server |

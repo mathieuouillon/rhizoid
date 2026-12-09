@@ -29,25 +29,12 @@ second way to do something. What rhizoid supports today is in
    (passwords) are refused too and not planned: dCache has no door for
    the first, and libdcap's sends a password without checking the
    server. `gsidcap://` delegates no proxy, which a door that needs one
-   to reach other storage would want.
-
-## Reading: what is tested only against stand-ins
-
-3. **`gsidcap://` against a real dCache.** It is tested against a test
-   door written from libdcap's and dCache's sources only. The `dcache` CI
-   job (`tests/dcache/`) would need a test authority, a host certificate
-   for the door, a proxy and gPlazma's X.509 mapping in the container.
-   dcap has no async source and no fuzz target yet either.
-4. **GSI against EOS and dCache.** It is tested against a mock server, an
-   exchange recorded with XRootD 6.2.1, and weekly in CI against
-   Homebrew's newest XRootD (the `xrootd-gsi` job: signed requests,
-   delegation, a certificate and key,
-   `tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS takes GSI logins through
-   XRootD's own GSI plugin, which that job tests, so EOS itself is not run.
+   to reach other storage would want. dcap has no async source and no
+   fuzz target yet either.
 
 ## Reading: classes the file does not describe
 
-5. **Decoders for the classes of the test corpus that do not read.**
+3. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
@@ -60,6 +47,10 @@ second way to do something. What rhizoid supports today is in
 
 ## Not planned
 
+- Running EOS in CI: EOS takes GSI logins through XRootD's own GSI
+  plugin, which the weekly `xrootd-gsi` job tests against Homebrew's
+  newest XRootD (`tests/data/gsi/xrootd-6.2.1/signed.sh`); dCache's
+  xrootd door, its own GSI over TLS, is tested by the `dcache` job.
 - ROOT 3 and 4 split `TClonesArray`s (`TBranchClones`).
 - RNTuples of ROOT's experimental releases (format 0.x).
 - Evaluating tree aliases' formulas, adding histograms when merging, or

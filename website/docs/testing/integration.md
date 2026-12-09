@@ -185,7 +185,11 @@ directory handle of one file refused by another.
   `served::dcache` tests read files from a real dCache when `RHIZOID_DCAP_URL`
   names a directory of one (the `dcache` job of
   [continuous integration](continuous-integration.md#every-week), which also sets
-  `RHIZOID_DCAP_SHRINK`); unset, they say so and pass.
+  `RHIZOID_DCAP_SHRINK`), and through its GSI door when `RHIZOID_GSIDCAP_URL`
+  and `RHIZOID_DCACHE_PKI` are set: the fixtures, a missing file, and proxies it
+  refuses (an untrusted authority, an unmapped user); unset, they say so and pass.
+  In `xrootd.rs`, the `dcache` tests do the same through its xrootd door, by GSI
+  over TLS (`RHIZOID_DCACHE_XROOTD_URL`).
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 

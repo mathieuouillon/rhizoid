@@ -44,16 +44,20 @@
 //! XRootD's crypto module does with RSA keys only), keys encrypted with a
 //! passphrase, forwarding the proxy's key itself (`kOptsFwdPxy`), and
 //! servers older than XRootD's protocol version 10400 (XRootD 4.6), whose
-//! Diffie-Hellman values are not signed. The server's certificate must
-//! have an RSA key, and its authorities must sign with RSA and SHA-2. GSI
+//! Diffie-Hellman values are not signed. A Diffie-Hellman group of fewer
+//! than 2048 bits is refused, except over TLS, which then protects the
+//! login if it checks the server: from 512 bits, dCache's (xrootd4j's GSI, in Java, uses a fixed
+//! 512-bit group). The server's certificate must have an RSA key, and its
+//! authorities must sign with RSA and SHA-2. GSI
 //! authenticates the login, not the data: without TLS or signed requests,
 //! the stream can be changed, or `gsi` stripped from the server's offer.
 //!
 //! Tested against `tests/support/gsi_server.rs` (written from
 //! `XrdSecProtocolgsi.cc`), against an exchange recorded between
 //! XRootD 6.2.1's `xrdfs` and `xrootd` (`tests/data/gsi/xrootd-6.2.1`),
-//! and weekly in CI against a real `xrootd`
-//! (`tests/data/gsi/xrootd-6.2.1/signed.sh`).
+//! weekly in CI against a real `xrootd`
+//! (`tests/data/gsi/xrootd-6.2.1/signed.sh`), and in the CI job `dcache`
+//! against dCache 12.1.1's xrootd door (`tests/dcache/README.md`).
 
 use std::fmt::{self, Write as _};
 use std::io;
@@ -143,8 +147,13 @@ const OPTIONS_SIGN_REQUEST: i32 = 4;
 const VERSION_CERT_KEY: i32 = 10_600;
 /// The only cipher used for the session key.
 const CIPHER_NAME: &str = "aes-128-cbc";
-/// The only digest.
-const DIGEST_NAME: &str = "sha256";
+/// The digests the client names, as XRootD's client does: the first of
+/// the server's list that it knows (`ClientDoInit`), here SHA-256 or
+/// SHA-1 (dCache's GSI lists `sha1:md5`). Nothing is computed with it:
+/// XRootD uses the session's digest only in `Sign` and `Verify`, which the
+/// login and signed requests (`XrdSecProtect`, SHA-256 always) do not
+/// call; it is named because the server expects a choice.
+const DIGESTS: [&str; 2] = ["sha256", "sha1"];
 /// The context of a random tag's digest (`kXRSrtagCtx`,
 /// XrdSecgsiRtag.hh:61).
 const RTAG_CONTEXT: &[u8] = b"XRD-GSI-RTAG-v1";
@@ -158,6 +167,11 @@ const RTAG_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 /// use 3072 since 5.4; older ones made 512-bit groups, which give no
 /// protection.
 const MIN_DH_BITS: u32 = 2048;
+/// The smallest over TLS, which then protects the login as long as it
+/// checks the server's certificate (rhizoid's configurations do; one given
+/// to `XrootdOptions::tls` must too): dCache's GSI (xrootd4j's
+/// `DHSession`) uses a fixed 512-bit group to this day.
+const MIN_DH_BITS_TLS: u32 = 512;
 /// The largest, which bounds the work a server can ask for.
 const MAX_DH_BITS: u32 = 8192;
 /// The bits of the client's Diffie-Hellman exponent.
@@ -435,7 +449,8 @@ struct DhOffer {
 impl DhOffer {
     /// Reads `-----BEGIN DH PARAMETERS-----...---BPUB---<hex>---EPUB---`
     /// (`XrdCryptosslCipher::Public`).
-    fn parse(text: &[u8]) -> io::Result<Self> {
+    /// Over TLS (`tls`), groups from [`MIN_DH_BITS_TLS`] bits are taken.
+    fn parse(text: &[u8], tls: bool) -> io::Result<Self> {
         let find = |needle: &[u8]| text.windows(needle.len()).position(|w| w == needle);
         let (Some(begin), Some(end)) = (find(b"---BPUB---"), find(b"---EPUB---")) else {
             return Err(invalid(
@@ -468,10 +483,19 @@ impl DhOffer {
         let bits = u32::try_from(p.len().saturating_sub(1).saturating_mul(8))
             .unwrap_or(u32::MAX)
             .saturating_add(top);
-        if !(MIN_DH_BITS..=MAX_DH_BITS).contains(&bits) {
+        let min = if tls { MIN_DH_BITS_TLS } else { MIN_DH_BITS };
+        if !(min..=MAX_DH_BITS).contains(&bits) {
+            let tls = if tls || !(MIN_DH_BITS_TLS..=MAX_DH_BITS).contains(&bits) {
+                String::new()
+            } else {
+                format!(
+                    ", or from {MIN_DH_BITS_TLS} over TLS, which then protects the login: open \
+                     the file with roots://"
+                )
+            };
             return Err(unsupported(format!(
                 "the server's Diffie-Hellman group has a {bits}-bit prime; \
-                 {MIN_DH_BITS} to {MAX_DH_BITS} bits are accepted"
+                 {min} to {MAX_DH_BITS} bits are accepted{tls}"
             )));
         }
         let precision = u32::try_from(p.len().saturating_mul(8))
@@ -700,6 +724,8 @@ pub(super) struct Handshake {
     now: Duration,
     /// Whether the client signs a delegated proxy if the server asks.
     delegate: bool,
+    /// Whether the connection is TLS (smaller Diffie-Hellman groups).
+    tls: bool,
     /// The random tag sent, which the server must sign.
     rtag: Vec<u8>,
     /// Once the server's certificate checked.
@@ -724,6 +750,8 @@ pub(super) struct Login<'a> {
     pub(super) host: &'a str,
     pub(super) user: Option<&'a str>,
     pub(super) delegate: bool,
+    /// Whether the connection is TLS, which then protects the login.
+    pub(super) tls: bool,
 }
 
 impl Handshake {
@@ -784,6 +812,7 @@ impl Handshake {
             authorities,
             now,
             delegate: login.delegate,
+            tls: login.tls,
             rtag,
             session: None,
         };
@@ -828,14 +857,22 @@ impl Handshake {
                 "the server's GSI ciphers are {ciphers:?}; only {CIPHER_NAME} is supported"
             )));
         }
-        if let Some(digests) = global.get(MD_ALG) {
-            let digests = String::from_utf8_lossy(digests);
-            if !digests.split(':').any(|d| d == DIGEST_NAME) {
-                return Err(unsupported(format!(
-                    "the server's GSI digests are {digests:?}; only {DIGEST_NAME} is supported"
-                )));
+        // Without a list, XRootD's client takes SHA-256.
+        let digest = match global.get(MD_ALG) {
+            None => DIGESTS[0],
+            Some(digests) => {
+                let digests = String::from_utf8_lossy(digests);
+                digests
+                    .split(':')
+                    .find_map(|d| DIGESTS.into_iter().find(|&ours| ours == d))
+                    .ok_or_else(|| {
+                        unsupported(format!(
+                            "the server's GSI digests are {digests:?}; only {} are supported",
+                            DIGESTS.join(" and ")
+                        ))
+                    })?
             }
-        }
+        };
 
         // The server's certificate, checked before anything it signed.
         let certs: Vec<Cert> = pem_blocks(global.need(X509, "certificate")?)?
@@ -856,7 +893,7 @@ impl Handshake {
             global.need(CIPHER, "Diffie-Hellman value")?,
             "the server's Diffie-Hellman value",
         )?;
-        let agreement = agree(&DhOffer::parse(&dh)?, self.offer.padded, exponent)?;
+        let agreement = agree(&DhOffer::parse(&dh, self.tls)?, self.offer.padded, exponent)?;
 
         // The server's main buffer: our tag signed, and one to sign.
         let mut main = Buffer::parse(global.need(MAIN, "main buffer")?)?;
@@ -875,7 +912,7 @@ impl Handshake {
         global.remove(X509);
         global.remove(CIPHER);
         global.set(CIPHER_ALG, format!("{CIPHER_NAME}#16").into_bytes());
-        global.set(MD_ALG, DIGEST_NAME.as_bytes().to_vec());
+        global.set(MD_ALG, digest.as_bytes().to_vec());
         global.set(
             MAIN,
             encrypt(&agreement.key, iv, &Zeroizing::new(main.serialize())),
@@ -1021,7 +1058,7 @@ impl Handshake {
 pub(super) fn fuzz_parsers(data: &[u8]) {
     let _ = Buffer::parse(data);
     let _ = Offer::parse(&String::from_utf8_lossy(data));
-    let _ = DhOffer::parse(data);
+    let _ = DhOffer::parse(data, false);
     let _ = Proxy::parse(std::path::Path::new("fuzz"), data, Duration::ZERO);
     let _ = Cert::from_der(data.to_vec()).map(|c| super::x509::check_host(&c, "h"));
 }
@@ -1050,6 +1087,7 @@ pub(crate) fn fuzz_answer(data: &[u8]) {
         host: "localhost",
         user: None,
         delegate: true,
+        tls: false,
     };
     if let Ok((mut handshake, _)) =
         Handshake::start_with(&login, offer, proxy, authorities, tag, now)
@@ -1178,6 +1216,7 @@ mod tests {
                 host,
                 user: None,
                 delegate: false,
+                tls: false,
             };
             Handshake::start_with(&login, offer, proxy, authorities, tag.to_vec(), now)
                 .expect("start")
@@ -1259,6 +1298,7 @@ mod tests {
             host: "localhost",
             user: None,
             delegate: false,
+            tls: false,
         };
         let (mut handshake, _) =
             Handshake::start_with(&login, offer, proxy, authorities, tag, now).expect("start");
@@ -1271,8 +1311,12 @@ mod tests {
         };
         let mut answer = Buffer::parse(&read("server-cert.bin")).expect("answer");
         change(&mut answer, &server);
+        // Taken: "ok", and the digest named if it is not SHA-256.
         match handshake.answer_with(&answer.serialize(), &[7; 16], &[9; 64]) {
-            Ok(_) => "ok".to_owned(),
+            Ok(ours) => match Buffer::parse(&ours).expect("ours").get(MD_ALG) {
+                Some(b"sha256") => "ok".to_owned(),
+                md => format!("ok, {:?}", md.map(String::from_utf8_lossy)),
+            },
             Err(e) => e.to_string(),
         }
     }
@@ -1320,9 +1364,18 @@ mod tests {
                 answer_changed(|a, _| a.set(CIPHER_ALG, b"bf-cbc:des-ede3-cbc".to_vec())),
             ),
             (
-                "no SHA-256",
+                "neither SHA-256 nor SHA-1",
+                answer_changed(|a, _| a.set(MD_ALG, b"md5:sha512".to_vec())),
+            ),
+            (
+                "SHA-1 and MD5, as dCache",
                 answer_changed(|a, _| a.set(MD_ALG, b"sha1:md5".to_vec())),
             ),
+            (
+                "SHA-1 first",
+                answer_changed(|a, _| a.set(MD_ALG, b"md5:sha1:sha256".to_vec())),
+            ),
+            ("no digests", answer_changed(|a, _| a.remove(MD_ALG))),
             (
                 "no certificate",
                 answer_changed(|a, _| a.set(X509, Vec::new())),
@@ -1396,9 +1449,14 @@ mod tests {
                     .to_owned(),
             ),
             (
-                "no SHA-256",
-                "the server's GSI digests are \"sha1:md5\"; only sha256 is supported".to_owned(),
+                "neither SHA-256 nor SHA-1",
+                "the server's GSI digests are \"md5:sha512\"; only sha256 and sha1 are \
+                 supported"
+                    .to_owned(),
             ),
+            ("SHA-1 and MD5, as dCache", "ok, Some(\"sha1\")".to_owned()),
+            ("SHA-1 first", "ok, Some(\"sha1\")".to_owned()),
+            ("no digests", "ok".to_owned()),
             (
                 "no certificate",
                 "the server sends 0 certificates; XRootD sends its own only".to_owned(),
@@ -2254,7 +2312,7 @@ RdhBHBMcNQ59OBKeCQIDAQAB
         text.extend_from_slice(b"---BPUB---");
         text.extend_from_slice(SERVER_PUBLIC.as_bytes());
         text.extend_from_slice(b"---EPUB---");
-        let offer = DhOffer::parse(&text).expect("offer");
+        let offer = DhOffer::parse(&text, false).expect("offer");
         let exponent: Vec<u8> = (101..=164).collect();
         let agreement = agree(&offer, true, &exponent).expect("agree");
         let key = to_hex(agreement.key.as_ref());
@@ -2288,41 +2346,71 @@ RdhBHBMcNQ59OBKeCQIDAQAB
         // Values that give the secret away, small groups.
         let mut one = DH_PARAMS.as_bytes().to_vec();
         one.extend_from_slice(b"---BPUB---1---EPUB---");
-        let e = agree(&DhOffer::parse(&one).expect("offer"), true, &exponent)
-            .err()
-            .expect("1");
+        let e = agree(
+            &DhOffer::parse(&one, false).expect("offer"),
+            true,
+            &exponent,
+        )
+        .err()
+        .expect("1");
         assert_eq!(
             e.to_string(),
             "the server's Diffie-Hellman generator or value is out of range"
         );
         let small = "-----BEGIN DH PARAMETERS-----\nMAYCAQsCAQI=\n-----END DH PARAMETERS-----\n---BPUB---3---EPUB---";
-        let e = DhOffer::parse(small.as_bytes()).err().expect("small");
+        let e = DhOffer::parse(small.as_bytes(), false)
+            .err()
+            .expect("small");
         assert_eq!(
             e.to_string(),
             "the server's Diffie-Hellman group has a 4-bit prime; 2048 to 8192 bits are accepted"
+        );
+        // dCache's group (xrootd4j's `DHSession`): 512 bits, taken over TLS
+        // only.
+        let dcache = "-----BEGIN DH PARAMETERS-----\n\
+                      MEYCQQCoN51v/+hjoLFHDCbdGkUL4gOa8IOxulv6HS9bKokIAtjE1GaNFI01uySx\n\
+                      rxrTdcfAO2GqhT9Waa7yZ9ogh12TAgEC\n\
+                      -----END DH PARAMETERS-----\n---BPUB---3---EPUB---";
+        let e = DhOffer::parse(dcache.as_bytes(), false)
+            .err()
+            .expect("512 bits");
+        assert_eq!(
+            e.to_string(),
+            "the server's Diffie-Hellman group has a 512-bit prime; 2048 to 8192 bits are \
+             accepted, or from 512 over TLS, which then protects the login: open the file with \
+             roots://"
+        );
+        let offer = DhOffer::parse(dcache.as_bytes(), true).expect("512 bits over TLS");
+        agree(&offer, true, &exponent).expect("agreed");
+        let e = DhOffer::parse(small.as_bytes(), true).err().expect("small");
+        assert_eq!(
+            e.to_string(),
+            "the server's Diffie-Hellman group has a 4-bit prime; 512 to 8192 bits are accepted"
         );
 
         // Bytes around the parameters are not sent back (they would be
         // signed): the parameters are written anew.
         let mut junk = b"\xff\xff\x00\x30junk".to_vec();
         junk.extend_from_slice(&text);
-        let offer = DhOffer::parse(&junk).expect("offer with junk");
+        let offer = DhOffer::parse(&junk, false).expect("offer with junk");
         assert_eq!(offer.params_text, DH_PARAMS.as_bytes());
-        let e = DhOffer::parse(b"---BPUB---AB---EPUB---")
+        let e = DhOffer::parse(b"---BPUB---AB---EPUB---", false)
             .err()
             .expect("no params");
         assert_eq!(
             e.to_string(),
             "the server's Diffie-Hellman value has no DH PARAMETERS"
         );
-        let e = DhOffer::parse(b"no markers").err().expect("no markers");
+        let e = DhOffer::parse(b"no markers", false)
+            .err()
+            .expect("no markers");
         assert_eq!(
             e.to_string(),
             "the server's Diffie-Hellman value has no ---BPUB--- part"
         );
         let mut odd = DH_PARAMS.as_bytes().to_vec();
         odd.extend_from_slice(b"---BPUB---12G4---EPUB---");
-        let e = DhOffer::parse(&odd).err().expect("not hex");
+        let e = DhOffer::parse(&odd, false).err().expect("not hex");
         assert_eq!(
             e.to_string(),
             "a Diffie-Hellman value that is not hexadecimal"

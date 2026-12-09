@@ -451,7 +451,7 @@ mod tls {
     use super::*;
 
     /// A client configuration that trusts `cert` and nothing else.
-    fn trusting(cert: rustls::pki_types::CertificateDer<'static>) -> TlsConfig {
+    pub(super) fn trusting(cert: rustls::pki_types::CertificateDer<'static>) -> TlsConfig {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).expect("a certificate");
         let provider = Arc::new(rustls_graviola::default_provider());
@@ -984,6 +984,81 @@ mod gsi {
             open(options(&pki).x509_proxy(missing)),
             rhizoid_io::ErrorKind::NotFound
         );
+    }
+
+    /// A server that answers as dCache's xrootd door: a 512-bit
+    /// Diffie-Hellman group, taken over TLS only; the digests `sha1:md5`,
+    /// and the client names `sha1` (the mock checks it); a chain it refuses
+    /// said with its own code, `kGSErrError`, a refusal all the same, as
+    /// XRootD's `kXR_AuthFailed` is. None is retried.
+    #[test]
+    fn logins_to_dcache_s_gsi() {
+        let pki = Pki::new("like-dcache", ServerCert::CommonName, false);
+        pki.server.like_dcache.store(true, Ordering::Relaxed);
+        let server = gsi_server(&pki);
+        let url = server.url("uproot_hists.root");
+        let e = XrootdSource::with(&url, options(&pki)).expect_err("512 bits in the clear");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "GSI login to 127.0.0.1:{}: the server's Diffie-Hellman group has a 512-bit \
+                 prime; 2048 to 8192 bits are accepted, or from 512 over TLS, which then \
+                 protects the login: open the file with roots://",
+                server.port()
+            )
+        );
+        // Refused once its offer was read, not retried.
+        assert_eq!(pki.server.received.lock().expect("received").len(), 2);
+        assert!(server.behaviour.gsi_users.lock().expect("users").is_empty());
+
+        #[cfg(feature = "xrootd-tls")]
+        {
+            let options = options(&pki).tls(tls::trusting(server.enable_tls()));
+            let url = url.replace("root://", "roots://");
+            let src = XrootdSource::with(&url, options.clone()).expect("a gsi login over TLS");
+            assert!(src.len().expect("len") > 0);
+            assert_eq!(
+                *server.behaviour.gsi_users.lock().expect("users"),
+                [pki.user.as_str()]
+            );
+
+            // dCache's GSI code, XRootD's kXR_AuthFailed, kXR_NotAuthorized
+            // (dCache's for a user it does not map): refusals; another
+            // error keeps its kind (kXR_Unsupported).
+            pki.server.refuse_client.store(true, Ordering::Relaxed);
+            let says = |source: &str, code: i32| {
+                format!(
+                    "GSI login to 127.0.0.1:{}: the server refused it ({source} error {code}: no \
+                     ca identity is recognized.); check that the proxy or certificate is valid \
+                     (voms-proxy-info), and that the server trusts its authority and knows its \
+                     subject",
+                    server.port()
+                )
+            };
+            for (code, kind, message) in [
+                (10_026, ErrorKind::PermissionDenied, says("GSI", 10_026)),
+                (3030, ErrorKind::PermissionDenied, says("XRootD", 3030)),
+                (3010, ErrorKind::PermissionDenied, says("XRootD", 3010)),
+                (
+                    3013,
+                    ErrorKind::Unsupported,
+                    "XRootD error 3013: no ca identity is recognized.".to_owned(),
+                ),
+            ] {
+                pki.server.refusal.store(code, Ordering::Relaxed);
+                let messages = pki.server.received.lock().expect("received").len();
+                let e = XrootdSource::with(&url, options.clone()).expect_err("refused");
+                assert_eq!((e.kind(), e.to_string()), (kind, message), "{code}");
+                // One login, not retried: the first message and its main
+                // buffer, and the second, refused.
+                assert_eq!(
+                    pki.server.received.lock().expect("received").len(),
+                    messages + 3,
+                    "retried"
+                );
+            }
+        }
     }
 
     /// Writes `fill`'s file through a sink at `url`.
@@ -1816,6 +1891,141 @@ fn a_real_gsi_server_serves_every_fixture() {
             fingerprint(&open(src)),
             fingerprint(&File::open(data(name)).expect("local")),
             "{name}"
+        );
+    }
+}
+
+/// dCache's xrootd door, which logs in by GSI (dCache's own, in Java) over
+/// TLS: `RHIZOID_DCACHE_XROOTD_URL` names a directory of it holding the
+/// fixtures and `RHIZOID_DCACHE_PKI` the credentials `tests/dcache/pki.sh`
+/// made for it, as the CI job `dcache` sets them (`tests/dcache/README.md`).
+/// Unset, these tests say so and pass.
+#[cfg(all(feature = "xrootd-gsi", feature = "xrootd-tls"))]
+#[expect(clippy::print_stderr, reason = "says what is skipped")]
+mod dcache {
+    use super::*;
+
+    /// The directory's URL and the credentials' directory, or `None`
+    /// (said) when the URL is not set.
+    fn base(test: &str) -> Option<(String, PathBuf)> {
+        let Ok(url) = std::env::var("RHIZOID_DCACHE_XROOTD_URL") else {
+            eprintln!(
+                "{test}: skipped, RHIZOID_DCACHE_XROOTD_URL is not set (a root:// directory of \
+                 a real dCache holding the fixtures: see tests/dcache/README.md)"
+            );
+            return None;
+        };
+        let pki = std::env::var_os("RHIZOID_DCACHE_PKI")
+            .expect("RHIZOID_DCACHE_PKI names what tests/dcache/pki.sh made");
+        Some((url.trim_end_matches('/').to_owned(), PathBuf::from(pki)))
+    }
+
+    /// Logging in with the proxy `proxy` of `pki`.
+    fn with(pki: &Path, proxy: &str) -> XrootdOptions {
+        XrootdOptions::default()
+            .backoff(Duration::from_millis(100))
+            .timeout(Duration::from_secs(30))
+            .x509_proxy(pki.join(proxy))
+            .x509_cert_dir(pki.join("grid-security").join("certificates"))
+    }
+
+    /// What the client says of a login the door refuses with `error`.
+    fn refusal(door: &str, error: &str) -> String {
+        format!(
+            "GSI login to {door}: the server refused it ({error}); check that the \
+             proxy or certificate is valid (voms-proxy-info), and that the server trusts its \
+             authority and knows its subject"
+        )
+    }
+
+    /// The door (`host:port`) of a directory's URL.
+    fn door(base: &str) -> String {
+        base.split_once("://")
+            .and_then(|(_, rest)| rest.split_once('/'))
+            .map(|(door, _)| door.to_owned())
+            .expect("the URL is root://host:port//dir")
+    }
+
+    /// Every fixture reads as it does locally, through `File::open_url`
+    /// with the options and through the source, whole and in vector reads
+    /// (on the pool the door redirects to, over TLS too).
+    #[test]
+    fn fixtures_read_after_a_gsi_login() {
+        let Some((base, pki)) = base("fixtures_read_after_a_gsi_login") else {
+            return;
+        };
+        for name in FIXTURES {
+            let url = format!("{base}/{name}");
+            let bytes = std::fs::read(data(name)).expect("fixture");
+            let local = fingerprint(&File::open(data(name)).expect("local"));
+            let file = rhizoid_io::ReadOptions::new()
+                .xrootd(with(&pki, "proxy.pem"))
+                .open_url(&url)
+                .expect("open_url");
+            assert_eq!(fingerprint(&file), local, "{url}");
+            let src = XrootdSource::with(&url, with(&pki, "proxy.pem")).expect("a gsi login");
+            let len = u64::try_from(bytes.len()).expect("len");
+            assert_eq!(src.len().expect("len"), len, "{url}");
+            assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
+            let rs = ranges(len, 3000);
+            let got = src
+                .read_ranges(&rs.iter().cloned().map(at).collect::<Vec<_>>())
+                .expect("readv");
+            for (r, g) in rs.iter().zip(&got) {
+                let want = &bytes[usize::try_from(r.start).expect("start")
+                    ..usize::try_from(r.end).expect("end")];
+                assert_eq!(&g[..], want, "{url}: {r:?}");
+            }
+        }
+    }
+
+    /// A file that is not there: the door's words.
+    #[test]
+    fn missing_files_are_named() {
+        let Some((base, pki)) = base("missing_files_are_named") else {
+            return;
+        };
+        let e = XrootdSource::with(&format!("{base}/missing.root"), with(&pki, "proxy.pem"))
+            .expect_err("missing");
+        assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+        assert_eq!(e.to_string(), "XRootD error 3011: No such file");
+    }
+
+    /// A proxy of an authority dCache does not trust, and one of a user
+    /// gPlazma does not map: refused, not retried, and said.
+    #[test]
+    fn logins_dcache_refuses_say_why() {
+        let Some((base, pki)) = base("logins_dcache_refuses_say_why") else {
+            return;
+        };
+        let url = format!("{base}/root_tree.root");
+        let door = door(&base);
+        let refused = |proxy: &str| {
+            // Not retried: a retry would wait 20 s first.
+            let started = std::time::Instant::now();
+            let e = XrootdSource::with(&url, with(&pki, proxy).backoff(Duration::from_secs(20)))
+                .expect_err(proxy);
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{proxy}: retried"
+            );
+            (e.kind(), e.to_string())
+        };
+        assert_eq!(
+            [
+                refused("untrusted-proxy.pem"),
+                refused("unmapped-proxy.pem")
+            ],
+            [
+                (
+                    ErrorKind::PermissionDenied,
+                    refusal(&door, "GSI error 10026: no ca identity is recognized.")
+                ),
+                (
+                    ErrorKind::PermissionDenied,
+                    refusal(&door, "XRootD error 3010: login failed")
+                ),
+            ]
         );
     }
 }
