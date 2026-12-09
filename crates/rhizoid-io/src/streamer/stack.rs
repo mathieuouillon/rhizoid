@@ -79,7 +79,7 @@ mod native {
                     base: here,
                     last: here,
                     open: 1,
-                    first: 0,
+                    // `first` is 0 between recursions: `closed` keeps it so.
                     ..self
                 });
             }
@@ -384,5 +384,80 @@ mod tests {
             assert!(!counted);
             assert!(!STACK.get().counted);
         });
+    }
+
+    /// A value that goes on on a thread of its own finds the proof there
+    /// (a step far above the one around it), and the thread it came from
+    /// takes it: the values after it stay, though they are all at one
+    /// address.
+    #[test]
+    fn what_a_thread_of_its_own_finds_holds_where_it_came_from() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        use super::native::deeper_at;
+
+        let region = 8 << 20;
+        let threads = Mutex::new(HashSet::new());
+        let (n, counted) = on_small_stack(move || {
+            deeper_at(5 * region, || {
+                for _ in 0..50 {
+                    deeper_at(region, || {
+                        threads
+                            .lock()
+                            .expect("lock")
+                            .insert(std::thread::current().id());
+                        deeper_at(2 * region, || deeper_at(3 * region, || ()));
+                    });
+                }
+            });
+            (
+                threads.into_inner().expect("lock").len(),
+                STACK.get().counted,
+            )
+        });
+        assert_eq!((n, counted), (2, true));
+    }
+
+    /// The steps of one step are compared with the first of them, not
+    /// the one before: 1 KiB apart each, the 66th is proof.
+    #[test]
+    fn steps_of_one_step_are_compared_with_the_first() {
+        let top = 1 << 30;
+        let around = State::new(HOP_BUDGET, false).step(top).expect("first");
+        let mut state = around;
+        let mut proof = None;
+        for i in 0..100 {
+            let inner = state.step(top - 4096 + i * 1024).expect("in the budget");
+            if inner.counted {
+                proof = Some(i);
+                break;
+            }
+            state = state.closed(inner);
+            assert_eq!(state.first, top - 4096);
+        }
+        assert_eq!(proof, Some(FIRST / 1024 + 1));
+        // A step's own steps are compared with each other, not with those
+        // of the steps around it.
+        let child = state.step(top - 8192).expect("near");
+        assert_eq!(child.first, 0);
+        let far = child.step(top - 8192 - FIRST).expect("in the budget");
+        assert!(!far.counted);
+        // Between recursions, nothing is kept of where their steps were.
+        let between = State::new(FIRST, false).closed(around);
+        assert_eq!(between.first, 0);
+    }
+
+    /// A step that is proof and past the steps counted goes on on a thread
+    /// of its own, which counts them.
+    #[test]
+    fn proof_past_the_count_goes_on_counted() {
+        let top = 1 << 30;
+        let mut state = State::new(FIRST, false).step(top).expect("first");
+        for _ in 1..FIRST / STEP {
+            state = state.step(state.last - 100).expect("near");
+        }
+        let kept = state.step(top + 2 * FIRST).expect_err("past the count");
+        assert!(kept.counted);
     }
 }
