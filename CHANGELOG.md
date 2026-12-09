@@ -419,16 +419,13 @@ All notable changes, per release.
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
   bounded, transient failures retried on a new session. Tested against a
   test server written from the protocol, not yet against a real dCache.
-  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
-  and `dcache://` are refused, each saying what to use instead. The
-  command line reads `dcap://` too.
   `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
   `dcache://` are refused, each saying what to use instead: Kerberos needs
   a GSSAPI client, of which there is no maintained one in pure Rust, and
   dCache has no door for `ssldcap://`. The client says who it is as
   libdcap does: its process id and, on Unix, the user's and group's ids
   (`-uid`, `-gid`), which a door uses as the owner of what is written. The
-  command line reads `dcap://` too (not `gsidcap://`).
+  command line reads `dcap://` too.
 - **Project:** the nightly follows the references of the corpus's trees.
   `examples/measure.rs` calls `Tree::references` on the first
   `MEASURE_REF_ENTRIES` entries (100 by default) of every tree with a table
