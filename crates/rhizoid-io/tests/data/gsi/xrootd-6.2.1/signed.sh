@@ -36,11 +36,11 @@ SERVER=
 # failure, the servers' logs.
 finish() {
   local status=$?
-  [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null
+  if [ -n "$SERVER" ]; then kill "$SERVER" 2>/dev/null || true; fi
   rm -f "$W/user.key" "$W/proxy.pem" "$W/host.key"
   if [ "$status" -ne 0 ]; then
     for log in "$W"/signed/xrootd-*.log; do
-      [ -f "$log" ] && { echo "== $log"; tail -n 200 "$log"; }
+      if [ -f "$log" ]; then echo "== $log"; tail -n 200 "$log"; fi
     done
   fi
   exit "$status"
@@ -64,10 +64,11 @@ chmod 600 "$W/user.key"
 "$X/xrdgsiproxy" init -cert "$W/user.pem" -key "$W/user.key" -certdir "$HERE/certs" \
   -out "$W/proxy.pem" -valid 2:00 -bits 2048 -path-length 1
 
-# Starts a server that requires `sec.level all $1`, runs the test with the
-# environment given after it, stops the server.
+# Starts a server that requires `sec.level all $2` and logs to
+# signed/xrootd-$1.log, runs the test with the environment given after
+# (arguments of `env`), stops the server.
 run() {
-  local level=$1; shift
+  local name=$1 level=$2; shift 2
   cat > "$W/xrootd.cfg" <<C
 xrd.port 21096
 all.export /
@@ -77,29 +78,53 @@ sec.protocol gsi -certdir:$HERE/certs -cert:$HERE/host.pem -key:$W/host.key -gma
 sec.protbind * only gsi
 sec.level all $level
 C
-  rm -f "$W"/dlg/*
-  "$X/xrootd" -c "$W/xrootd.cfg" -l "$W/xrootd-$level.log" -n signed &
+  # Nothing left by the run before: the proxy it delegated, the file it
+  # wrote (the same bytes each time).
+  rm -f "$W"/dlg/* "$W"/data/out/*
+  if nc -z localhost 21096 2>/dev/null; then
+    echo "signed.sh: port 21096 is already taken" >&2; exit 1
+  fi
+  "$X/xrootd" -c "$W/xrootd.cfg" -l "$W/xrootd-$name.log" -n signed &
   SERVER=$!
-  for _ in $(seq 50); do nc -z localhost 21096 2>/dev/null && break; sleep 0.2; done
-  env X509_USER_PROXY="$W/proxy.pem" X509_CERT_DIR="$HERE/certs" \
+  for _ in $(seq 50); do
+    nc -z localhost 21096 2>/dev/null && break
+    kill -0 "$SERVER" 2>/dev/null || { echo "signed.sh: xrootd stopped at start" >&2; exit 1; }
+    sleep 0.2
+  done
+  nc -z localhost 21096 2>/dev/null ||
+    { echo "signed.sh: xrootd did not listen within 10 s" >&2; exit 1; }
+  env "$@" X509_CERT_DIR="$HERE/certs" \
     RHIZOID_GSI_SERVER=root://localhost:21096//  RHIZOID_GSI_WRITABLE=root://localhost:21096//out \
-    "$@" $CARGO test -p rhizoid-io --all-features --test xrootd \
-    -- --exact a_real_gsi_server_serves_every_fixture 2>&1 | tee "$W/test.log"
-  # The test returns at once without RHIZOID_GSI_SERVER, and a filter that
-  # matches nothing passes: it must have run.
-  grep -q "test result: ok. 1 passed" "$W/test.log" ||
-    { echo "signed.sh: the test did not run at sec.level $level" >&2; exit 1; }
-  kill $SERVER
-  wait $SERVER 2>/dev/null || true
+    $CARGO test -p rhizoid-io --all-features --test xrootd \
+    -- --exact --nocapture a_real_gsi_server_serves_every_fixture 2>&1 | tee "$W/test.log"
+  # A filter that matches nothing passes, and so does the test when it
+  # finds no server to log in to: it must have run, and logged in.
+  if ! grep -q "test result: ok. 1 passed" "$W/test.log" ||
+    grep -q "RHIZOID_GSI_SERVER is not set" "$W/test.log"; then
+    echo "signed.sh: the test did not run against the server ($name)" >&2; exit 1
+  fi
+  # The server requires the signing level of its configuration.
+  grep -q "Remote protection level: $level" "$W/signed/xrootd-$name.log" ||
+    { echo "signed.sh: the server's log shows no 'Remote protection level: $level' ($name)" >&2; exit 1; }
+  kill "$SERVER"
+  wait "$SERVER" 2>/dev/null || true
   SERVER=
 }
 
 for level in compatible standard intense pedantic; do
-  run $level RHIZOID_GSI_DELEGATE=1
-  # The server holds the delegated proxy.
+  run "$level" "$level" X509_USER_PROXY="$W/proxy.pem" RHIZOID_GSI_DELEGATE=1
+  # The server holds a proxy of the user's proxy, delegated.
   openssl x509 -in "$W/dlg"/x509up_* -noout -subject -issuer -ext proxyCertInfo
+  [ "$(openssl x509 -in "$W/dlg"/x509up_* -noout -issuer | sed 's/^issuer= *//')" = \
+    "$(openssl x509 -in "$W/proxy.pem" -noout -subject | sed 's/^subject= *//')" ] ||
+    { echo "signed.sh: the delegated proxy is not signed by the user's proxy ($level)" >&2; exit 1; }
 done
-run pedantic RHIZOID_GSI_CERT="$W/user.pem" RHIZOID_GSI_KEY="$W/user.key"
+# By certificate and key alone: no proxy in the environment, none delegated.
+run cert-and-key pedantic -u X509_USER_PROXY \
+  RHIZOID_GSI_CERT="$W/user.pem" RHIZOID_GSI_KEY="$W/user.key"
+if ls "$W"/dlg/x509up_* > /dev/null 2>&1; then
+  echo "signed.sh: a proxy was delegated on the certificate-and-key login" >&2; exit 1
+fi
 # No signature refused (a refusal would also fail the test).
 ls "$W"/signed/xrootd-*.log > /dev/null
 if grep -h "verification failed" "$W"/signed/xrootd-*.log; then

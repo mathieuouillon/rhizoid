@@ -260,8 +260,8 @@ let file = rhizoid_io::File::from_source(source)?;
   between XRootD 6.2.1's own client and server, and weekly in CI against
   Homebrew's newest XRootD server: reads and a write at every signing level,
   a delegated proxy, a certificate and key
-  (`tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS logs in by XRootD's own GSI
-  plugin, the one tested here; not yet tested against dCache.
+  (`tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS takes GSI logins through
+  XRootD's own GSI plugin, the one tested here; not yet tested against dCache.
 
 ## dCache (`dcap://`)
 

@@ -310,8 +310,9 @@ All notable changes, per release.
   than RSA (nor does XRootD's GSI take them), keys encrypted with a
   passphrase, servers older than GSI version 10400 (XRootD 4.6), Kerberos.
   GSI does not protect the data: use `roots://`. Tested against a mock
-  server, an exchange recorded with XRootD 6.2.1, and against an XRootD
-  6.2.1 server; not yet against EOS or dCache.
+  server, an exchange recorded with XRootD 6.2.1, and weekly in CI against
+  Homebrew's newest XRootD server (EOS takes GSI logins through the same
+  XRootD plugin); not yet against dCache.
 - **Signed XRootD requests** (`kXR_sigver`, feature `xrootd`): a server
   that requires them (`sec.level`) gets each request its level and
   overrides name signed as `XrdSecProtect` signs it: SHA-256 of the
@@ -490,6 +491,11 @@ All notable changes, per release.
   compiles a macro has a folder of its own, removed when it ends, and so
   has each run of `tools/root-user.sh`. It was `/tmp/rhizoid-aclic` for
   all, and runs from two checkouts at once broke each other's builds.
+- **Project:** a weekly CI job, `xrootd-gsi`, logs in by GSI to Homebrew's
+  newest XRootD on macOS at each `sec.level`, with a delegated proxy and
+  with a certificate and key (`tests/data/gsi/xrootd-6.2.1/signed.sh`,
+  which now takes XRootD 6.2.1 or newer and fails if the test did not
+  run).
 
 ### Changed
 

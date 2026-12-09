@@ -2,7 +2,8 @@
 # `sec.level` (signed requests), with proxy delegation and with a login by
 # certificate and key, by crates/rhizoid-io/tests/data/gsi/xrootd-6.2.1/
 # signed.sh (`a_real_gsi_server_serves_every_fixture` in
-# crates/rhizoid-io/tests/xrootd.rs). EOS logs in by this same gsi plugin.
+# crates/rhizoid-io/tests/xrootd.rs). EOS takes GSI logins through this
+# same plugin.
 # Weekly, by hand, and on pull requests that change the client or this
 # setup.
 name: xrootd-gsi
@@ -14,6 +15,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/xrootd-gsi.yml
+      - Cargo.toml
+      - Cargo.lock
       - crates/rhizoid-io/Cargo.toml
       - crates/rhizoid-io/src/io/xrootd*
       - crates/rhizoid-io/src/io/xrootd*/**
@@ -53,7 +56,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the test
         run: cargo test -p rhizoid-io --all-features --test xrootd --no-run
-      # Fails if the test did not run, if a signature was refused or if a
-      # server holds no delegated proxy; prints the servers' logs then.
+      # Fails if the test did not run, if a server did not require its
+      # signing level, refused a signature or holds no delegated proxy;
+      # prints the servers' logs then.
       - name: Log in to a gsi-only xrootd
         run: crates/rhizoid-io/tests/data/gsi/xrootd-6.2.1/signed.sh

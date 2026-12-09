@@ -42,8 +42,8 @@ second way to do something. What rhizoid supports today is in
    exchange recorded with XRootD 6.2.1, and weekly in CI against
    Homebrew's newest XRootD (the `xrootd-gsi` job: signed requests,
    delegation, a certificate and key,
-   `tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS logs in by XRootD's own
-   GSI plugin, which that job tests, so EOS itself is not run.
+   `tests/data/gsi/xrootd-6.2.1/signed.sh`). EOS takes GSI logins through
+   XRootD's own GSI plugin, which that job tests, so EOS itself is not run.
 
 ## Reading: classes the file does not describe
 
