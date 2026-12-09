@@ -16,9 +16,10 @@ work, and gives a library that builds anywhere Rust does, browsers included.
 
 ### Is it faster than ROOT?
 
-On one thread, for reading whole columns, yes: see the [benchmarks](../benchmarks/results.mdx).
-ROOT's `RDataFrame` with many threads is another matter, and uproot's kernels win some cases,
-which are shown too.
+On one thread (an AMD Ryzen 5 2600, 29 November 2026), ROOT's `TTreeReader` took 2.6 to
+36 times as long as rhizoid, and uproot 1.3 to 30 times, except to write LZ4 trees, where
+uproot took 0.9 times as long: see the [benchmarks](../benchmarks/results.mdx). ROOT's
+`RDataFrame` on many threads was not measured.
 
 ### My branch says `Unsupported`.
 
@@ -70,6 +71,22 @@ name.
 ### A name "is being written".
 
 A writer has it until `finish`: [one writer a name](../guides/updating-files.md#one-writer-a-name).
+
+### "the writer of … was dropped before `finish`"
+
+A tree's or an `RNTuple`'s writer went out of scope without its `finish`, often through
+an early `?`. It wrote nothing more, so the file's `finish` fails rather than complete
+a file without it: a new file is left not closed, an update is not committed. Call
+`finish` on every writer: [several trees at once](../guides/writing-trees.md#several-trees-at-once).
+
+### "TLS cannot be used on this computer".
+
+rhizoid's TLS (graviola) runs on x86_64 and aarch64 processors that have the
+instructions it needs, which some lack: Intel's older than the Core of 2014, some
+Pentium, Celeron and Atom, AMD's older than 2017, the Raspberry Pi 4's. There, `https://`, `roots://` and
+`gsidcap://` are refused, and the rest is read:
+[compatibility](compatibility.md#remote). Read the file over `http://`, `root://` or `dcap://`, or
+copy it to a machine that has them.
 
 ### Where is `RDataFrame`?
 

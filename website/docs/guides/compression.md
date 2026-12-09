@@ -36,13 +36,13 @@ does not build. `Compression::new` checks at run time.
 
 | Setting | When |
 |---|---|
-| zlib 2 (default) | Good ratio, fast to write; read by every ROOT ever made |
-| LZ4 4 | Files read many times: several times faster to read, larger |
+| zlib 2 (default) | Most files: the ratio and speeds below; read by every ROOT version |
+| LZ4 4 | Files read many times: a jagged tree column of the [benchmarks](../benchmarks/results.mdx) read in half the time (AMD Ryzen 5 2600, 29 November 2026); larger files |
 | Zstandard 5 | Between the two; ROOT's general recommendation (505) |
 | LZMA 7 | Archives: the smallest, slowest to write and to read |
 | none | Data that does not compress, or a fast local disk |
 
-Measured on 80 MB of event data (see [benchmarks](../benchmarks/results.mdx)):
+Measured on 80 MB of ROOT's `Event` data, one thread, on 29 November 2026 (see [benchmarks](../benchmarks/results.mdx)):
 
 | Encoder | Ratio | Write | Read |
 |---|---|---|---|
@@ -70,9 +70,14 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
   files are as small as ROOT's: on the baskets and pages of the test
   corpus (210 MB uncompressed), within 0.2 % of the C library at every
   level from 1 to 9, at 0.7 to 1.2 times its speed (74 MB/s at level 5,
-  against 95 MB/s, on an Apple M-series laptop). Levels 8 and 9 on large
+  against 95 MB/s, on an Apple M-series laptop, on 8 December 2026). Levels 8 and 9 on large
   baskets take tens of MiB of tables a block, in each thread compressing.
   Reading is pure Rust too ([ruzstd](https://crates.io/crates/ruzstd)).
+- The codecs are other crates' (zlib-rs, lzma-rust2, lz4_flex, structured-zstd,
+  ruzstd). A panic inside one is caught and returned as an error that names the
+  codec: `Decompress` when reading, `Compress` when writing, which is also the kind
+  of a codec's own error. Rust's panic hook still prints its report first, and a
+  program built with `panic = "abort"` ends there.
 - A file may mix settings: each block names its own. `TreeOptions::compression` and
   `RNTupleOptions::compression` set a tree's or an `RNTuple`'s, and
   `TreeOptions::branch_compression` a branch's.
@@ -81,8 +86,8 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
 
 In a tree, each basket is compressed separately, so its size is a compromise
 between ratio and the cost of reading a few entries. The default is 128 kB of
-uncompressed data. Reading 100 entries of a jagged branch of a million takes
-0.15 ms with it, against 20 ms when a basket held a branch's whole part of a
+uncompressed data. Reading 100 entries of a jagged branch of a million took
+0.15 ms with it (29 November 2026), against 20 ms when a basket held a branch's whole part of a
 cluster, for files 1 to 2 % larger (13 to 29 % with LZMA, which needs large
 blocks).
 

@@ -21,7 +21,7 @@ println!("{} bytes, {:?}", file.len(), file.name());
 ```
 
 Opening reads the header, the root directory and its key list. Nothing else is
-read until you ask for it: a 2 TB file opens as fast as a small one.
+read until you ask for it, whatever the size of the file.
 
 A `File` is cheap to clone (it is an `Arc` inside), `Send` and `Sync`, and
 every read takes `&self`. Share one between threads instead of opening it
@@ -31,7 +31,7 @@ several times.
 |---|---|
 | a local path | `File::open(path)` |
 | with options | `options.open(path)` |
-| a URL (`https://`, `root://`) | `File::open_url(url)`, [remote files](remote-files.md) |
+| a URL (`https://`, `root://`, `dcap://`, …) | `File::open_url(url)`, [remote files](remote-files.md) |
 | bytes, or your own source | `options.open_source(source)` |
 | asynchronously | `File::open_async(source)`, [async](async.md) |
 
@@ -127,7 +127,8 @@ assert_eq!(file.get::<Named>("note;7").unwrap_err().kind(), ErrorKind::NotFound)
 ```
 
 Writing a name twice keeps both, as ROOT does, and lists the newest first, where
-ROOT's `Get` looks.
+ROOT's `Get` looks. A damaged or hand-made file may have two keys of one name and
+cycle: `"h;2"` then reads the first in the key list, as ROOT does.
 
 ## Writing a file
 
@@ -202,8 +203,9 @@ assert!(file.contains("ok") && !file.contains("events"));
 is what the closure is given, and it can be held as a value: for a writer
 kept in a struct, or one that outlives a function. Its methods take `&self`,
 so several trees are filled side by side. You must call `finish`, or `abort` to
-undo an update. A dropped `FileWriter` is a file that was not closed, or an update
-undone without a way to report an error.
+undo an update. A `FileWriter` dropped without either leaves a new file not closed.
+An update dropped so is still undone when it is dropped, a last resort that cannot
+report an error: call `abort`.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

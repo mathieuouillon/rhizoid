@@ -98,7 +98,7 @@ assert_eq!(
 
 | Kind | Typical cause | What to do |
 |---|---|---|
-| `Io` | disk, network, a locked file | the system's error, if any, is in `source()` |
+| `Io` | disk, network, a locked file, a TLS certificate that does not check | the system's error, if any, is in `source()` |
 | `UnexpectedEof` | a truncated file, read | get the file again |
 | `NotRootFile` | not a ROOT file | check the path |
 | `Malformed` | an inconsistent structure | report it, with the file, if ROOT reads it |
@@ -106,16 +106,21 @@ assert_eq!(
 | `UnknownCompression`, `Decompress` | damaged data; or, when the message says a codec panicked, a bug in the codec | get the file again; report a panic, with the file |
 | `Compress` | a codec's error or bug, caught while writing | report it, with the data |
 | `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow, or than the format can hold | raise the limit if you trust the file; write smaller |
-| `NotFound`, `InvalidPath` | a name, a cycle, a path | list the keys |
-| `Unsupported` | a feature or type not handled; two layouts of a class; a base written as members, or as a `base` field where the file has the base's members as the class's own; a class of ROOT's in another layout; a file not closed, to write from | see the message |
+| `NotFound`, `InvalidPath` | a name, a cycle, a path; a file, URL or credential that is not there | list the keys; check the path or the URL |
+| `PermissionDenied` | a server refused the login or the file; a proxy, token or key others can read; a grid certificate that does not check (GSI) | the message says which; fix the credential, or ask the site |
+| `Unsupported` | a feature or type not handled; two layouts of a class; a base written as members, or as a `base` field where the file has the base's members as the class's own; a class of ROOT's in another layout; a file not closed, to write from; a login the server asks for that rhizoid has not (Kerberos); TLS on a processor graviola does not run on ([compatibility](../reference/compatibility.md#remote)) | see the message |
 | `Strict` | strict mode met an irregularity | read leniently if you accept it |
 | `ClassMismatch` | `get::<Hist1<f32>>` on a `TH1D`; a path through an object | ask for the right type |
 | `TypeMismatch` | `column::<f32>` on a `/D` branch | the message says what it holds |
-| `InvalidInput` | an argument, or a value that cannot be written | the message says why |
+| `InvalidInput` | an argument, or a value that cannot be written; a file's `finish` after a writer was dropped before its own `finish` | the message says why, and names the writer |
 | `AlreadyExists` | a name that is taken, or being written | `if_exists`, or another name |
 | `Other` | `Error::custom`, from your own code | – |
 
-`ErrorKind` may gain variants in a minor release, so a `match` needs a `_` arm.
+An error of a source or a sink (`std::io::Error`) keeps its kind when its kind is
+one of these: `UnexpectedEof`, `NotFound`, `PermissionDenied`, `Unsupported` and
+`InvalidInput`. The others are `Io`. Either way the `io::Error` is in `source()`.
+
+`ErrorKind` may gain variants, so a `match` needs a `_` arm.
 
 ## Your own errors
 

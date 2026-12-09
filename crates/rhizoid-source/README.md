@@ -8,8 +8,10 @@ buffers, files and shared pointers implement them already.
 - `ReadAt`: `len`, `read_at(range)`, and `read_ranges` (one request for
   several ranges, where the source can).
 - `AsyncReadAt` and `LocalAsyncReadAt` (not `Send`, for the browser).
-- `WriteAt`: positioned writes, `flush`, and `sync` (a durability barrier,
-  which update mode requires).
+- `WriteAt`: positioned writes and `flush`; `sync`, a durability barrier,
+  which update mode requires; `close`, called once when a file is complete
+  (a sink that holds a file open on a server closes it there); and
+  `set_len`, which update mode requires to undo an update.
 
 ```rust
 use std::io;
