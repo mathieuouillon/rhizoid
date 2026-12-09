@@ -3181,13 +3181,26 @@ fn decoded(
 /// the descriptions of their file, `set`, as an object read from a key has
 /// them: they are written with them again, the objects in them included,
 /// even to a file that has no description of their classes.
+///
+/// It runs on every entry read as values, numbers included: only lists in
+/// lists are kept to come back to, so that a number or a list of numbers
+/// costs no allocation (one an entry made reading floats as values nine
+/// times slower).
 pub(super) fn keep_source(value: &mut Value, set: &Arc<StreamerSet>) {
-    let mut values = vec![value];
-    while let Some(v) = values.pop() {
-        match v {
-            Value::Object(o) => o.set_source(Arc::clone(set)),
-            Value::List(items) => values.extend(items.iter_mut()),
-            _ => {}
+    let items = match value {
+        Value::Object(o) => return o.set_source(Arc::clone(set)),
+        Value::List(items) => items,
+        _ => return,
+    };
+    let mut nested: Vec<&mut Vec<Value>> = Vec::new();
+    let mut next = Some(items);
+    while let Some(items) = next.take().or_else(|| nested.pop()) {
+        for item in items {
+            match item {
+                Value::Object(o) => o.set_source(Arc::clone(set)),
+                Value::List(inner) => nested.push(inner),
+                _ => {}
+            }
         }
     }
 }
@@ -4924,5 +4937,44 @@ mod tests {
             assert_eq!(e.kind(), ErrorKind::Unsupported);
             assert_eq!(e.to_string(), refused(says));
         }
+    }
+
+    /// The objects of an entry read as values keep their file's
+    /// descriptions wherever they are: the entry itself, an item of its
+    /// list, or of a list in it; numbers beside them are left as they are.
+    #[test]
+    fn objects_keep_their_source_at_every_depth() {
+        let set = Arc::new(StreamerSet::default());
+        let held = |v: &Value| match v {
+            Value::Object(o) => o.source().is_some_and(|s| Arc::ptr_eq(s, &set)),
+            _ => false,
+        };
+        let mut alone = DynObject::new("A").into();
+        keep_source(&mut alone, &set);
+        assert!(held(&alone));
+        let mut lists = Value::List(vec![
+            Value::F32(1.5),
+            DynObject::new("B").into(),
+            Value::List(vec![
+                Value::List(vec![DynObject::new("C").into()]),
+                DynObject::new("D").into(),
+            ]),
+        ]);
+        keep_source(&mut lists, &set);
+        let Value::List(items) = &lists else {
+            unreachable!("a list")
+        };
+        assert_eq!(items[0], Value::F32(1.5));
+        assert!(held(&items[1]));
+        let Value::List(inner) = &items[2] else {
+            unreachable!("a list")
+        };
+        let Value::List(innermost) = &inner[0] else {
+            unreachable!("a list")
+        };
+        assert!(held(&innermost[0]) && held(&inner[1]));
+        let mut number = Value::F32(2.5);
+        keep_source(&mut number, &set);
+        assert_eq!(number, Value::F32(2.5));
     }
 }
