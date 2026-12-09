@@ -20,6 +20,20 @@
 //! `https://…` URLs, configured from the environment as `object_store`
 //! does.
 //!
+//! # No C
+//!
+//! The crate is Rust alone, with every feature. Its features turn on
+//! `object_store`'s `*-base` ones, without the aws-lc-rs (C) of
+//! `object_store`'s `aws`, `gcp`, `azure` and `http`: the stores of
+//! `from_url` sign their requests with `RustCrypto` and send them with
+//! rhizoid-io's HTTP client (graviola's TLS, the operating system's trusted
+//! roots). A store you build yourself has neither: its `build` is an error,
+//! unless your own Cargo.toml turns on `object_store`'s `aws` (or `gcp`,
+//! `azure`, `http`), which brings aws-lc-rs back. Do not turn on
+//! `object_store`'s `reqwest` alone: its client would have no TLS
+//! provider, and reqwest (built with `rustls-no-provider` by rhizoid-io)
+//! stops the program when it makes it. The README says more.
+//!
 //! # How reads are made
 //!
 //! - Each range is one `get` with a byte range; several run concurrently
@@ -55,6 +69,16 @@ use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt as _};
 use rhizoid_io::io::{Coalesce, ReadCache};
 use rhizoid_source::{AsyncReadAt, FileOffset, ReadAt};
+
+#[cfg(feature = "_remote")]
+mod connector;
+#[cfg(feature = "_sign")]
+mod crypto;
+mod stores;
+/// The HTTP file server of rhizoid-io's tests.
+#[cfg(all(test, feature = "http"))]
+#[path = "../../rhizoid-io/tests/support/server.rs"]
+mod test_server;
 
 /// Requests in flight for one `read_ranges` call.
 const MAX_PARALLEL: usize = 10;
@@ -146,14 +170,20 @@ impl ObjectStoreSource {
 
     /// The object named by a URL (`s3://bucket/key`, `gs://…`, `az://…`,
     /// `https://…`, `file:///…`), with the store configured from the
-    /// environment (credentials, region), as `object_store` does.
+    /// environment (credentials, region, client options), as
+    /// `object_store::parse_url_opts` does with `std::env::vars()`; the
+    /// store signs with `RustCrypto` and sends with rhizoid-io's HTTP client
+    /// (see [No C](crate#no-c)).
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a URL `object_store` does not support with the
-    /// enabled features; then as [`new`](Self::new).
+    /// `InvalidInput` for a URL that names no store, or a store that cannot
+    /// be set up from it and the environment (an option rhizoid's client
+    /// cannot honour, such as `allow_invalid_certificates`, is named);
+    /// `Unsupported` for a store whose feature (`aws`, `gcp`, `azure`,
+    /// `http`) is off; then as [`new`](Self::new).
     pub fn from_url(url: &str) -> io::Result<Self> {
-        let (store, path) = parse_url(url)?;
+        let (store, path) = stores::store_for(url, stores::environment())?;
         Self::new(store, path)
     }
 
@@ -163,7 +193,7 @@ impl ObjectStoreSource {
     ///
     /// As [`from_url`](Self::from_url).
     pub async fn from_url_async(url: &str) -> io::Result<Self> {
-        let (store, path) = parse_url(url)?;
+        let (store, path) = stores::store_for(url, stores::environment())?;
         Self::new_async(store, path).await
     }
 
@@ -223,14 +253,6 @@ impl ObjectStoreSource {
             .buffered(MAX_PARALLEL)
             .try_collect()
     }
-}
-
-fn parse_url(url: &str) -> io::Result<(Arc<dyn ObjectStore>, Path)> {
-    let parsed = url::Url::parse(url)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{url}: {e}")))?;
-    let (store, path) = object_store::parse_url_opts(&parsed, std::env::vars())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{url}: {e}")))?;
-    Ok((Arc::from(store), path))
 }
 
 /// A new ROOT file in an object store: what is written is kept in memory,

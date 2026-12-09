@@ -20,26 +20,56 @@ object_store = { version = "0.14", default-features = false, features = ["fs"] }
 tokio = { version = "1.54", default-features = false, features = ["rt", "rt-multi-thread"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 url = "2.5"
+# The client of `from_url`'s stores: reqwest with rhizoid-io's TLS (graviola),
+# and what carries object_store's requests to it and its answers back.
+reqwest = { workspace = true, optional = true, features = ["http2"] }
+http = { version = "1.3", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1.6", optional = true, default-features = false }
+# How object_store parses the durations of its options.
+humantime = { version = "2.2", optional = true }
+# What signs requests (`object_store::client::CryptoProvider`): RustCrypto.
+sha2 = { version = "0.11", optional = true, default-features = false }
+hmac = { version = "0.13", optional = true }
+rsa = { version = "0.10", optional = true, default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+# Finds the key in a PEM file, as object_store's own providers do.
+rustls-pki-types = { version = "1.14", optional = true }
 
 [package.metadata.docs.rs]
 all-features = true
 
-# Each feature below turns on object_store's of the same name, which brings
-# aws-lc-rs (C): to sign requests, and as its reqwest client's TLS provider.
-# See the README for why rhizoid's graviola cannot replace it here.
+# Each feature below turns on object_store's `*-base` one, which leaves out
+# its C (aws-lc-rs, the signing provider and reqwest's TLS provider of its
+# `aws`, `gcp`, `azure` and `http` features): `from_url` gives each store
+# rhizoid's signing (RustCrypto) and HTTP client (rhizoid-io's, graviola's
+# TLS). Pure Rust, every architecture.
 [features]
 ## Amazon S3 (`s3://`).
-aws = ["object_store/aws"]
+aws = ["object_store/aws-base", "_remote", "_sign"]
 ## Google Cloud Storage (`gs://`).
-gcp = ["object_store/gcp"]
+gcp = ["object_store/gcp-base", "_remote", "_sign", "dep:rsa", "dep:rustls-pki-types"]
 ## Azure Blob Storage (`az://`, `abfs://`).
-azure = ["object_store/azure"]
+azure = ["object_store/azure-base", "_remote", "_sign"]
 ## Plain HTTP(S) and WebDAV servers.
-http = ["object_store/http"]
+http = ["object_store/http-base", "_remote"]
+# What the features above share (not features to turn on yourself): the
+# HTTP client of every remote store, and the signing of the cloud ones.
+_remote = [
+    "dep:reqwest",
+    "dep:http",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:humantime",
+    "rhizoid-io/http",
+    "rhizoid-io/async",
+]
+_sign = ["dep:sha2", "dep:hmac"]
 
 [dev-dependencies]
 rhizoid-io = { workspace = true, features = ["http", "async"] }
 tokio = { version = "1.54", default-features = false, features = ["rt"] }
+# Reads the token a GCS store sends, in the tests.
+base64 = "0.22"
 
 [lints]
 workspace = true

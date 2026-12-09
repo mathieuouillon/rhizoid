@@ -25,8 +25,10 @@ assert_eq!(file.tree("events")?.len(), 1001);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-With the `aws`, `gcp` or `azure` feature, from a URL, configured from the
-environment:
+With the `aws`, `gcp`, `azure` or `http` feature, from a URL, configured from
+the environment as `object_store::parse_url_opts` configures it
+(`AWS_REGION`, `GOOGLE_SERVICE_ACCOUNT_KEY`, `AZURE_STORAGE_ACCOUNT_NAME`,
+`ALLOW_HTTP`, …):
 
 ```rust,no_run
 use rhizoid_io::{File, ReadOptions};
@@ -39,6 +41,29 @@ let file = File::from_source(source)?;
 # Ok(())
 # }
 ```
+
+The store signs its requests with RustCrypto (SHA-256, HMAC-SHA256, and RS256
+for a Google service account's key) and sends them with rhizoid's HTTP client:
+TLS by rustls with graviola, checked against the operating system's trusted
+roots. Its options apply as they do to `object_store`'s own client, but for
+three it cannot honour, which are an error that names them:
+`allow_invalid_certificates`, `disable_system_certificates`, and
+`proxy_ca_certificate` with a proxy (add the proxy's authority to the system's
+roots instead). On processors other than x86_64 and aarch64, where graviola
+does not build, `https://` is refused with an error that says so; `http://`
+endpoints are read, given `ALLOW_HTTP=true`.
+
+## Stores you build
+
+`ObjectStoreSource::new` and `open` take any store. With only this crate's
+features, `object_store`'s S3, GCS, Azure and HTTP builders have no HTTP
+client and no signing (rhizoid's are given by `from_url` only): their `build`
+is an error. To build such stores yourself, turn on `object_store`'s own
+`aws`, `gcp`, `azure` or `http` feature in your Cargo.toml: that brings
+aws-lc-rs, C and assembly built with a C compiler. Do not turn on its
+`reqwest` feature alone: its client would have no TLS provider, and reqwest,
+built by rhizoid-io with `rustls-no-provider`, stops the program when it makes
+one.
 
 ## Writing
 

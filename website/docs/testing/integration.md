@@ -190,7 +190,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | Crate | Tests |
 |---|---|
 | `rhizoid-cli` | 8: each command's output and exit code, directories inside themselves |
-| `rhizoid-object-store` | 4: a local store and an HTTP one read like a local file; async like sync; a replaced object is refused |
+| `rhizoid-object-store` | 6: a local store reads like a local file; async like sync; a replaced object is refused; files are uploaded whole, from sync and async code; a store built by hand has no client. In the crate, 20: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server; HTTP stores read files as they are; each client option applied or refused by name; URLs and their errors |
 
 ## Fixtures
 

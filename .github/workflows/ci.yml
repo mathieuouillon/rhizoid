@@ -55,6 +55,8 @@ jobs:
           cargo test -p rhizoid-io --features dcap --test dcap
           # gsidcap:// without XRootD: the shared X.509 code and test PKI alone.
           cargo test -p rhizoid-io --features dcap-gsi --test dcap
+          # Object-store URLs without their features: refused, naming them.
+          cargo test -p rhizoid-object-store --lib
       - run: cargo doc --workspace --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
@@ -284,10 +286,12 @@ jobs:
             cargo clippy -p rhizoid-io --target "$t" --lib \
               --features http,async,xrootd,xrootd-tls,xrootd-gsi,dcap,dcap-gsi -- -D warnings
             cargo clippy -p rhizoid-io --target "$t" --lib --features http -- -D warnings
+            cargo clippy -p rhizoid-object-store --target "$t" --lib \
+              --features aws,gcp,azure,http -- -D warnings
           done
 
-  # Licences and advisories of every dependency; and no C cryptography but
-  # object_store's (ROADMAP.md says why it stays).
+  # Licences and advisories of every dependency; and no C cryptography in
+  # any crate, with every feature.
   supply-chain:
     runs-on: ubuntu-latest
     steps:
@@ -296,10 +300,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: No C cryptography
         run: |
-          deps() { cargo tree --locked -e normal --target all --prefix none --format '{p}' "$@"; }
-          # The check can fail: object_store's aws feature brings aws-lc-sys.
-          deps -p rhizoid-object-store --features aws | grep -q '^aws-lc-sys ' || exit 1
-          deps --workspace --exclude rhizoid-object-store --all-features > deps.txt
+          cargo tree --locked -e normal --target all --prefix none --format '{p}' \
+            --workspace --all-features > deps.txt
+          # The check can fail: the list has the crates it looks among.
+          grep -q '^rustls-graviola ' deps.txt || exit 1
           if grep -E '^(aws-lc-sys|ring|openssl-sys) ' deps.txt; then exit 1; fi
 
   # Every crate builds as it would be published.
