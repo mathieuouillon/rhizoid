@@ -384,6 +384,29 @@ impl Timed {
             deadline: Instant::now() + timeout,
         }
     }
+
+    /// Reads without waiting, when the timeout could not be set: macOS
+    /// refuses options on a socket shut both ways, as a reset leaves it
+    /// (`EINVAL`), and the read then says what happened (the reset, or the
+    /// end), as it would have with the timeout. A socket that would wait
+    /// gives back `set_error`, rather than be read without a timeout, which
+    /// could wait without end.
+    fn read_now(&mut self, buf: &mut [u8], set_error: io::Error) -> io::Result<usize> {
+        if self.stream.set_nonblocking(true).is_err() {
+            return Err(set_error);
+        }
+        let read = self.stream.read(buf);
+        // The read's news first: the line it says ended needs no mode.
+        if let Err(e) = self.stream.set_nonblocking(false)
+            && matches!(read, Ok(n) if n > 0)
+        {
+            return Err(e);
+        }
+        match read {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(set_error),
+            other => other,
+        }
+    }
 }
 
 impl Read for Timed {
@@ -392,7 +415,9 @@ impl Read for Timed {
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(left))?;
+        if let Err(e) = self.stream.set_read_timeout(Some(left)) {
+            return self.read_now(buf, e);
+        }
         self.stream.read(buf)
     }
 }
@@ -1365,5 +1390,48 @@ mod tests {
         assert_eq!(o.retries, 7);
         assert_eq!(o.backoff, Duration::from_millis(5));
         assert_eq!(o.timeout, Duration::from_millis(1));
+    }
+
+    /// A line the peer reset reads as reset, or as its end once the reset
+    /// was taken: macOS refuses to set the timeout of a socket a reset shut
+    /// (`EINVAL`), and that error must not stand for the reset, which on a
+    /// GSI door is its refusal.
+    #[test]
+    fn a_reset_line_reads_as_reset() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client =
+            TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        // Data the server has not read when it closes: a reset.
+        client.write_all(b"unread").expect("write");
+        let mut seen = [0; 6];
+        while server.peek(&mut seen).expect("peek") < seen.len() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(server);
+        // The reset arrived, as the socket's pending error (taken here); the
+        // read then finds the line ended.
+        #[cfg(unix)]
+        {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let reset = loop {
+                if let Some(e) = client.take_error().expect("error") {
+                    break e;
+                }
+                assert!(Instant::now() < deadline, "no reset within 5 s");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(reset.kind(), io::ErrorKind::ConnectionReset, "{reset}");
+        }
+        let mut timed = Timed::new(client, Duration::from_secs(5));
+        let read = timed.read(&mut [0; 8]);
+        #[cfg(unix)]
+        assert!(matches!(read, Ok(0)), "{read:?}");
+        #[cfg(not(unix))]
+        assert!(
+            read.as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionReset),
+            "{read:?}"
+        );
     }
 }
