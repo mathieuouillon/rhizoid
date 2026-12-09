@@ -62,7 +62,8 @@ impl HttpPool {
     ///
     /// # Errors
     ///
-    /// If the HTTP client cannot be built (TLS initialisation).
+    /// As [`client_builder`](Self::client_builder), and if the client
+    /// cannot be built.
     pub fn new() -> io::Result<Self> {
         Self::with_limits(64, Duration::from_secs(30))
     }
@@ -72,26 +73,50 @@ impl HttpPool {
     ///
     /// # Errors
     ///
-    /// If the HTTP client cannot be built.
+    /// As [`new`](Self::new).
     pub fn with_limits(max_in_flight: usize, timeout: Duration) -> io::Result<Self> {
-        let client = Client::builder()
+        let client = Self::client_builder()?
             .timeout(timeout)
-            .user_agent(concat!("rhizoid/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(io::Error::other)?;
-        Ok(Self {
-            client,
-            permits: Arc::new(Permits {
-                free: Mutex::new(max_in_flight.max(1)),
-                freed: Condvar::new(),
-            }),
-        })
+        Ok(Self::with_client(client, max_in_flight))
+    }
+
+    /// A builder of the client the pool makes its own: rhizoid's user
+    /// agent, a 30 s timeout, and its TLS (rustls with graviola, the
+    /// operating system's verifier and roots). Add what every request must
+    /// carry (an `Authorization` header, with `default_headers`), a proxy,
+    /// other timeouts, and give the client to
+    /// [`with_client`](Self::with_client).
+    ///
+    /// Its TLS is set: reqwest's own certificate settings
+    /// (`tls_certs_merge`, `tls_certs_only`) do not apply to it. reqwest is
+    /// built here without a provider of its own, so a client made with
+    /// `Client::builder()` instead needs one given
+    /// (`tls_backend_preconfigured`), or reqwest stops the program.
+    ///
+    /// On a processor graviola does not run on, the client reads
+    /// `http://`, and refuses `https://` with an `Unsupported` error that
+    /// says why.
+    ///
+    /// # Errors
+    ///
+    /// If the platform's verifier cannot be set up; `Unsupported` on an
+    /// architecture other than `x86_64` and `aarch64`, where rhizoid has no
+    /// TLS at all (give [`with_client`](Self::with_client) a client made
+    /// with reqwest's `rustls` feature).
+    pub fn client_builder() -> io::Result<reqwest::blocking::ClientBuilder> {
+        Ok(Client::builder()
+            .tls_backend_preconfigured(super::tls::http_config()?)
+            .timeout(Duration::from_secs(30))
+            .user_agent(concat!("rhizoid/", env!("CARGO_PKG_VERSION"))))
     }
 
     /// A pool over a client of yours, with the given cap on requests in
     /// flight (at least 1): for what every request must carry (an
     /// `Authorization` header, set with the client's default headers), a
-    /// proxy, certificates, or other timeouts.
+    /// proxy, certificates, or other timeouts. Start it from
+    /// [`client_builder`](Self::client_builder).
     pub fn with_client(client: Client, max_in_flight: usize) -> Self {
         Self {
             client,

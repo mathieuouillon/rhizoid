@@ -77,12 +77,18 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 ## Features
 
 - `derive` (default): `#[derive(Root)]` for your types: classes and rows.
-- `http`: files over HTTP(S) (`File::open_url`).
+- `http`: files over HTTP(S) (`File::open_url`); HTTPS by rustls with
+  graviola, as for `xrootd-tls`.
 - `xrootd`: files over XRootD (`File::open_url` with `root://`), in pure
   Rust over TCP: anonymous or `unix` login, redirects, vector reads.
 - `xrootd-tls`: XRootD over TLS (`roots://`) and logins by bearer token
-  (`ztn`), with rustls and its aws-lc-rs provider (C and assembly). This
-  and `dcap-gsi` are the only features that are not pure Rust.
+  (`ztn`), with rustls. The cryptography of all TLS (`https://`,
+  `roots://`, `gsidcap://`) is [graviola](https://crates.io/crates/graviola)'s:
+  Rust and formally verified assembly that rustc builds, no C. It runs on
+  x86_64 processors with adx, aes, avx, avx2, bmi1 and pclmulqdq (Intel's
+  since 2014, AMD's since 2017) and on aarch64 ones with neon, aes, pmull
+  and sha2; on others, TLS is an `Unsupported` error that says so, and the
+  rest works.
 - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy or a certificate
   and key, the server's certificate checked against the grid's authorities,
   the proxy delegated when allowed, with RustCrypto.
@@ -90,7 +96,7 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
   `dcap://`), in pure Rust over TCP, without authentication.
 - `dcap-gsi`: dcap with GSI authentication (`gsidcap://`), with an X.509
   proxy, the door's certificate checked against the grid's authorities:
-  TLS by rustls (aws-lc-rs), as for `xrootd-tls`.
+  TLS by rustls with graviola, as for `xrootd-tls`.
 - `async`: `File::open_async` and streams of batches; builds for WASM.
 - `rayon`: batches read in parallel; baskets and pages decompressed when read, and compressed when written, in parallel.
 

@@ -743,9 +743,16 @@ mod http {
     }
 
     async fn source(url: &str, options: HttpOptions) -> AsyncHttpSource {
-        AsyncHttpSource::with(url, AsyncHttpSource::client().expect("client"), options)
-            .await
-            .expect("source")
+        AsyncHttpSource::with(
+            url,
+            AsyncHttpSource::client_builder()
+                .expect("builder")
+                .build()
+                .expect("client"),
+            options,
+        )
+        .await
+        .expect("source")
     }
 
     /// Every fixture and corpus file, through the async HTTP source as is,
@@ -859,7 +866,10 @@ mod http {
             b.fail_next.store(10, Ordering::Relaxed);
             let e = AsyncHttpSource::with(
                 &url,
-                AsyncHttpSource::client().expect("client"),
+                AsyncHttpSource::client_builder()
+                    .expect("builder")
+                    .build()
+                    .expect("client"),
                 fast().retries(2),
             )
             .await

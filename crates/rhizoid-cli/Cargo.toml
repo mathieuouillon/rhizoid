@@ -16,7 +16,9 @@ name = "rhizoid"
 path = "src/main.rs"
 
 [dependencies]
-rhizoid-io = { workspace = true, features = ["http", "xrootd", "dcap"] }
+# Every remote protocol, TLS and GSI included: all Rust, no C (TLS is
+# graviola's, on the processors it runs on).
+rhizoid-io = { workspace = true, features = ["http", "xrootd", "xrootd-tls", "xrootd-gsi", "dcap", "dcap-gsi"] }
 clap.workspace = true
 anyhow.workspace = true
 

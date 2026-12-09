@@ -109,9 +109,9 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 
 | | Status |
 |---|---|
-| HTTP, HTTPS; WebDAV (`dav://`, `davs://`); `file://` | yes |
+| HTTP, HTTPS; WebDAV (`dav://`, `davs://`); `file://` | yes; HTTPS where rhizoid's TLS runs (below) |
 | XRootD, anonymous or `unix` | yes |
-| XRootD over TLS (`roots://`), bearer tokens (`ztn`) | with the `xrootd-tls` feature |
+| XRootD over TLS (`roots://`), bearer tokens (`ztn`) | with the `xrootd-tls` feature, where rhizoid's TLS runs (below) |
 | XRootD with GSI (X.509 proxies, or a certificate and key) | with the `xrootd-gsi` feature; RSA keys (as XRootD's GSI); the proxy delegated when allowed (`XrootdOptions::delegate_proxy`); tested against a mock server, a recorded XRootD 6.2.1 exchange and an XRootD 6.2.1 server, not yet EOS or dCache |
 | XRootD signed requests (`kXR_sigver`, `sec.level`) | yes, at every level, with the GSI session key or, when forced, without; checked against XRootD 6.2.1 |
 | XRootD with Kerberos | no: no maintained pure-Rust Kerberos client |
@@ -122,6 +122,15 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Updating a remote file in place over XRootD | yes: `io::XrootdSink::update`; not `copy_on_write`; tested against XRootD 6.2.1, not yet EOS; dCache does not let a file be changed |
 | Updating a remote file in place over HTTP(S), WebDAV | no: HTTP has no standard way to write part of a file |
 | dCache's own protocol (`dcap://`), without authentication | with the `dcap` feature; tested against a test server written from the protocol, not yet against a real dCache |
-| dcap with GSI (`gsidcap://`), with an X.509 proxy | with the `dcap-gsi` feature: the door's line by GSI over TLS, as dCache's GSI door speaks it; no delegation; tested against a test door written from dCache's and libdcap's sources, not yet against a real dCache |
+| dcap with GSI (`gsidcap://`), with an X.509 proxy | with the `dcap-gsi` feature, where rhizoid's TLS runs (below): the door's line by GSI over TLS, as dCache's GSI door speaks it; no delegation; tested against a test door written from dCache's and libdcap's sources, not yet against a real dCache |
 | dcap with Kerberos or a password (`krbdcap://`, `ssldcap://`, `telnetdcap://`), `dcaps://`, `dcache://` | no: refused, naming what to use instead. Kerberos needs a GSSAPI client, of which there is no maintained one in pure Rust; dCache has no door for `ssldcap://` |
 | ROOT's old file daemon (`rootd`, gone from ROOT 6.42) | no: refused, naming `root://` |
+
+TLS (`https://`, `roots://`, `gsidcap://`) is rustls with graviola, Rust and formally
+verified assembly, no C. It runs on x86_64 processors with the adx, aes, avx, avx2,
+bmi1 and pclmulqdq instructions (Intel's since Broadwell, 2014; AMD's since Zen, 2017)
+and on aarch64 ones with neon, aes, pmull and sha2 (Apple's, most servers'; not the
+Raspberry Pi 4's). On another processor those URLs are refused with an `Unsupported`
+error that says so, and `http://`, `root://` and `dcap://` are read as anywhere; on
+another architecture, `HttpPool::new` is that error too (give `HttpPool::with_client`
+a client of yours).

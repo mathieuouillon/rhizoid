@@ -269,12 +269,21 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
 
-  # Licences and advisories of every dependency.
+  # Licences and advisories of every dependency; and no C cryptography but
+  # object_store's (ROADMAP.md says why it stays).
   supply-chain:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: No C cryptography
+        run: |
+          for c in aws-lc-sys ring openssl-sys; do
+            out=$(cargo tree --workspace --exclude rhizoid-object-store --all-features \
+              -e normal --target all -i "$c" 2>/dev/null || true)
+            if [ -n "$out" ]; then echo "$out"; echo "$c is linked"; exit 1; fi
+          done
 
   # Every crate builds as it would be published.
   package:

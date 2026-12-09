@@ -24,6 +24,9 @@ url = "2.5"
 [package.metadata.docs.rs]
 all-features = true
 
+# Each feature below turns on object_store's of the same name, which brings
+# aws-lc-rs (C): to sign requests, and as its reqwest client's TLS provider.
+# See the README for why rhizoid's graviola cannot replace it here.
 [features]
 ## Amazon S3 (`s3://`).
 aws = ["object_store/aws"]

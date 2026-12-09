@@ -147,6 +147,18 @@ pub(super) fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<()
 }
 
 pub(super) fn transport(e: &reqwest::Error) -> Failure {
+    // `https://` on a processor without rhizoid's TLS: said plainly, from
+    // deep in the error, and not retried.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+        while let Some(c) = cause {
+            if super::tls::is_unsupported(&c.to_string()) {
+                return Failure::Fatal(super::tls::unsupported());
+            }
+            cause = c.source();
+        }
+    }
     let err = io::Error::other(e.to_string());
     // reqwest has no connection errors of its own in the browser.
     #[cfg(not(target_arch = "wasm32"))]

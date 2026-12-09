@@ -6,6 +6,27 @@ All notable changes, per release.
 
 ### Breaking
 
+- **TLS is graviola's: no crate but `rhizoid-object-store` links C.**
+  rustls's aws-lc-rs provider (C and assembly) is replaced by graviola's
+  (`rustls-graviola`: Rust and formally verified assembly that rustc
+  builds) for every TLS connection: `https://` (reqwest is now built with
+  `rustls-no-provider`, and each client given graviola's configuration),
+  `roots://` and `gsidcap://`. graviola runs on x86_64 processors with
+  adx, aes, avx, avx2, bmi1 and pclmulqdq (Intel's since 2014, AMD's since
+  2017) and on aarch64 ones with neon, aes, pmull and sha2; on another
+  processor, TLS is an `Unsupported` error that says so, checked before
+  graviola is called (it would stop the program), and `http://`,
+  `root://` and `dcap://` work as before. On an architecture other than
+  x86_64 and aarch64 the features build, and TLS is that error;
+  `HttpPool::new` is too, since reqwest makes no client without TLS.
+  `XrootdOptions::from_env` skips `X509_CERT_FILE` where there is no TLS.
+  A reqwest client made with reqwest's own `Client::builder()` has no
+  provider now: start it from the new `HttpPool::client_builder()` (for
+  `HttpPool::with_client`) or `AsyncHttpSource::client_builder()`, which
+  replaces `AsyncHttpSource::client()`; `TlsConfig::new` takes a
+  configuration built with a provider of yours.
+  `rhizoid-object-store`'s `aws`, `gcp`, `azure` and `http` features keep
+  `object_store`'s aws-lc-rs: its README and ROADMAP.md say why.
 - **An update of a sink is undone by `abort`, and needs `WriteAt::set_len`.**
   `UpdateOptions::update_in` gives the file its size back through the new
   `WriteAt::set_len` when the update is aborted, where it left what it had
@@ -79,6 +100,12 @@ All notable changes, per release.
 
 ### Added
 
+- **The `rhizoid` command reads `roots://` and `gsidcap://`, and logs in
+  by token and GSI.** It is built with `xrootd-tls`, `xrootd-gsi` and
+  `dcap-gsi`; a `gsidcap://` file or `--other-files` prefix takes the grid's
+  credentials from `DcapOptions::from_env()`, as XRootD's do from
+  `XrootdOptions::from_env()`.
+
 - **RNTuple attribute sets written new**: `RNTupleWriter::attribute_set::<A>`
   makes a set of the fields of `A` (a struct that derives `Root`), and
   `RNTupleWriter::attribute(name, range, &value)` gives it an entry for a
@@ -110,8 +137,8 @@ All notable changes, per release.
   `X509_CERT_DIR`, `/etc/grid-security/certificates`); the door's
   certificate is checked as XRootD's GSI login checks a server's, by the
   same code. `ReadOptions::dcap` gives `File::open_url` the options for
-  `dcap://` and `gsidcap://`. TLS is rustls's, with aws-lc-rs (C and
-  assembly), as for `xrootd-tls`. Tested against a test door written from
+  `dcap://` and `gsidcap://`. TLS is rustls's, with graviola, as for
+  `xrootd-tls`. Tested against a test door written from
   dCache's and libdcap's sources, not yet against a real dCache.
 - **A codec's panic is an error, not a crash.** Compressing or decompressing a
   block runs the codec (zlib-rs, lzma-rust2, lz4_flex, structured-zstd, ruzstd)

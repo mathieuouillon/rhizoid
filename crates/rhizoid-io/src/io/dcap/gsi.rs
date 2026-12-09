@@ -202,7 +202,7 @@ fn closed(e: &io::Error) -> bool {
 /// The TLS set-up of a login: the proxy's chain and key for the client,
 /// the authorities and `host` for the door.
 fn config(proxy: &Proxy, authorities: Authorities, host: &str) -> io::Result<ClientConfig> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = crate::io::tls::provider()?;
     let verifier = GridVerifier {
         authorities,
         host: host.to_owned(),

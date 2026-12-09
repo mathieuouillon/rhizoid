@@ -454,7 +454,7 @@ mod tls {
     fn trusting(cert: rustls::pki_types::CertificateDer<'static>) -> TlsConfig {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).expect("a certificate");
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = Arc::new(rustls_graviola::default_provider());
         TlsConfig::new(
             rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()

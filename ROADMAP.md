@@ -60,10 +60,30 @@ second way to do something. What rhizoid supports today is in
 
 ## Dependencies
 
-6. **XRootD over TLS without C.** `xrootd-tls` uses rustls with
-   aws-lc-rs, which is C and assembly; so the command line is built
-   without `xrootd-tls` and `xrootd-gsi`, and cannot read `roots://` or
-   log in by GSI. A pure-Rust crypto provider for rustls would let it.
+6. **`rhizoid-object-store` without C.** Every other crate is Rust
+   alone (TLS is graviola's); this one is not, because `object_store`
+   0.14's `aws`, `gcp`, `azure` and `http` features each turn on
+   `aws-lc-rs` (C) for signing requests (SHA-256, HMAC, RSA for Google's
+   service accounts) and reqwest's `rustls` feature, whose provider is
+   aws-lc-rs. Its `*-base` features leave both out, but then rhizoid
+   would have to give each store, without a fork:
+   - a `CryptoProvider` of its own (SHA-256, HMAC-SHA256, RS256 from a PEM
+     key), set per builder with `with_crypto_provider`;
+   - an `HttpConnector` of its own: an `HttpService` over a reqwest client
+     with graviola. `object_store`'s own (its `reqwest` feature) makes the
+     client from `ClientOptions` with reqwest's default provider, which
+     stops the program when there is none; and a connector of rhizoid's
+     cannot read the options' root certificates, default headers or DNS
+     resolver (`ClientOptions` has no getter for them), so it would drop
+     them silently;
+   - and `ObjectStoreSource::from_url` would make each store's builder
+     itself, since `object_store::parse_url_opts` takes neither.
+
+   Stores that users build themselves need `object_store`'s `aws`, `gcp`
+   or `azure` in their own Cargo.toml, which brings aws-lc-rs anyway.
+   Either `object_store` gets features that leave the provider to the
+   caller, or rhizoid writes the three pieces above (a decision on new
+   cryptographic code to maintain).
 
 ## Not planned
 

@@ -165,16 +165,21 @@ impl XrootdOptions {
         }
         #[cfg(feature = "xrootd-tls")]
         if let Some(file) = found.cert_file {
-            let config = super::xrootd_tls::TlsConfig::from_pem_file(&file).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!(
-                        "the bundle of authorities {} (X509_CERT_FILE): {e}",
-                        file.display()
-                    ),
-                )
-            })?;
-            self.tls = Some(config);
+            match super::xrootd_tls::TlsConfig::from_pem_file(&file) {
+                Ok(config) => self.tls = Some(config),
+                // No TLS on this processor: a server that wants it is
+                // refused with this error then, and the others are read.
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+                Err(e) => {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!(
+                            "the bundle of authorities {} (X509_CERT_FILE): {e}",
+                            file.display()
+                        ),
+                    ));
+                }
+            }
         }
         #[cfg(feature = "xrootd-gsi")]
         if let Some(proxy) = found.proxy {

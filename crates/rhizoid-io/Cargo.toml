@@ -37,8 +37,10 @@ libc = "0.2"
 rustix = { version = "1.1", optional = true, default-features = false, features = ["std", "process"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+# TLS without a provider of reqwest's or rustls's own (aws-lc-rs, ring: C):
+# graviola's, given to each client.
+reqwest = { workspace = true, optional = true, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12"] }
 rustls-platform-verifier = { version = "0.7", optional = true }
 # GSI (X.509 proxies) for XRootD logins, all RustCrypto, pure Rust.
 rsa = { version = "0.10", optional = true, default-features = false, features = ["std", "encoding", "hazmat", "pkcs1v15"] }
@@ -51,8 +53,14 @@ crypto-bigint = { version = "0.7", optional = true, default-features = false, fe
 getrandom = { version = "0.4", optional = true, features = ["sys_rng"] }
 zeroize = { version = "1.8", optional = true, default-features = false, features = ["alloc"] }
 
-# The effective user id, which names the grid's default token and proxy
-# files (`XrootdOptions::from_env`), without unsafe code.
+# The cryptography of TLS (HTTPS, `roots://`, `gsidcap://`): Rust and
+# formally verified assembly, no C. It builds for these two architectures
+# only, and runs on their processors with the instructions it needs; TLS is
+# an `Unsupported` error elsewhere.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+graviola = { version = "0.4.6", optional = true }
+rustls-graviola = { version = "0.4.6", optional = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reqwest = { workspace = true, optional = true }
 futures-timer = { version = "3.0", optional = true, features = ["wasm-bindgen"] }
@@ -70,9 +78,17 @@ async = ["dep:futures-core", "dep:futures-util", "dep:futures-timer"]
 ## Parallel work on the caller's rayon pool: `ReaderBuilder::par_batches`;
 ## baskets and pages decompressed when read, and compressed when written.
 rayon = ["dep:rayon"]
-## Remote files over HTTP(S): `io::HttpSource`, `io::HttpPool` (reqwest, rustls);
-## with `async`, `io::AsyncHttpSource` (also in the browser, through `fetch`).
-http = ["dep:reqwest"]
+## Remote files over HTTP(S): `io::HttpSource`, `io::HttpPool` (reqwest;
+## HTTPS by rustls with graviola, see `xrootd-tls`, and the platform's
+## certificates); with `async`, `io::AsyncHttpSource` (also in the browser,
+## through `fetch`).
+http = [
+    "dep:reqwest",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:graviola",
+    "dep:rustls-graviola",
+]
 ## Remote files over XRootD (`root://`): `io::XrootdSource`, pure Rust over
 ## TCP; with `async`, `io::AsyncXrootdSource`. On Unix, rustix gives the
 ## user's id for `XrootdOptions::from_env`; sha2 signs requests for
@@ -80,8 +96,18 @@ http = ["dep:reqwest"]
 xrootd = ["dep:rustix", "dep:sha2"]
 ## XRootD over TLS (`roots://`, and servers that require it) and token
 ## login (`ztn`, which needs TLS): rustls, with the platform's certificates
-## unless you give others.
-xrootd-tls = ["xrootd", "dep:rustls", "dep:rustls-platform-verifier"]
+## unless you give others. Its cryptography is graviola's (Rust and formally
+## verified assembly, no C), which runs on x86_64 processors with adx, aes,
+## avx, avx2, bmi1 and pclmulqdq (Intel since 2014, AMD since 2017) and on
+## aarch64 ones with neon, aes, pmull and sha2; on others, and on other
+## architectures, TLS is an `Unsupported` error (the rest works).
+xrootd-tls = [
+    "xrootd",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:graviola",
+    "dep:rustls-graviola",
+]
 ## XRootD logins by GSI, with an X.509 proxy (`voms-proxy-init`) or a
 ## certificate and key, the proxy delegated when allowed, checking the
 ## server's certificate against the grid's authorities
@@ -105,12 +131,14 @@ xrootd-gsi = [
 dcap = ["dep:rustix"]
 ## dcap with GSI authentication (`gsidcap://`), with an X.509 proxy
 ## (`voms-proxy-init`), checking the door's certificate against the grid's
-## authorities (`/etc/grid-security/certificates`): TLS by rustls (its
-## aws-lc-rs provider is C and assembly), the grid's X.509 in pure Rust (RustCrypto: rsa, x509-cert, sha1, sha2), as
-## for `xrootd-gsi`.
+## authorities (`/etc/grid-security/certificates`): TLS by rustls with
+## graviola, on the processors `xrootd-tls` names; the grid's X.509 by
+## RustCrypto (rsa, x509-cert, sha1, sha2), as for `xrootd-gsi`.
 dcap-gsi = [
     "dcap",
     "dep:rustls",
+    "dep:graviola",
+    "dep:rustls-graviola",
     "dep:rsa",
     "dep:x509-cert",
     "dep:sha1",

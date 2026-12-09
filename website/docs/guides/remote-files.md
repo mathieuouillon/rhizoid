@@ -61,6 +61,16 @@ let file = File::from_source(ReadCache::new(Coalesce::new(source)))?;
 - The file must not change while it is read. Requests carry the `ETag` (or the
   modification date) seen at open, and a changed file is an error rather than a
   mixture of two versions.
+- A client of yours, for headers every request carries (`Authorization`) or a
+  proxy, starts from `HttpPool::client_builder()` (`AsyncHttpSource::client_builder()`
+  for async): rhizoid's user agent, timeout and TLS, to give to
+  `HttpPool::with_client`. reqwest is built here without a TLS provider of its own,
+  so a client from `reqwest`'s own `Client::builder()` needs one
+  (`tls_backend_preconfigured`), or reqwest stops the program.
+- HTTPS is rustls with graviola, with the operating system's trusted roots; on a
+  processor graviola does not run on, `https://` is refused with an `Unsupported`
+  error that says so, and `http://` is read
+  ([compatibility](../reference/compatibility.md#remote)).
 
 ## XRootD
 
@@ -151,7 +161,7 @@ TLS only:
 |---|---|
 | `TlsConfig::platform()` | the operating system's roots |
 | `TlsConfig::from_pem(bytes)`, `from_pem_file(path)` | the certificates of a PEM bundle, and no other |
-| `TlsConfig::new(config)` | whatever your `rustls::ClientConfig` does |
+| `TlsConfig::new(config)` | whatever your `rustls::ClientConfig` does, with the provider you build it with (`rustls_graviola::default_provider()` is rhizoid's) |
 
 An XRootD server may send its own certificate and none of the chain above it, as
 `eospublic.cern.ch` does: then the intermediate authority must be among those

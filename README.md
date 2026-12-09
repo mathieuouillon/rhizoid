@@ -74,8 +74,13 @@ unreleased. The command line:
 cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.6.0 rhizoid-cli
 ```
 
-Features of `rhizoid-io`, all pure Rust but `xrootd-tls` and `dcap-gsi`
-(rustls with aws-lc-rs, which is C and assembly):
+Features of `rhizoid-io`, all Rust, no C. TLS (`https://`, `roots://`,
+`gsidcap://`) is rustls with [graviola](https://crates.io/crates/graviola),
+Rust and formally verified assembly, on x86_64 processors with adx, aes, avx,
+avx2, bmi1 and pclmulqdq (Intel's since 2014, AMD's since 2017) and aarch64
+ones with neon, aes, pmull and sha2; elsewhere TLS is refused with an error
+that says so. `rhizoid-object-store` is the exception: `object_store` brings
+aws-lc-rs (C) with its cloud features.
 
 | Feature | Adds |
 |---|---|
