@@ -50,7 +50,10 @@ const GOTO_TLS: u32 = 0x4000_0000;
 /// `kXR_tlsData`, `kXR_tlsGPF`, `kXR_tlsLogin`, `kXR_tlsSess`: what a
 /// client that logs in and reads may need TLS for.
 const TLS_REQUIREMENTS: u32 = 0x0F00_0000;
-/// `kXR_ableTLS` and `kXR_wantTLS`, flags of the `kXR_protocol` request.
+/// `kXR_secreqs`, `kXR_ableTLS` and `kXR_wantTLS`, flags of the
+/// `kXR_protocol` request: return the signing requirements, TLS can be
+/// done, TLS is wanted.
+pub(super) const SEC_REQS: u8 = 0x01;
 pub(super) const ABLE_TLS: u8 = 0x02;
 pub(super) const WANT_TLS: u8 = 0x04;
 
@@ -102,8 +105,8 @@ pub(super) fn handshake_and_protocol(sid: StreamId, flags: u8) -> Vec<u8> {
     out.extend_from_slice(&2012u32.to_be_bytes());
     let mut p = [0u8; 16];
     p[..4].copy_from_slice(&PROTOCOL_VERSION.to_be_bytes());
-    // flags: whether TLS can be done, and is wanted; no signing. Then
-    // what comes next: kXR_ExpLogin.
+    // flags: the signing requirements asked for, whether TLS can be done,
+    // and is wanted. Then what comes next: kXR_ExpLogin.
     p[4] = flags;
     p[5] = 3;
     out.extend_from_slice(&frame(sid, PROTOCOL, p, &[]));
@@ -374,7 +377,8 @@ impl ServerError {
     fn kind(&self) -> io::ErrorKind {
         match self.code {
             3011 | 3029 => io::ErrorKind::NotFound, // kXR_NotFound, kXR_noReplicas
-            3010 | 3030 => io::ErrorKind::PermissionDenied, // kXR_NotAuthorized, kXR_AuthFailed
+            // kXR_NotAuthorized, kXR_SigVerErr, kXR_AuthFailed
+            3010 | 3022 | 3030 => io::ErrorKind::PermissionDenied,
             3013 | 3028 => io::ErrorKind::Unsupported, // kXR_Unsupported, kXR_TLSRequired
             // kXR_ArgInvalid..kXR_ArgTooLong, kXR_NotFile, kXR_isDirectory
             3000..=3002 | 3015 | 3016 => io::ErrorKind::InvalidInput,
@@ -383,10 +387,19 @@ impl ServerError {
     }
 
     fn into_io(self) -> io::Error {
-        io::Error::new(
-            self.kind(),
-            format!("XRootD error {}: {}", self.code, self.message),
-        )
+        let message = if self.code == 3022 {
+            // kXR_SigVerErr: a server that requires signatures it did not
+            // announce, or that checks them otherwise.
+            format!(
+                "XRootD error 3022: the server refuses the request's signature (kXR_SigVerErr): \
+                 {}; the server may require signatures it did not announce: tell its \
+                 administrators, with its sec.level",
+                self.message
+            )
+        } else {
+            format!("XRootD error {}: {}", self.code, self.message)
+        };
+        io::Error::new(self.kind(), message)
     }
 }
 
@@ -764,6 +777,7 @@ pub(crate) fn fuzz_parsers(data: &[u8]) {
     }
     #[cfg(feature = "xrootd-gsi")]
     super::xrootd_gsi::fuzz_parsers(data);
+    super::xrootd_sign::fuzz_parsers(data);
 }
 
 #[cfg(test)]
@@ -954,6 +968,7 @@ mod tests {
             (3029, io::ErrorKind::NotFound),
             (3010, io::ErrorKind::PermissionDenied),
             (3030, io::ErrorKind::PermissionDenied),
+            (3022, io::ErrorKind::PermissionDenied),
             (3013, io::ErrorKind::Unsupported),
             (3028, io::ErrorKind::Unsupported),
             (3001, io::ErrorKind::InvalidInput),

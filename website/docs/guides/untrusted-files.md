@@ -82,12 +82,15 @@ let options = ReadOptions::new().other_files(
   `;`, `#`, `\`, `?` or a control character; its spaces and non-ASCII characters
   are sent escaped (`%20`, `%C3%A9`).
 - The file is opened with the same `ReadOptions`, limits included. A URL is opened
-  as `ReadOptions::open_url` opens one, with the default HTTP and XRootD options
-  (features `http`, `xrootd`), and reads the network. A server under an allowed
+  as `ReadOptions::open_url` opens one, with the tree's file's options (features
+  `http`, `xrootd`), and reads the network. A server under an allowed
   prefix is trusted with its redirections, which may lead anywhere.
 - `merge` and `compact` copy those baskets into the file they write, and read the
   other file the same way: `MergeOptions::read` and `CompactOptions::read` take
   the `ReadOptions`.
+- From a shell, `rhizoid --other-files DIR_OR_URL` allows a directory or a URL
+  prefix, once for each, for every command; an XRootD prefix takes the grid's
+  credentials from the environment.
 
 When a file is refused, the error names it, the branch, and the option to change.
 It lists the allowed directories and prefixes, and where a symbolic link leads:

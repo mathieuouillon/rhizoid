@@ -117,8 +117,36 @@ All notable changes, per release.
     places in 32 bits) merge and compact, and keep their layout.
 
   ROOT reads every merged and compacted fixture with the values it reads
-  in the originals. Still refused: a tree with a `TBranchRef`, a branch
-  with fewer entries than its tree, an `RNTuple` with an extended schema.
+  in the originals.
+- **`merge` and `compact` take what they refused**, as `hadd` writes it:
+  - a tree with a table of references (`TBranchRef`): the table's baskets
+    are copied as the others; each tree brings its file's processes
+    (`TProcessID`s), written again as `ProcessID0`, `ProcessID1`, … after
+    those before, and a basket's long key says how many those were (its
+    pid offset; a short key has no room for it, and no reader uses it in a
+    basket). A tree with a table after one without is refused: `hadd`
+    writes a table that ROOT finds for no entry; so is one after a tree
+    whose table is short, a tree without one coming before;
+  - a branch with fewer entries than its tree (filled alone): they stay
+    the tree's first. Merged before a file that adds entries, it is
+    refused, saying why: `hadd` merges it so that ROOT reads values past
+    its last basket;
+  - an `RNTuple` whose schema was extended: the first file's extension is
+    kept, and each file's entries before its fields were added read as
+    zeros and empty, files that added them at other entries included.
+    (`hadd` writes zeros for those, as many as entries for an array of
+    several values, which ROOT 6.42 then aborts on.)
+- **`rhizoid --other-files DIR_OR_URL`**, on every command, once for each
+  place: the directories and URL prefixes that the files a tree names
+  (of baskets and of friends) may be read from, as `OtherFiles` allows
+  them; `compact` and `merge` read those baskets so. An XRootD prefix
+  takes the grid's credentials from the environment; a `file:` URL is
+  refused, saying to give the directory as a path. An error about a file
+  not allowed says the flag to use.
+- **`compact` takes a tree with a table of references, and branches with
+  fewer entries than their tree**; still refused: a tree with a table
+  whose baskets are in another file that has processes (ROOT finds those
+  the references name there, and they are not copied).
 - **Files on an XRootD server are updated in place**:
   `XrootdSink::update(url)`, or `UpdateOptions::update_xrootd(url,
   xrootd_options)`. The file is opened for update (`kXR_open_updt`), read and
@@ -173,18 +201,38 @@ All notable changes, per release.
   API for it a prototype that may change without notice.
 - **XRootD logins by GSI** (feature `xrootd-gsi`, pure Rust with
   RustCrypto): a server that asks for GSI is logged in to with the X.509
-  proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`). The
-  proxy must be one (RFC 3820 or the older form), the user's own and
-  readable by no one else. The server's certificate is checked first
-  against the grid's authorities (`XrootdOptions::x509_cert_dir`), with
-  their revocation lists, and must name the host: SHA-2 signatures, RSA keys
-  of 2048 bits or more, no critical extension not understood. Logins go in
-  the order token, gsi, unix, whatever the server's. Not supported:
-  certificates that are not proxies, delegation of the proxy, signed
-  requests, keys other than RSA, servers older than GSI version 10400
-  (XRootD 4.6), Kerberos. GSI does not protect the data: use `roots://`.
-  Tested against a mock server, an exchange recorded with XRootD 6.2.1, and
-  once against an XRootD 6.2.1 server; not yet against EOS or dCache.
+  proxy given (`XrootdOptions::x509_proxy`, or found by `from_env`), or
+  with a user's certificate and key as they are
+  (`XrootdOptions::x509_cert_and_key`, servers of GSI version 10600 and
+  later, as XRootD's client with `XrdSecGSICREATEPROXY=0`). The proxy must
+  be one (RFC 3820 or the older form); a key, the user's own and readable
+  by no one else. The server's certificate is checked first against the
+  grid's authorities (`XrootdOptions::x509_cert_dir`), with their
+  revocation lists, and must name the host: SHA-2 signatures, RSA keys of
+  2048 bits or more, no critical extension not understood. Logins go in the
+  order token, gsi, unix, whatever the server's. The proxy is delegated
+  only when allowed (`XrootdOptions::delegate_proxy(true)`, as XRootD's
+  client with `XrdSecGSIDELEGPROXY=1`): a new RFC 3820 proxy signed for the
+  server's key, as `XrdCryptosslX509SignProxyReq` makes it; a server that
+  asks when it is not allowed is refused, and the error says how to allow
+  it. With delegation allowed, a proxy of path length 0 (`xrdgsiproxy`'s
+  default), which RFC 3820 forbids to sign proxies, makes the login fail,
+  saying to make one with `-path-length 1` or `voms-proxy-init`; a
+  certificate and key are never delegated. Not supported: keys other
+  than RSA (nor does XRootD's GSI take them), keys encrypted with a
+  passphrase, servers older than GSI version 10400 (XRootD 4.6), Kerberos.
+  GSI does not protect the data: use `roots://`. Tested against a mock
+  server, an exchange recorded with XRootD 6.2.1, and against an XRootD
+  6.2.1 server; not yet against EOS or dCache.
+- **Signed XRootD requests** (`kXR_sigver`, feature `xrootd`): a server
+  that requires them (`sec.level`) gets each request its level and
+  overrides name signed as `XrdSecProtect` signs it: SHA-256 of the
+  sequence number, the request and its data (a write's data only when the
+  server asks), encrypted with the GSI session key, or bare after a `unix`
+  or token login when the server forces it. The bare signature is checked
+  byte for byte against XRootD 6.2.1's own `XrdSecProtect`, the encrypted
+  one against an XRootD 6.2.1 server at each level. A server's refusal of
+  a signature (`kXR_SigVerErr`) is a `PermissionDenied` error.
 - **`DynObject::layout_checksum`**: the checksum of the layout an object
   was read with, when its file describes its class with two layouts at its
   version; it is written with that layout again.
@@ -297,6 +345,9 @@ All notable changes, per release.
   read with `IOCMD_SEEK_READ` and `IOCMD_READV`, every answer checked and
   bounded, transient failures retried on a new session. Tested against a
   test server written from the protocol, not yet against a real dCache.
+  `gsidcap://`, `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://`
+  and `dcache://` are refused, each saying what to use instead. The
+  command line reads `dcap://` too.
   `ssldcap://`, `krbdcap://`, `telnetdcap://`, `dcaps://` and
   `dcache://` are refused, each saying what to use instead: Kerberos needs
   a GSSAPI client, of which there is no maintained one in pure Rust, and
@@ -327,6 +378,15 @@ All notable changes, per release.
 
 ### Changed
 
+- **The refusals of a base written as members, and the reverse, say how
+  ROOT reads such files right**: with the dictionary of the layout with the
+  base (with that of the other, ROOT loses the base's members).
+- The docs say what ROOT 6.42 misreads without a class's dictionary: an
+  older version whose members lie elsewhere in the newest (a member or a
+  base added, removed or changed before them), ROOT's own files included,
+  as `TStreamerInfo::BuildOld` reads it at the places of its own layout.
+  rhizoid writes those as ROOT does; with either version's dictionary ROOT
+  reads them right.
 - **Rust 1.92 is needed** (1.89 before), for structured-zstd.
 - **A commit that fails says how far it went.** Its error ends with what
   the file then holds: not committed (it reads as it was), not known (it
@@ -540,6 +600,39 @@ Reading:
 
 Writing:
 
+- **The description of a class with a base says the base's checksum**, as
+  ROOT's does: the base's element (`TStreamerBase`) held 0 where ROOT
+  stores the checksum of the base's layout (`fBaseCheckSum`, in
+  `fMaxIndex[1]`), for classes derived with `#[root(base)]` (a user base,
+  `TObject` or `TNamed`). ROOT finds the layout of a base without a
+  `ClassDef` by it, and compares it between descriptions. ROOT 6.42's
+  descriptions and ours are now the same element by element
+  (`tests/cross/root_base_checksums.C`).
+- **Records with `std::atomic`, `std::bitset`, `std::optional`,
+  `std::unique_ptr` or `std::variant` members name their class's version
+  and checksum in RNTuples**, as records of other classes did: such a field
+  had version 0 and no checksum, and the file no description of the class.
+  So do records with collections, arrays, pairs and tuples of these, and
+  optional values and pointers of them (`Vec<Owned<T>>`, `[AtomicI32; 3]`,
+  `Option<Owned<T>>`, `Owned<E>` of an enum). Both are now those ROOT 6.42
+  makes from the class's dictionary (`tests/cross/root_record_members.C`,
+  `root_record_checksums.C`): a collection of `std::unique_ptr`s is stored
+  as one of pointers (`vector<Inner*>`) and hashed by its type. ROOT reads
+  them with it as its own, without a warning. ROOT 6.42 itself refuses a
+  field of a class with a `std::optional` member, and aborts on one with a
+  map of `std::unique_ptr`s. What ROOT makes no dictionary for still has no
+  class version: a collection of `std::atomic`s (one behind a pointer or in
+  an optional value has one), or of items holding a
+  `std::unique_ptr` other than as the item itself
+  (`Vec<Option<Owned<T>>>`), and an array holding a `std::unique_ptr`;
+  nor does an array of arrays of these.
+- **Objects read from a tree are written back with their file's
+  descriptions**, as objects read from keys are: `put` of one, of a class
+  the file describes once, failed with "no description of class Track is
+  known, so it cannot be written". Whole, split, in collections
+  (`TBranchSTL` too) and in other objects, written back, they read in ROOT
+  6.42, with their classes' dictionary, as in the tree
+  (`tests/cross/root_layouts.C`).
 - **Records with `std::atomic`, `std::bitset`, `std::optional` or
   `std::unique_ptr` members name their class's version and checksum in
   RNTuples**, as records of other classes did: such a field had version 0

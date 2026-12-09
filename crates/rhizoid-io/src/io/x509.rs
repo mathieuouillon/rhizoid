@@ -507,7 +507,7 @@ pub(super) fn string_value(tag: Tag, bytes: &[u8]) -> Option<String> {
 
 /// A name as people read it in messages, in the order of the
 /// certificate (`C=CH, O=Grid, CN=Jane Doe`), values as they are.
-pub(super) struct Shown<'a>(&'a Name);
+pub(super) struct Shown<'a>(pub(super) &'a Name);
 
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -575,12 +575,15 @@ pub(super) fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The user's proxy: its certificate chain (the proxy first, then who
-/// issued it up to the user's certificate) and the proxy's key.
+/// What the user logs in with: a proxy and its certificate chain (the
+/// proxy first, then who issued it up to the user's certificate) and the
+/// proxy's key; or the user's certificate and key.
 pub(super) struct Proxy {
     pub(super) path: PathBuf,
     pub(super) chain: Vec<Cert>,
     pub(super) key: PrivateKey,
+    /// The user's own certificate, not a proxy: it is never delegated.
+    pub(super) user_certificate: bool,
 }
 
 impl fmt::Debug for Proxy {
@@ -596,9 +599,14 @@ impl fmt::Debug for Proxy {
                     .map(|c| Shown(c.subject()).to_string())
                     .collect::<Vec<_>>(),
             )
+            .field("user_certificate", &self.user_certificate)
             .finish_non_exhaustive()
     }
 }
+
+/// What to do about a credential that cannot be used.
+const REMAKE_PROXY: &str = "make a new proxy with voms-proxy-init or grid-proxy-init";
+const CHECK_CERT: &str = "check XrootdOptions::x509_cert_and_key";
 
 impl Proxy {
     /// Reads a proxy file (as `voms-proxy-init` and `grid-proxy-init` write
@@ -624,11 +632,76 @@ impl Proxy {
         Self::parse(path, &bytes, now).map_err(at)
     }
 
+    /// Reads a user's certificate (`usercert.pem`: the certificate, and
+    /// maybe its authorities) and key (`userkey.pem`, not encrypted, the
+    /// user's own and readable by no one else), in PEM. Only XRootD's GSI
+    /// login takes them; dcap's needs a proxy.
+    #[cfg(feature = "xrootd-gsi")]
+    pub(super) fn load_cert_and_key(cert: &Path, key: &Path, now: Duration) -> io::Result<Self> {
+        let missing = |path: &Path, what: &str| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{what} {} (XrootdOptions::x509_cert_and_key) does not exist",
+                    path.display()
+                ),
+            )
+        };
+        let certs = read_small(cert, "the certificate", MAX_FILE)?
+            .ok_or_else(|| missing(cert, "the certificate"))?;
+        let uid = super::xrootd_env::effective_uid();
+        let mut bytes = super::xrootd_env::read_private(key, "the key", MAX_FILE, uid)?
+            .map(Zeroizing::new)
+            .ok_or_else(|| missing(key, "the key"))?;
+        bytes.extend_from_slice(b"\n");
+        bytes.extend_from_slice(&certs);
+        Self::parse_as(cert, &bytes, now, false).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "the certificate {} and key {}: {e}",
+                    cert.display(),
+                    key.display()
+                ),
+            )
+        })
+    }
+
+    pub(super) fn parse(path: &Path, bytes: &[u8], now: Duration) -> io::Result<Self> {
+        Self::parse_as(path, bytes, now, true)
+    }
+
+    /// Reads a proxy (`proxy`), or a user's certificate and key.
     #[expect(
         clippy::too_many_lines,
         reason = "the checks of a proxy file, in order"
     )]
-    pub(super) fn parse(path: &Path, bytes: &[u8], now: Duration) -> io::Result<Self> {
+    pub(super) fn parse_as(
+        path: &Path,
+        bytes: &[u8],
+        now: Duration,
+        proxy: bool,
+    ) -> io::Result<Self> {
+        let remedy = if proxy { REMAKE_PROXY } else { CHECK_CERT };
+        let passphrase = || {
+            if proxy {
+                invalid(
+                    "the key is encrypted: a proxy's is not (is this the user's key? make a \
+                     proxy with voms-proxy-init or grid-proxy-init)",
+                )
+            } else {
+                unsupported(
+                    "the key is encrypted with a passphrase, which is not asked for: make a \
+                     proxy with voms-proxy-init or grid-proxy-init and log in with it \
+                     (XrootdOptions::x509_proxy)",
+                )
+            }
+        };
+        // OpenSSL's older encrypted keys say so in a header of the block,
+        // which PEM as RFC 7468 has it does not allow: before reading it.
+        if String::from_utf8_lossy(bytes).contains("Proc-Type: 4,ENCRYPTED") {
+            return Err(passphrase());
+        }
         let mut certs = Vec::new();
         let mut key = None;
         for (label, der) in pem_blocks(bytes)? {
@@ -644,34 +717,35 @@ impl Proxy {
                 }
                 "RSA PRIVATE KEY" => {
                     key = Some(PrivateKey::from_pkcs1_der(&der).map_err(|e| {
-                        invalid(format!(
-                            "the RSA key cannot be read ({e}): make a new proxy with \
-                             voms-proxy-init or grid-proxy-init"
-                        ))
+                        invalid(format!("the RSA key cannot be read ({e}): {remedy}"))
                     })?);
                 }
                 "PRIVATE KEY" => {
                     key = Some(PrivateKey::from_pkcs8_der(&der).map_err(|e| {
                         unsupported(format!(
-                            "the key is not an RSA key that can be read ({e}): only RSA \
-                             proxies are supported"
+                            "the key is not an RSA key that can be read ({e}): GSI signs with \
+                             RSA keys only, as XRootD does"
                         ))
                     })?);
                 }
-                "ENCRYPTED PRIVATE KEY" => {
-                    return Err(invalid(
-                        "the key is encrypted: a proxy's is not (is this the user's key? \
-                         make a proxy with voms-proxy-init or grid-proxy-init)",
+                "EC PRIVATE KEY" => {
+                    return Err(unsupported(
+                        "the key is an elliptic-curve key: GSI signs with RSA keys only, as \
+                         XRootD does (ask your authority for an RSA certificate)",
                     ));
                 }
+                "ENCRYPTED PRIVATE KEY" => return Err(passphrase()),
                 _ => {}
             }
         }
         let key = key.ok_or_else(|| {
-            invalid(
+            invalid(if proxy {
                 "no private key in the file: a proxy holds its key (make one with \
-                 voms-proxy-init or grid-proxy-init)",
-            )
+                 voms-proxy-init or grid-proxy-init)"
+            } else {
+                "no private key in the key file: give the key (userkey.pem) as \
+                 XrootdOptions::x509_cert_and_key's second file"
+            })
         })?;
         let public = key.to_public_key();
         // The proxy is the certificate of the key; then each issuer, by
@@ -680,12 +754,7 @@ impl Proxy {
         let first = certs
             .iter()
             .position(|c| c.public_key().is_ok_and(|k| k == public))
-            .ok_or_else(|| {
-                invalid(
-                    "no certificate of the file is the key's: make a new proxy with \
-                     voms-proxy-init or grid-proxy-init",
-                )
-            })?;
+            .ok_or_else(|| invalid(format!("no certificate of the file is the key's: {remedy}")))?;
         let mut chain = vec![certs.swap_remove(first)];
         while let Some(last) = chain.last() {
             if last.self_issued() {
@@ -702,7 +771,7 @@ impl Proxy {
             if !signed {
                 return Err(invalid(format!(
                     "the certificate {} is not signed by the key of {}, which the file holds: \
-                     make a new proxy with voms-proxy-init or grid-proxy-init",
+                     {remedy}",
                     Shown(last.subject()),
                     Shown(next.subject())
                 )));
@@ -711,37 +780,52 @@ impl Proxy {
         }
         // A proxy, or proxies of proxies, then the user's certificate.
         let proxies = chain.iter().take_while(|c| c.is_proxy()).count();
-        let user = chain.get(proxies);
-        if proxies == 0 || user.is_none_or(|c| c.is_ca() || c.self_issued() || c.is_proxy()) {
-            let lead = chain.first().map(|c| Shown(c.subject()).to_string());
-            return Err(invalid(match (proxies, lead) {
-                (0, Some(lead)) => format!(
-                    "the key's certificate ({lead}) is not a proxy: a user's certificate and \
-                     key are not used as they are (make a proxy with voms-proxy-init or \
-                     grid-proxy-init)"
-                ),
-                _ => "the file holds the proxy without the user's certificate, which issued \
-                      it: make a new proxy with voms-proxy-init or grid-proxy-init"
-                    .to_owned(),
-            }));
+        let lead = chain.first().map(|c| Shown(c.subject()).to_string());
+        if proxy {
+            let user = chain.get(proxies);
+            if proxies == 0 || user.is_none_or(|c| c.is_ca() || c.self_issued() || c.is_proxy()) {
+                return Err(invalid(match (proxies, lead) {
+                    (0, Some(lead)) => format!(
+                        "the key's certificate ({lead}) is not a proxy: make a proxy of it with \
+                         voms-proxy-init or grid-proxy-init (over XRootD, a user's certificate \
+                         and key are also given with XrootdOptions::x509_cert_and_key)"
+                    ),
+                    _ => format!(
+                        "the file holds the proxy without the user's certificate, which issued \
+                         it: {REMAKE_PROXY}"
+                    ),
+                }));
+            }
+        } else if proxies > 0 || chain.first().is_none_or(|c| c.is_ca() || c.self_issued()) {
+            return Err(invalid(format!(
+                "the key's certificate ({}) is not a user's: {}",
+                lead.unwrap_or_default(),
+                if proxies > 0 {
+                    "a proxy is given with XrootdOptions::x509_proxy"
+                } else {
+                    "it is an authority's"
+                }
+            )));
         }
+        let renew = if proxy {
+            "renew it with voms-proxy-init or grid-proxy-init"
+        } else {
+            "renew it with your authority"
+        };
         for (i, cert) in chain.iter().enumerate() {
             let whose = if i == 0 {
                 "its certificate"
             } else {
                 "a certificate of its chain"
             };
-            cert.check_time(now, whose).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("{e}: renew it with voms-proxy-init or grid-proxy-init"),
-                )
-            })?;
+            cert.check_time(now, whose)
+                .map_err(|e| io::Error::new(e.kind(), format!("{e}: {renew}")))?;
         }
         Ok(Self {
             path: path.to_owned(),
             chain,
             key,
+            user_certificate: !proxy,
         })
     }
 }

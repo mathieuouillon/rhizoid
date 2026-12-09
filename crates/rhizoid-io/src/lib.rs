@@ -99,18 +99,21 @@
 //!   `io::HttpPool` (reqwest with rustls).
 //! - `xrootd`: files over XRootD (`root://`) — `File::open_url`,
 //!   `io::XrootdSource` and, with `async`, `io::AsyncXrootdSource`: the
-//!   protocol in pure Rust over TCP, no new dependency. Anonymous and
-//!   `unix` logins.
+//!   protocol in pure Rust over TCP (sha2 signs requests for servers that
+//!   require it). Anonymous and `unix` logins.
 //! - `xrootd-tls`: XRootD over TLS (`roots://`, and servers that require
 //!   it) and logins by bearer token (`ztn`), with rustls:
 //!   `io::XrootdOptions::tls`, `io::XrootdOptions::token`, `io::TlsConfig`.
 //!   This and `dcap-gsi` are the only features that are not pure Rust:
 //!   rustls's aws-lc-rs provider is C and assembly.
-//! - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy, the server's
-//!   certificate checked against the grid's authorities, in pure Rust:
-//!   `io::XrootdOptions::x509_proxy`, `io::XrootdOptions::x509_cert_dir`,
-//!   `io::XrootdOptions::from_env`. RSA proxies; no delegation or signed
-//!   requests; Kerberos is `Unsupported`. See the remote-files guide.
+//! - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy or a
+//!   certificate and key, the server's certificate checked against the
+//!   grid's authorities, in pure Rust: `io::XrootdOptions::x509_proxy`,
+//!   `io::XrootdOptions::x509_cert_and_key`,
+//!   `io::XrootdOptions::x509_cert_dir`, `io::XrootdOptions::from_env`, and
+//!   `io::XrootdOptions::delegate_proxy` to delegate the proxy to a server
+//!   that asks. RSA keys; Kerberos is `Unsupported`. See the remote-files
+//!   guide.
 //! - `dcap`: files over dCache's own protocol (`dcap://`) —
 //!   `File::open_url`, `io::DcapSource`, `io::DcapOptions`: the protocol in
 //!   pure Rust over TCP, without authentication.

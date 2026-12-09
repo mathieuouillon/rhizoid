@@ -3154,31 +3154,42 @@ fn decode_entry(
 }
 
 /// An entry's value as decoded by `decoder`, of a file of descriptions
-/// `set`, its diagnostics added to `diagnostics`. Objects read with one of
-/// two layouts of their class are written with it again: they keep the
-/// file's descriptions.
+/// `set`, its diagnostics added to `diagnostics`. Its objects keep the
+/// file's descriptions, to be written with them again
+/// ([`keep_source`]); those read with one of two layouts of their class,
+/// nested ones too, keep it.
 fn decoded(
     mut value: Value,
     decoder: Decoder<'_>,
     set: &Arc<StreamerSet>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Value {
+    keep_source(&mut value, set);
     if decoder.kept_layout() {
-        keep_source(&mut value, set);
+        each_object(&mut value, &mut |o| {
+            if o.layout_checksum().is_some() {
+                o.set_source(Arc::clone(set));
+            }
+        });
     }
     let room = streamer::MAX_DIAGNOSTICS.saturating_sub(diagnostics.len());
     diagnostics.extend(decoder.into_diagnostics().into_iter().take(room));
     value
 }
 
-/// Gives the objects in `value` that keep the layout they were read with
-/// the descriptions of their file, `set`, to be written with.
-fn keep_source(value: &mut Value, set: &Arc<StreamerSet>) {
-    each_object(value, &mut |o| {
-        if o.layout_checksum().is_some() {
-            o.set_source(Arc::clone(set));
+/// Gives the objects of an entry's `value` (it, or the items of its lists)
+/// the descriptions of their file, `set`, as an object read from a key has
+/// them: they are written with them again, the objects in them included,
+/// even to a file that has no description of their classes.
+pub(super) fn keep_source(value: &mut Value, set: &Arc<StreamerSet>) {
+    let mut values = vec![value];
+    while let Some(v) = values.pop() {
+        match v {
+            Value::Object(o) => o.set_source(Arc::clone(set)),
+            Value::List(items) => values.extend(items.iter_mut()),
+            _ => {}
         }
-    });
+    }
 }
 
 /// Calls `f` on each object in `value`, its bases and the objects in its

@@ -6,8 +6,9 @@ sidebar_position: 10
 
 `#[derive(Root)]`, the derive of a [row](typed-rows.md), gives a struct a ROOT class description: the same members,
 the same types and the same **checksum** as ROOT computes for the C++ class. Files
-written with it are read by ROOT with the class's dictionary, or without one, and
-by uproot.
+written with it are read by ROOT with the class's dictionary, or without one (but
+an older version beside a newer one may then be misread:
+[reading other versions](#reading-other-versions)), and by uproot.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -208,7 +209,10 @@ for another member. Written, that field would be a member of the struct's own cl
 another layout than ROOT's. Writing it is refused, at any version, where the file (as
 it was, or what was written or copied into it) or ROOT's own description has the class
 with that base: without the class's dictionary, ROOT reads the objects of one of the
-two layouts empty. The message names the member and the base. To write ROOT's layout,
+two layouts empty, and with the dictionary of the layout without the base it loses the
+other version's members of that base (with the dictionary of the layout with the base,
+it reads both right).
+The message names the member and the base. To write ROOT's layout,
 give the struct its bases with `base` fields, each a class with its own `base` fields
 down to `Object` or `Named`.
 
@@ -216,6 +220,15 @@ The reverse is refused too: a `base` field where the file has the class with tha
 members as its own (written by a program that declared them in the class). The message
 names the base and the member. Write the base's members as fields of the struct's own,
 as the file does, or write the class to another file or under another `class` name.
+
+Other changes between versions are written as ROOT writes them; read such files in ROOT
+with the class's dictionary. Without it, ROOT 6.42 lays the class out as its newest
+version and reads an older one's members at the places of the older layout
+(`TStreamerInfo::BuildOld`): where a member the two share lies elsewhere in the newest,
+because a member or a base was added, removed or changed before it, the older version is
+read wrong, in ROOT's own files too (`Hit` version 1 `{fId, fE}` beside version 2
+`{fX, fId, fE}` reads version 1's `fId` as 0). With the dictionary of either version, ROOT
+reads both right.
 
 ## In trees {#in-trees}
 
@@ -321,9 +334,12 @@ A member may be anything a [field](typed-rows.md#fields) may, and the class may 
 base classes (the sub-fields `:_0`, `:_1`, …). An `RNTuple` has no field for a
 `TString`, nor for an array behind a pointer: a `String` is a `std::string` there,
 and a counted `Vec` a `std::vector`; the record then differs from the class, and has
-no checksum of it. Atomic, bitset, `Option` and `Owned` members are named as ROOT's
-dictionary names them, with the class's checksum; collections of them
-(`Vec<Owned<T>>`) are not yet, and the record has no checksum. A class with a `TNamed`
+no checksum of it. Atomic, bitset, `Option`, `Owned` and enum (`std::variant`)
+members, and collections, arrays, pairs, tuples, optional values and pointers of them
+(`Vec<Owned<T>>`, `[AtomicI32; 3]`, `Owned<E>`), are named as ROOT's dictionary names
+them, with the class's checksum. What ROOT makes no dictionary for (`Vec<AtomicI32>`,
+`Vec<Option<Owned<T>>>`, an array holding an `Owned`) and arrays of arrays leave the
+record with no checksum. A class with a `TNamed`
 base is refused when the writer is made.
 
 ### Variants

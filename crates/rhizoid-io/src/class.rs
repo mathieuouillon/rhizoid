@@ -30,8 +30,11 @@ pub(crate) enum Holder {
     Streamer,
     /// The fields of an `RNTuple`, which stream the objects themselves: the
     /// description is what ROOT stores for the class beside them, `std::atomic`,
-    /// `std::bitset`, `std::optional` and `std::unique_ptr` members included,
-    /// as ROOT describes them. No pairs.
+    /// `std::bitset`, `std::optional`, `std::unique_ptr` and `std::variant`
+    /// members included, and collections, arrays, pairs, tuples, optional
+    /// values and pointers of these, as ROOT describes them. The `std::pair`s
+    /// of maps and tuples are not described: ROOT stores no description of
+    /// them beside an `RNTuple`.
     RNTuple,
 }
 
@@ -61,37 +64,178 @@ fn size(record: &Record, info: &StreamerInfo) -> i32 {
         .fold(tobject, i32::saturating_add)
 }
 
-/// ROOT's name of a type (`vector<vector<float> >`, `map<string,int>`), of
-/// the types that have one: no arrays, optional values or variants.
-pub(crate) fn type_name(ty: &FieldType) -> Option<String> {
-    let template = |class: &str, args: &[&FieldType]| {
-        let args: Vec<String> = args.iter().map(|a| type_name(a)).collect::<Option<_>>()?;
-        let args = args.join(",");
-        let space = if args.ends_with('>') { " " } else { "" };
-        Some(format!("{class}<{args}{space}>"))
-    };
+/// A template's name: `class<a,b>`, with a space before a closing `>`
+/// that follows another.
+fn template(class: &str, args: &[String]) -> String {
+    let args = args.join(",");
+    let space = if args.ends_with('>') { " " } else { "" };
+    format!("{class}<{args}{space}>")
+}
+
+/// The name of a template of types, each named by `name`.
+fn template_of(
+    class: &str,
+    args: &[&FieldType],
+    name: impl Fn(&FieldType) -> Option<String>,
+) -> Option<String> {
+    let args: Vec<String> = args.iter().map(|a| name(a)).collect::<Option<_>>()?;
+    Some(template(class, &args))
+}
+
+/// The class and the types of a collection's template: `vector`, `set`
+/// and `map` and their unordered kin.
+fn collection_template(ty: &FieldType) -> Option<(&'static str, Vec<&FieldType>)> {
     match ty {
-        FieldType::Scalar(s) => Some(StreamerElement::scalar_info(*s).2.to_owned()),
-        FieldType::String => Some("string".to_owned()),
-        FieldType::Vec(item) => template("vector", &[item]),
-        FieldType::Set { item, ordered } => {
-            template(if *ordered { "set" } else { "unordered_set" }, &[item])
-        }
+        FieldType::Vec(item) => Some(("vector", vec![&**item])),
+        FieldType::Set { item, ordered } => Some((
+            if *ordered { "set" } else { "unordered_set" },
+            vec![&**item],
+        )),
         FieldType::Map {
             key,
             value,
             ordered,
-        } => template(
+        } => Some((
             if *ordered { "map" } else { "unordered_map" },
-            &[key, value],
-        ),
+            vec![&**key, &**value],
+        )),
+        _ => None,
+    }
+}
+
+/// ROOT's name of a type (`vector<vector<float> >`, `map<string,int>`), of
+/// the types that have one: no arrays, empty tuples or variants, or
+/// records without a name. A `std::unique_ptr<T>` is named as
+/// ROOT hashes it, deleter included (`unique_ptr<T,default_delete<T> >`,
+/// `TDataMember::GetTrueTypeName`).
+pub(crate) fn type_name(ty: &FieldType) -> Option<String> {
+    if let Some((class, args)) = collection_template(ty) {
+        return template_of(class, &args, type_name);
+    }
+    match ty {
+        FieldType::Scalar(s) => Some(StreamerElement::scalar_info(*s).2.to_owned()),
+        FieldType::String => Some("string".to_owned()),
+        FieldType::Atomic(s) => Some(format!("atomic<{}>", StreamerElement::scalar_info(*s).2)),
+        FieldType::Bitset(len) => Some(format!("bitset<{len}>")),
+        FieldType::Optional(item) => template_of("optional", &[item], type_name),
+        FieldType::Owned(item) => {
+            let item = type_name(item)?;
+            let deleter = template("default_delete", std::slice::from_ref(&item));
+            Some(template("unique_ptr", &[item, deleter]))
+        }
         FieldType::Tuple(items) => match items.as_slice() {
-            [first, second] => template("pair", &[first, second]),
+            [first, second] => template_of("pair", &[first, second], type_name),
             [] => None,
-            items => template("tuple", &items.iter().collect::<Vec<_>>()),
+            items => template_of("tuple", &items.iter().collect::<Vec<_>>(), type_name),
         },
+        FieldType::Variant(items) if !items.is_empty() => {
+            template_of("variant", &items.iter().collect::<Vec<_>>(), type_name)
+        }
         FieldType::Record(record) if !record.name.is_empty() => Some(record.name.clone()),
         _ => None,
+    }
+}
+
+/// The name ROOT stores a collection under in a class description, its
+/// own and that of the collections in it: a `std::unique_ptr` item as a
+/// pointer (`vector<Inner*>`, `vector<vector<float*> >`,
+/// `TClassEdit::GetNameForIO`); else its [`type_name`].
+fn stored_name(ty: &FieldType) -> Option<String> {
+    let Some((class, args)) = collection_template(ty) else {
+        return type_name(ty);
+    };
+    template_of(class, &args, |arg| match arg {
+        FieldType::Owned(item) => Some(format!("{}*", type_name(item)?)),
+        arg => stored_name(arg),
+    })
+}
+
+/// Whether a type is, or holds outside the classes in it, a type `leaf`
+/// says yes to.
+fn holds(ty: &FieldType, leaf: &dyn Fn(&FieldType) -> bool) -> bool {
+    leaf(ty)
+        || match ty {
+            FieldType::Array { item, .. }
+            | FieldType::Vec(item)
+            | FieldType::Optional(item)
+            | FieldType::Owned(item)
+            | FieldType::Set { item, .. } => holds(item, leaf),
+            FieldType::Map { key, value, .. } => holds(key, leaf) || holds(value, leaf),
+            FieldType::Tuple(items) | FieldType::Variant(items) => {
+                items.iter().any(|item| holds(item, leaf))
+            }
+            FieldType::Scalar(_)
+            | FieldType::String
+            | FieldType::Atomic(_)
+            | FieldType::Bitset(_)
+            | FieldType::Record(_)
+            | FieldType::Any => false,
+        }
+}
+
+/// Whether a type holds, outside the classes in it, what rhizoid streams
+/// in no object: a `std::atomic`, `std::bitset`, `std::optional`,
+/// `std::unique_ptr` or `std::variant`. Only an `RNTuple`, which streams
+/// its fields itself, holds a class with such a member.
+fn holds_unstreamed(ty: &FieldType) -> bool {
+    holds(ty, &|t| {
+        matches!(
+            t,
+            FieldType::Atomic(_)
+                | FieldType::Bitset(_)
+                | FieldType::Optional(_)
+                | FieldType::Owned(_)
+                | FieldType::Variant(_)
+        )
+    })
+}
+
+/// Whether a type holds a `std::unique_ptr` (the classes in it aside).
+fn holds_owned(ty: &FieldType) -> bool {
+    holds(ty, &|t| matches!(t, FieldType::Owned(_)))
+}
+
+/// Whether a C++ type of this one can be copied: it holds no `std::atomic`
+/// and no `std::unique_ptr` (the classes in it aside).
+fn copyable(ty: &FieldType) -> bool {
+    !holds(ty, &|t| {
+        matches!(t, FieldType::Atomic(_) | FieldType::Owned(_))
+    })
+}
+
+/// Whether ROOT makes a dictionary of a class with a member of this type
+/// (6.42's `rootcling`). It copies the items of a collection as stored
+/// ([`stored_name`]: a `std::unique_ptr` item as a pointer), so none is a
+/// `std::atomic` or holds a `std::unique_ptr` other than as the item
+/// itself (`vector<atomic<int> >`, `vector<optional<unique_ptr<T> > >`);
+/// but not those of a collection behind a pointer or in an optional value
+/// (`unique_ptr<vector<atomic<int> > >`). And an array holds no
+/// `std::unique_ptr`: `rootcling` takes it for one of a custom deleter.
+fn root_has_dictionary(ty: &FieldType) -> bool {
+    let item = |item: &FieldType| match item {
+        FieldType::Owned(item) => root_has_dictionary(item),
+        item @ (FieldType::Vec(_) | FieldType::Set { .. } | FieldType::Map { .. }) => {
+            root_has_dictionary(item)
+        }
+        item => copyable(item) && root_has_dictionary(item),
+    };
+    match ty {
+        FieldType::Vec(of) | FieldType::Set { item: of, .. } => item(of),
+        FieldType::Map { key, value, .. } => item(key) && item(value),
+        FieldType::Array { item, .. } => !holds_owned(item) && root_has_dictionary(item),
+        FieldType::Optional(held) | FieldType::Owned(held) => match collection_template(held) {
+            Some((_, items)) => items.into_iter().all(root_has_dictionary),
+            None => root_has_dictionary(held),
+        },
+        FieldType::Tuple(items) | FieldType::Variant(items) => {
+            items.iter().all(root_has_dictionary)
+        }
+        FieldType::Scalar(_)
+        | FieldType::String
+        | FieldType::Atomic(_)
+        | FieldType::Bitset(_)
+        | FieldType::Record(_)
+        | FieldType::Any => true,
     }
 }
 
@@ -108,8 +252,12 @@ pub(crate) fn record(ty: &FieldType) -> Option<Cow<'_, Record>> {
     }
 }
 
-/// The record of a `std::tuple`, with the members ROOT gives it.
+/// The record of a `std::tuple`, with the members ROOT gives it: none of
+/// one that holds what rhizoid streams in no object ([`holds_unstreamed`]).
 fn tuple(ty: &FieldType, items: &[FieldType]) -> Option<Record> {
+    if holds_unstreamed(ty) {
+        return None;
+    }
     let record = Record::new(type_name(ty)?).version(1);
     let members = items.iter().enumerate();
     Some(members.fold(record, |record, (i, ty)| match ty {
@@ -149,8 +297,12 @@ pub(crate) fn splits_tuples(ty: &FieldType) -> bool {
     }
 }
 
-/// The record of a `std::pair`.
+/// The record of a `std::pair`: none of one that holds what rhizoid
+/// streams in no object ([`holds_unstreamed`]).
 pub(crate) fn pair(first: &FieldType, second: &FieldType) -> Option<Record> {
+    if holds_unstreamed(first) || holds_unstreamed(second) {
+        return None;
+    }
     let class = type_name(&FieldType::Tuple(vec![first.clone(), second.clone()]))?;
     let record = Record::new(class);
     let record =
@@ -163,7 +315,10 @@ pub(crate) fn pair(first: &FieldType, second: &FieldType) -> Option<Record> {
     Some(record.version(1))
 }
 
-/// The element of a member that is an STL collection.
+/// The element of a member that is an STL collection, under its
+/// [`stored_name`]. Its items' type code is a number's, a number's behind
+/// a pointer (`kOffsetP` past it, for a `std::unique_ptr`), an object's
+/// behind a pointer (`kObjectp`, 63), or an object's (61; a map's always).
 pub(crate) fn collection(name: &str, ty: &FieldType) -> Option<StreamerElement> {
     let (code, size, item) = match ty {
         FieldType::Vec(item) => (1, 24, &**item),
@@ -173,9 +328,13 @@ pub(crate) fn collection(name: &str, ty: &FieldType) -> Option<StreamerElement> 
     };
     let of = match item {
         FieldType::Scalar(scalar) => StreamerElement::scalar_info(*scalar).0,
+        FieldType::Owned(item) => match &**item {
+            FieldType::Scalar(scalar) => StreamerElement::scalar_info(*scalar).0 + 40,
+            _ => 63,
+        },
         _ => 61,
     };
-    let class = type_name(ty)?;
+    let class = stored_name(ty)?;
     Some(StreamerElement::new_stl(name, &class, size, (code, of)))
 }
 
@@ -204,8 +363,17 @@ fn layout(ty: &FieldType) -> Option<(i32, i32)> {
             let (size, align) = layout(item)?;
             Some((size.checked_mul(i32::try_from(*len).ok()?)?, align))
         }
-        FieldType::Tuple(_) | FieldType::Record(_) => {
-            let record = record(ty)?;
+        // Its items side by side, as a class's members.
+        FieldType::Tuple(items) => {
+            let (mut size, mut align) = (0, 1);
+            for item in items {
+                let (bytes, alignment) = layout(item)?;
+                size = up(size, alignment)?.checked_add(bytes)?;
+                align = align.max(alignment);
+            }
+            Some((up(size, align)?, align))
+        }
+        FieldType::Record(record) => {
             let (mut size, mut align) = (0, 1);
             for member in &record.members {
                 let (bytes, alignment) = match (&member.ty, member.role) {
@@ -221,21 +389,26 @@ fn layout(ty: &FieldType) -> Option<(i32, i32)> {
             }
             Some((up(size, align)?, align))
         }
-        FieldType::Variant(_) | FieldType::Any => None,
+        // Its largest item, then the index of the one it holds: a byte
+        // below 255 items, else two.
+        FieldType::Variant(items) => {
+            let (mut size, mut align) = (0, 1);
+            for item in items {
+                let (bytes, alignment) = layout(item)?;
+                size = size.max(bytes);
+                align = align.max(alignment);
+            }
+            let index = if items.len() < 255 { 1 } else { 2 };
+            let align = align.max(index);
+            Some((up(up(size, index)?.checked_add(index)?, align)?, align))
+        }
+        FieldType::Any => None,
     }
 }
 
 /// The bytes of a `std::bitset<len>`: words of 64 bits.
 fn bitset_size(len: usize) -> Option<i32> {
     i32::try_from(len.div_ceil(64).max(1).checked_mul(8)?).ok()
-}
-
-/// The name ROOT hashes a `std::unique_ptr<T>` member by, deleter
-/// included (`TDataMember::GetTrueTypeName`).
-fn owned_name(item: &FieldType) -> Option<String> {
-    let item = type_name(item)?;
-    let space = if item.ends_with('>') { " " } else { "" };
-    Some(format!("unique_ptr<{item},default_delete<{item}{space}> >"))
 }
 
 /// One member's element: `None` for one ROOT describes by no element (a
@@ -265,6 +438,12 @@ fn element(record: &Record, member: &Member, holder: Holder) -> Result<Option<St
             &record.name,
             version,
         )));
+    }
+    if holds_unstreamed(&member.ty) {
+        return match holder {
+            Holder::RNTuple => unstreamed(record, member),
+            Holder::Streamer => none(),
+        };
     }
     Ok(Some(match (&member.ty, member.role) {
         (FieldType::Record(base), Role::Base) => {
@@ -308,13 +487,6 @@ fn element(record: &Record, member: &Member, holder: Holder) -> Result<Option<St
             let info = info(&class, holder)?;
             StreamerElement::new_object(name, &class.name, size(&class, &info), false)
         }
-        (
-            FieldType::Atomic(_)
-            | FieldType::Bitset(_)
-            | FieldType::Optional(_)
-            | FieldType::Owned(_),
-            _,
-        ) if holder == Holder::RNTuple => return unstreamed(record, member),
         _ => return none(),
     }))
 }
@@ -329,56 +501,80 @@ fn no_description(record: &Record, member: &Member) -> Error {
 }
 
 /// The element ROOT stores, in a class description beside an `RNTuple`,
-/// for a member that rhizoid does not stream: an object of a class with no
-/// dictionary (`std::atomic`, `std::optional`), a bitset, a pointer
-/// (`std::unique_ptr`), or none (a `std::unique_ptr` of a number, which
-/// ROOT leaves out). `Unsupported` for a type rhizoid has no ROOT name for
-/// yet, and for a class in it that has no description.
+/// for a member that rhizoid does not stream ([`holds_unstreamed`]): an
+/// object of a class with no dictionary (`std::atomic`, `std::optional`,
+/// `std::variant`, and a `std::pair` or `std::tuple` of these), a bitset,
+/// a pointer (`std::unique_ptr`), a collection, an array of one of these
+/// but a pointer, or none (a `std::unique_ptr` of a number, which ROOT
+/// leaves out). `Unsupported` for a type ROOT makes no dictionary for
+/// ([`root_has_dictionary`]), for an array of arrays, and for a class in
+/// it that has no description.
 fn unstreamed(record: &Record, member: &Member) -> Result<Option<StreamerElement>> {
-    let name = member.name.as_str();
     let ty = &member.ty;
     let missing = || no_description(record, member);
-    // The classes held are described too, as ROOT has them beside this one.
-    if let FieldType::Optional(item) | FieldType::Owned(item) = ty {
-        infos(item, Holder::RNTuple, &mut Vec::new())?;
+    if !root_has_dictionary(ty) {
+        return Err(missing());
     }
-    Ok(Some(match ty {
-        FieldType::Atomic(scalar) => {
-            let (_, size, item) = StreamerElement::scalar_info(*scalar);
-            StreamerElement::new_object(name, &format!("atomic<{item}>"), size, false)
-        }
-        // `ROOT::kSTLbitset`, of no item type.
-        FieldType::Bitset(len) => StreamerElement::new_stl(
-            name,
-            &format!("bitset<{len}>"),
-            bitset_size(*len).ok_or_else(missing)?,
-            (8, 0),
-        ),
-        FieldType::Optional(item) => {
-            let (item, (size, _)) = (
-                type_name(item).ok_or_else(missing)?,
-                layout(ty).ok_or_else(missing)?,
-            );
-            let space = if item.ends_with('>') { " " } else { "" };
-            StreamerElement::new_object(name, &format!("optional<{item}{space}>"), size, false)
-        }
+    // The classes held are described too, as ROOT has them beside this one.
+    infos(ty, Holder::RNTuple, &mut Vec::new())?;
+    let name = member.name.as_str();
+    let element = match ty {
         FieldType::Owned(item) => match &**item {
             FieldType::Scalar(_) => return Ok(None),
-            FieldType::String => StreamerElement::new_string_pointer(name),
+            FieldType::String => Some(StreamerElement::new_string_pointer(name)),
             item => {
                 let tobject = matches!(item, FieldType::Record(r) if inherits_tobject(r));
-                StreamerElement::new_pointer(name, &type_name(item).ok_or_else(missing)?, tobject)
+                type_name(item).map(|class| StreamerElement::new_pointer(name, &class, tobject))
             }
         },
-        _ => return Err(no_description(record, member)),
-    }))
+        // `T name[len]`: `kOffsetL` past an object's type code. Not of
+        // arrays (`T name[2][3]`), which rhizoid does not describe.
+        FieldType::Array { len, item } => match **item {
+            FieldType::Array { .. } | FieldType::Owned(_) => None,
+            ref item => i32::try_from(*len)
+                .ok()
+                .zip(one_unstreamed(name, item))
+                .map(|(len, element)| element.into_array(len)),
+        },
+        ty => one_unstreamed(name, ty),
+    };
+    element.map(Some).ok_or_else(missing)
+}
+
+/// The element of one object or collection [`unstreamed`] describes, not
+/// a pointer nor an array: `None` if rhizoid has no name or size for it.
+fn one_unstreamed(name: &str, ty: &FieldType) -> Option<StreamerElement> {
+    match ty {
+        FieldType::Vec(_) | FieldType::Set { .. } | FieldType::Map { .. } => collection(name, ty),
+        FieldType::Atomic(scalar) => {
+            let size = StreamerElement::scalar_info(*scalar).1;
+            Some(StreamerElement::new_object(
+                name,
+                &type_name(ty)?,
+                size,
+                false,
+            ))
+        }
+        // `ROOT::kSTLbitset`, of no item type.
+        FieldType::Bitset(len) => Some(StreamerElement::new_stl(
+            name,
+            &type_name(ty)?,
+            bitset_size(*len)?,
+            (8, 0),
+        )),
+        FieldType::Optional(_) | FieldType::Variant(_) | FieldType::Tuple(_) => Some(
+            StreamerElement::new_object(name, &type_name(ty)?, layout(ty)?.0, false),
+        ),
+        _ => None,
+    }
 }
 
 /// The class description of a record type, for objects in `holder`.
 ///
 /// `Unsupported` for one with a member rhizoid does not describe there: a
-/// variant, an atomic, bitset, optional or owned value outside an
-/// `RNTuple`, a collection of these, …
+/// variant, an atomic, bitset, optional or owned value, or anything
+/// holding one, outside an `RNTuple`; in one, what ROOT makes no dictionary for
+/// ([`root_has_dictionary`]), …
 pub(crate) fn info(record: &Record, holder: Holder) -> Result<Arc<StreamerInfo>> {
     if BASES.iter().any(|(class, _)| *class == record.name) {
         return streamer::builtin()
@@ -389,15 +585,17 @@ pub(crate) fn info(record: &Record, holder: Holder) -> Result<Arc<StreamerInfo>>
     if record.name.is_empty() {
         return Err(Error::unsupported("a record without a name is not a class"));
     }
-    // ROOT hashes a `std::unique_ptr` member as its type, which is not
-    // the element it stores (the pointer, or none).
+    // ROOT hashes a member as its type, which is not the name of the
+    // element it stores for a `std::unique_ptr` (the pointer, or none) nor
+    // for a collection of them (of pointers). An array holds none: `element`
+    // refuses one that does.
     let mut elements = Vec::with_capacity(record.members.len());
     let mut hashed = Vec::with_capacity(record.members.len());
     for member in &record.members {
         let element = element(record, member, holder)?;
         let hash = match &member.ty {
-            FieldType::Owned(item) if holder == Holder::RNTuple => {
-                let class = owned_name(item).ok_or_else(|| no_description(record, member))?;
+            ty if holds_owned(ty) && holder == Holder::RNTuple => {
+                let class = type_name(ty).ok_or_else(|| no_description(record, member))?;
                 Some(StreamerElement::new_object(&member.name, &class, 8, false))
             }
             _ => element.clone(),
@@ -543,7 +741,7 @@ pub(crate) fn base_as_members(
         (
             "this file's",
             "without the class's dictionary, ROOT reads the objects of one of the two layouts \
-             empty",
+             empty (with the dictionary of the layout with the base, it reads both right)",
         )
     };
     let model = match base {
@@ -576,8 +774,9 @@ pub(crate) fn members_as_base(
     Error::unsupported(format!(
         "class {} version {} has the base {base}, where this file's description of version {} \
          has the base's member `{}: {}` as its own: without the class's dictionary, ROOT reads \
-         the objects of one of the two layouts empty; write the base's members as fields of its \
-         own, as the file does, not a `#[root(base)]` field of class {base}, or write it to \
+         the objects of one of the two layouts empty (with the dictionary of the layout with \
+         the base, it reads both right); write the base's members as fields of its own, as \
+         the file does, not a `#[root(base)]` field of class {base}, or write it to \
          another file or under another `class` name",
         based.class_name(),
         based.class_version(),
@@ -933,26 +1132,582 @@ mod tests {
         }
     }
 
-    /// What rhizoid has no ROOT name for yet, in an `RNTuple` too, and a
-    /// class held by a pointer that has no description: the class has no
+    /// Collections, pairs, tuples, arrays, optional values and pointers of
+    /// such members, and variants: the checksums and elements ROOT 6.42
+    /// gives the classes `N*` of `tests/cross/root_record_checksums.C`.
+    /// ROOT stores a collection of `std::unique_ptr`s as one of pointers,
+    /// and hashes it by its type; its collections' type code is 300 in
+    /// memory and 500 in a file. Sizes are libstdc++'s, where macOS's ROOT
+    /// says 24 for a `std::string`, a set or a map, and 40 for an unordered
+    /// one.
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one row per class of ROOT's")]
+    fn record_collections_are_described_as_root_does() {
+        use Scalar::{Bool, F32, F64, I32, I64};
+        let hit = FieldType::Record(
+            Record::new("Hit")
+                .version(1)
+                .base(FieldType::Record(Record::new("TObject").version(1)))
+                .member("fId", scalar(I32)),
+        );
+        let vec = |ty| FieldType::Vec(boxed(ty));
+        let owned = |ty| FieldType::Owned(boxed(ty));
+        let optional = |ty| FieldType::Optional(boxed(ty));
+        let array = |len, ty| FieldType::Array {
+            len,
+            item: boxed(ty),
+        };
+        let set = |ty, ordered| FieldType::Set {
+            item: boxed(ty),
+            ordered,
+        };
+        let map = |key, value, ordered| FieldType::Map {
+            key: boxed(key),
+            value: boxed(value),
+            ordered,
+        };
+        let int_or_float = FieldType::Variant(vec![scalar(I32), scalar(F32)]);
+        let one = |class, ty: FieldType, sum: u32, code: i32, name: &str, size: i32| {
+            (
+                class,
+                vec![("fM", ty)],
+                sum,
+                vec![("fM", code, name.to_owned(), size)],
+            )
+        };
+        let mut classes = vec![
+            one(
+                "N1",
+                vec(owned(inner())),
+                0x7a94_ec40,
+                500,
+                "vector<Inner*>",
+                24,
+            ),
+            one(
+                "N2",
+                vec(owned(scalar(F32))),
+                0xc4dd_4b03,
+                500,
+                "vector<float*>",
+                24,
+            ),
+            one(
+                "N3",
+                vec(owned(scalar(I64))),
+                0x4e98_c90e,
+                500,
+                "vector<Long64_t*>",
+                24,
+            ),
+            one(
+                "N4",
+                vec(owned(scalar(Bool))),
+                0x82e6_3c93,
+                500,
+                "vector<bool*>",
+                24,
+            ),
+            one(
+                "N5",
+                vec(owned(hit.clone())),
+                0x6a3e_ef98,
+                500,
+                "vector<Hit*>",
+                24,
+            ),
+            one(
+                "N6",
+                vec(owned(FieldType::String)),
+                0x55c3_8e63,
+                500,
+                "vector<string*>",
+                24,
+            ),
+            one(
+                "N7",
+                vec(owned(vec(scalar(I32)))),
+                0x855c_dc32,
+                500,
+                "vector<vector<int>*>",
+                24,
+            ),
+            one(
+                "N8",
+                vec(owned(owned(inner()))),
+                0x49bf_d89b,
+                500,
+                "vector<unique_ptr<Inner,default_delete<Inner> >*>",
+                24,
+            ),
+            one(
+                "N9",
+                vec(vec(owned(scalar(F32)))),
+                0x8e46_ac89,
+                500,
+                "vector<vector<float*> >",
+                24,
+            ),
+            one(
+                "N10",
+                vec(FieldType::Bitset(8)),
+                0xd6f7_2542,
+                500,
+                "vector<bitset<8> >",
+                24,
+            ),
+            one(
+                "N11",
+                vec(optional(scalar(I32))),
+                0xcaa0_8e79,
+                500,
+                "vector<optional<int> >",
+                24,
+            ),
+            one(
+                "N12",
+                vec(int_or_float.clone()),
+                0x079e_1713,
+                500,
+                "vector<variant<int,float> >",
+                24,
+            ),
+            one(
+                "N13",
+                vec(owned(int_or_float.clone())),
+                0x45ac_7b5b,
+                500,
+                "vector<variant<int,float>*>",
+                24,
+            ),
+            one(
+                "N14",
+                set(owned(scalar(F32)), true),
+                0x7177_0ddf,
+                500,
+                "set<float*>",
+                48,
+            ),
+            one(
+                "N15",
+                set(optional(scalar(I32)), true),
+                0x6a6f_aa5a,
+                500,
+                "set<optional<int> >",
+                48,
+            ),
+            one(
+                "N16",
+                set(optional(scalar(I32)), false),
+                0xb9ff_821e,
+                500,
+                "unordered_set<optional<int> >",
+                48,
+            ),
+            one(
+                "N17",
+                map(scalar(I32), owned(inner()), true),
+                0xa5b7_9f69,
+                500,
+                "map<int,Inner*>",
+                48,
+            ),
+            one(
+                "N18",
+                map(FieldType::String, owned(FieldType::String), true),
+                0x19db_62b8,
+                500,
+                "map<string,string*>",
+                48,
+            ),
+            one(
+                "N19",
+                map(scalar(I32), FieldType::Bitset(4), true),
+                0x722f_fe71,
+                500,
+                "map<int,bitset<4> >",
+                48,
+            ),
+            one(
+                "N20",
+                map(scalar(I32), optional(scalar(F32)), false),
+                0x15e5_8e15,
+                500,
+                "unordered_map<int,optional<float> >",
+                48,
+            ),
+            one(
+                "N21",
+                FieldType::Tuple(vec![scalar(I32), owned(inner())]),
+                0x8fb6_a2f8,
+                62,
+                "pair<int,unique_ptr<Inner,default_delete<Inner> > >",
+                16,
+            ),
+            one(
+                "N22",
+                FieldType::Tuple(vec![owned(scalar(F32)), scalar(I32)]),
+                0xfd29_3ce3,
+                62,
+                "pair<unique_ptr<float,default_delete<float> >,int>",
+                16,
+            ),
+            one(
+                "N23",
+                FieldType::Tuple(vec![optional(scalar(I32)), FieldType::Bitset(3)]),
+                0x29b0_f7ab,
+                62,
+                "pair<optional<int>,bitset<3> >",
+                16,
+            ),
+            one(
+                "N24",
+                FieldType::Tuple(vec![
+                    scalar(I32),
+                    optional(scalar(F32)),
+                    FieldType::Bitset(3),
+                ]),
+                0xd404_37ce,
+                62,
+                "tuple<int,optional<float>,bitset<3> >",
+                24,
+            ),
+            one(
+                "N25",
+                FieldType::Tuple(vec![scalar(I32), scalar(F32), owned(inner())]),
+                0x990d_226a,
+                62,
+                "tuple<int,float,unique_ptr<Inner,default_delete<Inner> > >",
+                16,
+            ),
+            one(
+                "N27",
+                array(2, optional(scalar(I32))),
+                0x943c_ccb5,
+                82,
+                "optional<int>",
+                16,
+            ),
+            one(
+                "N28",
+                array(2, int_or_float.clone()),
+                0x4a83_f149,
+                82,
+                "variant<int,float>",
+                16,
+            ),
+            one(
+                "N30",
+                optional(owned(inner())),
+                0xab6a_b8bf,
+                62,
+                "optional<unique_ptr<Inner,default_delete<Inner> > >",
+                16,
+            ),
+            one(
+                "N31",
+                optional(FieldType::Bitset(8)),
+                0x35bf_a092,
+                62,
+                "optional<bitset<8> >",
+                16,
+            ),
+            one(
+                "N32",
+                optional(FieldType::Atomic(I32)),
+                0xa5e8_cbb2,
+                62,
+                "optional<atomic<int> >",
+                8,
+            ),
+            one(
+                "N33",
+                optional(optional(scalar(I32))),
+                0xabf7_d9ba,
+                62,
+                "optional<optional<int> >",
+                12,
+            ),
+            one(
+                "N34",
+                optional(int_or_float.clone()),
+                0xf796_725e,
+                62,
+                "optional<variant<int,float> >",
+                12,
+            ),
+            one(
+                "N35",
+                optional(vec(owned(inner()))),
+                0xf354_e913,
+                62,
+                "optional<vector<unique_ptr<Inner,default_delete<Inner> > > >",
+                32,
+            ),
+            one(
+                "N36",
+                owned(optional(scalar(I32))),
+                0x257a_85d5,
+                69,
+                "optional<int>*",
+                8,
+            ),
+            one(
+                "N37",
+                owned(FieldType::Bitset(8)),
+                0x6197_dc38,
+                69,
+                "bitset<8>*",
+                8,
+            ),
+            one(
+                "N38",
+                owned(FieldType::Atomic(I32)),
+                0xda64_e7d7,
+                69,
+                "atomic<int>*",
+                8,
+            ),
+            one(
+                "N39",
+                owned(owned(inner())),
+                0x3196_0e42,
+                69,
+                "unique_ptr<Inner,default_delete<Inner> >*",
+                8,
+            ),
+            one(
+                "N40",
+                owned(int_or_float.clone()),
+                0xac81_885e,
+                69,
+                "variant<int,float>*",
+                8,
+            ),
+            one(
+                "N41",
+                owned(vec(owned(inner()))),
+                0x5ea1_22bb,
+                69,
+                "vector<unique_ptr<Inner,default_delete<Inner> > >*",
+                8,
+            ),
+            one(
+                "N42",
+                owned(FieldType::Tuple(vec![
+                    scalar(I32),
+                    scalar(F32),
+                    scalar(F64),
+                ])),
+                0xc6bf_4306,
+                69,
+                "tuple<int,float,double>*",
+                8,
+            ),
+            one(
+                "N44",
+                owned(vec(FieldType::Atomic(I32))),
+                0xa830_1f90,
+                69,
+                "vector<atomic<int> >*",
+                8,
+            ),
+            one(
+                "N45",
+                optional(vec(FieldType::Atomic(I32))),
+                0xcdc4_12a1,
+                62,
+                "optional<vector<atomic<int> > >",
+                32,
+            ),
+            one(
+                "N46",
+                array(2, vec(FieldType::Bitset(8))),
+                0x0d2e_4845,
+                500,
+                "vector<bitset<8> >",
+                48,
+            ),
+            one(
+                "N47",
+                array(
+                    2,
+                    FieldType::Tuple(vec![optional(scalar(I32)), scalar(I32)]),
+                ),
+                0x3f35_56ac,
+                82,
+                "pair<optional<int>,int>",
+                24,
+            ),
+            one(
+                "N48",
+                array(2, map(scalar(I32), optional(scalar(F32)), true)),
+                0x4d46_512c,
+                500,
+                "map<int,optional<float> >",
+                96,
+            ),
+            one(
+                "N43",
+                int_or_float,
+                0x9355_6bfe,
+                62,
+                "variant<int,float>",
+                8,
+            ),
+        ];
+        classes.push((
+            "N26",
+            vec![
+                ("fA", array(2, FieldType::Atomic(Bool))),
+                ("fB", array(2, FieldType::Atomic(F64))),
+                ("fC", array(3, FieldType::Bitset(70))),
+            ],
+            0xa8bd_63b4,
+            vec![
+                ("fA", 82, "atomic<bool>".to_owned(), 2),
+                ("fB", 82, "atomic<double>".to_owned(), 16),
+                ("fC", 500, "bitset<70>".to_owned(), 48),
+            ],
+        ));
+        classes.push((
+            "N29",
+            vec![
+                ("fM", array(2, optional(FieldType::String))),
+                ("fN", optional(FieldType::Bitset(3))),
+            ],
+            0x80b6_0e91,
+            vec![
+                ("fM", 82, "optional<string>".to_owned(), 80),
+                ("fN", 62, "optional<bitset<3> >".to_owned(), 16),
+            ],
+        ));
+        // The collections' kinds and items' codes, and the arrays' lengths,
+        // where ROOT prints them ("stl 1 of 45", "length 2"): the class, its
+        // member, (stl, of), length.
+        let stl_and_array = [
+            ("N1", "fM", (1, 63), 0),
+            ("N2", "fM", (1, 45), 0),
+            ("N3", "fM", (1, 56), 0),
+            ("N4", "fM", (1, 58), 0),
+            ("N5", "fM", (1, 63), 0),
+            ("N6", "fM", (1, 63), 0),
+            ("N7", "fM", (1, 63), 0),
+            ("N8", "fM", (1, 63), 0),
+            ("N9", "fM", (1, 61), 0),
+            ("N10", "fM", (1, 61), 0),
+            ("N11", "fM", (1, 61), 0),
+            ("N12", "fM", (1, 61), 0),
+            ("N13", "fM", (1, 63), 0),
+            ("N14", "fM", (6, 45), 0),
+            ("N15", "fM", (6, 61), 0),
+            ("N16", "fM", (10, 61), 0),
+            ("N17", "fM", (4, 61), 0),
+            ("N18", "fM", (4, 61), 0),
+            ("N19", "fM", (4, 61), 0),
+            ("N20", "fM", (12, 61), 0),
+            ("N26", "fA", (0, 0), 2),
+            ("N26", "fB", (0, 0), 2),
+            ("N26", "fC", (8, 0), 3),
+            ("N27", "fM", (0, 0), 2),
+            ("N28", "fM", (0, 0), 2),
+            ("N29", "fM", (0, 0), 2),
+            ("N46", "fM", (1, 61), 2),
+            ("N47", "fM", (0, 0), 2),
+            ("N48", "fM", (4, 61), 2),
+        ];
+        for (name, members, sum, elements) in classes {
+            let record = members
+                .into_iter()
+                .fold(Record::new(name).version(2), |r, (m, ty)| r.member(m, ty));
+            let described = info(&record, Holder::RNTuple).expect(name);
+            let ours: Vec<_> = described
+                .elements()
+                .iter()
+                .map(|e| (e.name(), e.type_code(), e.type_name().to_owned(), e.size()))
+                .collect();
+            assert_eq!(ours, elements, "{name}");
+            for e in described.elements() {
+                let (stl, length) = stl_and_array
+                    .iter()
+                    .find(|(class, member, ..)| *class == name && *member == e.name())
+                    .map_or(((0, 0), 0), |&(_, _, stl, length)| (stl, length));
+                let dim = i32::from(length != 0);
+                assert_eq!(e.stl_and_array(), (stl, (length, dim)), "{name}");
+            }
+            assert_eq!(
+                field_class(&record).map(|(v, sum)| (v, format!("{sum:#010x}"))),
+                Some((2, format!("{sum:#010x}"))),
+                "{name}"
+            );
+            // None of them is streamed.
+            let first = &record.members[0];
+            assert_eq!(
+                info(&record, Holder::Streamer)
+                    .map(|_| ())
+                    .expect_err(name)
+                    .to_string(),
+                format!(
+                    "class {name}: a member `{}` of type {} has no ROOT class description",
+                    first.name, first.ty
+                ),
+            );
+        }
+    }
+
+    /// What ROOT makes no dictionary of, in an `RNTuple` too, and a class
+    /// held by a pointer that has no description: the class has no
     /// description, and its field no version.
     #[test]
     fn record_members_without_description_are_named() {
-        let late = Record::new("Late").member("fV", FieldType::Variant(vec![scalar(Scalar::I32)]));
+        let late = Record::new("Late").member("fV", FieldType::Any);
         let pointer = holding("Pointer", FieldType::Owned(boxed(FieldType::Record(late))));
         let e = info(&pointer, Holder::RNTuple).expect_err("no description");
         assert_eq!(
             e.to_string(),
-            "class Late: a member `fV` of type a variant of i32 has no ROOT class description"
+            "class Late: a member `fV` of type Value has no ROOT class description"
         );
         assert_eq!(field_class(&pointer), None);
-        let variant = FieldType::Variant(vec![scalar(Scalar::I32)]);
-        let record = holding("Late", FieldType::Optional(boxed(variant)));
-        let e = info(&record, Holder::RNTuple).expect_err("no name");
-        assert_eq!(
-            e.to_string(),
-            "class Late: a member `fM` of type Option<a variant of i32> has no ROOT class description"
-        );
-        assert_eq!(field_class(&record), None);
+        // Collections of what C++ cannot copy, arrays of pointers, of arrays.
+        let atomics = FieldType::Vec(boxed(FieldType::Atomic(Scalar::I32)));
+        let optional = FieldType::Optional(boxed(FieldType::Owned(boxed(inner()))));
+        let pair = FieldType::Tuple(vec![
+            scalar(Scalar::I32),
+            FieldType::Owned(boxed(scalar(Scalar::F32))),
+        ]);
+        let array = |item| FieldType::Array {
+            len: 2,
+            item: boxed(item),
+        };
+        let atomic_values = FieldType::Map {
+            key: boxed(scalar(Scalar::I32)),
+            value: boxed(FieldType::Atomic(Scalar::I32)),
+            ordered: true,
+        };
+        let optional_pointers = FieldType::Set {
+            item: boxed(optional.clone()),
+            ordered: true,
+        };
+        for ty in [
+            atomics.clone(),
+            FieldType::Vec(boxed(optional.clone())),
+            FieldType::Vec(boxed(pair)),
+            atomic_values,
+            optional_pointers,
+            array(FieldType::Owned(boxed(inner()))),
+            array(optional),
+            // ROOT hashes an array of these without the deleter.
+            array(FieldType::Vec(boxed(FieldType::Owned(boxed(inner()))))),
+            array(array(FieldType::Atomic(Scalar::I32))),
+        ] {
+            let record = holding("Late", ty.clone());
+            let e = info(&record, Holder::RNTuple).expect_err("no dictionary");
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+            assert_eq!(
+                e.to_string(),
+                format!("class Late: a member `fM` of type {ty} has no ROOT class description")
+            );
+            assert_eq!(field_class(&record), None);
+        }
     }
 }

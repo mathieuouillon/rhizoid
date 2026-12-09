@@ -95,7 +95,8 @@ object around it is refused there.
 Writing is the mirror: an object is matched to a description by member name and
 encoded element by element. Descriptions come from, in order:
 
-1. the file the object was read from, so an unknown class survives a copy;
+1. the file the object was read from, by a key or a tree's branch, so an unknown class
+   survives a copy;
 2. the type's own, for derived classes;
 3. the ones embedded in the crate, captured from files ROOT 6.42 wrote.
 
@@ -146,9 +147,11 @@ A description made from a type, not read from a file, is also compared with ever
 description of its class, at any version: in the file (as it was, or written, copied or in
 an `RNTuple` here) and among ROOT's own. It is refused if it has as its own member what the
 other has in a base it does not derive from, and if it has a base whose members the other,
-read from a file, has as its own. ROOT reads other changes between versions by
-name, but not this one: without the class's dictionary, it reads the objects of one of the
-two layouts empty. A description at the version of one of ROOT's own classes, in another
+read from a file, has as its own. Without the class's dictionary, ROOT 6.42 reads an older
+version wrong wherever a member it shares with the newest lies at another place
+(`TStreamerInfo::BuildOld`); those changes are written as ROOT writes them. These two are
+refused because even with a dictionary, that of the layout without the base, ROOT loses
+the other's members of the base. A description at the version of one of ROOT's own classes, in another
 layout, is refused too. Descriptions read from files are ROOT's layouts and are written as
 they are.
 
@@ -157,4 +160,6 @@ they are.
 ROOT identifies a class layout by a checksum over the class name, its bases and its
 members. rhizoid computes the same one from a description, and a test compares it
 with the checksum ROOT stored for every class of every ROOT 6 file at hand. That is
-what lets ROOT read a derived Rust class without a warning.
+what lets ROOT read a derived Rust class without a warning. rhizoid's descriptions also
+say, in each base's element, the checksum of the base they were computed with
+(`fBaseCheckSum`), as ROOT's do.

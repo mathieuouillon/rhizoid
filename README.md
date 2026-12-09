@@ -81,9 +81,9 @@ Features of `rhizoid-io`, all pure Rust but `xrootd-tls` and `dcap-gsi`
 |---|---|
 | `derive` *(default)* | `#[derive(Root)]` for your rows and classes |
 | `http` | files over HTTP(S) |
-| `xrootd` | files over XRootD (`root://`): redirects, vector reads |
+| `xrootd` | files over XRootD (`root://`): redirects, vector reads, signed requests |
 | `xrootd-tls` | XRootD over TLS (`roots://`) and token logins |
-| `xrootd-gsi` | XRootD logins by GSI, with an X.509 proxy |
+| `xrootd-gsi` | XRootD logins by GSI, with an X.509 proxy or a certificate and key |
 | `dcap` | files over dCache's own protocol (`dcap://`), without authentication |
 | `dcap-gsi` | dcap with GSI authentication (`gsidcap://`), with an X.509 proxy |
 | `async` | `File::open_async` and streams of batches; builds for WASM |

@@ -799,6 +799,18 @@ pub(crate) mod gsi {
         }
     }
 
+    /// Closes as a door does after its last answer: stops writing, then
+    /// reads what the client still sends until it closes. Closing with
+    /// unread data would reset the connection, and a reset may drop the
+    /// answer before the client reads it.
+    fn close_gently(out: &TcpStream, lines: &mut BufReader<TcpStream>) {
+        let _ = out.shutdown(std::net::Shutdown::Write);
+        let _ = lines
+            .get_ref()
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let _ = io::copy(lines, &mut io::sink());
+    }
+
     /// The handshake, then the delegation byte; the two ends of the
     /// tunnel, or `None` if the client went or broke the framing.
     pub(super) fn accept(
@@ -810,6 +822,7 @@ pub(crate) mod gsi {
         let mut lines = BufReader::new(stream);
         if b.now(Fault::NotGsi) {
             let _ = out.write_all(b"0 0 server welcome 2 47\n");
+            close_gently(&out, &mut lines);
             return None;
         }
         let mut conn = ServerConnection::new(Arc::clone(config)).expect("TLS");
@@ -817,11 +830,13 @@ pub(crate) mod gsi {
             let token = token(&mut lines, b)?;
             if b.now(Fault::GsiBadBase64) {
                 let _ = out.write_all(b"enc @@@@\n");
+                close_gently(&out, &mut lines);
                 return None;
             }
             if b.now(Fault::GsiLongToken) {
                 let long = format!("enc {}\n", "A".repeat((1 << 20) + 4));
                 let _ = out.write_all(long.as_bytes());
+                close_gently(&out, &mut lines);
                 return None;
             }
             conn.read_tls(&mut token.as_slice()).ok()?;
@@ -832,15 +847,7 @@ pub(crate) mod gsi {
             // An alert to the client, or the next flight.
             flush(&mut conn, &mut out).ok()?;
             if processed.is_err() {
-                // Close as a door does after an alert: stop writing, then
-                // read what the client still sends until it closes. Closing
-                // with unread data would reset the connection, which may
-                // drop the alert before the client reads it.
-                let _ = out.shutdown(std::net::Shutdown::Write);
-                let _ = lines
-                    .get_ref()
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                let _ = io::copy(&mut lines, &mut io::sink());
+                close_gently(&out, &mut lines);
                 return None;
             }
         }
