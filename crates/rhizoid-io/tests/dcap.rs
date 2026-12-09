@@ -1118,8 +1118,7 @@ mod served {
                 let url = format!("{base}/root_tree.root");
                 let (door, _) = door_and_dir(&base);
                 let refused = |proxy: &str| {
-                    let e = DcapSource::with(&url, with(&pki, proxy).retries(0))
-                        .expect_err(proxy);
+                    let e = DcapSource::with(&url, with(&pki, proxy).retries(0)).expect_err(proxy);
                     (e.kind(), e.to_string())
                 };
                 let closed = format!(
@@ -1128,7 +1127,10 @@ mod served {
                      is valid (voms-proxy-info) and that the door trusts its authority"
                 );
                 assert_eq!(
-                    [refused("untrusted-proxy.pem"), refused("unmapped-proxy.pem")],
+                    [
+                        refused("untrusted-proxy.pem"),
+                        refused("unmapped-proxy.pem")
+                    ],
                     [
                         (ErrorKind::PermissionDenied, closed.clone()),
                         (ErrorKind::PermissionDenied, closed),

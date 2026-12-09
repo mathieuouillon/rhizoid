@@ -1885,8 +1885,8 @@ mod dcache {
                 .read_ranges(&rs.iter().cloned().map(at).collect::<Vec<_>>())
                 .expect("readv");
             for (r, g) in rs.iter().zip(&got) {
-                let want = &bytes
-                    [usize::try_from(r.start).expect("start")..usize::try_from(r.end).expect("end")];
+                let want = &bytes[usize::try_from(r.start).expect("start")
+                    ..usize::try_from(r.end).expect("end")];
                 assert_eq!(&g[..], want, "{url}: {r:?}");
             }
         }
