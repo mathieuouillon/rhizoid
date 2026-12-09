@@ -54,8 +54,16 @@ From a shell: `rhizoid merge all.root job*.root`.
   a tree's object keeps (`AutoSave`, a tree filled in memory) become baskets of their
   own; an `RNTuple`'s blobs are in keys of ROOT's default size. Trees of Geant4's
   g4tools merge too, and keep their layout.
-- A tree with a branch of references (`TBranchRef`), a branch with fewer entries than
-  its tree, and an `RNTuple` with an extended schema are refused (`Unsupported`).
+- A tree's table of references (`TBranchRef`) merges as `hadd` merges it: each tree
+  brings its file's processes (`TProcessID`s), written again after those before. Trees
+  without a table may follow. A tree with a table after one without is refused
+  (`Unsupported`): `hadd` writes a table that ROOT finds for no entry, or reads in the
+  wrong basket.
+- A branch with fewer entries than its tree (filled alone) keeps them as the tree's first
+  when no later file adds entries. Otherwise it is refused (`Unsupported`): `hadd` would
+  merge it so that ROOT reads values past its last basket.
+- An `RNTuple` whose schema was extended (fields added after the first entries) merges, the
+  entries of each file before its fields were added reading as zeros and empty.
 - To read several files as one without writing them, use a
   [chain](../guides/reading-trees.md#chains).
 

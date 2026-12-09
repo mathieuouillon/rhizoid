@@ -265,7 +265,10 @@ fn containers_in_objects() {
 /// file it came from.
 #[test]
 fn containers_are_written_as_read() {
-    let path = std::env::temp_dir().join(format!("rhizoid-unread-{}.root", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "rhizoid-unread-pointers-{}.root",
+        std::process::id()
+    ));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
     std::fs::copy(&source, &path).expect("copy");
     let read = file().get_dyn("box").expect("box");
@@ -424,6 +427,34 @@ fn collections_of_pointers() {
         .map(show)
         .collect();
     assert_eq!(energies, ["[]", "[]", "[0,0.25]", "[]", "[0]"]);
+    // The objects, of classes the file describes once, are written to keys
+    // with its descriptions.
+    let Column::Objects(read) = tree.read("pointers", ..).expect("read") else {
+        unreachable!("objects")
+    };
+    let path = std::env::temp_dir().join(format!(
+        "rhizoid-unread-stl-written-{}.root",
+        std::process::id()
+    ));
+    let written: Vec<&Value> = [&read[1], &read[2]]
+        .into_iter()
+        .flat_map(|v| v.as_list().expect("a list"))
+        .filter(|v| v.as_object().is_some())
+        .collect();
+    rhizoid_io::create(&path, |f| {
+        for (k, v) in written.iter().enumerate() {
+            f.put(&format!("o{k}"), object(v))?;
+        }
+        Ok::<_, rhizoid_io::Error>(())
+    })
+    .expect("write");
+    let back = File::open(&path).expect("open");
+    let shown: Vec<String> = (0..written.len())
+        .map(|k| show(&back.get_dyn(&format!("o{k}")).expect("back").into()))
+        .collect();
+    std::fs::remove_file(&path).ok();
+    assert_eq!(shown, written.iter().map(|v| show(v)).collect::<Vec<_>>());
+    assert_eq!(shown.len(), 3);
 }
 
 /// A branch whose baskets ROOT wrote to another file, next to the tree's

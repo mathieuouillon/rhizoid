@@ -47,7 +47,7 @@ use crate::core::error::{Error, Result, at_path};
 ///   `\`, `?` or a control character; its spaces and non-ASCII characters
 ///   are sent escaped (`%20`, `%C3%A9`). A URL is opened as
 ///   [`ReadOptions::open_url`](crate::ReadOptions::open_url) opens one,
-///   with the default HTTP and XRootD options: it needs the `http` or
+///   with the tree's file's options: it needs the `http` or
 ///   `xrootd` feature, and reads the network. A server under a prefix is
 ///   trusted with its redirections, which may lead anywhere.
 ///

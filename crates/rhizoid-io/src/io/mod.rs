@@ -42,6 +42,8 @@ pub(crate) mod xrootd_gsi;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd_proto;
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+mod xrootd_sign;
+#[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 pub(crate) mod xrootd_sink;
 #[cfg(all(feature = "xrootd-tls", not(target_arch = "wasm32")))]
 mod xrootd_tls;

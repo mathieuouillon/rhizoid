@@ -7,9 +7,17 @@
 //! Switchable behaviours: a manager that redirects opens to a data server
 //! with a token, authentication required (`unix`, a bearer token by
 //! `ztn`, or an X.509 proxy by `gsi`, feature `xrootd-gsi`, with
-//! `gsi_server.rs`), TLS offered or required (feature `xrootd-tls`), and injected
+//! `gsi_server.rs`), TLS offered or required (feature `xrootd-tls`),
+//! signed requests required (`kXR_sigver`, [`Signing`]), and injected
 //! faults (waits, asynchronous answers, transient errors, dropped
 //! connections, stalls, redirects while reading, a file that changes).
+//!
+//! Signatures are checked as `XrdXrootdProtocol::Process2` and
+//! `XrdSecProtect::Verify` (6.2.1) do, from the table of
+//! `XrdSecProtect.cc` written out again here: after a login by `gsi`
+//! (the hash encrypted with the session key), or by `unix` or `ztn` when
+//! forced (the bare hash); a request that needs one and has none, or a
+//! wrong one, is answered `kXR_SigVerErr` and the connection is closed.
 
 #![allow(dead_code, reason = "each test file uses part of it")]
 
@@ -40,6 +48,165 @@ pub(crate) enum Auth {
     Ztn,
     /// An X.509 proxy, by `gsi` ([`Behaviour::gsi`]), or `unix`.
     Gsi,
+    /// Kerberos only, which no client here speaks.
+    Krb5,
+}
+
+/// What `sec.level` asks: a level (1 compatible to 4 pedantic), `force`
+/// (sign without an encryption key), `data` (`kXR_secOData`: the data of
+/// writes too), and overrides (`sec.level` `+`/`-` request names), each a
+/// request's index (its code less 3000) and 0, 1 or 2 (ignore, likely,
+/// needed).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Signing {
+    pub(crate) level: u8,
+    pub(crate) force: bool,
+    pub(crate) data: bool,
+    pub(crate) overrides: Vec<(u8, u8)>,
+}
+
+/// From what level a request needs a signature, and from what level it
+/// is "likely" (signed when it changes something), as `secTable` of
+/// `XrdSecProtect.cc` (6.2.1) has them.
+fn levels(request: u16) -> (Option<u8>, Option<u8>) {
+    match request {
+        // chmod, gpfile, mv, chkpoint, rm, rmdir, fattr, truncate.
+        3002 | 3005 | 3009 | 3012 | 3014 | 3015 | 3020 | 3028 => (Some(1), None),
+        3008 => (Some(2), None),    // mkdir
+        3010 => (Some(2), Some(1)), // open
+        3018 => (Some(3), Some(1)), // set
+        // close, write, endsess, bind, pgwrite, pgread.
+        3003 | 3019 | 3023 | 3024 | 3026 | 3030 => (Some(3), None),
+        3001 => (Some(4), Some(3)), // query
+        // dirlist, read, sync, stat, prepare, statx, readv, locate.
+        3004 | 3013 | 3016 | 3017 | 3021 | 3022 | 3025 | 3027 => (Some(4), None),
+        _ => (None, None),
+    }
+}
+
+/// Whether request `h` needs a signature (`NEED2SECURE`).
+fn needs_signature(signing: &Signing, h: &[u8; 24]) -> bool {
+    let request = u16::from_be_bytes([h[2], h[3]]);
+    let level = signing.level.min(4);
+    let (needed, likely) = levels(request);
+    let mut need = if needed.is_some_and(|n| level >= n) {
+        2
+    } else {
+        u8::from(likely.is_some_and(|n| level >= n))
+    };
+    if let Some(index) = request.checked_sub(3000).and_then(|i| u8::try_from(i).ok()) {
+        for &(i, n) in &signing.overrides {
+            if i == index {
+                need = n.min(2);
+            }
+        }
+    }
+    match need {
+        0 => false,
+        1 => match request {
+            // kXR_delete, kXR_new, kXR_open_updt, kXR_open_apnd.
+            3010 => u16::from_be_bytes([h[6], h[7]]) & 0x022a != 0,
+            // kXR_Qopaque, kXR_Qopaquf, kXR_Qopaqug.
+            3001 => matches!(u16::from_be_bytes([h[4], h[5]]), 16 | 32 | 64),
+            // A modifier.
+            3018 => h[19] != 0,
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+/// SHA-256 of `parts`, where sha2 is had (rhizoid-io's `xrootd`; other
+/// crates' tests that share this server never sign, and get nothing).
+#[cfg(feature = "xrootd")]
+fn sha256(parts: &[&[u8]]) -> Vec<u8> {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize().to_vec()
+}
+
+#[cfg(not(feature = "xrootd"))]
+fn sha256(_: &[&[u8]]) -> Vec<u8> {
+    Vec::new()
+}
+
+/// The server's half of signing, after a login: the session key, if any,
+/// and the last sequence number.
+struct Protect {
+    signing: Signing,
+    key: Option<[u8; 16]>,
+    last: u64,
+}
+
+impl Protect {
+    /// `New4Server`: none without a key unless forced.
+    fn after_login(b: &Behaviour, key: Option<[u8; 16]>) -> Option<Self> {
+        let signing = lock(&b.signing).clone()?;
+        (key.is_some() || signing.force).then_some(Self {
+            signing,
+            key,
+            last: 0,
+        })
+    }
+
+    /// `Verify`: the request `h` with its data, against its `kXR_sigver`.
+    fn verify(
+        &mut self,
+        sigver: Option<([u8; 24], Vec<u8>)>,
+        h: &[u8; 24],
+        data: &[u8],
+    ) -> Result<bool, &'static str> {
+        let Some((sig, signature)) = sigver else {
+            return Err("Request not signed");
+        };
+        let seqno = be64(&sig[8..16]);
+        if seqno <= self.last {
+            return Err("Incorrect signature sequence");
+        }
+        if sig[..2] != h[..2] {
+            return Err("Signature streamid mismatch");
+        }
+        if sig[4..6] != h[2..4] {
+            return Err("Signature requestid mismatch");
+        }
+        if sig[6] != 0 {
+            return Err("Unsupported signature version");
+        }
+        if sig[16] & 0x0f != 0x01 {
+            return Err("Unsupported signature hash");
+        }
+        if sig[16] & 0x80 != 0 {
+            return Err("Unsupported signature key");
+        }
+        let hash = match self.key {
+            #[cfg(feature = "xrootd-gsi")]
+            Some(key) => {
+                use aes::cipher::block_padding::Pkcs7;
+                use aes::cipher::{BlockModeDecrypt as _, KeyIvInit as _};
+                let (iv, body) = signature
+                    .split_first_chunk::<16>()
+                    .ok_or("Invalid signature hash length")?;
+                cbc::Decryptor::<aes::Aes128>::new(&key.into(), iv.into())
+                    .decrypt_padded_vec::<Pkcs7>(body)
+                    .map_err(|_| "Signature decryption failed")?
+            }
+            _ => signature,
+        };
+        if hash.len() != 32 {
+            return Err("Invalid signature hash length");
+        }
+        let with_data = !data.is_empty() && sig[7] & 0x01 == 0;
+        let parts: [&[u8]; 3] = [&sig[8..16], h, if with_data { data } else { &[] }];
+        let computed = sha256(&parts);
+        if computed.as_slice() != hash.as_slice() {
+            return Err("Signature hash mismatch");
+        }
+        self.last = seqno;
+        Ok(with_data)
+    }
 }
 
 /// The bearer token the server takes.
@@ -108,6 +275,15 @@ pub(crate) struct Behaviour {
     pub(crate) tls: Mutex<Option<Arc<rustls::ServerConfig>>>,
     /// Connections that went to TLS.
     pub(crate) tls_sessions: AtomicU64,
+    /// Signed requests required, after the login.
+    pub(crate) signing: Mutex<Option<Signing>>,
+    /// The requests whose signature checked: each one's code, and whether
+    /// its data was signed.
+    pub(crate) signed: Mutex<Vec<(u16, bool)>>,
+    /// Signatures required, but not announced in the protocol answer.
+    pub(crate) signing_unannounced: AtomicBool,
+    /// Signatures sent for requests that needed none.
+    pub(crate) needless_signatures: AtomicU64,
     /// Tokens received by `kXR_auth`.
     pub(crate) tokens: Mutex<Vec<String>>,
     /// The server's side of GSI, for [`Auth::Gsi`].
@@ -384,8 +560,12 @@ fn serve(
     stream.write_all(&reply)?;
     let mut next_fh = 1u32;
     let mut logged_in = false;
+    let mut protect: Option<Protect> = None;
+    let mut sigver: Option<([u8; 24], Vec<u8>)> = None;
     #[cfg(feature = "xrootd-gsi")]
     let mut gsi_state: Option<super::gsi_server::State> = None;
+    #[cfg(feature = "xrootd-gsi")]
+    let mut delegating: Option<Box<super::gsi_server::Delegating>> = None;
     loop {
         let mut h = [0u8; 24];
         if stream.read_exact(&mut h).is_err() {
@@ -397,6 +577,28 @@ fn serve(
         let dlen = usize::try_from(be32(&h[20..])).expect("dlen");
         let mut data = vec![0u8; dlen];
         stream.read_exact(&mut data)?;
+        // A signature, for the request that follows.
+        if request == 3029 {
+            sigver = Some((h, data));
+            continue;
+        }
+        match &mut protect {
+            Some(p) if needs_signature(&p.signing, &h) => {
+                match p.verify(sigver.take(), &h, &data) {
+                    Ok(with_data) => lock(&b.signed).push((request, with_data)),
+                    Err(e) => {
+                        stream.write_all(&error(sid, 3022, e))?;
+                        stream.shutdown()?;
+                        return Ok(());
+                    }
+                }
+            }
+            _ => {
+                if sigver.take().is_some() {
+                    b.needless_signatures.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
         let is_data = matches!(request, 3013 | 3025);
         if is_data {
             if take(&b.drop_next) {
@@ -454,6 +656,17 @@ fn serve(
                 }
                 let mut body = 0x520u32.to_be_bytes().to_vec();
                 body.extend_from_slice(&flags.to_be_bytes());
+                // kXR_secreqs asked: the signing requirements.
+                let announced =
+                    params[4] & 0x01 != 0 && !b.signing_unannounced.load(Ordering::Relaxed);
+                if let (Some(s), true) = (lock(&b.signing).clone(), announced) {
+                    let options = u8::from(s.data) | (u8::from(s.force) << 1);
+                    let count = u8::try_from(s.overrides.len()).expect("overrides");
+                    body.extend_from_slice(&[b'S', 0, 0, options, s.level, count]);
+                    for (index, need) in &s.overrides {
+                        body.extend_from_slice(&[*index, *need]);
+                    }
+                }
                 // The answer goes out as the connection is; TLS starts
                 // after it.
                 stream.write_all(&frame(sid, OK, &body))?;
@@ -483,6 +696,7 @@ fn serve(
                     Auth::None => logged_in = true,
                     Auth::Unix => body.extend_from_slice(b"&P=gsi,v:10400,c:ssl&P=unix\0"),
                     Auth::GsiOnly => body.extend_from_slice(b"&P=gsi,v:10400,c:ssl\0"),
+                    Auth::Krb5 => body.extend_from_slice(b"&P=krb5,xrootd/localhost@EXAMPLE.ORG\0"),
                     Auth::Ztn => {
                         body.extend_from_slice(b"&P=gsi,v:10400,c:ssl&P=ztn,TLS:0:4096:\0");
                     }
@@ -512,6 +726,7 @@ fn serve(
                     lock(&b.tokens).push(token);
                     if ok {
                         logged_in = true;
+                        protect = Protect::after_login(b, None);
                         frame(sid, OK, &[])
                     } else {
                         error(sid, 3030, "the token is not valid")
@@ -523,26 +738,39 @@ fn serve(
             // `gsi`: two messages, as `gsi_server.rs` answers them.
             #[cfg(feature = "xrootd-gsi")]
             3000 if &params[12..] == b"gsi\0" => {
+                use super::gsi_server::{Login, Next};
+                // The login done, or the next message to send.
                 let server = lock(&b.gsi).clone();
-                match (server, gsi_state.take()) {
-                    (None, _) => error(sid, 3030, "gsi is not configured on this server"),
-                    (Some(server), None) => match super::gsi_server::certreq(&server, &data) {
-                        Ok((answer, state)) => {
-                            gsi_state = Some(state);
-                            frame(sid, AUTHMORE, &answer)
+                let step: Result<Result<Login, Vec<u8>>, String> =
+                    match (server, gsi_state.take(), delegating.take()) {
+                        (None, ..) => Err("gsi is not configured on this server".to_owned()),
+                        (Some(server), _, Some(state)) => {
+                            super::gsi_server::sigpxy(&server, state, &data).map(Ok)
                         }
-                        Err(e) => error(sid, 3030, &e),
-                    },
-                    (Some(server), Some(state)) => {
-                        match super::gsi_server::cert(&server, &state, &data) {
-                            Ok(user) => {
-                                lock(&b.gsi_users).push(user);
-                                logged_in = true;
-                                frame(sid, OK, &[])
-                            }
-                            Err(e) => error(sid, 3030, &e),
+                        (Some(server), None, None) => super::gsi_server::certreq(&server, &data)
+                            .map(|(answer, state)| {
+                                gsi_state = Some(state);
+                                Err(answer)
+                            }),
+                        (Some(server), Some(state), None) => {
+                            super::gsi_server::cert(&server, &state, &data).map(|next| match next {
+                                Next::Done(login) => Ok(login),
+                                Next::Delegate(answer, state) => {
+                                    delegating = Some(state);
+                                    Err(answer)
+                                }
+                            })
                         }
+                    };
+                match step {
+                    Ok(Ok(login)) => {
+                        lock(&b.gsi_users).push(login.user);
+                        logged_in = true;
+                        protect = Protect::after_login(b, Some(login.key));
+                        frame(sid, OK, &[])
                     }
+                    Ok(Err(answer)) => frame(sid, AUTHMORE, &answer),
+                    Err(e) => error(sid, 3030, &e),
                 }
             }
             3000 if &params[12..] != b"unix" => error(sid, 3030, "no such protocol"),
@@ -552,6 +780,7 @@ fn serve(
                     let user = String::from_utf8_lossy(&data[5..data.len() - 1]).into_owned();
                     lock(&b.users).push(user);
                     logged_in = true;
+                    protect = Protect::after_login(b, None);
                     frame(sid, OK, &[])
                 } else {
                     error(sid, 3030, "bad credentials")

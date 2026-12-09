@@ -976,6 +976,20 @@ impl StreamerElement {
         Self::blank(kind, 2, name, code, size, class).done()
     }
 
+    /// `len` of the member side by side (`T name[len]`), as ROOT describes
+    /// an array of objects or of collections: `kOffsetL` past an object's
+    /// type code (a collection keeps its own), and the size of all of them.
+    pub(crate) fn into_array(mut self, len: i32) -> Self {
+        if matches!(self.type_code, 61 | 62) {
+            self.type_code += 20;
+        }
+        self.size = self.size.saturating_mul(len);
+        self.array_length = len;
+        self.array_dim = 1;
+        self.max_index[0] = len;
+        self.done()
+    }
+
     /// A pointer member to an object of `class`, as ROOT describes a
     /// `std::unique_ptr`: `kObjectP` for classes deriving from `TObject`,
     /// else `kAnyP`.
@@ -1045,6 +1059,16 @@ impl StreamerElement {
     /// The member's size in memory, as described.
     pub(crate) fn size(&self) -> i32 {
         self.size
+    }
+
+    /// The collection's kind and its items' type code (`fSTLtype`,
+    /// `fCtype`), and the array's length and dimensions: for tests.
+    #[cfg(test)]
+    pub(crate) fn stl_and_array(&self) -> ((i32, i32), (i32, i32)) {
+        (
+            (self.stl_type, self.ctype),
+            (self.array_length, self.array_dim),
+        )
     }
 }
 

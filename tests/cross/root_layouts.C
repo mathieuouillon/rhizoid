@@ -33,9 +33,15 @@
 //   for L in 1 2; do root ... the same, with \
 //     -e "layouts_dump(\"crates/rhizoid-io/tests/data/root_layouts.root\")"; \
 //     done | grep -v '^Info in' > crates/rhizoid-io/tests/data/root_layouts.txt
+//
+// `root_layout_once.root`, a file that describes each class once, is the
+// first session alone (`L=1`, writing to that file). `layouts_dump_keys`
+// prints what ROOT reads of the keys `tests/layouts.rs` writes of its
+// objects.
 
 #include <TFile.h>
 #include <TKey.h>
+#include <TList.h>
 #include <TTree.h>
 
 #include <cstdio>
@@ -223,5 +229,35 @@ void layouts_dump(const char *path)
             print(Form("t%d[%lld].hits[%zu]", l, e, k), (*hits)[k]);
       }
       t->ResetBranchAddresses();
+   }
+}
+
+// What ROOT reads, with the dictionary of this session's layout, of every
+// key of a file of objects of one layout (`tests/layouts.rs` writes them),
+// as `layouts_dump` prints them: by the key's name, a `Bag` by its
+// tracks, an `Event` by its run and track.
+void layouts_dump_keys(const char *path)
+{
+   TFile f(path);
+   TIter next(f.GetListOfKeys());
+   while (TKey *key = static_cast<TKey *>(next())) {
+      const TString cls = key->GetClassName();
+      const char *name = key->GetName();
+      void *object = key->ReadObjectAny(TClass::GetClass(cls));
+      if (object == nullptr) {
+         printf("%s unread\n", name);
+      } else if (cls == "Track") {
+         print(name, *static_cast<Track *>(object));
+      } else if (cls == "Hit") {
+         print(name, *static_cast<Hit *>(object));
+      } else if (cls == "Event") {
+         const Event *event = static_cast<Event *>(object);
+         printf("%s fRun:int=%d\n", name, event->fRun);
+         print(Form("%s.fTrack", name), event->fTrack);
+      } else if (cls == "Bag") {
+         print(Form("%s.fTracks", name), static_cast<Bag *>(object)->fTracks);
+      } else {
+         printf("%s of class %s\n", name, cls.Data());
+      }
    }
 }

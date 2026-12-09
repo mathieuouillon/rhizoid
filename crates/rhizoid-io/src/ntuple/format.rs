@@ -570,6 +570,8 @@ pub(crate) struct ClusterGroup {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Footer {
     pub(crate) extension: Schema,
+    /// The record of the schema extension, as it is stored.
+    pub(crate) extension_record: Vec<u8>,
     pub(crate) groups: Vec<ClusterGroup>,
     /// The attribute sets the footer links to (format 1.0.1).
     pub(crate) attribute_sets: Vec<AttributeSet>,
@@ -588,7 +590,9 @@ impl Footer {
                 "the RNTuple footer belongs to another header",
             ));
         }
+        let start = le.pos;
         let extension = le.record(Schema::read)?;
+        let extension_record = data.get(start..le.pos).unwrap_or_default().to_vec();
         let groups = le.list(|l| {
             l.record(|r| {
                 let first_entry = r.u64()?;
@@ -629,6 +633,7 @@ impl Footer {
         };
         Ok(Self {
             extension,
+            extension_record,
             groups,
             attribute_sets,
             attribute_error,

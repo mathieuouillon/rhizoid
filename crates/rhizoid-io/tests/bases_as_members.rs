@@ -134,7 +134,8 @@ fn refused(what: &str, base: &str) -> String {
     };
     format!(
         "{what}: without the class's dictionary, ROOT reads the objects of one of the two \
-         layouts empty; model the base as a field of class {base} marked `#[root(base)]`{model}, \
+         layouts empty (with the dictionary of the layout with the base, it reads both right); \
+         model the base as a field of class {base} marked `#[root(base)]`{model}, \
          not as its members"
     )
 }
@@ -676,7 +677,8 @@ fn members_as_base(version: i16) -> String {
     format!(
         "class Hit version {version} has the base TObject, where this file's description of \
          version 1 has the base's member `fUniqueID: unsigned int` as its own: without the \
-         class's dictionary, ROOT reads the objects of one of the two layouts empty; write the \
+         class's dictionary, ROOT reads the objects of one of the two layouts empty (with the \
+         dictionary of the layout with the base, it reads both right); write the \
          base's members as fields of its own, as the file does, not a `#[root(base)]` field of \
          class TObject, or write it to another file or under another `class` name"
     )
