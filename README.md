@@ -83,8 +83,9 @@ or Atom; AMD's since 2017) and aarch64 ones with neon, aes, pmull and sha2
 refused with an error that says so, and the rest works; on other
 architectures, where graviola does not build, `http://` is read by a client
 without TLS (`https://` then needs a reqwest client of yours, given to
-`HttpPool::with_client`). `rhizoid-object-store` is the exception:
-`object_store` brings aws-lc-rs (C) with its cloud features.
+`HttpPool::with_client`). `rhizoid-object-store` is all Rust too: the
+stores it opens from a URL sign their requests with RustCrypto and use this
+TLS.
 
 | Feature | Adds |
 |---|---|

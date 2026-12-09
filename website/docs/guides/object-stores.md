@@ -25,8 +25,10 @@ assert_eq!(file.tree("events")?.len(), 1001);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-With the `aws`, `gcp` or `azure` feature, from a URL, configured from the
-environment:
+With the `aws`, `gcp`, `azure` or `http` feature, from a URL, configured from
+the environment as `object_store::parse_url_opts` configures it
+(`AWS_REGION`, `GOOGLE_SERVICE_ACCOUNT_KEY`, `AZURE_STORAGE_ACCOUNT_NAME`,
+`ALLOW_HTTP`, …):
 
 ```rust,no_run
 use rhizoid_io::{File, ReadOptions};
@@ -39,6 +41,32 @@ let file = File::from_source(source)?;
 # Ok(())
 # }
 ```
+
+The store signs its requests with RustCrypto (SHA-256, HMAC-SHA256, and RS256
+for a Google service account's key) and sends them with rhizoid's HTTP client:
+TLS by rustls with graviola, checked against the operating system's trusted
+roots, and rhizoid's user agent unless `USER_AGENT` is set. Its options apply
+as they do to `object_store`'s own client, but for four it cannot honour,
+which are an error that names them: `allow_invalid_certificates`,
+`disable_system_certificates`, `http2_only` (rhizoid's TLS does not offer
+HTTP/2, so requests go over HTTP/1.1), and `proxy_ca_certificate` with a proxy
+(add the proxy's authority to the system's roots instead). Where rhizoid's TLS
+cannot run (processors other than x86_64 and aarch64, and those without the
+instructions graviola needs), `https://` is refused with an error that says
+so; `http://` endpoints are read, given `ALLOW_HTTP=true`.
+
+## Stores you build
+
+`ObjectStoreSource::new` and `open` take any store. With only this crate's
+features, `object_store`'s S3, GCS, Azure and HTTP builders have no HTTP
+client, and the cloud ones no signing (rhizoid's are given by `from_url`
+only): their `build` is an error ("no built-in HTTP transport"). To build
+such stores yourself, turn on `object_store`'s own `aws`, `gcp`, `azure` or
+`http` feature in your Cargo.toml: that brings aws-lc-rs, C and assembly built
+with a C compiler. On x86_64 and aarch64, do not turn on its `reqwest` feature
+alone, as that error advises: its client would have no TLS provider, and
+reqwest, built there by rhizoid-io with `rustls-no-provider`, stops the
+program when it makes one.
 
 ## Writing
 
