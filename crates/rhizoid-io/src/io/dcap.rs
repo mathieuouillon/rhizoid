@@ -1041,7 +1041,10 @@ fn open_answer(door: &mut Door, url: &Url) -> Result<(String, u16, String), Fail
             let message = arg(1).unwrap_or("");
             let errno = arg(2);
             let kind = match errno {
+                // dCache's door says a file it cannot open for reading is
+                // not there with code 2 and no errno.
                 Some("ENOENT") => io::ErrorKind::NotFound,
+                None if code == "2" => io::ErrorKind::NotFound,
                 Some("EACCES" | "EPERM") => io::ErrorKind::PermissionDenied,
                 Some("EISDIR") => io::ErrorKind::InvalidInput,
                 _ => io::ErrorKind::Other,
@@ -1141,7 +1144,8 @@ impl DcapSource {
     /// - for `gsidcap://`, `NotFound` without a proxy or authorities, and
     ///   the errors of reading them;
     /// - when the door refuses to open the file, with its message:
-    ///   `NotFound` (`ENOENT`), `PermissionDenied` (`EACCES`, `EPERM`),
+    ///   `NotFound` (`ENOENT`, or code 2 and no errno, as dCache says a
+    ///   file is not there), `PermissionDenied` (`EACCES`, `EPERM`),
     ///   `InvalidInput` (`EISDIR`), `Other` otherwise;
     /// - `InvalidData` for an answer that breaks the protocol;
     /// - network errors and timeouts, after the retries.

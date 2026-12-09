@@ -377,8 +377,8 @@ mod served {
         assert_eq!(
             e.to_string(),
             format!(
-                "the dcap door {door} cannot open /missing.root: no such file or directory \
-                 (error 2, ENOENT)"
+                "the dcap door {door} cannot open /missing.root: No such file or directory \
+                 (error 2)"
             )
         );
         // Through `File::open_url`, the URL is named.
@@ -387,13 +387,18 @@ mod served {
         assert_eq!(
             e.to_string(),
             format!(
-                "the dcap door {door} cannot open /missing.root: no such file or directory \
-                 (error 2, ENOENT) (in file `{url}`)"
+                "the dcap door {door} cannot open /missing.root: No such file or directory \
+                 (error 2) (in file `{url}`)"
             )
         );
 
         let url = server.url("root_tree.root");
         let refused = [
+            (
+                "1 0 client failed 10001 \"File not found\" ENOENT\n",
+                ErrorKind::NotFound,
+                "cannot open /root_tree.root: File not found (error 10001, ENOENT)",
+            ),
             (
                 "1 0 client failed 19 \"Permission denied\" EACCES\n",
                 ErrorKind::PermissionDenied,
@@ -739,7 +744,7 @@ mod served {
 
         // A vector read ended after its first range: read again, a range at
         // a time, on a new session.
-        let (sessions, reads, readvs) = (count(&b.sessions), count(&b.reads), count(&b.readvs));
+        let (sessions, singles, vectors) = (count(&b.sessions), count(&b.reads), count(&b.readvs));
         b.fail(Fault::ShortVector, 1);
         let started = std::time::Instant::now();
         let got = src.read_ranges(&many).expect("read again");
@@ -748,8 +753,8 @@ mod served {
         assert_eq!(&got[0][..], &bytes[10..20]);
         assert_eq!(&got[1][..], &bytes[1000..1200]);
         assert_eq!(count(&b.sessions), sessions + 1);
-        assert_eq!(count(&b.reads), reads + 2);
-        assert_eq!(count(&b.readvs), readvs + 1);
+        assert_eq!(count(&b.reads), singles + 2);
+        assert_eq!(count(&b.readvs), vectors + 1);
 
         // A disk that fails once in a vector read: the same.
         b.fail(Fault::DiskError, 1);
@@ -796,6 +801,7 @@ mod served {
     /// anonymous `dcap://` door that holds the fixtures, as the CI job
     /// `dcache` seeds it (`tests/dcache/`, from the workspace's root).
     /// Unset, these tests say so and pass.
+    #[expect(clippy::print_stderr, reason = "says what is skipped")]
     mod dcache {
         use std::io::ErrorKind;
         use std::time::{Duration, Instant};
@@ -874,8 +880,22 @@ mod served {
             };
             let url = format!("{base}/missing.root");
             let e = DcapSource::with(&url, options()).expect_err("missing");
-            eprintln!("{e}");
             assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+            let door = base
+                .strip_prefix("dcap://")
+                .and_then(|rest| rest.split_once('/'))
+                .map(|(door, dir)| (door.to_owned(), dir.to_owned()));
+            let Some((door, dir)) = door else {
+                panic!("RHIZOID_DCAP_URL is not dcap://host:port/dir: {base}");
+            };
+            // dCache's words, code 2 and no errno.
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the dcap door {door} cannot open /{dir}/missing.root: No such file or \
+                     directory (error 2)"
+                )
+            );
         }
 
         /// The pool's copy cut short while it is read (`RHIZOID_DCAP_SHRINK`

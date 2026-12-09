@@ -333,7 +333,9 @@ fn talk(lines: impl BufRead, mut out: impl Write, files: &HashMap<String, Vec<u8
         return;
     }
     let Some(data) = files.get(&path) else {
-        let _ = out.write_all(b"1 0 client failed 2 \"no such file or directory\" ENOENT\n");
+        // As dCache's door says it to a read (`DCapDoorInterpreterV3`): code
+        // 2, its message, and an empty errno.
+        let _ = out.write_all(b"1 0 client failed 2 \"No such file or directory\" \n");
         return;
     };
     let pool = TcpListener::bind("127.0.0.1:0").expect("bind");

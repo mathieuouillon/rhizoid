@@ -64,7 +64,7 @@ jobs:
       - name: Read them over dcap
         env:
           RHIZOID_DCAP_URL: dcap://localhost:22125/data
-          RHIZOID_DCAP_SHRINK: tests/dcache/shrink.sh
+          RHIZOID_DCAP_SHRINK: ${{ github.workspace }}/tests/dcache/shrink.sh
         run: cargo test -p rhizoid-io --features dcap --test dcap served::dcache -- --nocapture
       - name: dCache's logs
         if: always()
