@@ -741,7 +741,7 @@ pub(crate) fn base_as_members(
         (
             "this file's",
             "without the class's dictionary, ROOT reads the objects of one of the two layouts \
-             empty",
+             empty (with the dictionary of the layout with the base, it reads both right)",
         )
     };
     let model = match base {
@@ -774,8 +774,9 @@ pub(crate) fn members_as_base(
     Error::unsupported(format!(
         "class {} version {} has the base {base}, where this file's description of version {} \
          has the base's member `{}: {}` as its own: without the class's dictionary, ROOT reads \
-         the objects of one of the two layouts empty; write the base's members as fields of its \
-         own, as the file does, not a `#[root(base)]` field of class {base}, or write it to \
+         the objects of one of the two layouts empty (with the dictionary of the layout with \
+         the base, it reads both right); write the base's members as fields of its own, as \
+         the file does, not a `#[root(base)]` field of class {base}, or write it to \
          another file or under another `class` name",
         based.class_name(),
         based.class_version(),

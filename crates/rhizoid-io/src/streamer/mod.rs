@@ -168,8 +168,8 @@ pub(crate) fn empty_array(s: Scalar) -> Scalars {
 }
 
 /// The class descriptions of files written by ROOT 6.42
-/// (`tests/cross/root_make.C` and `root_tree.C`, merged by the test
-/// `regenerate_builtin`): every class the data models and the tree writer
+/// (`tests/cross/root_make.C`, `root_tree.C`, `root_function_kinds.C` and
+/// others, merged by the test `regenerate_builtin`): every class the data models and the tree writer
 /// write, and their dependencies.
 const BUILTIN: &[u8] = include_bytes!("builtin.bin");
 /// The key length of the record the descriptions were captured from; class
@@ -552,7 +552,8 @@ mod tests {
     use super::*;
 
     /// With `RHIZOID_BLESS=1`, rebuilds `builtin.bin` from the files ROOT
-    /// writes (`tests/cross/root_make.C`, `root_tree.C`, `root_classes.C`): their descriptions,
+    /// writes (`tests/cross/root_make.C`, `root_tree.C`, `root_classes.C`,
+    /// `root_function_kinds.C`): their descriptions,
     /// merged and encoded at [`BUILTIN_ORIGIN`].
     #[test]
     fn regenerate_builtin() {
@@ -571,6 +572,7 @@ mod tests {
             "root_ntuple.root",
             "root_user_tree.root",
             "root_classes.root",
+            "root_function_kinds.root",
         ] {
             let file = crate::File::open(data.join(name)).expect("ROOT-written file");
             for info in file.streamer_infos().expect("descriptions") {

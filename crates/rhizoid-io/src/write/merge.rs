@@ -12,7 +12,7 @@ use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::ObjectIndex;
 use crate::compress::Compression;
 use crate::core::error::{Context, Error, Result};
-use crate::core::key::KeyHeader;
+use crate::core::key::{KEY_VERSION, KeyHeader, LARGE_KEY};
 use crate::core::names;
 use crate::file::{Directory, File, ReadOptions, split_cycle};
 use crate::ntuple::format;
@@ -20,7 +20,7 @@ use crate::ntuple::pages::kind;
 use crate::ntuple::write::MAX_KEY_SIZE;
 use crate::streamer::{DynObject, Scalars, Value, deeper};
 use crate::tree::stored::{
-    StoredBasket, basket_tables, cluster_ranges, int, stored_baskets, stored_ranges, text,
+    StoredBasket, basket_tables, cluster_ranges, int, items, stored_baskets, stored_ranges, text,
 };
 
 /// What to do about an object, not a tree or an `RNTuple`, that several files
@@ -138,6 +138,21 @@ impl MergeOptions {
 /// others are copied. A set that a file lacks still counts that file's
 /// entries, which ROOT 6.42 does not.
 ///
+/// As `hadd` merges them too: a tree's table of references (`TBranchRef`)
+/// is a branch like the others, and the processes of each file
+/// (`TProcessID`s, which references name) are written again with each tree,
+/// numbered after those before (`ProcessID0`, `ProcessID1`, …), a basket's
+/// long key (one past 2 GiB) saying how many those were (`TKey`'s pid
+/// offset; a short key has no room for it, and no reader uses it in a
+/// basket); a process that no tree brings is not kept. A tree without a
+/// table after one with is merged, its table holding fewer entries than
+/// the tree. A branch with fewer entries than its tree (filled alone)
+/// keeps them, as the tree's first. An
+/// `RNTuple` whose schema was extended (fields added after the first
+/// entries) keeps the first file's extension, and the entries of each file
+/// before its fields were added read as zeros and empty, whatever entry
+/// the other files added them at.
+///
 /// ```
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-merge-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
@@ -159,17 +174,24 @@ impl MergeOptions {
 ///
 /// # Errors
 ///
-/// `InvalidInput` for no file, if `to` is one of them, and for trees,
+/// `InvalidInput` for no file, if `to` is one of them, for trees,
 /// `RNTuple`s or attribute sets of one name whose branches or fields
-/// differ (ROOT merges such attribute sets into one of all their fields); `AlreadyExists` for an object
-/// that several files have; `ClassMismatch` for a name that stands for
-/// different things; `Unsupported` for what [`compact`](super::compact)
-/// refuses, a tree with a branch of references, a branch with fewer entries
-/// than its tree, an `RNTuple` whose schema was extended or with suppressed
-/// columns, an attribute set whose `_rangeStart` is not one column of
-/// 64-bit integers, and classes that the files describe differently under
-/// one version; `UnsupportedVersion` for an attribute set of a schema
-/// version other than 1.x; `Malformed` and `LimitExceeded` as for
+/// differ (ROOT merges such attribute sets into one of all their fields),
+/// and for `RNTuple`s or attribute sets whose fields one file added after
+/// its first entries and another had from the start;
+/// `AlreadyExists` for an object that several files have; `ClassMismatch`
+/// for a name that stands for different things; `Unsupported` for what
+/// [`compact`](super::compact) refuses, a branch with fewer entries than
+/// its tree in a file other than the last that adds entries to it (`hadd`
+/// writes it so that ROOT reads values past its last basket), a tree with
+/// a table of references after one without (`hadd` writes a table ROOT
+/// finds for no entry) or after one whose table is short, a tree without
+/// one coming before (`hadd` writes it so that ROOT looks references up
+/// in the wrong basket), an `RNTuple` with suppressed columns or whose
+/// schema extension adds a column representation, an attribute set whose
+/// `_rangeStart` is not one column of 64-bit integers, and classes that the
+/// files describe differently under one version; `UnsupportedVersion` for
+/// an attribute set of a schema version other than 1.x; `Malformed` and `LimitExceeded` as for
 /// [`compact`](super::compact); the errors of opening a file that a branch
 /// keeps its baskets in ([`OtherFiles`](crate::OtherFiles)). On an error
 /// `to` is as it was.
@@ -205,6 +227,14 @@ struct Ntuple {
     max_key: u64,
     /// Its attribute sets, in the order they came.
     sets: Vec<MergedSet>,
+    /// Its schema extension, of the first file: as stored, and as the
+    /// files must all have it (see [`Opened::extension`]).
+    extension: (Vec<u8>, format::Schema),
+    /// The columns added after the first entries (deferred), and how many
+    /// elements an entry has in each: those of the entries before are in
+    /// no page, which ROOT reads as zeros. Their elements are counted from
+    /// each file's first entry, whatever is in pages.
+    deferred: Vec<(usize, u64)>,
 }
 
 /// An attribute set being merged: an `RNTuple` of its own.
@@ -225,6 +255,9 @@ struct Opened {
     checksum: u64,
     schema: Vec<u8>,
     footer: format::Footer,
+    /// Its schema extension, but where each column added after the first
+    /// entries starts: whether it does is kept.
+    extension: format::Schema,
 }
 
 impl Opened {
@@ -240,8 +273,9 @@ impl Opened {
         let schema = format::schema_bytes(&header)?.to_vec();
         let footer = mover.envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)?;
         let footer = format::Footer::decode(&footer, checksum)?;
-        if footer.extension != format::Schema::default() {
-            return Err(Error::unsupported("an RNTuple whose schema was extended"));
+        let mut extension = footer.extension.clone();
+        for column in &mut extension.columns {
+            column.first_element = u64::from(column.first_element > 0);
         }
         Ok(Self {
             object,
@@ -250,7 +284,14 @@ impl Opened {
             checksum,
             schema,
             footer,
+            extension,
         })
+    }
+
+    /// Whether it has the fields and columns of `all`, the same `RNTuple`
+    /// of the files before.
+    fn is_like(&self, all: &Ntuple) -> bool {
+        self.schema == all.schema && self.extension == all.extension.1
     }
 
     /// The merged `RNTuple` of which it is the first: its header copied.
@@ -265,8 +306,57 @@ impl Opened {
             elements: Vec::new(),
             max_key: MAX_KEY_SIZE,
             sets: Vec::new(),
+            extension: (self.footer.extension_record.clone(), self.extension.clone()),
+            deferred: deferred(&self.header, &self.footer.extension)?,
         })
     }
+}
+
+/// The columns of an `RNTuple` of header `header` and schema extension
+/// `extension` that start after its first entries (deferred), and how many
+/// elements an entry has in each: those of a field not in a collection, as
+/// ROOT counts them (`RClusterDescriptorBuilder::AddExtendedColumnRanges`),
+/// the repetitions of the field and of those it is in.
+fn deferred(header: &[u8], extension: &format::Schema) -> Result<Vec<(usize, u64)>> {
+    let header = format::Header::decode(header)?;
+    let fields: Vec<&format::FieldRecord> = header
+        .schema
+        .fields
+        .iter()
+        .chain(&extension.fields)
+        .collect();
+    let columns = header.schema.columns.iter().chain(&extension.columns);
+    let mut deferred = Vec::new();
+    for (i, column) in columns.enumerate() {
+        if column.first_element == 0 {
+            continue;
+        }
+        if column.representation != 0 {
+            return Err(Error::unsupported(
+                "an RNTuple whose schema extension adds a column representation to a field: \
+                 rhizoid merges the columns of fields added after the first entries, not \
+                 those of another representation of a field it had",
+            ));
+        }
+        let mut per = 1_u64;
+        let mut at = column.field;
+        // Up to the top: a field is its own parent there.
+        for _ in 0..=fields.len() {
+            let field = usize::try_from(at)
+                .ok()
+                .and_then(|f| fields.get(f))
+                .ok_or_else(|| Error::malformed("a column of a field the RNTuple has not"))?;
+            per = per
+                .checked_mul(field.repetition.max(1))
+                .ok_or_else(|| Error::malformed("a field of too many repetitions"))?;
+            if field.parent == at {
+                break;
+            }
+            at = field.parent;
+        }
+        deferred.push((i, per));
+    }
+    Ok(deferred)
 }
 
 struct Merge {
@@ -278,6 +368,8 @@ struct Merge {
     order: Vec<(usize, String)>,
     /// The directories of the file being added, by where their keys are.
     entered: HashSet<u64>,
+    /// The processes (`TProcessID`s) written so far.
+    processes: u16,
 }
 
 impl Merge {
@@ -296,6 +388,7 @@ impl Merge {
             items: HashMap::new(),
             order: Vec::new(),
             entered: HashSet::new(),
+            processes: 0,
         })
     }
 
@@ -337,6 +430,10 @@ impl Merge {
         key: &KeyHeader,
         at: usize,
     ) -> Result<()> {
+        // Copied with each tree, as `hadd` copies them.
+        if key.class_name == "TProcessID" {
+            return Ok(());
+        }
         let place = (at, key.name.clone());
         let found = self.items.remove(&place);
         if let Some((class, _)) = &found
@@ -424,7 +521,10 @@ impl Merge {
     }
 
     /// A tree whose baskets are copied: its object, listing them where they
-    /// went (see [`Mover::tree_baskets`]).
+    /// went (see [`Mover::tree_baskets`]). The processes of its file
+    /// (`TProcessID`s, which references name) are written before, after
+    /// those of the trees before, and its baskets' keys say how many those
+    /// were, as `hadd` writes them (`TTreeCloner::CopyProcessIds`).
     fn tree(
         &mut self,
         mover: &mut Mover,
@@ -434,8 +534,53 @@ impl Merge {
     ) -> Result<DynObject> {
         let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
         let entries = tree_entries(&tree)?;
-        mover.tree_baskets(&mut self.out, at, &mut tree, entries)?;
+        mover.pid_offset = self.processes(mover)?;
+        let copied = mover.tree_baskets(&mut self.out, at, &mut tree, entries);
+        mover.pid_offset = 0;
+        copied?;
         Ok(tree)
+    }
+
+    /// Writes the processes (`TProcessID`s) of the file `mover` copies, of
+    /// its top directory, as `ProcessID0`, `ProcessID1`, … after those
+    /// written before. Returns how many those were.
+    fn processes(&mut self, mover: &Mover) -> Result<u16> {
+        let before = self.processes;
+        let root = mover.file.root();
+        for key in root
+            .raw_keys()
+            .iter()
+            .filter(|k| k.class_name == "TProcessID")
+        {
+            let in_key = |e: Error| e.with_context(Context::Key(key.name.clone()));
+            let object = mover.file.read_object(key, &key.name).map_err(in_key)?;
+            let compression = mover.compression_of(key, &self.out).map_err(in_key)?;
+            let name = format!("ProcessID{}", self.processes);
+            // A process holds no position, which its key's length would
+            // move: its key is made long past 2 GiB.
+            let large = key.is_large()
+                || self.out.end.is_large()
+                || self.out.dirs[0].record.seek_dir.is_large();
+            let key_len = KeyHeader::encoded_len(&key.class_name, &name, &key.title, large);
+            let renamed = KeyHeader {
+                key_len: u16::try_from(key_len)
+                    .map_err(|_| Error::malformed("a process's title too long for a key"))?,
+                version: if large {
+                    KEY_VERSION + LARGE_KEY
+                } else {
+                    KEY_VERSION
+                },
+                cycle: 1,
+                name,
+                ..key.clone()
+            };
+            let written = self.out.copy_object(0, &renamed, &object, compression)?;
+            self.out.list_key(0, written);
+            self.processes = self.processes.checked_add(1).ok_or_else(|| {
+                Error::limit_exceeded("more than 65535 processes (`TProcessID`s) in one file")
+            })?;
+        }
+        Ok(before)
     }
 
     /// Adds the clusters of an `RNTuple`, whose pages are copied, to those
@@ -456,9 +601,11 @@ impl Merge {
             )));
         }
         let all = match ntuple {
-            Some(all) if all.schema != read.schema => {
+            Some(all) if !read.is_like(all) => {
                 return Err(Error::invalid_input(
-                    "the fields or columns of the RNTuple are not those in the files before"
+                    "the fields or columns of the RNTuple are not those in the files before \
+                     (a field added after the first entry, in the schema's extension, is not \
+                     one there from the start): merge files of one schema"
                         .to_owned(),
                 ));
             }
@@ -501,8 +648,12 @@ impl Merge {
         // to their anchors.
         let mut sets = Vec::with_capacity(ntuple.sets.len());
         for set in ntuple.sets {
-            let footer =
-                crate::ntuple::write::footer(set.ntuple.checksum, &set.ntuple.groups, &[])?;
+            let footer = crate::ntuple::write::footer(
+                set.ntuple.checksum,
+                &set.ntuple.groups,
+                &[],
+                &set.ntuple.extension.0,
+            )?;
             let written = self.out.append_envelope(dir, &footer, set.ntuple.max_key)?;
             let mut anchor = set.ntuple.anchor;
             rewrite_anchor(
@@ -520,7 +671,12 @@ impl Merge {
                 name: set.name,
             });
         }
-        let footer = crate::ntuple::write::footer(ntuple.checksum, &ntuple.groups, &sets)?;
+        let footer = crate::ntuple::write::footer(
+            ntuple.checksum,
+            &ntuple.groups,
+            &sets,
+            &ntuple.extension.0,
+        )?;
         let written: EnvelopeRecord = self.out.append_envelope(dir, &footer, ntuple.max_key)?;
         let mut anchor = ntuple.anchor;
         rewrite_anchor(&mut anchor, ntuple.seek_header, written, ntuple.max_key)?;
@@ -563,7 +719,12 @@ fn append_clusters(
                 let Some(first) = column.first_element else {
                     return Err(Error::unsupported("an RNTuple with suppressed columns"));
                 };
-                let shift = before.1.get(i).copied().unwrap_or(0);
+                // A column added after the first entries counts its elements
+                // from its file's first entry, those before it in no page.
+                let shift = match all.deferred.iter().find(|&&(c, _)| c == i) {
+                    Some(&(_, per)) => before.0.checked_mul(per).ok_or_else(too_many)?,
+                    None => before.1.get(i).copied().unwrap_or(0),
+                };
                 let first = shift.checked_add(first).ok_or_else(too_many)?;
                 let stored = i64::try_from(first).map_err(|_| too_many())?;
                 super::compact::put(&mut list, column.at, &stored.to_le_bytes())?;
@@ -577,6 +738,17 @@ fn append_clusters(
                     let (offset, nbytes) = shifted_page(out, mover, at, (page, kind), by)?;
                     page.locator.rewrite(&mut list, offset, nbytes)?;
                 }
+            }
+        }
+        // Of a column added after the first entries, those of a cluster in
+        // no page are still counted.
+        for &(column, per) in &all.deferred {
+            let elements = all.entries.checked_mul(per).ok_or_else(too_many)?;
+            if all.elements.len() <= column {
+                all.elements.resize(column + 1, 0);
+            }
+            if let Some(total) = all.elements.get_mut(column) {
+                *total = (*total).max(elements);
             }
         }
         format::reseal(&mut list)?;
@@ -663,7 +835,7 @@ fn attribute_set(
         return Err(Error::malformed("an attribute set with attribute sets"));
     }
     let merged = match i.and_then(|i| main.sets.get_mut(i)) {
-        Some(merged) if merged.ntuple.schema != read.schema => {
+        Some(merged) if !read.is_like(&merged.ntuple) => {
             return Err(Error::invalid_input(
                 "the attribute set has other fields or columns than in the files before \
                  (ROOT's `hadd` merges such sets into one of all their fields; this merge does not)",
@@ -780,9 +952,11 @@ pub(super) fn has(o: &DynObject, member: &str) -> bool {
     o.own_members().iter().any(|(name, _)| &**name == member)
 }
 
-/// The members of a tree, a branch or a leaf that hold branches and leaves.
-const HOLDERS: [&str; 6] = [
+/// The members of a tree, a branch or a leaf that hold branches and leaves:
+/// a tree's table of references (`fBranchRef`) is a branch too.
+const HOLDERS: [&str; 7] = [
     "fBranches",
+    "fBranchRef",
     "fLeaves",
     "fLeafCount",
     "fBranchCount",
@@ -827,10 +1001,87 @@ pub(super) fn each_branch(
 /// Adds the entries of the tree `b` after those of `a`.
 fn join_trees(a: &mut DynObject, b: &DynObject) -> Result<()> {
     let entries = int(a, "fEntries");
+    let table = |t: &DynObject| t.get("fBranchRef").is_some_and(|v| !v.is_null());
+    // A tree without a table after one with is merged: its references, as
+    // in its file, name no branch. Not the other way round.
+    if table(b) && !table(a) {
+        return Err(Error::unsupported(
+            "the tree has a table of references (`TBranchRef`, made by `TTree::BranchRef`) \
+             here and none in the files before: ROOT's `hadd` starts the table at this \
+             file's first entry, and ROOT then finds it for no entry, of this file or of \
+             the others. Merge the files whose trees have one first",
+        ));
+    }
+    // The table of a tree that had one, then none in a file after: short,
+    // and taking no more entries from a file without one.
+    let adds = int(b, "fEntries") > 0;
+    if adds
+        && table(b)
+        && let Some(own) = a
+            .get("fBranchRef")
+            .and_then(Value::as_object)
+            .map(|t| int(t, "fEntries"))
+            .filter(|&own| own < entries)
+    {
+        return Err(Error::unsupported(format!(
+            "the tree's table of references (`TBranchRef`) holds {own} entries of the \
+             {entries} in the files before, some of whose trees have none, and this file's \
+             tree has one: ROOT would look up the references of this file's entries from \
+             the table's basket that starts before them (ROOT's `hadd` merges them so). \
+             Merge the files whose trees have no table last"
+        )));
+    }
+    if adds && let Some((name, own)) = short_branch(a, entries)? {
+        return Err(Error::unsupported(format!(
+            "branch `{name}` has {own} entries of the tree's {entries} in the files before, \
+             and this file adds more: ROOT reads an entry from the basket that starts \
+             before it, so entries {own} to {} would read values past that basket's end \
+             (ROOT's `hadd` merges them so). Give the file whose branch is short last",
+            entries - 1
+        )));
+    }
     // A branch or a leaf of `b` may be read first elsewhere than in `a`: a
     // reference here, the object there.
     let index = b.index();
     join(a, b, (entries, &index))
+}
+
+/// The first branch of `o` (the part of it that has baskets) with fewer
+/// entries than its tree's `entries`, and how many it has. A branch that
+/// only holds others, and has no baskets, may say what it will. The table
+/// of references (`fBranchRef`) is not one: [`join_trees`] checks it.
+fn short_branch(o: &DynObject, entries: i64) -> Result<Option<(String, i64)>> {
+    if has(o, "fBasketSeek") {
+        let holds = items(o, "fBranches").iter().any(|b| !b.is_null());
+        let baskets =
+            int(o, "fWriteBasket") > 0 || items(o, "fBaskets").iter().any(|b| !b.is_null());
+        let own = int(o, "fEntries");
+        if (baskets || !holds) && own < entries {
+            return Ok(Some((text(o, "fName").to_owned(), own)));
+        }
+    }
+    for base in o.bases() {
+        if let Some(short) = deeper(|| short_branch(base, entries))? {
+            return Ok(Some(short));
+        }
+    }
+    for (name, value) in o.own_members() {
+        if !HOLDERS.contains(&&**name) || &**name == "fBranchRef" {
+            continue;
+        }
+        let inside: &[Value] = match value {
+            Value::List(items) => items,
+            one => core::slice::from_ref(one),
+        };
+        for item in inside {
+            if let Value::Object(o) = item
+                && let Some(short) = deeper(|| short_branch(o, entries))?
+            {
+                return Ok(Some(short));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Adds, in every branch and leaf of `b`, what it has to that of `a`, whose
@@ -1097,7 +1348,7 @@ mod tests {
         let footer = format::Footer::decode(&footer, checksum).expect("footer");
         let sets = edit(&footer.attribute_sets, (at, object.len() as u64));
         let mut new =
-            crate::ntuple::write::footer(checksum, &footer.groups, &sets).expect("footer");
+            crate::ntuple::write::footer(checksum, &footer.groups, &sets, &[]).expect("footer");
         then(&mut new, checksum);
         let mut bytes = std::fs::read(&path).expect("read");
         let len = new.len() as u64;
@@ -1127,6 +1378,40 @@ mod tests {
         let object = file.read_object(key, "nt").expect("anchor");
         let mut mover = Mover::new(&file).expect("mover");
         Opened::new(&mut mover, object).expect("nt").header
+    }
+
+    /// The columns of fields added after the first entries take as many
+    /// elements an entry as their field and those it is in repeat; one
+    /// that adds a representation to a field is refused.
+    #[test]
+    fn deferred_columns_count_their_repetitions() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_extended.root");
+        let file = File::open(&path).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let object = file.read_object(key, "nt").expect("anchor");
+        let mut mover = Mover::new(&file).expect("mover");
+        let read = Opened::new(&mut mover, object).expect("nt");
+        let mut extension = read.footer.extension.clone();
+        // `late` (1), `late_v`'s offsets (1), `late_a`'s ints (2): the
+        // columns after `x`'s.
+        let found = deferred(&read.header, &extension).expect("deferred");
+        assert_eq!(found, [(1, 1), (2, 1), (4, 2)]);
+        let column = extension
+            .columns
+            .iter_mut()
+            .find(|c| c.first_element > 0)
+            .expect("a deferred column");
+        column.representation = 1;
+        let e = deferred(&read.header, &extension).expect_err("representation");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            "an RNTuple whose schema extension adds a column representation to a field: \
+             rhizoid merges the columns of fields added after the first entries, not those \
+             of another representation of a field it had"
+        );
     }
 
     /// An attribute set's `_rangeStart` is a field of one column of 64-bit

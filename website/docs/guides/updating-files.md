@@ -363,9 +363,9 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
   the other file is read as `CompactOptions::read` allows
   ([files a tree names](untrusted-files.md#files-a-tree-names)). An `RNTuple`
   blob in several keys is written again in as many. Refused (`Unsupported`): a
-  tree with baskets in another file that also has a `TBranchRef` or a branch with
-  fewer entries than the tree. From a shell, only files next to the tree's file
-  are read.
+  branch with more entries than its tree, and a tree with a table of references
+  (`TBranchRef`) whose baskets are in another file that has processes
+  (`TProcessID`s). From a shell, `--other-files DIR_OR_URL` allows other places.
 
 From a shell: `rhizoid compact run.root run.compact.root`.
 

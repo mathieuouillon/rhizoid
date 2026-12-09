@@ -23,10 +23,18 @@
 //!   a door that asks to retry) are retried on a new session, from the
 //!   door, with exponential backoff. The file must not change meanwhile: a
 //!   reopened file must have the size seen at first.
-//! - Unauthenticated only: `gsidcap://` and libdcap's other tunnels
-//!   (`ssldcap://`, `krbdcap://`, `telnetdcap://`) are refused by
-//!   `File::open_url`. No thread is started; dropping the source closes
-//!   its two connections, which dCache takes as the end of the transfer.
+//! - The client says who it is as libdcap does: its process id, and on
+//!   Unix its user's and group's ids (`-uid`, `-gid`), which a door uses
+//!   as the owner of what is written, never to authorize.
+//! - `gsidcap://` (feature `dcap-gsi`) authenticates the door's line with
+//!   GSI, as dCache's GSI door (`DssSocket`, `ServerGsiEngine`) and
+//!   libdcap's `gsiTunnel` speak it: see `dcap/gsi.rs`. The pool's line is
+//!   the same as for `dcap://`, neither encrypted nor authenticated: the
+//!   door gave the pool's challenge over the authenticated line.
+//! - libdcap's other tunnels (`ssldcap://`, `krbdcap://`, `telnetdcap://`)
+//!   are refused by `File::open_url`. No thread is started; dropping the
+//!   source closes its two connections, which dCache takes as the end of
+//!   the transfer.
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -37,12 +45,22 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use rhizoid_source::{FileOffset, ReadAt};
+#[cfg(feature = "dcap-gsi")]
+use std::path::PathBuf;
 
 use super::{Coalesce, ReadCache};
+
+#[cfg(feature = "dcap-gsi")]
+mod gsi;
 
 /// The door's port of `dcap://` URLs that name none (libdcap's
 /// `DEFAULT_DOOR_PORT`).
 const DEFAULT_PORT: u16 = 22125;
+/// The door's port of `gsidcap://` URLs that name none: dCache's
+/// (`dcap.net.port.gsi`), which libdcap finds as `gsidcap` in
+/// `/etc/services`.
+#[cfg(feature = "dcap-gsi")]
+const DEFAULT_GSI_PORT: u16 = 22128;
 /// The session of this client on its control line: one file per line.
 const SESSION: i32 = 1;
 /// The longest control line read (libdcap's `MAXLINELEN`).
@@ -74,20 +92,97 @@ pub struct DcapOptions {
     retries: u32,
     backoff: Duration,
     timeout: Duration,
+    #[cfg(feature = "dcap-gsi")]
+    x509_proxy: Option<PathBuf>,
+    #[cfg(feature = "dcap-gsi")]
+    x509_cert_dir: Option<PathBuf>,
 }
 
 impl Default for DcapOptions {
-    /// 3 retries from 100 ms, a 60 s timeout.
+    /// 3 retries from 100 ms, a 60 s timeout; no credentials.
     fn default() -> Self {
         Self {
             retries: 3,
             backoff: Duration::from_millis(100),
             timeout: Duration::from_secs(60),
+            #[cfg(feature = "dcap-gsi")]
+            x509_proxy: None,
+            #[cfg(feature = "dcap-gsi")]
+            x509_cert_dir: None,
         }
     }
 }
 
 impl DcapOptions {
+    /// The default options, with the grid's credentials where libdcap's GSI
+    /// (Globus) finds them, looked for now and only here (feature
+    /// `dcap-gsi`):
+    ///
+    /// - the grid's authorities: `X509_CERT_DIR`, then
+    ///   `/etc/grid-security/certificates` if it is there;
+    /// - the X.509 proxy: `X509_USER_PROXY`, then `/tmp/x509up_u<uid>` if
+    ///   it is there and is not a link.
+    ///
+    /// `<uid>` is the user's effective id (on Unix; elsewhere the default
+    /// proxy is not looked for).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if a variable names a file or a directory that is not
+    /// there, `InvalidInput` if `X509_CERT_DIR` names a file;
+    /// `PermissionDenied` if the default proxy is a link.
+    #[cfg(feature = "dcap-gsi")]
+    pub fn from_env() -> io::Result<Self> {
+        Self::default().with_env(
+            &|name| std::env::var_os(name),
+            super::xrootd_env::effective_uid(),
+        )
+    }
+
+    /// These options, with what [`from_env`](Self::from_env) finds with
+    /// `var` for the variables and `uid` for the user.
+    #[cfg(feature = "dcap-gsi")]
+    fn with_env(
+        mut self,
+        var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+        uid: Option<u32>,
+    ) -> io::Result<Self> {
+        let (dir, proxy) =
+            super::xrootd_env::grid(var, uid, &["X509_CERT_DIR"], &["X509_USER_PROXY"])?;
+        if dir.is_some() {
+            self.x509_cert_dir = dir;
+        }
+        if proxy.is_some() {
+            self.x509_proxy = proxy;
+        }
+        Ok(self)
+    }
+
+    /// The X.509 proxy that `gsidcap://` logs in with (feature
+    /// `dcap-gsi`): a file of certificates and a key in PEM, as
+    /// `voms-proxy-init` writes it, the user's own and readable by no one
+    /// else. Its key must be RSA, of at least 2048 bits. None by default;
+    /// [`from_env`](Self::from_env) finds the one libdcap would.
+    #[cfg(feature = "dcap-gsi")]
+    #[must_use]
+    pub fn x509_proxy(mut self, path: impl Into<PathBuf>) -> Self {
+        self.x509_proxy = Some(path.into());
+        self
+    }
+
+    /// The directory of the grid's authorities, as grid sites install them
+    /// (`/etc/grid-security/certificates`): certificates as `<hash>.0`,
+    /// revocation lists as `<hash>.r0`. The door's certificate of a
+    /// `gsidcap://` URL must be issued through them (feature `dcap-gsi`).
+    /// None by default; [`from_env`](Self::from_env) finds the one libdcap
+    /// would.
+    #[cfg(feature = "dcap-gsi")]
+    #[must_use]
+    pub fn x509_cert_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.x509_cert_dir = Some(path.into());
+        self
+    }
+
     /// Retries after a transient failure. The default is 3.
     #[must_use]
     pub fn retries(mut self, n: u32) -> Self {
@@ -115,9 +210,11 @@ impl DcapOptions {
     }
 }
 
-/// A `dcap://host[:port]/path` URL.
+/// A `dcap://host[:port]/path` URL, or `gsidcap://`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Url {
+    /// `dcap`, or `gsidcap` (GSI on the door's line).
+    scheme: &'static str,
     host: String,
     port: u16,
     /// What follows the host's `/`, as given.
@@ -129,14 +226,27 @@ impl Url {
         let bad = |why: &str| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{url:?} is not a dcap URL, dcap://host[:port]/path: {why}"),
+                format!("{url:?} is not a dcap URL, [gsi]dcap://host[:port]/path: {why}"),
             )
         };
-        let rest = url
+        let (scheme, rest) = url
             .split_once("://")
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("dcap"))
-            .map(|(_, rest)| rest)
             .ok_or_else(|| bad("the scheme is not dcap"))?;
+        let (scheme, default_port) = if scheme.eq_ignore_ascii_case("dcap") {
+            ("dcap", DEFAULT_PORT)
+        } else if scheme.eq_ignore_ascii_case("gsidcap") {
+            #[cfg(feature = "dcap-gsi")]
+            {
+                ("gsidcap", DEFAULT_GSI_PORT)
+            }
+            #[cfg(not(feature = "dcap-gsi"))]
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{url:?}: gsidcap:// needs rhizoid-io's `dcap-gsi` feature"),
+            ));
+        } else {
+            return Err(bad("the scheme is not dcap"));
+        };
         let (authority, path) = rest.split_once('/').ok_or_else(|| bad("no path"))?;
         let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
             let (host, after) = v6.split_once(']').ok_or_else(|| bad("no `]`"))?;
@@ -162,7 +272,7 @@ impl Url {
             return Err(bad("blanks or quotes in the host"));
         }
         let port = match port {
-            None => DEFAULT_PORT,
+            None => default_port,
             Some(p) => p
                 .parse::<u16>()
                 .ok()
@@ -173,6 +283,7 @@ impl Url {
             return Err(bad("no path"));
         }
         Ok(Self {
+            scheme,
             host: host.to_owned(),
             port,
             path: path.to_owned(),
@@ -193,9 +304,10 @@ impl Url {
         format!("{}:{}", self.host_in_url(), self.port)
     }
 
-    /// The file as the `open` command names it, as libdcap does: the URL
-    /// without the port, the path percent-encoded but for letters, digits,
-    /// `-_.~/` (so it is one token of the line).
+    /// The file as the `open` command names it, as libdcap does
+    /// (`get_url_string`): the URL without the port, its scheme as given
+    /// (`gsidcap://` too), the path percent-encoded but for letters,
+    /// digits, `-_.~/` (so it is one token of the line).
     fn to_open(&self) -> String {
         let mut path = String::with_capacity(self.path.len());
         for b in self.path.bytes() {
@@ -205,7 +317,7 @@ impl Url {
                 let _ = write!(path, "%{b:02X}");
             }
         }
-        format!("dcap://{}/{path}", self.host_in_url())
+        format!("{}://{}/{path}", self.scheme, self.host_in_url())
     }
 }
 
@@ -216,11 +328,13 @@ enum Failure {
     Retry(io::Error),
 }
 
-/// A socket error: data the client refused is for good, the rest (a lost
-/// connection, a timeout) for now.
+/// A socket error: data the client refused, or a refusal of the door's
+/// GSI, is for good; the rest (a lost connection, a timeout) for now.
 fn transport(e: io::Error) -> Failure {
     match e.kind() {
-        io::ErrorKind::InvalidData | io::ErrorKind::OutOfMemory => Failure::Fatal(e),
+        io::ErrorKind::InvalidData
+        | io::ErrorKind::OutOfMemory
+        | io::ErrorKind::PermissionDenied => Failure::Fatal(e),
         _ => Failure::Retry(e),
     }
 }
@@ -283,6 +397,45 @@ impl Read for Timed {
     }
 }
 
+/// The door's line, as the client reads and writes it: the socket, or the
+/// GSI tunnel over it.
+#[derive(Debug)]
+enum Control {
+    Plain(Timed),
+    #[cfg(feature = "dcap-gsi")]
+    Gsi(Box<gsi::Tunnel>),
+}
+
+impl Control {
+    /// Sends `bytes`, in one token of the tunnel.
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Plain(timed) => timed.stream.write_all(bytes),
+            #[cfg(feature = "dcap-gsi")]
+            Self::Gsi(tunnel) => tunnel.send(bytes),
+        }
+    }
+
+    /// Ends the reads at `deadline`.
+    fn set_deadline(&mut self, deadline: Instant) {
+        match self {
+            Self::Plain(timed) => timed.deadline = deadline,
+            #[cfg(feature = "dcap-gsi")]
+            Self::Gsi(tunnel) => tunnel.set_deadline(deadline),
+        }
+    }
+}
+
+impl Read for Control {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(timed) => timed.read(buf),
+            #[cfg(feature = "dcap-gsi")]
+            Self::Gsi(tunnel) => tunnel.read(buf),
+        }
+    }
+}
+
 /// A timeout says how long was waited; other socket errors pass.
 fn waited(e: &io::Error, who: &str, timeout: Duration) -> io::Error {
     if matches!(
@@ -329,7 +482,7 @@ struct Line {
 /// The door's control line.
 #[derive(Debug)]
 struct Door {
-    reader: BufReader<Timed>,
+    reader: BufReader<Control>,
     endpoint: String,
     timeout: Duration,
 }
@@ -338,8 +491,7 @@ impl Door {
     fn send(&mut self, line: &str) -> Result<(), Failure> {
         self.reader
             .get_mut()
-            .stream
-            .write_all(line.as_bytes())
+            .send(line.as_bytes())
             .map_err(|e| transport(waited(&e, &format!("door {}", self.endpoint), self.timeout)))
     }
 
@@ -371,7 +523,9 @@ impl Door {
     /// (comments, other sessions, verbs libdcap passes over too) are passed
     /// over, [`MAX_LINES`] at most.
     fn answer(&mut self, session: i32, to: &str, verbs: &[&str]) -> Result<Line, Failure> {
-        self.reader.get_mut().deadline = Instant::now() + self.timeout;
+        self.reader
+            .get_mut()
+            .set_deadline(Instant::now() + self.timeout);
         for _ in 0..MAX_LINES {
             let text = self.line()?;
             let mut w = words(&text).into_iter();
@@ -645,20 +799,87 @@ struct Session {
     len: u64,
 }
 
+/// The user's and group's ids (real, as libdcap sends them: `getuid`,
+/// `getgid`), on Unix; elsewhere none is sent (libdcap sends made-up
+/// ones).
+#[derive(Clone, Copy, Debug)]
+struct Ids {
+    ids: Option<(u32, u32)>,
+}
+
+impl Ids {
+    #[cfg(unix)]
+    fn of_process() -> Self {
+        Self {
+            ids: Some((
+                rustix::process::getuid().as_raw(),
+                rustix::process::getgid().as_raw(),
+            )),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn of_process() -> Self {
+        Self { ids: None }
+    }
+
+    /// ` -uid=<uid>`, or nothing.
+    fn uid(self) -> String {
+        self.ids
+            .map(|(u, _)| format!(" -uid={}", u.cast_signed()))
+            .unwrap_or_default()
+    }
+
+    /// ` -gid=<gid>`, or nothing.
+    fn gid(self) -> String {
+        self.ids
+            .map(|(_, g)| format!(" -gid={}", g.cast_signed()))
+            .unwrap_or_default()
+    }
+}
+
 /// Says hello to the door, opens the file and connects to its pool.
 fn open_session(url: &Url, options: &DcapOptions) -> Result<Session, Failure> {
     let endpoint = url.endpoint();
+    // The credentials, before the door is called.
+    #[cfg(feature = "dcap-gsi")]
+    let login = match url.scheme {
+        "gsidcap" => Some(gsi::Login::new(&url.host, options).map_err(|e| {
+            Failure::Fatal(io::Error::new(
+                e.kind(),
+                format!("GSI login to the dcap door {endpoint}: {e}"),
+            ))
+        })?),
+        _ => None,
+    };
     let stream = connect(&endpoint, "door", options.timeout)?;
+    let timed = Timed::new(stream, options.timeout);
+    #[cfg(feature = "dcap-gsi")]
+    let control = match login {
+        Some(login) => Control::Gsi(Box::new(gsi::Tunnel::start(
+            timed,
+            login,
+            &endpoint,
+            options.timeout,
+        )?)),
+        None => Control::Plain(timed),
+    };
+    #[cfg(not(feature = "dcap-gsi"))]
+    let control = Control::Plain(timed);
     let mut door = Door {
-        reader: BufReader::new(Timed::new(stream, options.timeout)),
+        reader: BufReader::new(control),
         endpoint: endpoint.clone(),
         timeout: options.timeout,
     };
-    // As libdcap 2.47 says it: version 2.47.12, and who we are.
+    let ids = Ids::of_process();
+    // As libdcap 2.47 says it (`sayHello`): version 2.47.12, and who we
+    // are.
     door.send(&format!(
-        "0 0 client hello 0 0 2 47 12 \"rhizoid-{}\" -pid={}\n",
+        "0 0 client hello 0 0 2 47 12 \"rhizoid-{}\"{} -pid={}{}\n",
         env!("CARGO_PKG_VERSION"),
-        std::process::id()
+        ids.uid(),
+        std::process::id(),
+        ids.gid(),
     ))?;
     let hello = door.answer(0, "hello", &["welcome", "reject", "failed"])?;
     if hello.verb != "welcome" {
@@ -671,10 +892,12 @@ fn open_session(url: &Url, options: &DcapOptions) -> Result<Session, Failure> {
         )));
     }
     let target = url.to_open();
-    // Read only; the pool waits for the client (`-passive`).
+    // Read only; the pool waits for the client (`-passive`); the user's id
+    // last, as libdcap ends every command (`ascii_open_conversation`).
     door.send(&format!(
-        "{SESSION} 0 client open \"{target}\" r 0.0.0.0 0 -timeout={} -passive\n",
-        options.timeout.as_secs().max(1)
+        "{SESSION} 0 client open \"{target}\" r 0.0.0.0 0 -timeout={} -passive{}\n",
+        options.timeout.as_secs().max(1),
+        ids.uid()
     ))?;
     let (host, port, challenge) = open_answer(&mut door, url)?;
     let pool_endpoint = if host.contains(':') {
@@ -787,9 +1010,9 @@ fn retrying<T>(
     }
 }
 
-/// A file served by a dCache door over dcap (`dcap://`), without
-/// authentication, read with `IOCMD_SEEK_READ` and `IOCMD_READV` on one
-/// pool connection.
+/// A file served by a dCache door over dcap (`dcap://`, or `gsidcap://`
+/// with the `dcap-gsi` feature), read with `IOCMD_SEEK_READ` and
+/// `IOCMD_READV` on one pool connection.
 ///
 /// - The source holds two connections, to the door and to the pool, until
 ///   it is dropped.
@@ -803,7 +1026,7 @@ fn retrying<T>(
 /// Open it with [`DcapSource::open`] for remote use: coalesced ranges and
 /// a cache of the head and metadata, as for HTTP and XRootD. Only
 /// [`File::open_url`](crate::File::open_url) knows dCache's other schemes
-/// (`gsidcap://` and the like), to refuse them.
+/// (`krbdcap://` and the like), to refuse them.
 #[derive(Debug)]
 pub struct DcapSource {
     url: Url,
@@ -815,16 +1038,22 @@ pub struct DcapSource {
 }
 
 impl DcapSource {
-    /// Opens `url` (`dcap://host[:port]/path`, port 22125 by default) with
-    /// the default options. This connects to the door and to the pool that
-    /// holds the file, and keeps both connections until the source is
-    /// dropped.
+    /// Opens `url` (`dcap://host[:port]/path`, port 22125 by default, or
+    /// `gsidcap://`, port 22128) with the default options. This connects to
+    /// the door and to the pool that holds the file, and keeps both
+    /// connections until the source is dropped. A `gsidcap://` URL needs
+    /// [`DcapSource::with`] and a proxy: the default options have none.
     ///
     /// # Errors
     ///
-    /// - `InvalidInput` if the URL is not a `dcap://` URL with a host and a
-    ///   path (other schemes included);
-    /// - `PermissionDenied` if the door does not welcome the client;
+    /// - `InvalidInput` if the URL is not a `dcap://` or `gsidcap://` URL
+    ///   with a host and a path (other schemes included);
+    /// - `Unsupported` for `gsidcap://` without the `dcap-gsi` feature;
+    /// - `PermissionDenied` if the door does not welcome the client, and
+    ///   for `gsidcap://` if the door's certificate is not trusted, has
+    ///   expired or names another host, or if the door refuses the proxy;
+    /// - for `gsidcap://`, `NotFound` without a proxy or authorities, and
+    ///   the errors of reading them;
     /// - when the door refuses to open the file, with its message:
     ///   `NotFound` (`ENOENT`), `PermissionDenied` (`EACCES`, `EPERM`),
     ///   `InvalidInput` (`EISDIR`), `Other` otherwise;
@@ -1005,6 +1234,22 @@ mod tests {
         let u = Url::parse("DCAP://[::1]:3000//pnfs/f\"x\u{e9}.root").expect("v6");
         assert_eq!(u.endpoint(), "[::1]:3000");
         assert_eq!(u.to_open(), "dcap://[::1]//pnfs/f%22x%C3%A9.root");
+        #[cfg(feature = "dcap-gsi")]
+        {
+            let u = Url::parse("GSIdcap://door.example.org/pnfs/f").expect("gsidcap");
+            assert_eq!(u.endpoint(), "door.example.org:22128");
+            assert_eq!(u.to_open(), "gsidcap://door.example.org/pnfs/f");
+        }
+        #[cfg(not(feature = "dcap-gsi"))]
+        {
+            let e = Url::parse("gsidcap://door.example.org/pnfs/f").expect_err("no feature");
+            assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+            assert_eq!(
+                e.to_string(),
+                "\"gsidcap://door.example.org/pnfs/f\": gsidcap:// needs rhizoid-io's `dcap-gsi` \
+                 feature"
+            );
+        }
         for (url, why) in [
             ("root://h//f", "the scheme is not dcap"),
             ("dcap://h", "no path"),
@@ -1021,9 +1266,22 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
             assert_eq!(
                 e.to_string(),
-                format!("{url:?} is not a dcap URL, dcap://host[:port]/path: {why}")
+                format!("{url:?} is not a dcap URL, [gsi]dcap://host[:port]/path: {why}")
             );
         }
+    }
+
+    #[test]
+    fn ids_are_said_signed_as_libdcap_prints_them() {
+        let ids = Ids {
+            ids: Some((u32::MAX - 1, 20)),
+        };
+        assert_eq!(
+            (ids.uid(), ids.gid()),
+            (" -uid=-2".into(), " -gid=20".into())
+        );
+        let none = Ids { ids: None };
+        assert_eq!((none.uid(), none.gid()), (String::new(), String::new()));
     }
 
     #[test]
@@ -1055,6 +1313,47 @@ mod tests {
             [1024, 1024, 452]
         );
         assert_eq!(owners.len(), 2500);
+    }
+
+    /// `from_env` looks where libdcap's GSI (Globus) does: the variables,
+    /// then the default proxy of the user; a variable that names nothing
+    /// is an error.
+    #[cfg(feature = "dcap-gsi")]
+    #[test]
+    fn the_environment_names_the_grids_credentials() {
+        use std::collections::HashMap;
+        use std::ffi::OsString;
+        let dir = std::env::temp_dir().join(format!("rhizoid-dcap-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = dir.join("proxy");
+        std::fs::write(&proxy, "x").expect("proxy");
+        let env = |vars: &[(&str, &std::path::Path)]| {
+            let vars: HashMap<String, OsString> = vars
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.as_os_str().to_owned()))
+                .collect();
+            DcapOptions::default().with_env(&|name| vars.get(name).cloned(), None)
+        };
+        let o = env(&[("X509_USER_PROXY", &proxy), ("X509_CERT_DIR", &dir)]).expect("env");
+        assert_eq!(o.x509_proxy.as_deref(), Some(proxy.as_path()));
+        assert_eq!(o.x509_cert_dir.as_deref(), Some(dir.as_path()));
+        // XRootD's own names are not libdcap's.
+        let o = env(&[("XrdSecGSIUSERPROXY", &proxy)]).expect("env");
+        assert_eq!(o.x509_proxy, None);
+        let missing = dir.join("missing");
+        let e = env(&[("X509_USER_PROXY", &missing)]).expect_err("missing");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the proxy {} (X509_USER_PROXY) does not exist: make one with voms-proxy-init \
+                 or grid-proxy-init, or correct the variable",
+                missing.display()
+            )
+        );
+        let e = env(&[("X509_CERT_DIR", &proxy)]).expect_err("a file");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

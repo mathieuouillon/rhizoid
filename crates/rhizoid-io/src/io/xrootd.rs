@@ -981,7 +981,8 @@ fn login_gsi(
     params: &str,
     proxy: &std::path::Path,
 ) -> Result<(), Failure> {
-    use super::xrootd_gsi::{Handshake, Offer, Proxy, authorities};
+    use super::x509::{Proxy, authorities};
+    use super::xrootd_gsi::{Handshake, Offer};
     let context = |e: io::Error| {
         Failure::Fatal(io::Error::new(
             e.kind(),
@@ -992,8 +993,9 @@ fn login_gsi(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    let proxy = Proxy::load(proxy, now).map_err(context)?;
-    let authorities = authorities(options.x509_cert_dir.as_deref()).map_err(context)?;
+    let proxy = Proxy::load(proxy, now, "XrootdOptions").map_err(context)?;
+    let authorities =
+        authorities(options.x509_cert_dir.as_deref(), "XrootdOptions").map_err(context)?;
     let (handshake, first) =
         Handshake::start(&url.host, url.user.as_deref(), offer, proxy, authorities)
             .map_err(context)?;

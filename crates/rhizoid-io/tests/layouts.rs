@@ -6,10 +6,13 @@
 //! ROOT sessions, each with its own layout of the class `Track` (no
 //! `ClassDef`, so both are version 1), into keys and trees. What ROOT reads
 //! of each, with the dictionary of its layout, is `root_layouts.txt`.
+//! `root_layout_once.root` is the first session's file alone, which
+//! describes each class once.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::columnar::Column;
 use rhizoid_io::tree::Tree;
 use rhizoid_io::{DynObject, File, Value};
 
@@ -236,8 +239,8 @@ fn both_layouts_are_written_to_one_file() {
 
 /// Objects read from trees, whole or put together from the branches of
 /// their members, keep the layout their branch says, and are written with
-/// it. (Of a class of one layout, they are not written: as objects of
-/// trees, they have no descriptions.)
+/// it. (Objects of a class of one layout are written with its description:
+/// `objects_of_trees_of_classes_described_once_are_written`.)
 #[test]
 fn objects_of_trees_are_written_with_their_layout() {
     let file = File::open(data("root_layouts.root")).expect("open");
@@ -407,5 +410,99 @@ fn members_named_otherwise_are_one_layout_when_writing() {
     );
     let first = root_lines(&["track1".to_owned()]);
     assert_eq!(ours, format!("{first}renamed fId:int=3 fPt:float=4.5\n"));
+    std::fs::remove_file(&path).ok();
+}
+
+/// Objects of a tree of a file that describes their classes once
+/// (`root_layout_once.root`, the first session of `root_layouts.C` alone),
+/// whole, split, in collections and in other objects, are written to keys
+/// with the file's descriptions, and read back, by rhizoid and by ROOT with
+/// the classes' dictionary (`RHIZOID_ROOT`), as ROOT read them in the
+/// tree.
+#[test]
+fn objects_of_trees_of_classes_described_once_are_written() {
+    let file = File::open(data("root_layout_once.root")).expect("open");
+    let tree = file.tree("t1").expect("tree");
+    let entry = |name: &str| values(&tree, name).swap_remove(2);
+    let first = |name: &str| entry(name).as_list().expect("a list")[0].clone();
+    // The key each is written to, the name ROOT's lines have of it, and
+    // the object.
+    // `Tree::read` of a branch of whole objects decodes its entries alone.
+    let Column::Objects(mut whole) = tree.read("whole", 2..3).expect("whole") else {
+        unreachable!("objects")
+    };
+    let objects = [
+        ("split", "t1[2].split", entry("split")),
+        ("whole", "t1[2].whole", whole.swap_remove(0)),
+        ("tracks", "t1[2].tracks[0]", first("tracks")),
+        ("tracks0", "t1[2].tracks0[0]", first("tracks0")),
+        ("event", "t1[2].event", entry("event")),
+        ("bag", "t1[2].bag", entry("bag")),
+        ("hits", "t1[2].hits[0]", first("hits")),
+    ];
+    let path = temp("once");
+    rhizoid_io::create(&path, |f| {
+        for (key, _, o) in &objects {
+            f.put(key, object(o))?;
+        }
+        Ok::<_, rhizoid_io::Error>(())
+    })
+    .expect("write");
+    // ROOT's lines of the objects in the tree, by the keys' names.
+    let mut expected = String::new();
+    for (key, what, _) in &objects {
+        let lines = root_lines(&[(*what).to_owned()]);
+        expected.push_str(&lines.replace(what, key));
+    }
+    let back = File::open(&path).expect("open");
+    let mut ours = String::new();
+    for (key, _, _) in &objects {
+        let o = back.get_dyn(key).expect("back");
+        match o.class() {
+            "Event" => {
+                writeln!(ours, "{key} fRun:int={}", o.f64("fRun").expect("fRun")).expect("write");
+                let track = object(o.member("fTrack").expect("fTrack"));
+                line(&mut ours, &format!("{key}.fTrack"), track);
+            }
+            "Bag" => lines(
+                &mut ours,
+                &format!("{key}.fTracks"),
+                o.member("fTracks").expect("fTracks"),
+            ),
+            _ => line(&mut ours, key, &o),
+        }
+    }
+    assert_eq!(ours, expected);
+    if let Ok(root) = std::env::var("RHIZOID_ROOT") {
+        let build =
+            std::env::temp_dir().join(format!("rhizoid-aclic-layouts-{}", std::process::id()));
+        let slashes = |p: &Path| p.display().to_string().replace('\\', "/");
+        let run = std::process::Command::new(root)
+            .args(["-b", "-q", "-l", "-e"])
+            .arg(format!(
+                "gSystem->SetBuildDir(\"{}\", true);",
+                slashes(&build)
+            ))
+            .args(["-e", ".L tests/cross/root_layouts.C+", "-e"])
+            .arg(format!("layouts_dump_keys(\"{}\");", slashes(&path)))
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .output()
+            .expect("run root");
+        std::fs::remove_dir_all(&build).ok();
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr),
+        );
+        // No warning either, of a checksum or a version ROOT does not know.
+        assert!(
+            run.status.success() && !stderr.contains("Warning") && !stderr.contains("Error"),
+            "{stdout}{stderr}"
+        );
+        let mut read = String::new();
+        for l in stdout.lines().filter(|l| !l.starts_with("Info in")) {
+            writeln!(read, "{l}").expect("write");
+        }
+        assert_eq!(read, expected);
+    }
     std::fs::remove_file(&path).ok();
 }
