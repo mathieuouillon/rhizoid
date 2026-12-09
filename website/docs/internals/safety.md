@@ -111,11 +111,11 @@ All of these were real, in this code, and each has a test:
 | review | `rhizoid ls -r` on a directory inside itself | 1.2.2 |
 | review | a tree of 15 KB that claims 2^40 clusters, one range made for each | 1.5.0 |
 | review | an update over records past the end a damaged header gives, or of a file damaged where nothing is read | 1.5.0 |
-| proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | after 1.6.0 |
-| review | a tree's branches 64 deep, which took more than 512 KiB of stack to build in a debug build | after 1.6.0 |
-| fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | after 1.6.0 |
-| review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | after 1.6.0 |
-| review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | after 1.6.0 |
+| proptest | a tree whose list of branches refers to a branch that contains it, built round and round until the stack overflowed | 1.7.0 |
+| review | a tree's branches 64 deep, which took more than 512 KiB of stack to build in a debug build | 1.7.0 |
+| fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | 1.7.0 |
+| review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | 1.7.0 |
+| review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | 1.7.0 |
 
 Not of hostile files, but as bad, data lost without an error:
 
@@ -126,16 +126,16 @@ Not of hostile files, but as bad, data lost without an error:
 | review | a writer, after a cluster it could not write, still finished | 1.6.0 |
 | review | what was written into a directory that was removed, and what two writers wrote to one tree | 1.6.0 |
 | fuzzing (`edited_files`) | an update that adds to a damaged list of class descriptions | 1.6.0 |
-| review | what an object decoded to kept a copy of every object behind a pointer, counted in the budget again at each level, so that geometries were refused | after 1.6.0 |
-| review | the decoder of an `RNTuple` streamer field kept one element's objects for the next: a tag of one could name an object of another | after 1.6.0 |
-| review | the entries of whole objects in a tree written with one map of classes for all, and tags counted from the entry: a class or object named twice was named wrong | after 1.6.0 |
-| review | a typed object whose own member has the name of a member of its base, written with the base's member set to its value and its own missing | after 1.6.0 |
-| review | objects of the second layout of a class described twice at one version, read with the first description | after 1.6.0 |
-| review | a typed model's field whose member is in a base class, read as zero or empty | after 1.6.0 |
-| review | a null array counted by a member that is not 0, read as empty | after 1.6.0 |
-| review | the tags of a tree entry that ROOT moved, counted from where it is, not from where it was written | after 1.6.0 |
-| review | files rhizoid wrote listed a name's oldest cycle first, which ROOT then read | after 1.6.0 |
-| the ROOT I/O reference (`docs/`) | an update kept only the first key of an `RNTuple` blob in several, and could write over the others; extending an `RNTuple` dropped its attribute sets | after 1.6.0 |
+| review | what an object decoded to kept a copy of every object behind a pointer, counted in the budget again at each level, so that geometries were refused | 1.7.0 |
+| review | the decoder of an `RNTuple` streamer field kept one element's objects for the next: a tag of one could name an object of another | 1.7.0 |
+| review | the entries of whole objects in a tree written with one map of classes for all, and tags counted from the entry: a class or object named twice was named wrong | 1.7.0 |
+| review | a typed object whose own member has the name of a member of its base, written with the base's member set to its value and its own missing | 1.7.0 |
+| review | objects of the second layout of a class described twice at one version, read with the first description | 1.7.0 |
+| review | a typed model's field whose member is in a base class, read as zero or empty | 1.7.0 |
+| review | a null array counted by a member that is not 0, read as empty | 1.7.0 |
+| review | the tags of a tree entry that ROOT moved, counted from where it is, not from where it was written | 1.7.0 |
+| review | files rhizoid wrote listed a name's oldest cycle first, which ROOT then read | 1.7.0 |
+| the ROOT I/O reference (`docs/`) | an update kept only the first key of an `RNTuple` blob in several, and could write over the others; extending an `RNTuple` dropped its attribute sets | 1.7.0 |
 
 Fuzzers find faults in single structures, and seldom build a *chain* of consistent
 ones, which is what recursion needs: most of the bounds above were found by review.
