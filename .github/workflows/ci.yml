@@ -37,7 +37,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # Each store of rhizoid-object-store alone, its tests too.
-      - run: |
+      - shell: bash
+        run: |
           for f in aws gcp azure http; do
             cargo clippy -p rhizoid-object-store --all-targets --features "$f" -- -D warnings
           done
