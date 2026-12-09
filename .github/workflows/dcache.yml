@@ -1,0 +1,74 @@
+# dcap against a real dCache: the official image, with PostgreSQL for its
+# namespace, an anonymous dcap door and a WebDAV door to put the test files
+# in (tests/dcache/README.md); rhizoid's dcap client reads them back
+# (`served::dcache` in crates/rhizoid-io/tests/dcap.rs). Weekly, by hand,
+# and on pull requests that change the client or this setup.
+name: dcache
+
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/dcache.yml
+      - crates/rhizoid-io/src/io/dcap.rs
+      - crates/rhizoid-io/src/io/dcap/**
+      - crates/rhizoid-io/tests/dcap*.rs
+      - tests/dcache/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dcache-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # dCache 12.1.1, the newest release (November 2026); linux/amd64 only.
+  DCACHE_IMAGE: dcache/dcache:12.1.1
+
+jobs:
+  dcap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dcache
+          POSTGRES_PASSWORD: let-me-in
+          POSTGRES_DB: chimera
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dcache -d chimera"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start dCache
+        run: |
+          docker run --detach --name dcache --network host \
+            -v "$PWD/tests/dcache/docker-layout.conf:/opt/dcache/etc/layouts/docker-layout.conf:ro" \
+            -v "$PWD/tests/dcache/init.sh:/dcache.init.d/00-init.sh:ro" \
+            "$DCACHE_IMAGE" dcacheDomain
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the tests
+        run: cargo test -p rhizoid-io --features dcap --test dcap --no-run
+      - name: Put the test files in dCache
+        run: tests/dcache/seed.sh
+      - name: Read them over dcap
+        env:
+          RHIZOID_DCAP_URL: dcap://localhost:22125/data
+          RHIZOID_DCAP_SHRINK: tests/dcache/shrink.sh
+        run: cargo test -p rhizoid-io --features dcap --test dcap served::dcache -- --nocapture
+      - name: dCache's logs
+        if: always()
+        run: |
+          docker ps --all
+          docker logs dcache 2>&1 | tail -n 400
+          docker exec dcache sh -c 'ls -l /opt/dcache/var/log; tail -n 200 /opt/dcache/var/log/*' || true

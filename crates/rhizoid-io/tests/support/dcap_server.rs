@@ -7,8 +7,9 @@
 //! `IOCMD_READV` and `IOCMD_CLOSE`, sending data in blocks as dCache does.
 //! Switchable faults: a door that rejects the client, chatters, sends a
 //! line too long or answers `open` with a given line; a pool that drops the
-//! connection, stalls, trickles, fails a read, sends too much, too little,
-//! a reply too long, given bytes, or a file that changed. What the client
+//! connection, stalls, trickles, fails a read, sends too much, too little
+//! (and ends a vector read early, or fails its disk midway, as dCache
+//! does), a reply too long, given bytes, or a file that changed. What the client
 //! sends against the protocol is recorded, for [`Server::check`].
 //!
 //! With `dcap-gsi`, [`Server::start_gsi`] makes it a GSI door, as dCache's
@@ -59,6 +60,14 @@ pub(crate) enum Fault {
     Oversized,
     /// The pool sends fewer bytes than asked, then the end of the data.
     Short,
+    /// The pool ends a vector read after its first range, as dCache does
+    /// when the other ranges are past the end of its copy: its `IOCMD_FIN`,
+    /// without error, where the bytes go on.
+    ShortVector,
+    /// The pool's disk fails halfway through a read, as dCache says it:
+    /// half the bytes, the end of the data (a read only), then `IOCMD_FIN`
+    /// with error 204.
+    DiskError,
     /// The pool sends a reply that says it is 1 GiB long.
     HugeReply,
     /// The pool acknowledges another command.
@@ -353,6 +362,17 @@ fn ack(out: &mut Vec<u8>, code: i32, cmd: i32) {
     }
 }
 
+/// dCache's `IOCMD_FIN` to `cmd` with error 204 (`ERROR_IO_DISK`) and
+/// `message`.
+fn fin_error(out: &mut Vec<u8>, cmd: i32, message: &str) {
+    let len = i32::try_from(12 + 2 + message.len()).expect("len");
+    for v in [len, IOCMD_FIN, cmd, 204] {
+        out.extend_from_slice(&i32::to_be_bytes(v));
+    }
+    out.extend_from_slice(&u16::try_from(message.len()).expect("message").to_be_bytes());
+    out.extend_from_slice(message.as_bytes());
+}
+
 /// Sends `bytes` as blocks of at most `block` bytes.
 fn blocks(out: &mut Vec<u8>, bytes: &[u8], block: usize) {
     for chunk in bytes.chunks(block.max(1)) {
@@ -489,6 +509,16 @@ fn mover(mut conn: TcpStream, data: &[u8], b: &Behaviour) {
                     if b.now(Fault::Short) {
                         bytes.truncate(bytes.len() / 2);
                     }
+                    if b.now(Fault::DiskError) {
+                        bytes.truncate(bytes.len() / 2);
+                        blocks(&mut out, &bytes, block);
+                        out.extend_from_slice(&(-1_i32).to_be_bytes());
+                        fin_error(&mut out, cmd, "FIN : SEEK_READ failed (IO not ok)");
+                        if conn.write_all(&out).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     if oversized {
                         bytes.extend_from_slice(b"more");
                         blocks(&mut out, &bytes, bytes.len());
@@ -506,6 +536,8 @@ fn mover(mut conn: TcpStream, data: &[u8], b: &Behaviour) {
                     // one range to the next (dCache's do not; libdcap takes
                     // them either way).
                     let mut bytes = Vec::new();
+                    let short = b.now(Fault::ShortVector);
+                    let disk_error = b.now(Fault::DiskError);
                     for k in 0..count {
                         let at = 8 + 12 * k;
                         let size = i32_at(at + 8);
@@ -513,6 +545,18 @@ fn mover(mut conn: TcpStream, data: &[u8], b: &Behaviour) {
                             b.violate(format!("a range of {size} bytes"));
                         }
                         bytes.extend_from_slice(slice(data, i64_at(at), i64::from(size)));
+                        if short {
+                            break;
+                        }
+                    }
+                    if disk_error {
+                        bytes.truncate(bytes.len() / 2);
+                        blocks(&mut out, &bytes, block);
+                        fin_error(&mut out, cmd, "FIN : READV failed (IO not ok)");
+                        if conn.write_all(&out).is_err() {
+                            return;
+                        }
+                        continue;
                     }
                     if oversized {
                         bytes.extend_from_slice(b"more");
