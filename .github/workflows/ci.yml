@@ -304,6 +304,7 @@ jobs:
   # The core, async reading and the browser's `fetch` source build for
   # WASM, and the fixtures decode there exactly as natively (sync, async,
   # and over HTTP through `fetch` from tools/range-server.mjs), under Node.
+  # The same server gives the native `remote` example a file to list.
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -331,6 +332,15 @@ jobs:
         run: |
           node tools/range-server.mjs crates/rhizoid-io/tests/data 8787 &
           cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async,http --test wasm
+      # The `remote` example, built natively with every remote feature,
+      # lists a fixture served by the same server: a file's keys and size.
+      - name: Run the remote example
+        run: |
+          node tools/range-server.mjs crates/rhizoid-io/tests/data 8788 &
+          cargo run -p rhizoid-io --features http,xrootd-tls,xrootd-gsi,dcap-gsi --example remote -- \
+            http://127.0.0.1:8788/root_hists.root | tee remote.txt
+          grep -qx 'h1d;1  TH1D' remote.txt
+          grep -qx '24370 bytes' remote.txt
 
   # Where graviola does not build (TLS is refused there, and http:// is
   # read by a client without TLS): every remote feature still compiles.
