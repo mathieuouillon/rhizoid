@@ -10,13 +10,16 @@ together.
 use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
-use rhizoid_object_store::ObjectStoreSource;
+use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
+// The runtime of the sync API: two threads, until it is dropped. Share
+// one across every source and sink.
+let rt = Runtime::start()?;
 // Any store. For S3, GCS, Azure and HTTP, `ObjectStoreSource::from_url`,
 // or a builder given `with_rhizoid` (see below), with this crate's `aws`,
 // `gcp`, `azure` or `http` feature.
 let store = LocalFileSystem::new_with_prefix("/data")?;
-let source = ObjectStoreSource::open(Arc::new(store), "events.root")?;
+let source = ObjectStoreSource::open(&rt, Arc::new(store), "events.root")?;
 let file = rhizoid_io::File::from_source(source)?;
 for key in file.keys() {
     println!("{} ({})", key.name(), key.class_name());
@@ -55,7 +58,7 @@ retries, client options set in code), get the same signing and client from
 use std::sync::Arc;
 
 use object_store::aws::AmazonS3Builder;
-use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+use rhizoid_object_store::{ObjectStoreSource, Runtime, WithRhizoid as _};
 
 let store = AmazonS3Builder::new()
     .with_bucket_name("runs")
@@ -64,7 +67,8 @@ let store = AmazonS3Builder::new()
     .with_secret_access_key("…")
     .with_rhizoid()
     .build()?;
-let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
+let rt = Runtime::start()?;
+let source = ObjectStoreSource::open(&rt, Arc::new(store), "2026/events.root")?;
 # Ok(())
 # }
 # #[cfg(not(feature = "aws"))]
@@ -88,5 +92,11 @@ rhizoid-io's reqwest is built with `rustls-no-provider`, reqwest would stop
 the program when the store makes its client.
 
 Without features (local files, `InMemory`) the crate makes no requests.
+
+The sync API (`new`, `open`, `from_url`, `ReadAt`, `ObjectStoreSink`) runs
+on a `Runtime` the caller starts with `Runtime::start`: two threads, until
+its last clone is dropped. Nothing starts it otherwise. The async API
+(`new_async`, `open_async`, `from_url_async`, `AsyncReadAt`) runs on the
+caller's own async runtime, and takes none.
 
 License: MIT.

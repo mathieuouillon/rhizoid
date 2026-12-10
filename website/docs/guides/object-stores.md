@@ -8,18 +8,25 @@ sidebar_position: 17
 [`object_store`](https://docs.rs/object_store) crate supports: Amazon S3 and
 compatible stores, Google Cloud Storage, Azure, HTTP, memory, local files.
 
+The sync API runs its requests on a `Runtime` that you start with
+`Runtime::start`, and pass to each source and sink: two threads, which run
+until the last clone of it is dropped. Start one, and share it. The async API
+takes none (see [Async](#async)).
+
 ```rust
 use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
 use rhizoid_io::{File, ReadOptions};
-use rhizoid_object_store::ObjectStoreSource;
+use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 # let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data");
+// The runtime of the sync API: two threads, until it is dropped.
+let rt = Runtime::start()?;
 let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 
 // Coalesced and cached, as remote files are best read.
-let source = ObjectStoreSource::open(store, "uproot_trees.root")?;
+let source = ObjectStoreSource::open(&rt, store, "uproot_trees.root")?;
 let file = File::from_source(source)?;
 assert_eq!(file.tree("events")?.len(), 1001);
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -32,10 +39,11 @@ the environment as `object_store::parse_url_opts` configures it
 
 ```rust,no_run
 use rhizoid_io::{File, ReadOptions};
-use rhizoid_object_store::ObjectStoreSource;
+use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let source = ObjectStoreSource::from_url("s3://my-bucket/run/events.root")?;
+let rt = Runtime::start()?;
+let source = ObjectStoreSource::from_url(&rt, "s3://my-bucket/run/events.root")?;
 let file = File::from_source(source)?;
 # drop(file);
 # Ok(())
@@ -67,7 +75,7 @@ gets the same signing and HTTP client as `from_url`'s, with no C.
 use std::sync::Arc;
 
 use object_store::aws::AmazonS3Builder;
-use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+use rhizoid_object_store::{ObjectStoreSource, Runtime, WithRhizoid as _};
 
 let store = AmazonS3Builder::new()
     .with_bucket_name("runs")
@@ -76,7 +84,8 @@ let store = AmazonS3Builder::new()
     .with_secret_access_key("…")
     .with_rhizoid()
     .build()?;
-let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
+let rt = Runtime::start()?;
+let source = ObjectStoreSource::open(&rt, Arc::new(store), "2026/events.root")?;
 # Ok(())
 # }
 # #[cfg(not(feature = "aws"))]
@@ -113,14 +122,15 @@ not uploaded.
 use std::sync::Arc;
 use object_store::memory::InMemory;
 use rhizoid_io::objects::Named;
-use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource};
+use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource, Runtime};
 
+let rt = Runtime::start()?;
 let store = Arc::new(InMemory::new());
-let file = ObjectStoreSink::create(store.clone(), "runs/out.root")?;
+let file = ObjectStoreSink::create(&rt, store.clone(), "runs/out.root")?;
 file.put("note", &Named::new("note", "written to a store"))?;
 file.finish()?;
 
-let source = ObjectStoreSource::open(store, "runs/out.root")?;
+let source = ObjectStoreSource::open(&rt, store, "runs/out.root")?;
 assert!(rhizoid_io::File::from_source(source)?.contains("note"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -161,7 +171,11 @@ store.put(&Path::from("runs/out.root"), sink.take().into()).await?;
   [rhizoid's bounds](remote-files.md#coalescing).
 - Every request carries the `ETag` seen at open, so a file replaced meanwhile is
   an error.
-- The sync API runs on one small runtime of its own. Inside an async runtime it
-  returns an error instead of blocking it: use the `_async` constructors there.
-- Use one store object for sync sources and another for async ones. A connection
-  pooled by a runtime that is not running stalls whoever picks it up.
+- The sync API runs on the `Runtime` it is given. Dropping its last clone stops
+  its threads; inside an async runtime, without waiting for them. Inside an async
+  runtime the sync API returns an error instead of blocking it: use the `_async`
+  constructors there.
+- A store pools its connections on the runtime that opened them. Give every sync
+  source and sink of a store the same `Runtime`, and use another store object for
+  async sources. A connection pooled by a runtime that is not running stalls
+  whoever picks it up.

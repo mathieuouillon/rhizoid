@@ -548,7 +548,9 @@ mod tests {
         let (base, server) = one_head();
         let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
         let (store, path) = s3_store("s3://bucket/runs/run 1.root", &base, secret);
-        let source = crate::ObjectStoreSource::new(store, path).expect("head");
+        let source =
+            crate::ObjectStoreSource::new(&crate::Runtime::start().expect("runtime"), store, path)
+                .expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(request.method, "HEAD");
@@ -600,7 +602,12 @@ mod tests {
             .with_rhizoid()
             .build()
             .expect("store");
-        let source = crate::ObjectStoreSource::new(Arc::new(store), "run.root").expect("head");
+        let source = crate::ObjectStoreSource::new(
+            &crate::Runtime::start().expect("runtime"),
+            Arc::new(store),
+            "run.root",
+        )
+        .expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(
@@ -674,7 +681,9 @@ mod tests {
             ],
         )
         .expect("store");
-        let source = crate::ObjectStoreSource::new(store, path).expect("head");
+        let source =
+            crate::ObjectStoreSource::new(&crate::Runtime::start().expect("runtime"), store, path)
+                .expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(
@@ -727,7 +736,9 @@ mod tests {
             ],
         )
         .expect("store");
-        let source = crate::ObjectStoreSource::new(store, path).expect("head");
+        let source =
+            crate::ObjectStoreSource::new(&crate::Runtime::start().expect("runtime"), store, path)
+                .expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(
@@ -800,12 +811,13 @@ mod tests {
             })
             .collect();
         let server = crate::test_server::Server::start(files.clone());
+        let runtime = crate::Runtime::start().expect("runtime");
         let allow_http = [("allow_http", "true")];
         let all =
             |len: usize| FileOffset::new(0)..FileOffset::new(u64::try_from(len).expect("length"));
         for (name, bytes) in &files {
             let (store, path) = store_for(&server.url(name), allow_http).expect("store");
-            let source = crate::ObjectStoreSource::new(store, path).expect("source");
+            let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
             let read = rhizoid_source::ReadAt::read_at(&source, all(bytes.len())).expect("read");
             assert_eq!(&read[..], &bytes[..], "{name}");
 
@@ -825,7 +837,7 @@ mod tests {
             assert_eq!(&read[..], &bytes[..], "{name}, async");
         }
         let (store, path) = store_for(&server.url(names[0]), allow_http).expect("store");
-        let source = crate::ObjectStoreSource::open(store, path).expect("source");
+        let source = crate::ObjectStoreSource::open(&runtime, store, path).expect("source");
         let file = rhizoid_io::File::from_source(source).expect("file");
         assert_eq!(file.tree("events").expect("tree").len(), 1001);
     }

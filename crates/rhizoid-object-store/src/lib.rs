@@ -3,13 +3,14 @@
 //! [`object_store`] crate.
 //!
 //! ```
-//! use std::sync::{Arc, OnceLock};
+//! use std::sync::Arc;
 //! use object_store::local::LocalFileSystem;
-//! use rhizoid_object_store::ObjectStoreSource;
+//! use rhizoid_object_store::{ObjectStoreSource, Runtime};
 //! # let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rhizoid-io/tests/data");
 //!
+//! let rt = Runtime::start()?;   // two threads, until the last clone is dropped
 //! let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
-//! let source = ObjectStoreSource::open(store, "uproot_trees.root")?;   // coalesced and cached
+//! let source = ObjectStoreSource::open(&rt, store, "uproot_trees.root")?;   // coalesced and cached
 //! let file = rhizoid_io::File::from_source(source)?;
 //! assert_eq!(file.tree("events")?.len(), 1001);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -52,22 +53,23 @@
 //! - Every request carries the `ETag` seen at open (`If-Match`), so a file
 //!   replaced while it is read is an error, not a mix of two versions.
 //! - Every response's length is checked against the request.
-//! - `ReadAt` (sync) runs the requests on one runtime shared by every
-//!   source in the process (two threads, started on first use); from
-//!   inside an async runtime, use the [`AsyncReadAt`] implementation and
-//!   the `_async` constructors instead (the sync methods return an error
-//!   there rather than block it).
-//! - A store pools its connections on the runtime that opened them. Use
-//!   one store for sync sources and another for async ones: a connection
-//!   pooled by a runtime that is not running stalls the request that picks
-//!   it up.
+//! - The sync constructors and `ReadAt` run the requests on the
+//!   [`Runtime`] they are given, which the caller starts with
+//!   [`Runtime::start`]: two threads, until its last clone is dropped.
+//!   From inside an async runtime, use the [`AsyncReadAt`] implementation
+//!   and the `_async` constructors instead, which take no runtime (the
+//!   sync methods return an error there rather than block it).
+//! - A store pools its connections on the runtime that opened them. Give
+//!   every sync source and sink of a store the same [`Runtime`], and use
+//!   another store for async sources: a connection pooled by a runtime
+//!   that is not running stalls the request that picks it up.
 //!
 //! Versioned with `object_store`: this release uses `object_store` 0.14.
 
 use std::future::Future;
 use std::io;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
@@ -95,6 +97,90 @@ pub use builders::WithRhizoid;
 /// Requests in flight for one `read_ranges` call.
 const MAX_PARALLEL: usize = 10;
 
+/// The runtime of the sync API: two worker threads (named
+/// `rhizoid-object-store`) that run the requests of the sync constructors,
+/// of [`ReadAt`] and of [`ObjectStoreSink`]'s upload, and keep driving the
+/// connections a store pools between calls.
+///
+/// Nothing starts it but [`Runtime::start`]. Its threads run until the
+/// last clone is dropped. A clone is cheap (a reference count), and each
+/// sync source and sink keeps one. Start one and share it across all sync
+/// sources and sinks: a store pools its connections on the runtime that
+/// opened them, and a connection pooled by a runtime that is no longer
+/// running stalls the request that picks it up.
+///
+/// Dropping the last clone stops the threads, and waits for them, out of
+/// an async runtime. Inside one, where waiting would block it, it tells
+/// them to stop and returns at once (tokio's `shutdown_background`).
+#[derive(Clone)]
+pub struct Runtime {
+    inner: Arc<OwnedRuntime>,
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime").finish_non_exhaustive()
+    }
+}
+
+/// The tokio runtime, held so that its `Drop` cannot panic: tokio's
+/// panics when dropped inside an async runtime.
+struct OwnedRuntime(Option<tokio::runtime::Runtime>);
+
+impl Drop for OwnedRuntime {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            rt.shutdown_background();
+        }
+    }
+}
+
+impl Runtime {
+    /// Starts a runtime of two threads, for the sync API.
+    ///
+    /// # Errors
+    ///
+    /// If the operating system cannot start its threads.
+    pub fn start() -> io::Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("rhizoid-object-store")
+            .enable_all()
+            .build()
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("the threads of rhizoid-object-store's runtime could not start: {e}"),
+                )
+            })?;
+        Ok(Self {
+            inner: Arc::new(OwnedRuntime(Some(rt))),
+        })
+    }
+
+    /// Runs `f` to completion, unless called from inside an async
+    /// runtime, where blocking would stall (or panic) it.
+    fn block_on<F: Future>(&self, f: F) -> io::Result<F::Output> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a synchronous call of rhizoid-object-store was made from inside an async \
+                 runtime, which it would block; use the `_async` constructors and the \
+                 AsyncReadAt implementation there",
+            ));
+        }
+        match &self.inner.0 {
+            Some(rt) => Ok(rt.block_on(f)),
+            // Taken only by `Drop`, after which no clone is left.
+            None => Err(io::Error::other(
+                "rhizoid-object-store's runtime was shut down",
+            )),
+        }
+    }
+}
+
 /// A file in an object store, readable by `rhizoid-io`.
 #[derive(Debug)]
 pub struct ObjectStoreSource {
@@ -102,6 +188,8 @@ pub struct ObjectStoreSource {
     path: Path,
     len: u64,
     e_tag: Option<String>,
+    /// The runtime of [`ReadAt`]: none for a source opened from async code.
+    runtime: Option<Runtime>,
 }
 
 fn store_error(e: &object_store::Error) -> io::Error {
@@ -121,20 +209,28 @@ fn store_error(e: &object_store::Error) -> io::Error {
 }
 
 impl ObjectStoreSource {
-    /// The object at `path` in `store`.
+    /// The object at `path` in `store`, read on `runtime` (its metadata
+    /// now, its bytes by [`ReadAt`]).
     ///
     /// # Errors
     ///
-    /// If the shared runtime cannot start, or the object's metadata cannot
-    /// be read (`NotFound` if it does not exist).
-    pub fn new(store: Arc<dyn ObjectStore>, path: impl Into<Path>) -> io::Result<Self> {
+    /// `Unsupported` if called from inside an async runtime; if the
+    /// object's metadata cannot be read (`NotFound` if it does not exist).
+    pub fn new(
+        runtime: &Runtime,
+        store: Arc<dyn ObjectStore>,
+        path: impl Into<Path>,
+    ) -> io::Result<Self> {
         let path = path.into();
-        let meta = block_on(store.head(&path))?.map_err(|e| store_error(&e))?;
-        Ok(Self::with_meta(store, path, meta))
+        let meta = runtime
+            .block_on(store.head(&path))?
+            .map_err(|e| store_error(&e))?;
+        Ok(Self::with_meta(store, path, meta, Some(runtime.clone())))
     }
 
     /// The object at `path` in `store`, from async code (for
-    /// [`AsyncReadAt`], `rhizoid_io::File::open_async`).
+    /// [`AsyncReadAt`], `rhizoid_io::File::open_async`). Its [`ReadAt`]
+    /// is an error: it has no [`Runtime`].
     ///
     /// # Errors
     ///
@@ -143,7 +239,7 @@ impl ObjectStoreSource {
     pub async fn new_async(store: Arc<dyn ObjectStore>, path: impl Into<Path>) -> io::Result<Self> {
         let path = path.into();
         let meta = store.head(&path).await.map_err(|e| store_error(&e))?;
-        Ok(Self::with_meta(store, path, meta))
+        Ok(Self::with_meta(store, path, meta, None))
     }
 
     /// [`new_async`](Self::new_async), with bounded coalescing.
@@ -158,12 +254,18 @@ impl ObjectStoreSource {
         Ok(Coalesce::new(Self::new_async(store, path).await?))
     }
 
-    fn with_meta(store: Arc<dyn ObjectStore>, path: Path, meta: object_store::ObjectMeta) -> Self {
+    fn with_meta(
+        store: Arc<dyn ObjectStore>,
+        path: Path,
+        meta: object_store::ObjectMeta,
+        runtime: Option<Runtime>,
+    ) -> Self {
         Self {
             store,
             path,
             len: meta.size,
             e_tag: meta.e_tag,
+            runtime,
         }
     }
 
@@ -174,10 +276,13 @@ impl ObjectStoreSource {
     ///
     /// As [`new`](Self::new).
     pub fn open(
+        runtime: &Runtime,
         store: Arc<dyn ObjectStore>,
         path: impl Into<Path>,
     ) -> io::Result<ReadCache<Coalesce<Self>>> {
-        Ok(ReadCache::new(Coalesce::new(Self::new(store, path)?)))
+        Ok(ReadCache::new(Coalesce::new(Self::new(
+            runtime, store, path,
+        )?)))
     }
 
     /// The object named by a URL (`s3://bucket/key`, `gs://…`, `az://…`,
@@ -194,9 +299,9 @@ impl ObjectStoreSource {
     /// cannot honour, such as `allow_invalid_certificates`, is named);
     /// `Unsupported` for a store whose feature (`aws`, `gcp`, `azure`,
     /// `http`) is off; then as [`new`](Self::new).
-    pub fn from_url(url: &str) -> io::Result<Self> {
+    pub fn from_url(runtime: &Runtime, url: &str) -> io::Result<Self> {
         let (store, path) = stores::store_for(url, stores::environment())?;
-        Self::new(store, path)
+        Self::new(runtime, store, path)
     }
 
     /// [`from_url`](Self::from_url), from async code.
@@ -212,6 +317,22 @@ impl ObjectStoreSource {
     /// The object's path in its store.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The runtime of the sync reads, or an error for a source opened from
+    /// async code.
+    fn runtime(&self) -> io::Result<&Runtime> {
+        self.runtime.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{}: the source was opened from async code (`new_async`, `open_async` or \
+                     `from_url_async`), and has no runtime for synchronous reads; open it \
+                     with `new`, `open` or `from_url`, or read it through AsyncReadAt",
+                    self.path
+                ),
+            )
+        })
     }
 
     fn get(&self, r: Range<u64>) -> impl Future<Output = io::Result<Bytes>> + Send + 'static {
@@ -278,14 +399,15 @@ impl ObjectStoreSource {
 /// use std::sync::Arc;
 /// use object_store::memory::InMemory;
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource};
+/// use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource, Runtime};
 ///
+/// let rt = Runtime::start()?;
 /// let store = Arc::new(InMemory::new());
-/// let file = ObjectStoreSink::create(store.clone(), "out/run.root")?;
+/// let file = ObjectStoreSink::create(&rt, store.clone(), "out/run.root")?;
 /// file.put("note", &Named::new("note", "written to a store"))?;
-/// file.finish()?; // uploaded here
+/// file.finish()?; // uploaded here, on `rt`
 ///
-/// let source = ObjectStoreSource::open(store, "out/run.root")?;
+/// let source = ObjectStoreSource::open(&rt, store, "out/run.root")?;
 /// let back: Named = rhizoid_io::File::from_source(source)?.get("note")?;
 /// assert_eq!(back.title(), "written to a store");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -294,6 +416,7 @@ impl ObjectStoreSource {
 /// The file takes its size in memory until it is finished. From inside an
 /// async runtime, finish it in `spawn_blocking`: the upload blocks.
 pub struct ObjectStoreSink {
+    runtime: Runtime,
     store: Arc<dyn ObjectStore>,
     path: Path,
     data: Vec<u8>,
@@ -310,9 +433,11 @@ impl std::fmt::Debug for ObjectStoreSink {
 
 impl ObjectStoreSink {
     /// A sink for the object at `path` of `store`, for
-    /// [`WriteOptions::to_sink`](rhizoid_io::WriteOptions::to_sink).
-    pub fn new(store: Arc<dyn ObjectStore>, path: impl Into<Path>) -> Self {
+    /// [`WriteOptions::to_sink`](rhizoid_io::WriteOptions::to_sink),
+    /// uploaded on `runtime`.
+    pub fn new(runtime: &Runtime, store: Arc<dyn ObjectStore>, path: impl Into<Path>) -> Self {
         Self {
+            runtime: runtime.clone(),
             store,
             path: path.into(),
             data: Vec::new(),
@@ -320,18 +445,20 @@ impl ObjectStoreSink {
     }
 
     /// Starts a file at `path` of `store`, with the default options: a
-    /// [`FileWriter`](rhizoid_io::FileWriter) whose `finish` uploads it.
+    /// [`FileWriter`](rhizoid_io::FileWriter) whose `finish` uploads it
+    /// on `runtime`.
     ///
     /// # Errors
     ///
     /// As [`FileWriter::to_sink`](rhizoid_io::FileWriter::to_sink).
     pub fn create(
+        runtime: &Runtime,
         store: Arc<dyn ObjectStore>,
         path: impl Into<Path>,
     ) -> rhizoid_io::Result<rhizoid_io::FileWriter> {
         let path = path.into();
         let name = path.filename().unwrap_or_default().to_owned();
-        rhizoid_io::FileWriter::to_sink(Box::new(Self::new(store, path)), name)
+        rhizoid_io::FileWriter::to_sink(Box::new(Self::new(runtime, store, path)), name)
     }
 }
 
@@ -347,37 +474,11 @@ impl rhizoid_source::WriteAt for ObjectStoreSink {
     /// Uploads the file as it is: the object is replaced whole.
     fn sync(&mut self) -> io::Result<()> {
         let payload = object_store::PutPayload::from(Bytes::copy_from_slice(&self.data));
-        block_on(self.store.put(&self.path, payload))?.map_err(|e| store_error(&e))?;
+        self.runtime
+            .block_on(self.store.put(&self.path, payload))?
+            .map_err(|e| store_error(&e))?;
         Ok(())
     }
-}
-
-/// The runtime of the sync methods: one per process, started on first use.
-/// Its worker threads keep driving the connections a store pools between
-/// calls; a runtime per source would leave another live source's pooled
-/// connections undriven, and requests on them would stall until timeout.
-static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-
-/// Runs `f` to completion on [`RUNTIME`], unless called from inside an
-/// async runtime, where blocking would stall (or panic) it.
-fn block_on<F: Future>(f: F) -> io::Result<F::Output> {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the synchronous source was called from inside an async runtime; use its AsyncReadAt implementation",
-        ));
-    }
-    let rt = if let Some(rt) = RUNTIME.get() {
-        rt
-    } else {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("rhizoid-object-store")
-            .enable_all()
-            .build()?;
-        RUNTIME.get_or_init(|| rt)
-    };
-    Ok(rt.block_on(f))
 }
 
 impl ReadAt for ObjectStoreSource {
@@ -386,11 +487,12 @@ impl ReadAt for ObjectStoreSource {
     }
 
     fn read_at(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
-        block_on(self.get(range.start.get()..range.end.get()))?
+        self.runtime()?
+            .block_on(self.get(range.start.get()..range.end.get()))?
     }
 
     fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> io::Result<Vec<Bytes>> {
-        block_on(self.get_many(ranges))?
+        self.runtime()?.block_on(self.get_many(ranges))?
     }
 }
 
