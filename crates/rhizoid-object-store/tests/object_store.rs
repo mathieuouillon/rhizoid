@@ -147,6 +147,7 @@ fn async_reads_match_sync_reads() {
         let s = AsyncObjectStoreSource::new(local_store, FIXTURES[0])
             .await
             .expect("source");
+        assert_eq!(s.path().as_ref(), FIXTURES[0]);
         drop(s);
     });
 }
@@ -224,6 +225,7 @@ fn the_sync_api_works_from_async_code() {
     // On a worker thread itself it blocks that thread, as std's I/O would,
     // but neither panics nor stalls.
     let source = ObjectStoreSource::new(&rt, store, "runs/out.root").expect("source");
+    assert_eq!(source.path().as_ref(), "runs/out.root");
     let head = outer
         .block_on(async move { source.read_at(FileOffset::new(0)..FileOffset::new(4)) })
         .expect("read");
