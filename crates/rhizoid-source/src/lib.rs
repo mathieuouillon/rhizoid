@@ -593,6 +593,38 @@ mod tests {
         FileOffset::new(n)
     }
 
+    /// A sink that says which call reached it, as its error.
+    struct Calls;
+
+    impl WriteAt for Calls {
+        fn write_all_at(&mut self, _: FileOffset, _: &[u8]) -> io::Result<()> {
+            Err(io::Error::other("write_all_at"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("flush"))
+        }
+        fn sync(&mut self) -> io::Result<()> {
+            Err(io::Error::other("sync"))
+        }
+        fn close(&mut self) -> io::Result<()> {
+            Err(io::Error::other("close"))
+        }
+        fn set_len(&mut self, _: u64) -> io::Result<()> {
+            Err(io::Error::other("set_len"))
+        }
+    }
+
+    #[test]
+    fn a_boxed_sink_passes_every_call_on() {
+        let mut sink: Box<dyn WriteAt> = Box::new(Calls);
+        let said = |r: io::Result<()>| r.expect_err("the sink's error").to_string();
+        assert_eq!(said(sink.write_all_at(off(0), b"x")), "write_all_at");
+        assert_eq!(said(sink.flush()), "flush");
+        assert_eq!(said(sink.sync()), "sync");
+        assert_eq!(said(sink.close()), "close");
+        assert_eq!(said(sink.set_len(1)), "set_len");
+    }
+
     #[test]
     fn vec_reads_exact_ranges_and_rejects_past_end() {
         let v = b"0123456789".to_vec();
