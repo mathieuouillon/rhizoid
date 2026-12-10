@@ -5,7 +5,8 @@
 # kept yet) took it on the nightly, which balance the jobs' shares
 # (crates/rhizoid-io/tests/support/shares.rs), and its URL. The seconds are
 # of run 48508085435; the PHYSLITE RNTuples' survey ran past 50 minutes
-# there, 3000 is a floor. The fields
+# there, 3000 is a floor, and their comparison with uproot took 5200 s in
+# six parts on run 48524255453 (4016 s whole the run before). The fields
 # of an RNTuple count as branches, a field and each of its sub-fields apart,
 # as a branch and its sub-branches do. "record N" is the file's record on
 # opendata.cern.ch, where to look when its storage path moves; "may move"
@@ -42,7 +43,7 @@
 0 0 14 125 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data15_hi/DAOD_HIONHPOD.51678087._000324.pool.root.1
 # ATLAS PHYSLITE as RNTuples (record atlas-160011): seven RNTuples, 32044
 # fields and sub-fields.
-0 0 3000 4016 root://eospublic.cern.ch//eos/opendata/atlas/rucio/mc20_13TeV/DAOD_PHYSLITE.45469881._000001.pool.root.1
+0 0 3000 5500 root://eospublic.cern.ch//eos/opendata/atlas/rucio/mc20_13TeV/DAOD_PHYSLITE.45469881._000001.pool.root.1
 # LHCb: an ntuple (no record found), and a DST (record 24509).
 0 0 5 14 root://eospublic.cern.ch//eos/opendata/lhcb/AntimatterMatters2017/data/B2HHH_MagnetUp.root
 0 0 6 142 root://eospublic.cern.ch//eos/opendata/lhcb/Collision12/EW/LHCb_2012_Beam4000GeV_VeloClosed_MagUp_RealData_Reco14_Stripping21_EW_DST/00041834/0000/00041834_00000008_1.ew.dst

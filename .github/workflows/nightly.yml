@@ -419,9 +419,11 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     runs-on: ubuntu-latest
     # A share's even part of the list's seconds when uproot reads every
-    # file, about 11.5 minutes (the longest 694 s), and half again with
-    # the installs; with its answers kept, much less.
-    timeout-minutes: 20
+    # file, about 13 minutes, and more for a part of the PHYSLITE
+    # RNTuples, whose fields differ in size (their six parts took 632 to
+    # more than 1190 s on run 48524255453): 25 minutes. With uproot's
+    # answers kept, much less.
+    timeout-minutes: 25
     name: survey-uproot ${{ matrix.shard }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v7
