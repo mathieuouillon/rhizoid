@@ -105,8 +105,8 @@ scoped threads for `HttpPool`'s parallel reads, and the runtime of two threads t
 `finish`, `close`, `commit`, `abort`. `Drop` releases what a value holds (memory, a
 lock, a connection, a remote file's handle) and writes none of the user's data. A
 writer dropped before `finish` writes nothing more; the file's `finish` then fails,
-naming it. The one exception, an update of a local file dropped uncommitted, is in
-[updates](updates.md#an-update-that-fails).
+naming it. An update dropped uncommitted is not undone: only `abort` undoes one (see
+[updates](updates.md#an-update-that-fails)).
 
 **ROOT's names stay in strings.** On-disk names (`"TH1D"`, `"fNbins"`) are data.
 Rust identifiers follow Rust.

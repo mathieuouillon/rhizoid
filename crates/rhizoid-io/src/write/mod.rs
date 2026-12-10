@@ -309,9 +309,8 @@ impl DirState {
 }
 
 /// A file being written, behind [`FileWriter`](super::FileWriter): its
-/// methods take `&mut self`, and the writer shares it. Dropping a new file
-/// performs no I/O; an update of a local file is undone by `UpdateState`'s
-/// `Drop`, as a last resort.
+/// methods take `&mut self`, and the writer shares it. Dropping it
+/// performs no I/O: an update is undone only by `abort`.
 pub(crate) struct WritableFile {
     sink: Box<dyn WriteAt>,
     /// The file it is, for the errors of the sink.

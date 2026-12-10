@@ -87,7 +87,8 @@ impl UpdateOptions {
     ///   server (`kXR_truncate`). If the connection is lost, it cannot: the
     ///   file keeps what was appended, past the end it refers to, and
     ///   reads as it was. A writer dropped without `finish` or `abort` is
-    ///   not undone either: nothing is sent from a `Drop` but the close.
+    ///   not undone either: nothing is sent from a `Drop`, which only ends
+    ///   the connection (the server closes the file with it).
     /// - That a write of 60 bytes happens whole, or not at all, is the
     ///   server's storage to promise: a disk does; storage that spreads a
     ///   file over several servers may not.
@@ -135,6 +136,12 @@ impl UpdateOptions {
     /// files, and for storage that does not write 512-byte sectors
     /// atomically (network and FUSE filesystems). It needs room for a copy.
     /// The default is `false`.
+    ///
+    /// The copy is `.NAME.rhizoid-update`, next to the file `NAME`. `finish`
+    /// renames it over the file, and [`abort`](super::FileWriter::abort)
+    /// removes it. An update dropped without either (or ended by a panic)
+    /// leaves it there, and the file as it was: remove it, or let the next
+    /// `copy_on_write` update of the file write over it.
     #[must_use]
     pub fn copy_on_write(mut self, yes: bool) -> Self {
         self.copy_on_write = yes;
@@ -185,9 +192,9 @@ pub(crate) struct UpdateState {
     /// For `copy_on_write`: the copy being updated and the original.
     pub(crate) rename: Option<(PathBuf, PathBuf)>,
     /// The size of the file updated in place, until its header is written:
-    /// an update abandoned before that gives back what it appended.
+    /// an abort before that gives back what it appended.
     undo: Option<u64>,
-    /// The locked original (released when the update ends).
+    /// The locked original, released when the update is dropped.
     lock: Option<LockGuard>,
 }
 
@@ -242,22 +249,6 @@ impl UpdateState {
             })
         } else {
             Ok(())
-        }
-    }
-}
-
-/// The last resort for a local update that ends without being committed
-/// or aborted (a panic, a `FileWriter` dropped): it is undone as
-/// [`abort`](UpdateState::abort) does, through the locked file, and an
-/// error doing so is lost. [`FileWriter::abort`](crate::FileWriter::abort)
-/// is the call that says. An update of a sink holds no file, and is left
-/// as it is: what it appended is past the end the file refers to.
-impl Drop for UpdateState {
-    fn drop(&mut self) {
-        if let Some((copy, _)) = self.rename.take() {
-            let _ = std::fs::remove_file(copy);
-        } else if let (Some(len), Some(lock)) = (self.undo.take(), self.lock.as_ref()) {
-            let _ = lock.0.set_len(len);
         }
     }
 }

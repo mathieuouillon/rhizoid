@@ -2688,16 +2688,18 @@ mod updating {
         }
     }
 
-    /// Dropped without `finish` or `abort`, an update sends nothing but
-    /// the close: what it appended stays, and the file reads as it was.
+    /// Dropped without `finish` or `abort`, an update sends nothing: it
+    /// ends the connection, with which the server closes the file. What it
+    /// appended stays, and the file reads as it was.
     #[test]
-    fn a_dropped_update_is_closed_not_undone() {
+    fn a_dropped_update_sends_nothing() {
         let server = server();
         let file = updating(&server);
         fill(&file).expect("fill");
         let closes = server.behaviour.closes.load(Ordering::Relaxed);
         drop(file);
-        assert_eq!(server.behaviour.closes.load(Ordering::Relaxed), closes + 1);
+        released(&server);
+        assert_eq!(server.behaviour.closes.load(Ordering::Relaxed), closes);
         assert_eq!(server.behaviour.truncates.load(Ordering::Relaxed), 0);
         let left = held(&server);
         assert!(left.len() > original().len());

@@ -54,9 +54,14 @@ assert!(File::open("f.root")?.get_dyn("b").is_err());
 Without the closure, a `FileWriter` from `FileWriter::update` is committed by
 `finish`, or undone by `abort`. `abort` returns an error if the update cannot
 be undone: the copy of a `copy_on_write` update cannot be removed, or the file
-cannot be given its size back. Call one of them. An update dropped without either
-is still undone when it is dropped, as a last resort, and an error doing so is
-lost: that is work out of sight, which `abort` makes explicit.
+cannot be given its size back. Call one of them: only `abort` undoes an update.
+An update dropped without either, or ended by a panic, does no I/O and is not
+undone. The file still reads as it was: updated in place, it keeps what the update
+appended past the end it refers to, which the next update writes over; with
+`copy_on_write`, the copy (`.f.root.rhizoid-update` for `f.root`) stays next to it,
+to be removed (the next `copy_on_write` update of the file writes over it too).
+`rhizoid_io::update` and `scope` call `abort` when the closure returns an error, not
+when it panics.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -225,7 +230,9 @@ options.update("f.root")?.scope(|f| f.put("b", &Named::new("b", "safe")))?;
 ```
 
 The copy is renamed over the original when it is complete, which is atomic on
-every filesystem. It needs room for a second copy while it runs.
+every filesystem. It needs room for a second copy while it runs. The copy of
+`f.root` is `.f.root.rhizoid-update`, in the same directory; `abort` removes it, and
+an update dropped without `finish` or `abort` leaves it there.
 
 ## Files on a server
 
@@ -263,7 +270,7 @@ differs from a local file:
 |---|---|---|
 | Others while it is updated | writers fail at once; readers read the old file (Unix) | the server lets nobody else open it: a reader is refused, and an update of a file being read is too |
 | `abort` | gives the file its size back | truncates it on the server; if the connection is lost, it cannot, and says so: the file reads as it was, with bytes past its end |
-| Dropped without `finish` or `abort` (call `abort` instead) | undone when dropped, as a last resort; an error is lost | closed, not undone: it reads as it was, with bytes past its end |
+| Dropped without `finish` or `abort` (call `abort` instead) | not undone: it reads as it was, with bytes past its end (or the copy left, for `copy_on_write`) | not undone, nothing sent: the connection ends, the server closes the file, and it reads as it was, with bytes past its end |
 | A 60-byte write happens whole | disks do | the server's storage must: a plain XRootD server on a disk does; storage that spreads a file over servers may not |
 | `copy_on_write` | yes | no (`Unsupported`): the server has no copy to make |
 

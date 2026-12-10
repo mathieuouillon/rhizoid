@@ -109,19 +109,19 @@
 //! # Writing ends with a call
 //!
 //! Work that can fail is a call that returns its error. A `Drop` only
-//! releases what a value holds (a lock, a connection), with the one last
-//! resort below. A file is completed by [`FileWriter::finish`] (or ended without it by
+//! releases what a value holds (a lock, a connection). A file is
+//! completed by [`FileWriter::finish`] (or ended without it by
 //! [`FileWriter::abort`]), a tree or an `RNTuple` by its writer's `finish`;
 //! [`create`] and [`update`] finish the file when their closure returns
 //! `Ok`, and abort it when it fails. A writer dropped before `finish`
 //! writes nothing more, and the file's `finish` then fails, naming it. A
 //! new file dropped or aborted is left "not closed", which [`File::open`]
 //! recovers, with a diagnostic (unless reading is strict). An update that
-//! is not committed leaves the file reading as it was. `abort` gives it
-//! back its size, and returns the error if it cannot; dropping a local
-//! update does the same as a last resort, the error lost, and dropping one
-//! through a sink or over XRootD leaves what it appended past the file's
-//! end.
+//! is not committed leaves the file reading as it was. Only `abort` undoes
+//! it: it gives the file back its size (or removes the copy of a
+//! `copy_on_write` update), and returns the error if it cannot. An update
+//! dropped, or ended by a panic, leaves what it appended past the file's
+//! end (or its copy, `.NAME.rhizoid-update`, next to the file).
 //!
 //! # Crate features
 //!

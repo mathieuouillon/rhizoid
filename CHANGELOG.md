@@ -62,6 +62,17 @@ All notable changes, per release.
   minutes, and its limit is 200. The nightly's fuzz jobs start from their
   own findings in `tests/data/fuzz` too.
 
+### Changed
+
+- An update dropped without `finish` or `abort`, or ended by a panic, is no
+  longer undone in `Drop`: only `FileWriter::abort` undoes an update. The
+  file still reads as it was; updated in place, it keeps what the update
+  appended past its end, and a `copy_on_write` update leaves its copy,
+  `.NAME.rhizoid-update`, next to the file. `update` and `scope` still call
+  `abort` when their closure returns an error.
+- An `XrootdSink` dropped unclosed sends nothing and waits for nothing: it
+  ends the connection, and the server closes the file with it.
+
 ### Fixed
 
 - An XRootD read that reconnects to another data server no longer stops

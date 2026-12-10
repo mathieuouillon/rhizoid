@@ -80,10 +80,11 @@ that sends whole files, such as `HttpSink` or an object store's) is refused when
 update opens, before anything is written: aborting would have replaced the file with
 what the update appended.
 
-A `FileWriter` of a local file dropped uncommitted (a panic, say) is undone in its
-`Drop`, as a last resort, where an error cannot be reported. One of a sink, or over
-XRootD, is not: nothing is written from a `Drop`, and the file reads as it was, with
-bytes past its end.
+A `FileWriter` dropped uncommitted (a panic, say) is not undone: nothing is written
+from a `Drop`, which only releases the lock, or ends the XRootD connection. The file
+reads as it was. Updated in place, it keeps the bytes past its end, which the next
+update writes over; a `copy_on_write` update leaves its copy, `.NAME.rhizoid-update`,
+next to the file, and the next one writes over it.
 
 ## What it relies on
 

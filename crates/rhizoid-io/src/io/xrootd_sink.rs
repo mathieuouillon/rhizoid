@@ -10,7 +10,7 @@ use rhizoid_source::{FileOffset, ReadAt, WriteAt};
 use super::xrootd::{
     Connection, Failure, Plan, XrootdOptions, call, check_ranges, opened, retrying, run_ops,
 };
-use super::xrootd_proto::{self as proto, FileHandle, MAX_CONTROL_BODY, Url};
+use super::xrootd_proto::{self as proto, FileHandle, Url};
 
 /// The most bytes in one `kXR_write`: enough to keep requests few, small
 /// enough that one never holds a connection for long.
@@ -23,9 +23,12 @@ const MAX_WRITE: usize = 8 << 20;
 ///
 /// A new file replaces one of the same path, and its directories are made.
 /// It is open on the server from the start, and is closed by the writer's
-/// `finish`, which reports an error closing it; a sink dropped otherwise
-/// closes it then: a file left unfinished stays on the server, not a file
-/// to read.
+/// `finish` (`kXR_close`, its answer waited for), which reports an error
+/// closing it. A sink dropped otherwise sends nothing and waits for
+/// nothing: it ends the connection, the server closes the file with it,
+/// and the file is left as the server leaves it. A new file left so is not
+/// a file to read; an update left so reads as it was (see
+/// [`UpdateOptions::update_xrootd`](crate::UpdateOptions::update_xrootd)).
 ///
 /// ```no_run
 /// use rhizoid_io::io::XrootdSink;
@@ -308,14 +311,11 @@ impl ReadAt for UpdateReader {
 
 impl Drop for XrootdSink {
     fn drop(&mut self) {
-        // A sink not closed by its writer (dropped unfinished): a server may
-        // make the file what it is only when it is closed, so the answer is
-        // waited for; there is no one to tell of an error.
+        // A sink not closed by its writer (dropped unfinished): only the
+        // connection is released. Nothing is sent, nor waited for: the
+        // server closes the file with the connection, and the file is left
+        // as the server leaves it.
         if let Some(conn) = self.conn.take() {
-            let fh = self.fh;
-            if let Ok(ticket) = conn.submit(MAX_CONTROL_BODY, |sid| proto::close(sid, fh)) {
-                let _ = ticket.wait(self.options.timeout);
-            }
             conn.shutdown();
         }
     }
