@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use rhizoid_io::File;
 use rhizoid_io::io::{
-    Coalesce, Counted, FileOffset, HttpOptions, HttpPool, HttpSource, ReadAt, ReadCache,
+    Coalesce, CoalesceOptions, Counted, FileOffset, HttpOptions, HttpPool, HttpPoolOptions,
+    HttpSource, ReadAt, ReadCache,
 };
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use support::server::Server;
 
 const FIXTURES: [&str; 3] = [
@@ -76,11 +77,11 @@ fn at(a: u64, b: u64) -> core::ops::Range<FileOffset> {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source).expect("open")
+    File::from_source(source, ReadOptions::new()).expect("open")
 }
 
 fn fast() -> HttpOptions {
-    HttpOptions::default().backoff(Duration::from_millis(1))
+    HttpOptions::new().backoff(Duration::from_millis(1))
 }
 
 fn server() -> Server {
@@ -95,10 +96,13 @@ fn server() -> Server {
 #[test]
 fn every_source_reads_like_a_local_file() {
     let server = server();
-    let pool = HttpPool::new().expect("pool");
+    let pool = HttpPool::new(HttpPoolOptions::new()).expect("pool");
     let mut refused = 0;
     for name in FIXTURES {
-        let local = fingerprint(&File::open(data(name)).expect("local"), u64::MAX);
+        let local = fingerprint(
+            &File::open(data(name), ReadOptions::new()).expect("local"),
+            u64::MAX,
+        );
         let bytes = std::fs::read(data(name)).expect("read");
         let url = server.url(name);
         let check = |label: &str, file: File| {
@@ -108,27 +112,40 @@ fn every_source_reads_like_a_local_file() {
                 "{name} through {label}"
             );
         };
-        check("Coalesce<Vec<u8>>", open(Coalesce::new(bytes.clone())));
+        check(
+            "Coalesce<Vec<u8>>",
+            open(Coalesce::new(bytes.clone(), CoalesceOptions::new())),
+        );
         check(
             "ReadCache<Coalesce<std::fs::File>>",
             open(ReadCache::new(Coalesce::new(
                 std::fs::File::open(data(name)).expect("file"),
+                CoalesceOptions::new(),
             ))),
         );
         check(
             "HttpSource",
-            open(HttpSource::with(&url, pool.clone(), fast()).expect("http")),
+            open(HttpSource::new(&url, pool.clone(), fast()).expect("http")),
         );
         check(
-            "HttpSource::open",
-            open(HttpSource::open(&url).expect("http")),
+            "ReadCache<Coalesce<HttpSource>>",
+            open(ReadCache::new(Coalesce::new(
+                HttpSource::new(
+                    &url,
+                    HttpPool::new(HttpPoolOptions::new()).expect("http"),
+                    HttpOptions::new(),
+                )
+                .expect("http"),
+                CoalesceOptions::new(),
+            ))),
         );
 
         server.behaviour.multipart.store(false, Ordering::Relaxed);
         check(
             "HttpSource, single ranges only",
             open(Coalesce::new(
-                HttpSource::with(&url, pool.clone(), fast()).expect("http"),
+                HttpSource::new(&url, pool.clone(), fast()).expect("http"),
+                CoalesceOptions::new(),
             )),
         );
         server.behaviour.multipart.store(true, Ordering::Relaxed);
@@ -141,7 +158,8 @@ fn every_source_reads_like_a_local_file() {
             check(
                 &format!("HttpSource, several ranges answered {status}"),
                 open(Coalesce::new(
-                    HttpSource::with(&url, pool.clone(), fast().retries(0)).expect("http"),
+                    HttpSource::new(&url, pool.clone(), fast().retries(0)).expect("http"),
+                    CoalesceOptions::new(),
                 )),
             );
             let n = b.multi_range_refused.load(Ordering::Relaxed);
@@ -153,7 +171,7 @@ fn every_source_reads_like_a_local_file() {
         server.behaviour.no_head.store(true, Ordering::Relaxed);
         check(
             "HttpSource, HEAD refused",
-            open(HttpSource::with(&url, pool.clone(), fast()).expect("http")),
+            open(HttpSource::new(&url, pool.clone(), fast()).expect("http")),
         );
         server.behaviour.no_head.store(false, Ordering::Relaxed);
     }
@@ -172,10 +190,13 @@ fn a_pool_takes_a_client_of_yours() {
         .build()
         .expect("client");
     let pool = HttpPool::with_client(client, 4);
-    let file = open(HttpSource::with(server.url(name), pool, fast()).expect("http"));
+    let file = open(HttpSource::new(server.url(name), pool, fast()).expect("http"));
     assert_eq!(
         fingerprint(&file, u64::MAX),
-        fingerprint(&File::open(data(name)).expect("local"), u64::MAX)
+        fingerprint(
+            &File::open(data(name), ReadOptions::new()).expect("local"),
+            u64::MAX
+        )
     );
 }
 
@@ -184,21 +205,21 @@ fn faults_are_retried_or_reported() {
     let server = server();
     let url = server.url("uproot_hists.root");
     let b = &server.behaviour;
-    let pool = HttpPool::new().expect("pool");
+    let pool = HttpPool::new(HttpPoolOptions::new()).expect("pool");
 
     // Two 503s, then success.
     b.fail_next.store(2, Ordering::Relaxed);
-    let file = open(HttpSource::with(&url, pool.clone(), fast()).expect("retried"));
+    let file = open(HttpSource::new(&url, pool.clone(), fast()).expect("retried"));
     assert!(file.check().expect("check").is_ok());
 
     // More failures than retries: an error naming the retries.
     b.fail_next.store(10, Ordering::Relaxed);
-    let e = HttpSource::with(&url, pool.clone(), fast().retries(2)).expect_err("gives up");
+    let e = HttpSource::new(&url, pool.clone(), fast().retries(2)).expect_err("gives up");
     assert!(e.to_string().contains("after 2 retries"), "{e}");
     b.fail_next.store(0, Ordering::Relaxed);
 
     // A truncated body is retried; a wrong Content-Range is refused.
-    let src = HttpSource::with(&url, pool.clone(), fast()).expect("open");
+    let src = HttpSource::new(&url, pool.clone(), fast()).expect("open");
     b.truncate_next.store(1, Ordering::Relaxed);
     assert_eq!(src.read_at(at(100, 200)).expect("retried").len(), 100);
     b.wrong_range_next.store(1, Ordering::Relaxed);
@@ -214,7 +235,7 @@ fn faults_are_retried_or_reported() {
     // A 501 to one range is not retried: what is not implemented stays so.
     let before = b.requests.load(Ordering::Relaxed);
     b.not_implemented_next.store(1, Ordering::Relaxed);
-    let e = HttpSource::with(&url, pool.clone(), fast().retries(3))
+    let e = HttpSource::new(&url, pool.clone(), fast().retries(3))
         .expect("open")
         .read_at(at(100, 200))
         .expect_err("501");
@@ -229,7 +250,7 @@ fn faults_are_retried_or_reported() {
     assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "{e}");
     b.ignore_ranges.store(false, Ordering::Relaxed);
 
-    let e = HttpSource::with(server.url("missing.root"), pool, fast()).expect_err("404");
+    let e = HttpSource::new(server.url("missing.root"), pool, fast()).expect_err("404");
     assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
 }
 
@@ -237,10 +258,16 @@ fn faults_are_retried_or_reported() {
 fn coalescing_stays_within_the_over_read_bound() {
     let server = server();
     let url = server.url("uproot_trees.root");
-    let inner =
-        Counted::new(HttpSource::with(&url, HttpPool::new().expect("pool"), fast()).expect("http"));
+    let inner = Counted::new(
+        HttpSource::new(
+            &url,
+            HttpPool::new(HttpPoolOptions::new()).expect("pool"),
+            fast(),
+        )
+        .expect("http"),
+    );
     let fetched = inner.stats_handle();
-    let outer = Counted::new(Coalesce::new(inner));
+    let outer = Counted::new(Coalesce::new(inner, CoalesceOptions::new()));
     let needed = outer.stats_handle();
     let file = open(outer);
     let tree = file.tree("events").expect("tree");
@@ -281,9 +308,17 @@ fn corpus_over_http() {
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
     let server = Server::start(files);
     for (name, path) in names.into_iter().zip(&paths) {
-        let local = fingerprint(&File::open(path).expect("local"), 50);
+        let local = fingerprint(&File::open(path, ReadOptions::new()).expect("local"), 50);
         let remote = fingerprint(
-            &open(HttpSource::open(server.url(&name)).expect("http")),
+            &open(ReadCache::new(Coalesce::new(
+                HttpSource::new(
+                    server.url(&name),
+                    HttpPool::new(HttpPoolOptions::new()).expect("http"),
+                    HttpOptions::new(),
+                )
+                .expect("http"),
+                CoalesceOptions::new(),
+            ))),
             50,
         );
         assert_eq!(remote, local, "{name}");
@@ -298,10 +333,10 @@ fn a_file_is_put_whole_when_it_is_finished() {
     use rhizoid_io::io::{HttpSink, MemorySink};
     use rhizoid_io::objects::Named;
 
-    let write = |file: &rhizoid_io::FileWriter| -> rhizoid_io::Result<()> {
+    let write = |file: &FileWriter| -> rhizoid_io::Result<()> {
         file.put("note", &Named::new("note", "sent whole"))?;
         let options = rhizoid_io::tree::TreeOptions::new().column_names(["run"]);
-        let mut tree = file.mkdir("data")?.tree_with::<(i32,)>("events", options)?;
+        let mut tree = file.mkdir("data")?.tree::<(i32,)>("events", options)?;
         tree.extend((0..5000).map(|i| (i,)).collect::<Vec<_>>())?;
         tree.finish()
     };
@@ -317,11 +352,13 @@ fn a_file_is_put_whole_when_it_is_finished() {
     };
 
     let url = server.url("out/new.root");
-    let sink = HttpSink::with(&url, HttpPool::new().expect("pool"), fast());
+    let sink = HttpSink::new(
+        &url,
+        HttpPool::new(HttpPoolOptions::new()).expect("pool"),
+        fast(),
+    );
     assert_eq!(sink.url(), url);
-    let file = WriteOptions::new()
-        .reproducible(true)
-        .to_sink(Box::new(sink), "new.root")
+    let file = FileWriter::create_in(sink, "new.root", WriteOptions::new().reproducible(true))
         .expect("writer");
     write(&file).expect("write");
     assert_eq!(b.puts.load(Ordering::Relaxed), 0, "nothing before the end");
@@ -331,10 +368,12 @@ fn a_file_is_put_whole_when_it_is_finished() {
     assert_eq!(b.puts.load(Ordering::Relaxed), 2);
 
     let local = MemorySink::new();
-    let file = WriteOptions::new()
-        .reproducible(true)
-        .to_sink(Box::new(local.clone()), "new.root")
-        .expect("writer");
+    let file = FileWriter::create_in(
+        local.clone(),
+        "new.root",
+        WriteOptions::new().reproducible(true),
+    )
+    .expect("writer");
     write(&file).expect("write");
     file.finish().expect("finish");
     let (remote, auth) = stored("/out/new.root");
@@ -344,10 +383,18 @@ fn a_file_is_put_whole_when_it_is_finished() {
     assert!(back.check().expect("check").is_ok());
     assert_eq!(back.tree("data/events").expect("tree").len(), 5000);
 
-    // `create` names the file after the URL's path, and a client of yours
+    // The file is named as `create_in` is told, and a client of yours
     // carries what the server asks of every request.
-    let file =
-        HttpSink::create(&format!("{}?version=2", server.url("runs/run7.root"))).expect("create");
+    let file = FileWriter::create_in(
+        Box::new(HttpSink::new(
+            format!("{}?version=2", server.url("runs/run7.root")),
+            HttpPool::new(HttpPoolOptions::new()).expect("create"),
+            HttpOptions::new(),
+        )),
+        "run7.root",
+        WriteOptions::new(),
+    )
+    .expect("create");
     assert_eq!(file.name(), "run7.root");
     file.finish().expect("finish");
     assert!(
@@ -367,12 +414,12 @@ fn a_file_is_put_whole_when_it_is_finished() {
         .default_headers(headers)
         .build()
         .expect("client");
-    let sink = HttpSink::with(
+    let sink = HttpSink::new(
         server.url("auth.root"),
         HttpPool::with_client(client, 2),
         fast(),
     );
-    let file = rhizoid_io::FileWriter::to_sink(Box::new(sink), "auth.root").expect("writer");
+    let file = FileWriter::create_in(sink, "auth.root", WriteOptions::new()).expect("writer");
     file.finish().expect("finish");
     assert_eq!(stored("/auth.root").1.as_deref(), Some("Bearer s3cret"));
 }
@@ -386,10 +433,10 @@ fn a_put_that_is_refused_is_an_error() {
 
     let server = server();
     let b = &server.behaviour;
-    let pool = || HttpPool::new().expect("pool");
+    let pool = || HttpPool::new(HttpPoolOptions::new()).expect("pool");
     let writer = |name: &str| {
-        let sink = HttpSink::with(server.url(name), pool(), fast().retries(2));
-        rhizoid_io::FileWriter::to_sink(Box::new(sink), "f.root").expect("writer")
+        let sink = HttpSink::new(server.url(name), pool(), fast().retries(2));
+        FileWriter::create_in(sink, "f.root", WriteOptions::new()).expect("writer")
     };
 
     let err = writer("readonly/f.root").finish().expect_err("forbidden");
@@ -423,13 +470,14 @@ fn other_schemes_open_or_say_what_to_use() {
     // `file:///C:/…` on Windows, `file:///…` elsewhere.
     let slashed = path.display().to_string().replace('\\', "/");
     let url = format!("file:///{}", slashed.trim_start_matches('/'));
-    let local = File::open_url(&url).expect("file://");
+    let local = File::open_url(&url, ReadOptions::new()).expect("file://");
     assert!(local.get_dyn("a").is_ok());
-    let host = File::open_url("file://elsewhere.example.org/run.root").expect_err("a host");
+    let host = File::open_url("file://elsewhere.example.org/run.root", ReadOptions::new())
+        .expect_err("a host");
     assert_eq!(host.kind(), rhizoid_io::ErrorKind::Unsupported);
     // A drive letter is a path, not a host: `C:/…`, as on Windows.
     for url in ["file://C:/no/run.root", "file:///C:/no/run.root"] {
-        let e = File::open_url(url).expect_err("no such file");
+        let e = File::open_url(url, ReadOptions::new()).expect_err("no such file");
         let said = e.to_string();
         assert!(
             said.starts_with("cannot open `C:/no/run.root`: "),
@@ -442,7 +490,7 @@ fn other_schemes_open_or_say_what_to_use() {
     )]);
     let http = server.url("refs.root");
     let dav = http.replacen("http://", "dav://", 1);
-    let remote = File::open_url(&dav).expect("dav://");
+    let remote = File::open_url(&dav, ReadOptions::new()).expect("dav://");
     assert!(remote.get_dyn("a").is_ok());
     for (url, says) in [
         ("gs://bucket/run.root", "rhizoid-object-store"),
@@ -450,7 +498,7 @@ fn other_schemes_open_or_say_what_to_use() {
         ("rootd://host.example.org/run.root", "root://"),
         ("gopher://host.example.org/run.root", "not a URL"),
     ] {
-        let e = File::open_url(url).expect_err(url);
+        let e = File::open_url(url, ReadOptions::new()).expect_err(url);
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{url}");
         assert!(e.to_string().contains(says), "{url}: {e}");
     }

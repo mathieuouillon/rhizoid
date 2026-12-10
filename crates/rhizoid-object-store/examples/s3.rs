@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use object_store::ClientConfigKey;
 use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
+use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
 use rhizoid_object_store::{ObjectStoreSource, Runtime, WithRhizoid as _};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,7 +36,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     // The runtime the requests run on: two threads, until it is dropped.
     let rt = Runtime::start()?;
-    let file = rhizoid_io::File::from_source(ObjectStoreSource::open(&rt, Arc::new(store), key)?)?;
+    let file = rhizoid_io::File::from_source(
+        ReadCache::new(Coalesce::new(
+            ObjectStoreSource::new(&rt, Arc::new(store), key)?,
+            CoalesceOptions::new(),
+        )),
+        rhizoid_io::ReadOptions::new(),
+    )?;
     for key in file.keys() {
         println!("{};{}  {}", key.name(), key.cycle(), key.class_name());
     }

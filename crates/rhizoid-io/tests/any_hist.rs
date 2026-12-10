@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Hist1, Hist2, Hist3, Histogram, Named};
-use rhizoid_io::{DynObject, ErrorKind, File};
+use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, ReadOptions, WriteOptions};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,7 +25,7 @@ fn any_histogram_is_read_and_written_back() {
     let path = dir.join("h.root");
     let mut seen = std::collections::BTreeSet::new();
     for name in ["root_hists.root", "uproot_hists.root"] {
-        let file = File::open(fixture(name)).expect("open");
+        let file = File::open(fixture(name), ReadOptions::new()).expect("open");
         for key in file.keys() {
             let read = file.get::<Box<dyn Histogram>>(key.name());
             if !CLASSES.contains(&key.class_name()) {
@@ -41,8 +41,10 @@ fn any_histogram_is_read_and_written_back() {
             assert_eq!(h.name(), key.name());
             assert_eq!(h.axes().len(), h.dimension());
             seen.insert(h.class_name().to_owned());
-            rhizoid_io::create(&path, |f| f.put("h", &*h)).expect("write");
-            let back = File::open(&path).expect("open");
+            let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+            f.put("h", &*h).expect("write");
+            f.finish().expect("write");
+            let back = File::open(&path, ReadOptions::new()).expect("open");
             let back: Box<dyn Histogram> = back.get("h").expect("back");
             assert_eq!(back.values_flow_f64(), h.values_flow_f64());
             assert_eq!(
@@ -68,7 +70,7 @@ fn cells<T: Histogram + rhizoid_io::FromDyn>(file: &File, key: &str) -> Option<V
 
 #[test]
 fn cells_read_as_wider_ones() {
-    let file = File::open(fixture("root_hists.root")).expect("open");
+    let file = File::open(fixture("root_hists.root"), ReadOptions::new()).expect("open");
     for key in file.keys() {
         let (name, class) = (key.name(), key.class_name());
         if !CLASSES.contains(&class) {
@@ -117,7 +119,7 @@ fn a_wider_histogram_is_written_as_its_own_class() {
     let dir = std::env::temp_dir().join(format!("rhizoid-wider-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join("h.root");
-    let file = File::open(fixture("root_hists.root")).expect("open");
+    let file = File::open(fixture("root_hists.root"), ReadOptions::new()).expect("open");
     let find = |class: &str| {
         let mut keys = file.keys();
         let key = keys.find(|k| k.class_name() == class).expect(class);
@@ -126,12 +128,11 @@ fn a_wider_histogram_is_written_as_its_own_class() {
     let (one, two) = (find("TH1F"), find("TH2F"));
     let h1: Hist1<f64> = file.get(&one).expect("a TH1F");
     let h2: Hist2<f64> = file.get(&two).expect("a TH2F");
-    rhizoid_io::create(&path, |f| {
-        f.put("h1", &h1)?;
-        f.put("h2", &h2)
-    })
-    .expect("write");
-    let back = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("h1", &h1).expect("write");
+    f.put("h2", &h2).expect("write");
+    f.finish().expect("write");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
     for (name, from, class) in [("h1", &one, "TH1D"), ("h2", &two, "TH2D")] {
         let object = back.get_dyn(name).expect("back");
         assert_eq!(object.class(), class);

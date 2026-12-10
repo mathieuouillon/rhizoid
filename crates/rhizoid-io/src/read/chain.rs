@@ -15,7 +15,7 @@ use crate::columnar::{Column, ColumnType, ColumnTypes, FieldType};
 use crate::core::error::{Context, Error, Result, at_path};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow};
-use crate::file::File;
+use crate::file::{File, ReadOptions};
 use crate::ntuple::RNTuple;
 use crate::tree::Tree;
 
@@ -50,8 +50,7 @@ impl Part for RNTuple {
 /// in parallel keeps all of its files open.
 ///
 /// ```
-/// use rhizoid_io::Root;
-/// use rhizoid_io::Chain;
+/// use rhizoid_io::{Chain, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-chain-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 ///
@@ -61,14 +60,14 @@ impl Part for RNTuple {
 /// }
 ///
 /// for run in 1..3 {
-///     rhizoid_io::create(dir.join(format!("run{run}.root")), |f| {
-///         let mut t = f.tree::<Event>("Events")?;
-///         t.extend(&[Event { run }, Event { run }])?;
-///         t.finish()
-///     })?;
+///     let f = FileWriter::create(dir.join(format!("run{run}.root")), WriteOptions::new())?;
+///     let mut t = f.tree::<Event>("Events", TreeOptions::new())?;
+///     t.extend(&[Event { run }, Event { run }])?;
+///     t.finish()?;
+///     f.finish()?;
 /// }
 ///
-/// let chain = Chain::glob(dir.join("run*.root"), "Events")?;
+/// let chain = Chain::glob(dir.join("run*.root"), "Events", ReadOptions::new())?;
 /// for event in chain.rows::<Event>()? {
 ///     assert!(event?.run > 0);
 /// }
@@ -168,14 +167,18 @@ impl<H: Part> ChainOf<H> {
     }
 
     /// The tree or `RNTuple` at `name` in each of the local files at
-    /// `paths`.
+    /// `paths`, each opened with `options`.
     ///
     /// # Errors
     ///
     /// Those of opening the first file, and as [`new`](Self::new). The
     /// others are opened when they are reached; the error of one that
     /// fails names it.
-    pub fn open<P: Into<PathBuf>>(paths: impl IntoIterator<Item = P>, name: &str) -> Result<Self> {
+    pub fn open<P: Into<PathBuf>>(
+        paths: impl IntoIterator<Item = P>,
+        name: &str,
+        options: ReadOptions,
+    ) -> Result<Self> {
         let paths: Vec<PathBuf> = paths.into_iter().map(Into::into).collect();
         let labels = paths.iter().map(|p| p.display().to_string()).collect();
         let name = name.to_owned();
@@ -185,7 +188,7 @@ impl<H: Part> ChainOf<H> {
                 let path = paths
                     .get(i)
                     .ok_or_else(|| Error::malformed("a part past the last"))?;
-                H::open_in(&File::open(path)?, &name)
+                H::open_in(&File::open(path, options.clone())?, &name)
             }),
         )
     }
@@ -198,7 +201,7 @@ impl<H: Part> ChainOf<H> {
     ///
     /// `NotFound` if no file matches; `Io` for a directory that cannot be
     /// listed; as [`open`](Self::open).
-    pub fn glob(pattern: impl AsRef<Path>, name: &str) -> Result<Self> {
+    pub fn glob(pattern: impl AsRef<Path>, name: &str, options: ReadOptions) -> Result<Self> {
         let pattern = pattern.as_ref();
         let paths = matching(pattern)?;
         if paths.is_empty() {
@@ -207,7 +210,7 @@ impl<H: Part> ChainOf<H> {
                 pattern.display()
             )));
         }
-        Self::open(paths, name)
+        Self::open(paths, name, options)
     }
 
     /// How many trees or `RNTuple`s there are.

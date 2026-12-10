@@ -1,12 +1,13 @@
 error[E0382]: borrow of moved value: `w`
-  --> tests/ui/rntuple_writer_after_finish.rs:10:9
+  --> tests/ui/rntuple_writer_after_finish.rs:13:5
    |
- 8 |         let mut w = f.rntuple::<Event>("t")?;
-   |             ----- move occurs because `w` has type `RNTupleWriter<'_, Event>`, which does not implement the `Copy` trait
- 9 |         w.finish()?;
-   |           -------- `w` moved due to this method call
-10 |         w.fill(&Event { run: 1 })
-   |         ^ value borrowed here after move
+10 |     let mut w = f.rntuple::<Event>("t", rhizoid_io::ntuple::RNTupleOptions::new())?;
+   |         ----- move occurs because `w` has type `RNTupleWriter<'_, Event>`, which does not implement the `Copy` trait
+11 |     w.finish()?;
+   |       -------- `w` moved due to this method call
+12 |     // A finished writer is consumed: it fills no more.
+13 |     w.fill(&Event { run: 1 })
+   |     ^ value borrowed here after move
    |
 note: `rhizoid_io::ntuple::RNTupleWriter::<'a, R>::finish` takes ownership of the receiver `self`, which moves `w`
   --> src/ntuple/write.rs

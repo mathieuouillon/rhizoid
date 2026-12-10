@@ -45,6 +45,14 @@ pub struct ReadLimits {
 }
 
 impl ReadLimits {
+    /// The default limits: 1 GiB per object.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            max_object_bytes: 1 << 30,
+        }
+    }
+
     /// Tight limits for untrusted input (64 MiB per object).
     pub const fn untrusted() -> Self {
         Self {
@@ -68,9 +76,7 @@ pub(crate) const DEFAULT_READ_BUDGET: u64 = OBJECTS_PER_READ << 30;
 
 impl Default for ReadLimits {
     fn default() -> Self {
-        Self {
-            max_object_bytes: 1 << 30,
-        }
+        Self::new()
     }
 }
 
@@ -117,6 +123,15 @@ pub struct ReadOptions {
     xrootd: Option<crate::io::XrootdOptions>,
     #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
     dcap: Option<crate::io::DcapOptions>,
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    http: crate::io::HttpOptions,
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    http_pool: crate::io::HttpPoolOptions,
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
+    coalesce: crate::io::CoalesceOptions,
     other_files: OtherFiles,
 }
 
@@ -125,166 +140,6 @@ impl ReadOptions {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Opens a local file with these options, as [`File::open`] does with
-    /// the default ones.
-    ///
-    /// # Errors
-    ///
-    /// As [`File::open`].
-    pub fn open(self, path: impl AsRef<Path>) -> Result<File> {
-        let path = path.as_ref();
-        let f = std::fs::File::open(path).map_err(|e| {
-            // `FILE:path`, which names an object in a file.
-            let target = path.to_str().unwrap_or_default();
-            let (file, inside) = split_target(target);
-            if !inside.is_empty() && Path::new(file).is_file() {
-                return Error::not_found(format!(
-                    "no file `{target}`; `{inside}` in `{file}` is opened by the file, then by name"
-                ));
-            }
-            at_path("open", path, e)
-        })?;
-        let file =
-            File::from_arc(Arc::new(f), self).map_err(|e| e.with_context(Context::file(path)))?;
-        // Others are found next to it, from where it is now: a later
-        // change of the current directory changes nothing. A path that is
-        // no string is nowhere.
-        let here = std::path::absolute(path).map(|p| lexically_resolved(&p));
-        Ok(match here.as_deref().ok().and_then(Path::to_str) {
-            Some(here) => file.located(here),
-            None => file,
-        })
-    }
-
-    /// Opens any [`ReadAt`] source with these options, as
-    /// [`File::from_source`] does with the default ones.
-    ///
-    /// # Errors
-    ///
-    /// As [`File::open`].
-    pub fn open_source(self, source: impl ReadAt + 'static) -> Result<File> {
-        File::from_arc(Arc::new(source), self)
-    }
-
-    /// Opens a remote file with these options, as [`File::open_url`] does
-    /// with the default ones.
-    ///
-    /// # Errors
-    ///
-    /// As [`File::open_url`].
-    #[cfg(all(
-        any(feature = "http", feature = "xrootd", feature = "dcap"),
-        not(target_arch = "wasm32")
-    ))]
-    pub fn open_url(self, url: &str) -> Result<File> {
-        // A local path, as ROOT takes `file:`: `file:/p`, `file:///p`,
-        // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
-        // and `file://C:/p`.
-        if let Some(rest) = url.strip_prefix("file:") {
-            return self.open(crate::other_files::file_url_path(url, rest)?);
-        }
-        let scheme = url
-            .split_once("://")
-            .map(|(s, _)| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        match scheme.as_str() {
-            // WebDAV is HTTP: ROOT reads `dav[s]:` through Davix.
-            #[cfg(feature = "http")]
-            "dav" | "davs" => {
-                let rest = url.split_once("://").map_or(url, |(_, r)| r);
-                let http = if scheme == "davs" { "https" } else { "http" };
-                crate::io::HttpSource::open(format!("{http}://{rest}"))
-                    .map_err(Error::from)
-                    .and_then(|source| self.open_source(source))
-                    .map(|file| file.located(url))
-                    .context(Context::File(url.to_owned()))
-            }
-            #[cfg(feature = "http")]
-            "http" | "https" => crate::io::HttpSource::open(url)
-                .map_err(Error::from)
-                .and_then(|source| self.open_source(source))
-                .map(|file| file.located(url))
-                .context(Context::File(url.to_owned())),
-            #[cfg(feature = "xrootd")]
-            "root" | "xroot" | "roots" | "xroots" => match &self.xrootd {
-                Some(options) => crate::io::XrootdSource::with(url, options.clone())
-                    .map(|source| crate::io::ReadCache::new(crate::io::Coalesce::new(source))),
-                None => crate::io::XrootdSource::open(url),
-            }
-            .map_err(Error::from)
-            .and_then(|source| self.open_source(source))
-            .map(|file| file.located(url))
-            .context(Context::File(url.to_owned())),
-            #[cfg(feature = "dcap")]
-            "dcap" | "gsidcap" => match &self.dcap {
-                Some(options) => crate::io::DcapSource::with(url, options.clone())
-                    .map(|source| crate::io::ReadCache::new(crate::io::Coalesce::new(source))),
-                None => crate::io::DcapSource::open(url),
-            }
-            .map_err(Error::from)
-            .and_then(|source| self.open_source(source))
-            .map(|file| file.located(url))
-            .context(Context::File(url.to_owned())),
-            #[cfg(not(feature = "http"))]
-            "http" | "https" | "dav" | "davs" => Err(Error::unsupported(
-                "http(s):// and dav(s):// URLs need rhizoid-io's `http` feature",
-            )),
-            #[cfg(not(feature = "xrootd"))]
-            "root" | "xroot" | "roots" | "xroots" => Err(Error::unsupported(
-                "root:// URLs need rhizoid-io's `xrootd` feature",
-            )),
-            "s3" | "s3a" | "gs" | "az" | "adl" | "azure" | "abfs" | "abfss" => {
-                Err(Error::unsupported(format!(
-                    "{url:?}: object stores are read by the `rhizoid-object-store` crate \
-                     (`Runtime::start`, `ObjectStoreSource::from_url`, then `File::from_source`)"
-                )))
-            }
-            #[cfg(not(feature = "dcap"))]
-            "dcap" | "gsidcap" => Err(Error::unsupported(format!(
-                "{scheme}:// URLs need rhizoid-io's `{}` feature",
-                if scheme == "gsidcap" {
-                    "dcap-gsi"
-                } else {
-                    "dcap"
-                }
-            ))),
-            // libdcap's other tunnels: a prefix to `dcap` names a library
-            // that authenticates or encrypts the door's line.
-            "krbdcap" => Err(Error::unsupported(format!(
-                "{url:?}: dcap with Kerberos authentication is not read: it needs Kerberos \
-                 (GSSAPI), which has no maintained pure-Rust client; read the file over \
-                 gsidcap://, dcap:// if the door takes it without authentication, or \
-                 root:// or https://"
-            ))),
-            "ssldcap" => Err(Error::unsupported(format!(
-                "{url:?}: dcap over TLS with a password (libdcap's ssl tunnel) is not read: \
-                 dCache has no door for it (its dcap doors are plain, password, Kerberos and \
-                 GSI); read the file over gsidcap://, dcap:// if the door takes it without \
-                 authentication, or root:// or https://"
-            ))),
-            "telnetdcap" => Err(Error::unsupported(format!(
-                "{url:?}: dcap with a password (libdcap's telnet tunnel) is not read; read the \
-                 file over gsidcap://, dcap:// if the door takes it without authentication, or \
-                 root:// or https://"
-            ))),
-            "dcaps" => Err(Error::unsupported(format!(
-                "{url:?}: dCache's client has no dcaps://; read the file over gsidcap://, \
-                 dcap://, root:// or https://"
-            ))),
-            "dcache" => Err(Error::unsupported(format!(
-                "{url:?}: dcache: names a file of a mounted dCache namespace, whose door \
-                 libdcap finds there; name the door instead: dcap://host:22125/pnfs/…"
-            ))),
-            "rootd" | "rootk" | "rootug" | "rootup" => Err(Error::unsupported(format!(
-                "{url:?}: ROOT's own file daemon, which ROOT no longer has; \
-                 open the file over root:// (XRootD)"
-            ))),
-            _ => Err(Error::unsupported(format!(
-                "not a URL rhizoid can open (file, http, https, dav, davs, root, roots, dcap, gsidcap): {url:?}"
-            ))),
-        }
     }
 
     /// Sets the strictness. The default is [`Strictness::Lenient`].
@@ -338,6 +193,43 @@ impl ReadOptions {
         self
     }
 
+    /// How `http://`, `https://`, `dav://` and `davs://` URLs are read
+    /// (feature `http`): retries and how requests are split. The other
+    /// files a tree names are read with them too. The default is
+    /// [`HttpOptions::new`](crate::io::HttpOptions::new).
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn http(mut self, options: crate::io::HttpOptions) -> Self {
+        self.http = options;
+        self
+    }
+
+    /// The pool each HTTP file is read through (feature `http`): its cap
+    /// on requests in flight and its timeout. The other files a tree names
+    /// are read with it too. The default is
+    /// [`HttpPoolOptions::new`](crate::io::HttpPoolOptions::new). For a
+    /// client of yours (what every request must carry, a proxy), make the
+    /// source yourself and open it with [`File::from_source`].
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn http_pool(mut self, options: crate::io::HttpPoolOptions) -> Self {
+        self.http_pool = options;
+        self
+    }
+
+    /// How the reads of a remote file are merged: the largest gap merged
+    /// over and the most a merged request may over-read. The default is
+    /// [`CoalesceOptions::new`](crate::io::CoalesceOptions::new).
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
+    #[must_use]
+    pub fn coalesce(mut self, options: crate::io::CoalesceOptions) -> Self {
+        self.coalesce = options;
+        self
+    }
+
     /// Reads the other files a tree names (of its baskets, or of its
     /// friends) by an absolute path, a URL or a name with `..`, when that
     /// file is in one of the places `places` allows; the default allows
@@ -348,6 +240,31 @@ impl ReadOptions {
         self.other_files = places;
         self
     }
+}
+
+/// A remote source as remote files are best read: coalesced reads and a
+/// cache of the head and recent metadata reads.
+#[cfg(all(
+    any(feature = "http", feature = "xrootd", feature = "dcap"),
+    not(target_arch = "wasm32")
+))]
+fn remote<S: ReadAt>(
+    source: S,
+    options: &ReadOptions,
+) -> crate::io::ReadCache<crate::io::Coalesce<S>> {
+    crate::io::ReadCache::new(crate::io::Coalesce::new(source, options.coalesce))
+}
+
+/// A file served over HTTP(S), with a pool of its own, read as [`remote`]
+/// says.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn remote_http(
+    url: String,
+    options: &ReadOptions,
+) -> Result<crate::io::ReadCache<crate::io::Coalesce<crate::io::HttpSource>>> {
+    let pool = crate::io::HttpPool::new(options.http_pool)?;
+    let source = crate::io::HttpSource::new(url, pool, options.http)?;
+    Ok(remote(source, options))
 }
 
 /// How many times the object limit one read may decode to, and how many
@@ -472,36 +389,59 @@ impl fmt::Debug for File {
 }
 
 impl File {
-    /// Opens a local file, with the default options; see
-    /// [`ReadOptions::open`] for others.
+    /// Opens a local file, with `options` ([`ReadOptions::new`] for the
+    /// default ones).
     ///
     /// # Errors
     ///
     /// I/O errors, `NotRootFile`, or `Malformed` if the header or root
     /// directory cannot be decoded. Unclosed or truncated files are recovered
     /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        ReadOptions::new().open(path)
+    pub fn open(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self> {
+        let path = path.as_ref();
+        let f = std::fs::File::open(path).map_err(|e| {
+            // `FILE:path`, which names an object in a file.
+            let target = path.to_str().unwrap_or_default();
+            let (file, inside) = split_target(target);
+            if !inside.is_empty() && Path::new(file).is_file() {
+                return Error::not_found(format!(
+                    "no file `{target}`; `{inside}` in `{file}` is opened by the file, then by name"
+                ));
+            }
+            at_path("open", path, e)
+        })?;
+        let file = Self::from_arc(Arc::new(f), options)
+            .map_err(|e| e.with_context(Context::file(path)))?;
+        // Others are found next to it, from where it is now: a later
+        // change of the current directory changes nothing. A path that is
+        // no string is nowhere.
+        let here = std::path::absolute(path).map(|p| lexically_resolved(&p));
+        Ok(match here.as_deref().ok().and_then(Path::to_str) {
+            Some(here) => file.located(here),
+            None => file,
+        })
     }
 
-    /// Opens a remote file, with coalesced reads and a metadata cache, and
-    /// the default options (see [`ReadOptions::open_url`] for others):
+    /// Opens a remote file, with `options`. Its reads are coalesced
+    /// ([`Coalesce`](crate::io::Coalesce)) and its metadata cached
+    /// ([`ReadCache`](crate::io::ReadCache)), as remote files are best
+    /// read:
     ///
     /// - `file:` URLs (`file:///p`, `file://localhost/p`, `file:/p`), as
     ///   the local paths they name ([`File::open`]);
     /// - `http://` and `https://`, and `WebDAV`'s `dav://` and `davs://` as
     ///   those (feature `http`):
-    ///   [`HttpSource::open`](crate::io::HttpSource::open);
+    ///   [`HttpSource`](crate::io::HttpSource), with a pool of its own;
     /// - `root://` and `xroot://`, as `root://host[:port]//path` (feature
     ///   `xrootd`), and `roots://` and `xroots://` (feature `xrootd-tls`):
-    ///   [`XrootdSource::open`](crate::io::XrootdSource::open), without
-    ///   credentials: give those with [`ReadOptions::xrootd`] and
-    ///   `XrootdOptions::from_env`;
+    ///   [`XrootdSource`](crate::io::XrootdSource), with the options of
+    ///   [`ReadOptions::xrootd`]; the default ones have no credentials:
+    ///   give those with `XrootdOptions::from_env`;
     /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`), and
     ///   `gsidcap://` (feature `dcap-gsi`):
-    ///   [`DcapSource::open`](crate::io::DcapSource::open). `gsidcap://`
-    ///   needs a proxy, which the default options do not have: open it
-    ///   with [`ReadOptions::dcap`] and `DcapOptions::from_env`.
+    ///   [`DcapSource`](crate::io::DcapSource), with the options of
+    ///   [`ReadOptions::dcap`]. `gsidcap://` needs a proxy, which the
+    ///   default options do not have: give it with `DcapOptions::from_env`.
     ///
     /// # Errors
     ///
@@ -515,19 +455,119 @@ impl File {
         any(feature = "http", feature = "xrootd", feature = "dcap"),
         not(target_arch = "wasm32")
     ))]
-    pub fn open_url(url: &str) -> Result<Self> {
-        ReadOptions::new().open_url(url)
+    pub fn open_url(url: &str, options: ReadOptions) -> Result<Self> {
+        // A local path, as ROOT takes `file:`: `file:/p`, `file:///p`,
+        // `file://localhost/p`, percent-encoded; on Windows, `file:///C:/p`
+        // and `file://C:/p`.
+        if let Some(rest) = url.strip_prefix("file:") {
+            return Self::open(crate::other_files::file_url_path(url, rest)?, options);
+        }
+        let scheme = url
+            .split_once("://")
+            .map(|(s, _)| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match scheme.as_str() {
+            // WebDAV is HTTP: ROOT reads `dav[s]:` through Davix.
+            #[cfg(feature = "http")]
+            "dav" | "davs" => {
+                let rest = url.split_once("://").map_or(url, |(_, r)| r);
+                let http = if scheme == "davs" { "https" } else { "http" };
+                remote_http(format!("{http}://{rest}"), &options)
+                    .and_then(|source| Self::from_source(source, options))
+                    .map(|file| file.located(url))
+                    .context(Context::File(url.to_owned()))
+            }
+            #[cfg(feature = "http")]
+            "http" | "https" => remote_http(url.to_owned(), &options)
+                .and_then(|source| Self::from_source(source, options))
+                .map(|file| file.located(url))
+                .context(Context::File(url.to_owned())),
+            #[cfg(feature = "xrootd")]
+            "root" | "xroot" | "roots" | "xroots" => {
+                crate::io::XrootdSource::new(url, options.xrootd.clone().unwrap_or_default())
+                    .map(|source| remote(source, &options))
+                    .map_err(Error::from)
+            }
+            .and_then(|source| Self::from_source(source, options))
+            .map(|file| file.located(url))
+            .context(Context::File(url.to_owned())),
+            #[cfg(feature = "dcap")]
+            "dcap" | "gsidcap" => {
+                crate::io::DcapSource::new(url, options.dcap.clone().unwrap_or_default())
+                    .map(|source| remote(source, &options))
+                    .map_err(Error::from)
+            }
+            .and_then(|source| Self::from_source(source, options))
+            .map(|file| file.located(url))
+            .context(Context::File(url.to_owned())),
+            #[cfg(not(feature = "http"))]
+            "http" | "https" | "dav" | "davs" => Err(Error::unsupported(
+                "http(s):// and dav(s):// URLs need rhizoid-io's `http` feature",
+            )),
+            #[cfg(not(feature = "xrootd"))]
+            "root" | "xroot" | "roots" | "xroots" => Err(Error::unsupported(
+                "root:// URLs need rhizoid-io's `xrootd` feature",
+            )),
+            "s3" | "s3a" | "gs" | "az" | "adl" | "azure" | "abfs" | "abfss" => {
+                Err(Error::unsupported(format!(
+                    "{url:?}: object stores are read by the `rhizoid-object-store` crate \
+                     (`Runtime::start`, `ObjectStoreSource::from_url`, then `File::from_source`)"
+                )))
+            }
+            #[cfg(not(feature = "dcap"))]
+            "dcap" | "gsidcap" => Err(Error::unsupported(format!(
+                "{scheme}:// URLs need rhizoid-io's `{}` feature",
+                if scheme == "gsidcap" {
+                    "dcap-gsi"
+                } else {
+                    "dcap"
+                }
+            ))),
+            // libdcap's other tunnels: a prefix to `dcap` names a library
+            // that authenticates or encrypts the door's line.
+            "krbdcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap with Kerberos authentication is not read: it needs Kerberos \
+                 (GSSAPI), which has no maintained pure-Rust client; read the file over \
+                 gsidcap://, dcap:// if the door takes it without authentication, or \
+                 root:// or https://"
+            ))),
+            "ssldcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap over TLS with a password (libdcap's ssl tunnel) is not read: \
+                 dCache has no door for it (its dcap doors are plain, password, Kerberos and \
+                 GSI); read the file over gsidcap://, dcap:// if the door takes it without \
+                 authentication, or root:// or https://"
+            ))),
+            "telnetdcap" => Err(Error::unsupported(format!(
+                "{url:?}: dcap with a password (libdcap's telnet tunnel) is not read; read the \
+                 file over gsidcap://, dcap:// if the door takes it without authentication, or \
+                 root:// or https://"
+            ))),
+            "dcaps" => Err(Error::unsupported(format!(
+                "{url:?}: dCache's client has no dcaps://; read the file over gsidcap://, \
+                 dcap://, root:// or https://"
+            ))),
+            "dcache" => Err(Error::unsupported(format!(
+                "{url:?}: dcache: names a file of a mounted dCache namespace, whose door \
+                 libdcap finds there; name the door instead: dcap://host:22125/pnfs/…"
+            ))),
+            "rootd" | "rootk" | "rootug" | "rootup" => Err(Error::unsupported(format!(
+                "{url:?}: ROOT's own file daemon, which ROOT no longer has; \
+                 open the file over root:// (XRootD)"
+            ))),
+            _ => Err(Error::unsupported(format!(
+                "not a URL rhizoid can open (file, http, https, dav, davs, root, roots, dcap, gsidcap): {url:?}"
+            ))),
+        }
     }
 
     /// Opens any [`ReadAt`] source (bytes in memory, a file, a source of
-    /// yours), with the default options; see [`ReadOptions::open_source`]
-    /// for others.
+    /// yours), with `options`.
     ///
     /// # Errors
     ///
     /// As [`File::open`].
-    pub fn from_source(source: impl ReadAt + 'static) -> Result<Self> {
-        ReadOptions::new().open_source(source)
+    pub fn from_source(source: impl ReadAt + 'static, options: ReadOptions) -> Result<Self> {
+        Self::from_arc(Arc::new(source), options)
     }
 
     pub(crate) fn from_arc(source: Arc<dyn ReadAt>, options: ReadOptions) -> Result<Self> {
@@ -1279,7 +1319,9 @@ impl Directory {
     ///
     /// ```
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_dirs.root");
-    /// let file = rhizoid_io::File::open(path)?;
+    /// use rhizoid_io::{File, ReadOptions};
+    ///
+    /// let file = File::open(path, ReadOptions::new())?;
     /// for dir in file.root().walk() {
     ///     let dir = dir?;
     ///     for key in dir.keys().filter(|k| !k.is_directory()) {
@@ -1678,7 +1720,7 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
             any(feature = "http", feature = "xrootd", feature = "dcap"),
             not(target_arch = "wasm32")
         ))]
-        return options.open_url(location);
+        return File::open_url(location, options);
         #[cfg(not(all(
             any(feature = "http", feature = "xrootd", feature = "dcap"),
             not(target_arch = "wasm32")
@@ -1687,7 +1729,7 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
             "`{location}`: reading a URL needs rhizoid-io's `http`, `xrootd` or `dcap` feature"
         )));
     }
-    options.open(location)
+    File::open(location, options)
 }
 
 #[cfg(test)]
@@ -1723,7 +1765,7 @@ mod tests {
     #[test]
     fn diagnostics_say_when_they_are_full() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         assert!(!file.diagnostics_full());
         let some = |n: usize| {
             (0..n)

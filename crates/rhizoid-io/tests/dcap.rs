@@ -16,7 +16,7 @@
 
 mod support;
 
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 /// Schemes of dCache that are not read say why, and what to use.
 #[test]
@@ -62,7 +62,7 @@ fn other_dcap_schemes_say_what_to_use() {
         ),
     ];
     for (url, says) in cases {
-        let e = File::open_url(url).expect_err(url);
+        let e = File::open_url(url, ReadOptions::new()).expect_err(url);
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{url}");
         assert_eq!(e.to_string(), says, "{url}");
     }
@@ -73,7 +73,7 @@ fn other_dcap_schemes_say_what_to_use() {
 #[test]
 fn gsidcap_urls_name_their_feature() {
     let url = "gsidcap://door.example.org/pnfs/run.root";
-    let e = File::open_url(url).expect_err("no feature");
+    let e = File::open_url(url, ReadOptions::new()).expect_err("no feature");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
     let says = if cfg!(feature = "dcap") {
         format!("{url:?}: gsidcap:// needs rhizoid-io's `dcap-gsi` feature (in file `{url}`)")
@@ -87,7 +87,8 @@ fn gsidcap_urls_name_their_feature() {
 #[cfg(not(feature = "dcap"))]
 #[test]
 fn dcap_urls_name_their_feature() {
-    let e = File::open_url("dcap://door.example.org/pnfs/run.root").expect_err("no feature");
+    let e = File::open_url("dcap://door.example.org/pnfs/run.root", ReadOptions::new())
+        .expect_err("no feature");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
@@ -103,8 +104,8 @@ mod served {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use rhizoid_io::File;
     use rhizoid_io::io::{DcapOptions, DcapSource, FileOffset, ReadAt};
+    use rhizoid_io::{File, ReadOptions};
 
     use super::support::dcap_server::{Fault, Server};
 
@@ -131,7 +132,7 @@ mod served {
     }
 
     fn fast() -> DcapOptions {
-        DcapOptions::default()
+        DcapOptions::new()
             .backoff(Duration::from_millis(1))
             .timeout(Duration::from_secs(10))
     }
@@ -203,17 +204,17 @@ mod served {
     fn every_fixture_reads_like_a_local_file() {
         let server = server();
         for name in FIXTURES {
-            let local = fingerprint(&File::open(data(name)).expect("local"));
+            let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
             let url = server.url(name);
             assert_eq!(
-                fingerprint(&File::open_url(&url).expect("open_url")),
+                fingerprint(&File::open_url(&url, ReadOptions::new()).expect("open_url")),
                 local,
                 "{name} through File::open_url"
             );
-            let source = DcapSource::with(&url, fast()).expect("dcap");
+            let source = DcapSource::new(&url, fast()).expect("dcap");
             assert_eq!(source.url(), url);
             assert_eq!(
-                fingerprint(&File::from_source(source).expect("open")),
+                fingerprint(&File::from_source(source, ReadOptions::new()).expect("open")),
                 local,
                 "{name} through DcapSource, uncached"
             );
@@ -260,7 +261,7 @@ mod served {
     #[test]
     fn the_door_is_spoken_to_as_libdcap_does() {
         let server = Server::start(vec![("my run #1.root".to_owned(), b"0123456789".to_vec())]);
-        let src = DcapSource::with(&server.url("my run #1.root"), fast()).expect("open");
+        let src = DcapSource::new(&server.url("my run #1.root"), fast()).expect("open");
         assert_eq!(src.len().expect("len"), 10);
         assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
         let lines = server.behaviour.lines.lock().expect("lines").clone();
@@ -275,7 +276,7 @@ mod served {
         let bytes = std::fs::read(data(name)).expect("fixture");
         let len = u64::try_from(bytes.len()).expect("len");
         let url = server.url(name);
-        let src = DcapSource::with(&url, fast()).expect("open");
+        let src = DcapSource::new(&url, fast()).expect("open");
         assert_eq!(src.len().expect("len"), len);
         let check = |label: &str| {
             let rs = ranges(len, 3000);
@@ -323,7 +324,7 @@ mod served {
         let name = "uproot_trees.root";
         let bytes = std::fs::read(data(name)).expect("fixture");
         let len = u64::try_from(bytes.len()).expect("len");
-        let src = DcapSource::with(&server.url(name), fast()).expect("open");
+        let src = DcapSource::new(&server.url(name), fast()).expect("open");
         std::thread::scope(|s| {
             for t in 0..8u64 {
                 let (src, bytes) = (&src, &bytes);
@@ -347,7 +348,7 @@ mod served {
     fn large_ranges_are_read_in_pieces() {
         let bytes: Vec<u8> = (0..20u32 << 20).map(|i| (i % 251) as u8).collect();
         let server = Server::start(vec![("big.root".to_owned(), bytes.clone())]);
-        let src = DcapSource::with(&server.url("big.root"), fast()).expect("open");
+        let src = DcapSource::new(&server.url("big.root"), fast()).expect("open");
         let len = u64::try_from(bytes.len()).expect("len");
         assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
         let b = &server.behaviour;
@@ -373,7 +374,7 @@ mod served {
         let server = server();
         let b = &server.behaviour;
         let door = format!("127.0.0.1:{}", server.port);
-        let e = DcapSource::with(&server.url("missing.root"), fast()).expect_err("missing");
+        let e = DcapSource::new(&server.url("missing.root"), fast()).expect_err("missing");
         assert_eq!(e.kind(), ErrorKind::NotFound);
         assert_eq!(
             e.to_string(),
@@ -384,7 +385,7 @@ mod served {
         );
         // Through `File::open_url`, the URL is named.
         let url = server.url("missing.root");
-        let e = File::open_url(&url).expect_err("missing");
+        let e = File::open_url(&url, ReadOptions::new()).expect_err("missing");
         assert_eq!(
             e.to_string(),
             format!(
@@ -443,7 +444,7 @@ mod served {
         for (line, kind, says) in refused {
             *b.open_answer.lock().expect("answer") = Some(line.to_owned());
             let sessions = b.sessions.load(Ordering::Relaxed);
-            let e = DcapSource::with(&url, fast()).expect_err(line);
+            let e = DcapSource::new(&url, fast()).expect_err(line);
             assert_eq!(e.kind(), kind, "{line}");
             assert_eq!(e.to_string(), format!("the dcap door {door} {says}"));
             // Refused, not retried.
@@ -451,7 +452,7 @@ mod served {
         }
 
         b.fail(Fault::Reject, 1);
-        let e = DcapSource::with(&url, fast()).expect_err("rejected");
+        let e = DcapSource::new(&url, fast()).expect_err("rejected");
         assert_eq!(e.kind(), ErrorKind::PermissionDenied);
         assert_eq!(
             e.to_string(),
@@ -462,7 +463,7 @@ mod served {
         );
 
         b.fail(Fault::LongLine, 1);
-        let e = DcapSource::with(&url, fast()).expect_err("long");
+        let e = DcapSource::new(&url, fast()).expect_err("long");
         assert_eq!(e.kind(), ErrorKind::InvalidData);
         assert_eq!(
             e.to_string(),
@@ -472,10 +473,10 @@ mod served {
         // other sessions with the door's comment make 63 passed over.
         b.chatter.store(62, Ordering::Relaxed);
         b.chatter_len.store(4096, Ordering::Relaxed);
-        DcapSource::with(&url, fast()).expect("62 lines of chatter");
+        DcapSource::new(&url, fast()).expect("62 lines of chatter");
         // One more is too many.
         b.chatter.store(63, Ordering::Relaxed);
-        let e = DcapSource::with(&url, fast()).expect_err("chatter");
+        let e = DcapSource::new(&url, fast()).expect_err("chatter");
         assert_eq!(e.kind(), ErrorKind::InvalidData);
         assert_eq!(
             e.to_string(),
@@ -486,7 +487,7 @@ mod served {
         // up on: one session per attempt.
         let sessions = b.sessions.load(Ordering::Relaxed);
         b.fail(Fault::Retry, 1);
-        let src = DcapSource::with(&url, fast()).expect("retried");
+        let src = DcapSource::new(&url, fast()).expect("retried");
         assert_eq!(
             src.len().expect("len"),
             u64::try_from(
@@ -498,7 +499,7 @@ mod served {
         );
         assert_eq!(b.sessions.load(Ordering::Relaxed), sessions + 2);
         b.fail(Fault::Retry, usize::MAX);
-        let e = DcapSource::with(&url, fast().retries(2)).expect_err("retry");
+        let e = DcapSource::new(&url, fast().retries(2)).expect_err("retry");
         assert_eq!(
             e.to_string(),
             format!(
@@ -509,12 +510,12 @@ mod served {
         assert_eq!(b.sessions.load(Ordering::Relaxed), sessions + 5);
         b.fail(Fault::Retry, 0);
         *b.open_answer.lock().expect("answer") = Some("1 0 client byebye\n".to_owned());
-        DcapSource::with(&url, fast()).expect("after a goodbye");
+        DcapSource::new(&url, fast()).expect("after a goodbye");
 
         // A pool given as an IPv6 address in brackets, where none listens.
         *b.open_answer.lock().expect("answer") =
             Some("1 0 client connect [::1] 1 abc\n".to_owned());
-        let e = DcapSource::with(&url, fast().retries(0)).expect_err("no pool");
+        let e = DcapSource::new(&url, fast().retries(0)).expect_err("no pool");
         assert!(
             e.to_string()
                 .starts_with("cannot connect to the dcap pool [::1]:1: "),
@@ -523,7 +524,7 @@ mod served {
 
         // No door there: nothing listens on port 1.
         let url = "dcap://127.0.0.1:1/f.root";
-        let e = DcapSource::with(url, fast().retries(0)).expect_err("no door");
+        let e = DcapSource::new(url, fast().retries(0)).expect_err("no door");
         assert_eq!(e.kind(), ErrorKind::ConnectionRefused, "{e}");
         // The system's words in the middle.
         let said = e.to_string();
@@ -533,7 +534,7 @@ mod served {
             "{said}"
         );
         // Not a dcap URL.
-        let e = DcapSource::new("dcap:///pnfs/f.root").expect_err("no host");
+        let e = DcapSource::new("dcap:///pnfs/f.root", DcapOptions::new()).expect_err("no host");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         assert_eq!(
             e.to_string(),
@@ -559,7 +560,7 @@ mod served {
         let sessions = || b.sessions.load(Ordering::Relaxed);
 
         // A connection dropped while reading: read again on a new session.
-        let src = DcapSource::with(&url, fast()).expect("open");
+        let src = DcapSource::new(&url, fast()).expect("open");
         b.fail(Fault::Drop, 1);
         assert_eq!(
             &src.read_at(one.clone()).expect("retried")[..],
@@ -573,7 +574,7 @@ mod served {
 
         // Every attempt stalls: a timeout, after the retries.
         let timeout = Duration::from_millis(500);
-        let src = DcapSource::with(&url, fast().timeout(timeout).retries(1)).expect("open");
+        let src = DcapSource::new(&url, fast().timeout(timeout).retries(1)).expect("open");
         b.fail(Fault::Stall, usize::MAX);
         let before = sessions();
         let e = src.read_at(one.clone()).expect_err("stalls");
@@ -595,7 +596,7 @@ mod served {
         b.fail(Fault::Trickle, 0);
 
         // The pool fails every read: its message, after the retries.
-        let src = DcapSource::with(&url, fast().retries(1)).expect("open");
+        let src = DcapSource::new(&url, fast().retries(1)).expect("open");
         b.fail(Fault::Fail, usize::MAX);
         let before = sessions();
         let e = src.read_at(one.clone()).expect_err("fails");
@@ -621,7 +622,7 @@ mod served {
 
         // Broken answers: errors at once, not retried; the next read is on
         // a new session, and right.
-        let src = DcapSource::with(&url, fast()).expect("open");
+        let src = DcapSource::new(&url, fast()).expect("open");
         let broken = [
             (
                 Fault::Oversized,
@@ -770,7 +771,7 @@ mod served {
         let many = [at(10..20), at(1000..1200)];
         let pool = || format!("127.0.0.1:{}", b.pool_port.load(Ordering::Relaxed));
         let count = |n: &std::sync::atomic::AtomicUsize| n.load(Ordering::Relaxed);
-        let src = DcapSource::with(&url, fast().retries(1)).expect("open");
+        let src = DcapSource::new(&url, fast().retries(1)).expect("open");
 
         // A vector read ended after its first range, a disk that fails once
         // midway (its `IOCMD_FIN` within the bytes left, or longer), a mover
@@ -842,7 +843,7 @@ mod served {
         let file: Vec<u8> = [&fin[4..], &fin[4..], b"tail"].concat();
         let server = Server::start(vec![("fin.root".to_owned(), file.clone())]);
         server.behaviour.block.store(12, Ordering::Relaxed);
-        let src = DcapSource::with(&server.url("fin.root"), fast()).expect("open");
+        let src = DcapSource::new(&server.url("fin.root"), fast()).expect("open");
         let got = src
             .read_ranges(&[at(0..12), at(12..28)])
             .expect("data like a FIN");
@@ -864,8 +865,8 @@ mod served {
         use std::io::ErrorKind;
         use std::time::{Duration, Instant};
 
-        use rhizoid_io::File;
         use rhizoid_io::io::{DcapOptions, DcapSource, ReadAt};
+        use rhizoid_io::{File, ReadOptions};
 
         use super::{FIXTURES, at, data, fingerprint, ranges};
 
@@ -900,7 +901,7 @@ mod served {
         }
 
         fn options() -> DcapOptions {
-            DcapOptions::default()
+            DcapOptions::new()
                 .backoff(Duration::from_millis(100))
                 .timeout(Duration::from_secs(30))
         }
@@ -918,14 +919,15 @@ mod served {
                 .chain([("uproot_trees.root", ODD_NAME)])
             {
                 let bytes = std::fs::read(data(name)).expect("fixture");
-                let local = fingerprint(&File::open(data(name)).expect("local"));
+                let local =
+                    fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
                 let url = format!("{base}/{stored}");
                 assert_eq!(
-                    fingerprint(&File::open_url(&url).expect("open_url")),
+                    fingerprint(&File::open_url(&url, ReadOptions::new()).expect("open_url")),
                     local,
                     "{url}"
                 );
-                let src = DcapSource::with(&url, options()).expect("open");
+                let src = DcapSource::new(&url, options()).expect("open");
                 let len = src.len().expect("len");
                 assert_eq!(len, u64::try_from(bytes.len()).expect("len"), "{url}");
                 assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
@@ -948,7 +950,7 @@ mod served {
                 return;
             };
             let url = format!("{base}/missing.root");
-            let e = DcapSource::with(&url, options()).expect_err("missing");
+            let e = DcapSource::new(&url, options()).expect_err("missing");
             assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
             let (door, dir) = door_and_dir(&base);
             // dCache's words, code 2 and no errno.
@@ -982,7 +984,7 @@ mod served {
                 return;
             };
             let url = format!("{base}/{SHRINK}");
-            let src = DcapSource::with(&url, options().retries(0)).expect("open");
+            let src = DcapSource::new(&url, options().retries(0)).expect("open");
             assert_eq!(src.len().expect("len"), SHRINK_LEN);
             src.read_ranges(&[at(0..10), at(200_000..200_100)])
                 .expect("before");
@@ -1034,8 +1036,8 @@ mod served {
             use std::io::ErrorKind;
             use std::path::{Path, PathBuf};
 
-            use rhizoid_io::File;
             use rhizoid_io::io::{DcapOptions, DcapSource, ReadAt};
+            use rhizoid_io::{File, ReadOptions};
 
             use super::super::{FIXTURES, at, data, fingerprint, ranges};
             use super::{ODD_NAME, door_and_dir, options};
@@ -1077,14 +1079,14 @@ mod served {
                     .chain([("uproot_trees.root", ODD_NAME)])
                 {
                     let bytes = std::fs::read(data(name)).expect("fixture");
-                    let local = fingerprint(&File::open(data(name)).expect("local"));
+                    let local =
+                        fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
                     let url = format!("{base}/{stored}");
-                    let file = rhizoid_io::ReadOptions::new()
-                        .dcap(with(&pki, "proxy.pem"))
-                        .open_url(&url)
-                        .expect("open_url");
+                    let file =
+                        File::open_url(&url, ReadOptions::new().dcap(with(&pki, "proxy.pem")))
+                            .expect("open_url");
                     assert_eq!(fingerprint(&file), local, "{url}");
-                    let src = DcapSource::with(&url, with(&pki, "proxy.pem")).expect("open");
+                    let src = DcapSource::new(&url, with(&pki, "proxy.pem")).expect("open");
                     let len = src.len().expect("len");
                     assert_eq!(len, u64::try_from(bytes.len()).expect("len"), "{url}");
                     assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
@@ -1108,7 +1110,7 @@ mod served {
                     return;
                 };
                 let url = format!("{base}/missing.root");
-                let e = DcapSource::with(&url, with(&pki, "proxy.pem")).expect_err("missing");
+                let e = DcapSource::new(&url, with(&pki, "proxy.pem")).expect_err("missing");
                 assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
                 let (door, dir) = door_and_dir(&base);
                 assert_eq!(
@@ -1132,7 +1134,7 @@ mod served {
                 let refused = |proxy: &str| {
                     // Not retried: a retry would wait 20 s first.
                     let started = std::time::Instant::now();
-                    let e = DcapSource::with(
+                    let e = DcapSource::new(
                         &url,
                         with(&pki, proxy).backoff(std::time::Duration::from_secs(20)),
                     )
@@ -1212,7 +1214,7 @@ mod gsi {
     }
 
     fn options(pki: &Pki) -> DcapOptions {
-        DcapOptions::default()
+        DcapOptions::new()
             .backoff(Duration::from_millis(1))
             .timeout(Duration::from_secs(10))
             .x509_proxy(&pki.proxy)
@@ -1241,7 +1243,7 @@ mod gsi {
     fn files_are_read_through_gsi() {
         let pki = Pki::new("dcap-read", ServerCert::CommonName, false);
         let server = door(&pki);
-        let src = DcapSource::with(&server.url(NAME), options(&pki)).expect("open");
+        let src = DcapSource::new(&server.url(NAME), options(&pki)).expect("open");
         assert_eq!(src.len().expect("len"), 10);
         assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
         let lines = server.behaviour.lines.lock().expect("lines").clone();
@@ -1263,10 +1265,11 @@ mod gsi {
         server.check();
 
         // Through `File::open_url`, with the options given.
-        let file = rhizoid_io::ReadOptions::new()
-            .dcap(options(&pki))
-            .open_url(&server.url("root_tree.root"))
-            .expect("a ROOT file over gsidcap://");
+        let file = rhizoid_io::File::open_url(
+            &server.url("root_tree.root"),
+            rhizoid_io::ReadOptions::new().dcap(options(&pki)),
+        )
+        .expect("a ROOT file over gsidcap://");
         assert!(file.keys().next().is_some());
         assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 2);
         server.check();
@@ -1299,7 +1302,7 @@ mod gsi {
                     .to_owned(),
             };
             let server = door(&pki);
-            let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("refused");
+            let e = DcapSource::new(&server.url(NAME), options(&pki)).expect_err("refused");
             assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{kind:?}: {e}");
             assert_eq!(
                 e.to_string(),
@@ -1321,10 +1324,10 @@ mod gsi {
         let server = door(&pki);
         let door = format!("127.0.0.1:{}", server.port);
         let url = server.url(NAME);
-        let fast = DcapOptions::default()
+        let fast = DcapOptions::new()
             .backoff(Duration::from_millis(1))
             .timeout(Duration::from_secs(10));
-        let e = DcapSource::with(&url, fast.clone()).expect_err("no proxy");
+        let e = DcapSource::new(&url, fast.clone()).expect_err("no proxy");
         assert_eq!(e.kind(), ErrorKind::NotFound);
         assert_eq!(
             e.to_string(),
@@ -1334,7 +1337,7 @@ mod gsi {
                  voms-proxy-init or grid-proxy-init)"
             )
         );
-        let e = DcapSource::with(&url, fast.x509_proxy(&pki.proxy)).expect_err("no authorities");
+        let e = DcapSource::new(&url, fast.x509_proxy(&pki.proxy)).expect_err("no authorities");
         assert_eq!(e.kind(), ErrorKind::NotFound);
         assert_eq!(
             e.to_string(),
@@ -1351,7 +1354,7 @@ mod gsi {
             .behaviour
             .refuse_client
             .store(true, Ordering::Relaxed);
-        let e = DcapSource::with(&url, options(&pki)).expect_err("refused");
+        let e = DcapSource::new(&url, options(&pki)).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::PermissionDenied);
         assert_eq!(
             e.to_string(),
@@ -1367,7 +1370,7 @@ mod gsi {
             .store(false, Ordering::Relaxed);
 
         server.behaviour.fail(Fault::NotGsi, 1);
-        let e = DcapSource::with(&url, options(&pki)).expect_err("not GSI");
+        let e = DcapSource::new(&url, options(&pki)).expect_err("not GSI");
         assert_eq!(e.kind(), ErrorKind::InvalidData);
         assert_eq!(
             e.to_string(),
@@ -1393,7 +1396,7 @@ mod gsi {
             .refuse_client
             .store(true, Ordering::Relaxed);
         server.behaviour.fail(Fault::GsiSilentRefusal, usize::MAX);
-        let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("refused");
+        let e = DcapSource::new(&server.url(NAME), options(&pki)).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
         assert!(
             e.to_string().ends_with(
@@ -1426,7 +1429,7 @@ mod gsi {
         ] {
             let before = server.behaviour.sessions.load(Ordering::Relaxed);
             server.behaviour.fail(fault, 1);
-            let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("broken");
+            let e = DcapSource::new(&server.url(NAME), options(&pki)).expect_err("broken");
             assert_eq!(e.kind(), ErrorKind::InvalidData, "{fault:?}: {e}");
             assert_eq!(
                 e.to_string(),
@@ -1441,7 +1444,7 @@ mod gsi {
         }
 
         server.behaviour.fail(Fault::GsiFragmented, usize::MAX);
-        let src = DcapSource::with(&server.url(NAME), options(&pki)).expect("fragmented");
+        let src = DcapSource::new(&server.url(NAME), options(&pki)).expect("fragmented");
         assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
         server.check();
     }
@@ -1451,7 +1454,7 @@ mod gsi {
     fn expired_proxies_are_refused() {
         let pki = Pki::new("dcap-expired-proxy", ServerCert::CommonName, true);
         let server = door(&pki);
-        let e = DcapSource::with(&server.url(NAME), options(&pki)).expect_err("expired");
+        let e = DcapSource::new(&server.url(NAME), options(&pki)).expect_err("expired");
         assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 0, "{e}");
         assert!(e.to_string().contains("expired"), "{e}");
     }

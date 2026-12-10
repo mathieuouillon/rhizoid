@@ -10,6 +10,8 @@ together.
 use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
+use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 // The threads of the sync API. Start one per process, and share it
@@ -19,8 +21,10 @@ let rt = Runtime::start()?;
 // or a builder given `with_rhizoid` (see below), with this crate's `aws`,
 // `gcp`, `azure` or `http` feature.
 let store = LocalFileSystem::new_with_prefix("/data")?;
-let source = ObjectStoreSource::open(&rt, Arc::new(store), "events.root")?;
-let file = rhizoid_io::File::from_source(source)?;
+let source = ObjectStoreSource::new(&rt, Arc::new(store), "events.root")?;
+// Coalesced ranges, and a cache of the head and metadata.
+let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
+let file = File::from_source(source, ReadOptions::new())?;
 for key in file.keys() {
     println!("{} ({})", key.name(), key.class_name());
 }
@@ -68,7 +72,7 @@ let store = AmazonS3Builder::new()
     .with_rhizoid()
     .build()?;
 let rt = Runtime::start()?;
-let source = ObjectStoreSource::open(&rt, Arc::new(store), "2026/events.root")?;
+let source = ObjectStoreSource::new(&rt, Arc::new(store), "2026/events.root")?;
 # Ok(())
 # }
 # #[cfg(not(feature = "aws"))]

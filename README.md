@@ -102,11 +102,11 @@ Minimum supported Rust version: 1.92.
 Read a tree, one branch at a time:
 
 ```rust,no_run
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_io::columnar::Jagged;
 
 fn main() -> rhizoid_io::Result<()> {
-    let file = File::open("events.root")?;
+    let file = File::open("events.root", ReadOptions::new())?;
     let tree = file.tree("Events")?;
 
     let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..)?;
@@ -124,7 +124,7 @@ fn main() -> rhizoid_io::Result<()> {
 Or whole rows, to read and to write:
 
 ```rust,no_run
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event {
@@ -134,13 +134,13 @@ struct Event {
 }
 
 fn main() -> rhizoid_io::Result<()> {
-    rhizoid_io::create("skim.root", |f| {
-        let mut tree = f.tree::<Event>("Events")?;
-        tree.fill(&Event { run: 1, pt: vec![41.5, 20.25] })?;
-        tree.finish()
-    })?;
+    let f = FileWriter::create("skim.root", WriteOptions::new())?;
+    let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
+    tree.fill(&Event { run: 1, pt: vec![41.5, 20.25] })?;
+    tree.finish()?;
+    f.finish()?;
 
-    for event in File::open("skim.root")?.tree("Events")?.rows::<Event>()? {
+    for event in File::open("skim.root", ReadOptions::new())?.tree("Events")?.rows::<Event>()? {
         let event = event?;
         println!("run {}: {:?}", event.run, event.pt);
     }
@@ -151,15 +151,17 @@ fn main() -> rhizoid_io::Result<()> {
 Histograms are plain data:
 
 ```rust,no_run
-use rhizoid_io::File;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::objects::{Axis, Hist1};
 
 fn main() -> rhizoid_io::Result<()> {
     let h = Hist1::<f64>::new("h_pt", "p_{T}", Axis::uniform(4, 0.0, 200.0)?)
         .with_values_flow(vec![0.0, 3.0, 9.0, 4.0, 1.0, 2.0])?;
-    rhizoid_io::create("out.root", |f| f.put("h_pt", &h))?;
+    let f = FileWriter::create("out.root", WriteOptions::new())?;
+    f.put("h_pt", &h)?;
+    f.finish()?;
 
-    let h: Hist1<f64> = File::open("out.root")?.get("h_pt")?;
+    let h: Hist1<f64> = File::open("out.root", ReadOptions::new())?.get("h_pt")?;
     println!("{} entries, cells {:?}", h.entries(), h.values());
     Ok(())
 }
@@ -169,10 +171,10 @@ fn main() -> rhizoid_io::Result<()> {
 <summary><b>Any other object, member by member</b></summary>
 
 ```rust,no_run
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 fn main() -> rhizoid_io::Result<()> {
-    let file = File::open("hists.root")?;
+    let file = File::open("hists.root", ReadOptions::new())?;
     let obj = file.get_dyn("h1d")?;
     println!("{} version {}", obj.class(), obj.version());
 
@@ -188,10 +190,10 @@ fn main() -> rhizoid_io::Result<()> {
 <summary><b>A geometry, whose objects point to each other</b></summary>
 
 ```rust,no_run
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 fn main() -> rhizoid_io::Result<()> {
-    let file = File::open("geometry.root")?;
+    let file = File::open("geometry.root", ReadOptions::new())?;
     let geometry = file.get_dyn("geometry")?;
     let index = geometry.index();
 
@@ -210,11 +212,11 @@ fn main() -> rhizoid_io::Result<()> {
 <summary><b>A file on a server</b></summary>
 
 ```rust,no_run
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 fn main() -> rhizoid_io::Result<()> {
     // Feature `http`; `root://` URLs with feature `xrootd`.
-    let file = File::open_url("https://example.org/data/events.root")?;
+    let file = File::open_url("https://example.org/data/events.root", ReadOptions::new())?;
     let met = file.tree("Events")?.column::<f32>("MET_pt")?.read(..)?;
     println!("{} events", met.len());
     Ok(())

@@ -7,14 +7,14 @@
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
     let bytes = std::fs::read(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     runtime.block_on(async {
-        let file = File::open_async(bytes).await?;
+        let file = File::open_async(bytes, ReadOptions::new()).await?;
         let tree = file.tree("events").await?;
         let mut stream = tree.reader().projection(["f32", "jet_pt"]).build()?;
         let mut decoding = Vec::new();

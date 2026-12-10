@@ -6,9 +6,10 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::Named;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, Root};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -182,51 +183,55 @@ void read_all(const char *path) {
 /// removed, a tree and an `RNTuple` removed, a tree extended.
 fn worn(path: &Path) {
     let small = TreeOptions::new().cluster_entries(50).basket_bytes(256);
-    rhizoid_io::create(path, |f| {
-        f.put("a", &Named::new("a", "first"))?;
-        f.put("b", &Named::new("b", "one"))?;
-        f.put("b", &Named::new("b", "two"))?;
-        for name in ["gone", "kept"] {
-            let mut t = f.tree_with::<Event>(name, small.clone())?;
-            t.extend(events(1000))?;
-            t.finish()?;
-        }
-        for name in ["nt_gone", "nt_kept"] {
-            let mut nt = f.rntuple::<Event>(name)?;
-            nt.extend(events(700))?;
-            nt.finish()?;
-        }
-        let deep = f.mkdir("dir/deep")?;
-        deep.put("note", &Named::new("note", "deep down"))?;
-        let mut t = deep.tree_with::<Event>("events", small.clone())?;
-        t.extend(events(400))?;
-        t.finish()
-    })
-    .expect("create");
-    rhizoid_io::update(path, |f| {
-        f.remove("gone")?;
-        f.remove("nt_gone")?;
-        f.remove("a")
-    })
-    .expect("remove");
-    for i in 0..30 {
-        rhizoid_io::update(path, |f| {
-            if i > 0 {
-                f.remove("status")?;
-            }
-            f.put("status", &Named::new("status", format!("pass {i}")))
-        })
-        .expect("update");
+    let f = FileWriter::create(path, WriteOptions::new()).expect("create");
+    f.put("a", &Named::new("a", "first")).expect("create");
+    f.put("b", &Named::new("b", "one")).expect("create");
+    f.put("b", &Named::new("b", "two")).expect("create");
+    for name in ["gone", "kept"] {
+        let mut t = f.tree::<Event>(name, small.clone()).expect("create");
+        t.extend(events(1000)).expect("create");
+        t.finish().expect("create");
     }
-    rhizoid_io::update(path, |f| {
-        let mut t = f.mkdir("dir/deep")?.tree_with::<Event>(
+    for name in ["nt_gone", "nt_kept"] {
+        let mut nt = f
+            .rntuple::<Event>(name, RNTupleOptions::new())
+            .expect("create");
+        nt.extend(events(700)).expect("create");
+        nt.finish().expect("create");
+    }
+    let deep = f.mkdir("dir/deep").expect("create");
+    deep.put("note", &Named::new("note", "deep down"))
+        .expect("create");
+    let mut t = deep.tree::<Event>("events", small.clone()).expect("create");
+    t.extend(events(400)).expect("create");
+    t.finish().expect("create");
+    f.finish().expect("create");
+    let f = FileWriter::update(path, UpdateOptions::new()).expect("remove");
+    f.remove("gone").expect("remove");
+    f.remove("nt_gone").expect("remove");
+    f.remove("a").expect("remove");
+    f.finish().expect("remove");
+    for i in 0..30 {
+        let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+        if i > 0 {
+            f.remove("status").expect("update");
+        }
+        f.put("status", &Named::new("status", format!("pass {i}")))
+            .expect("update");
+        f.finish().expect("update");
+    }
+    let f = FileWriter::update(path, UpdateOptions::new()).expect("extend");
+    let mut t = f
+        .mkdir("dir/deep")
+        .expect("extend")
+        .tree::<Event>(
             "events",
             TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?;
-        t.extend(events(250))?;
-        t.finish()
-    })
-    .expect("extend");
+        )
+        .expect("extend");
+    t.extend(events(250)).expect("extend");
+    t.finish().expect("extend");
+    f.finish().expect("extend");
 }
 
 #[test]
@@ -234,11 +239,11 @@ fn a_worn_file_compacts_to_what_it_holds() {
     let dir = Dir::new("worn");
     let (from, to) = (dir.0.join("worn.root"), dir.0.join("compact.root"));
     worn(&from);
-    let before = File::open(&from).expect("open");
+    let before = File::open(&from, ReadOptions::new()).expect("open");
     let report = before.check().expect("check");
     assert!(report.is_ok() && report.gap_bytes > 10_000, "{report:?}");
 
-    let len = rhizoid_io::compact(&from, &to).expect("compact");
+    let len = rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()).expect("compact");
     assert_eq!(len, std::fs::metadata(&to).expect("metadata").len());
     let old_len = std::fs::metadata(&from).expect("metadata").len();
     assert!(
@@ -247,7 +252,7 @@ fn a_worn_file_compacts_to_what_it_holds() {
         report.gap_bytes
     );
 
-    let after = File::open(&to).expect("open the copy");
+    let after = File::open(&to, ReadOptions::new()).expect("open the copy");
     let copied = after.check().expect("check");
     assert!(copied.is_ok(), "{copied:?}");
     assert_eq!((copied.gaps, copied.gap_bytes), (0, 0), "{copied:?}");
@@ -269,11 +274,13 @@ fn a_worn_file_compacts_to_what_it_holds() {
 
     // The copy is a file like another: it is updated, and compacts again
     // to the same size.
-    rhizoid_io::update(&to, |f| f.put("late", &Named::new("late", "after")))
+    let f = FileWriter::update(&to, UpdateOptions::new()).expect("update the copy");
+    f.put("late", &Named::new("late", "after"))
         .expect("update the copy");
+    f.finish().expect("update the copy");
     // (A file holds its name, so the name has the same length.)
     let again = dir.0.join("another.root");
-    rhizoid_io::compact(&from, &again).expect("compact again");
+    rhizoid_io::compact(&from, &again, rhizoid_io::CompactOptions::new()).expect("compact again");
     assert_eq!(std::fs::metadata(&again).expect("metadata").len(), len);
 
     if let Some(read) = root_reads(&dir.0, &[from, again]) {
@@ -300,7 +307,7 @@ fn files_of_other_writers_compact() {
     let mut compacted = Vec::new();
     for name in &names {
         let (from, to) = (data(name), dir.0.join(name));
-        let len = match rhizoid_io::compact(&from, &to) {
+        let len = match rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()) {
             Ok(len) => len,
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
@@ -308,8 +315,8 @@ fn files_of_other_writers_compact() {
             }
         };
         let (before, after) = (
-            File::open(&from).expect("open"),
-            File::open(&to).expect("open the copy"),
+            File::open(&from, ReadOptions::new()).expect("open"),
+            File::open(&to, ReadOptions::new()).expect("open the copy"),
         );
         let report = after.check().expect("check");
         assert!(report.is_ok() && report.gaps == 0, "{name}: {report:?}");
@@ -359,16 +366,30 @@ fn files_of_other_writers_compact() {
 fn a_file_is_not_compacted_into_itself() {
     let dir = Dir::new("itself");
     let path = dir.0.join("f.root");
-    rhizoid_io::create(&path, |f| f.put("a", &Named::new("a", "kept"))).expect("create");
-    let err = rhizoid_io::compact(&path, &path).expect_err("itself");
-    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("a", &Named::new("a", "kept")).expect("create");
+    f.finish().expect("create");
     let err =
-        rhizoid_io::compact(&path, dir.0.join("./f.root")).expect_err("itself, by another name");
+        rhizoid_io::compact(&path, &path, rhizoid_io::CompactOptions::new()).expect_err("itself");
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
-    let back: Named = File::open(&path).expect("open").get("a").expect("a");
+    let err = rhizoid_io::compact(
+        &path,
+        dir.0.join("./f.root"),
+        rhizoid_io::CompactOptions::new(),
+    )
+    .expect_err("itself, by another name");
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    let back: Named = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .get("a")
+        .expect("a");
     assert_eq!(back.title(), "kept");
 
-    let err = rhizoid_io::compact(dir.0.join("missing.root"), dir.0.join("out.root"))
-        .expect_err("no such file");
+    let err = rhizoid_io::compact(
+        dir.0.join("missing.root"),
+        dir.0.join("out.root"),
+        rhizoid_io::CompactOptions::new(),
+    )
+    .expect_err("no such file");
     assert_eq!(err.kind(), ErrorKind::NotFound);
 }

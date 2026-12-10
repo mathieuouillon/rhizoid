@@ -3,8 +3,9 @@
 
 use std::path::PathBuf;
 
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -52,18 +53,19 @@ fn nested_arrays_are_written_and_read_back() {
     let dir = dir("round");
     let path = dir.join("f.root");
     let events: Vec<Event> = (0..90).map(event).collect();
-    rhizoid_io::create(&path, |f| {
-        let options = TreeOptions::new().cluster_entries(25).basket_bytes(300);
-        let mut tree = f.tree_with::<Event>("t", options)?;
-        let mut ntuple = f.rntuple::<Event>("nt")?;
-        tree.extend(&events)?;
-        ntuple.extend(&events)?;
-        tree.finish()?;
-        ntuple.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let options = TreeOptions::new().cluster_entries(25).basket_bytes(300);
+    let mut tree = f.tree::<Event>("t", options).expect("write");
+    let mut ntuple = f
+        .rntuple::<Event>("nt", RNTupleOptions::new())
+        .expect("write");
+    tree.extend(&events).expect("write");
+    ntuple.extend(&events).expect("write");
+    tree.finish().expect("write");
+    ntuple.finish().expect("write");
+    f.finish().expect("write");
 
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(file.diagnostics().len(), 0, "{:?}", file.diagnostics());
     let tree = file.tree("t").expect("tree");
@@ -90,22 +92,25 @@ fn nested_arrays_are_written_and_read_back() {
 
     // An update extends both.
     let more: Vec<Event> = (90..120).map(event).collect();
-    rhizoid_io::update(&path, |f| {
-        let mut tree = f.tree_with::<Event>(
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let mut tree = f
+        .tree::<Event>(
             "t",
             TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?;
-        let mut ntuple = f.rntuple_with::<Event>(
+        )
+        .expect("update");
+    let mut ntuple = f
+        .rntuple::<Event>(
             "nt",
-            rhizoid_io::ntuple::RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?;
-        tree.extend(&more)?;
-        ntuple.extend(&more)?;
-        tree.finish()?;
-        ntuple.finish()
-    })
-    .expect("update");
-    let file = File::open(&path).expect("open");
+            RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+        )
+        .expect("update");
+    tree.extend(&more).expect("update");
+    ntuple.extend(&more).expect("update");
+    tree.finish().expect("update");
+    ntuple.finish().expect("update");
+    f.finish().expect("update");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let all: Vec<Event> = events.iter().chain(&more).cloned().collect();
     assert_eq!(

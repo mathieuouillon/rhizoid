@@ -16,10 +16,12 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 mod support;
 
+use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::tree::TreeOptions;
 use support::aclic::{BuildDir, slashes};
 
 fn data(name: &str) -> PathBuf {
@@ -165,7 +167,9 @@ fn event() -> String {
 #[test]
 fn a_base_as_members_is_refused_at_the_files_version() {
     let t = Temp::user("same");
-    let e = rhizoid_io::update(&t.0, |f| f.put("flat", &flat_hit())).expect_err("refused");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f.put("flat", &flat_hit()).expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
     assert_eq!(e.to_string(), format!("{} (in key `flat`)", hit()));
 }
@@ -173,10 +177,13 @@ fn a_base_as_members_is_refused_at_the_files_version() {
 #[test]
 fn a_base_as_members_is_refused_at_another_version() {
     let t = Temp::user("other");
-    let e = rhizoid_io::update(&t.0, |f| f.put("flat", &flat_event())).expect_err("refused");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f.put("flat", &flat_event()).expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.to_string(), format!("{} (in key `flat`)", event()));
-    let e = rhizoid_io::update(&t.0, |f| {
-        f.put(
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f
+        .put(
             "flat",
             &FlatHit2 {
                 unique_id: 9,
@@ -185,8 +192,8 @@ fn a_base_as_members_is_refused_at_another_version() {
                 e: [0.0; 3],
             },
         )
-    })
-    .expect_err("refused");
+        .expect_err("refused");
+    f.abort().expect("abort");
     let what = "class Hit version 2 has `fUniqueID: unsigned int` as a member of its own, \
                 where this file's description of version 1 has it in its base TObject";
     let expected = refused(what, "TObject");
@@ -202,31 +209,32 @@ struct Row {
 #[test]
 fn a_tree_of_a_base_as_members_is_refused() {
     let t = Temp::user("tree");
-    let e = rhizoid_io::update(&t.0, |f| {
-        let mut tree = f.tree::<Row>("t")?;
-        tree.extend([Row { hit: flat_hit() }])?;
-        tree.finish()
-    })
-    .expect_err("refused");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f
+        .tree::<Row>("t", TreeOptions::new())
+        .and_then(|mut tree| {
+            tree.extend([Row { hit: flat_hit() }])?;
+            tree.finish()
+        })
+        .expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.to_string(), format!("{} (in key `t`)", hit()));
 }
 
 /// The description comes from a file copied in, before or after.
 #[test]
 fn a_base_as_members_is_refused_beside_a_copied_class() {
-    let user = File::open(data("root_user.root")).expect("open");
+    let user = File::open(data("root_user.root"), ReadOptions::new()).expect("open");
     let t = Temp::new("copied");
-    let e = rhizoid_io::create(&t.0, |f| {
-        f.copy_from(&user, "ev0")?;
-        f.put("flat", &flat_event())
-    })
-    .expect_err("refused");
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("open");
+    f.copy_from(&user, "ev0").expect("write");
+    let e = f.put("flat", &flat_event()).expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.to_string(), format!("{} (in key `flat`)", event()));
-    let e = rhizoid_io::create(&t.0, |f| {
-        f.put("flat", &flat_event())?;
-        f.copy_from(&user, "ev0")
-    })
-    .expect_err("refused");
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("open");
+    f.put("flat", &flat_event()).expect("write");
+    let e = f.copy_from(&user, "ev0").expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.to_string(), format!("{} (in key `ev0`)", event()));
 }
 
@@ -265,17 +273,15 @@ fn a_base_as_members_is_refused_beside_one_written_here() {
          description of version 1 has it in its base TNamed",
         "TNamed",
     );
-    let e = rhizoid_io::create(&t.0, |f| {
-        f.put("tag", &tag())?;
-        f.put("flat", &flat())
-    })
-    .expect_err("refused");
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("open");
+    f.put("tag", &tag()).expect("write");
+    let e = f.put("flat", &flat()).expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.to_string(), format!("{expected} (in key `flat`)"));
-    let e = rhizoid_io::create(&t.0, |f| {
-        f.put("flat", &flat())?;
-        f.put("tag", &tag())
-    })
-    .expect_err("refused");
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("open");
+    f.put("flat", &flat()).expect("write");
+    let e = f.put("tag", &tag()).expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.to_string(), format!("{expected} (in key `tag`)"));
 }
 
@@ -318,8 +324,9 @@ struct WideLine {
 #[test]
 fn a_class_of_roots_is_written_in_its_layout() {
     let t = Temp::new("roots");
-    let e = rhizoid_io::create(&t.0, |f| {
-        f.put(
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("open");
+    let e = f
+        .put(
             "p",
             &FlatParameter {
                 unique_id: 0,
@@ -328,16 +335,17 @@ fn a_class_of_roots_is_written_in_its_layout() {
                 val: 1.5,
             },
         )
-    })
-    .expect_err("refused");
+        .expect_err("refused");
+    f.abort().expect("abort");
     let expected = "class TParameter<double> version 2 has `fUniqueID: unsigned int` as a member \
                     of its own, where ROOT's description of version 2 has it in its base TObject: \
                     to ROOT, that is another layout of its own class; model the base as a field \
                     of class TObject marked `#[root(base)]` (`rhizoid_io::objects::Object`), not \
                     as its members";
     assert_eq!(e.to_string(), format!("{expected} (in key `p`)"));
-    let e = rhizoid_io::create(&t.0, |f| {
-        f.put(
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("open");
+    let e = f
+        .put(
             "line",
             &WideLine {
                 color: 1,
@@ -345,26 +353,26 @@ fn a_class_of_roots_is_written_in_its_layout() {
                 width: 1,
             },
         )
-    })
-    .expect_err("refused");
+        .expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         "class TAttLine version 2 is ROOT's, laid out otherwise here: `fLineColor: short` in \
          ROOT's, `fLineColor: int` here; ROOT reads its own classes in its layout: lay it out as \
          ROOT does, or give it another `class` name (in key `line`)"
     );
-    rhizoid_io::create(&t.0, |f| {
-        f.put(
-            "p",
-            &Parameter {
-                object: Object::default(),
-                name: "p".into(),
-                val: 1.5,
-            },
-        )
-    })
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("written");
+    f.put(
+        "p",
+        &Parameter {
+            object: Object::default(),
+            name: "p".into(),
+            val: 1.5,
+        },
+    )
     .expect("written");
-    let file = File::open(&t.0).expect("open");
+    f.finish().expect("written");
+    let file = File::open(&t.0, ReadOptions::new()).expect("open");
     let p = file.get_dyn("p").expect("p");
     assert_eq!(p.f64("fVal").expect("fVal"), 1.5);
 }
@@ -379,18 +387,18 @@ fn other_versions_with_their_base_are_written() {
         unique_id: 7,
         bits: 0x0300_0000,
     };
-    rhizoid_io::update(&t.0, |f| {
-        f.put(
-            "hit3",
-            &Hit3 {
-                object,
-                e: [1.0, 2.0, 3.0],
-                id: 70,
-            },
-        )
-    })
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("written");
+    f.put(
+        "hit3",
+        &Hit3 {
+            object,
+            e: [1.0, 2.0, 3.0],
+            id: 70,
+        },
+    )
     .expect("written");
-    let file = File::open(&t.0).expect("open");
+    f.finish().expect("written");
+    let file = File::open(&t.0, ReadOptions::new()).expect("open");
     let hit = file.get_dyn("hit3").expect("hit3");
     assert_eq!(hit.f64("fId").expect("fId"), 70.0);
 }
@@ -444,21 +452,21 @@ fn root_reads(root: &str, path: &Path) -> String {
 #[test]
 fn a_later_version_with_its_base_is_read_by_root() {
     let t = Temp::user("later");
-    rhizoid_io::update(&t.0, |f| {
-        f.put(
-            "hit2",
-            &Hit2 {
-                object: Object {
-                    unique_id: 7,
-                    bits: 0x0300_0000,
-                },
-                id: 70,
-                e: [1.0, 2.0, 3.0],
-                charge: -1,
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("written");
+    f.put(
+        "hit2",
+        &Hit2 {
+            object: Object {
+                unique_id: 7,
+                bits: 0x0300_0000,
             },
-        )
-    })
+            id: 70,
+            e: [1.0, 2.0, 3.0],
+            charge: -1,
+        },
+    )
     .expect("written");
+    f.finish().expect("written");
     let Ok(root) = std::env::var("RHIZOID_ROOT") else {
         return;
     };
@@ -490,12 +498,15 @@ fn a_later_version_with_its_base_is_read_by_root() {
 #[test]
 fn an_rntuple_of_a_base_as_members_is_refused() {
     let t = Temp::user("rntuple-members");
-    let e = rhizoid_io::update(&t.0, |f| {
-        let mut nt = f.rntuple::<Row>("nt")?;
-        nt.extend([Row { hit: flat_hit() }])?;
-        nt.finish()
-    })
-    .expect_err("refused");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f
+        .rntuple::<Row>("nt", RNTupleOptions::new())
+        .and_then(|mut nt| {
+            nt.extend([Row { hit: flat_hit() }])?;
+            nt.finish()
+        })
+        .expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.to_string(), format!("{} (in key `nt`)", hit()));
 }
 
@@ -512,16 +523,17 @@ struct FlatterEvent {
 #[test]
 fn a_member_of_a_base_of_a_base_is_found() {
     let t = Temp::user("deeper");
-    let e = rhizoid_io::update(&t.0, |f| {
-        f.put(
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f
+        .put(
             "flat",
             &FlatterEvent {
                 unique_id: 1,
                 run: 1,
             },
         )
-    })
-    .expect_err("refused");
+        .expect_err("refused");
+    f.abort().expect("abort");
     let expected = refused(
         "class UserEvent version 4 has `fUniqueID: unsigned int` as a member of its own, where \
          this file's description of version 3 has it in its base TNamed",
@@ -555,17 +567,19 @@ struct FlatDerived {
 #[test]
 fn a_base_of_the_users_own_as_members_is_refused() {
     let t = Temp::new("users");
-    let e = rhizoid_io::create(&t.0, |f| {
-        f.put(
-            "d",
-            &Derived {
-                base: Base::default(),
-                n: 1,
-            },
-        )?;
-        f.put("flat", &FlatDerived { a: 1, n: 2 })
-    })
-    .expect_err("refused");
+    let f = FileWriter::create(&t.0, WriteOptions::new()).expect("open");
+    f.put(
+        "d",
+        &Derived {
+            base: Base::default(),
+            n: 1,
+        },
+    )
+    .expect("write");
+    let e = f
+        .put("flat", &FlatDerived { a: 1, n: 2 })
+        .expect_err("refused");
+    f.abort().expect("abort");
     let expected = refused(
         "class Derived version 2 has `fA: int` as a member of its own, where this file's \
          description of version 1 has it in its base Base",
@@ -604,37 +618,40 @@ struct Own {
 #[test]
 fn what_is_no_base_as_members_is_written() {
     let t = Temp::user("written");
-    let user = File::open(data("root_user.root")).expect("open");
-    rhizoid_io::update(&t.0, |f| {
-        f.put("bare", &BareHit { id: 1, e: [0.0; 3] })?;
-        f.put("again", &user.get_dyn("ev0")?)?;
-        f.put("named", &Named::new("named", "a title"))?;
-        f.put("object", &Object::default())?;
-        f.put(
-            "shadow",
-            &Shadow {
-                named: Named::new("s", ""),
-                name: "own".into(),
-            },
-        )?;
-        f.put("own", &Own { name: "own".into() })
-    })
+    let user = File::open(data("root_user.root"), ReadOptions::new()).expect("open");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("written");
+    f.put("bare", &BareHit { id: 1, e: [0.0; 3] })
+        .expect("written");
+    f.put("again", &user.get_dyn("ev0").expect("written"))
+        .expect("written");
+    f.put("named", &Named::new("named", "a title"))
+        .expect("written");
+    f.put("object", &Object::default()).expect("written");
+    f.put(
+        "shadow",
+        &Shadow {
+            named: Named::new("s", ""),
+            name: "own".into(),
+        },
+    )
     .expect("written");
+    f.put("own", &Own { name: "own".into() }).expect("written");
+    f.finish().expect("written");
     let copy = Temp::new("copy-written");
-    rhizoid_io::create(&copy.0, |f| {
-        f.put(
-            "hit",
-            &Hit2 {
-                object: Object::default(),
-                id: 1,
-                e: [0.0; 3],
-                charge: 0,
-            },
-        )?;
-        f.copy_from(&user, "ev0")
-    })
+    let f = FileWriter::create(&copy.0, WriteOptions::new()).expect("written");
+    f.put(
+        "hit",
+        &Hit2 {
+            object: Object::default(),
+            id: 1,
+            e: [0.0; 3],
+            charge: 0,
+        },
+    )
     .expect("written");
-    let file = File::open(&t.0).expect("open");
+    f.copy_from(&user, "ev0").expect("written");
+    f.finish().expect("written");
+    let file = File::open(&t.0, ReadOptions::new()).expect("open");
     assert_eq!(
         file.get_dyn("again")
             .expect("again")
@@ -685,14 +702,17 @@ fn members_as_base(version: i16) -> String {
 #[test]
 fn a_base_whose_members_the_file_has_as_its_own_is_refused() {
     let t = Temp::flat("refused");
-    let e = rhizoid_io::update(&t.0, |f| f.put("hit", &hit2())).expect_err("refused");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f.put("hit", &hit2()).expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
         format!("{} (in key `hit`)", members_as_base(2))
     );
-    let e = rhizoid_io::update(&t.0, |f| {
-        f.put(
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f
+        .put(
             "hit",
             &Hit1 {
                 object: Object::default(),
@@ -700,38 +720,39 @@ fn a_base_whose_members_the_file_has_as_its_own_is_refused() {
                 e: [0.0; 3],
             },
         )
-    })
-    .expect_err("refused");
+        .expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         format!("{} (in key `hit`)", members_as_base(1))
     );
-    let e = rhizoid_io::update(&t.0, |f| {
-        let mut tree = f.tree::<BasedRow>("t")?;
-        tree.extend([BasedRow { hit: hit2() }])?;
-        tree.finish()
-    })
-    .expect_err("refused");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f
+        .tree::<BasedRow>("t", TreeOptions::new())
+        .and_then(|mut tree| {
+            tree.extend([BasedRow { hit: hit2() }])?;
+            tree.finish()
+        })
+        .expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         format!("{} (in key `t`)", members_as_base(2))
     );
-    let flat = File::open(data("root_flat_hit.root")).expect("open");
+    let flat = File::open(data("root_flat_hit.root"), ReadOptions::new()).expect("open");
     let c = Temp::new("copied-flat");
-    let e = rhizoid_io::create(&c.0, |f| {
-        f.copy_from(&flat, "hit1")?;
-        f.put("hit", &hit2())
-    })
-    .expect_err("refused");
+    let f = FileWriter::create(&c.0, WriteOptions::new()).expect("open");
+    f.copy_from(&flat, "hit1").expect("write");
+    let e = f.put("hit", &hit2()).expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         format!("{} (in key `hit`)", members_as_base(2))
     );
-    let e = rhizoid_io::create(&c.0, |f| {
-        f.put("hit", &hit2())?;
-        f.copy_from(&flat, "hit1")
-    })
-    .expect_err("refused");
+    let f = FileWriter::create(&c.0, WriteOptions::new()).expect("open");
+    f.put("hit", &hit2()).expect("write");
+    let e = f.copy_from(&flat, "hit1").expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         format!("{} (in key `hit1`)", members_as_base(2))
@@ -750,20 +771,20 @@ struct BasedRow {
 #[test]
 fn a_layout_like_the_files_is_written() {
     let t = Temp::flat("flat");
-    rhizoid_io::update(&t.0, |f| {
-        f.put("same", &flat_hit())?;
-        f.put(
-            "flat",
-            &FlatHit2 {
-                unique_id: 5,
-                bits: 0x0300_0000,
-                id: 50,
-                e: [4.0, 5.0, 6.0],
-            },
-        )
-    })
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("written");
+    f.put("same", &flat_hit()).expect("written");
+    f.put(
+        "flat",
+        &FlatHit2 {
+            unique_id: 5,
+            bits: 0x0300_0000,
+            id: 50,
+            e: [4.0, 5.0, 6.0],
+        },
+    )
     .expect("written");
-    let file = File::open(&t.0).expect("open");
+    f.finish().expect("written");
+    let file = File::open(&t.0, ReadOptions::new()).expect("open");
     let read = |key: &str, member: &str| {
         let object = file.get_dyn(key).expect("object");
         object.f64(member).expect("member")
@@ -774,19 +795,19 @@ fn a_layout_like_the_files_is_written() {
     assert_eq!(read("flat", "fId"), 50.0);
     assert_eq!(read("hit1", "fId"), 42.0);
     let b = Temp::user("based");
-    rhizoid_io::update(&b.0, |f| {
-        f.put(
-            "hit1",
-            &Hit1 {
-                object: Object::default(),
-                id: 10,
-                e: [0.0; 3],
-            },
-        )?;
-        f.put("hit2", &hit2())
-    })
+    let f = FileWriter::update(&b.0, UpdateOptions::new()).expect("written");
+    f.put(
+        "hit1",
+        &Hit1 {
+            object: Object::default(),
+            id: 10,
+            e: [0.0; 3],
+        },
+    )
     .expect("written");
-    let file = File::open(&b.0).expect("open");
+    f.put("hit2", &hit2()).expect("written");
+    f.finish().expect("written");
+    let file = File::open(&b.0, ReadOptions::new()).expect("open");
     assert_eq!(
         file.get_dyn("hit1").expect("hit1").f64("fId").expect("fId"),
         10.0
@@ -796,27 +817,31 @@ fn a_layout_like_the_files_is_written() {
         70.0
     );
     let only = Temp::new("only-based");
-    rhizoid_io::create(&only.0, |f| f.put("hit2", &hit2())).expect("written");
-    let based = File::open(&only.0).expect("open");
-    let flat = File::open(data("root_flat_hit.root")).expect("open");
+    let f = FileWriter::create(&only.0, WriteOptions::new()).expect("written");
+    f.put("hit2", &hit2()).expect("written");
+    f.finish().expect("written");
+    let based = File::open(&only.0, ReadOptions::new()).expect("open");
+    let flat = File::open(data("root_flat_hit.root"), ReadOptions::new()).expect("open");
     let c = Temp::new("both-read");
-    rhizoid_io::create(&c.0, |f| {
-        f.copy_from(&flat, "hit1")?;
-        f.copy_from(&based, "hit2")
-    })
-    .expect("written");
+    let f = FileWriter::create(&c.0, WriteOptions::new()).expect("written");
+    f.copy_from(&flat, "hit1").expect("written");
+    f.copy_from(&based, "hit2").expect("written");
+    f.finish().expect("written");
 }
 
 /// An `RNTuple` of the class with its base is refused alike.
 #[test]
 fn an_rntuple_of_a_base_whose_members_the_file_has_is_refused() {
     let t = Temp::flat("rntuple-base");
-    let e = rhizoid_io::update(&t.0, |f| {
-        let mut nt = f.rntuple::<BasedRow>("nt")?;
-        nt.extend([BasedRow { hit: hit2() }])?;
-        nt.finish()
-    })
-    .expect_err("refused");
+    let f = FileWriter::update(&t.0, UpdateOptions::new()).expect("open");
+    let e = f
+        .rntuple::<BasedRow>("nt", RNTupleOptions::new())
+        .and_then(|mut nt| {
+            nt.extend([BasedRow { hit: hit2() }])?;
+            nt.finish()
+        })
+        .expect_err("refused");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         format!("{} (in key `nt`)", members_as_base(2))
@@ -871,18 +896,18 @@ fn a_base_beside_its_members_is_read_empty_by_root() {
         return;
     };
     let ours = Temp::flat("root-flat");
-    rhizoid_io::update(&ours.0, |f| {
-        f.put(
-            "flat",
-            &FlatHit2 {
-                unique_id: 5,
-                bits: 0x0300_0000,
-                id: 50,
-                e: [4.0, 5.0, 6.0],
-            },
-        )
-    })
+    let f = FileWriter::update(&ours.0, UpdateOptions::new()).expect("written");
+    f.put(
+        "flat",
+        &FlatHit2 {
+            unique_id: 5,
+            bits: 0x0300_0000,
+            id: 50,
+            e: [4.0, 5.0, 6.0],
+        },
+    )
     .expect("written");
+    f.finish().expect("written");
     let read = root_reads_hits(&root, &ours.0, &["hit1", "flat"]);
     assert!(read.contains("hit1 42 1 9\nflat 50 4 5\n"), "{read}");
     let mixed = Temp::flat("root-mixed");

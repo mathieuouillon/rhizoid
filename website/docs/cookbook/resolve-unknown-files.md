@@ -12,7 +12,7 @@ fields, and the members of other objects.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "mystery.root")?;
-use rhizoid_io::{Directory, File, Result};
+use rhizoid_io::{Directory, File, ReadOptions, Result};
 
 fn explore(dir: &Directory, depth: usize) -> Result<()> {
     for key in dir.keys() {
@@ -47,7 +47,7 @@ fn explore(dir: &Directory, depth: usize) -> Result<()> {
     Ok(())
 }
 
-explore(&File::open("mystery.root")?.root(), 0)?;
+explore(&File::open("mystery.root", ReadOptions::new())?.root(), 0)?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

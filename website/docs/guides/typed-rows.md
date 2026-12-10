@@ -12,7 +12,7 @@ reads trees and `RNTuple`s, and writes both.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, ReadOptions, Root};
 
 #[derive(Root)]
 struct Event {
@@ -22,7 +22,7 @@ struct Event {
     jets: Vec<f32>,
 }
 
-let tree = File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let mut n = 0;
 for event in tree.rows::<Event>()? {
     let event = event?;
@@ -103,7 +103,7 @@ A row reads numbers of its own types or narrower ones, whose values all fit (`f3
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event2024 { run: i32, met: f32 }
@@ -117,12 +117,12 @@ struct Event {
     trigger: Option<String>,    // not in 2024
 }
 
-rhizoid_io::create("2024.root", |f| {
-    let mut t = f.tree::<Event2024>("Events")?;
-    t.fill(&Event2024 { run: 1, met: 12.5 })?;
-    t.finish()
-})?;
-let mut rows = File::open("2024.root")?.tree("Events")?.rows::<Event>()?;
+let f = FileWriter::create("2024.root", WriteOptions::new())?;
+let mut t = f.tree::<Event2024>("Events", TreeOptions::new())?;
+t.fill(&Event2024 { run: 1, met: 12.5 })?;
+t.finish()?;
+f.finish()?;
+let mut rows = File::open("2024.root", ReadOptions::new())?.tree("Events")?.rows::<Event>()?;
 let first = rows.next().expect("an entry")?;
 assert_eq!(first, Event { run: 1, pf_met: 12.5, trigger: None });
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -137,7 +137,7 @@ lengths must agree in every entry, which `fill` checks:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{ErrorKind, File, Root};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Muons {
@@ -147,15 +147,15 @@ struct Muons {
     charge: Vec<i32>,
 }
 
-rhizoid_io::create("muons.root", |f| {
-    let mut t = f.tree::<Muons>("Events")?;
-    t.fill(&Muons { pt: vec![41.5, 20.0], charge: vec![1, -1] })?;
-    let wrong = t.fill(&Muons { pt: vec![1.0], charge: vec![] }).unwrap_err();
-    assert_eq!(wrong.kind(), ErrorKind::InvalidInput);   // this row is not written
-    t.finish()
-})?;
+let f = FileWriter::create("muons.root", WriteOptions::new())?;
+let mut t = f.tree::<Muons>("Events", TreeOptions::new())?;
+t.fill(&Muons { pt: vec![41.5, 20.0], charge: vec![1, -1] })?;
+let wrong = t.fill(&Muons { pt: vec![1.0], charge: vec![] }).unwrap_err();
+assert_eq!(wrong.kind(), ErrorKind::InvalidInput);   // this row is not written
+t.finish()?;
+f.finish()?;
 
-let tree = File::open("muons.root")?.tree("Events")?;
+let tree = File::open("muons.root", ReadOptions::new())?.tree("Events")?;
 assert_eq!(tree.len(), 1);
 assert_eq!(tree.column::<i32>("nMuon")?.read(..)?, [2]);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -172,7 +172,9 @@ Tuples of up to 16 fields are rows too, with the names given when reading:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+use rhizoid_io::{File, ReadOptions};
+
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 for row in tree.rows_of::<(i32, Vec<f32>)>(["i32", "jet_pt"])? {
     let (i, jets) = row?;
     assert!(jets.len() < 4, "{i}");
@@ -190,14 +192,14 @@ And when writing:
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::prelude::*;
 
-rhizoid_io::create("pairs.root", |f| {
-    let options = TreeOptions::new().column_names(["run", "x"]);
-    let mut t = f.tree_with::<(i32, f64)>("t", options)?;
-    for i in 0..10 {
-        t.fill(&(1, f64::from(i)))?;
-    }
-    t.finish()
-})?;
+let f = FileWriter::create("pairs.root", WriteOptions::new())?;
+let options = TreeOptions::new().column_names(["run", "x"]);
+let mut t = f.tree::<(i32, f64)>("t", options)?;
+for i in 0..10 {
+    t.fill(&(1, f64::from(i)))?;
+}
+t.finish()?;
+f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -212,12 +214,12 @@ Rows go through the same reader, so selections, limits and batch sizes apply:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::Root;
+use rhizoid_io::{File, ReadOptions, Root};
 
 #[derive(Root)]
 struct E { i32: i32 }
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let rows: Vec<E> = tree.reader().selection(100..).limit(5).rows::<E>()?.collect::<Result<_, _>>()?;
 assert_eq!(rows.len(), 5);
 # std::env::set_current_dir(std::env::temp_dir())?;

@@ -27,10 +27,10 @@ faithfully, and a histogram library works with them.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_io::objects::{Hist1, Hist2};
 
-let file = File::open("hists.root")?;
+let file = File::open("hists.root", ReadOptions::new())?;
 let h: Hist1<f64> = file.get("h1d")?;
 
 println!("{} ({})", h.name(), h.title());
@@ -57,9 +57,9 @@ The type must match the class. Asking for a `Hist1<f32>` where the file has a
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
 use rhizoid_io::objects::Hist1;
-use rhizoid_io::{ErrorKind, File};
+use rhizoid_io::{ErrorKind, File, ReadOptions};
 
-let file = File::open("hists.root")?;
+let file = File::open("hists.root", ReadOptions::new())?;
 let wrong = file.get::<Hist1<f32>>("h1d").unwrap_err();
 assert_eq!(wrong.kind(), ErrorKind::ClassMismatch);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -164,8 +164,9 @@ The mean and standard deviation ROOT prints:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
 use rhizoid_io::objects::Hist1;
+use rhizoid_io::{File, ReadOptions};
 
-let h: Hist1<f64> = rhizoid_io::File::open("hists.root")?.get("h1d")?;
+let h: Hist1<f64> = File::open("hists.root", ReadOptions::new())?.get("h1d")?;
 let s = h.stats();
 let mean = s.tsumwx / s.tsumw;
 let stddev = (s.tsumwx2 / s.tsumw - mean * mean).abs().sqrt();
@@ -183,7 +184,7 @@ Build it from cells, set what you know, put it in a file:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::File;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::objects::{Axis, Hist1};
 
 let mut h = Hist1::<f64>::new("h_pt", "muon p_{T}", Axis::uniform(4, 0.0, 200.0)?)
@@ -194,11 +195,13 @@ stats.entries = 19.0;
 stats.tsumw = 17.0;
 stats.tsumw2 = 17.0;
 
-rhizoid_io::create("out.root", |f| f.put("h_pt", &h))?;
-assert_eq!(File::open("out.root")?.get::<Hist1<f64>>("h_pt")?, {
+let f = FileWriter::create("out.root", WriteOptions::new())?;
+f.put("h_pt", &h)?;
+f.finish()?;
+assert_eq!(File::open("out.root", ReadOptions::new())?.get::<Hist1<f64>>("h_pt")?, {
     // What is read back is equal, apart from what the file adds (its own
     // copy of members this model does not show).
-    let back: Hist1<f64> = File::open("out.root")?.get("h_pt")?;
+    let back: Hist1<f64> = File::open("out.root", ReadOptions::new())?.get("h_pt")?;
     assert_eq!(back.values_flow(), h.values_flow());
     back
 });
@@ -215,14 +218,16 @@ show: line colours, fill style, fitted functions.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::objects::Hist1;
 
-let mut h: Hist1<f64> = File::open("hists.root")?.get("h1d")?;
+let mut h: Hist1<f64> = File::open("hists.root", ReadOptions::new())?.get("h1d")?;
 h.set_title("renamed");
-rhizoid_io::create("copy.root", |f| f.put("h1d", &h))?;
+let f = FileWriter::create("copy.root", WriteOptions::new())?;
+f.put("h1d", &h)?;
+f.finish()?;
 
-let (old, new) = (File::open("hists.root")?, File::open("copy.root")?);
+let (old, new) = (File::open("hists.root", ReadOptions::new())?, File::open("copy.root", ReadOptions::new())?);
 let color = |f: &File| f.get_dyn("h1d").and_then(|o| o.f64("fLineColor"));
 assert_eq!(color(&old)?, color(&new)?);
 assert_eq!(new.get::<Hist1<f64>>("h1d")?.title(), "renamed");
@@ -241,10 +246,10 @@ cells as `f64`:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_io::objects::Histogram;
 
-let file = File::open("hists.root")?;
+let file = File::open("hists.root", ReadOptions::new())?;
 let mut seen = 0;
 for key in file.keys().filter(|k| k.class_name().starts_with("TH")) {
     let h: Box<dyn Histogram> = file.get(key.name())?;

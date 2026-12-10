@@ -1,6 +1,7 @@
 //! The `rhizoid` command, run as a user runs it: every subcommand on the
 //! fixtures, its output, its exit status, and its errors.
 
+use rhizoid_io::{FileWriter, UpdateOptions, WriteOptions};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -159,18 +160,18 @@ fn compact_copies_a_file_without_its_gaps() {
     let dir = std::env::temp_dir().join(format!("rhizoid-cli-compact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("tmp");
     let from = dir.join("worn.root");
-    rhizoid_io::create(&from, |f| {
-        f.put("a", &rhizoid_io::objects::Named::new("a", "kept"))
-    })
-    .expect("create");
+    let f = FileWriter::create(&from, WriteOptions::new()).expect("create");
+    f.put("a", &rhizoid_io::objects::Named::new("a", "kept"))
+        .expect("create");
+    f.finish().expect("create");
     for i in 0..10 {
-        rhizoid_io::update(&from, |f| {
-            f.put(
-                "b",
-                &rhizoid_io::objects::Named::new("b", format!("draft {i}")),
-            )
-        })
+        let f = FileWriter::update(&from, UpdateOptions::new()).expect("update");
+        f.put(
+            "b",
+            &rhizoid_io::objects::Named::new("b", format!("draft {i}")),
+        )
         .expect("update");
+        f.finish().expect("update");
     }
     let (from, to) = (
         from.to_string_lossy().into_owned(),
@@ -249,13 +250,14 @@ fn urls_are_told_from_paths_by_their_scheme() {
 #[test]
 fn directories_inside_themselves_end_the_listing() {
     let path = std::env::temp_dir().join(format!("rhizoid-cli-self-{}.root", std::process::id()));
-    rhizoid_io::create(&path, |f| {
-        f.mkdir("d")?
-            .put("x", &rhizoid_io::objects::StringObject::new("in d"))
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.mkdir("d")
+        .expect("write")
+        .put("x", &rhizoid_io::objects::StringObject::new("in d"))
+        .expect("write");
+    f.finish().expect("write");
     let offset = {
-        let file = rhizoid_io::File::open(&path).expect("open");
+        let file = rhizoid_io::File::open(&path, rhizoid_io::ReadOptions::new()).expect("open");
         let key = file.keys().next().expect("d");
         usize::try_from(key.offset().get()).expect("small")
     };
@@ -296,18 +298,23 @@ fn merge_makes_one_tree_of_several() {
     std::fs::create_dir_all(&dir).expect("dir");
     let path = |name: &str| dir.join(name).display().to_string();
     for (name, title) in [("a.root", "one"), ("b.root", "two")] {
-        rhizoid_io::create(path(name), |f| {
-            f.put_tree("t", [("x", vec![1, 2, 3].into())])?;
-            f.put("n", &rhizoid_io::objects::Named::new("n", title))
-        })
+        let f = FileWriter::create(path(name), WriteOptions::new()).expect("write");
+        f.put_tree(
+            "t",
+            [("x", vec![1, 2, 3].into())],
+            rhizoid_io::TreeOptions::new(),
+        )
         .expect("write");
+        f.put("n", &rhizoid_io::objects::Named::new("n", title))
+            .expect("write");
+        f.finish().expect("write");
     }
     let (a, b, to) = (path("a.root"), path("b.root"), path("out.root"));
     let said = fails(&["merge", &to, &a, &b]);
     assert!(said.contains("there") || said.contains("before"), "{said}");
     let said = ok(&["merge", "--repeated", "cycles", &to, &a, &b]);
     assert!(said.contains("from 2 files"), "{said}");
-    let file = rhizoid_io::File::open(&to).expect("open");
+    let file = rhizoid_io::File::open(&to, rhizoid_io::ReadOptions::new()).expect("open");
     assert_eq!(file.tree("t").expect("tree").len(), 6);
     assert!(file.contains("n;1") && file.contains("n;2"));
     std::fs::remove_dir_all(&dir).ok();

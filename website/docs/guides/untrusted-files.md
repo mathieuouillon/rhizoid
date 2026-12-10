@@ -19,7 +19,7 @@ let options = ReadOptions::new()
     .limits(ReadLimits::untrusted())          // 64 MiB per object
     .strictness(Strictness::Strict);
 
-match options.open("upload.root") {
+match File::open("upload.root", options) {
     Ok(file) => println!("{} keys", file.keys().count()),
     Err(e) if e.kind() == ErrorKind::LimitExceeded => println!("too large: {e}"),
     Err(e) => println!("refused: {e}"),
@@ -82,7 +82,7 @@ let options = ReadOptions::new().other_files(
   `;`, `#`, `\`, `?` or a control character; its spaces and non-ASCII characters
   are sent escaped (`%20`, `%C3%A9`).
 - The file is opened with the same `ReadOptions`, limits included. A URL is opened
-  as `ReadOptions::open_url` opens one, with the tree's file's options (features
+  as `File::open_url` opens one, with the tree's file's options (features
   `http`, `xrootd`), and reads the network. A server under an allowed
   prefix is trusted with its redirections, which may lead anywhere.
 - `merge` and `compact` copy those baskets into the file they write, and read the

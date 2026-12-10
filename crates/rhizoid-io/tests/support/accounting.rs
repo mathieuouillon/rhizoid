@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rhizoid_io::{DynObject, File, FileOffset, Value, WriteAt};
+use rhizoid_io::{DynObject, File, FileOffset, ReadOptions, Value, WriteAt};
 
 /// The objects of a `TObjArray` member.
 fn objects<'a>(o: &'a DynObject, member: &str) -> Vec<&'a DynObject> {
@@ -86,7 +86,7 @@ fn branch(file: &[u8], obj: &DynObject, path: &str) -> (i64, i64, usize) {
 /// baskets.
 pub(crate) fn check_byte_totals(path: &Path, tree: &str) -> usize {
     let file = std::fs::read(path).expect("read");
-    let f = File::open(path).expect("open");
+    let f = File::open(path, ReadOptions::new()).expect("open");
     let t: DynObject = f.get(tree).expect("tree object");
     let (mut tot, mut zip, mut baskets) = (0, 0, 0);
     for b in objects(&t, "fBranches") {

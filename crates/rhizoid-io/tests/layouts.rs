@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
 use rhizoid_io::tree::Tree;
-use rhizoid_io::{DynObject, File, Value};
+use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, UpdateOptions, Value, WriteOptions};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -156,7 +156,7 @@ fn root_lines(what: &[String]) -> String {
 /// of its type, in its order.
 #[test]
 fn each_object_is_read_with_its_layout() {
-    let file = File::open(data("root_layouts.root")).expect("open");
+    let file = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
     let mut ours = String::new();
     dump(&file, 1, &mut ours);
     dump(&file, 2, &mut ours);
@@ -169,18 +169,17 @@ fn each_object_is_read_with_its_layout() {
 /// by.
 #[test]
 fn each_object_is_written_with_its_layout() {
-    let file = File::open(data("root_layouts.root")).expect("open");
+    let file = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
     for l in 1..=2 {
         let names = keys(l);
         let path = temp(&format!("{l}"));
-        rhizoid_io::create(&path, |f| {
-            for name in &names {
-                f.put(name, &file.get_dyn(name)?)?;
-            }
-            Ok::<_, rhizoid_io::Error>(())
-        })
-        .expect("write");
-        let back = File::open(&path).expect("open");
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+        for name in &names {
+            f.put(name, &file.get_dyn(name).expect("write"))
+                .expect("write");
+        }
+        f.finish().expect("write");
+        let back = File::open(&path, ReadOptions::new()).expect("open");
         let mut ours = String::new();
         dump_keys(&back, l, false, &mut ours);
         assert_eq!(ours, root_lines(&names));
@@ -219,17 +218,16 @@ fn each_object_is_written_with_its_layout() {
 /// each says the checksum of its own.
 #[test]
 fn both_layouts_are_written_to_one_file() {
-    let file = File::open(data("root_layouts.root")).expect("open");
+    let file = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
     let path = temp("both");
     let names: Vec<String> = keys(1).into_iter().chain(keys(2)).collect();
-    rhizoid_io::create(&path, |f| {
-        for name in &names {
-            f.put(name, &file.get_dyn(name)?)?;
-        }
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
-    let back = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    for name in &names {
+        f.put(name, &file.get_dyn(name).expect("write"))
+            .expect("write");
+    }
+    f.finish().expect("write");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
     let mut ours = String::new();
     dump_keys(&back, 1, false, &mut ours);
     dump_keys(&back, 2, false, &mut ours);
@@ -243,7 +241,7 @@ fn both_layouts_are_written_to_one_file() {
 /// `objects_of_trees_of_classes_described_once_are_written`.)
 #[test]
 fn objects_of_trees_are_written_with_their_layout() {
-    let file = File::open(data("root_layouts.root")).expect("open");
+    let file = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
     let mut objects = Vec::new();
     for l in 1..=2 {
         let tree = file.tree(&format!("t{l}")).expect("tree");
@@ -267,14 +265,12 @@ fn objects_of_trees_are_written_with_their_layout() {
         ));
     }
     let path = temp("trees");
-    rhizoid_io::create(&path, |f| {
-        for (k, (_, o)) in objects.iter().enumerate() {
-            f.put(&format!("o{k}"), o)?;
-        }
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
-    let back = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    for (k, (_, o)) in objects.iter().enumerate() {
+        f.put(&format!("o{k}"), o).expect("write");
+    }
+    f.finish().expect("write");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
     let mut ours = String::new();
     for (k, (what, _)) in objects.iter().enumerate() {
         line(
@@ -293,13 +289,14 @@ fn objects_of_trees_are_written_with_their_layout() {
 fn a_file_of_both_layouts_is_updated() {
     let path = temp("update");
     std::fs::copy(data("root_layouts.root"), &path).expect("copy");
-    let file = File::open(data("root_layouts.root")).expect("open");
-    rhizoid_io::update(&path, |f| {
-        f.put("again1", &file.get_dyn("track1")?)?;
-        f.put("again2", &file.get_dyn("track2")?)
-    })
-    .expect("update");
-    let back = File::open(&path).expect("open");
+    let file = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("again1", &file.get_dyn("track1").expect("update"))
+        .expect("update");
+    f.put("again2", &file.get_dyn("track2").expect("update"))
+        .expect("update");
+    f.finish().expect("update");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
     let mut ours = String::new();
     dump(&back, 1, &mut ours);
     dump(&back, 2, &mut ours);
@@ -337,13 +334,14 @@ struct Ours {
 #[cfg(feature = "derive")]
 #[test]
 fn objects_that_do_not_say_their_layout_are_not_written_beside_others() {
-    let file = File::open(data("root_layouts.root")).expect("open");
+    let file = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
     let path = temp("unsaid");
-    let e = rhizoid_io::create(&path, |f| {
-        f.put("ours", &Ours { pt: 1.5, id: 1 })?;
-        f.put("track1", &file.get_dyn("track1")?)
-    })
-    .expect_err("two layouts");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("open");
+    f.put("ours", &Ours { pt: 1.5, id: 1 }).expect("write");
+    let e = f
+        .put("track1", &file.get_dyn("track1").expect("write"))
+        .expect_err("two layouts");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         "class Track version 1 has two layouts here, with `fPt: double` in one and `fId: int` \
@@ -352,11 +350,13 @@ fn objects_that_do_not_say_their_layout_are_not_written_beside_others() {
          layouts do), and some of these do not; write them to separate files (in key `track1`)"
     );
     // The other way round, ours is refused as any class changed.
-    let e = rhizoid_io::create(&path, |f| {
-        f.put("track1", &file.get_dyn("track1")?)?;
-        f.put("ours", &Ours { pt: 1.5, id: 1 })
-    })
-    .expect_err("two layouts");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("open");
+    f.put("track1", &file.get_dyn("track1").expect("write"))
+        .expect("write");
+    let e = f
+        .put("ours", &Ours { pt: 1.5, id: 1 })
+        .expect_err("two layouts");
+    f.abort().expect("abort");
     assert_eq!(
         e.to_string(),
         "class Track version 1 has two layouts, with `fId: int` in one and `fPt: double` in the \
@@ -383,20 +383,21 @@ struct Renamed {
 #[cfg(feature = "derive")]
 #[test]
 fn members_named_otherwise_are_one_layout_when_writing() {
-    let file = File::open(data("root_layouts.root")).expect("open");
+    let file = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
     let path = temp("renamed");
-    rhizoid_io::create(&path, |f| {
-        f.put("track1", &file.get_dyn("track1")?)?;
-        f.put(
-            "renamed",
-            &Renamed {
-                number: 3,
-                momentum: 4.5,
-            },
-        )
-    })
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("one layout");
+    f.put("track1", &file.get_dyn("track1").expect("one layout"))
+        .expect("one layout");
+    f.put(
+        "renamed",
+        &Renamed {
+            number: 3,
+            momentum: 4.5,
+        },
+    )
     .expect("one layout");
-    let back = File::open(&path).expect("open");
+    f.finish().expect("one layout");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
     let mut ours = String::new();
     line(
         &mut ours,
@@ -421,7 +422,7 @@ fn members_named_otherwise_are_one_layout_when_writing() {
 /// tree.
 #[test]
 fn objects_of_trees_of_classes_described_once_are_written() {
-    let file = File::open(data("root_layout_once.root")).expect("open");
+    let file = File::open(data("root_layout_once.root"), ReadOptions::new()).expect("open");
     let tree = file.tree("t1").expect("tree");
     let entry = |name: &str| values(&tree, name).swap_remove(2);
     let first = |name: &str| entry(name).as_list().expect("a list")[0].clone();
@@ -441,20 +442,18 @@ fn objects_of_trees_of_classes_described_once_are_written() {
         ("hits", "t1[2].hits[0]", first("hits")),
     ];
     let path = temp("once");
-    rhizoid_io::create(&path, |f| {
-        for (key, _, o) in &objects {
-            f.put(key, object(o))?;
-        }
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    for (key, _, o) in &objects {
+        f.put(key, object(o)).expect("write");
+    }
+    f.finish().expect("write");
     // ROOT's lines of the objects in the tree, by the keys' names.
     let mut expected = String::new();
     for (key, what, _) in &objects {
         let lines = root_lines(&[(*what).to_owned()]);
         expected.push_str(&lines.replace(what, key));
     }
-    let back = File::open(&path).expect("open");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
     let mut ours = String::new();
     for (key, _, _) in &objects {
         let o = back.get_dyn(key).expect("back");

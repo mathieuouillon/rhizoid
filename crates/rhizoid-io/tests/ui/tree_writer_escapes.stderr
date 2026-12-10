@@ -1,8 +1,12 @@
-error: lifetime may not live long enough
- --> tests/ui/tree_writer_escapes.rs:8:46
-  |
-8 |     let w = rhizoid_io::create("o.root", |f| f.tree::<Event>("t"));
-  |                                           -- ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
-  |                                           ||
-  |                                           |return type of closure is Result<TreeWriter<'2, Event>, rhizoid_io::Error>
-  |                                           has type `&'1 FileWriter`
+error[E0505]: cannot move out of `f` because it is borrowed
+  --> tests/ui/tree_writer_escapes.rs:12:5
+   |
+ 9 |     let f = FileWriter::create("o.root", WriteOptions::new())?;
+   |         - binding `f` declared here
+10 |     let w = f.tree::<Event>("t", rhizoid_io::tree::TreeOptions::new())?;
+   |             - borrow of `f` occurs here
+11 |     // The writer borrows the file: it cannot outlive `finish`.
+12 |     f.finish()?;
+   |     ^ move out of `f` occurs here
+13 |     w.finish()
+   |     - borrow later used here

@@ -42,7 +42,9 @@ use crate::streamer::{self, StreamerInfo};
 /// inside one.
 const SECTOR: u64 = 512;
 
-/// Options for [`update`](super::update).
+/// Options for [`FileWriter::update`](super::FileWriter::update),
+/// [`update_in`](super::FileWriter::update_in) and
+/// [`update_xrootd`](super::FileWriter::update_xrootd).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UpdateOptions {
     copy_on_write: bool,
@@ -55,80 +57,6 @@ impl UpdateOptions {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Opens the file at `path` to add to it with these options, as
-    /// [`FileWriter::update`](super::FileWriter::update) does with the
-    /// default ones.
-    ///
-    /// # Errors
-    ///
-    /// As [`update`](super::update).
-    pub fn update(self, path: impl AsRef<Path>) -> Result<super::FileWriter> {
-        WritableFile::update(path.as_ref(), self).map(super::FileWriter::from_file)
-    }
-
-    /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
-    /// with the `xrootd-tls` feature) to add to it in place, with these
-    /// options and `xrootd`'s, as [`XrootdSink::update`](crate::io::XrootdSink::update)
-    /// does with the default ones. It is read and written through one
-    /// connection, which holds the file open until the writer is finished
-    /// or aborted.
-    ///
-    /// The commit is a local update's: nothing the file refers to is
-    /// written over before it, every step is synced (`kXR_sync`), and it
-    /// is the write of 60 bytes. What differs:
-    ///
-    /// - The server keeps others out: an XRootD server lets one client have
-    ///   a file open for writing, and no reader meanwhile. An update of a
-    ///   file being read is refused, and so is a read of a file being
-    ///   updated.
-    /// - [`abort`](super::FileWriter::abort) truncates the file on the
-    ///   server (`kXR_truncate`). If the connection is lost, it cannot: the
-    ///   file keeps what was appended, past the end it refers to, and
-    ///   reads as it was. A writer dropped without `finish` or `abort` is
-    ///   not undone either: nothing is sent from a `Drop`, which only ends
-    ///   the connection (the server closes the file with it).
-    /// - That a write of 60 bytes happens whole, or not at all, is the
-    ///   server's storage to promise: a disk does; storage that spreads a
-    ///   file over several servers may not.
-    /// - `copy_on_write` is refused (`Unsupported`): the server has no copy
-    ///   of a file to make.
-    ///
-    /// # Errors
-    ///
-    /// As [`update`](super::update); I/O errors of the server (the file is
-    /// not there, it is open elsewhere, the login is refused), with the
-    /// URL.
-    #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
-    pub fn update_xrootd(
-        self,
-        url: &str,
-        xrootd: crate::io::XrootdOptions,
-    ) -> Result<super::FileWriter> {
-        open_xrootd(url, xrootd, self).map(super::FileWriter::from_file)
-    }
-
-    /// Updates a file read through `source` and written through `sink`,
-    /// which must be the same bytes (an in-memory file, a test double):
-    /// the sink is given the length of the source when the update opens,
-    /// so a sink longer than the source loses its end.
-    /// The sink must support [`WriteAt::sync`], and [`WriteAt::set_len`],
-    /// which gives the file its size back when the update is aborted.
-    /// Nothing is locked, and `copy_on_write` does not apply.
-    ///
-    /// # Errors
-    ///
-    /// As [`update`](super::update). `Unsupported` for a sink that cannot
-    /// be given a size: one that sends whole files, such as
-    /// [`HttpSink`](crate::io::HttpSink), would replace the file with what
-    /// the update wrote.
-    pub fn update_in(
-        self,
-        source: impl rhizoid_source::ReadAt + 'static,
-        sink: Box<dyn WriteAt>,
-    ) -> Result<super::FileWriter> {
-        WritableFile::update_in(source, sink, self).map(super::FileWriter::from_file)
     }
 
     /// Applies the update to a copy of the file, then renames the copy over
@@ -364,7 +292,7 @@ pub(super) fn open_in(
                 "update needs a sink that writes into the file in place, and can give it its \
                  size back (`WriteAt::set_len`): one that sends whole files, such as \
                  `HttpSink` or an object store's, would replace the file with what the update \
-                 wrote; a file on an XRootD server is updated with `XrootdSink::update`",
+                 wrote; a file on an XRootD server is updated with `FileWriter::update_xrootd`",
             );
         }
         Error::from(e).hinting(format!(
@@ -381,7 +309,7 @@ pub(super) fn open_in(
 
 /// Opens a file on an XRootD server for update.
 #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
-fn open_xrootd(
+pub(super) fn open_xrootd(
     url: &str,
     xrootd: crate::io::XrootdOptions,
     options: UpdateOptions,
@@ -391,13 +319,16 @@ fn open_xrootd(
         return Err(in_file(Error::unsupported(
             "`copy_on_write` updates a copy of a local file, then renames it over the \
              original; a file on an XRootD server is updated in place (to update a copy, copy \
-             the file here, update it, and write it back with `XrootdSink::create`)",
+             the file here, update it, and write it back with `FileWriter::create_in` and an `XrootdSink`)",
         )));
     }
     let (sink, source) = crate::io::xrootd_sink::XrootdSink::open_update(url, xrootd)
         .map_err(|e| in_file(e.into()))?;
     let len = rhizoid_source::ReadAt::len(&source)?;
-    let source = crate::io::ReadCache::new(crate::io::Coalesce::new(source));
+    let source = crate::io::ReadCache::new(crate::io::Coalesce::new(
+        source,
+        crate::io::CoalesceOptions::new(),
+    ));
     let mut file = reader(source)
         .and_then(|reader| open_sink(reader, Box::new(sink), options, false))
         .map_err(in_file)?;
@@ -465,7 +396,7 @@ fn not_a_url(path: &Path, e: Error) -> Error {
     if path.to_str().is_some_and(|p| p.contains("://")) {
         return e.hinting(
             "a URL is not a path: a file on an XRootD server (`root://`) is updated with \
-             `XrootdSink::update`; one on an HTTP server cannot be, as HTTP has no standard way \
+             `FileWriter::update_xrootd`; one on an HTTP server cannot be, as HTTP has no standard way \
              to write part of a file (copy it here, update it, and send it back)",
         );
     }
@@ -478,7 +409,7 @@ fn strict() -> ReadOptions {
 
 /// Reads a file that is to be updated: nothing of it is made up for.
 pub(super) fn reader(source: impl rhizoid_source::ReadAt + 'static) -> Result<crate::File> {
-    strict().open_source(source).map_err(|e| {
+    crate::File::from_source(source, strict()).map_err(|e| {
         if e.kind() == ErrorKind::Strict {
             return super::not_closed().with_source(e);
         }
@@ -1333,7 +1264,7 @@ mod tests {
     /// A file named `name`: an object at the top and one in `d`.
     fn base(name: &str) -> Vec<u8> {
         let sink = Shared::default();
-        let w = FileWriter::to_sink(Box::new(sink.clone()), name).expect("create");
+        let w = FileWriter::create_in(sink.clone(), name, WriteOptions::new()).expect("create");
         w.put("n", &Named::new("n", "top")).expect("put");
         let d = w.mkdir("d").expect("mkdir");
         d.put("m", &Named::new("m", "in d")).expect("put");
@@ -1348,14 +1279,14 @@ mod tests {
         change: impl FnOnce(&FileWriter) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let sink = Shared::with(bytes);
-        let w = options.update_in(bytes.to_vec(), Box::new(sink.clone()))?;
+        let w = FileWriter::update_in(bytes.to_vec(), sink.clone(), options)?;
         change(&w)?;
         w.finish()?;
         Ok(sink.bytes())
     }
 
     fn open(bytes: Vec<u8>) -> File {
-        File::from_source(bytes).expect("open")
+        File::from_source(bytes, ReadOptions::new()).expect("open")
     }
 
     fn big() -> Hist1<f64> {
@@ -1386,7 +1317,11 @@ mod tests {
     fn a_damaged_file_is_not_updated() {
         // Never closed: its header does not describe it (it needs recovery).
         let sink = Shared::default();
-        drop(FileWriter::to_sink(Box::new(sink.clone()), "open.root"));
+        drop(FileWriter::create_in(
+            sink.clone(),
+            "open.root",
+            WriteOptions::new(),
+        ));
         let e = update(&sink.bytes(), UpdateOptions::default(), |_| Ok(())).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
@@ -1407,13 +1342,16 @@ mod tests {
         }
         let bytes = base("nosync.root");
         let sink = Shared::with(&bytes);
-        let e = UpdateOptions::new()
-            .update_in(bytes.clone(), Box::new(NoSync(sink.clone())))
-            .and_then(|w| {
-                w.put("k", &Named::new("k", "t"))?;
-                w.finish()
-            })
-            .expect_err("no durability barrier");
+        let e = FileWriter::update_in(
+            bytes.clone(),
+            Box::new(NoSync(sink.clone())),
+            UpdateOptions::new(),
+        )
+        .and_then(|w| {
+            w.put("k", &Named::new("k", "t"))?;
+            w.finish()
+        })
+        .expect_err("no durability barrier");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
@@ -1441,16 +1379,19 @@ mod tests {
         }
         let bytes = base("whole.root");
         let sink = Shared::with(&bytes);
-        let e = UpdateOptions::new()
-            .update_in(bytes.clone(), Box::new(Whole(sink.clone())))
-            .expect_err("refused");
+        let e = FileWriter::update_in(
+            bytes.clone(),
+            Box::new(Whole(sink.clone())),
+            UpdateOptions::new(),
+        )
+        .expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
             "update needs a sink that writes into the file in place, and can give it its size \
              back (`WriteAt::set_len`): one that sends whole files, such as `HttpSink` or an \
              object store's, would replace the file with what the update wrote; a file on an \
-             XRootD server is updated with `XrootdSink::update`"
+             XRootD server is updated with `FileWriter::update_xrootd`"
         );
         assert_eq!(sink.bytes(), bytes, "untouched");
     }

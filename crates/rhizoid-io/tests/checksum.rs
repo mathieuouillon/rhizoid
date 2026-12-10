@@ -10,8 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::File;
 use rhizoid_io::streamer::StreamerInfo;
+use rhizoid_io::{File, ReadOptions};
 
 #[path = "support/corpus.rs"]
 mod corpus;
@@ -82,7 +82,7 @@ fn checksums_are_root_s() {
     let files: Vec<(PathBuf, Vec<StreamerInfo>)> = files()
         .into_iter()
         .filter_map(|path| {
-            let file = File::open(&path).expect("open");
+            let file = File::open(&path, ReadOptions::new()).expect("open");
             (file.header().version() >= 60000)
                 .then(|| (path, file.streamer_infos().expect("descriptions")))
         })

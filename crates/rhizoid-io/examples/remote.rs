@@ -9,16 +9,18 @@
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
-use rhizoid_io::ReadOptions;
 use rhizoid_io::io::{DcapOptions, XrootdOptions};
+use rhizoid_io::{File, ReadOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::args().nth(1).ok_or("usage: remote URL")?;
     // The library reads no environment: `from_env` looks, here and once.
-    let file = ReadOptions::new()
-        .xrootd(XrootdOptions::from_env()?)
-        .dcap(DcapOptions::from_env()?)
-        .open_url(&url)?;
+    let file = File::open_url(
+        &url,
+        ReadOptions::new()
+            .xrootd(XrootdOptions::from_env()?)
+            .dcap(DcapOptions::from_env()?),
+    )?;
     for key in file.keys() {
         println!("{};{}  {}", key.name(), key.cycle(), key.class_name());
     }

@@ -14,7 +14,7 @@ here is for changing objects, or leaving some out, on the way.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "in.root")?;
-use rhizoid_io::{Directory, DirWriter, File, Result};
+use rhizoid_io::{DirWriter, Directory, File, FileWriter, ReadOptions, Result, WriteOptions};
 
 /// Copies every object below `from`, except trees and RNTuples.
 fn copy(from: &Directory, to: DirWriter<'_>, copied: &mut usize) -> Result<()> {
@@ -37,11 +37,13 @@ fn copy(from: &Directory, to: DirWriter<'_>, copied: &mut usize) -> Result<()> {
     Ok(())
 }
 
-let input = File::open("in.root")?;
+let input = File::open("in.root", ReadOptions::new())?;
 let mut copied = 0;
-rhizoid_io::create("out.root", |f| copy(&input.root(), f.mkdir("copy")?, &mut copied))?;
+let f = FileWriter::create("out.root", WriteOptions::new())?;
+copy(&input.root(), f.mkdir("copy")?, &mut copied)?;
+f.finish()?;
 
-let out = File::open("out.root")?;
+let out = File::open("out.root", ReadOptions::new())?;
 assert_eq!(out.root().subdir("copy")?.keys().count(), copied);
 let (a, b) = (input.get_dyn("h1d")?, out.get_dyn("copy/h1d")?);
 assert_eq!(a.member("fArray")?, b.member("fArray")?);

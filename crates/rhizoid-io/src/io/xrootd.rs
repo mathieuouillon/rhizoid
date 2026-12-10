@@ -47,7 +47,6 @@ use super::xrootd_proto::{
     MAX_READV_ELEMENTS, OK, OKSOFAR, Outcome, Stat, StreamId, Url, WAITRESP,
 };
 use super::xrootd_sign::{Key, Requirements, Signer};
-use super::{Coalesce, ReadCache};
 
 /// The most bytes asked by one request.
 const MAX_REQUEST: u64 = 16 << 20;
@@ -111,6 +110,13 @@ impl Default for XrootdOptions {
 }
 
 impl XrootdOptions {
+    /// The default options: 3 retries from 100 ms, a 60 s timeout, 16
+    /// redirects, 8 requests in flight per read; no credentials.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// The default options, with the credentials XRootD's own client
     /// would find, looked for now and only here:
     ///
@@ -1554,8 +1560,9 @@ impl Core {
 /// A file served by XRootD (`root://`), read with `kXR_read` and
 /// `kXR_readv` over one multiplexed connection.
 ///
-/// Open it with [`XrootdSource::open`] for remote use: coalesced ranges
-/// and a cache of the head and metadata, as for HTTP.
+/// For remote use, wrap it in [`ReadCache`](super::ReadCache) and
+/// [`Coalesce`](super::Coalesce), as [`File::open_url`](crate::File::open_url)
+/// does: coalesced ranges and a cache of the head and metadata.
 #[derive(Debug)]
 pub struct XrootdSource {
     core: Core,
@@ -1565,8 +1572,13 @@ pub struct XrootdSource {
 
 impl XrootdSource {
     /// Opens `url` (`root://host[:port]//path`, or `roots://` with the
-    /// `xrootd-tls` feature) with the default options: no token, no proxy
-    /// (see [`with`](Self::with) and [`XrootdOptions::from_env`]).
+    /// `xrootd-tls` feature) with `options`: the default ones have no
+    /// token and no proxy ([`XrootdOptions::from_env`] finds those).
+    ///
+    /// Each read is one request: wrap the source in
+    /// [`Coalesce`](super::Coalesce) and [`ReadCache`](super::ReadCache)
+    /// (as [`File::open_url`](crate::File::open_url) does) to read a ROOT
+    /// file the way remote files are best read.
     ///
     /// # Errors
     ///
@@ -1578,32 +1590,13 @@ impl XrootdSource {
     /// processor rhizoid's TLS does not run on; `PermissionDenied` if the
     /// server's certificate does not check or the server refuses the
     /// login.
-    pub fn new(url: &str) -> io::Result<Self> {
-        Self::with(url, XrootdOptions::default())
-    }
-
-    /// Opens `url` with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`XrootdSource::new`].
-    pub fn with(url: &str, options: XrootdOptions) -> io::Result<Self> {
+    pub fn new(url: &str, options: XrootdOptions) -> io::Result<Self> {
         let start = Url::parse(url)?;
         let first = retrying(&options, &start, || open_session(&start, &options))?;
         Ok(Self {
             core: Core::new(start, url, options, Arc::new(first)),
             connecting: Mutex::new(()),
         })
-    }
-
-    /// `url` as remote files are best read: coalesced reads (bounded, see
-    /// [`Coalesce`]) and a cache of the head and recent metadata reads.
-    ///
-    /// # Errors
-    ///
-    /// As [`XrootdSource::new`].
-    pub fn open(url: &str) -> io::Result<ReadCache<Coalesce<Self>>> {
-        Ok(ReadCache::new(Coalesce::new(Self::new(url)?)))
     }
 
     /// The URL, as given.
@@ -1848,7 +1841,7 @@ mod tests {
     #[cfg(feature = "xrootd-tls")]
     #[test]
     fn tls_is_offered_only_where_it_runs() {
-        let none = XrootdOptions::default();
+        let none = XrootdOptions::new();
         assert_eq!(tls_flags(&none, false, false).expect("plain"), 0);
         let e = tls_flags(&none, true, false).expect_err("roots://");
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
@@ -1868,7 +1861,7 @@ mod tests {
         .expect("versions")
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
-        let given = XrootdOptions::default().tls(super::super::TlsConfig::new(config));
+        let given = XrootdOptions::new().tls(super::super::TlsConfig::new(config));
         assert_eq!(
             tls_flags(&given, true, false).expect("given"),
             proto::ABLE_TLS | proto::WANT_TLS
@@ -1885,11 +1878,11 @@ mod tests {
         let file = dir.join("bundle.pem");
         std::fs::write(&file, b"no certificate").expect("write");
         let var = |name: &str| (name == "X509_CERT_FILE").then(|| file.clone().into_os_string());
-        let skipped = XrootdOptions::default()
+        let skipped = XrootdOptions::new()
             .with_env(&var, None, false)
             .expect("left out");
         assert!(skipped.tls.is_none());
-        let e = XrootdOptions::default()
+        let e = XrootdOptions::new()
             .with_env(&var, None, true)
             .expect_err("read");
         assert_eq!(
@@ -2055,7 +2048,7 @@ mod tests {
 
     #[test]
     fn options_keep_what_they_are_given() {
-        let o = XrootdOptions::default()
+        let o = XrootdOptions::new()
             .retries(5)
             .backoff(Duration::from_millis(7))
             .timeout(Duration::ZERO)
@@ -2071,6 +2064,6 @@ mod tests {
             ),
             (5, Duration::from_millis(7), Duration::from_millis(1), 3, 1)
         );
-        assert_eq!(XrootdOptions::default().max_in_flight(4).max_in_flight, 4);
+        assert_eq!(XrootdOptions::new().max_in_flight(4).max_in_flight, 4);
     }
 }

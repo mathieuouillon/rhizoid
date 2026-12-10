@@ -8,9 +8,13 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Scalars;
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Directory, DynObject, ErrorKind, File, FileWriter, Root, UpdateOptions, Value};
+use rhizoid_io::{
+    Directory, DynObject, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, Value,
+    WriteOptions,
+};
 
 #[path = "support/corpus.rs"]
 mod corpus;
@@ -69,7 +73,7 @@ fn dump(path: &Path) -> String {
             }
         }
     }
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{}: {report:?}", path.display());
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
@@ -81,17 +85,21 @@ fn dump(path: &Path) -> String {
 #[test]
 fn subdirectories_are_written_and_read_back() {
     let path = out("dirs.root");
-    rhizoid_io::create(&path, |f| {
-        f.put("n", &Named::new("n", "top"))?;
-        let a = f.mkdir("a")?;
-        a.put("n", &Named::new("n", "in a"))?;
-        a.mkdir("b")?.put("n", &Named::new("n", "in a/b"))?;
-        f.mkdir("c")?;
-        // mkdir finds what exists.
-        f.mkdir("a/b")?.put("m", &Named::new("m", "also in a/b"))?;
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("n", &Named::new("n", "top")).expect("write");
+    let a = f.mkdir("a").expect("write");
+    a.put("n", &Named::new("n", "in a")).expect("write");
+    a.mkdir("b")
+        .expect("write")
+        .put("n", &Named::new("n", "in a/b"))
+        .expect("write");
+    f.mkdir("c").expect("write");
+    // mkdir finds what exists.
+    f.mkdir("a/b")
+        .expect("write")
+        .put("m", &Named::new("m", "also in a/b"))
+        .expect("write");
+    f.finish().expect("write");
     assert_eq!(
         dump(&path),
         "KEY a;1 TDirectory\nKEY a/b;1 TDirectory\nKEY a/b/m;1 TNamed\nNAMED a/b/m also in a/b\n\
@@ -110,14 +118,20 @@ fn we_read_roots_directories_empty_ones_included() {
 /// An update adds to the root, to existing subdirectories (moved
 /// copy-on-write) and to new ones, keeping all that was there.
 fn update_dirs(path: &Path) {
-    rhizoid_io::update(path, |f| {
-        f.put("added", &Named::new("added", "at the top"))?;
-        f.mkdir("a/b")?.put("u", &Named::new("u", "updated a/b"))?;
-        f.mkdir("e/f")?.put("u", &Named::new("u", "new e/f"))?;
-        f.put("n", &Named::new("n", "top, cycle 2"))?;
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("update");
+    let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+    f.put("added", &Named::new("added", "at the top"))
+        .expect("update");
+    f.mkdir("a/b")
+        .expect("update")
+        .put("u", &Named::new("u", "updated a/b"))
+        .expect("update");
+    f.mkdir("e/f")
+        .expect("update")
+        .put("u", &Named::new("u", "new e/f"))
+        .expect("update");
+    f.put("n", &Named::new("n", "top, cycle 2"))
+        .expect("update");
+    f.finish().expect("update");
 }
 
 const ADDED: &str = "KEY a/b/u;1 TNamed\nNAMED a/b/u updated a/b\n";
@@ -127,13 +141,14 @@ fn updates_keep_what_was_there() {
     for fixture in ["root_dirs.root", "ours"] {
         let path = if fixture == "ours" {
             let p = out("ours_dirs.root");
-            rhizoid_io::create(&p, |f| {
-                f.put("n", &Named::new("n", "top"))?;
-                f.mkdir("a/b")?.put("n", &Named::new("n", "in a/b"))?;
-                f.mkdir("c")?;
-                Ok::<_, rhizoid_io::Error>(())
-            })
-            .expect("write");
+            let f = FileWriter::create(&p, WriteOptions::new()).expect("write");
+            f.put("n", &Named::new("n", "top")).expect("write");
+            f.mkdir("a/b")
+                .expect("write")
+                .put("n", &Named::new("n", "in a/b"))
+                .expect("write");
+            f.mkdir("c").expect("write");
+            f.finish().expect("write");
             p
         } else {
             copy_of(fixture, "root_dirs_updated.root")
@@ -157,10 +172,12 @@ fn updates_keep_what_was_there() {
         }
         assert!(after.contains(ADDED), "{after}");
         // A second update finds what the first one moved.
-        rhizoid_io::update(&path, |f| {
-            f.mkdir("a/b")?.put("v", &Named::new("v", "second"))
-        })
-        .expect("second update");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("second update");
+        f.mkdir("a/b")
+            .expect("second update")
+            .put("v", &Named::new("v", "second"))
+            .expect("second update");
+        f.finish().expect("second update");
         let again = dump(&path);
         assert!(again.contains("NAMED a/b/v second"), "{again}");
         assert!(again.contains(ADDED), "{again}");
@@ -172,22 +189,15 @@ fn a_failed_update_changes_nothing() {
     let path = copy_of("root_dirs.root", "failed.root");
     let original = std::fs::read(&path).expect("read");
     let before = dump(&path);
-    let e = rhizoid_io::update(&path, |f| {
-        f.put("x", &Named::new("x", "never committed"))?;
-        f.mkdir("a/z")?;
-        Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
-    })
-    .expect_err("body error");
-    assert!(e.to_string().contains("the body failed"), "{e}");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    f.put("x", &Named::new("x", "never committed"))
+        .expect("put");
+    f.mkdir("a/z").expect("mkdir");
+    f.abort().expect("abort");
     // What the update appended is given back: the file is as it was.
     let after = std::fs::read(&path).expect("read");
     assert_eq!(after, original);
     assert_eq!(dump(&path), before);
-    // `abort` does the same, and says if it cannot.
-    let w = FileWriter::update(&path).expect("open");
-    w.put("y", &Named::new("y", "aborted")).expect("put");
-    w.abort().expect("abort");
-    assert_eq!(std::fs::read(&path).expect("read"), original);
 }
 
 /// Only `abort` undoes an update. Dropped without `finish` or `abort`, an
@@ -200,7 +210,7 @@ fn a_dropped_update_is_not_undone() {
     let path = copy_of("root_dirs.root", "dropped_in_place.root");
     let original = std::fs::read(&path).expect("read");
     let before = dump(&path);
-    let w = FileWriter::update(&path).expect("open");
+    let w = FileWriter::update(&path, UpdateOptions::new()).expect("open");
     // Many bytes, which compression does not make few.
     let long: String = (0..20_000_u32)
         .map(|i| {
@@ -215,7 +225,7 @@ fn a_dropped_update_is_not_undone() {
         left[..original.len()] == original[..],
         "the file's own bytes"
     );
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     assert!(!file.contains("y"));
     drop(file);
@@ -225,7 +235,7 @@ fn a_dropped_update_is_not_undone() {
     // the file gets back the size it had when it was opened (what was
     // left past its end is written over, from the end the file refers
     // to), and reads as it was.
-    let w = FileWriter::update(&path).expect("unlocked");
+    let w = FileWriter::update(&path, UpdateOptions::new()).expect("unlocked");
     let body = || -> rhizoid_io::Result<()> {
         w.put("z", &Named::new("z", "aborted"))?;
         Err(rhizoid_io::Error::custom("the body failed"))
@@ -242,10 +252,12 @@ fn a_dropped_update_is_not_undone() {
 
     // An update committed afterwards reads whole, and the file ends where
     // it says it does: what was left past its end is given back.
-    rhizoid_io::update(&path, |f| f.put("n", &Named::new("n", "after"))).expect("update");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("n", &Named::new("n", "after")).expect("update");
+    f.finish().expect("update");
     let len = std::fs::metadata(&path).expect("stat").len();
     assert!(len < left.len() as u64, "{len} bytes, {} left", left.len());
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.header().end().get(), len);
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     let report = file.check().expect("check");
@@ -263,11 +275,10 @@ fn a_copy_is_made_new_whatever_is_at_its_name() {
     let copy = path.with_file_name(".stale_cow.root.rhizoid-update");
     let options = UpdateOptions::default().copy_on_write(true);
     std::fs::write(&copy, b"left by an update dropped before").expect("stale copy");
-    options
-        .update(&path)
-        .expect("open")
-        .scope(|f| f.put("x", &Named::new("x", "over a stale copy")))
+    let f = FileWriter::update(&path, options).expect("open");
+    f.put("x", &Named::new("x", "over a stale copy"))
         .expect("update");
+    f.finish().expect("update");
     assert!(!copy.exists());
     assert!(dump(&path).contains("NAMED x over a stale copy"));
 
@@ -276,11 +287,10 @@ fn a_copy_is_made_new_whatever_is_at_its_name() {
         let target = out("stale_cow_target.bin");
         std::fs::write(&target, b"not to be written").expect("target");
         std::os::unix::fs::symlink(&target, &copy).expect("link");
-        options
-            .update(&path)
-            .expect("open")
-            .scope(|f| f.put("y", &Named::new("y", "not through a link")))
+        let f = FileWriter::update(&path, options).expect("open");
+        f.put("y", &Named::new("y", "not through a link"))
             .expect("update");
+        f.finish().expect("update");
         assert!(
             std::fs::symlink_metadata(&copy).is_err(),
             "the link is gone"
@@ -295,9 +305,7 @@ fn a_copy_is_made_new_whatever_is_at_its_name() {
     // What cannot be removed is said, and the file is left as it was.
     let before = std::fs::read(&path).expect("read");
     std::fs::create_dir(&copy).expect("a directory at the copy's name");
-    let e = options
-        .update(&path)
-        .expect_err("a directory is not removed");
+    let e = FileWriter::update(&path, options).expect_err("a directory is not removed");
     assert!(
         e.to_string()
             .contains("remove the copy an earlier update left"),
@@ -316,17 +324,15 @@ fn a_dropped_copy_on_write_update_leaves_its_copy() {
     let copy = path.with_file_name(".dropped_cow.root.rhizoid-update");
     let original = std::fs::read(&path).expect("read");
     let options = UpdateOptions::default().copy_on_write(true);
-    let w = options.update(&path).expect("open");
+    let w = FileWriter::update(&path, options).expect("open");
     w.put("y", &Named::new("y", "dropped")).expect("put");
     drop(w);
     assert!(copy.exists(), "the copy is left");
     assert_eq!(std::fs::read(&path).expect("read"), original);
 
-    options
-        .update(&path)
-        .expect("unlocked")
-        .scope(|f| f.put("n", &Named::new("n", "after")))
-        .expect("update");
+    let f = FileWriter::update(&path, options).expect("unlocked");
+    f.put("n", &Named::new("n", "after")).expect("update");
+    f.finish().expect("update");
     assert!(!copy.exists());
     let after = dump(&path);
     assert!(after.contains("NAMED n after"), "{after}");
@@ -341,14 +347,14 @@ fn abort_removes_the_copy_and_says_when_it_cannot() {
     let copy = path.with_file_name(".abort_cow.root.rhizoid-update");
     let before = dump(&path);
     let options = UpdateOptions::default().copy_on_write(true);
-    let w = options.update(&path).expect("open");
+    let w = FileWriter::update(&path, options).expect("open");
     w.put("x", &Named::new("x", "aborted")).expect("put");
     assert!(copy.exists());
     w.abort().expect("abort");
     assert!(!copy.exists());
     assert_eq!(dump(&path), before);
 
-    let w = options.update(&path).expect("open");
+    let w = FileWriter::update(&path, options).expect("open");
     std::fs::remove_file(&copy).expect("remove the copy");
     let e = w.abort().expect_err("no copy to remove");
     assert_eq!(e.kind(), ErrorKind::NotFound);
@@ -367,10 +373,10 @@ fn abort_removes_the_copy_and_says_when_it_cannot() {
 /// clusters, finished, and a dropped writer.
 fn undone_work(f: &FileWriter) -> rhizoid_io::Result<()> {
     f.mkdir("made/here")?;
-    let mut t = f.tree_with::<X>("clusters", TreeOptions::new().cluster_entries(1))?;
+    let mut t = f.tree::<X>("clusters", TreeOptions::new().cluster_entries(1))?;
     t.extend((0..5).map(|x| X { x }))?;
     t.finish()?;
-    let mut t = f.tree::<X>("made/dropped")?;
+    let mut t = f.tree::<X>("made/dropped", TreeOptions::new())?;
     t.fill(X { x: 1 })?;
     drop(t);
     Ok(())
@@ -392,7 +398,7 @@ fn dropped_writers_leave_an_update_undone() {
         let options = UpdateOptions::default().copy_on_write(copy_on_write);
 
         // With `finish`.
-        let w = options.update(&path).expect("open");
+        let w = FileWriter::update(&path, options).expect("open");
         undone_work(&w).expect("work");
         assert_eq!(copy.exists(), copy_on_write);
         let e = w.finish().expect_err("dropped");
@@ -402,34 +408,22 @@ fn dropped_writers_leave_an_update_undone() {
         assert!(!copy.exists());
         assert_eq!(std::fs::read(&path).expect("read"), original);
 
-        // Inside `update`, whose closure returns `Ok`.
-        let e = options
-            .update(&path)
-            .expect("open again")
-            .scope(undone_work)
-            .expect_err("dropped");
-        assert_eq!(e.to_string(), message);
-        assert!(!copy.exists());
-        assert_eq!(std::fs::read(&path).expect("read"), original);
-
         // And with `abort`, which is not an error.
-        let w = options.update(&path).expect("open again");
+        let w = FileWriter::update(&path, options).expect("open again");
         undone_work(&w).expect("work");
         w.abort().expect("abort");
         assert!(!copy.exists());
         assert_eq!(std::fs::read(&path).expect("read"), original);
 
         // The lock is released each time.
-        options
-            .update(&path)
-            .expect("open again")
-            .scope(|f| f.put("n", &Named::new("n", "after")))
-            .expect("update");
+        let f = FileWriter::update(&path, options).expect("open again");
+        f.put("n", &Named::new("n", "after")).expect("update");
+        f.finish().expect("update");
         assert!(dump(&path).contains("NAMED n after"));
     }
 }
 
-/// A panic in an update's closure, with a writer open: nothing is
+/// A panic during an update, with a writer open: nothing is
 /// committed, nor undone (nothing runs in a `Drop`), and the lock is
 /// released. The file reads as it was; a `copy_on_write` update leaves
 /// its copy, and the file untouched.
@@ -443,13 +437,11 @@ fn a_panic_in_an_update_leaves_the_file_reading_as_it_was() {
         let before = dump(&path);
         let options = UpdateOptions::default().copy_on_write(copy_on_write);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = options.update(&path).expect("open").scope(|f| {
-                f.put("x", &Named::new("x", "never"))?;
-                let mut t = f.tree::<X>("t")?;
-                t.fill(X { x: 1 })?;
-                assert!(t.is_empty(), "the body panics");
-                t.finish()
-            });
+            let f = FileWriter::update(&path, options).expect("open");
+            f.put("x", &Named::new("x", "never")).expect("put");
+            let mut t = f.tree::<X>("t", TreeOptions::new()).expect("tree");
+            t.fill(X { x: 1 }).expect("fill");
+            assert!(t.is_empty(), "the panic, before the writers are finished");
         }));
         assert!(panicked.is_err());
         assert_eq!(copy.exists(), copy_on_write);
@@ -458,7 +450,7 @@ fn a_panic_in_an_update_leaves_the_file_reading_as_it_was() {
             std::fs::remove_file(&copy).expect("remove the copy");
         }
         assert_eq!(dump(&path), before);
-        FileWriter::update(&path)
+        FileWriter::update(&path, UpdateOptions::new())
             .expect("unlocked")
             .abort()
             .expect("abort");
@@ -477,23 +469,21 @@ fn abort_gives_a_sink_its_size_back_and_a_drop_does_not() {
     let mut sink = MemorySink::new();
     sink.write_all_at(rhizoid_io::FileOffset::new(0), &original)
         .expect("write");
-    let w = UpdateOptions::default()
-        .update_in(original.clone(), Box::new(sink.clone()))
+    let w = FileWriter::update_in(original.clone(), sink.clone(), UpdateOptions::default())
         .expect("open");
     w.put("x", &Named::new("x", "appended")).expect("put");
     assert!(sink.len() > original.len(), "appended");
     w.abort().expect("abort");
     assert_eq!(sink.to_vec(), original, "undone");
 
-    let w = UpdateOptions::default()
-        .update_in(original.clone(), Box::new(sink.clone()))
+    let w = FileWriter::update_in(original.clone(), sink.clone(), UpdateOptions::default())
         .expect("open");
     w.put("x", &Named::new("x", "appended")).expect("put");
     drop(w);
     let bytes = sink.to_vec();
     assert!(bytes.len() > original.len(), "appended, not undone");
     assert_eq!(bytes[..original.len()], original[..]);
-    let file = File::from_source(bytes).expect("open");
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     assert!(!file.contains("x"));
 }
@@ -502,10 +492,10 @@ fn abort_gives_a_sink_its_size_back_and_a_drop_does_not() {
 #[test]
 fn abort_leaves_a_new_file_unfinished() {
     let path = out("abort_new.root");
-    let w = FileWriter::create(&path).expect("create");
+    let w = FileWriter::create(&path, WriteOptions::new()).expect("create");
     w.put("x", &Named::new("x", "t")).expect("put");
     w.abort().expect("abort");
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(!file.diagnostics().is_empty(), "not closed, recovered");
     assert!(file.contains("x"));
 }
@@ -513,7 +503,9 @@ fn abort_leaves_a_new_file_unfinished() {
 #[test]
 fn new_classes_join_the_streamer_info() {
     let path = out("union.root");
-    rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "named"))).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("n", &Named::new("n", "named")).expect("write");
+    f.finish().expect("write");
     let h = Hist1::<f64>::new(
         "h",
         "a histogram",
@@ -521,8 +513,10 @@ fn new_classes_join_the_streamer_info() {
     )
     .with_values_flow(vec![0.0, 1.0, 2.0, 3.0, 4.0, 0.0])
     .expect("values");
-    rhizoid_io::update(&path, |f| f.put("h", &h)).expect("update");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("h", &h).expect("update");
+    f.finish().expect("update");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let classes: Vec<String> = file
         .streamer_infos()
         .expect("infos")
@@ -552,32 +546,41 @@ struct Y {
 #[test]
 fn trees_are_extended_as_a_new_cycle() {
     let path = out("extend.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<X>("t")?;
-        t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())?;
-        t.finish()?;
-        let mut d = f.mkdir("d")?.tree::<X>("t")?;
-        d.fill(&X { x: -1 })?;
-        d.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<X>("t", TreeOptions::new()).expect("write");
+    t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())
+        .expect("write");
+    t.finish().expect("write");
+    let mut d = f
+        .mkdir("d")
+        .expect("write")
+        .tree::<X>("t", TreeOptions::new())
+        .expect("write");
+    d.fill(&X { x: -1 }).expect("write");
+    d.finish().expect("write");
+    f.finish().expect("write");
     for (round, more) in [(1, 20..35), (2, 35..40)] {
-        rhizoid_io::update(&path, |f| {
-            let mut t = f.tree_with::<X>(
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let mut t = f
+            .tree::<X>(
                 "t",
                 TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-            )?;
-            for x in more.clone() {
-                t.fill(&X { x })?;
-            }
-            t.finish()?;
-            let extend = TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
-            let mut d = f.mkdir("d")?.tree_with::<X>("t", extend)?;
-            d.fill(X { x: -1 - round })?;
-            d.finish()
-        })
-        .expect("update");
-        let file = File::open(&path).expect("open");
+            )
+            .expect("update");
+        for x in more.clone() {
+            t.fill(&X { x }).expect("update");
+        }
+        t.finish().expect("update");
+        let extend = TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+        let mut d = f
+            .mkdir("d")
+            .expect("update")
+            .tree::<X>("t", extend)
+            .expect("update");
+        d.fill(X { x: -1 - round }).expect("update");
+        d.finish().expect("update");
+        f.finish().expect("update");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         let cycles: Vec<u16> = file
             .keys()
             .filter(|k| k.name() == "t")
@@ -606,14 +609,14 @@ fn trees_are_extended_as_a_new_cycle() {
         assert_eq!(x, (0..=round).map(|r| -1 - r).collect::<Vec<_>>());
     }
     // Other rows do not fit.
-    let e = rhizoid_io::update(&path, |f| {
-        f.tree_with::<Y>(
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let e = f
+        .tree::<Y>(
             "t",
             TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?
-        .finish()
-    })
-    .expect_err("other branches");
+        )
+        .expect_err("other branches");
+    f.abort().expect("abort");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert!(!e.to_string().contains("dropped"), "{e}");
 }
@@ -652,24 +655,31 @@ fn objects(o: &DynObject, name: &str) -> Vec<DynObject> {
 #[test]
 fn extended_trees_keep_their_metadata() {
     let path = out("extend_meta.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree_with::<Labelled>("t", TreeOptions::default().cluster_entries(8))?;
-        t.extend(labelled(0..20, 5))?;
-        t.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f
+        .tree::<Labelled>("t", TreeOptions::default().cluster_entries(8))
+        .expect("write");
+    t.extend(labelled(0..20, 5)).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     let extend = |rows: Vec<Labelled>| {
-        rhizoid_io::update(&path, |f| {
-            let mut t = f.tree_with::<Labelled>(
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let mut t = f
+            .tree::<Labelled>(
                 "t",
                 TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-            )?;
-            t.extend(&rows)?;
-            t.finish()
-        })
-        .expect("update");
+            )
+            .expect("update");
+        t.extend(&rows).expect("update");
+        t.finish().expect("update");
+        f.finish().expect("update");
     };
-    let tree = || -> DynObject { File::open(&path).expect("open").get("t").expect("tree") };
+    let tree = || -> DynObject {
+        File::open(&path, ReadOptions::new())
+            .expect("open")
+            .get("t")
+            .expect("tree")
+    };
     let clusters = |t: &DynObject| {
         let n = usize::try_from(member(t, "fNClusterRange").as_i64().expect("n")).expect("n");
         let cut = |m: &str| -> Vec<i64> {
@@ -706,7 +716,7 @@ fn extended_trees_keep_their_metadata() {
     );
     support::accounting::check_byte_totals(&path, "t");
 
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let read: Vec<Labelled> = file
         .tree("t")
         .expect("tree")
@@ -726,21 +736,20 @@ fn extended_trees_keep_their_metadata() {
 fn trees_cut_into_baskets_are_extended() {
     let path = out("extend_cut.root");
     let options = |n| TreeOptions::default().basket_bytes(n);
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree_with::<Labelled>("t", options(16))?;
-        t.extend(labelled(0..20, 5))?;
-        t.finish()
-    })
-    .expect("write");
-    rhizoid_io::update(&path, |f| {
-        let mut t =
-            f.tree_with::<Labelled>("t", options(9).if_exists(rhizoid_io::IfExists::Extend))?;
-        t.extend(labelled(20..35, 3))?;
-        t.finish()
-    })
-    .expect("update");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<Labelled>("t", options(16)).expect("write");
+    t.extend(labelled(0..20, 5)).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let mut t = f
+        .tree::<Labelled>("t", options(9).if_exists(rhizoid_io::IfExists::Extend))
+        .expect("update");
+    t.extend(labelled(20..35, 3)).expect("update");
+    t.finish().expect("update");
+    f.finish().expect("update");
     support::accounting::check_byte_totals(&path, "t");
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     assert_eq!(tree.clusters(), [0..20, 20..35]);
     let read: Vec<Labelled> = tree.rows().expect("rows").map(Result::unwrap).collect();
@@ -754,14 +763,19 @@ fn trees_cut_into_baskets_are_extended() {
 #[test]
 fn basket_tables_as_long_as_the_baskets_will_do() {
     let path = out("short_tables.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree_with::<X>("t", TreeOptions::default().cluster_entries(8))?;
-        t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())?;
-        t.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f
+        .tree::<X>("t", TreeOptions::default().cluster_entries(8))
+        .expect("write");
+    t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())
+        .expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     // Rewrite the tree object with its tables cut to its 3 baskets.
-    let tree: DynObject = File::open(&path).expect("open").get("t").expect("tree");
+    let tree: DynObject = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .get("t")
+        .expect("tree");
     let branches = member(&tree, "fBranches");
     let branches = branches.as_object().expect("fBranches");
     let cut: Vec<Value> = objects(&tree, "fBranches")
@@ -789,17 +803,21 @@ fn basket_tables_as_long_as_the_baskets_will_do() {
             branches.clone().with("fObjects", Value::List(cut)),
         )),
     );
-    rhizoid_io::update(&path, |f| f.put("t", &tree)).expect("rewrite");
-    rhizoid_io::update(&path, |f| {
-        let mut t = f.tree_with::<X>(
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("rewrite");
+    f.put("t", &tree).expect("rewrite");
+    f.finish().expect("rewrite");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+    let mut t = f
+        .tree::<X>(
             "t",
             TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?;
-        t.extend((20..25).map(|x| X { x }).collect::<Vec<_>>())?;
-        t.finish()
-    })
-    .expect("extend");
-    let file = File::open(&path).expect("open");
+        )
+        .expect("extend");
+    t.extend((20..25).map(|x| X { x }).collect::<Vec<_>>())
+        .expect("extend");
+    t.finish().expect("extend");
+    f.finish().expect("extend");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let x: Vec<i32> = file
         .tree("t")
         .expect("tree")
@@ -815,32 +833,40 @@ fn basket_tables_as_long_as_the_baskets_will_do() {
 #[test]
 fn rntuples_are_added_and_extended() {
     let path = out("ntuples.root");
-    rhizoid_io::create(&path, |f| {
-        let mut w = f.rntuple::<X>("nt")?;
-        w.fill(&X { x: 1 })?;
-        w.finish()?;
-        let mut w = f.mkdir("sub")?.rntuple::<X>("nt2")?;
-        w.fill(&X { x: 10 })?;
-        w.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut w = f.rntuple::<X>("nt", RNTupleOptions::new()).expect("write");
+    w.fill(&X { x: 1 }).expect("write");
+    w.finish().expect("write");
+    let mut w = f
+        .mkdir("sub")
+        .expect("write")
+        .rntuple::<X>("nt2", RNTupleOptions::new())
+        .expect("write");
+    w.fill(&X { x: 10 }).expect("write");
+    w.finish().expect("write");
+    f.finish().expect("write");
     for (round, x) in [(1, 2), (2, 3)] {
-        rhizoid_io::update(&path, |f| {
-            let mut w = f.rntuple_with::<X>(
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let mut w = f
+            .rntuple::<X>(
                 "nt",
-                rhizoid_io::ntuple::RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-            )?;
-            w.extend(&[X { x }, X { x: x + 100 }])?;
-            w.finish()?;
-            let mut w = f.mkdir("sub")?.rntuple_with::<X>(
+                RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+            )
+            .expect("update");
+        w.extend(&[X { x }, X { x: x + 100 }]).expect("update");
+        w.finish().expect("update");
+        let mut w = f
+            .mkdir("sub")
+            .expect("update")
+            .rntuple::<X>(
                 "nt2",
-                rhizoid_io::ntuple::RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-            )?;
-            w.fill(&X { x: 10 + x })?;
-            w.finish()
-        })
-        .expect("update");
-        let file = File::open(&path).expect("open");
+                RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+            )
+            .expect("update");
+        w.fill(&X { x: 10 + x }).expect("update");
+        w.finish().expect("update");
+        f.finish().expect("update");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         let cycles: Vec<u16> = file
             .keys()
             .filter(|k| k.name() == "nt")
@@ -848,7 +874,7 @@ fn rntuples_are_added_and_extended() {
             .collect();
         assert_eq!(cycles, [round + 1], "the old cycle is replaced");
     }
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let read = |p: &str| -> Vec<i32> {
         file.rntuple(p)
             .expect("rntuple")
@@ -869,25 +895,26 @@ fn rntuples_are_added_and_extended() {
     assert_eq!(ends, [1, 3, 5], "a cluster per session");
     assert!(file.check().expect("check").is_ok());
 
-    let e = rhizoid_io::update(&path, |f| {
-        f.rntuple_with::<Y>(
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let e = f
+        .rntuple::<Y>(
             "nt",
-            rhizoid_io::ntuple::RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?
-        .finish()
-    })
-    .expect_err("other fields");
+            RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+        )
+        .expect_err("other fields");
+    f.abort().expect("abort");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     assert!(!e.to_string().contains("dropped"), "{e}");
     // Nothing added: the RNTuple stays as it was.
-    rhizoid_io::update(&path, |f| {
-        f.rntuple_with::<X>(
-            "nt",
-            rhizoid_io::ntuple::RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?
-        .finish()
-    })
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("empty");
+    f.rntuple::<X>(
+        "nt",
+        RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+    )
+    .expect("empty")
+    .finish()
     .expect("empty");
+    f.finish().expect("empty");
     assert_eq!(read("nt"), [1, 2, 102, 3, 103]);
 }
 
@@ -895,7 +922,7 @@ fn rntuples_are_added_and_extended() {
 fn freed_space_is_listed_and_marked() {
     let path = copy_of("root_dirs.root", "freed.root");
     update_dirs(&path);
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     // The old root key list, a/b's key and key list, a's, the old
@@ -907,11 +934,11 @@ fn freed_space_is_listed_and_marked() {
 #[test]
 fn updates_lock_the_file() {
     let path = copy_of("root_dirs.root", "locked.root");
-    let first = FileWriter::update(&path).expect("first");
-    let e = FileWriter::update(&path).expect_err("second");
+    let first = FileWriter::update(&path, UpdateOptions::new()).expect("first");
+    let e = FileWriter::update(&path, UpdateOptions::new()).expect_err("second");
     assert!(e.to_string().contains("locked"), "{e}");
     drop(first);
-    FileWriter::update(&path)
+    FileWriter::update(&path, UpdateOptions::new())
         .expect("free again")
         .finish()
         .expect("close");
@@ -920,12 +947,9 @@ fn updates_lock_the_file() {
 #[test]
 fn copy_on_write_replaces_the_file() {
     let path = copy_of("root_dirs.root", "cow.root");
-    UpdateOptions::default()
-        .copy_on_write(true)
-        .update(&path)
-        .expect("open")
-        .scope(|f| f.put("cow", &Named::new("cow", "copied")))
-        .expect("update");
+    let f = FileWriter::update(&path, UpdateOptions::default().copy_on_write(true)).expect("open");
+    f.put("cow", &Named::new("cow", "copied")).expect("update");
+    f.finish().expect("update");
     assert!(dump(&path).contains("NAMED cow copied"));
     let leftovers: Vec<_> = std::fs::read_dir(path.parent().expect("dir"))
         .expect("list")
@@ -946,18 +970,20 @@ fn copy_on_write_replaces_the_file() {
 fn many_updates_reuse_the_space_they_free() {
     let h = Hist1::<f64>::new("h", "t", Axis::uniform(4, 0.0, 1.0).expect("axis"));
     let log = out("log.root");
-    rhizoid_io::create(&log, |f| f.put("h0", &h)).expect("create");
+    let f = FileWriter::create(&log, WriteOptions::new()).expect("create");
+    f.put("h0", &h).expect("create");
+    f.finish().expect("create");
     for i in 1..=120 {
-        rhizoid_io::update(&log, |f| f.put(&format!("h{i}"), &h)).expect("update");
+        let f = FileWriter::update(&log, UpdateOptions::new()).expect("update");
+        f.put(&format!("h{i}"), &h).expect("update");
+        f.finish().expect("update");
     }
     let once = out("once.root");
-    rhizoid_io::create(&once, |f| {
-        for i in 0..=120 {
-            f.put(&format!("h{i}"), &h)?;
-        }
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("create");
+    let f = FileWriter::create(&once, WriteOptions::new()).expect("create");
+    for i in 0..=120 {
+        f.put(&format!("h{i}"), &h).expect("create");
+    }
+    f.finish().expect("create");
     let (log_len, once_len) = (
         std::fs::metadata(&log).expect("log").len(),
         std::fs::metadata(&once).expect("once").len(),
@@ -966,7 +992,7 @@ fn many_updates_reuse_the_space_they_free() {
         log_len < 2 * once_len,
         "{log_len} bytes after 120 updates, {once_len} written at once"
     );
-    let file = File::open(&log).expect("open");
+    let file = File::open(&log, ReadOptions::new()).expect("open");
     assert_eq!(file.diagnostics().len(), 0, "{:?}", file.diagnostics());
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
@@ -992,22 +1018,16 @@ fn copy_on_write_keeps_permissions_and_cleans_up() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let before = dump(&path);
-    options
-        .update(&path)
-        .expect("open")
-        .scope(|f| {
-            f.put("x", &Named::new("x", "never committed"))?;
-            Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
-        })
-        .expect_err("body error");
-    assert!(!copy.exists(), "the copy of a failed update is left");
+    let f = FileWriter::update(&path, options).expect("open");
+    f.put("x", &Named::new("x", "never committed"))
+        .expect("put");
+    f.abort().expect("abort");
+    assert!(!copy.exists(), "the copy of an aborted update is left");
     assert_eq!(dump(&path), before);
 
-    options
-        .update(&path)
-        .expect("open")
-        .scope(|f| f.put("x", &Named::new("x", "committed")))
-        .expect("update");
+    let f = FileWriter::update(&path, options).expect("open");
+    f.put("x", &Named::new("x", "committed")).expect("update");
+    f.finish().expect("update");
     assert!(!copy.exists());
     assert!(dump(&path).contains("NAMED x committed"));
     #[cfg(unix)]
@@ -1021,8 +1041,10 @@ fn copy_on_write_keeps_permissions_and_cleans_up() {
 #[test]
 fn records_across_sectors_need_copy_on_write() {
     let path = out(&format!("{}.root", "l".repeat(170)));
-    rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "top"))).expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("n", &Named::new("n", "top")).expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let at = 100 + u64::from(file.header().nbytes_name());
     assert_ne!(
         at / 512,
@@ -1030,16 +1052,12 @@ fn records_across_sectors_need_copy_on_write() {
         "the record should cross a sector"
     );
     drop(file);
-    let e = rhizoid_io::update(&path, |f| f.put("m", &Named::new("m", "x")))
-        .expect_err("not atomic in place");
+    let e = FileWriter::update(&path, UpdateOptions::new()).expect_err("not atomic in place");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert!(e.to_string().contains("copy_on_write"), "{e}");
-    UpdateOptions::default()
-        .copy_on_write(true)
-        .update(&path)
-        .expect("open")
-        .scope(|f| f.put("m", &Named::new("m", "x")))
-        .expect("copy on write");
+    let f = FileWriter::update(&path, UpdateOptions::default().copy_on_write(true)).expect("open");
+    f.put("m", &Named::new("m", "x")).expect("copy on write");
+    f.finish().expect("copy on write");
     assert!(dump(&path).contains("NAMED m x"));
 }
 
@@ -1088,15 +1106,16 @@ fn root_reads_our_updates_and_updates_them_itself() {
     for fixture in ["root_dirs.root", "ours"] {
         let path = if fixture == "ours" {
             let p = out("root_ours.root");
-            rhizoid_io::create(&p, |f| {
-                f.put("n", &Named::new("n", "top"))?;
-                let a = f.mkdir("a")?;
-                a.put("n", &Named::new("n", "in a"))?;
-                a.mkdir("b")?.put("n", &Named::new("n", "in a/b"))?;
-                f.mkdir("c")?;
-                Ok::<_, rhizoid_io::Error>(())
-            })
-            .expect("write");
+            let f = FileWriter::create(&p, WriteOptions::new()).expect("write");
+            f.put("n", &Named::new("n", "top")).expect("write");
+            let a = f.mkdir("a").expect("write");
+            a.put("n", &Named::new("n", "in a")).expect("write");
+            a.mkdir("b")
+                .expect("write")
+                .put("n", &Named::new("n", "in a/b"))
+                .expect("write");
+            f.mkdir("c").expect("write");
+            f.finish().expect("write");
             p
         } else {
             copy_of(fixture, "root_theirs.root")
@@ -1119,10 +1138,12 @@ fn root_reads_our_updates_and_updates_them_itself() {
         }
         // Only `a` moves: `a/b` keeps a parent pointer (fSeekParent) to
         // where `a` was, which ROOT must not need.
-        rhizoid_io::update(&path, |f| {
-            f.mkdir("a")?.put("only_a", &Named::new("only_a", "a"))
-        })
-        .expect("update a");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update a");
+        f.mkdir("a")
+            .expect("update a")
+            .put("only_a", &Named::new("only_a", "a"))
+            .expect("update a");
+        f.finish().expect("update a");
         assert!(root(&root_exe, &path, "dump").contains("NAMED a/only_a;1 a"));
         // ROOT updates what we updated (writing into a/b); then both read
         // everything.
@@ -1146,10 +1167,12 @@ fn root_reads_our_updates_and_updates_them_itself() {
         assert!(ours.contains("NAMED a/b/m added by ROOT in a/b"), "{ours}");
         assert!(ours.contains(ADDED), "{ours}");
         // And we update ROOT's update.
-        rhizoid_io::update(&path, |f| {
-            f.mkdir("a/b")?.put("w", &Named::new("w", "third"))
-        })
-        .expect("third update");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("third update");
+        f.mkdir("a/b")
+            .expect("third update")
+            .put("w", &Named::new("w", "third"))
+            .expect("third update");
+        f.finish().expect("third update");
         let last = root(&root_exe, &path, "dump");
         assert!(last.contains("NAMED a/b/w;1 third"), "{last}");
         assert!(
@@ -1165,29 +1188,30 @@ fn root_reads_extended_trees_and_new_classes() {
         return;
     };
     let path = out("root_extend.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<X>("t")?;
-        t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())?;
-        t.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<X>("t", TreeOptions::new()).expect("write");
+    t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())
+        .expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     let h = Hist1::<f64>::new(
         "h",
         "a histogram",
         Axis::uniform(4, 0.0, 1.0).expect("axis"),
     );
-    rhizoid_io::update(&path, |f| {
-        f.put("h", &h)?;
-        let mut t = f.tree_with::<X>(
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("h", &h).expect("update");
+    let mut t = f
+        .tree::<X>(
             "t",
             TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?;
-        for x in 20..35 {
-            t.fill(&X { x })?;
-        }
-        t.finish()
-    })
-    .expect("update");
+        )
+        .expect("update");
+    for x in 20..35 {
+        t.fill(&X { x }).expect("update");
+    }
+    t.finish().expect("update");
+    f.finish().expect("update");
     let script = out("root_extend.C");
     std::fs::write(
         &script,
@@ -1244,25 +1268,28 @@ fn trees_of_root_3_are_not_extended() {
         rhizoid_io::IfExists::Extend,
         rhizoid_io::IfExists::AddBranches,
     ] {
-        let e = rhizoid_io::update(&path, |f| {
-            let t = f.tree_columns_with("B4", &columns, TreeOptions::new().if_exists(how))?;
-            t.finish()
-        })
-        .expect_err("an old tree");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+        let e = f
+            .tree_columns("B4", &columns, TreeOptions::new().if_exists(how))
+            .expect_err("an old tree");
+        f.abort().expect("abort");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert!(e.to_string().contains("old version of ROOT"), "{e}");
     }
-    let tree = File::open(&path).expect("open").tree("B4").expect("B4");
+    let tree = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .tree("B4")
+        .expect("B4");
     assert_eq!(tree.len(), 1000);
     std::fs::remove_file(&path).ok();
 }
 
-/// A URL given to the local `update` says where remote files are
+/// A URL given to `FileWriter::update` says where remote files are
 /// updated, and why not over HTTP.
 #[test]
 fn a_url_is_not_a_path_to_update() {
     let url = "https://example.org/run.root";
-    let e = FileWriter::update(url).expect_err("not a path");
+    let e = FileWriter::update(url, UpdateOptions::new()).expect_err("not a path");
     let message = e.to_string();
     assert!(
         message.starts_with(&format!("cannot update `{url}`: ")),
@@ -1271,7 +1298,7 @@ fn a_url_is_not_a_path_to_update() {
     assert!(
         message.ends_with(
             "; a URL is not a path: a file on an XRootD server (`root://`) is updated with \
-             `XrootdSink::update`; one on an HTTP server cannot be, as HTTP has no standard way \
+             `FileWriter::update_xrootd`; one on an HTTP server cannot be, as HTTP has no standard way \
              to write part of a file (copy it here, update it, and send it back)"
         ),
         "{e}"
@@ -1284,18 +1311,20 @@ fn a_url_is_not_a_path_to_update() {
 #[cfg(feature = "http")]
 #[test]
 fn an_http_sink_does_not_update() {
-    use rhizoid_io::io::HttpSink;
+    use rhizoid_io::io::{HttpOptions, HttpPool, HttpPoolOptions, HttpSink};
     let original = std::fs::read(data("root_dirs.root")).expect("read");
-    let sink = HttpSink::new("http://127.0.0.1:9/never.root").expect("sink");
-    let e = UpdateOptions::new()
-        .update_in(original, Box::new(sink))
-        .expect_err("refused");
+    let sink = HttpSink::new(
+        "http://127.0.0.1:9/never.root",
+        HttpPool::new(HttpPoolOptions::new()).expect("sink"),
+        HttpOptions::new(),
+    );
+    let e = FileWriter::update_in(original, sink, UpdateOptions::new()).expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     assert_eq!(
         e.to_string(),
         "update needs a sink that writes into the file in place, and can give it its size back \
          (`WriteAt::set_len`): one that sends whole files, such as `HttpSink` or an object \
          store's, would replace the file with what the update wrote; a file on an XRootD server \
-         is updated with `XrootdSink::update`"
+         is updated with `FileWriter::update_xrootd`"
     );
 }

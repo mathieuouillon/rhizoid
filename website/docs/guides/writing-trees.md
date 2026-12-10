@@ -12,8 +12,7 @@ and uproot need nothing special.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event {
@@ -27,23 +26,23 @@ struct Event {
     label: String,
 }
 
-rhizoid_io::create("out.root", |f| {
-    let mut t = f.tree_with::<Event>("events", TreeOptions::new().title("simulated"))?;
-    for i in 0..100_u16 {
-        t.fill(Event {
-            run: 7,
-            good: i % 2 == 0,
-            p: [0.0, 0.0, f64::from(i), f64::from(i)],
-            hit_e: vec![1.5; usize::from(i % 3)],
-            hit_id: vec![i.into(); usize::from(i % 3)],
-            label: format!("event {i}"),
-        })?;
-    }
-    println!("{} entries", t.len());
-    t.finish()
-})?;
+let f = FileWriter::create("out.root", WriteOptions::new())?;
+let mut t = f.tree::<Event>("events", TreeOptions::new().title("simulated"))?;
+for i in 0..100_u16 {
+    t.fill(Event {
+        run: 7,
+        good: i % 2 == 0,
+        p: [0.0, 0.0, f64::from(i), f64::from(i)],
+        hit_e: vec![1.5; usize::from(i % 3)],
+        hit_id: vec![i.into(); usize::from(i % 3)],
+        label: format!("event {i}"),
+    })?;
+}
+println!("{} entries", t.len());
+t.finish()?;
+f.finish()?;
 
-let tree = File::open("out.root")?.tree("events")?;
+let tree = File::open("out.root", ReadOptions::new())?.tree("events")?;
 assert_eq!(tree.title(), "simulated");
 let names: Vec<&str> = tree.branches().iter().map(|b| b.name()).collect();
 assert_eq!(names, ["run", "good", "p", "nhit", "hit_e", "hit_id", "label"]);
@@ -64,29 +63,29 @@ Writers are independent, so a program may fill any number of trees (and
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Run { run: i32, events: u64 }
 #[derive(Root)]
 struct Event { run: i32, x: f32 }
 
-rhizoid_io::create("two.root", |f| {
-    let mut runs = f.tree::<Run>("Runs")?;
-    let mut events = f.mkdir("data")?.tree::<Event>("Events")?;
-    for run in 1..=3 {
-        let mut n = 0;
-        for i in 0..10_u8 {
-            events.fill(Event { run, x: f32::from(i) })?;
-            n += 1;
-        }
-        runs.fill(Run { run, events: n })?;
+let f = FileWriter::create("two.root", WriteOptions::new())?;
+let mut runs = f.tree::<Run>("Runs", TreeOptions::new())?;
+let mut events = f.mkdir("data")?.tree::<Event>("Events", TreeOptions::new())?;
+for run in 1..=3 {
+    let mut n = 0;
+    for i in 0..10_u8 {
+        events.fill(Event { run, x: f32::from(i) })?;
+        n += 1;
     }
-    events.finish()?;
-    runs.finish()
-})?;
+    runs.fill(Run { run, events: n })?;
+}
+events.finish()?;
+runs.finish()?;
+f.finish()?;
 
-let file = File::open("two.root")?;
+let file = File::open("two.root", ReadOptions::new())?;
 assert_eq!(file.tree("Runs")?.len(), 3);
 assert_eq!(file.tree("data/Events")?.len(), 30);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -111,16 +110,17 @@ Vectors of numbers, of strings, of arrays, of vectors and of records are columns
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 let run = vec![1_i32, 1];
 let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
 let label = vec!["a".to_string(), "b".to_string()];
 
-rhizoid_io::create("columns.root", |f| {
-    f.put_tree("Events", [("run", run.into()), ("pt", pt.into()), ("label", label.into())])
-})?;
+let f = FileWriter::create("columns.root", WriteOptions::new())?;
+f.put_tree("Events", [("run", run.into()), ("pt", pt.into()), ("label", label.into())], TreeOptions::new())?;
+f.finish()?;
 
-let tree = rhizoid_io::File::open("columns.root")?.tree("Events")?;
+let tree = File::open("columns.root", ReadOptions::new())?.tree("Events")?;
 assert_eq!(tree.len(), 2);
 assert_eq!(tree.column::<Jagged<f32>>("pt")?.read(..)?.get(1), Some(&[7.0][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -142,24 +142,25 @@ takes batches of columns, so a tree read in batches can be written again as it c
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::{Column, FieldType};
 use rhizoid_io::columnar::Batch;
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 let fields = [
     ("run", FieldType::of::<i32>()),
     ("pt", FieldType::of::<Vec<f32>>()),
     ("label", FieldType::of::<String>()),
 ];
-rhizoid_io::create("columns.root", |f| {
-    let mut tree = f.tree_columns("Events", &fields)?;
-    for run in 1..=3 {
-        tree.write(&Batch::from_columns([
-            ("run", Column::from(vec![run, run])),
-            ("pt", Column::from(vec![vec![41.5_f32, 20.25], vec![7.0]])),
-            ("label", Column::from(vec!["a".to_string(), "b".to_string()])),
-        ])?)?;
-    }
-    tree.finish()
-})?;
-assert_eq!(rhizoid_io::File::open("columns.root")?.tree("Events")?.len(), 6);
+let f = FileWriter::create("columns.root", WriteOptions::new())?;
+let mut tree = f.tree_columns("Events", &fields, TreeOptions::new())?;
+for run in 1..=3 {
+    tree.write(&Batch::from_columns([
+        ("run", Column::from(vec![run, run])),
+        ("pt", Column::from(vec![vec![41.5_f32, 20.25], vec![7.0]])),
+        ("label", Column::from(vec!["a".to_string(), "b".to_string()])),
+    ])?)?;
+}
+tree.finish()?;
+f.finish()?;
+assert_eq!(File::open("columns.root", ReadOptions::new())?.tree("Events")?.len(), 6);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -193,8 +194,9 @@ column has another type than it was declared with is refused whole.
 
 `fill` refuses a row whose lengths disagree and writes nothing of it. After an I/O
 error the writer is done for: a cluster is missing, so `fill` and `finish` fail from then
-on, and the tree is not in the file. Return the error from the closure of an update, and
-nothing of the update is.
+on, and the tree is not in the file. In an update, `abort` the file on that error, and
+nothing of the update is in it
+([the error path](updating-files.md#when-something-fails)).
 
 A name belongs to its writer until it is finished:
 [one writer a name](updating-files.md#one-writer-a-name).

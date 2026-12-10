@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rhizoid_io::columnar::Column;
-use rhizoid_io::io::{Coalesce, ReadCache, XrootdOptions, XrootdSource};
+use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache, XrootdOptions, XrootdSource};
 use rhizoid_io::ntuple::Field;
 use rhizoid_io::tree::{Branch, Tree};
 use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, ReadOptions, Value};
@@ -405,14 +405,17 @@ fn misread_since(file: &File, before: usize) -> bool {
 /// Opens a file, with patience for XRootD servers.
 fn open(url: &str) -> rhizoid_io::Result<File> {
     if url.starts_with("root://") {
-        let options = XrootdOptions::default()
+        let options = XrootdOptions::new()
             .retries(6)
             .backoff(Duration::from_millis(500))
             .timeout(Duration::from_secs(30));
-        let source = XrootdSource::with(url, options)?;
-        ReadOptions::new().open_source(ReadCache::new(Coalesce::new(source)))
+        let source = XrootdSource::new(url, options)?;
+        File::from_source(
+            ReadCache::new(Coalesce::new(source, CoalesceOptions::new())),
+            ReadOptions::new(),
+        )
     } else {
-        ReadOptions::new().open_url(url)
+        File::open_url(url, ReadOptions::new())
     }
 }
 

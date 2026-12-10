@@ -8,12 +8,16 @@ With the `async` feature, files, trees and `RNTuple`s are read with `.await`, ov
 any `AsyncReadAt` source and on any executor.
 
 ```rust,no_run
-use rhizoid_io::File;
-use rhizoid_io::io::AsyncHttpSource;
+use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::io::{AsyncHttpSource, Coalesce, CoalesceOptions, HttpOptions};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let source = AsyncHttpSource::open("https://example.org/events.root").await?;
-let file = File::open_async(source).await?;
+let client = AsyncHttpSource::client_builder()?.build()?;
+let url = "https://example.org/events.root";
+let source = AsyncHttpSource::new(url, client, HttpOptions::new()).await?;
+// Nearby ranges in one request, as remote files are best read.
+let source = Coalesce::new(source, CoalesceOptions::new());
+let file = File::open_async(source, ReadOptions::new()).await?;
 
 let tree = file.tree("Events").await?;
 let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..).await?;   // one request
@@ -33,10 +37,10 @@ never waits, and send the bytes with your client's own `.await`:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use rhizoid_io::io::MemorySink;
 use rhizoid_io::objects::Named;
-use rhizoid_io::FileWriter;
+use rhizoid_io::{FileWriter, WriteOptions};
 
 let sink = MemorySink::new();
-let file = FileWriter::to_sink(Box::new(sink.clone()), "run.root")?;
+let file = FileWriter::create_in(sink.clone(), "run.root", WriteOptions::new())?;
 file.put("note", &Named::new("note", "from a task"))?;
 file.finish()?;
 let bytes = sink.take();    // the whole file: upload it with `.await`
@@ -65,10 +69,10 @@ where you like:
 # let bytes: Vec<u8> = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"))?;
 # let runtime = tokio::runtime::Builder::new_current_thread().build()?;
 # runtime.block_on(async {
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 // Bytes in memory are an async source too.
-let file = File::open_async(bytes).await?;
+let file = File::open_async(bytes, ReadOptions::new()).await?;
 let tree = file.tree("events").await?;
 let mut stream = tree.reader().projection(["f32", "jet_pt"]).build()?;
 

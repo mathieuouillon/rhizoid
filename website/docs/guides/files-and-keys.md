@@ -11,9 +11,9 @@ sidebar_position: 1
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"), "run.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
-let file = File::open("run.root")?;
+let file = File::open("run.root", ReadOptions::new())?;
 println!("{} bytes, {:?}", file.len(), file.name());
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -29,11 +29,12 @@ several times.
 
 | To open | Use |
 |---|---|
-| a local path | `File::open(path)` |
-| with options | `options.open(path)` |
-| a URL (`https://`, `root://`, `dcap://`, …) | `File::open_url(url)`, [remote files](remote-files.md) |
-| bytes, or your own source | `options.open_source(source)` |
-| asynchronously | `File::open_async(source)`, [async](async.md) |
+| a local path | `File::open(path, options)` |
+| a URL (`https://`, `root://`, `dcap://`, …) | `File::open_url(url, options)`, [remote files](remote-files.md) |
+| bytes, or your own source | `File::from_source(source, options)` |
+| asynchronously | `File::open_async(source, options)`, [async](async.md) |
+
+The options are a `ReadOptions`; `ReadOptions::new()` gives the defaults.
 
 Bytes in memory are a source, so a file that arrived in a message needs no
 temporary file:
@@ -46,7 +47,7 @@ temporary file:
 use rhizoid_io::{File, ReadOptions};
 
 let bytes: Vec<u8> = std::fs::read("run.root")?;
-let file = File::from_source(bytes)?;
+let file = File::from_source(bytes, ReadOptions::new())?;
 assert!(file.keys().count() > 0);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -60,7 +61,7 @@ assert!(file.keys().count() > 0);
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"), "run.root")?;
-use rhizoid_io::{Directory, File};
+use rhizoid_io::{Directory, File, ReadOptions};
 
 fn walk(dir: &Directory, depth: usize) -> rhizoid_io::Result<()> {
     for key in dir.keys() {
@@ -72,7 +73,7 @@ fn walk(dir: &Directory, depth: usize) -> rhizoid_io::Result<()> {
     Ok(())
 }
 
-let file = File::open("run.root")?;
+let file = File::open("run.root", ReadOptions::new())?;
 walk(&file.root(), 0)?;
 
 let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
@@ -110,14 +111,14 @@ Every method that takes a path accepts subdirectories and a cycle:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{ErrorKind, File};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, WriteOptions};
 
-rhizoid_io::create("cycles.root", |f| {
-    f.put("note", &Named::new("note", "old"))?;
-    f.put("note", &Named::new("note", "new"))
-})?;
+let f = FileWriter::create("cycles.root", WriteOptions::new())?;
+f.put("note", &Named::new("note", "old"))?;
+f.put("note", &Named::new("note", "new"))?;
+f.finish()?;
 
-let file = File::open("cycles.root")?;
+let file = File::open("cycles.root", ReadOptions::new())?;
 assert_eq!(file.get::<Named>("note")?.title(), "new");
 assert_eq!(file.get::<Named>("note;1")?.title(), "old");
 assert_eq!(file.get::<Named>("note;7").unwrap_err().kind(), ErrorKind::NotFound);
@@ -137,7 +138,7 @@ cycle: `"h;2"` then reads the first in the key list, as ROOT does.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::{Compression, WriteOptions};
+use rhizoid_io::{Compression, File, FileWriter, ReadOptions, WriteOptions};
 
 let h = Hist1::<f32>::new("h", "", Axis::uniform(10, 0.0, 1.0)?);
 
@@ -145,15 +146,15 @@ let options = WriteOptions::new()
     .title("calibration, run 2")
     .compression(Compression::zstd::<5>());
 
-options.create("calib.root")?.scope(|f| {
-    f.put("h", &h)?;
-    let dir = f.mkdir("run2/ecal")?;        // makes `run2` too, as `put("run2/ecal/h", …)` does
-    assert_eq!(dir.path(), "run2/ecal");
-    dir.put("comment", &Named::new("comment", "pedestals"))?;
-    dir.put("h", &h)
-})?;
+let f = FileWriter::create("calib.root", options)?;
+f.put("h", &h)?;
+let ecal = f.mkdir("run2/ecal")?;       // makes `run2` too, as `put("run2/ecal/h", …)` does
+assert_eq!(ecal.path(), "run2/ecal");
+ecal.put("comment", &Named::new("comment", "pedestals"))?;
+ecal.put("h", &h)?;
+f.finish()?;
 
-let file = rhizoid_io::File::open("calib.root")?;
+let file = File::open("calib.root", ReadOptions::new())?;
 assert_eq!(file.title(), "calibration, run 2");
 assert!(file.get::<Hist1<f32>>("run2/ecal/h").is_ok());
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -161,35 +162,33 @@ assert!(file.get::<Hist1<f32>>("run2/ecal/h").is_ok());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The writers you get inside the closure borrow the file, so none can outlive it:
-using a tree writer after the file has closed does not compile.
+The writers a `FileWriter` gives borrow it, so none can outlive it: using a
+tree writer after the file is finished does not compile.
 
-If your closure returns an error, `create` gives you back your error and leaves
-the file not closed. `File::open` recovers it, with a diagnostic: the objects put
-and the trees finished before the error can be read. A tree or `RNTuple` whose
-writer the error dropped before `finish` is not in the file. Any error type works
-as long as it can be made from `rhizoid_io::Error`:
+`finish` completes the file. When something fails part way, call `abort`
+instead: it leaves the file not closed. `File::open` recovers it, with a
+diagnostic: the objects put and the trees finished before can be read. A tree
+or `RNTuple` whose writer was dropped before `finish` is not in the file:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use std::error::Error;
+use rhizoid_io::objects::Named;
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 #[derive(rhizoid_io::Root)]
 struct Event { run: i32 }
 
-let result: Result<(), Box<dyn Error>> = rhizoid_io::create("half.root", |f| {
-    f.put("ok", &rhizoid_io::objects::Named::new("ok", "written"))?;
-    let mut events = f.tree::<Event>("events")?;
-    events.fill(Event { run: 1 })?;
-    Err("the generator stopped")?;
-    events.finish()?;
-    Ok(())
-});
-assert_eq!(result.unwrap_err().to_string(), "the generator stopped");
+let f = FileWriter::create("half.root", WriteOptions::new())?;
+f.put("ok", &Named::new("ok", "written"))?;
+let mut events = f.tree::<Event>("events", TreeOptions::new())?;
+events.fill(Event { run: 1 })?;
+// The generator stops: the tree is not finished.
+drop(events);
+f.abort()?;
 // Not closed, so recovered: what was put is there, the tree is not.
-let file = rhizoid_io::File::open("half.root")?;
+let file = File::open("half.root", ReadOptions::new())?;
 assert_eq!(file.diagnostics().len(), 1);
 assert!(file.contains("ok") && !file.contains("events"));
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -197,13 +196,12 @@ assert!(file.contains("ok") && !file.contains("events"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-### Without a closure
+### Finishing, aborting and dropping
 
-[`FileWriter`](pathname:///rhizoid/api/rhizoid_io/struct.FileWriter.html)
-is what the closure is given, and it can be held as a value: for a writer
-kept in a struct, or one that outlives a function. Its methods take `&self`,
-so several trees are filled side by side. You must call `finish`, or `abort` to
-undo an update. A `FileWriter` dropped without either does no I/O: it leaves a new
+A [`FileWriter`](pathname:///rhizoid/api/rhizoid_io/struct.FileWriter.html)
+is a value: it can be kept in a struct, or outlive a function. Its methods
+take `&self`, so several trees are filled side by side. You must call
+`finish`, or `abort` to leave a new file not closed or undo an update. A `FileWriter` dropped without either does no I/O: it leaves a new
 file not closed, and an update not undone (the file reads as it was, with what the
 update appended past its end until the next committed update). Only `abort` undoes an
 update.
@@ -212,16 +210,16 @@ update.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::FileWriter;
 use rhizoid_io::objects::Named;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 
-let out = FileWriter::create("plain.root")?;
+let out = FileWriter::create("plain.root", WriteOptions::new())?;
 out.put("a", &Named::new("a", "top"))?;
 let sub = out.mkdir("sub")?;
 sub.put("b", &Named::new("b", "below"))?;
 out.finish()?;
 
-let file = rhizoid_io::File::open("plain.root")?;
+let file = File::open("plain.root", ReadOptions::new())?;
 assert!(file.contains("sub/b") && !file.contains("sub/c"));
 
 // Every directory, parents first.
@@ -246,13 +244,13 @@ instead, so that outputs compare byte for byte.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::WriteOptions;
 use rhizoid_io::objects::Named;
+use rhizoid_io::{FileWriter, WriteOptions};
 
 for name in ["one.root", "two.root"] {
-    WriteOptions::new().reproducible(true).create(name)?.scope(|f| {
-        f.put("n", &Named::new("n", "same"))
-    })?;
+    let f = FileWriter::create(name, WriteOptions::new().reproducible(true))?;
+    f.put("n", &Named::new("n", "same"))?;
+    f.finish()?;
 }
 // The same bytes, apart from the file's own name.
 let (one, two) = (std::fs::read("one.root")?, std::fs::read("two.root")?);
@@ -278,7 +276,9 @@ each, and verifies the free list, the way a filesystem check does:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "run.root")?;
-let report = rhizoid_io::File::open("run.root")?.check()?;
+use rhizoid_io::{File, ReadOptions};
+
+let report = File::open("run.root", ReadOptions::new())?.check()?;
 assert!(report.is_ok());
 println!("{} records, {} compressed, {} gaps", report.records, report.compressed, report.gaps);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -301,13 +301,13 @@ may not name: it is read for them, and is not listed as a key.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{DiagnosticKind, File, ReadOptions, Strictness, FileWriter};
+use rhizoid_io::{DiagnosticKind, File, FileWriter, ReadOptions, Strictness, WriteOptions};
 
-let out = FileWriter::create("killed.root")?;
+let out = FileWriter::create("killed.root", WriteOptions::new())?;
 out.put("n", &Named::new("n", "saved"))?;
 drop(out);                                   // not closed
 
-let file = File::open("killed.root")?;
+let file = File::open("killed.root", ReadOptions::new())?;
 assert_eq!(file.get::<Named>("n")?.title(), "saved");
 for d in file.diagnostics() {
     println!("{:?}: {}", d.kind(), d.message());
@@ -316,7 +316,7 @@ assert!(!file.diagnostics().is_empty());
 
 // Strict mode refuses what lenient mode repairs.
 let strict = ReadOptions::new().strictness(Strictness::Strict);
-assert!(strict.open("killed.root").is_err());
+assert!(File::open("killed.root", strict).is_err());
 # let _ = DiagnosticKind::Recovered;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

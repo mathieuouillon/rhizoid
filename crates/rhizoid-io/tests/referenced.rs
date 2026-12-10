@@ -6,11 +6,12 @@ use std::path::Path;
 
 use rhizoid_io::columnar::{Column, FieldType, Scalars};
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, Value};
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileWriter, ReadOptions, Value, WriteOptions};
 
 fn file() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_referenced.root");
-    File::open(path).expect("open")
+    File::open(path, ReadOptions::new()).expect("open")
 }
 
 /// `kIsReferenced | kMustCleanup`: what ROOT has of a referenced object's
@@ -63,13 +64,17 @@ fn referenced_objects_are_written_back() {
     let dir = std::env::temp_dir().join(format!("rhizoid-referenced-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join("again.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree_columns("t", &[("target", ty)])?;
-        t.write_columns(&[&column])?;
-        t.finish()
-    })
-    .expect("write");
-    let again = File::open(&path).expect("open").tree("t").expect("tree");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f
+        .tree_columns("t", &[("target", ty)], TreeOptions::new())
+        .expect("write");
+    t.write_columns(&[&column]).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
+    let again = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .tree("t")
+        .expect("tree");
     // Written as rhizoid names an object's branch: `target.`.
     let targets = again
         .column::<Value>("target.")

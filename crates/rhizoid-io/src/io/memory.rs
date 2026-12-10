@@ -16,15 +16,15 @@ use rhizoid_source::{FileOffset, WriteAt};
 /// ```
 /// use rhizoid_io::io::MemorySink;
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_io::{File, FileWriter};
+/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 ///
 /// let sink = MemorySink::new();
-/// let file = FileWriter::to_sink(Box::new(sink.clone()), "run.root")?;
+/// let file = FileWriter::create_in(sink.clone(), "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "in memory"))?;
 /// file.finish()?;
 ///
 /// let bytes = sink.take();
-/// let back: Named = File::from_source(bytes)?.get("note")?;
+/// let back: Named = File::from_source(bytes, ReadOptions::new())?.get("note")?;
 /// assert_eq!(back.title(), "in memory");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```

@@ -11,9 +11,9 @@ sidebar_position: 5
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
-let file = File::open("events.root")?;
+let file = File::open("events.root", ReadOptions::new())?;
 let tree = file.tree("events")?;
 
 println!("{}: {} entries, {} clusters", tree.name(), tree.len(), tree.clusters().len());
@@ -54,8 +54,9 @@ Name the type, check it once, read what you want:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::{File, ReadOptions};
 
-let file = rhizoid_io::File::open("events.root")?;
+let file = File::open("events.root", ReadOptions::new())?;
 let tree = file.tree("events")?;
 
 let x: Vec<f32> = tree.column::<f32>("f32")?.read(..)?;           // a number
@@ -97,9 +98,9 @@ A mismatch is reported when the branch is opened, and says what the branch holds
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::ErrorKind;
+use rhizoid_io::{ErrorKind, File, ReadOptions};
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let e = tree.column::<f64>("jet_pt").unwrap_err();
 assert_eq!(e.kind(), ErrorKind::TypeMismatch);
 assert!(e.to_string().contains("holds Jagged<f32>"));
@@ -115,8 +116,9 @@ assert!(e.to_string().contains("holds Jagged<f32>"));
 ```rust
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::{File, ReadOptions};
 
-let tree = rhizoid_io::File::open(path)?.tree("events")?;
+let tree = File::open(path, ReadOptions::new())?.tree("events")?;
 let (x, pt) = tree.read_columns::<(f32, Jagged<f32>)>(["f32", "jet_pt"], 0..100)?;
 assert_eq!((x.len(), pt.len()), (100, 100));
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -135,8 +137,9 @@ tools (a converter, a viewer) use:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::columnar::Column;
+use rhizoid_io::{File, ReadOptions};
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 for name in ["f32", "xyz", "jet_pt"] {
     match tree.read(name, 0..10)? {
         Column::Values(a) => println!("{name}: {} {}", a.len(), a.type_name()),
@@ -165,9 +168,9 @@ They read like any other branch, by the names ROOT gives them:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_user_tree.root"), "user.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
-let tree = File::open("user.root")?.tree("t")?;
+let tree = File::open("user.root", ReadOptions::new())?.tree("t")?;
 for b in tree.branches() {
     println!("{} ({}), {} sub-branches", b.name(), b.class_name(), b.branches().len());
 }
@@ -203,9 +206,9 @@ others. Two siblings of one name, whose paths are alike, read by their class
 read by path: which branch a bare name finds is each file's.
 
 ```rust
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
-let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_twin_names.root"))?;
+let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_twin_names.root"), ReadOptions::new())?;
 let tree = file.tree("t")?;
 // `a` and `b` are both split objects with a member `fX`.
 assert_eq!(tree.column::<i32>("fX")?.read(..)?, [0, 1, 2, 3]);
@@ -227,10 +230,10 @@ in an object, or a `TMap`.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_unsplit.root"), "unsplit.root")?;
-use rhizoid_io::{File, Value};
+use rhizoid_io::{File, ReadOptions, Value};
 
 let tree = {
-    let file = File::open("unsplit.root")?;
+    let file = File::open("unsplit.root", ReadOptions::new())?;
     let key = file.keys().find(|k| k.class_name() == "TTree").map(|k| k.name().to_owned());
     file.tree(&key.expect("a tree"))?
 };
@@ -257,7 +260,9 @@ request, then decompressed. `read_stats` counts:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+use rhizoid_io::{File, ReadOptions};
+
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 tree.column::<f32>("f32")?.read(0..1)?;
 let s = tree.read_stats();
 assert_eq!((s.requests, s.baskets), (1, 1));
@@ -283,7 +288,9 @@ use to you:
 
 ```rust
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_extras.root");
-let file = rhizoid_io::File::open(path)?;
+use rhizoid_io::{File, ReadOptions};
+
+let file = File::open(path, ReadOptions::new())?;
 let tree = file.tree("events")?;
 assert_eq!(tree.alias("heavy"), Some("pt>15"));
 
@@ -306,7 +313,7 @@ a branch, a reader of batches, typed rows.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::Root;
+use rhizoid_io::{FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 use rhizoid_io::Chain;
 
 #[derive(Root)]
@@ -315,14 +322,14 @@ struct Event {
 }
 
 for (run, name) in [(1, "run1.root"), (2, "run2.root")] {
-    rhizoid_io::create(name, |f| {
-        let mut t = f.tree::<Event>("Events")?;
-        t.extend(&[Event { run }, Event { run }, Event { run }])?;
-        t.finish()
-    })?;
+    let f = FileWriter::create(name, WriteOptions::new())?;
+    let mut t = f.tree::<Event>("Events", TreeOptions::new())?;
+    t.extend(&[Event { run }, Event { run }, Event { run }])?;
+    t.finish()?;
+    f.finish()?;
 }
 
-let chain = Chain::open(["run1.root", "run2.root"], "Events")?;
+let chain = Chain::open(["run1.root", "run2.root"], "Events", ReadOptions::new())?;
 assert_eq!(chain.num_entries()?, 6);
 // Entries 2..4 are the last of the first file and the first of the second.
 assert_eq!(chain.column::<i32>("run")?.read(2..4)?, [1, 2]);
@@ -334,8 +341,9 @@ for batch in chain.reader().projection(["run"]).build()? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Chain::glob("run*.root", "Events")` finds the files by a pattern. The first file is
-opened when the chain is made, and names the branches and their types; the others as
+`Chain::glob("run*.root", "Events", ReadOptions::new())` finds the files by a pattern.
+Each file is opened with the `ReadOptions` given (its strictness, limits and
+decoders); the first is opened when the chain is made, and names the branches and their types; the others as
 they are reached, and few are kept open. What needs to know how many entries there are,
 such as `num_entries`, opens each once. A file that holds a branch with another type is
 an error when its entries are read; a field of a row with `#[root(default)]` may be in

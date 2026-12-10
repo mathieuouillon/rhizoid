@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::Object;
 use rhizoid_io::streamer::StreamerInfo;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -94,11 +94,10 @@ impl Drop for Dir {
 
 /// Ours: the objects of `bases_write`.
 fn write_ours(path: &Path) {
-    rhizoid_io::create(path, |f| {
-        f.put("derived", &derived())?;
-        f.put("tagged", &tagged())
-    })
-    .expect("write");
+    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    f.put("derived", &derived()).expect("write");
+    f.put("tagged", &tagged()).expect("write");
+    f.finish().expect("write");
 }
 
 /// The classes of `root_base_checksums.C`.
@@ -119,11 +118,11 @@ fn descriptions_are_root_s() {
     let dir = Dir::new("infos");
     let path = dir.0.join("ours.root");
     write_ours(&path);
-    let ours = File::open(&path)
+    let ours = File::open(&path, ReadOptions::new())
         .expect("open")
         .streamer_infos()
         .expect("ours");
-    let theirs = File::open(data("root_base_checksums.root"))
+    let theirs = File::open(data("root_base_checksums.root"), ReadOptions::new())
         .expect("open")
         .streamer_infos()
         .expect("ROOT's");
@@ -139,7 +138,7 @@ fn objects_read_back() {
     let path = dir.0.join("ours.root");
     write_ours(&path);
     for file in [data("root_base_checksums.root"), path] {
-        let f = File::open(&file).expect("open");
+        let f = File::open(&file, ReadOptions::new()).expect("open");
         assert_eq!(f.get::<Derived>("derived").expect("derived"), derived());
         // ROOT's `TObject` reads with other bits than one made here.
         assert_eq!(f.get::<Tagged>("tagged").expect("tagged").id, tagged().id);
@@ -154,15 +153,14 @@ fn objects_read_back() {
 fn copied_descriptions_keep_the_base_checksums() {
     let dir = Dir::new("copy");
     let path = dir.0.join("copy.root");
-    let theirs = File::open(data("root_base_checksums.root")).expect("open");
-    rhizoid_io::create(&path, |f| {
-        f.copy_from(&theirs, "derived")?;
-        f.copy_from(&theirs, "tagged")?;
-        f.put("derived2", &derived())?;
-        f.put("tagged2", &tagged())
-    })
-    .expect("copy");
-    let copied = File::open(&path)
+    let theirs = File::open(data("root_base_checksums.root"), ReadOptions::new()).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("copy");
+    f.copy_from(&theirs, "derived").expect("copy");
+    f.copy_from(&theirs, "tagged").expect("copy");
+    f.put("derived2", &derived()).expect("copy");
+    f.put("tagged2", &tagged()).expect("copy");
+    f.finish().expect("copy");
+    let copied = File::open(&path, ReadOptions::new())
         .expect("open")
         .streamer_infos()
         .expect("copied");

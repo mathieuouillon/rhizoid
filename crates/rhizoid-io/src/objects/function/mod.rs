@@ -1570,7 +1570,7 @@ mod tests {
     fn fixture_line() -> (crate::File, Function1) {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_hists.root");
-        let file = crate::File::open(&path).expect("open");
+        let file = crate::File::open(&path, crate::ReadOptions::new()).expect("open");
         let line = file.get::<Function1>("line").expect("line");
         (file, line)
     }
@@ -1585,7 +1585,7 @@ mod tests {
             .join("tests/data")
             .join(fixture);
         let bytes = std::fs::read(&path).expect("read");
-        let file = crate::File::open(&path).expect("open");
+        let file = crate::File::open(&path, crate::ReadOptions::new()).expect("open");
         let k = file.keys().find(|k| k.name() == key).expect("key");
         let at = usize::try_from(k.offset().get()).expect("small");
         let header =
@@ -1627,7 +1627,7 @@ mod tests {
     fn functions_of_every_kind_are_written_as_root_writes_them() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/root_function_kinds.root");
-        let file = crate::File::open(&path).expect("open");
+        let file = crate::File::open(&path, crate::ReadOptions::new()).expect("open");
         let mut differ = Vec::new();
         let mut seen = 0;
         for key in file.keys() {

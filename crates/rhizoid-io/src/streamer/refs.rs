@@ -63,7 +63,9 @@ impl fmt::Display for ObjectRef {
 ///
 /// ```no_run
 /// # fn main() -> rhizoid_io::Result<()> {
-/// let file = rhizoid_io::File::open("geometry.root")?;
+/// use rhizoid_io::{File, ReadOptions};
+///
+/// let file = File::open("geometry.root", ReadOptions::new())?;
 /// let geometry = file.get_dyn("geometry")?;
 /// let index = geometry.index();
 /// let top = index.follow(&geometry, "fMasterVolume")?;

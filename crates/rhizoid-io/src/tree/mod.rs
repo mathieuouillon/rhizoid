@@ -8,8 +8,9 @@
 //!
 //! ```
 //! use rhizoid_io::columnar::Jagged;
+//! use rhizoid_io::{File, ReadOptions};
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-//! let file = rhizoid_io::File::open(path)?;
+//! let file = File::open(path, ReadOptions::new())?;
 //! let tree = file.tree("events")?;
 //! assert_eq!(tree.len(), 1001);
 //!
@@ -3801,6 +3802,7 @@ fn nearest<'b>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ReadOptions;
 
     /// A branch of nothing: no leaves, sub-branches, baskets or element.
     pub(crate) fn bare(name: &str, class: &str) -> Branch {
@@ -3854,7 +3856,10 @@ mod tests {
     /// `change` before any is looked up.
     pub(crate) fn reshaped(fixture: &str, name: &str, change: impl FnOnce(&mut [Branch])) -> Tree {
         let path = format!("{}/tests/data/{fixture}.root", env!("CARGO_MANIFEST_DIR"));
-        let mut tree = File::open(path).expect("open").tree(name).expect("tree");
+        let mut tree = File::open(path, ReadOptions::new())
+            .expect("open")
+            .tree(name)
+            .expect("tree");
         let inner = Arc::get_mut(&mut tree.inner).expect("the only handle");
         change(&mut inner.branches);
         tree

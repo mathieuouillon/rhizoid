@@ -17,6 +17,7 @@ hold what the file stores.
 
 ```rust
 use rhizoid_io::objects::{Axis, Hist1};
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 # let dir = std::env::temp_dir().join(format!("rhizoid-readme-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("hists.root");
@@ -24,9 +25,11 @@ use rhizoid_io::objects::{Axis, Hist1};
 // Under- and overflow, then 3 bins.
 let h = Hist1::<f64>::new("pt", "p_{T}", Axis::uniform(3, 0.0, 30.0)?)
     .with_values_flow(vec![0.0, 4.0, 9.0, 2.0, 0.0])?;
-rhizoid_io::create(&path, |f| f.put("pt", &h))?;
+let f = FileWriter::create(&path, WriteOptions::new())?;
+f.put("pt", &h)?;
+f.finish()?;
 
-let file = rhizoid_io::File::open(&path)?;
+let file = File::open(&path, ReadOptions::new())?;
 let back: Hist1<f64> = file.get("pt")?;
 assert_eq!(back.values(), [4.0, 9.0, 2.0]);
 // Any object, through its class description.
@@ -41,7 +44,7 @@ Typed rows write and read trees and `RNTuple`s; columns read typed or
 untyped, over any entry selection.
 
 ```rust
-use rhizoid_io::Root;
+use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, TreeOptions, WriteOptions};
 # let dir = std::env::temp_dir().join(format!("rhizoid-readme-rows-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("events.root");
@@ -53,17 +56,17 @@ struct Event {
     muon_pt: Vec<f32>,
 }
 
-rhizoid_io::create(&path, |f| {
-    let mut tree = f.tree::<Event>("Events")?;
-    tree.fill(&Event { run: 1, muon_pt: vec![41.5, 20.25] })?;
-    tree.fill(&Event { run: 2, muon_pt: vec![] })?;
-    tree.finish()?;
-    let mut ntuple = f.rntuple::<Event>("EventsNT")?;
-    ntuple.fill(&Event { run: 3, muon_pt: vec![7.0] })?;
-    ntuple.finish()
-})?;
+let f = FileWriter::create(&path, WriteOptions::new())?;
+let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
+tree.fill(&Event { run: 1, muon_pt: vec![41.5, 20.25] })?;
+tree.fill(&Event { run: 2, muon_pt: vec![] })?;
+tree.finish()?;
+let mut ntuple = f.rntuple::<Event>("EventsNT", RNTupleOptions::new())?;
+ntuple.fill(&Event { run: 3, muon_pt: vec![7.0] })?;
+ntuple.finish()?;
+f.finish()?;
 
-let file = rhizoid_io::File::open(&path)?;
+let file = File::open(&path, ReadOptions::new())?;
 let tree = file.tree("Events")?;
 let runs: Vec<i32> = tree.column::<i32>("run")?.read(..)?;
 assert_eq!(runs, [1, 2]);

@@ -3614,7 +3614,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_symmetric.root"
         );
-        let file = crate::File::open(path).expect("open");
+        let file = crate::File::open(path, crate::ReadOptions::new()).expect("open");
         let key = file
             .root()
             .raw_keys()
@@ -3812,7 +3812,7 @@ mod tests {
     fn lists_63_deep_take_64_levels() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/root_deep_lists.root");
-        let file = crate::File::open(path).expect("open");
+        let file = crate::File::open(path, crate::ReadOptions::new()).expect("open");
         let set = file.streamer_set().expect("descriptions");
         let read = |name: &str| {
             let dir = file.root();

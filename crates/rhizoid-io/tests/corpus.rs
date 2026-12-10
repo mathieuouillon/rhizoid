@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use support::leaves::{Leaf, column_leaves, object_leaves_with_tobject, tolerance};
 
 use rhizoid_io::tree::Branch;
-use rhizoid_io::{Directory, File, Tree};
+use rhizoid_io::{Directory, File, ReadOptions, Tree};
 
 /// How many entries of each branch are compared: `RHIZOID_CORPUS_ENTRIES`,
 /// or 200. Real files take fewer: they have thousands of branches, and
@@ -944,9 +944,9 @@ fn render(rows: &[String], total: &Tally) -> String {
 fn open(path: &str) -> rhizoid_io::Result<File> {
     #[cfg(all(feature = "http", feature = "xrootd"))]
     if path.contains("://") {
-        return rhizoid_io::ReadOptions::new().open_url(path);
+        return File::open_url(path, ReadOptions::new());
     }
-    File::open(path)
+    File::open(path, ReadOptions::new())
 }
 
 /// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`

@@ -6,7 +6,7 @@
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
-use rhizoid_io::{Directory, File, Result};
+use rhizoid_io::{Directory, File, ReadOptions, Result};
 
 fn inspect(dir: &Directory, depth: usize) -> Result<()> {
     for key in dir.keys() {
@@ -39,7 +39,7 @@ fn main() -> Result<()> {
     let path = std::env::args_os().nth(1).unwrap_or_else(|| {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root").into()
     });
-    let file = File::open(path)?;
+    let file = File::open(path, ReadOptions::new())?;
     for d in file.diagnostics() {
         println!("warning: {}", d.message());
     }

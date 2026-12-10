@@ -64,13 +64,54 @@ All notable changes, per release.
 
 ### Changed
 
+- **One way per task.** Options are an argument, and each task has one
+  function: `FileWriter::create(path, WriteOptions)`,
+  `FileWriter::create_in(sink, name, WriteOptions)`,
+  `FileWriter::update(path, UpdateOptions)`,
+  `FileWriter::update_in(source, sink, UpdateOptions)` and
+  `FileWriter::update_xrootd(url, XrootdOptions, UpdateOptions)`, ended by
+  `finish` or `abort`; `tree`, `rntuple`, `tree_columns`,
+  `rntuple_columns`, `put_tree` and `put_rntuple` with their
+  `TreeOptions` or `RNTupleOptions`, on `FileWriter` and `DirWriter`;
+  `File::open`, `open_url`, `from_source`, `open_async` and
+  `open_local_async` with a `ReadOptions`; `Chain::open(paths, name,
+  ReadOptions)` and `Chain::glob(pattern, name, ReadOptions)`, the same for
+  `RNTupleChain`; `merge(from, to, MergeOptions)` and
+  `compact(from, to, CompactOptions)`; `HttpPool::new(HttpPoolOptions)`
+  and `HttpPool::with_client(client, max_in_flight)`;
+  `HttpSource::new(url, pool, HttpOptions)`, `HttpSink::new`,
+  `XrootdSource::new`, `XrootdSink::new`, `DcapSource::new`,
+  `AsyncHttpSource::new` and `AsyncXrootdSource::new` with their options,
+  and `Coalesce::new(inner, CoalesceOptions)`.
+  - `File::open_url` is the way to read a remote file: `ReadOptions::http`,
+    `http_pool` and `coalesce` join `xrootd` and `dcap`.
+  - `create_in` and `update_in` take any `WriteAt` sink (`impl WriteAt +
+    'static`, no `Box`); `Box<dyn WriteAt>` is a `WriteAt`.
+  - `TreeOptions` and `RNTupleOptions` are at the crate's root too, and
+    every options type has `new()`: `XrootdOptions`, `DcapOptions`,
+    `HttpOptions`, `CoalesceOptions`, `ReadLimits` and `HttpPoolOptions`.
+  - An `HttpPool` no longer records whether its client has TLS: an
+    `https://` request with a client without it fails, with the same
+    `Unsupported` error, not retried, whichever constructor made the pool.
+  - Gone: `rhizoid_io::create`, `rhizoid_io::update`, `FileWriter::scope`
+    and the `*_with` methods; `ReadOptions::open`, `open_source`,
+    `open_url`, `open_async` and `open_local_async`;
+    `WriteOptions::create` and `to_sink`; `UpdateOptions::update`,
+    `update_in` and `update_xrootd`; `MergeOptions::merge` and
+    `CompactOptions::compact`; the `with` and `open` of `HttpSource`,
+    `XrootdSource`, `DcapSource`, `AsyncHttpSource` and
+    `AsyncXrootdSource`; `HttpSink::with` and `create`; `XrootdSink::with`,
+    `create` and `update`; `Coalesce::with_options` and
+    `AsyncFile::from_source`; `ObjectStoreSource::open`,
+    `AsyncObjectStoreSource::open` and `ObjectStoreSink::create`;
+    `HttpPool::with_limits`. `FileWriter::to_sink` is now
+    `FileWriter::create_in`.
 - An update dropped without `finish` or `abort`, or ended by a panic, is no
   longer undone in `Drop`: only `FileWriter::abort` undoes an update. The
   file still reads as it was; updated in place, it keeps what the update
   appended past its end until the next committed update, which now cuts
   the file back to its end; a `copy_on_write` update leaves its copy,
-  `.NAME.rhizoid-update`, next to the file. `update` and `scope` still call
-  `abort` when their closure returns an error.
+  `.NAME.rhizoid-update`, next to the file.
 - `FileWriter::abort`, and a `finish` that fails, close the sink after
   undoing the update (`WriteAt::close`): over XRootD the file is let go at
   once, and can be opened again. An error closing is reported after the
@@ -86,13 +127,13 @@ All notable changes, per release.
 - **`rhizoid-object-store`'s runtime starts only when asked.**
   `Runtime::start` starts it (two threads, and up to 4 more for DNS
   lookups and local file I/O, until its last clone is dropped);
-  `ObjectStoreSource::new`, `open`, `from_url` and `ObjectStoreSink::new`,
-  `create` take it as their first argument. No runtime is started on first
+  `ObjectStoreSource::new`, `from_url` and `ObjectStoreSink::new` take it
+  as their first argument. No runtime is started on first
   use any more. A sync call works from any thread, `spawn_blocking`
   included.
 - **`AsyncObjectStoreSource` reads from async code** (`AsyncReadAt`), with
-  `new`, `open` and `from_url` as async functions: what
-  `ObjectStoreSource::new_async`, `open_async` and `from_url_async` did.
+  `new` and `from_url` as async functions: what
+  `ObjectStoreSource::new_async` and `from_url_async` did.
   `ObjectStoreSource` is now sync only (`ReadAt`).
 
 ### Fixed

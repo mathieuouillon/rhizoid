@@ -10,7 +10,7 @@ Every codec ROOT writes, in pure Rust, in both directions.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{Algorithm, Compression, WriteOptions};
+use rhizoid_io::{Algorithm, Compression, FileWriter, WriteOptions};
 
 # let h = rhizoid_io::objects::Named::new("h", "x".repeat(4000));
 for c in [
@@ -21,7 +21,9 @@ for c in [
     Compression::lzma::<7>(),
     Compression::new(Algorithm::OldRoot, 1)?,   // chosen at run time
 ] {
-    WriteOptions::new().compression(c).create("c.root")?.scope(|f| f.put("h", &h))?;
+    let f = FileWriter::create("c.root", WriteOptions::new().compression(c))?;
+    f.put("h", &h)?;
+    f.finish()?;
     println!("{:>4}: {} bytes", c.setting(), std::fs::metadata("c.root")?.len());
 }
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -95,21 +97,21 @@ blocks).
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, Root, WriteOptions};
+use rhizoid_io::{Compression, FileWriter, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event { x: f64 }
 
-WriteOptions::new().compression(Compression::lzma::<7>()).create("archive.root")?.scope(|f| {
-        // Read whole, from tape: large baskets, for the best ratio.
-        let options = TreeOptions::new().basket_bytes(4 << 20);
-        let mut t = f.tree_with::<Event>("t", options)?;
-        for i in 0..1000 {
-            t.fill(&Event { x: f64::from(i) })?;
-        }
-        t.finish()
-    })?;
+let options = WriteOptions::new().compression(Compression::lzma::<7>());
+let f = FileWriter::create("archive.root", options)?;
+// Read whole, from tape: large baskets, for the best ratio.
+let options = TreeOptions::new().basket_bytes(4 << 20);
+let mut t = f.tree::<Event>("t", options)?;
+for i in 0..1000 {
+    t.fill(&Event { x: f64::from(i) })?;
+}
+t.finish()?;
+f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

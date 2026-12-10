@@ -119,7 +119,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Writing to S3, GCS, Azure | new files, with `rhizoid-object-store` |
 | Writing over XRootD | new files: `io::XrootdSink` |
 | Writing over HTTP(S), WebDAV | new files, with one `PUT`: `io::HttpSink` |
-| Updating a remote file in place over XRootD | yes: `io::XrootdSink::update`; not `copy_on_write`; tested against XRootD 6.2.1, not yet EOS; dCache does not let a file be changed |
+| Updating a remote file in place over XRootD | yes: `FileWriter::update_xrootd`; not `copy_on_write`; tested against XRootD 6.2.1, not yet EOS; dCache does not let a file be changed |
 | Updating a remote file in place over HTTP(S), WebDAV | no: HTTP has no standard way to write part of a file |
 | dCache's own protocol (`dcap://`), without authentication | with the `dcap` feature; tested against a test server written from the protocol, and in CI against dCache 12.1.1 (an anonymous door) |
 | dcap with GSI (`gsidcap://`), with an X.509 proxy | with the `dcap-gsi` feature, where rhizoid's TLS runs (below): the door's line by GSI over TLS, as dCache's GSI door speaks it; no delegation; tested against a test door written from dCache's and libdcap's sources and against dCache 12.1.1's GSI dcap door (CI) |

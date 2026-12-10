@@ -13,10 +13,12 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{ErrorKind, File, Root};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 mod support;
 
+use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::tree::TreeOptions;
 use support::aclic::{BuildDir, user_classes};
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) }`
@@ -131,20 +133,21 @@ fn out(name: &str) -> PathBuf {
 }
 
 fn write(path: &Path, rows: &[Rec]) {
-    write_with(path, rows, rhizoid_io::tree::TreeOptions::default());
+    write_with(path, rows, TreeOptions::default());
 }
 
-fn write_with(path: &Path, rows: &[Rec], options: rhizoid_io::tree::TreeOptions) {
-    rhizoid_io::create(path, |f| {
-        let mut t = f.tree_with::<Rec>("t", options.title("user classes"))?;
-        t.extend(rows)?;
-        t.finish()
-    })
-    .expect("write");
+fn write_with(path: &Path, rows: &[Rec], options: TreeOptions) {
+    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let mut t = f
+        .tree::<Rec>("t", options.title("user classes"))
+        .expect("write");
+    t.extend(rows).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
 }
 
 fn read(path: &Path) -> Vec<Rec> {
-    File::open(path)
+    File::open(path, ReadOptions::new())
         .expect("open")
         .tree("t")
         .expect("tree")
@@ -163,7 +166,7 @@ fn roots_split_tree_reads_into_the_classes() {
 fn our_split_tree_reads_back() {
     let path = out("ours.root");
     write(&path, &rows());
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     assert_eq!(read(&path), rows());
@@ -172,7 +175,7 @@ fn our_split_tree_reads_back() {
     write_with(
         &clustered,
         &rows(),
-        rhizoid_io::tree::TreeOptions::default().cluster_entries(2),
+        TreeOptions::default().cluster_entries(2),
     );
     assert_eq!(read(&clustered), rows());
     // In baskets of a few bytes, within one cluster and within several.
@@ -181,7 +184,7 @@ fn our_split_tree_reads_back() {
         write_with(
             &cut,
             &rows(),
-            rhizoid_io::tree::TreeOptions::default()
+            TreeOptions::default()
                 .cluster_entries(cluster)
                 .basket_bytes(limit),
         );
@@ -254,20 +257,15 @@ fn flatten(prefix: &str, o: &rhizoid_io::DynObject, skip: &[&str], out: &mut Vec
 fn split_tree_object_matches_roots() {
     let path = out("object.root");
     // ROOT's level, which `fCompress` holds.
-    let options =
-        rhizoid_io::WriteOptions::default().compression(rhizoid_io::Compression::zlib::<1>());
-    options
-        .create(&path)
-        .expect("open")
-        .scope(|f| {
-            let options = rhizoid_io::tree::TreeOptions::default().title("user classes");
-            let mut t = f.tree_with::<Rec>("t", options)?;
-            t.extend(rows())?;
-            t.finish()
-        })
-        .expect("write");
+    let options = WriteOptions::default().compression(rhizoid_io::Compression::zlib::<1>());
+    let f = FileWriter::create(&path, options).expect("open");
+    let options = TreeOptions::default().title("user classes");
+    let mut t = f.tree::<Rec>("t", options).expect("write");
+    t.extend(rows()).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     let dump = |p: &Path| -> Vec<String> {
-        let f = File::open(p).expect("open");
+        let f = File::open(p, ReadOptions::new()).expect("open");
         let t: rhizoid_io::DynObject = f.get("t").expect("tree object");
         let mut out = Vec::new();
         let skip = [
@@ -302,16 +300,15 @@ struct One {
 #[test]
 fn collections_larger_than_their_members_are_refused() {
     let path = out("count.root");
-    rhizoid_io::WriteOptions::default()
-        .compression(rhizoid_io::Compression::NONE)
-        .create(&path)
-        .expect("open")
-        .scope(|f| {
-            let mut t = f.tree::<Rec>("t")?;
-            t.extend(rows())?;
-            t.finish()
-        })
-        .expect("write");
+    let f = FileWriter::create(
+        &path,
+        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
+    )
+    .expect("open");
+    let mut t = f.tree::<Rec>("t", TreeOptions::new()).expect("write");
+    t.extend(rows()).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     let mut bytes = std::fs::read(&path).expect("read");
     // The sizes of `hits`, entry by entry.
     let sizes: Vec<u8> = (0..5_u32).flat_map(u32::to_be_bytes).collect();
@@ -325,7 +322,7 @@ fn collections_larger_than_their_members_are_refused() {
     for at in found {
         bytes[at + 16..at + 20].copy_from_slice(&0x4000_0000_u32.to_be_bytes());
     }
-    let file = File::from_source(bytes).expect("open");
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     let read: Result<Vec<Rec>, _> = tree.rows::<Rec>().expect("rows").collect();
     let e = read.expect_err("too many");
@@ -335,14 +332,17 @@ fn collections_larger_than_their_members_are_refused() {
 #[test]
 fn what_cannot_be_split_yet_is_refused() {
     let path = out("refused.root");
-    rhizoid_io::create(&path, |f| {
-        // Strings and vectors inside a collection's elements can be.
-        f.tree::<Events>("t")?.finish()?;
-        let e = f.rntuple::<One>("n").expect_err("not yet");
-        assert_eq!(e.kind(), ErrorKind::Unsupported);
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    // Strings and vectors inside a collection's elements can be.
+    f.tree::<Events>("t", TreeOptions::new())
+        .expect("write")
+        .finish()
+        .expect("write");
+    let e = f
+        .rntuple::<One>("n", RNTupleOptions::new())
+        .expect_err("not yet");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    f.finish().expect("write");
 }
 
 #[test]
@@ -361,19 +361,15 @@ fn root_reads_our_split_tree_as_its_own() {
     write_with(
         &clustered,
         &rows(),
-        rhizoid_io::tree::TreeOptions::default().cluster_entries(2),
+        TreeOptions::default().cluster_entries(2),
     );
     assert_eq!(user_classes(&root, &build, "tree_dump", &clustered), theirs);
     // Several baskets per branch in one cluster.
     for limit in [1, 12, 40] {
         let cut = out("root_cut.root");
-        write_with(
-            &cut,
-            &rows(),
-            rhizoid_io::tree::TreeOptions::default().basket_bytes(limit),
-        );
+        write_with(&cut, &rows(), TreeOptions::default().basket_bytes(limit));
         assert_eq!(
-            File::open(&cut)
+            File::open(&cut, ReadOptions::new())
                 .expect("open")
                 .tree("t")
                 .expect("tree")
@@ -435,11 +431,7 @@ fn uproot_reads_our_split_tree_as_roots() {
     );
     assert_eq!(uproot(&python, &path), theirs);
     let cut = out("uproot_cut.root");
-    write_with(
-        &cut,
-        &rows(),
-        rhizoid_io::tree::TreeOptions::default().basket_bytes(12),
-    );
+    write_with(&cut, &rows(), TreeOptions::default().basket_bytes(12));
     assert_eq!(uproot(&python, &cut), theirs);
 }
 
@@ -450,11 +442,7 @@ fn split_byte_totals_are_the_baskets() {
     let path = out("totals.root");
     // A basket an entry: more than the 10 slots ROOT starts with.
     let rows: Vec<Rec> = (0..12).map(|i| rec(i % 5)).collect();
-    write_with(
-        &path,
-        &rows,
-        rhizoid_io::tree::TreeOptions::default().cluster_entries(1),
-    );
+    write_with(&path, &rows, TreeOptions::default().cluster_entries(1));
     let baskets = support::accounting::check_byte_totals(&path, "t");
     assert!(baskets > 12 * 20, "{baskets} baskets");
     assert_eq!(read(&path), rows);
@@ -466,12 +454,8 @@ fn split_byte_totals_are_the_baskets() {
 fn split_branches_count_toward_the_byte_budget() {
     let path = out("budget.root");
     let rows: Vec<Rec> = (0..60).map(|i| rec(i % 7)).collect();
-    write_with(
-        &path,
-        &rows,
-        rhizoid_io::tree::TreeOptions::default().cluster_bytes(4000),
-    );
-    let file = File::open(&path).expect("open");
+    write_with(&path, &rows, TreeOptions::default().cluster_bytes(4000));
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let clusters = file.tree("t").expect("tree").clusters().to_vec();
     assert!(clusters.len() > 2, "{clusters:?}");
     let first = clusters[0].end;
@@ -493,18 +477,19 @@ fn split_trees_are_extended() {
     let all = rows();
     write(&path, &all[..2]);
     for more in [&all[2..4], &all[4..]] {
-        rhizoid_io::update(&path, |f| {
-            let mut t = f.tree_with::<Rec>(
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+        let mut t = f
+            .tree::<Rec>(
                 "t",
-                rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-            )?;
-            t.extend(more)?;
-            t.finish()
-        })
-        .expect("extend");
+                TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+            )
+            .expect("extend");
+        t.extend(more).expect("extend");
+        t.finish().expect("extend");
+        f.finish().expect("extend");
     }
     assert_eq!(read(&path), all);
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let cycles: Vec<u16> = file
         .keys()
         .filter(|k| k.name() == "t")
@@ -547,14 +532,15 @@ fn split_trees_are_extended_only_by_their_rows() {
     }
     let path = out("extended_other.root");
     write(&path, &rows());
-    let e = rhizoid_io::update(&path, |f| {
-        f.tree_with::<Other>(
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let e = f
+        .tree::<Other>(
             "t",
-            rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
-        )?
-        .finish()
-    })
-    .expect_err("another class");
+            TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend),
+        )
+        .and_then(rhizoid_io::tree::TreeWriter::finish)
+        .expect_err("another class");
+    f.abort().expect("abort");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     assert!(!e.to_string().contains("dropped"), "{e}");
     assert_eq!(read(&path), rows(), "the tree is unchanged");
@@ -574,7 +560,7 @@ fn vectors_in_split_objects_are_read() {
     struct Event {
         clusters: Vec<Cluster>,
     }
-    let file = File::open(data("root_split_vectors.root")).expect("open");
+    let file = File::open(data("root_split_vectors.root"), ReadOptions::new()).expect("open");
     let rows: Vec<Event> = file
         .tree("t")
         .expect("tree")
@@ -636,17 +622,18 @@ fn classes_of_two_bases_round_trip() {
         })
         .collect();
     let path = out("two_bases.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<Event>("t")?;
-        t.extend(&events)?;
-        t.finish()?;
-        let mut nt = f.rntuple::<Event>("nt")?;
-        nt.extend(&events)?;
-        nt.finish()?;
-        f.put("muon", &muon(7))
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
+    t.extend(&events).expect("write");
+    t.finish().expect("write");
+    let mut nt = f
+        .rntuple::<Event>("nt", RNTupleOptions::new())
+        .expect("write");
+    nt.extend(&events).expect("write");
+    nt.finish().expect("write");
+    f.put("muon", &muon(7)).expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let collect = |rows: Vec<rhizoid_io::Result<Event>>| -> Vec<Event> {
         rows.into_iter().map(|r| r.expect("a row")).collect()
     };

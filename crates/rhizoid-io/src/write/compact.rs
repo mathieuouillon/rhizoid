@@ -52,29 +52,10 @@ impl CompactOptions {
         self.read = options;
         self
     }
-
-    /// Copies the file at `from` to `to`; see [`compact`].
-    ///
-    /// # Errors
-    ///
-    /// As [`compact`].
-    pub fn compact(self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
-        let (from, to) = (from.as_ref(), to.as_ref());
-        // It would take the place of the file being read.
-        if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
-            && a == b
-        {
-            return Err(Error::invalid_input(
-                "a file is compacted into another file, not into itself",
-            ));
-        }
-        let file = self.read.open(from)?;
-        let in_file = |e: Error| e.with_context(Context::file(from));
-        super::replace(to, |create| copy(&file, create).map_err(in_file))
-    }
 }
 
-/// Copies the file at `from` to `to` without its free space: the gaps that
+/// Copies the file at `from` to `to` without its free space, with
+/// `options` ([`CompactOptions::new`] for the default ones): the gaps that
 /// removed and replaced objects left, and the records nothing refers to
 /// any more. Returns the length of the new file.
 ///
@@ -90,21 +71,24 @@ impl CompactOptions {
 ///
 /// ```
 /// use rhizoid_io::objects::Named;
+/// use rhizoid_io::{CompactOptions, File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-compact-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # std::env::set_current_dir(&dir)?;
 ///
-/// rhizoid_io::create("run.root", |f| f.put("note", &Named::new("note", "first")))?;
+/// let f = FileWriter::create("run.root", WriteOptions::new())?;
+/// f.put("note", &Named::new("note", "first"))?;
+/// f.finish()?;
 /// for i in 0..20 {
-///     rhizoid_io::update("run.root", |f| {
-///         f.put("note", &Named::new("note", format!("draft {i}")))
-///     })?;
+///     let f = FileWriter::update("run.root", UpdateOptions::new())?;
+///     f.put("note", &Named::new("note", format!("draft {i}")))?;
+///     f.finish()?;
 /// }
 /// let before = std::fs::metadata("run.root")?.len();
-/// let after = rhizoid_io::compact("run.root", "small.root")?;
+/// let after = rhizoid_io::compact("run.root", "small.root", CompactOptions::new())?;
 /// assert!(after <= before);
 ///
-/// let note: Named = rhizoid_io::File::open("small.root")?.get("note")?;
+/// let note: Named = File::open("small.root", ReadOptions::new())?.get("note")?;
 /// assert_eq!(note.title(), "draft 19");
 /// # std::env::set_current_dir(std::env::temp_dir())?;
 /// # std::fs::remove_dir_all(&dir).ok();
@@ -114,7 +98,7 @@ impl CompactOptions {
 /// # Errors
 ///
 /// `InvalidInput` if `to` is `from`; those of [`File::open`], of
-/// [`create`](crate::create), and of opening a file that a branch keeps
+/// [`FileWriter::create`](crate::FileWriter::create), and of opening a file that a branch keeps
 /// its baskets in ([`OtherFiles`](crate::OtherFiles)); `Unsupported`
 /// for an `RNTuple` whose attribute sets cannot be read, for a file that
 /// was not closed, for a branch with more entries than its tree or with
@@ -124,8 +108,23 @@ impl CompactOptions {
 /// tree that names a basket where its file has none; `LimitExceeded` for a record with a short key, or a basket a tree
 /// of ROOT 3's layout names in 32 bits, that would move past 2 GiB. On an
 /// error `to` is as it was.
-pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
-    CompactOptions::new().compact(from, to)
+pub fn compact(
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+    options: CompactOptions,
+) -> Result<u64> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    // It would take the place of the file being read.
+    if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
+        && a == b
+    {
+        return Err(Error::invalid_input(
+            "a file is compacted into another file, not into itself",
+        ));
+    }
+    let file = File::open(from, options.read)?;
+    let in_file = |e: Error| e.with_context(Context::file(from));
+    super::replace(to, |create| copy(&file, create).map_err(in_file))
 }
 
 /// Copies `file` into the file `create` makes with the options given to
@@ -1172,11 +1171,8 @@ mod tests {
     fn envelopes_are_read_up_to_the_limit() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
         let most = 1 << 20;
-        let limits = crate::ReadLimits::default().max_object_bytes(most);
-        let file = ReadOptions::default()
-            .limits(limits)
-            .open(path)
-            .expect("open");
+        let limits = crate::ReadLimits::new().max_object_bytes(most);
+        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
         let mover = Mover::new(&file).expect("mover");
         // Nothing is stored there: of the length allowed, it cannot be
         // decompressed; of one more, it is not tried.
@@ -1198,7 +1194,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_in_memory.root"
         );
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         for key in file.keys() {
             let Ok(mut tree) = file.get_dyn(key.name()) else {
                 continue;

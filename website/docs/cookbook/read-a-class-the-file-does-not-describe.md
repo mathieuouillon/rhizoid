@@ -16,13 +16,13 @@ alone, without a header, in each entry of the branch `base`:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_custom_streamers.root"), "custom.root")?;
 use rhizoid_io::streamer::Decoders;
-use rhizoid_io::{DynObject, ReadOptions, Value};
+use rhizoid_io::{DynObject, File, ReadOptions, Value};
 
 let decoders = Decoders::new().register("CsBase", |r| {
     let base = DynObject::new("CsBase").with("fB", r.read_i32()?);
     Ok(Value::Object(Box::new(base)))
 });
-let file = ReadOptions::new().decoders(decoders).open("custom.root")?;
+let file = File::open("custom.root", ReadOptions::new().decoders(decoders))?;
 let tree = file.tree("t")?;
 for value in tree.column::<Value>("base")?.read(..)? {
     let base = value.as_object().ok_or("an object")?;

@@ -26,10 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use rhizoid_io::File;
 use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::io::{FileOffset, ReadAt, XrootdOptions, XrootdSource};
+use rhizoid_io::{File, ReadOptions, WriteOptions};
 use support::xrootd_server::{Auth, Server};
 
 const FIXTURES: [&str; 4] = [
@@ -55,13 +55,13 @@ fn server() -> Server {
 }
 
 fn fast() -> XrootdOptions {
-    XrootdOptions::default()
+    XrootdOptions::new()
         .backoff(Duration::from_millis(1))
         .timeout(Duration::from_secs(10))
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source).expect("open")
+    File::from_source(source, ReadOptions::new()).expect("open")
 }
 
 /// Keys, objects and the first entries of every readable column, as text.
@@ -131,15 +131,15 @@ fn ranges(len: u64, n: usize) -> Vec<Range<u64>> {
 fn every_fixture_reads_like_a_local_file() {
     let server = server();
     for name in FIXTURES {
-        let local = fingerprint(&File::open(data(name)).expect("local"));
+        let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
         let url = server.url(name);
         assert_eq!(
-            fingerprint(&File::open_url(&url).expect("open_url")),
+            fingerprint(&File::open_url(&url, ReadOptions::new()).expect("open_url")),
             local,
             "{name} through File::open_url"
         );
         assert_eq!(
-            fingerprint(&open(XrootdSource::with(&url, fast()).expect("xrootd"))),
+            fingerprint(&open(XrootdSource::new(&url, fast()).expect("xrootd"))),
             local,
             "{name} through XrootdSource, uncached"
         );
@@ -158,7 +158,7 @@ fn vector_reads_return_the_bytes_asked() {
     let name = "uproot_trees.root";
     let bytes = std::fs::read(data(name)).expect("fixture");
     let len = u64::try_from(bytes.len()).expect("len");
-    let src = XrootdSource::with(&server.url(name), fast()).expect("open");
+    let src = XrootdSource::new(&server.url(name), fast()).expect("open");
     assert_eq!(src.len().expect("len"), len);
     let check = |label: &str, src: &XrootdSource| {
         let rs = ranges(len, 3000);
@@ -197,7 +197,7 @@ fn threads_share_one_connection() {
     let name = "uproot_trees.root";
     let bytes = std::fs::read(data(name)).expect("fixture");
     let len = u64::try_from(bytes.len()).expect("len");
-    let src = XrootdSource::with(&server.url(name), fast()).expect("open");
+    let src = XrootdSource::new(&server.url(name), fast()).expect("open");
     std::thread::scope(|s| {
         for t in 0..8u64 {
             let (src, bytes) = (&src, &bytes);
@@ -227,22 +227,22 @@ fn managers_redirect_with_a_token() {
         .redirect_to
         .store(data_server.port(), Ordering::Relaxed);
     let name = "uproot_hists.root";
-    let file = File::open_url(&manager.url(name)).expect("redirected");
+    let file = File::open_url(&manager.url(name), ReadOptions::new()).expect("redirected");
     assert_eq!(
         fingerprint(&file),
-        fingerprint(&File::open(data(name)).expect("local"))
+        fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"))
     );
     let opened = data_server.behaviour.opened.lock().expect("opened").clone();
     assert_eq!(opened, [format!("/{name}?token=secret&x=1")]);
     // Without the manager's token, the data server refuses.
-    let e = XrootdSource::with(&data_server.url(name), fast()).expect_err("no token");
+    let e = XrootdSource::new(&data_server.url(name), fast()).expect_err("no token");
     assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
     // A manager that redirects to itself forever.
     let lost = Server::start(Vec::new());
     lost.behaviour
         .redirect_to
         .store(lost.port(), Ordering::Relaxed);
-    let e = XrootdSource::with(&lost.url(name), fast().max_redirects(3)).expect_err("loop");
+    let e = XrootdSource::new(&lost.url(name), fast().max_redirects(3)).expect_err("loop");
     assert!(e.to_string().contains("more than 3 redirects"), "{e}");
 }
 
@@ -252,11 +252,11 @@ fn logins_authenticate_with_unix_or_refuse() {
     let name = "uproot_hists.root";
     *server.behaviour.auth.lock().expect("auth") = Auth::Unix;
     let url = format!("root://reader@127.0.0.1:{}//{name}", server.port());
-    let src = XrootdSource::with(&url, fast()).expect("unix");
+    let src = XrootdSource::new(&url, fast()).expect("unix");
     assert!(open(src).check().expect("check").is_ok());
     // Without a user in the URL, a generic name: the local user name is
     // not sent.
-    XrootdSource::with(&server.url(name), fast()).expect("unix");
+    XrootdSource::new(&server.url(name), fast()).expect("unix");
     assert_eq!(
         *server.behaviour.users.lock().expect("users"),
         ["reader", "rhizoid"]
@@ -283,7 +283,7 @@ fn logins_authenticate_with_unix_or_refuse() {
         "gsi (X.509 proxies) needs rhizoid-io's `xrootd-gsi` feature"
     };
     // No proxy given (or the feature missing): said so.
-    let e = XrootdSource::with(&url, fast()).expect_err("gsi");
+    let e = XrootdSource::new(&url, fast()).expect_err("gsi");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
@@ -297,7 +297,7 @@ fn logins_authenticate_with_unix_or_refuse() {
     #[cfg(feature = "xrootd-gsi")]
     {
         let missing = std::env::temp_dir().join("rhizoid-no-such-proxy");
-        let e = XrootdSource::with(&url, fast().x509_proxy(&missing)).expect_err("gsi");
+        let e = XrootdSource::new(&url, fast().x509_proxy(&missing)).expect_err("gsi");
         assert_eq!(e.kind(), ErrorKind::NotFound);
         assert_eq!(
             e.to_string(),
@@ -311,7 +311,7 @@ fn logins_authenticate_with_unix_or_refuse() {
     }
     // A token, where none is to be had (and TLS is not built in).
     *server.behaviour.auth.lock().expect("auth") = Auth::Ztn;
-    let e = XrootdSource::with(&url, fast().token("")).expect_err("ztn");
+    let e = XrootdSource::new(&url, fast().token("")).expect_err("ztn");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
@@ -323,7 +323,7 @@ fn logins_authenticate_with_unix_or_refuse() {
     );
     // Kerberos: refused, said why.
     *server.behaviour.auth.lock().expect("auth") = Auth::Krb5;
-    let e = XrootdSource::with(&url, fast()).expect_err("krb5");
+    let e = XrootdSource::new(&url, fast()).expect_err("krb5");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
@@ -340,7 +340,7 @@ fn logins_authenticate_with_unix_or_refuse() {
     #[cfg(not(feature = "xrootd-tls"))]
     {
         server.behaviour.tls_required.store(true, Ordering::Relaxed);
-        let e = XrootdSource::with(&url, fast()).expect_err("tls");
+        let e = XrootdSource::new(&url, fast()).expect_err("tls");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),
@@ -349,7 +349,8 @@ fn logins_authenticate_with_unix_or_refuse() {
                 server.port()
             )
         );
-        let e = XrootdSource::new(&url.replace("root://", "roots://")).expect_err("roots");
+        let e = XrootdSource::new(&url.replace("root://", "roots://"), XrootdOptions::new())
+            .expect_err("roots");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
     }
 }
@@ -390,8 +391,8 @@ fn requests_are_signed_without_a_key_only_when_forced() {
             force,
             ..Signing::default()
         });
-        let src = XrootdSource::with(&server.url(name), fast()).expect("open");
-        let local = File::open(data(name)).expect("local");
+        let src = XrootdSource::new(&server.url(name), fast()).expect("open");
+        let local = File::open(data(name), ReadOptions::new()).expect("local");
         assert_eq!(
             fingerprint(&open(src)),
             fingerprint(&local),
@@ -426,7 +427,7 @@ fn requests_are_signed_without_a_key_only_when_forced() {
         .signing_unannounced
         .store(true, Ordering::Relaxed);
     let connections = server.behaviour.connections.load(Ordering::Relaxed);
-    let e = XrootdSource::with(&server.url(name), fast()).expect_err("unsigned");
+    let e = XrootdSource::new(&server.url(name), fast()).expect_err("unsigned");
     assert_eq!(e.kind(), ErrorKind::PermissionDenied);
     // Not retried: it would be refused again.
     assert_eq!(
@@ -476,10 +477,10 @@ mod tls {
         let options = fast().tls(trusting(server.enable_tls()));
         let b = &server.behaviour;
         for name in FIXTURES {
-            let local = fingerprint(&File::open(data(name)).expect("local"));
+            let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
             let url = server.url(name).replace("root://", "roots://");
             let before = b.tls_sessions.load(Ordering::Relaxed);
-            let src = XrootdSource::with(&url, options.clone()).expect("roots");
+            let src = XrootdSource::new(&url, options.clone()).expect("roots");
             assert_eq!(fingerprint(&open(src)), local, "{name}");
             assert!(
                 b.tls_sessions.load(Ordering::Relaxed) > before,
@@ -491,7 +492,7 @@ mod tls {
         let name = "uproot_trees.root";
         let bytes = std::fs::read(data(name)).expect("read");
         let url = server.url(name).replace("root://", "roots://");
-        let src = XrootdSource::with(&url, options.clone()).expect("roots");
+        let src = XrootdSource::new(&url, options.clone()).expect("roots");
         let len = u64::try_from(bytes.len()).expect("len");
         let ranges: Vec<Range<FileOffset>> = (0..200)
             .map(|i| {
@@ -514,7 +515,7 @@ mod tls {
 
         // A plain URL, to a server that offers TLS and asks for none: plain.
         let before = b.tls_sessions.load(Ordering::Relaxed);
-        XrootdSource::with(&server.url(name), options).expect("root");
+        XrootdSource::new(&server.url(name), options).expect("root");
         assert_eq!(b.tls_sessions.load(Ordering::Relaxed), before);
     }
 
@@ -527,12 +528,12 @@ mod tls {
         // Now (kXR_gotoTLS), or to log in (kXR_tlsLogin): then the client
         // connects again, asking for it.
         b.tls_required.store(true, Ordering::Relaxed);
-        let src = XrootdSource::with(&url, options.clone()).expect("goto");
+        let src = XrootdSource::new(&url, options.clone()).expect("goto");
         assert!(open(src).check().expect("check").is_ok());
         assert_eq!(b.tls_sessions.load(Ordering::Relaxed), 1);
         b.tls_required.store(false, Ordering::Relaxed);
         b.tls_for_login.store(true, Ordering::Relaxed);
-        let src = XrootdSource::with(&url, options).expect("for login");
+        let src = XrootdSource::new(&url, options).expect("for login");
         assert!(open(src).check().expect("check").is_ok());
         assert_eq!(b.tls_sessions.load(Ordering::Relaxed), 2);
     }
@@ -544,18 +545,18 @@ mod tls {
             .url("uproot_hists.root")
             .replace("root://", "roots://");
         // No TLS on the server.
-        let e = XrootdSource::with(&url, fast()).expect_err("no tls");
+        let e = XrootdSource::new(&url, fast()).expect_err("no tls");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert!(e.to_string().contains("does not offer TLS"), "{e}");
         // A certificate nothing vouches for: of this server, with the
         // operating system's roots; and of another server.
         let _its_own = server.enable_tls();
-        let e = XrootdSource::with(&url, fast()).expect_err("unknown issuer");
+        let e = XrootdSource::new(&url, fast()).expect_err("unknown issuer");
         assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
         let other = super::server();
         let options = fast().tls(trusting(other.enable_tls()));
         let logins = server.behaviour.logins.load(Ordering::Relaxed);
-        let e = XrootdSource::with(&url, options).expect_err("another's certificate");
+        let e = XrootdSource::new(&url, options).expect_err("another's certificate");
         assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
         assert!(e.to_string().contains("TLS"), "{e}");
         // Nothing was sent to a server that was not who it should be.
@@ -571,20 +572,20 @@ mod tls {
         *b.auth.lock().expect("auth") = Auth::Ztn;
         let name = "uproot_hists.root";
         // A plain URL: the token makes the client ask for TLS.
-        let src = XrootdSource::with(&server.url(name), options.clone().token(TOKEN)).expect("ztn");
+        let src = XrootdSource::new(&server.url(name), options.clone().token(TOKEN)).expect("ztn");
         assert!(open(src).check().expect("check").is_ok());
         assert_eq!(*b.tokens.lock().expect("tokens"), [TOKEN]);
         assert_eq!(b.tls_sessions.load(Ordering::Relaxed), 1);
         // Surrounding space is not the token's.
         let url = server.url(name).replace("root://", "roots://");
-        XrootdSource::with(&url, options.clone().token(format!("  {TOKEN}\n"))).expect("ztn");
+        XrootdSource::new(&url, options.clone().token(format!("  {TOKEN}\n"))).expect("ztn");
         assert_eq!(b.tokens.lock().expect("tokens").len(), 2);
         assert_eq!(b.tokens.lock().expect("tokens")[1], TOKEN);
 
         // A token the server does not take; and none at all.
-        let e = XrootdSource::with(&url, options.clone().token("another")).expect_err("refused");
+        let e = XrootdSource::new(&url, options.clone().token("another")).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}");
-        let e = XrootdSource::with(&url, options.token("")).expect_err("none");
+        let e = XrootdSource::new(&url, options.token("")).expect_err("none");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         let supported = if cfg!(feature = "xrootd-gsi") {
             "unix, ztn and gsi are"
@@ -625,7 +626,7 @@ mod tls {
             .build()
             .expect("runtime");
         rt.block_on(async {
-            let src = AsyncXrootdSource::with(&url, options).await.expect("roots");
+            let src = AsyncXrootdSource::new(&url, options).await.expect("roots");
             let len = src.len().await.expect("len");
             assert_eq!(len, u64::try_from(bytes.len()).expect("len"));
             let ranges = vec![
@@ -667,7 +668,7 @@ mod tls {
 
         let name = "uproot_trees.root";
         let url = server.url(name).replace("root://", "roots://");
-        let local = fingerprint(&File::open(data(name)).expect("local"));
+        let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
         for options in [
             fast().tls(TlsConfig::from_pem(pem.as_bytes()).expect("pem")),
             fast().tls(TlsConfig::from_pem_file(&bundle).expect("bundle")),
@@ -677,17 +678,17 @@ mod tls {
                 .x509_cert_dir(&bad)
                 .tls(TlsConfig::from_pem(pem.as_bytes()).expect("pem")),
         ] {
-            let src = XrootdSource::with(&url, options).expect("trusted");
+            let src = XrootdSource::new(&url, options).expect("trusted");
             assert_eq!(fingerprint(&open(src)), local);
         }
         for options in [
             fast().tls(TlsConfig::from_pem(other.as_bytes()).expect("pem")),
             fast().x509_cert_dir(&bad),
         ] {
-            let err = XrootdSource::with(&url, options).expect_err("not trusted");
+            let err = XrootdSource::new(&url, options).expect_err("not trusted");
             assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
         }
-        let err = XrootdSource::with(&url, fast().x509_cert_dir(&empty)).expect_err("empty");
+        let err = XrootdSource::new(&url, fast().x509_cert_dir(&empty)).expect_err("empty");
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
         assert_eq!(
             err.to_string(),
@@ -699,7 +700,7 @@ mod tls {
         );
         // A revocation list that cannot be read is an error, not one less.
         std::fs::write(good.join("5fca1cb1.r0"), "-----BEGIN X509 CRL-----\n!!\n").expect("crl");
-        let err = XrootdSource::with(&url, fast().x509_cert_dir(&good)).expect_err("crl");
+        let err = XrootdSource::new(&url, fast().x509_cert_dir(&good)).expect_err("crl");
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
         assert_eq!(
             err.to_string(),
@@ -712,7 +713,7 @@ mod tls {
         // A list of version 1 (no extensions), which webpki does not read,
         // where GSI does.
         std::fs::copy(data("gsi/checks/crl-none.pem"), good.join("5fca1cb1.r0")).expect("crl");
-        let err = XrootdSource::with(&url, fast().x509_cert_dir(&good)).expect_err("v1");
+        let err = XrootdSource::new(&url, fast().x509_cert_dir(&good)).expect_err("v1");
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
         assert_eq!(
             err.to_string(),
@@ -745,6 +746,8 @@ mod tls {
 #[cfg(feature = "xrootd-gsi")]
 mod gsi {
     use std::sync::Arc;
+
+    use rhizoid_io::FileWriter;
 
     use support::gsi_server::{Delegation, Fault, Pki, ServerCert};
     use support::xrootd_server::Signing;
@@ -779,8 +782,8 @@ mod gsi {
             let server = gsi_server(&pki);
             let file = "uproot_hists.root";
             let url = format!("root://{host}:{}//{file}", server.port());
-            let src = XrootdSource::with(&url, options(&pki)).expect("gsi");
-            let local = File::open(data(file)).expect("local");
+            let src = XrootdSource::new(&url, options(&pki)).expect("gsi");
+            let local = File::open(data(file), ReadOptions::new()).expect("local");
             assert_eq!(fingerprint(&open(src)), fingerprint(&local), "{name}");
             assert_eq!(
                 *server.behaviour.gsi_users.lock().expect("users"),
@@ -808,7 +811,7 @@ mod gsi {
     fn refused(pki: &Pki) -> (std::io::Error, String) {
         let server = gsi_server(pki);
         let url = server.url("uproot_hists.root");
-        let e = XrootdSource::with(&url, options(pki)).expect_err("refused");
+        let e = XrootdSource::new(&url, options(pki)).expect_err("refused");
         assert!(
             server.behaviour.gsi_users.lock().expect("users").is_empty(),
             "logged in"
@@ -972,9 +975,7 @@ mod gsi {
         let server = gsi_server(&pki);
         let url = server.url("uproot_hists.root");
         let open = |options: XrootdOptions| {
-            rhizoid_io::ReadOptions::new()
-                .xrootd(options)
-                .open_url(&url)
+            File::open_url(&url, ReadOptions::new().xrootd(options))
                 .expect_err("refused")
                 .kind()
         };
@@ -997,7 +998,7 @@ mod gsi {
         pki.server.like_dcache.store(true, Ordering::Relaxed);
         let server = gsi_server(&pki);
         let url = server.url("uproot_hists.root");
-        let e = XrootdSource::with(&url, options(&pki)).expect_err("512 bits in the clear");
+        let e = XrootdSource::new(&url, options(&pki)).expect_err("512 bits in the clear");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
@@ -1016,7 +1017,7 @@ mod gsi {
         {
             let options = options(&pki).tls(tls::trusting(server.enable_tls()));
             let url = url.replace("root://", "roots://");
-            let src = XrootdSource::with(&url, options.clone()).expect("a gsi login over TLS");
+            let src = XrootdSource::new(&url, options.clone()).expect("a gsi login over TLS");
             assert!(src.len().expect("len") > 0);
             assert_eq!(
                 *server.behaviour.gsi_users.lock().expect("users"),
@@ -1048,7 +1049,7 @@ mod gsi {
             ] {
                 pki.server.refusal.store(code, Ordering::Relaxed);
                 let messages = pki.server.received.lock().expect("received").len();
-                let e = XrootdSource::with(&url, options.clone()).expect_err("refused");
+                let e = XrootdSource::new(&url, options.clone()).expect_err("refused");
                 assert_eq!((e.kind(), e.to_string()), (kind, message), "{code}");
                 // One login, not retried: the first message and its main
                 // buffer, and the second, refused.
@@ -1063,10 +1064,8 @@ mod gsi {
 
     /// Writes `fill`'s file through a sink at `url`.
     fn write(url: &str, options: XrootdOptions) {
-        let sink = rhizoid_io::io::XrootdSink::with(url, options).expect("open for writing");
-        let file = rhizoid_io::WriteOptions::new()
-            .to_sink(Box::new(sink), "new.root")
-            .expect("writer");
+        let sink = rhizoid_io::io::XrootdSink::new(url, options).expect("open for writing");
+        let file = FileWriter::create_in(sink, "new.root", WriteOptions::new()).expect("writer");
         file.put("note", &rhizoid_io::objects::Named::new("note", "signed"))
             .expect("put");
         file.finish().expect("finish");
@@ -1114,8 +1113,8 @@ mod gsi {
                 write(&server.url("out/signed.root"), options(&pki));
             } else {
                 let name = "uproot_hists.root";
-                let src = XrootdSource::with(&server.url(name), options(&pki)).expect(&case);
-                let local = File::open(data(name)).expect("local");
+                let src = XrootdSource::new(&server.url(name), options(&pki)).expect(&case);
+                let local = File::open(data(name), ReadOptions::new()).expect("local");
                 assert_eq!(fingerprint(&open(src)), fingerprint(&local), "{case}");
             }
             let (codes, data_signed) = signed(&server);
@@ -1133,8 +1132,8 @@ mod gsi {
         let cert_and_key = fast()
             .x509_cert_and_key(&pki.user_cert, &pki.user_key)
             .x509_cert_dir(&pki.authorities);
-        let src = XrootdSource::with(&server.url(name), cert_and_key).expect("pedantic");
-        let local = File::open(data(name)).expect("local");
+        let src = XrootdSource::new(&server.url(name), cert_and_key).expect("pedantic");
+        let local = File::open(data(name), ReadOptions::new()).expect("local");
         assert_eq!(fingerprint(&open(src)), fingerprint(&local));
         let (codes, _) = signed(&server);
         assert!(codes.contains(&3010) && codes.contains(&3013), "{codes:?}");
@@ -1154,9 +1153,9 @@ mod gsi {
                 ..Signing::default()
             });
             let name = "uproot_hists.root";
-            let src = XrootdSource::with(&server.url(name), options(&pki)).expect(fault);
+            let src = XrootdSource::new(&server.url(name), options(&pki)).expect(fault);
             counter(&server.behaviour).store(2, Ordering::Relaxed);
-            let local = File::open(data(name)).expect("local");
+            let local = File::open(data(name), ReadOptions::new()).expect("local");
             assert_eq!(fingerprint(&open(src)), fingerprint(&local), "{fault}");
             assert_eq!(
                 counter(&server.behaviour).load(Ordering::Relaxed),
@@ -1183,8 +1182,8 @@ mod gsi {
                 .x509_cert_dir(&pki.authorities)
         };
         let name = "uproot_hists.root";
-        let src = XrootdSource::with(&server.url(name), options()).expect("cert and key");
-        let local = File::open(data(name)).expect("local");
+        let src = XrootdSource::new(&server.url(name), options()).expect("cert and key");
+        let local = File::open(data(name), ReadOptions::new()).expect("local");
         assert_eq!(fingerprint(&open(src)), fingerprint(&local));
         assert_eq!(
             *server.behaviour.gsi_users.lock().expect("users"),
@@ -1202,7 +1201,7 @@ mod gsi {
             true,
         );
         let server = gsi_server(&old);
-        let e = XrootdSource::with(
+        let e = XrootdSource::new(
             &server.url(name),
             fast()
                 .x509_cert_and_key(&old.user_cert, &old.user_key)
@@ -1222,7 +1221,7 @@ mod gsi {
 
         // A proxy given as the certificate: refused, said what to give.
         let server = gsi_server(&pki);
-        let e = XrootdSource::with(
+        let e = XrootdSource::new(
             &server.url(name),
             fast()
                 .x509_cert_and_key(&pki.proxy, &pki.user_key)
@@ -1251,11 +1250,11 @@ mod gsi {
         let pki = Pki::new("delegate", ServerCert::CommonName, false);
         *pki.server.delegation.lock().expect("delegation") = Delegation::Request;
         let name = "uproot_hists.root";
-        let local = File::open(data(name)).expect("local");
+        let local = File::open(data(name), ReadOptions::new()).expect("local");
 
         // Not allowed: not offered, so not asked.
         let server = gsi_server(&pki);
-        let src = XrootdSource::with(&server.url(name), options(&pki)).expect("login");
+        let src = XrootdSource::new(&server.url(name), options(&pki)).expect("login");
         assert_eq!(fingerprint(&open(src)), fingerprint(&local));
         assert!(pki.server.delegated.lock().expect("delegated").is_empty());
 
@@ -1267,7 +1266,7 @@ mod gsi {
             ..Signing::default()
         });
         pki.server.received.lock().expect("received").clear();
-        let src = XrootdSource::with(&server.url(name), options(&pki).delegate_proxy(true))
+        let src = XrootdSource::new(&server.url(name), options(&pki).delegate_proxy(true))
             .expect("delegated");
         assert_eq!(fingerprint(&open(src)), fingerprint(&local));
         assert_eq!(
@@ -1302,12 +1301,12 @@ mod gsi {
                 .x509_cert_dir(&pki.authorities)
                 .delegate_proxy(true)
         };
-        XrootdSource::with(&server.url(name), cert_and_key()).expect("cert and key");
+        XrootdSource::new(&server.url(name), cert_and_key()).expect("cert and key");
         assert!(pki.server.delegated.lock().expect("delegated").is_empty());
         assert_eq!(*pki.server.options.lock().expect("options"), [0]);
         *pki.server.delegation.lock().expect("delegation") = Delegation::Always;
         let server = gsi_server(&pki);
-        let e = XrootdSource::with(&server.url(name), cert_and_key()).expect_err("cert and key");
+        let e = XrootdSource::new(&server.url(name), cert_and_key()).expect_err("cert and key");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
@@ -1397,23 +1396,24 @@ mod gsi {
 fn missing_files_and_directories_are_refused() {
     let server = server();
     let gone = server.behaviour.disconnects.load(Ordering::Relaxed);
-    let e = XrootdSource::with(&server.url("missing.root"), fast()).expect_err("404");
+    let e = XrootdSource::new(&server.url("missing.root"), fast()).expect_err("404");
     assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
-    let e = XrootdSource::with(&server.url("dir"), fast()).expect_err("dir");
+    let e = XrootdSource::new(&server.url("dir"), fast()).expect_err("dir");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
     // Both refused connections are closed.
     assert!(
         passes(&server.behaviour.disconnects, gone + 1),
         "a refused connection stays"
     );
-    let e = XrootdSource::new("http://example.org/f.root").expect_err("scheme");
+    let e =
+        XrootdSource::new("http://example.org/f.root", XrootdOptions::new()).expect_err("scheme");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     // Nobody listening: retried, then reported.
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         l.local_addr().expect("addr").port()
     };
-    let e = XrootdSource::with(
+    let e = XrootdSource::new(
         &format!("root://127.0.0.1:{port}//f.root"),
         fast().retries(1),
     )
@@ -1425,7 +1425,7 @@ fn missing_files_and_directories_are_refused() {
 fn waits_and_asynchronous_answers_are_honoured() {
     let server = server();
     let name = "uproot_trees.root";
-    let src = XrootdSource::with(&server.url(name), fast()).expect("open");
+    let src = XrootdSource::new(&server.url(name), fast()).expect("open");
     let b = &server.behaviour;
     let rs: Vec<Range<FileOffset>> = ranges(20_000, 50).into_iter().map(at).collect();
     let want = src.read_ranges(&rs).expect("read");
@@ -1436,7 +1436,7 @@ fn waits_and_asynchronous_answers_are_honoured() {
     assert_eq!(b.connections.load(Ordering::Relaxed), 1, "no reconnection");
     // The stat comes from kXR_stat when the open does not give it.
     b.no_stat_in_open.store(true, Ordering::Relaxed);
-    let src = XrootdSource::with(&server.url(name), fast()).expect("open");
+    let src = XrootdSource::new(&server.url(name), fast()).expect("open");
     assert_eq!(
         src.len().expect("len"),
         std::fs::metadata(data(name)).expect("meta").len()
@@ -1448,9 +1448,9 @@ fn waits_and_asynchronous_answers_are_honoured() {
 fn transient_faults_are_retried_on_a_new_connection() {
     let server = server();
     let name = "uproot_hists.root";
-    let local = fingerprint(&File::open(data(name)).expect("local"));
+    let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
     let b = &server.behaviour;
-    let src = XrootdSource::with(&server.url(name), fast()).expect("open");
+    let src = XrootdSource::new(&server.url(name), fast()).expect("open");
     let rs: Vec<Range<FileOffset>> = ranges(4000, 20).into_iter().map(at).collect();
     let want = src.read_ranges(&rs).expect("read");
 
@@ -1466,7 +1466,7 @@ fn transient_faults_are_retried_on_a_new_connection() {
     assert_eq!(fingerprint(&open(src)), local);
 
     // A stall: the request times out, and is retried.
-    let src = XrootdSource::with(
+    let src = XrootdSource::new(
         &server.url(name),
         fast().timeout(Duration::from_millis(300)),
     )
@@ -1475,7 +1475,7 @@ fn transient_faults_are_retried_on_a_new_connection() {
     assert_eq!(src.read_ranges(&rs).expect("stalled, retried"), want);
     // Every attempt stalls: an error naming the retries.
     b.stall_next.store(10, Ordering::Relaxed);
-    let src = XrootdSource::with(
+    let src = XrootdSource::new(
         &server.url(name),
         fast().timeout(Duration::from_millis(100)).retries(2),
     )
@@ -1486,7 +1486,7 @@ fn transient_faults_are_retried_on_a_new_connection() {
     b.stall_next.store(0, Ordering::Relaxed);
 
     // The file changes between connections: refused, not mixed.
-    let src = XrootdSource::with(&server.url(name), fast()).expect("open");
+    let src = XrootdSource::new(&server.url(name), fast()).expect("open");
     b.size_skew.store(10, Ordering::Relaxed);
     b.drop_next.store(1, Ordering::Relaxed);
     let e = src.read_ranges(&rs).expect_err("changed");
@@ -1512,7 +1512,7 @@ fn waits_and_redirects_are_bounded() {
     let server = server();
     let url = server.url("uproot_hists.root");
     let b = &server.behaviour;
-    let src = XrootdSource::with(&url, fast().retries(0).max_redirects(2)).expect("open");
+    let src = XrootdSource::new(&url, fast().retries(0).max_redirects(2)).expect("open");
     assert_eq!(src.url(), url);
     let want = src.read_at(at(0..100)).expect("read");
     // Ten waits are honoured, not eleven.
@@ -1533,7 +1533,7 @@ fn waits_and_redirects_are_bounded() {
     b.redirect_read_next.store(0, Ordering::Relaxed);
     // An answer announced for one second comes after 600 ms, past the
     // 300 ms timeout: still in time.
-    let src = XrootdSource::with(&url, fast().retries(0).timeout(Duration::from_millis(300)))
+    let src = XrootdSource::new(&url, fast().retries(0).timeout(Duration::from_millis(300)))
         .expect("open");
     b.waitresp_delay_ms.store(600, Ordering::Relaxed);
     b.waitresp_next.store(1, Ordering::Relaxed);
@@ -1550,7 +1550,7 @@ fn faults_are_retried_or_not_and_sources_close() {
     let server = server();
     let url = server.url("uproot_hists.root");
     let b = &server.behaviour;
-    let src = XrootdSource::with(&url, fast()).expect("open");
+    let src = XrootdSource::new(&url, fast()).expect("open");
     let rs: Vec<Range<FileOffset>> = ranges(4000, 20).into_iter().map(at).collect();
     let want = src.read_ranges(&rs).expect("read");
     b.short_readv_next.store(1, Ordering::Relaxed);
@@ -1560,7 +1560,7 @@ fn faults_are_retried_or_not_and_sources_close() {
     assert_eq!(e.kind(), ErrorKind::InvalidData, "{e}");
     // A connection the server closed while idle is seen as gone: the next
     // read opens a new one, with no retry needed.
-    let once = XrootdSource::with(&url, fast().retries(0)).expect("open");
+    let once = XrootdSource::new(&url, fast().retries(0)).expect("open");
     let gone = b.disconnects.load(Ordering::Relaxed);
     b.hangup_after_next.store(1, Ordering::Relaxed);
     assert_eq!(once.read_ranges(&rs).expect("answered, then closed"), want);
@@ -1569,10 +1569,10 @@ fn faults_are_retried_or_not_and_sources_close() {
     assert_eq!(once.read_ranges(&rs).expect("on a new connection"), want);
 
     b.hangup_next.store(2, Ordering::Relaxed);
-    let src = XrootdSource::with(&url, fast().retries(2)).expect("after two hang-ups");
+    let src = XrootdSource::new(&url, fast().retries(2)).expect("after two hang-ups");
     assert_eq!(src.read_ranges(&rs).expect("read"), want);
     b.hangup_next.store(1, Ordering::Relaxed);
-    assert!(XrootdSource::with(&url, fast().retries(0)).is_err());
+    assert!(XrootdSource::new(&url, fast().retries(0)).is_err());
 
     let (closes, gone) = (
         b.closes.load(Ordering::Relaxed),
@@ -1584,7 +1584,7 @@ fn faults_are_retried_or_not_and_sources_close() {
     // A connection refused after the handshake is closed too.
     b.tls_required.store(true, Ordering::Relaxed);
     let gone = b.disconnects.load(Ordering::Relaxed);
-    assert!(XrootdSource::with(&url, fast()).is_err());
+    assert!(XrootdSource::new(&url, fast()).is_err());
     assert!(passes(&b.disconnects, gone), "the refused connection stays");
 }
 
@@ -1595,7 +1595,7 @@ mod asynchronous {
     use std::sync::Arc;
     use std::task::{Context, Poll, Wake, Waker};
 
-    use rhizoid_io::io::{AsyncReadAt, AsyncXrootdSource};
+    use rhizoid_io::io::{AsyncReadAt, AsyncXrootdSource, Coalesce, CoalesceOptions};
 
     use super::*;
 
@@ -1625,7 +1625,7 @@ mod asynchronous {
         let name = "uproot_trees.root";
         let bytes = std::fs::read(data(name)).expect("fixture");
         let len = u64::try_from(bytes.len()).expect("len");
-        let src = block_on(AsyncXrootdSource::with(&server.url(name), fast())).expect("open");
+        let src = block_on(AsyncXrootdSource::new(&server.url(name), fast())).expect("open");
         assert_eq!(block_on(AsyncReadAt::len(&src)).expect("len"), len);
         let rs = ranges(len, 1500);
         let got = block_on(src.read_ranges(rs.iter().cloned().map(at).collect())).expect("read");
@@ -1640,7 +1640,7 @@ mod asynchronous {
         let again = block_on(src.read_ranges(rs.iter().cloned().map(at).collect())).expect("again");
         assert_eq!(again, got);
         // Timeouts.
-        let slow = block_on(AsyncXrootdSource::with(
+        let slow = block_on(AsyncXrootdSource::new(
             &server.url(name),
             fast().timeout(Duration::from_millis(100)).retries(1),
         ))
@@ -1651,12 +1651,20 @@ mod asynchronous {
         server.behaviour.stall_next.store(0, Ordering::Relaxed);
         // A whole file, through AsyncFile.
         let file = block_on(File::open_async(
-            block_on(AsyncXrootdSource::open(&server.url(name))).expect("open"),
+            Coalesce::new(
+                block_on(AsyncXrootdSource::new(
+                    &server.url(name),
+                    XrootdOptions::new(),
+                ))
+                .expect("open"),
+                CoalesceOptions::new(),
+            ),
+            ReadOptions::new(),
         ))
         .expect("async file");
         let tree = block_on(file.tree("events")).expect("tree");
         let col = block_on(tree.read("jet_pt", ..)).expect("column");
-        let local = File::open(data(name)).expect("local");
+        let local = File::open(data(name), ReadOptions::new()).expect("local");
         assert_eq!(
             format!("{col:?}"),
             format!(
@@ -1677,7 +1685,7 @@ mod asynchronous {
         let server = server();
         let url = server.url("uproot_hists.root");
         let b = &server.behaviour;
-        let src = block_on(AsyncXrootdSource::with(
+        let src = block_on(AsyncXrootdSource::new(
             &url,
             fast().retries(0).max_redirects(2),
         ))
@@ -1731,7 +1739,7 @@ mod asynchronous {
         });
         assert!(both.0.is_ok() && both.1.is_ok(), "{both:?}");
         assert_eq!(b.connections.load(Ordering::Relaxed), before + 1);
-        let slow = block_on(AsyncXrootdSource::with(
+        let slow = block_on(AsyncXrootdSource::new(
             &url,
             fast().retries(0).timeout(Duration::from_millis(300)),
         ))
@@ -1752,13 +1760,17 @@ mod asynchronous {
         for name in REAL_FIXTURES {
             let url = format!("{base}/{name}");
             let file = block_on(File::open_async(
-                block_on(AsyncXrootdSource::open(&url)).expect("open"),
+                Coalesce::new(
+                    block_on(AsyncXrootdSource::new(&url, XrootdOptions::new())).expect("open"),
+                    CoalesceOptions::new(),
+                ),
+                ReadOptions::new(),
             ))
             .expect("async file");
             assert!(block_on(file.check()).expect("check").is_ok(), "{name}");
             let bytes = std::fs::read(data(name)).expect("fixture");
             let len = u64::try_from(bytes.len()).expect("len");
-            let src = block_on(AsyncXrootdSource::new(&url)).expect("open");
+            let src = block_on(AsyncXrootdSource::new(&url, XrootdOptions::new())).expect("open");
             let rs = ranges(len, 1500);
             let got =
                 block_on(src.read_ranges(rs.iter().cloned().map(at).collect())).expect("read");
@@ -1798,13 +1810,13 @@ fn a_real_server_serves_every_fixture() {
     };
     for name in REAL_FIXTURES {
         let url = format!("{base}/{name}");
-        let local = fingerprint(&File::open(data(name)).expect("local"));
+        let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
         assert_eq!(
-            fingerprint(&File::open_url(&url).expect("open_url")),
+            fingerprint(&File::open_url(&url, ReadOptions::new()).expect("open_url")),
             local,
             "{name} through File::open_url"
         );
-        let src = XrootdSource::new(&url).expect("xrootd");
+        let src = XrootdSource::new(&url, XrootdOptions::new()).expect("xrootd");
         let bytes = std::fs::read(data(name)).expect("fixture");
         let len = u64::try_from(bytes.len()).expect("len");
         assert_eq!(src.len().expect("len"), len);
@@ -1819,9 +1831,10 @@ fn a_real_server_serves_every_fixture() {
         assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
         assert_eq!(fingerprint(&open(src)), local, "{name} uncached");
     }
-    let e = XrootdSource::new(&format!("{base}/missing.root")).expect_err("missing");
+    let e = XrootdSource::new(&format!("{base}/missing.root"), XrootdOptions::new())
+        .expect_err("missing");
     assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
-    let e = XrootdSource::new(&base).expect_err("a directory");
+    let e = XrootdSource::new(&base, XrootdOptions::new()).expect_err("a directory");
     assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
 }
 
@@ -1840,6 +1853,8 @@ fn a_real_server_serves_every_fixture() {
 #[test]
 #[expect(clippy::print_stderr, reason = "says what is skipped")]
 fn a_real_gsi_server_serves_every_fixture() {
+    use rhizoid_io::FileWriter;
+
     let Some(base) = std::env::var("RHIZOID_GSI_SERVER").ok() else {
         eprintln!("RHIZOID_GSI_SERVER is not set: no real gsi server to log in to");
         return;
@@ -1858,20 +1873,19 @@ fn a_real_gsi_server_serves_every_fixture() {
     if let Ok(dir) = std::env::var("RHIZOID_GSI_WRITABLE") {
         let url = format!("{}/signed.root", dir.trim_end_matches('/'));
         let write = |sink: Box<dyn rhizoid_io::io::WriteAt>| {
-            let file = rhizoid_io::WriteOptions::new()
-                .reproducible(true)
-                .to_sink(sink, "signed.root")
-                .expect("writer");
+            let file =
+                FileWriter::create_in(sink, "signed.root", WriteOptions::new().reproducible(true))
+                    .expect("writer");
             file.put("note", &rhizoid_io::objects::Named::new("note", "signed"))
                 .expect("put");
             file.finish().expect("finish");
         };
-        let sink = rhizoid_io::io::XrootdSink::with(&url, options.clone()).expect("a sink");
+        let sink = rhizoid_io::io::XrootdSink::new(&url, options.clone()).expect("a sink");
         write(Box::new(sink));
         let local = rhizoid_io::io::MemorySink::new();
         write(Box::new(local.clone()));
         let local = local.take();
-        let src = XrootdSource::with(&url, options.clone()).expect("read back");
+        let src = XrootdSource::new(&url, options.clone()).expect("read back");
         let len = u64::try_from(local.len()).expect("len");
         assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &local[..]);
     }
@@ -1880,7 +1894,7 @@ fn a_real_gsi_server_serves_every_fixture() {
         if std::fs::metadata(data(name)).is_err() {
             continue;
         }
-        let src = XrootdSource::with(&url, options.clone()).expect("a gsi login");
+        let src = XrootdSource::new(&url, options.clone()).expect("a gsi login");
         let bytes = std::fs::read(data(name)).expect("fixture");
         let len = u64::try_from(bytes.len()).expect("len");
         assert_eq!(
@@ -1890,7 +1904,7 @@ fn a_real_gsi_server_serves_every_fixture() {
         );
         assert_eq!(
             fingerprint(&open(src)),
-            fingerprint(&File::open(data(name)).expect("local")),
+            fingerprint(&File::open(data(name), ReadOptions::new()).expect("local")),
             "{name}"
         );
     }
@@ -1923,7 +1937,7 @@ mod dcache {
 
     /// Logging in with the proxy `proxy` of `pki`.
     fn with(pki: &Path, proxy: &str) -> XrootdOptions {
-        XrootdOptions::default()
+        XrootdOptions::new()
             .backoff(Duration::from_millis(100))
             .timeout(Duration::from_secs(30))
             .x509_proxy(pki.join(proxy))
@@ -1958,13 +1972,11 @@ mod dcache {
         for name in FIXTURES {
             let url = format!("{base}/{name}");
             let bytes = std::fs::read(data(name)).expect("fixture");
-            let local = fingerprint(&File::open(data(name)).expect("local"));
-            let file = rhizoid_io::ReadOptions::new()
-                .xrootd(with(&pki, "proxy.pem"))
-                .open_url(&url)
+            let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
+            let file = File::open_url(&url, ReadOptions::new().xrootd(with(&pki, "proxy.pem")))
                 .expect("open_url");
             assert_eq!(fingerprint(&file), local, "{url}");
-            let src = XrootdSource::with(&url, with(&pki, "proxy.pem")).expect("a gsi login");
+            let src = XrootdSource::new(&url, with(&pki, "proxy.pem")).expect("a gsi login");
             let len = u64::try_from(bytes.len()).expect("len");
             assert_eq!(src.len().expect("len"), len, "{url}");
             assert_eq!(&src.read_at(at(0..len)).expect("all")[..], &bytes[..]);
@@ -1986,7 +1998,7 @@ mod dcache {
         let Some((base, pki)) = base("missing_files_are_named") else {
             return;
         };
-        let e = XrootdSource::with(&format!("{base}/missing.root"), with(&pki, "proxy.pem"))
+        let e = XrootdSource::new(&format!("{base}/missing.root"), with(&pki, "proxy.pem"))
             .expect_err("missing");
         assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
         assert_eq!(e.to_string(), "XRootD error 3011: No such file");
@@ -2004,7 +2016,7 @@ mod dcache {
         let refused = |proxy: &str| {
             // Not retried: a retry would wait 20 s first.
             let started = std::time::Instant::now();
-            let e = XrootdSource::with(&url, with(&pki, proxy).backoff(Duration::from_secs(20)))
+            let e = XrootdSource::new(&url, with(&pki, proxy).backoff(Duration::from_secs(20)))
                 .expect_err(proxy);
             assert!(
                 started.elapsed() < Duration::from_secs(10),
@@ -2040,7 +2052,7 @@ fn eospublic() {
     }
     let url = "root://eospublic.cern.ch//eos/opendata/cms/Run2016H/BTagCSV/NANOAOD/\
                UL2016_MiniAODv2_NanoAODv9-v1/260000/D0EF4579-C811-5B47-A066-4C6013CEA1AA.root";
-    let file = File::open_url(url).expect("open");
+    let file = File::open_url(url, ReadOptions::new()).expect("open");
     let tree = file.tree("Events").expect("Events");
     let n = tree.len();
     assert!(n > 0);
@@ -2103,7 +2115,7 @@ fn root_reads_from_the_test_server() {
         // installed (`TNetXNGFile` cannot load): nothing to check.
         return;
     }
-    let local = File::open(data("root_tree.root")).expect("local");
+    let local = File::open(data("root_tree.root"), ReadOptions::new()).expect("local");
     let entries = local.tree("t").expect("tree").len();
     assert!(
         text.contains(&format!("ENTRIES {entries} READ")),
@@ -2129,7 +2141,7 @@ mod writing {
             .basket_bytes(512);
         let mut tree = file
             .mkdir("data")?
-            .tree_with::<(i32, Vec<f32>)>("events", options)?;
+            .tree::<(i32, Vec<f32>)>("events", options)?;
         for i in 0..2000_u16 {
             let pt = (0..i % 5).map(|k| f32::from(i) + f32::from(k)).collect();
             tree.fill(&(i32::from(i), pt))?;
@@ -2153,11 +2165,9 @@ mod writing {
         let server = server();
         let b = &server.behaviour;
         let url = server.url("out/deep/new.root");
-        let sink = XrootdSink::with(&url, fast()).expect("open for writing");
+        let sink = XrootdSink::new(&url, fast()).expect("open for writing");
         assert_eq!(sink.url(), url);
-        let file = WriteOptions::new()
-            .reproducible(true)
-            .to_sink(Box::new(sink), "new.root")
+        let file = FileWriter::create_in(sink, "new.root", WriteOptions::new().reproducible(true))
             .expect("writer");
         fill(&file).expect("fill");
         let closes = b.closes.load(Ordering::Relaxed);
@@ -2167,10 +2177,12 @@ mod writing {
         assert_eq!(b.closes.load(Ordering::Relaxed), closes + 1, "and closed");
 
         let local = rhizoid_io::io::MemorySink::new();
-        let file = WriteOptions::new()
-            .reproducible(true)
-            .to_sink(Box::new(local.clone()), "new.root")
-            .expect("writer");
+        let file = FileWriter::create_in(
+            local.clone(),
+            "new.root",
+            WriteOptions::new().reproducible(true),
+        )
+        .expect("writer");
         fill(&file).expect("fill");
         file.finish().expect("finish");
         let remote = written(&server, "/out/deep/new.root");
@@ -2184,14 +2196,30 @@ mod writing {
     #[test]
     fn create_names_the_file_after_its_path() {
         let server = server();
-        let file = XrootdSink::create(&server.url("runs/run7.root")).expect("create");
+        let file = FileWriter::create_in(
+            Box::new(
+                XrootdSink::new(&server.url("runs/run7.root"), XrootdOptions::new())
+                    .expect("create"),
+            ),
+            "run7.root",
+            WriteOptions::new(),
+        )
+        .expect("create");
         assert_eq!(file.name(), "run7.root");
         file.put("note", &Named::new("note", "kept")).expect("put");
         file.finish().expect("finish");
         let back = open(written(&server, "/runs/run7.root"));
         assert_eq!(back.get::<Named>("note").expect("note").title(), "kept");
         // Written again, it replaces what was there.
-        let file = XrootdSink::create(&server.url("runs/run7.root")).expect("create");
+        let file = FileWriter::create_in(
+            Box::new(
+                XrootdSink::new(&server.url("runs/run7.root"), XrootdOptions::new())
+                    .expect("create"),
+            ),
+            "run7.root",
+            WriteOptions::new(),
+        )
+        .expect("create");
         file.finish().expect("finish");
         assert_eq!(open(written(&server, "/runs/run7.root")).keys().count(), 0);
     }
@@ -2200,7 +2228,7 @@ mod writing {
     fn large_writes_are_sent_in_parts_at_their_offsets() {
         let server = server();
         let b = &server.behaviour;
-        let mut sink = XrootdSink::with(&server.url("big.bin"), fast()).expect("open");
+        let mut sink = XrootdSink::new(&server.url("big.bin"), fast()).expect("open");
         let bytes: Vec<u8> = (0..20_000_000_u32)
             .map(|i| i.to_le_bytes()[0] ^ 0x5A)
             .collect();
@@ -2222,12 +2250,19 @@ mod writing {
     fn what_a_server_refuses_is_an_error() {
         let server = server();
         let b = &server.behaviour;
-        let err = XrootdSink::with(&server.url("readonly/f.root"), fast()).expect_err("refused");
+        let err = XrootdSink::new(&server.url("readonly/f.root"), fast()).expect_err("refused");
         assert_eq!(err.kind(), ErrorKind::PermissionDenied, "{err}");
-        assert!(XrootdSink::new("https://example.org/f.root").is_err());
+        assert!(XrootdSink::new("https://example.org/f.root", XrootdOptions::new()).is_err());
 
         // A write the server cannot take ends the file: it is not sent again.
-        let file = XrootdSink::create(&server.url("full.root")).expect("create");
+        let file = FileWriter::create_in(
+            Box::new(
+                XrootdSink::new(&server.url("full.root"), XrootdOptions::new()).expect("create"),
+            ),
+            "full.root",
+            WriteOptions::new(),
+        )
+        .expect("create");
         let writes = b.writes.load(Ordering::Relaxed);
         b.full_next.store(1, Ordering::Relaxed);
         let err = file
@@ -2239,7 +2274,7 @@ mod writing {
 
         // A connection lost while writing is an error too, with no retry
         // that would open, and empty, the file again.
-        let mut sink = XrootdSink::with(&server.url("lost.bin"), fast()).expect("open");
+        let mut sink = XrootdSink::new(&server.url("lost.bin"), fast()).expect("open");
         let opens = b.opens.load(Ordering::Relaxed);
         b.drop_writes.store(true, Ordering::Relaxed);
         assert!(sink.write_all_at(FileOffset::new(0), b"abc").is_err());
@@ -2259,7 +2294,7 @@ mod writing {
         let (_, pem) = server.enable_tls_pem();
         let tls = TlsConfig::from_pem(pem.as_bytes()).expect("pem");
         let url = server.url("tls/big.bin").replace("root://", "roots://");
-        let mut sink = XrootdSink::with(&url, fast().tls(tls)).expect("open");
+        let mut sink = XrootdSink::new(&url, fast().tls(tls)).expect("open");
         let bytes: Vec<u8> = (0..11_000_000_u32)
             .map(|i| i.to_le_bytes()[1] ^ i.to_le_bytes()[0])
             .collect();
@@ -2280,7 +2315,14 @@ mod writing {
             .behaviour
             .redirect_to
             .store(data_server.port(), Ordering::Relaxed);
-        let file = XrootdSink::create(&manager.url("moved.root")).expect("create");
+        let file = FileWriter::create_in(
+            Box::new(
+                XrootdSink::new(&manager.url("moved.root"), XrootdOptions::new()).expect("create"),
+            ),
+            "moved.root",
+            WriteOptions::new(),
+        )
+        .expect("create");
         file.put("note", &Named::new("note", "there")).expect("put");
         file.finish().expect("finish");
         let back = open(written(&data_server, "/moved.root"));
@@ -2349,9 +2391,7 @@ mod updating {
     }
 
     fn updating(server: &Server) -> FileWriter {
-        options()
-            .update_xrootd(&server.url(NAME), fast())
-            .expect("open for update")
+        FileWriter::update_xrootd(&server.url(NAME), fast(), options()).expect("open for update")
     }
 
     /// An object, a directory, and a tree.
@@ -2360,7 +2400,7 @@ mod updating {
         file.mkdir("more")?
             .put("deep", &Named::new("deep", "in a new directory"))?;
         let options = rhizoid_io::tree::TreeOptions::new().column_names(["n"]);
-        let mut tree = file.tree_with::<(i32,)>("added", options)?;
+        let mut tree = file.tree::<(i32,)>("added", options)?;
         tree.extend((0..1000).map(|i| (i,)))?;
         tree.finish()
     }
@@ -2383,9 +2423,8 @@ mod updating {
         let mut copy = local.clone();
         rhizoid_io::WriteAt::write_all_at(&mut copy, FileOffset::new(0), &original())
             .expect("copy");
-        let file = options()
-            .update_in(original(), Box::new(local.clone()))
-            .expect("local update");
+        let file =
+            FileWriter::update_in(original(), local.clone(), options()).expect("local update");
         fill(&file).expect("fill");
         file.finish().expect("commit");
         assert!(
@@ -2394,7 +2433,7 @@ mod updating {
         );
 
         released(&server);
-        let back = File::open_url(&server.url(NAME)).expect("read back");
+        let back = File::open_url(&server.url(NAME), ReadOptions::new()).expect("read back");
         assert!(back.check().expect("check").is_ok());
         assert_eq!(
             back.get::<Named>("more/deep").expect("deep").title(),
@@ -2403,7 +2442,7 @@ mod updating {
         assert_eq!(back.tree("added").expect("tree").len(), 1000);
         assert_eq!(
             back.tree("t").expect("the old tree").len(),
-            File::open(data(NAME))
+            File::open(data(NAME), ReadOptions::new())
                 .expect("local")
                 .tree("t")
                 .expect("t")
@@ -2411,7 +2450,7 @@ mod updating {
         );
     }
 
-    /// `XrootdSink::update` is the update with the default options, and
+    /// `FileWriter::update_xrootd` is the update with the default options, and
     /// follows a manager's redirect; a server that answers the open without
     /// the stat is asked for it.
     #[test]
@@ -2426,7 +2465,12 @@ mod updating {
             .behaviour
             .no_stat_in_open
             .store(true, Ordering::Relaxed);
-        let file = XrootdSink::update(&manager.url(NAME)).expect("open for update");
+        let file = FileWriter::update_xrootd(
+            &manager.url(NAME),
+            XrootdOptions::new(),
+            UpdateOptions::new(),
+        )
+        .expect("open for update");
         file.put("note", &Named::new("note", "there")).expect("put");
         file.finish().expect("commit");
         assert!(data_server.behaviour.stats.load(Ordering::Relaxed) >= 1);
@@ -2458,19 +2502,6 @@ mod updating {
         );
         assert!(held(&server) == original(), "as it was");
         // Closed, the file is let go at once: it is updated again.
-        updating(&server).abort().expect("open again, and abort");
-
-        // `scope` aborts on its body's error, which closes the file too.
-        let closes = server.behaviour.closes.load(Ordering::Relaxed);
-        let e = updating(&server)
-            .scope(|f| {
-                fill(f)?;
-                Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
-            })
-            .expect_err("the body's error");
-        assert_eq!(e.to_string(), "the body failed");
-        assert_eq!(server.behaviour.closes.load(Ordering::Relaxed), closes + 1);
-        assert!(held(&server) == original(), "as it was");
         updating(&server).abort().expect("open again, and abort");
     }
 
@@ -2667,7 +2698,14 @@ mod updating {
         assert!(open(held(&server)).contains("late"));
 
         // A new file says so too.
-        let file = XrootdSink::create(&server.url("new.root")).expect("create");
+        let file = FileWriter::create_in(
+            Box::new(
+                XrootdSink::new(&server.url("new.root"), XrootdOptions::new()).expect("create"),
+            ),
+            "new.root",
+            WriteOptions::new(),
+        )
+        .expect("create");
         let e = file.finish().expect_err("close refused");
         let new = server.url("new.root");
         assert_eq!(
@@ -2693,7 +2731,7 @@ mod updating {
             } else {
                 b.drop_next.store(1, Ordering::Relaxed);
             }
-            let e = options().update_xrootd(&url, fast()).expect_err("lost");
+            let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("lost");
             let message = e.to_string();
             assert!(
                 message.starts_with(&format!("reading {url} to update it: ")),
@@ -2744,10 +2782,8 @@ mod updating {
     fn readers_and_an_update_keep_each_other_out() {
         let server = server();
         let url = server.url(NAME);
-        let reader = XrootdSource::with(&url, fast()).expect("a reader");
-        let e = options()
-            .update_xrootd(&url, fast())
-            .expect_err("being read");
+        let reader = XrootdSource::new(&url, fast()).expect("a reader");
+        let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("being read");
         assert_eq!(
             e.to_string(),
             format!(
@@ -2761,7 +2797,7 @@ mod updating {
         let file = updating(&server);
         file.put("note", &Named::new("note", "being added"))
             .expect("put");
-        let e = File::open_url(&url).expect_err("being updated");
+        let e = File::open_url(&url, ReadOptions::new()).expect_err("being updated");
         assert_eq!(
             e.to_string(),
             format!(
@@ -2769,9 +2805,8 @@ mod updating {
                  denied. (in file `{url}`)"
             )
         );
-        let e = options()
-            .update_xrootd(&url, fast())
-            .expect_err("updated once at a time");
+        let e =
+            FileWriter::update_xrootd(&url, fast(), options()).expect_err("updated once at a time");
         assert_eq!(
             e.to_string(),
             format!(
@@ -2781,7 +2816,7 @@ mod updating {
         );
         file.finish().expect("commit");
 
-        let back = File::open_url(&url).expect("read after");
+        let back = File::open_url(&url, ReadOptions::new()).expect("read after");
         assert_eq!(
             back.get::<Named>("note").expect("note").title(),
             "being added"
@@ -2792,7 +2827,7 @@ mod updating {
     fn what_cannot_be_updated_is_refused() {
         let server = server();
         let url = server.url("missing.root");
-        let e = options().update_xrootd(&url, fast()).expect_err("missing");
+        let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("missing");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound, "{e}");
         assert_eq!(
             e.to_string(),
@@ -2801,9 +2836,7 @@ mod updating {
 
         let url = server.url(NAME);
         let opens = server.behaviour.opens.load(Ordering::Relaxed);
-        let e = options()
-            .copy_on_write(true)
-            .update_xrootd(&url, fast())
+        let e = FileWriter::update_xrootd(&url, fast(), options().copy_on_write(true))
             .expect_err("no copy");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
         assert_eq!(
@@ -2811,7 +2844,7 @@ mod updating {
             format!(
                 "`copy_on_write` updates a copy of a local file, then renames it over the \
                  original; a file on an XRootD server is updated in place (to update a copy, \
-                 copy the file here, update it, and write it back with `XrootdSink::create`) (in \
+                 copy the file here, update it, and write it back with `FileWriter::create_in` and an `XrootdSink`) (in \
                  file `{url}`)"
             )
         );
@@ -2822,7 +2855,7 @@ mod updating {
         );
 
         let url = server.url("readonly/f.root");
-        let e = options().update_xrootd(&url, fast()).expect_err("refused");
+        let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("refused");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::PermissionDenied, "{e}");
         assert_eq!(
             e.to_string(),
@@ -2857,7 +2890,7 @@ fn a_real_server_updates_a_file_in_place() {
     let update = || -> FileWriter {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match UpdateOptions::new().update_xrootd(&url, XrootdOptions::default()) {
+            match FileWriter::update_xrootd(&url, XrootdOptions::new(), UpdateOptions::new()) {
                 Err(e) if e.to_string().contains("open denied") && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -2865,17 +2898,22 @@ fn a_real_server_updates_a_file_in_place() {
             }
         }
     };
-    let file = XrootdSink::create(&url).expect("create");
+    let sink = XrootdSink::new(&url, XrootdOptions::new()).expect("create");
+    let file = FileWriter::create_in(sink, "f.root", WriteOptions::new()).expect("create");
     file.put("a", &Named::new("a", "first")).expect("put");
     file.finish().expect("finish");
-    let size = || XrootdSource::new(&url).expect("stat").len().expect("len");
+    let size = || {
+        XrootdSource::new(&url, XrootdOptions::new())
+            .expect("stat")
+            .len()
+            .expect("len")
+    };
     let len = size();
-    let before = fingerprint(&File::open_url(&url).expect("read"));
+    let before = fingerprint(&File::open_url(&url, ReadOptions::new()).expect("read"));
 
     // Being read, the file is not updated.
-    let reader = XrootdSource::new(&url).expect("a reader");
-    let e = UpdateOptions::new()
-        .update_xrootd(&url, XrootdOptions::default())
+    let reader = XrootdSource::new(&url, XrootdOptions::new()).expect("a reader");
+    let e = FileWriter::update_xrootd(&url, XrootdOptions::new(), UpdateOptions::new())
         .expect_err("being read");
     assert!(e.to_string().contains("open denied"), "{e}");
     drop(reader);
@@ -2885,7 +2923,10 @@ fn a_real_server_updates_a_file_in_place() {
     file.put("b", &Named::new("b", "never seen")).expect("put");
     file.abort().expect("abort");
     assert_eq!(size(), len, "truncated back");
-    assert_eq!(fingerprint(&File::open_url(&url).expect("read")), before);
+    assert_eq!(
+        fingerprint(&File::open_url(&url, ReadOptions::new()).expect("read")),
+        before
+    );
 
     // Being updated, the file is not read.
     let file = update();
@@ -2893,11 +2934,11 @@ fn a_real_server_updates_a_file_in_place() {
     file.mkdir("d")
         .and_then(|d| d.put("c", &Named::new("c", "deep")))
         .expect("mkdir");
-    let e = File::open_url(&url).expect_err("being updated");
+    let e = File::open_url(&url, ReadOptions::new()).expect_err("being updated");
     assert!(e.to_string().contains("open denied"), "{e}");
     file.finish().expect("commit");
 
-    let back = File::open_url(&url).expect("read back");
+    let back = File::open_url(&url, ReadOptions::new()).expect("read back");
     assert!(back.check().expect("check").is_ok());
     assert_eq!(back.get::<Named>("a;2").expect("a;2").title(), "second");
     assert_eq!(back.get::<Named>("a;1").expect("a;1").title(), "first");

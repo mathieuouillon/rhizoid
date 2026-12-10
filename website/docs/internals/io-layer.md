@@ -76,7 +76,7 @@ feeds with arbitrary bytes.
 A server offers its login protocols; the client picks one in its own order, whatever
 the server's: `ztn` (a bearer token, over TLS) when a token was given, else `gsi` when
 a proxy or a certificate was given, else `unix`. A refused login is not followed by
-another protocol. `XrootdOptions::default()` holds no token and no proxy; the library reads the
+another protocol. `XrootdOptions::new()` holds no token and no proxy; the library reads the
 environment only when the caller asks (`XrootdOptions::from_env`), where XRootD's own
 client looks.
 
@@ -161,9 +161,10 @@ the program, so the processor is checked first (`io/tls.rs`), and TLS is an
 `Unsupported` error that says why and what to use instead. Connections without TLS
 (`http://`, `root://`, `dcap://`) work as before, and the XRootD client does not tell
 servers it can do TLS. On architectures other than x86_64 and aarch64, graviola is not
-built and reqwest is built without TLS: rhizoid's HTTP sources read `http://` and
-refuse `https://` before any request, saying to give a client of the caller's. A
-client without TLS given `https://` is refused the same way, not retried.
+built and reqwest is built without TLS: rhizoid's HTTP sources read `http://`, and
+an `https://` request fails, saying to give a client of the caller's. Any client
+without TLS is found out the same way, by the refusal of reqwest's connector, which
+is not retried: the pool does not record whether its client has TLS.
 
 ## Object stores
 

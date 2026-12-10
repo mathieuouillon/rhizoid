@@ -4,7 +4,7 @@ sidebar_position: 7
 
 # The update protocol
 
-`update` must leave the old file or the new one, whatever happens in between, on a
+`FileWriter::update` must leave the old file or the new one, whatever happens in between, on a
 format whose own writer does not promise that.
 
 ## The idea
@@ -63,9 +63,12 @@ itself always go to the end.
 Until the header is written, nothing the file refers to has changed. An update that
 ends before that gives back the bytes it appended, and a `copy_on_write` update removes
 its copy, which has the original's permissions from the moment it holds data. That is
-`FileWriter::abort`, which returns an error if it cannot be done; `update` calls it when
-its closure returns an error, and so does a commit that fails before writing the header.
-An update in which a writer was dropped before `finish` is not committed either.
+`FileWriter::abort`, which returns an error if it cannot be done; the caller calls it on
+an error, and a commit that fails before writing the header does so itself. An update
+in which a writer was dropped before `finish` is not committed either. An update
+dropped without `finish` or `abort` does no I/O: its appended bytes stay past the end
+of the file, which still refers to none of them, until the next update reuses or cuts
+them.
 
 The error of a commit that fails says how far it went: until the root directory
 record is written, not committed (and undone, if the header was not written

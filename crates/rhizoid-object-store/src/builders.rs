@@ -22,7 +22,7 @@
 ///     .with_rhizoid()
 ///     .build()?;
 /// let rt = Runtime::start()?;
-/// let source = ObjectStoreSource::open(&rt, Arc::new(store), "2026/events.root")?;
+/// let source = ObjectStoreSource::new(&rt, Arc::new(store), "2026/events.root")?;
 /// # Ok(())
 /// # }
 /// # #[cfg(not(feature = "aws"))]

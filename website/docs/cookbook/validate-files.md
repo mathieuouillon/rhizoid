@@ -23,7 +23,7 @@ use rhizoid_io::{File, ReadOptions, Result, Strictness};
 /// Why a file is not sound, if it is not.
 fn problem(path: &Path) -> Result<Option<String>> {
     // Strict: an unclosed file is a problem here, not something to recover.
-    let file = ReadOptions::new().strictness(Strictness::Strict).open(path)?;
+    let file = File::open(path, ReadOptions::new().strictness(Strictness::Strict))?;
     let report = file.check()?;
     if let Some((offset, error)) = report.errors.first() {
         return Ok(Some(format!("record at {offset}: {error}")));

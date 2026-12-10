@@ -9,7 +9,7 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{File, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
 
 #[derive(Root, Arbitrary, Clone, Debug, Default, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -59,9 +59,7 @@ struct Input {
 }
 
 fn write(file: &rhizoid_io::FileWriter, rows: &[Nested], options: RNTupleOptions) {
-    let mut nt = file
-        .rntuple_with::<Nested>("nested", options)
-        .expect("rntuple");
+    let mut nt = file.rntuple::<Nested>("nested", options).expect("rntuple");
     nt.extend(rows).expect("fill");
     nt.finish().expect("finish");
 }
@@ -74,14 +72,16 @@ fuzz_target!(|input: Input| {
             .page_bytes(usize::from(input.page_bytes) + 16)
     };
     let sink = Shared::default();
-    let file = WriteOptions::default()
-        .reproducible(true)
-        .to_sink(Box::new(sink.clone()), "fuzz.root")
-        .expect("create");
+    let file = FileWriter::create_in(
+        sink.clone(),
+        "fuzz.root",
+        WriteOptions::default().reproducible(true),
+    )
+    .expect("create");
     write(&file, &rows, options());
     file.finish().expect("close");
 
-    let file = File::from_source(sink.bytes()).expect("open");
+    let file = File::from_source(sink.bytes(), ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("nested").expect("rntuple");
     let back: Vec<Nested> = nt

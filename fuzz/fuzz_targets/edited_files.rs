@@ -13,7 +13,7 @@ use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::{Shared, read_everything, untrusted};
 use rhizoid_io::objects::Named;
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::{File, UpdateOptions, WriteAt};
+use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteAt};
 
 /// The files edited, and where the objects of their keys are.
 struct Base {
@@ -36,7 +36,7 @@ static BASES: LazyLock<Vec<Base>> = LazyLock::new(|| {
         include_bytes!("../../crates/rhizoid-io/tests/data/root_odd_layout.root"),
     ];
     let base = |bytes: &'static [u8]| {
-        let file = File::from_source(bytes.to_vec()).expect("a base");
+        let file = File::from_source(bytes.to_vec(), ReadOptions::new()).expect("a base");
         // The header and the root directory's record; then what is last, the
         // class descriptions, the key list and the free list.
         let records = |at, len| Key {
@@ -146,7 +146,7 @@ fn keys(file: &File) -> Vec<(String, u16)> {
 
 /// What an update leaves has the keys there were, and the new one.
 fn update(data: &[u8]) {
-    let Ok(file) = File::from_source(data.to_vec()) else {
+    let Ok(file) = File::from_source(data.to_vec(), ReadOptions::new()) else {
         return;
     };
     let mut sink = Shared::default();
@@ -157,16 +157,16 @@ fn update(data: &[u8]) {
         return;
     }
     let options = UpdateOptions::default().reproducible(true);
-    let written = options
-        .update_in(data.to_vec(), Box::new(sink.clone()))
-        .and_then(|f| {
+    let written =
+        FileWriter::update_in(data.to_vec(), sink.clone(), options).and_then(|f| {
             f.put("a new one", &Named::new("new", ""))?;
             f.finish()
         });
     if written.is_err() {
         return;
     }
-    let after = File::from_source(sink.bytes()).expect("the file after an update");
+    let after =
+        File::from_source(sink.bytes(), ReadOptions::new()).expect("the file after an update");
     let found = keys(&after);
     for key in keys(&file) {
         assert!(found.contains(&key), "{key:?} was lost");
@@ -186,7 +186,7 @@ fuzz_target!(|input: &[u8]| {
         1 => update(&data),
         2 => read_everything(&data),
         _ => {
-            let Ok(file) = untrusted().open_source(data) else {
+            let Ok(file) = File::from_source(data, untrusted()) else {
                 return;
             };
             if key.tree {

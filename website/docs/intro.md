@@ -13,11 +13,11 @@ of any C++ class. rhizoid opens them from Rust programs, from a command line,
 from async servers and from a web browser.
 
 ```rust,no_run
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_io::columnar::Jagged;
 
 fn main() -> rhizoid_io::Result<()> {
-    let file = File::open("events.root")?;
+    let file = File::open("events.root", ReadOptions::new())?;
     let tree = file.tree("Events")?;
 
     let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..)?;

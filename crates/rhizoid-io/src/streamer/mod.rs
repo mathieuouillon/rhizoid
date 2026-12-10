@@ -574,7 +574,8 @@ mod tests {
             "root_classes.root",
             "root_function_kinds.root",
         ] {
-            let file = crate::File::open(data.join(name)).expect("ROOT-written file");
+            let file = crate::File::open(data.join(name), crate::ReadOptions::new())
+                .expect("ROOT-written file");
             for info in file.streamer_infos().expect("descriptions") {
                 if !only(name, info.class_name()) {
                     continue;

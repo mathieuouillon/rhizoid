@@ -9,7 +9,7 @@
 
 #![cfg(feature = "async")]
 
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 const FIXTURES: [(&str, &[u8]); 4] = [
     (
@@ -54,7 +54,7 @@ fn lists_deep(list: &rhizoid_io::DynObject) -> usize {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn lists_nest_as_deep_as_the_target_reads() {
-    let file = File::from_source(DEEP_LISTS.to_vec()).expect("open");
+    let file = File::from_source(DEEP_LISTS.to_vec(), ReadOptions::new()).expect("open");
     let list = file.get_dyn("deep63").expect("63 deep");
     assert_eq!(lists_deep(&list), 63);
     let deeper = file.get_dyn("deep65");
@@ -133,7 +133,7 @@ fn native_digests_match_the_record() {
     use std::fmt::Write as _;
     let mut record = String::new();
     for (name, bytes) in FIXTURES {
-        let file = File::from_source(bytes.to_vec()).expect("open");
+        let file = File::from_source(bytes.to_vec(), ReadOptions::new()).expect("open");
         let d = digest(&fingerprint(&file));
         writeln!(record, "{name} {d}").expect("write");
         if std::env::var_os("RHIZOID_BLESS").is_none() {
@@ -200,7 +200,7 @@ mod wasm {
     #[wasm_bindgen_test]
     fn sync_reads_decode_as_natively() {
         for (name, bytes) in FIXTURES {
-            let file = File::from_source(bytes.to_vec()).expect("open");
+            let file = File::from_source(bytes.to_vec(), ReadOptions::new()).expect("open");
             assert_eq!(
                 Some(digest(&fingerprint(&file)).as_str()),
                 recorded(name),
@@ -212,7 +212,9 @@ mod wasm {
     #[wasm_bindgen_test]
     async fn async_reads_decode_as_natively() {
         for (name, bytes) in FIXTURES {
-            let file = File::open_local_async(bytes.to_vec()).await.expect("open");
+            let file = File::open_local_async(bytes.to_vec(), ReadOptions::new())
+                .await
+                .expect("open");
             assert_eq!(
                 Some(digest(&fingerprint_async(&file).await).as_str()),
                 recorded(name),
@@ -231,16 +233,30 @@ mod wasm {
         reason = "built without the server's address, the test fails, saying so"
     )]
     async fn fetch_reads_as_natively() {
+        use rhizoid_io::io::{AsyncHttpSource, Coalesce, CoalesceOptions, HttpOptions};
+
         let server = option_env!("RHIZOID_WASM_HTTP").expect(
             "built without RHIZOID_WASM_HTTP: start `node tools/range-server.mjs \
              crates/rhizoid-io/tests/data 8787` and build with \
              RHIZOID_WASM_HTTP=http://127.0.0.1:8787",
         );
         let (name, _) = FIXTURES[0];
-        let source = rhizoid_io::io::AsyncHttpSource::open(format!("{server}/{name}"))
+        let source = Coalesce::new(
+            AsyncHttpSource::new(
+                format!("{server}/{name}"),
+                AsyncHttpSource::client_builder()
+                    .expect("client")
+                    .build()
+                    .expect("client"),
+                HttpOptions::new(),
+            )
             .await
-            .expect("open over fetch");
-        let file = File::open_local_async(source).await.expect("open");
+            .expect("open over fetch"),
+            CoalesceOptions::new(),
+        );
+        let file = File::open_local_async(source, ReadOptions::new())
+            .await
+            .expect("open");
         assert_eq!(
             Some(digest(&fingerprint_async(&file).await).as_str()),
             recorded(name),
@@ -251,8 +267,10 @@ mod wasm {
     #[wasm_bindgen_test]
     async fn batches_stream_on_wasm() {
         let (_, bytes) = FIXTURES[0];
-        let sync = File::from_source(bytes.to_vec()).expect("open");
-        let file = File::open_local_async(bytes.to_vec()).await.expect("open");
+        let sync = File::from_source(bytes.to_vec(), ReadOptions::new()).expect("open");
+        let file = File::open_local_async(bytes.to_vec(), ReadOptions::new())
+            .await
+            .expect("open");
         let tree = sync.tree("events").expect("tree");
         let atree = file.tree("events").await.expect("tree");
         let expected: Vec<String> = tree

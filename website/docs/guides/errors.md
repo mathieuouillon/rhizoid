@@ -14,9 +14,9 @@ opened, or when there are several.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::{ErrorKind, File};
+use rhizoid_io::{ErrorKind, File, ReadOptions};
 
-let file = File::open("hists.root")?;
+let file = File::open("hists.root", ReadOptions::new())?;
 let e = file.get_dyn("nothing/here").unwrap_err();
 match e.kind() {
     ErrorKind::NotFound => println!("no such object: {e}"),
@@ -36,17 +36,17 @@ Corrupt data says where:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 
 let offset = {
-    let file = File::open("hists.root")?;
+    let file = File::open("hists.root", ReadOptions::new())?;
     let key = file.keys().find(|k| k.name() == "h1d").expect("h1d");
     key.offset().get() as usize + 200
 };
 let mut bytes = std::fs::read("hists.root")?;
 bytes[offset] ^= 0xFF;
 
-let file = File::from_source(bytes)?;
+let file = File::from_source(bytes, ReadOptions::new())?;
 let e = file.get_dyn("h1d").unwrap_err();
 println!("{e}");                                   // names the object
 println!("{:?} {:?}", e.object_path(), e.offset());
@@ -66,10 +66,12 @@ member, so `object_path` is always the path of a key:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{Context, ErrorKind, File};
+use rhizoid_io::{Context, ErrorKind, File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
-rhizoid_io::create("f.root", |f| f.put_tree("data/Events", [("met", vec![0.5_f32].into())]))?;
-let tree = File::open("f.root")?.tree("data/Events")?;
+let f = FileWriter::create("f.root", WriteOptions::new())?;
+f.put_tree("data/Events", [("met", vec![0.5_f32].into())], TreeOptions::new())?;
+f.finish()?;
+let tree = File::open("f.root", ReadOptions::new())?.tree("data/Events")?;
 
 let e = tree.column::<i32>("met").unwrap_err();
 assert_eq!(e.kind(), ErrorKind::TypeMismatch);
@@ -124,8 +126,7 @@ one of these: `UnexpectedEof`, `NotFound`, `PermissionDenied`, `Unsupported` and
 
 ## Your own errors
 
-`create` and `update` accept any error that can be built from rhizoid's. Adapter
-code can also make rhizoid errors:
+Adapter code can make rhizoid errors:
 
 ```rust
 use rhizoid_io::{Error, ErrorKind};
@@ -147,7 +148,9 @@ silent:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-let file = rhizoid_io::File::open("hists.root")?;
+use rhizoid_io::{File, ReadOptions};
+
+let file = File::open("hists.root", ReadOptions::new())?;
 for d in file.diagnostics() {
     eprintln!("warning: {:?}: {} at {:?}", d.kind(), d.message(), d.offset());
 }

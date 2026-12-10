@@ -31,7 +31,7 @@ dependencies.
 flowchart TB
     subgraph api [What you call]
         direction LR
-        FILE[File, Directory] --- TREE[Tree] --- NT[RNTuple] --- SCOPE[create, update]
+        FILE[File, Directory] --- TREE[Tree] --- NT[RNTuple] --- SCOPE[FileWriter]
     end
     subgraph decode [Decoding and encoding]
         direction LR
