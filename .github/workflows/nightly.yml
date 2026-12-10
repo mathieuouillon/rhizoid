@@ -224,6 +224,12 @@ jobs:
             open_file|sources_agree)
               mkdir -p seeds && cp crates/rhizoid-io/tests/data/*.root crates/rhizoid-io/tests/data/fuzz/* seeds/
               seeds=seeds ;;
+            # The target's own findings (`<target>-*.bin`), run again first.
+            *)
+              if compgen -G "crates/rhizoid-io/tests/data/fuzz/${{ matrix.target }}-*" > /dev/null; then
+                mkdir -p seeds && cp crates/rhizoid-io/tests/data/fuzz/${{ matrix.target }}-* seeds/
+                seeds=seeds
+              fi ;;
           esac
           echo "corpus: $(find fuzz/corpus/${{ matrix.target }} -type f | wc -l) inputs"
           len="-max_len=262144"
@@ -320,11 +326,13 @@ jobs:
       - run: cargo test --release -p rhizoid-io --test crash --test update
 
   # Real files, over XRootD from eospublic.cern.ch: what rhizoid cannot
-  # read of them must not grow (examples/survey.rs). Each of the two
-  # surveys takes over two hours, most of it on the network.
+  # read of them must not grow (examples/survey.rs). Both are round trips
+  # to the server more than CPU; their limits are 1.5 times what they took
+  # on 2026-12-09 (run 48366411734): 73 minutes for this one, eight
+  # branches at a time, and 133 for `survey-uproot`, one file at a time.
   survey:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -352,7 +360,7 @@ jobs:
   # The same files' values, as uproot reads them over XRootD.
   survey-uproot:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -384,6 +392,15 @@ jobs:
           if [ -f real-rntuples-report.txt ]; then
             { echo '```'; cat real-rntuples-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: survey-uproot-reports
+          path: |
+            real-files-report.md
+            real-rntuples-report.txt
+          if-no-files-found: ignore
 
   # The whole scikit-hep-testdata corpus, everything in it read, and the
   # references of trees that have a table of them followed, each file in a

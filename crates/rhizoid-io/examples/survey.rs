@@ -13,13 +13,15 @@
 //! A list has a file a line: the most branches it may refuse, the most it
 //! may keep undecoded, and its URL; `#` starts a comment. `ENTRIES` (5 by
 //! default) is how many entries of each branch are read; `WORKERS` (8) how
-//! many fields of an `RNTuple` are read at once. A field and each of its
+//! many branches of a tree or fields of an `RNTuple` are read at once: the
+//! round trips to the server take the time. A field and each of its
 //! sub-fields count apart, as a branch and its sub-branches do.
 //!
 //! A read that fails on the network is tried again; one that still does is
 //! counted apart, and a file that cannot be reached is a warning: a server
-//! that is down is no regression. After 20 branches in a row failed so, the
-//! rest of the file is not read, with a warning.
+//! that is down is no regression. After 20 branches failed so one after
+//! the other (in the order their reads ended), the rest of the file is not
+//! read, with a warning.
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
@@ -162,7 +164,7 @@ fn undecoded_column(c: &Column, out: &mut Vec<String>) {
     }
 }
 
-/// What reading one field came to.
+/// What reading one branch or field came to.
 enum FieldRead {
     /// Read, with the classes kept undecoded.
     Read(Vec<String>),
@@ -195,8 +197,28 @@ fn read_field(nt: &RNTuple, path: &str, end: u64) -> FieldRead {
     }
 }
 
-/// How many fields are read at once: the round trips to a remote file,
-/// not the CPU, take the time.
+/// One branch of a tree, as it reads and as values: refused if neither
+/// reads.
+fn read_branch(tree: &Tree, name: &str, end: u64) -> FieldRead {
+    let read = retried(|| tree.read(name, 0..end).map(drop));
+    let values = retried(|| tree.column::<Value>(name).and_then(|c| c.read(0..end)));
+    let mut kept = Vec::new();
+    if let Ok(values) = &values {
+        for v in values {
+            undecoded(v, &mut kept);
+        }
+    }
+    kept.sort();
+    kept.dedup();
+    match (read, values) {
+        (Ok(()), _) | (_, Ok(_)) => FieldRead::Read(kept),
+        (Err(e), Err(_)) if network(&e) => FieldRead::Network(format!("network: {}", reason(&e))),
+        (Err(e), Err(_)) => FieldRead::Refused(reason(&e)),
+    }
+}
+
+/// How many branches or fields are read at once: the round trips to a
+/// remote file, not the CPU, take the time.
 fn workers() -> usize {
     std::env::var("WORKERS")
         .ok()
@@ -205,22 +227,17 @@ fn workers() -> usize {
         .unwrap_or(8)
 }
 
-/// Every field of an `RNTuple`, to any depth (a field and each of its
-/// sub-fields count apart), as a branch is: refused if it does not read.
-/// Fields are read a few at a time; when an object then turns out misread,
-/// they are read again one at a time, to say which.
-fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) {
-    survey.rntuples += 1;
-    if nt.is_empty() {
-        survey.empty_trees += 1;
-        return;
-    }
-    let mut fields = Vec::new();
-    for f in nt.fields() {
-        all_fields(f, &mut fields);
-    }
-    let paths: Vec<String> = fields.iter().map(Field::path).collect();
-    let end = entries.min(nt.len());
+/// The branches of a tree or the fields of an `RNTuple`, by their paths,
+/// each read with `read` and counted. They are read a few at a time; when
+/// an object then turns out misread, they are read again one at a time, to
+/// say which. Once `GIVE_UP_AFTER` in a row failed on the network, the rest
+/// are not read.
+fn survey_paths(
+    file: &File,
+    paths: &[String],
+    survey: &mut Survey,
+    read: impl Fn(&str) -> FieldRead + Sync,
+) {
     let before = file.diagnostics().len();
     let next = AtomicUsize::new(0);
     let failing = AtomicUsize::new(survey.failing_in_a_row);
@@ -236,7 +253,7 @@ fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) 
                             done.push((i, FieldRead::Skipped));
                             continue;
                         }
-                        let read = read_field(nt, path, end);
+                        let read = read(path);
                         if matches!(read, FieldRead::Network(_)) {
                             failing.fetch_add(1, Ordering::Relaxed);
                         } else {
@@ -257,11 +274,16 @@ fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) 
     survey.failing_in_a_row = failing.into_inner();
     let mut misread = vec![false; paths.len()];
     if misread_since(file, before) {
-        // Which: one at a time.
-        for (i, path) in paths.iter().enumerate() {
+        // Which: one at a time, of those that read (not again on a server
+        // that is down).
+        for (i, done) in &reads {
+            if !matches!(done, FieldRead::Read(_)) {
+                continue;
+            }
+            let path = &paths[*i];
             let at = file.diagnostics().len();
-            let _ = read_field(nt, path, end);
-            misread[i] = misread_since(file, at);
+            let _ = read(path);
+            misread[*i] = misread_since(file, at);
         }
     }
     for (i, read) in reads {
@@ -295,8 +317,25 @@ fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) 
     }
 }
 
-/// Every branch of a tree, as it reads and as values: refused if neither
-/// reads.
+/// Every field of an `RNTuple`, to any depth (a field and each of its
+/// sub-fields count apart), as a branch is: refused if it does not read.
+fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) {
+    survey.rntuples += 1;
+    if nt.is_empty() {
+        survey.empty_trees += 1;
+        return;
+    }
+    let mut fields = Vec::new();
+    for f in nt.fields() {
+        all_fields(f, &mut fields);
+    }
+    let paths: Vec<String> = fields.iter().map(Field::path).collect();
+    let end = entries.min(nt.len());
+    survey_paths(file, &paths, survey, |path| read_field(nt, path, end));
+}
+
+/// Every branch of a tree, to any depth (a branch and each of its
+/// sub-branches count apart): refused if it does not read.
 fn survey_tree(file: &File, tree: &Tree, entries: u64, survey: &mut Survey) {
     if tree.is_empty() {
         survey.empty_trees += 1;
@@ -310,62 +349,19 @@ fn survey_tree(file: &File, tree: &Tree, entries: u64, survey: &mut Survey) {
     // A branch is read by its name: one of a name already read is the same
     // branch to the tree.
     let mut names = HashSet::new();
+    let mut paths = Vec::new();
     for b in branches {
-        survey.branches += 1;
-        if !names.insert(b.unique_name()) {
+        if names.insert(b.unique_name()) {
+            paths.push(b.unique_name().to_owned());
+        } else {
+            survey.branches += 1;
             survey.note(
                 "a name another branch has: not read".to_owned(),
                 b.unique_name(),
             );
-            continue;
         }
-        if survey.failing_in_a_row >= GIVE_UP_AFTER {
-            survey.skipped += 1;
-            continue;
-        }
-        let before = file.diagnostics().len();
-        let read = retried(|| tree.read(b.unique_name(), 0..end).map(drop));
-        let values = retried(|| {
-            tree.column::<Value>(b.unique_name())
-                .and_then(|c| c.read(0..end))
-        });
-        // An object that does not end where its byte count says was read
-        // wrongly, though it read: ROOT's own byte counts disagree with us.
-        let misread = misread_since(file, before);
-        if misread {
-            survey.note(
-                "misread: an object did not end at its byte count".to_owned(),
-                b.unique_name(),
-            );
-        }
-        if let Ok(values) = &values {
-            let mut kept = Vec::new();
-            for v in values {
-                undecoded(v, &mut kept);
-            }
-            kept.sort();
-            kept.dedup();
-            if !kept.is_empty() || misread {
-                survey.undecoded += 1;
-            }
-            for class in kept {
-                survey.note(format!("kept undecoded: {class}"), b.unique_name());
-            }
-        }
-        survey.failing_in_a_row = match (read, values) {
-            (Ok(()), _) | (_, Ok(_)) => 0,
-            (Err(e), Err(_)) if network(&e) => {
-                survey.network += 1;
-                survey.note(format!("network: {}", reason(&e)), b.unique_name());
-                survey.failing_in_a_row + 1
-            }
-            (Err(e), Err(_)) => {
-                survey.refused += 1;
-                survey.note(reason(&e), b.unique_name());
-                0
-            }
-        };
     }
+    survey_paths(file, &paths, survey, |name| read_branch(tree, name, end));
 }
 
 /// Whether an object did not end where its byte count says, since the

@@ -53,6 +53,15 @@ const UPROOT_OVER_READS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Why the branches of objects holding an `edm::RefCore` are not compared.
+const REF_CORE: &str = "uproot reads the version of each `edm::RefCore` in a split collection as a \
+                        member, and finds more of them (CMS MiniAOD, AOD)";
+
+/// Why a member of a split collection is not compared at an entry of no
+/// items, when uproot gives it values there.
+const EMPTY_ENTRY: &str = "uproot gives values to a member of a split collection at an entry \
+                           whose count, which it reads alike, is 0 (CMS AOD of 2010)";
+
 /// Branches uproot misreads (or rhizoid cannot hold), which are not
 /// compared: why, by what their reading says, or by file and branch.
 fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
@@ -68,10 +77,7 @@ fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
                     | "recoTracks_cosmicMuons1Leg__RECO.obj"
             ));
     if holds_ref_core {
-        return Some(
-            "uproot reads the version of each `edm::RefCore` in a split collection as a \
-             member, and finds more of them (CMS MiniAOD, AOD)",
-        );
+        return Some(REF_CORE);
     }
     if reads_as.contains("ElementLink<") {
         return Some(
@@ -216,6 +222,89 @@ enum Outcome {
     Group,
     Unsupported(String),
     Differs(String),
+    /// Not compared, found misread by uproot once read: why.
+    UprootMisreads(&'static str),
+}
+
+/// The objects of an `edm::RefCore` (or one with an index) in `v`.
+fn ref_cores(v: &rhizoid_io::Value, out: &mut Vec<rhizoid_io::Value>) {
+    fn object(o: &rhizoid_io::DynObject, out: &mut Vec<rhizoid_io::Value>) {
+        if o.class().starts_with("edm::RefCore") {
+            out.push(rhizoid_io::Value::Object(Box::new(o.clone())));
+            return;
+        }
+        for base in o.bases() {
+            object(base, out);
+        }
+        for (_, m) in o.members() {
+            ref_cores(m, out);
+        }
+    }
+    match v {
+        rhizoid_io::Value::Object(o) => object(o, out),
+        rhizoid_io::Value::List(items) => items.iter().for_each(|i| ref_cores(i, out)),
+        _ => {}
+    }
+}
+
+/// The leaves of the `edm::RefCore`s of each entry, which uproot misreads.
+fn ref_core_leaves(items: &[rhizoid_io::Value]) -> Vec<Vec<Leaf>> {
+    let cores = items.iter().map(|v| {
+        let mut out = Vec::new();
+        ref_cores(v, &mut out);
+        rhizoid_io::Value::List(out)
+    });
+    column_leaves(&rhizoid_io::columnar::Column::Objects(cores.collect())).unwrap_or_default()
+}
+
+/// Whether `why`, where ours and uproot's leaves first differ, is what
+/// uproot's reading of an `edm::RefCore` makes them: more leaves of
+/// uproot's, or a leaf of ours from an `edm::RefCore` it does not have.
+/// `refs`: the leaves of each entry's `edm::RefCore`s.
+fn ref_core_misread(why: &str, ours: &[Vec<Leaf>], refs: &[Vec<Leaf>]) -> bool {
+    let Some((i, rest)) = why
+        .strip_prefix("entry ")
+        .and_then(|w| w.split_once([':', ',']))
+    else {
+        return false;
+    };
+    let Ok(i) = i.parse::<usize>() else {
+        return false;
+    };
+    if let Some((x, n)) = rest.trim().split_once(" leaves vs uproot's ") {
+        return matches!((x.parse::<usize>(), n.parse::<usize>()), (Ok(x), Ok(n)) if n > x);
+    }
+    let leaf = rest
+        .trim()
+        .strip_prefix("leaf ")
+        .and_then(|r| r.split_once(':'))
+        .and_then(|(j, _)| j.parse::<usize>().ok())
+        .and_then(|j| ours.get(i)?.get(j));
+    leaf.is_some_and(|leaf| refs.get(i).is_some_and(|r| r.contains(leaf)))
+}
+
+/// For each entry, whether the collection `b` is a member of the items of
+/// holds no items there, by the nearest branch above that reads as its
+/// counts; `None` without one.
+fn empty_entries(tree: &Tree, b: &Branch, entries: std::ops::Range<u64>) -> Option<Vec<bool>> {
+    let mut name = b.unique_name();
+    while let Some((up, _)) = name.rsplit_once('.') {
+        name = up;
+        let Some(parent) = tree.find_branch(name) else {
+            continue;
+        };
+        if !parent.reads_as().contains("(counts)") {
+            continue;
+        }
+        let counts = column_leaves(&tree.read(name, entries).ok()?)?;
+        return Some(
+            counts
+                .iter()
+                .map(|c| c.as_slice() == [Leaf::Int(0)])
+                .collect(),
+        );
+    }
+    None
 }
 
 /// A branch uproot does not list: we must still read it.
@@ -323,6 +412,7 @@ fn compare_branch(
             .branches()
             .iter()
             .any(|s| s.name() == format!("{}.fUniqueID", b.name()));
+        let refs = ref_core_leaves(&items);
         let ours = if tobject {
             object_leaves_with_tobject(&items)
         } else {
@@ -362,21 +452,57 @@ fn compare_branch(
             });
         return if counts_match {
             Outcome::Unverified
+        } else if ref_core_misread(&why, &ours, &refs) {
+            Outcome::UprootMisreads(REF_CORE)
         } else {
             Outcome::Differs(why)
         };
     }
-    let col = match tree.read(b.unique_name(), entries) {
+    let col = match tree.read(b.unique_name(), entries.clone()) {
         Ok(c) => c,
         Err(e) => return Outcome::Differs(format!("read failed: {e}")),
     };
     let Some(ours) = column_leaves(&col) else {
         return Outcome::Unsupported("kept undecoded".to_owned());
     };
-    match compare_leaves(&ours, &their_counts, values, tol, over_read, None) {
-        Ok(_) => Outcome::Match,
+    let Err(why) = compare_leaves(&ours, &their_counts, values, tol, over_read, None) else {
+        return Outcome::Match;
+    };
+    let Some((counts, kept)) = why
+        .contains(": 0 leaves vs uproot's ")
+        .then(|| without_empty_entries(tree, b, entries, &ours, &their_counts, values))
+        .flatten()
+    else {
+        return Outcome::Differs(why);
+    };
+    match compare_leaves(&ours, &counts, &kept, tol, over_read, None) {
+        Ok(_) => Outcome::UprootMisreads(EMPTY_ENTRY),
         Err(why) => Outcome::Differs(why),
     }
+}
+
+/// uproot's counts and values with those at entries where the collection
+/// `b` is a member of the items of holds none, and ours has no leaves,
+/// left out: the others must still match.
+fn without_empty_entries(
+    tree: &Tree,
+    b: &Branch,
+    entries: std::ops::Range<u64>,
+    ours: &[Vec<Leaf>],
+    their_counts: &[usize],
+    values: &[String],
+) -> Option<(Vec<usize>, Vec<String>)> {
+    let empty = empty_entries(tree, b, entries)?;
+    let (mut counts, mut kept, mut at) = (Vec::new(), Vec::new(), 0);
+    for (i, &n) in their_counts.iter().enumerate() {
+        let skip = empty.get(i) == Some(&true) && ours.get(i).is_some_and(Vec::is_empty);
+        if !skip {
+            kept.extend_from_slice(values.get(at..at + n).unwrap_or_default());
+        }
+        counts.push(if skip { 0 } else { n });
+        at += n;
+    }
+    Some((counts, kept))
 }
 
 /// Our leaves of each entry against uproot's: `Ok(true)` if they match in
@@ -576,6 +702,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
                     *t.unsupported_why.entry(why).or_default() += 1;
                 }
                 Outcome::Differs(d) => t.differs.push(format!("{tname}:{}: {d}", b.path())),
+                Outcome::UprootMisreads(why) => *t.uproot_misreads.entry(why).or_default() += 1,
             }
         }
     }
@@ -747,11 +874,14 @@ fn corpus_matches_uproot() {
         PathBuf::from,
     );
     std::fs::write(&out, &report).expect("write report");
+    // The differences in the message too: a job's log is kept where its
+    // report may not be.
     assert!(
         total.differs.is_empty(),
-        "{} branches differ from uproot; see {}",
+        "{} branches differ from uproot; see {}:\n{}",
         total.differs.len(),
-        out.display()
+        out.display(),
+        total.differs.join("\n")
     );
     // A file uproot cannot read is not compared at all: not a pass.
     assert!(

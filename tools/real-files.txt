@@ -27,10 +27,10 @@
 0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data16_13TeV/DAOD_PHYSLITE.37019878._000001.pool.root.1
 # ATLAS open data for education of 2025, beta (records 93924, data, and
 # 93932, MC; may move): RDataFrame snapshots, whose 66
-# `ROOT::VecOps::RVec<T>` branches (jets, leptons, photons) are kept
-# undecoded, as rhizoid reads an RVec as no collection yet.
-0 66 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_exactly4lep_data16_periodF.exactly4lep.root
-0 66 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_4lep_mc_345060.PowhegPythia8EvtGen_NNLOPS_nnlo_30_ggH125_ZZ4l.4lep.root
+# `ROOT::VecOps::RVec<T>` branches (jets, leptons, photons) read as
+# vectors (11ea81e).
+0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_exactly4lep_data16_periodF.exactly4lep.root
+0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_4lep_mc_345060.PowhegPythia8EvtGen_NNLOPS_nnlo_30_ggH125_ZZ4l.4lep.root
 # ATLAS heavy-ion DAODs of 2015, xAOD but not PHYSLITE: HION14 (record
 # 80036) and HIONHPOD (no record found yet; may move).
 0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data15_hi/DAOD_HION14.41691923._000005.pool.root.1
@@ -49,9 +49,9 @@
 # `DecayTree` hold no entry (a copy of the tree with those branches off),
 # refused as entries outside them; and events whose `LbMclassTrack`s hold
 # a `TPointsArray3D`, a class with a hand-written streamer the file does
-# not describe: kept undecoded.
+# not describe, read by rhizoid's decoder of it (52bc538).
 148 0 root://eospublic.cern.ch//eos/opendata/lhcb/MasterclassDatasets/D0lifetime/2014/MasterclassData.root
-0 1 root://eospublic.cern.ch//eos/opendata/lhcb/MasterclassDatasets/D0lifetime/2014/mclasseventv2_D0_1.root
+0 0 root://eospublic.cern.ch//eos/opendata/lhcb/MasterclassDatasets/D0lifetime/2014/mclasseventv2_D0_1.root
 # ALICE ESD of 2010 (record 1102).
 0 0 root://eospublic.cern.ch//eos/opendata/alice/2010/LHC10h/000139038/ESD/0001/AliESDs.root
 # ALICE Run 2 AO2D, 2015 Pb-Pb converted for O2 (record 11465), and a

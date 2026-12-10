@@ -154,9 +154,6 @@ exclude_re = [
     "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\"|\"dcap\" \\| \"gsidcap\") in ReadOptions::open_url",
     # The decoders of a decoder given none: an empty set, shared or leaked.
     "replace no_decoders -> &'static Decoders with Box::leak\\(Box::new\\(Default::default\\(\\)\\)\\)",
-    # A recursion that has taken its budget to the byte, or a byte more, of
-    # the stack: one more level on the same thread changes no result.
-    "stack\\.rs:\\d+:\\d+: replace > with >= in native::deeper",
     # Built for other systems than the one the mutants run on (`wasm32`).
     "stack\\.rs:\\d+:\\d+: replace deeper -> R with Default::default\\(\\)",
     # A test's padding, all of one value, indexed with any number below its

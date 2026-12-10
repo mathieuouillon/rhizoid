@@ -101,6 +101,14 @@ def leaves(x):
         for v in x:
             yield from leaves(v)
     elif isinstance(x, str):
+        # Bytes that are not UTF-8 come as lone surrogates (uproot decodes
+        # with "surrogateescape"); a `Value::String` replaces each invalid
+        # sequence with U+FFFD, as "replace" does (CMS 2010's binary
+        # process ids). Other lone surrogates are kept as their bytes.
+        try:
+            x = x.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        except UnicodeEncodeError:
+            x = x.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
         yield json.dumps(x, ensure_ascii=True)
     elif isinstance(x, bytes):
         yield json.dumps(x.decode("utf-8", "replace"), ensure_ascii=True)
