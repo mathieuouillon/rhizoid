@@ -168,6 +168,8 @@ pub(crate) fn oracle(python: &str, script: &str, args: &[String]) -> Result<Stri
 pub(crate) fn lasting(out: &str) -> bool {
     /// The errors that the same bytes give again.
     const LASTING: &[&str] = &[
+        // uproot's own checks of what it reads (CMS AOD of 2010).
+        "AssertionError",
         "DeserializationError",
         "KeyError",
         "NotImplementedError",
