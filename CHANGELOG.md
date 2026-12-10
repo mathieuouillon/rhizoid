@@ -62,6 +62,15 @@ All notable changes, per release.
   minutes, and its limit is 200. The nightly's fuzz jobs start from their
   own findings in `tests/data/fuzz` too.
 
+### Fixed
+
+- An XRootD read that reconnects to another data server no longer stops
+  with "changed on the server while it was read" when only the
+  modification time differs: replicas of one file on EOS give each their
+  own. The size must still be the same everywhere, and the time the same
+  on the server that gave it first. The message now says which of the two
+  changed, and where.
+
 ### Performance
 
 - Tree branches read as values (`column::<Value>`) take the time they took

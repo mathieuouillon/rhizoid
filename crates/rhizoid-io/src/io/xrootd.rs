@@ -1427,8 +1427,47 @@ pub(super) struct Core {
     pub(super) given: String,
     pub(super) options: XrootdOptions,
     pub(super) len: u64,
-    mtime: i64,
+    /// The data server the file was first opened on, and the modification
+    /// time it gave.
+    seen: Seen,
     state: Mutex<State>,
+}
+
+/// A file as one data server shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    host: String,
+    port: u16,
+    size: u64,
+    mtime: i64,
+}
+
+impl Seen {
+    fn of(session: &Session) -> Self {
+        Self {
+            host: session.url.host.clone(),
+            port: session.url.port,
+            size: session.stat.size,
+            mtime: session.stat.mtime,
+        }
+    }
+
+    /// Why `now`, a later open, is not the file first seen, if it is not.
+    /// The size must be the same everywhere. The modification time is
+    /// compared only on the same data server: replicas of one file on
+    /// other servers (EOS, dCache pools) give each their own time.
+    fn changed(&self, now: &Seen) -> Option<String> {
+        if now.size != self.size {
+            return Some(format!("{} bytes, was {}", now.size, self.size));
+        }
+        let same_server = now.host == self.host && now.port == self.port;
+        (same_server && now.mtime != self.mtime).then(|| {
+            format!(
+                "{}:{} gives it the modification time {}, was {} (same {} bytes)",
+                now.host, now.port, now.mtime, self.mtime, now.size
+            )
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1452,7 +1491,7 @@ impl Core {
             given: given.to_owned(),
             options,
             len: first.stat.size,
-            mtime: first.stat.mtime,
+            seen: Seen::of(&first),
             state: Mutex::new(State {
                 session: Some(first),
                 next: None,
@@ -1476,12 +1515,10 @@ impl Core {
 
     /// Makes `session` current, if it opened the file first seen.
     pub(super) fn install(&self, session: Session) -> Result<Arc<Session>, Failure> {
-        if session.stat.size != self.len || session.stat.mtime != self.mtime {
+        if let Some(why) = self.seen.changed(&Seen::of(&session)) {
             return Err(Failure::Fatal(invalid(format!(
-                "{} changed on the server while it was read ({} bytes, was {})",
-                self.url.display(),
-                session.stat.size,
-                self.len
+                "{} changed on the server while it was read ({why})",
+                self.url.display()
             ))));
         }
         let session = Arc::new(session);
@@ -1774,6 +1811,45 @@ pub(crate) fn fuzz_stream(data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reconnection to another data server may give another modification
+    /// time for the same file, and is taken; another size, or another time
+    /// from the same server, is a changed file, and the message says which.
+    #[test]
+    fn a_file_changed_is_told_from_a_replica() {
+        let seen = |host: &str, size, mtime| Seen {
+            host: host.to_owned(),
+            port: 1095,
+            size,
+            mtime,
+        };
+        let first = seen("fst1.cern.ch", 2_286_901_718, 100);
+        assert_eq!(
+            first.changed(&seen("fst1.cern.ch", 2_286_901_718, 100)),
+            None
+        );
+        assert_eq!(
+            first.changed(&seen("fst2.cern.ch", 2_286_901_718, 200)),
+            None
+        );
+        assert_eq!(
+            first
+                .changed(&seen("fst1.cern.ch", 2_286_901_718, 200))
+                .as_deref(),
+            Some(
+                "fst1.cern.ch:1095 gives it the modification time 200, was 100 (same 2286901718 bytes)"
+            )
+        );
+        assert_eq!(
+            first.changed(&seen("fst2.cern.ch", 5, 100)).as_deref(),
+            Some("5 bytes, was 2286901718")
+        );
+        let other_port = Seen {
+            port: 1096,
+            ..seen("fst1.cern.ch", 2_286_901_718, 200)
+        };
+        assert_eq!(first.changed(&other_port), None);
+    }
 
     /// Without rhizoid's TLS, the client says it is not able to (so that
     /// a server does not upgrade a `root://` read it cannot do), and a
