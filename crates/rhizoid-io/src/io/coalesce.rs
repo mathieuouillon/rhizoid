@@ -32,6 +32,12 @@ impl Default for CoalesceOptions {
 }
 
 impl CoalesceOptions {
+    /// The default bounds: gaps of at most 64 KiB, at most 1.25× over-read.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// The largest gap merged over. The default is 64 KiB.
     #[must_use]
     pub fn max_gap(mut self, bytes: u64) -> Self {
@@ -233,7 +239,7 @@ mod tests {
 
     #[test]
     fn nearby_ranges_merge_and_far_ones_do_not() {
-        let o = CoalesceOptions::default();
+        let o = CoalesceOptions::new();
         let g = plan(&[0..100, 110..200, 1_000_000..1_000_010], o);
         assert_eq!(
             g.iter().map(|g| g.fetch.clone()).collect::<Vec<_>>(),
@@ -252,14 +258,14 @@ mod tests {
     #[test]
     fn options_bound_the_merging() {
         // No gap allowed: only touching ranges merge.
-        let tight = CoalesceOptions::default().max_gap(0);
+        let tight = CoalesceOptions::new().max_gap(0);
         assert_eq!(plan(&[0..10, 10..20, 21..30], tight).len(), 2);
         // A generous over-read merges ranges a default plan keeps apart.
-        let loose = CoalesceOptions::default().max_over_read(100.0);
+        let loose = CoalesceOptions::new().max_over_read(100.0);
         assert_eq!(plan(&[0..10, 1000..1010], loose).len(), 1);
         // Below 1, or not a number: 1 (never fetch less than needed).
         for ratio in [0.5, f64::NAN, f64::INFINITY] {
-            let o = CoalesceOptions::default().max_over_read(ratio);
+            let o = CoalesceOptions::new().max_over_read(ratio);
             assert_eq!(plan(&[0..10, 100..110], o).len(), 2, "{ratio}");
         }
         let src = Coalesce::new(vec![1_u8, 2, 3], tight);
@@ -280,7 +286,7 @@ mod tests {
     fn async_sources_coalesce_the_same_way() {
         let data: Vec<u8> = (0..=255).collect();
         let at = |a: u64, b: u64| FileOffset::new(a)..FileOffset::new(b);
-        let src = Coalesce::new(data.clone(), CoalesceOptions::default());
+        let src = Coalesce::new(data.clone(), CoalesceOptions::new());
         let got =
             ready(AsyncReadAt::read_ranges(&src, vec![at(200, 210), at(0, 4)])).expect("read");
         assert_eq!(
@@ -308,7 +314,7 @@ mod tests {
     #[test]
     fn results_come_back_in_the_callers_order() {
         let data: Vec<u8> = (0..=255).cycle().take(10_000).collect();
-        let src = Coalesce::new(data.clone(), CoalesceOptions::default());
+        let src = Coalesce::new(data.clone(), CoalesceOptions::new());
         let rs = [5000..5100, 0..10, 9990..10_000, 20..30];
         let ranges: Vec<_> = rs
             .iter()
@@ -330,7 +336,7 @@ mod tests {
         #[test]
         fn over_read_is_bounded(raw in proptest::collection::vec((0u64..2_000_000, 1u64..200_000), 1..60)) {
             let ranges: Vec<Range<u64>> = raw.iter().map(|&(s, n)| s..s + n).collect();
-            let groups = plan(&ranges, CoalesceOptions::default());
+            let groups = plan(&ranges, CoalesceOptions::new());
             let fetched: u64 = groups.iter().map(|g| g.fetch.end - g.fetch.start).sum();
             let mut sorted = ranges.clone();
             sorted.sort_by_key(|r| r.start);

@@ -12,8 +12,7 @@ whenever it opens the file.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::IfExists;
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{IfExists, TreeOptions};
 use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 #[derive(Root)]

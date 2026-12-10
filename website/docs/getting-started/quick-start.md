@@ -14,8 +14,7 @@ A row of a tree is a struct. Each field is a branch:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{FileWriter, Root, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{FileWriter, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event {
@@ -68,9 +67,8 @@ ROOT reads it too: `root -l events.root`, then `Events->Scan()`.
 # tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
 # tree.finish()?;
 # f.finish()?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::tree::TreeOptions;
 
 let file = File::open("events.root", ReadOptions::new())?;
 let tree = file.tree("Events")?;
@@ -114,8 +112,7 @@ not read, so it can list just what you need:
 # tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
 # tree.finish()?;
 # f.finish()?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Muons {

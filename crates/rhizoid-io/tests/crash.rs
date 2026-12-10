@@ -327,8 +327,7 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
         data: Arc::clone(&data),
         log: Arc::clone(&log),
     };
-    let mut f =
-        FileWriter::update_in(base.clone(), Box::new(sink), UpdateOptions::new()).expect("open");
+    let mut f = FileWriter::update_in(base.clone(), sink, UpdateOptions::new()).expect("open");
     first_update(&mut f).expect("update");
     f.finish().expect("commit");
     let new = data.lock().unwrap_or_else(PoisonError::into_inner).clone();

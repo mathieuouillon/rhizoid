@@ -124,8 +124,7 @@ fn main() -> rhizoid_io::Result<()> {
 Or whole rows, to read and to write:
 
 ```rust,no_run
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event {

@@ -319,7 +319,7 @@ pub(super) fn open_xrootd(
         return Err(in_file(Error::unsupported(
             "`copy_on_write` updates a copy of a local file, then renames it over the \
              original; a file on an XRootD server is updated in place (to update a copy, copy \
-             the file here, update it, and write it back with `FileWriter::to_sink` and an `XrootdSink`)",
+             the file here, update it, and write it back with `FileWriter::create_in` and an `XrootdSink`)",
         )));
     }
     let (sink, source) = crate::io::xrootd_sink::XrootdSink::open_update(url, xrootd)
@@ -327,7 +327,7 @@ pub(super) fn open_xrootd(
     let len = rhizoid_source::ReadAt::len(&source)?;
     let source = crate::io::ReadCache::new(crate::io::Coalesce::new(
         source,
-        crate::io::CoalesceOptions::default(),
+        crate::io::CoalesceOptions::new(),
     ));
     let mut file = reader(source)
         .and_then(|reader| open_sink(reader, Box::new(sink), options, false))
@@ -1264,8 +1264,7 @@ mod tests {
     /// A file named `name`: an object at the top and one in `d`.
     fn base(name: &str) -> Vec<u8> {
         let sink = Shared::default();
-        let w =
-            FileWriter::to_sink(Box::new(sink.clone()), name, WriteOptions::new()).expect("create");
+        let w = FileWriter::create_in(sink.clone(), name, WriteOptions::new()).expect("create");
         w.put("n", &Named::new("n", "top")).expect("put");
         let d = w.mkdir("d").expect("mkdir");
         d.put("m", &Named::new("m", "in d")).expect("put");
@@ -1280,7 +1279,7 @@ mod tests {
         change: impl FnOnce(&FileWriter) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let sink = Shared::with(bytes);
-        let w = FileWriter::update_in(bytes.to_vec(), Box::new(sink.clone()), options)?;
+        let w = FileWriter::update_in(bytes.to_vec(), sink.clone(), options)?;
         change(&w)?;
         w.finish()?;
         Ok(sink.bytes())
@@ -1318,8 +1317,8 @@ mod tests {
     fn a_damaged_file_is_not_updated() {
         // Never closed: its header does not describe it (it needs recovery).
         let sink = Shared::default();
-        drop(FileWriter::to_sink(
-            Box::new(sink.clone()),
+        drop(FileWriter::create_in(
+            sink.clone(),
             "open.root",
             WriteOptions::new(),
         ));

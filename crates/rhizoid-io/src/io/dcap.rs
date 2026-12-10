@@ -116,6 +116,13 @@ impl Default for DcapOptions {
 }
 
 impl DcapOptions {
+    /// The default options: 3 retries from 100 ms, a 60 s timeout; no
+    /// credentials.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// The default options, with the grid's credentials where libdcap's GSI
     /// (Globus) finds them, looked for now and only here (feature
     /// `dcap-gsi`):
@@ -1604,7 +1611,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.as_os_str().to_owned()))
                 .collect();
-            DcapOptions::default().with_env(&|name| vars.get(name).cloned(), None)
+            DcapOptions::new().with_env(&|name| vars.get(name).cloned(), None)
         };
         let o = env(&[("X509_USER_PROXY", &proxy), ("X509_CERT_DIR", &dir)]).expect("env");
         assert_eq!(o.x509_proxy.as_deref(), Some(proxy.as_path()));
@@ -1630,7 +1637,7 @@ mod tests {
 
     #[test]
     fn options_keep_what_they_are_given() {
-        let o = DcapOptions::default()
+        let o = DcapOptions::new()
             .retries(7)
             .backoff(Duration::from_millis(5))
             .timeout(Duration::ZERO);

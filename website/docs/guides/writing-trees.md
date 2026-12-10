@@ -12,8 +12,7 @@ and uproot need nothing special.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event {
@@ -64,8 +63,7 @@ Writers are independent, so a program may fill any number of trees (and
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Run { run: i32, events: u64 }
@@ -112,14 +110,14 @@ Vectors of numbers, of strings, of arrays, of vectors and of records are columns
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 let run = vec![1_i32, 1];
 let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
 let label = vec!["a".to_string(), "b".to_string()];
 
 let f = FileWriter::create("columns.root", WriteOptions::new())?;
-f.put_tree("Events", [("run", run.into()), ("pt", pt.into()), ("label", label.into())])?;
+f.put_tree("Events", [("run", run.into()), ("pt", pt.into()), ("label", label.into())], TreeOptions::new())?;
 f.finish()?;
 
 let tree = File::open("columns.root", ReadOptions::new())?.tree("Events")?;
@@ -144,8 +142,7 @@ takes batches of columns, so a tree read in batches can be written again as it c
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::{Column, FieldType};
 use rhizoid_io::columnar::Batch;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 let fields = [
     ("run", FieldType::of::<i32>()),
@@ -197,8 +194,9 @@ column has another type than it was declared with is refused whole.
 
 `fill` refuses a row whose lengths disagree and writes nothing of it. After an I/O
 error the writer is done for: a cluster is missing, so `fill` and `finish` fail from then
-on, and the tree is not in the file. Return the error from the closure of an update, and
-nothing of the update is.
+on, and the tree is not in the file. In an update, `abort` the file on that error, and
+nothing of the update is in it
+([the error path](updating-files.md#when-something-fails)).
 
 A name belongs to its writer until it is finished:
 [one writer a name](updating-files.md#one-writer-a-name).

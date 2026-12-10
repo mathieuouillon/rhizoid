@@ -28,21 +28,61 @@ use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use super::http_common::{
-    Failure, HttpOptions, OWN_TLS, assemble, boundary, check_part, check_status, check_tls,
-    content_range, header, invalid, parse_multipart, range_spec, refuses_multi_range, transport,
-    validator,
+    Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
+    invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
 };
 
 /// An HTTP client shared by many sources, with a cap on requests in flight.
 /// Cheap to clone; clones share the client and the cap. There is no global
 /// pool: create one and pass it to the sources that should share it.
+///
+/// A client without TLS (rhizoid's own off `x86_64` and `aarch64`, or one
+/// of yours built without any of reqwest's TLS features) is found out by
+/// its first `https://` request, which fails with an `Unsupported` error
+/// that says so, whichever constructor made the pool.
 #[derive(Clone, Debug)]
 pub struct HttpPool {
     pub(super) client: Client,
     permits: Arc<Permits>,
-    /// Whether the client can do `https://`: a client of yours is taken
-    /// to; rhizoid's has TLS where graviola builds.
-    pub(super) tls: bool,
+}
+
+/// The options of an [`HttpPool`] with a client of rhizoid's: how many
+/// requests may be in flight at once, and each one's timeout.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct HttpPoolOptions {
+    max_in_flight: usize,
+    timeout: Duration,
+}
+
+impl Default for HttpPoolOptions {
+    fn default() -> Self {
+        Self {
+            max_in_flight: 64,
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+impl HttpPoolOptions {
+    /// At most 64 requests in flight, and a 30 s timeout.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The cap on requests in flight (at least 1).
+    #[must_use]
+    pub fn max_in_flight(mut self, n: usize) -> Self {
+        self.max_in_flight = n.max(1);
+        self
+    }
+
+    /// The timeout of each request.
+    #[must_use]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -61,31 +101,19 @@ impl Drop for Permit<'_> {
 }
 
 impl HttpPool {
-    /// A pool with at most 64 requests in flight and a 30 s timeout.
+    /// A pool over a client of rhizoid's, with `options`
+    /// ([`HttpPoolOptions::new`] for the default ones).
     ///
     /// # Errors
     ///
     /// As [`client_builder`](Self::client_builder), and if the client
     /// cannot be built.
-    pub fn new() -> io::Result<Self> {
-        Self::with_limits(64, Duration::from_secs(30))
-    }
-
-    /// A pool with the given cap on requests in flight (at least 1) and
-    /// per-request timeout.
-    ///
-    /// # Errors
-    ///
-    /// As [`new`](Self::new).
-    pub fn with_limits(max_in_flight: usize, timeout: Duration) -> io::Result<Self> {
+    pub fn new(options: HttpPoolOptions) -> io::Result<Self> {
         let client = Self::client_builder()?
-            .timeout(timeout)
+            .timeout(options.timeout)
             .build()
             .map_err(io::Error::other)?;
-        Ok(Self {
-            tls: OWN_TLS,
-            ..Self::with_client(client, max_in_flight)
-        })
+        Ok(Self::with_client(client, options.max_in_flight))
     }
 
     /// A builder of the client the pool makes its own: rhizoid's user
@@ -107,9 +135,9 @@ impl HttpPool {
     ///
     /// On an architecture other than `x86_64` and `aarch64`, where graviola
     /// does not build, reqwest is built without TLS and so is this client:
-    /// it reads `http://`, and the sources refuse `https://` before any
-    /// request, saying to pass a client of yours (built with reqwest's
-    /// `rustls` feature) to [`with_client`](Self::with_client).
+    /// it reads `http://`, and an `https://` request fails, not retried,
+    /// saying to pass a client of yours (built with reqwest's `rustls`
+    /// feature) to [`with_client`](Self::with_client).
     ///
     /// # Errors
     ///
@@ -138,7 +166,6 @@ impl HttpPool {
                 free: Mutex::new(max_in_flight.max(1)),
                 freed: Condvar::new(),
             }),
-            tls: true,
         }
     }
 
@@ -208,7 +235,6 @@ impl HttpSource {
     /// processor rhizoid's TLS does not run on.
     pub fn new(url: impl Into<String>, pool: HttpPool, options: HttpOptions) -> io::Result<Self> {
         let url = url.into();
-        check_tls(&url, pool.tls)?;
         let mut source = Self {
             url,
             pool,

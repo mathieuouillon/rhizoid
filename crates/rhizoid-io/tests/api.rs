@@ -251,7 +251,7 @@ fn read_limits_bound_what_a_read_decodes_to() {
     nt.finish().expect("write");
     f.finish().expect("write");
     // 16 MB each, in a file of some hundred kB; 8 times 1 MiB at once.
-    let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(1 << 20));
+    let tight = ReadOptions::default().limits(ReadLimits::new().max_object_bytes(1 << 20));
     let file = File::open(&path, tight).expect("open");
     assert!(file.len() < 120_000, "{}", file.len());
     let tree = file.tree("t").expect("tree");
@@ -296,7 +296,7 @@ fn baskets_past_the_object_limit_are_refused() {
     let dir = TempDir::new("big-basket");
     // One basket of 160 000 bytes.
     let path = zeros(&dir, 20_000, 20_000);
-    let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(100_000));
+    let tight = ReadOptions::default().limits(ReadLimits::new().max_object_bytes(100_000));
     let tree = File::open(&path, tight)
         .expect("open")
         .tree("t")
@@ -319,7 +319,7 @@ fn a_read_spends_its_budget_once_per_basket() {
     // Eight baskets of 400 000 bytes, in a file of some kB: one read may
     // decode eight times the object limit plus 64 times the file's size.
     let path = zeros(&dir, 400_000, 50_000);
-    let tight = || ReadOptions::default().limits(ReadLimits::default().max_object_bytes(400_000));
+    let tight = || ReadOptions::default().limits(ReadLimits::new().max_object_bytes(400_000));
     let file = File::open(&path, tight()).expect("open");
     assert!(file.len() < 20_000, "{}", file.len());
     let tree = file.tree("t").expect("tree");
@@ -921,7 +921,7 @@ fn numbers_read_as_values_keep_to_the_limits() {
     t.finish().expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(1 << 18));
+    let tight = ReadOptions::default().limits(ReadLimits::new().max_object_bytes(1 << 18));
     let file = File::open(&path, tight).expect("open");
     let tree = file.tree("t").expect("tree");
     let nt = file.rntuple("nt").expect("nt");

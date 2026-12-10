@@ -19,7 +19,7 @@ use rhizoid_source::{FileOffset, WriteAt};
 /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 ///
 /// let sink = MemorySink::new();
-/// let file = FileWriter::to_sink(Box::new(sink.clone()), "run.root", WriteOptions::new())?;
+/// let file = FileWriter::create_in(sink.clone(), "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "in memory"))?;
 /// file.finish()?;
 ///

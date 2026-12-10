@@ -1410,8 +1410,7 @@ fn attribute_fields<A: Row>(set: &str) -> Result<Vec<(String, FieldType)>> {
 /// stays taken, and finishing the file fails with an error naming it.
 ///
 /// ```
-/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
-/// use rhizoid_io::ntuple::RNTupleOptions;
+/// use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, WriteOptions};
 ///
 /// #[derive(rhizoid_io::Root)]
 /// struct Event {
@@ -1523,8 +1522,7 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// ROOT 6.42 and later read.
     ///
     /// ```
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
-    /// use rhizoid_io::ntuple::RNTupleOptions;
+    /// use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, WriteOptions};
     ///
     /// #[derive(rhizoid_io::Root)]
     /// struct Run {

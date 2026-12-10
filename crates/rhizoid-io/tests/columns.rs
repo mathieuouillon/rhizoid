@@ -514,7 +514,7 @@ fn dropped_column_writers_fail_their_update() {
     let dir = dir("dropped-update");
     let path = dir.join("f.root");
     let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
-    f.put_tree("kept", [("x", vec![1_i32].into())])
+    f.put_tree("kept", [("x", vec![1_i32].into())], TreeOptions::new())
         .expect("create");
     f.finish().expect("create");
     let original = std::fs::read(&path).expect("read");

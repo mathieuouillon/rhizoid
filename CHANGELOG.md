@@ -66,18 +66,46 @@ All notable changes, per release.
 
 - **One way per task.** Options are an argument, and each task has one
   function: `FileWriter::create(path, WriteOptions)`,
-  `FileWriter::to_sink(sink, name, WriteOptions)`,
-  `FileWriter::update(path, UpdateOptions)`, `FileWriter::update_in` and
-  `FileWriter::update_xrootd`, ended by `finish` or `abort`;
-  `tree`, `rntuple`, `tree_columns` and `rntuple_columns` with their
-  options, on `FileWriter` and `DirWriter`; `File::open`, `open_url`,
-  `from_source`, `open_async` and `open_local_async` with a
-  `ReadOptions`; `merge(from, to, MergeOptions)` and
-  `compact(from, to, CompactOptions)`; `HttpSource::new(url, pool,
-  HttpOptions)`, `HttpSink::new`, `XrootdSource::new`, `XrootdSink::new`,
-  `DcapSource::new`, `AsyncHttpSource::new` and `AsyncXrootdSource::new`
-  with their options, and `Coalesce::new(inner, CoalesceOptions)`. The
-  other ways to do these are gone.
+  `FileWriter::create_in(sink, name, WriteOptions)`,
+  `FileWriter::update(path, UpdateOptions)`,
+  `FileWriter::update_in(source, sink, UpdateOptions)` and
+  `FileWriter::update_xrootd(url, XrootdOptions, UpdateOptions)`, ended by
+  `finish` or `abort`; `tree`, `rntuple`, `tree_columns`,
+  `rntuple_columns`, `put_tree` and `put_rntuple` with their
+  `TreeOptions` or `RNTupleOptions`, on `FileWriter` and `DirWriter`;
+  `File::open`, `open_url`, `from_source`, `open_async` and
+  `open_local_async` with a `ReadOptions`; `Chain::open(paths, name,
+  ReadOptions)` and `Chain::glob(pattern, name, ReadOptions)`, the same for
+  `RNTupleChain`; `merge(from, to, MergeOptions)` and
+  `compact(from, to, CompactOptions)`; `HttpPool::new(HttpPoolOptions)`
+  and `HttpPool::with_client(client, max_in_flight)`;
+  `HttpSource::new(url, pool, HttpOptions)`, `HttpSink::new`,
+  `XrootdSource::new`, `XrootdSink::new`, `DcapSource::new`,
+  `AsyncHttpSource::new` and `AsyncXrootdSource::new` with their options,
+  and `Coalesce::new(inner, CoalesceOptions)`.
+  - `File::open_url` is the way to read a remote file: `ReadOptions::http`,
+    `http_pool` and `coalesce` join `xrootd` and `dcap`.
+  - `create_in` and `update_in` take any `WriteAt` sink (`impl WriteAt +
+    'static`, no `Box`); `Box<dyn WriteAt>` is a `WriteAt`.
+  - `TreeOptions` and `RNTupleOptions` are at the crate's root too, and
+    every options type has `new()`: `XrootdOptions`, `DcapOptions`,
+    `HttpOptions`, `CoalesceOptions`, `ReadLimits` and `HttpPoolOptions`.
+  - An `HttpPool` no longer records whether its client has TLS: an
+    `https://` request with a client without it fails, with the same
+    `Unsupported` error, not retried, whichever constructor made the pool.
+  - Gone: `rhizoid_io::create`, `rhizoid_io::update`, `FileWriter::scope`
+    and the `*_with` methods; `ReadOptions::open`, `open_source`,
+    `open_url`, `open_async` and `open_local_async`;
+    `WriteOptions::create` and `to_sink`; `UpdateOptions::update`,
+    `update_in` and `update_xrootd`; `MergeOptions::merge` and
+    `CompactOptions::compact`; the `with` and `open` of `HttpSource`,
+    `XrootdSource`, `DcapSource`, `AsyncHttpSource` and
+    `AsyncXrootdSource`; `HttpSink::with` and `create`; `XrootdSink::with`,
+    `create` and `update`; `Coalesce::with_options` and
+    `AsyncFile::from_source`; `ObjectStoreSource::open`,
+    `AsyncObjectStoreSource::open` and `ObjectStoreSink::create`;
+    `HttpPool::with_limits`. `FileWriter::to_sink` is now
+    `FileWriter::create_in`.
 - An update dropped without `finish` or `abort`, or ended by a panic, is no
   longer undone in `Drop`: only `FileWriter::abort` undoes an update. The
   file still reads as it was; updated in place, it keeps what the update

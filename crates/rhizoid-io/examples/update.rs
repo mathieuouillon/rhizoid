@@ -8,8 +8,10 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::objects::Named;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, IfExists, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{
+    CompactOptions, File, FileWriter, IfExists, ReadOptions, Root, TreeOptions, UpdateOptions,
+    WriteOptions,
+};
 
 #[derive(Root)]
 struct Sample {
@@ -26,6 +28,21 @@ fn samples(hour: u16) -> Vec<Sample> {
         .collect()
 }
 
+/// The samples of an hour, and a note.
+fn add_hour(f: &FileWriter, hour: u16) -> rhizoid_io::Result<()> {
+    let extend = TreeOptions::new().if_exists(IfExists::Extend);
+    let mut t = f.tree::<Sample>("samples", extend)?;
+    t.extend(samples(hour))?;
+    // The name is the writer's until it is finished.
+    let taken = f.put("samples", &Named::new("samples", "a note"));
+    println!("meanwhile: {:?}", taken.err().map(|e| e.kind()));
+    t.finish()?;
+    f.put(
+        &format!("notes/hour{hour}"),
+        &Named::new("note", "taken at the end"),
+    )
+}
+
 fn main() -> rhizoid_io::Result<()> {
     let path = std::env::temp_dir().join("rhizoid-example-update.root");
     let f = FileWriter::create(&path, WriteOptions::new())?;
@@ -33,19 +50,17 @@ fn main() -> rhizoid_io::Result<()> {
     f.finish()?;
 
     for hour in 0..3 {
+        // Each update is finished if it all went well, and aborted if not:
+        // `?` alone would drop it, leaving what it appended past the end of
+        // the file until the next update.
         let f = FileWriter::update(&path, UpdateOptions::new())?;
-        let extend = TreeOptions::new().if_exists(IfExists::Extend);
-        let mut t = f.tree::<Sample>("samples", extend)?;
-        t.extend(samples(hour))?;
-        // The name is the writer's until it is finished.
-        let taken = f.put("samples", &Named::new("samples", "a note"));
-        println!("meanwhile: {:?}", taken.err().map(|e| e.kind()));
-        t.finish()?;
-        f.put(
-            &format!("notes/hour{hour}"),
-            &Named::new("note", "taken at the end"),
-        )?;
-        f.finish()?;
+        match add_hour(&f, hour) {
+            Ok(()) => f.finish()?,
+            Err(e) => {
+                f.abort()?;
+                return Err(e);
+            }
+        }
         let n = File::open(&path, ReadOptions::new())?
             .tree("samples")?
             .len();
@@ -69,7 +84,7 @@ fn main() -> rhizoid_io::Result<()> {
     f.remove("notes/hour1")?;
     f.finish()?;
     let compact = path.with_extension("compact.root");
-    let len = rhizoid_io::compact(&path, &compact, rhizoid_io::CompactOptions::new())?;
+    let len = rhizoid_io::compact(&path, &compact, CompactOptions::new())?;
     let before = std::fs::metadata(&path)?.len();
     let file = File::open(&compact, ReadOptions::new())?;
     println!("{before} bytes, {len} compacted");

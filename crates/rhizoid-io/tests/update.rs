@@ -8,7 +8,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Scalars;
-use rhizoid_io::io::{HttpOptions, HttpPool};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
@@ -416,9 +415,8 @@ fn dropped_writers_leave_an_update_undone() {
         assert!(!copy.exists());
         assert_eq!(std::fs::read(&path).expect("read"), original);
 
-        let f = // The lock is released each time.
-        FileWriter::update(&path, options)
-            .expect("open again");
+        // The lock is released each time.
+        let f = FileWriter::update(&path, options).expect("open again");
         f.put("n", &Named::new("n", "after")).expect("update");
         f.finish().expect("update");
         assert!(dump(&path).contains("NAMED n after"));
@@ -471,23 +469,15 @@ fn abort_gives_a_sink_its_size_back_and_a_drop_does_not() {
     let mut sink = MemorySink::new();
     sink.write_all_at(rhizoid_io::FileOffset::new(0), &original)
         .expect("write");
-    let w = FileWriter::update_in(
-        original.clone(),
-        Box::new(sink.clone()),
-        UpdateOptions::default(),
-    )
-    .expect("open");
+    let w = FileWriter::update_in(original.clone(), sink.clone(), UpdateOptions::default())
+        .expect("open");
     w.put("x", &Named::new("x", "appended")).expect("put");
     assert!(sink.len() > original.len(), "appended");
     w.abort().expect("abort");
     assert_eq!(sink.to_vec(), original, "undone");
 
-    let w = FileWriter::update_in(
-        original.clone(),
-        Box::new(sink.clone()),
-        UpdateOptions::default(),
-    )
-    .expect("open");
+    let w = FileWriter::update_in(original.clone(), sink.clone(), UpdateOptions::default())
+        .expect("open");
     w.put("x", &Named::new("x", "appended")).expect("put");
     drop(w);
     let bytes = sink.to_vec();
@@ -1321,15 +1311,14 @@ fn a_url_is_not_a_path_to_update() {
 #[cfg(feature = "http")]
 #[test]
 fn an_http_sink_does_not_update() {
-    use rhizoid_io::io::HttpSink;
+    use rhizoid_io::io::{HttpOptions, HttpPool, HttpPoolOptions, HttpSink};
     let original = std::fs::read(data("root_dirs.root")).expect("read");
     let sink = HttpSink::new(
         "http://127.0.0.1:9/never.root",
-        HttpPool::new().expect("sink"),
-        HttpOptions::default(),
+        HttpPool::new(HttpPoolOptions::new()).expect("sink"),
+        HttpOptions::new(),
     );
-    let e =
-        FileWriter::update_in(original, Box::new(sink), UpdateOptions::new()).expect_err("refused");
+    let e = FileWriter::update_in(original, sink, UpdateOptions::new()).expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     assert_eq!(
         e.to_string(),

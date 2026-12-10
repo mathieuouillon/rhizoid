@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use corpus::Part;
 use rhizoid_io::columnar::{Column, Jagged};
 use rhizoid_io::{
-    DynObject, ErrorKind, File, FileWriter, ReadOptions, UpdateOptions, Value, WriteOptions,
+    DynObject, ErrorKind, File, FileWriter, RNTupleOptions, ReadOptions, UpdateOptions, Value,
+    WriteOptions,
 };
 use support::leaves::column_leaves;
 
@@ -595,7 +596,7 @@ fn updates_keep_attribute_sets() {
     let e = f
         .rntuple::<(i32,)>(
             "nt",
-            rhizoid_io::ntuple::RNTupleOptions::new()
+            RNTupleOptions::new()
                 .column_names(["x"])
                 .if_exists(rhizoid_io::IfExists::Extend),
         )
@@ -1143,7 +1144,7 @@ fn attribute_sets_are_written_as_root_writes_them() {
     let dir = Scratch::new("write");
     let to = dir.0.join("written.root");
     let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
-    let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["x"]);
+    let options = RNTupleOptions::new().column_names(["x"]);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     w.attribute_set::<Run>("runs").expect("write");
     for (run, tag) in [(1, "first"), (2, "second")] {
@@ -1196,9 +1197,7 @@ fn attribute_sets_take_any_ranges() {
     let to = dir.0.join("ranges.root");
     let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
     // Clusters of the sets of a few entries each.
-    let options = rhizoid_io::ntuple::RNTupleOptions::new()
-        .column_names(["x"])
-        .cluster_bytes(64);
+    let options = RNTupleOptions::new().column_names(["x"]).cluster_bytes(64);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     w.attribute_set::<Calib>("calib").expect("write");
     w.attribute_set::<Run>("runs").expect("write");
@@ -1261,7 +1260,7 @@ fn attribute_sets_refuse_what_root_refuses() {
     let to = dir.0.join("refused.root");
     let message = |e: rhizoid_io::Error| (e.kind(), e.to_string());
     let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
-    let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["x"]);
+    let options = RNTupleOptions::new().column_names(["x"]);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     let made = |w: &mut rhizoid_io::ntuple::RNTupleWriter<'_, (i32,)>, name: &str| {
         message(w.attribute_set::<Run>(name).expect_err(name))
@@ -1369,11 +1368,15 @@ fn attribute_sets_are_not_made_when_extending() {
     let to = dir.0.join("extended.root");
     let message = |e: rhizoid_io::Error| (e.kind(), e.to_string());
     let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
-    f.put_rntuple("other", [("y", Column::from(vec![0_i32]))])
-        .expect("write");
+    f.put_rntuple(
+        "other",
+        [("y", Column::from(vec![0_i32]))],
+        RNTupleOptions::new(),
+    )
+    .expect("write");
     f.finish().expect("write");
     let f = FileWriter::update(&to, UpdateOptions::new()).expect("open");
-    let options = rhizoid_io::ntuple::RNTupleOptions::new()
+    let options = RNTupleOptions::new()
         .column_names(["y"])
         .if_exists(rhizoid_io::IfExists::Extend);
     let mut w = f.rntuple::<(i32,)>("other", options).expect("write");
@@ -1419,7 +1422,7 @@ struct Many {
 /// gives `value` to all its entries.
 fn with_set<A: rhizoid_io::Row>(path: &Path, n: i32, value: &A) {
     let f = FileWriter::create(path, WriteOptions::new()).expect("write");
-    let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["x"]);
+    let options = RNTupleOptions::new().column_names(["x"]);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     w.attribute_set::<A>("s").expect("write");
     w.extend((0..n).map(|x| (x,))).expect("write");

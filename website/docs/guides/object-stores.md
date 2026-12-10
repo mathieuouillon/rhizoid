@@ -30,7 +30,7 @@ let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 
 let source = ObjectStoreSource::new(&rt, store, "uproot_trees.root")?;
 // Coalesced and cached, as remote files are best read.
-let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::default()));
+let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
 let file = File::from_source(source, ReadOptions::new())?;
 assert_eq!(file.tree("events")?.len(), 1001);
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -116,7 +116,7 @@ makes its client.
 
 ## Writing
 
-An `ObjectStoreSink`, given to `FileWriter::to_sink`, starts a new file in a store.
+An `ObjectStoreSink`, given to `FileWriter::create_in`, starts a new file in a store.
 What is written is kept in memory and uploaded as one object by `finish`: a store has
 no write at a position, and a ROOT file's header is written last. The object appears
 whole, or not at all: a file dropped, aborted, or with a writer dropped before its
@@ -132,7 +132,7 @@ use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 let rt = Runtime::start()?;
 let store = Arc::new(InMemory::new());
 let sink = ObjectStoreSink::new(&rt, store.clone(), "runs/out.root");
-let file = FileWriter::to_sink(Box::new(sink), "out.root", WriteOptions::new())?;
+let file = FileWriter::create_in(sink, "out.root", WriteOptions::new())?;
 file.put("note", &Named::new("note", "written to a store"))?;
 file.finish()?;
 
@@ -161,7 +161,7 @@ use rhizoid_io::{File, ReadOptions};
 # let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data");
 let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 let source = AsyncObjectStoreSource::new(store, "uproot_trees.root").await?;
-let source = Coalesce::new(source, CoalesceOptions::default());
+let source = Coalesce::new(source, CoalesceOptions::new());
 let file = File::open_async(source, ReadOptions::new()).await?;
 # Ok(())
 # }
@@ -180,7 +180,7 @@ I/O does: from async code, write and finish the file in `spawn_blocking`.
 let store = Arc::new(InMemory::new());
 tokio::task::spawn_blocking(move || {
     let sink = ObjectStoreSink::new(&rt, store, "runs/out.root");
-    let file = FileWriter::to_sink(Box::new(sink), "out.root", WriteOptions::new())?;
+    let file = FileWriter::create_in(sink, "out.root", WriteOptions::new())?;
     file.put("note", &Named::new("note", "from a task"))?;
     file.finish()
 })

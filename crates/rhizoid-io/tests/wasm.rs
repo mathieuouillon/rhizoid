@@ -233,6 +233,8 @@ mod wasm {
         reason = "built without the server's address, the test fails, saying so"
     )]
     async fn fetch_reads_as_natively() {
+        use rhizoid_io::io::{AsyncHttpSource, Coalesce, CoalesceOptions, HttpOptions};
+
         let server = option_env!("RHIZOID_WASM_HTTP").expect(
             "built without RHIZOID_WASM_HTTP: start `node tools/range-server.mjs \
              crates/rhizoid-io/tests/data 8787` and build with \
@@ -240,17 +242,17 @@ mod wasm {
         );
         let (name, _) = FIXTURES[0];
         let source = Coalesce::new(
-            rhizoid_io::io::AsyncHttpSource::new(
+            AsyncHttpSource::new(
                 format!("{server}/{name}"),
-                rhizoid_io::io::AsyncHttpSource::client_builder()
+                AsyncHttpSource::client_builder()
                     .expect("client")
                     .build()
                     .expect("client"),
-                HttpOptions::default(),
+                HttpOptions::new(),
             )
             .await
             .expect("open over fetch"),
-            CoalesceOptions::default(),
+            CoalesceOptions::new(),
         );
         let file = File::open_local_async(source, ReadOptions::new())
             .await

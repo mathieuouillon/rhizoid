@@ -115,8 +115,8 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 ### `objects.rs`, `round_trip.rs`
 
 Histograms and other objects written and read back; objects read and rewritten keep what
-the models do not show; reproducible files are identical byte for byte; a closure's error
-comes back and the file is still closed; unclosed and truncated files are recovered, or
+the models do not show; reproducible files are identical byte for byte; an aborted file
+is left not closed, and recovered as one (`an_aborted_file_is_left_not_closed`); unclosed and truncated files are recovered, or
 refused when strict; garbage is not a ROOT file.
 
 ### `tree_write.rs`

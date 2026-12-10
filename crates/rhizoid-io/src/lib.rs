@@ -254,14 +254,14 @@ pub use crate::element::{__private, Element, Root, Row, TupleRow};
 pub use crate::file::{
     CheckReport, Directory, File, KeyInfo, ReadLimits, ReadOptions, Strictness, Walk, split_target,
 };
-pub use crate::ntuple::RNTuple;
+pub use crate::ntuple::{RNTuple, RNTupleOptions};
 pub use crate::other_files::OtherFiles;
 pub use crate::read::chain::{Chain, RNTupleChain};
 pub use crate::references::References;
 pub use crate::streamer::refs::{ObjectIndex, ObjectRef};
 pub use crate::streamer::value::{DynObject, Value};
 pub use crate::streamer::{FromDyn, RootClass, ToDyn};
-pub use crate::tree::Tree;
+pub use crate::tree::{Tree, TreeOptions};
 pub use crate::write::{
     ColumnWriter, CompactOptions, DirWriter, FileWriter, IfExists, MergeOptions, Repeated,
     UpdateOptions, WriteOptions, compact, merge,

@@ -2764,7 +2764,7 @@ mod tests {
         let limit = 1 << 20;
         let file = File::open(
             path,
-            ReadOptions::default().limits(crate::ReadLimits::default().max_object_bytes(limit)),
+            ReadOptions::default().limits(crate::ReadLimits::new().max_object_bytes(limit)),
         )
         .expect("open");
         let anchor = file.root().read_raw("nt").expect("anchor");

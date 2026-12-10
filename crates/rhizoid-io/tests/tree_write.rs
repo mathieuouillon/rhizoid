@@ -938,8 +938,8 @@ fn the_byte_budget_counts_values_and_starts() {
 #[test]
 fn finish_writes_the_tree_at_once() {
     let sink = support::accounting::Shared::default();
-    let f = FileWriter::to_sink(Box::new(sink.clone()), "finish.root", WriteOptions::new())
-        .expect("create");
+    let f =
+        FileWriter::create_in(sink.clone(), "finish.root", WriteOptions::new()).expect("create");
     let mut t = f.tree::<Every>("t", TreeOptions::new()).expect("tree");
     assert_eq!(t.len(), 0);
     t.extend(rows()).expect("fill");

@@ -28,8 +28,7 @@ use crate::tree::write::{Target, TreeOptions, TreeState};
 ///
 /// ```
 /// use rhizoid_io::columnar::{Batch, Column, FieldType};
-/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
-/// use rhizoid_io::tree::TreeOptions;
+/// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-columns-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("t.root");

@@ -4,7 +4,7 @@ sidebar_position: 7
 
 # The crash harness
 
-`update` promises the old file or the new one. `tests/crash.rs` checks it at every point
+`FileWriter::update` promises the old file or the new one. `tests/crash.rs` checks it at every point
 where a machine can die.
 
 ## Method

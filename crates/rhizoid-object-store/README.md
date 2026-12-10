@@ -23,7 +23,7 @@ let rt = Runtime::start()?;
 let store = LocalFileSystem::new_with_prefix("/data")?;
 let source = ObjectStoreSource::new(&rt, Arc::new(store), "events.root")?;
 // Coalesced ranges, and a cache of the head and metadata.
-let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::default()));
+let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
 let file = File::from_source(source, ReadOptions::new())?;
 for key in file.keys() {
     println!("{} ({})", key.name(), key.class_name());

@@ -254,8 +254,7 @@ and read back whole:
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::objects::Object;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -305,8 +304,7 @@ objects is a collection of records:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -365,8 +363,7 @@ alternatives, in order, and each holds one value, of any type a field may have.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, Value, WriteOptions};
-use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, Value, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]

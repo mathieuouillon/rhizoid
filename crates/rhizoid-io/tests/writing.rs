@@ -143,10 +143,11 @@ fn trees_and_rntuples_are_written_of_columns() {
         ]
     };
     let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
-    f.put_tree("t", columns()).expect("write");
+    f.put_tree("t", columns(), TreeOptions::new())
+        .expect("write");
     f.mkdir("d")
         .expect("write")
-        .put_rntuple("nt", columns())
+        .put_rntuple("nt", columns(), RNTupleOptions::new())
         .expect("write");
     f.finish().expect("write");
     let file = File::open(&path, ReadOptions::new()).expect("open");
@@ -177,9 +178,15 @@ fn trees_and_rntuples_are_written_of_columns() {
         ("a", Column::from(vec![1])),
         ("b", Column::from(vec![1, 2])),
     ];
-    assert_eq!(kind(f.put_tree("t", uneven)), ErrorKind::InvalidInput);
+    assert_eq!(
+        kind(f.put_tree("t", uneven, TreeOptions::new())),
+        ErrorKind::InvalidInput
+    );
     let values = [("v", Column::Objects(vec![Value::Null]))];
-    assert_eq!(kind(f.put_rntuple("t", values)), ErrorKind::Unsupported);
+    assert_eq!(
+        kind(f.put_rntuple("t", values, RNTupleOptions::new())),
+        ErrorKind::Unsupported
+    );
     f.finish().expect("write");
     if let Some(out) = root(
         &path,
@@ -238,8 +245,12 @@ fn paths_make_their_directories() {
     let mut t = f.tree::<Event>("a/t", TreeOptions::new()).expect("write");
     t.fill(event(1)).expect("write");
     t.finish().expect("write");
-    f.put_rntuple("a/b/nt", [("x", Column::from(vec![1]))])
-        .expect("write");
+    f.put_rntuple(
+        "a/b/nt",
+        [("x", Column::from(vec![1]))],
+        RNTupleOptions::new(),
+    )
+    .expect("write");
     for bad in ["a/", "/", "", "a//", "x;1", "top/n"] {
         assert!(f.put(bad, &Named::new("n", "")).is_err(), "{bad}");
     }
@@ -285,7 +296,7 @@ fn what_is_there_is_not_extended_unless_asked() {
         ErrorKind::AlreadyExists
     );
     assert_eq!(
-        kind(f.put_tree("t", [("x", vec![1].into())])),
+        kind(f.put_tree("t", [("x", vec![1].into())], TreeOptions::new())),
         ErrorKind::AlreadyExists
     );
     // Something else of that name.
@@ -457,9 +468,8 @@ fn branches_are_compressed_in_their_own_way() {
     let dir = Dir::new("compression");
     let write = |name: &str, options: TreeOptions, nt: RNTupleOptions| {
         let path = dir.path(name);
-        let file = WriteOptions::new().compression(Compression::NONE);
-        let file = FileWriter::create(&path, file).expect("create");
-        let f = file;
+        let f = FileWriter::create(&path, WriteOptions::new().compression(Compression::NONE))
+            .expect("create");
         let mut t = f
             .tree::<(f64, Vec<i32>)>("t", options.column_names(["x", "v"]))
             .expect("write");

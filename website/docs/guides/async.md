@@ -14,9 +14,9 @@ use rhizoid_io::io::{AsyncHttpSource, Coalesce, CoalesceOptions, HttpOptions};
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let client = AsyncHttpSource::client_builder()?.build()?;
 let url = "https://example.org/events.root";
-let source = AsyncHttpSource::new(url, client, HttpOptions::default()).await?;
+let source = AsyncHttpSource::new(url, client, HttpOptions::new()).await?;
 // Nearby ranges in one request, as remote files are best read.
-let source = Coalesce::new(source, CoalesceOptions::default());
+let source = Coalesce::new(source, CoalesceOptions::new());
 let file = File::open_async(source, ReadOptions::new()).await?;
 
 let tree = file.tree("Events").await?;
@@ -40,7 +40,7 @@ use rhizoid_io::objects::Named;
 use rhizoid_io::{FileWriter, WriteOptions};
 
 let sink = MemorySink::new();
-let file = FileWriter::to_sink(Box::new(sink.clone()), "run.root", WriteOptions::new())?;
+let file = FileWriter::create_in(sink.clone(), "run.root", WriteOptions::new())?;
 file.put("note", &Named::new("note", "from a task"))?;
 file.finish()?;
 let bytes = sink.take();    // the whole file: upload it with `.await`

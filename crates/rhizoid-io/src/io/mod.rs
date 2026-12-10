@@ -67,7 +67,7 @@ pub use coalesce::{Coalesce, CoalesceOptions};
 #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
 pub use dcap::{DcapOptions, DcapSource};
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
-pub use http::{HttpPool, HttpSource};
+pub use http::{HttpPool, HttpPoolOptions, HttpSource};
 #[cfg(all(feature = "http", feature = "async"))]
 pub use http_async::AsyncHttpSource;
 #[cfg(feature = "http")]

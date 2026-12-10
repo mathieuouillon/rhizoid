@@ -19,7 +19,7 @@ use crate::tree::write::Target;
 use crate::tree::{TreeOptions, TreeWriter};
 
 /// A file being written: a new one ([`create`](Self::create),
-/// [`to_sink`](Self::to_sink)) or an existing one being added to
+/// [`create_in`](Self::create_in)) or an existing one being added to
 /// ([`update`](Self::update), [`update_in`](Self::update_in),
 /// [`update_xrootd`](Self::update_xrootd)).
 ///
@@ -42,9 +42,8 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// `copy_on_write` update removes it. Only `abort` undoes an update.
 ///
 /// ```
-/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_io::tree::TreeOptions;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-writer-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("out.root");
@@ -212,10 +211,10 @@ impl<'f> DirWriter<'f> {
     /// # std::fs::create_dir_all(&dir)?;
     /// # std::env::set_current_dir(&dir)?;
     /// # let f = FileWriter::create("all.root", WriteOptions::new())?;
-    /// # f.put_tree("data/Events", [("x", vec![0.5_f32, 1.5].into())])?;
-    /// # f.put_tree("Runs", [("run", vec![1].into())])?;
+    /// # f.put_tree("data/Events", [("x", vec![0.5_f32, 1.5].into())], TreeOptions::new())?;
+    /// # f.put_tree("Runs", [("run", vec![1].into())], TreeOptions::new())?;
     /// # f.finish()?;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
     ///
     /// let all = File::open("all.root", ReadOptions::new())?;
     /// let f = FileWriter::create("events.root", WriteOptions::new())?;
@@ -331,17 +330,18 @@ impl<'f> DirWriter<'f> {
     }
 
     /// Writes a whole tree of these columns, a branch for each, named and
-    /// typed as they are.
+    /// typed as they are, with `options` (its compression, basket size,
+    /// what to do if the name is taken), as [`tree_columns`](Self::tree_columns).
     ///
     /// ```
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-put-tree-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
     ///
     /// let (x, pt) = (vec![0.5_f32, 1.5], vec![vec![41.5_f64], vec![]]);
     /// let f = FileWriter::create(&path, WriteOptions::new())?;
-    /// f.put_tree("Events", [("x", x.into()), ("pt", pt.into())])?;
+    /// f.put_tree("Events", [("x", x.into()), ("pt", pt.into())], TreeOptions::new())?;
     /// f.finish()?;
     /// # let tree = File::open(&path, ReadOptions::new())?.tree("Events")?;
     /// # assert_eq!((tree.len(), tree.column::<f32>("x")?.read(..)?), (2, vec![0.5, 1.5]));
@@ -360,9 +360,10 @@ impl<'f> DirWriter<'f> {
         &self,
         name: &str,
         columns: impl IntoIterator<Item = (S, Column)>,
+        options: TreeOptions,
     ) -> Result<()> {
         let batch = Batch::from_columns(columns)?;
-        let mut writer = self.tree_columns(name, &types_of(&batch)?, TreeOptions::new())?;
+        let mut writer = self.tree_columns(name, &types_of(&batch)?, options)?;
         // A call that fails leaves nothing behind: the name is free again.
         if let Err(e) = writer.write(&batch) {
             writer.discard();
@@ -371,8 +372,8 @@ impl<'f> DirWriter<'f> {
         writer.finish()
     }
 
-    /// Writes a whole `RNTuple` of these columns, a field for each; see
-    /// [`put_tree`](Self::put_tree).
+    /// Writes a whole `RNTuple` of these columns, a field for each, with
+    /// `options`; see [`put_tree`](Self::put_tree).
     ///
     /// # Errors
     ///
@@ -381,9 +382,10 @@ impl<'f> DirWriter<'f> {
         &self,
         name: &str,
         columns: impl IntoIterator<Item = (S, Column)>,
+        options: RNTupleOptions,
     ) -> Result<()> {
         let batch = Batch::from_columns(columns)?;
-        let mut writer = self.rntuple_columns(name, &types_of(&batch)?, RNTupleOptions::new())?;
+        let mut writer = self.rntuple_columns(name, &types_of(&batch)?, options)?;
         // A call that fails leaves nothing behind: the name is free again.
         if let Err(e) = writer.write(&batch) {
             writer.discard();
@@ -456,12 +458,12 @@ impl FileWriter {
     /// # Errors
     ///
     /// I/O errors of the sink.
-    pub fn to_sink(
-        sink: Box<dyn WriteAt>,
+    pub fn create_in(
+        sink: impl WriteAt + 'static,
         name: impl Into<String>,
         options: WriteOptions,
     ) -> Result<Self> {
-        WritableFile::to_sink(sink, name, options).map(Self::from_file)
+        WritableFile::to_sink(Box::new(sink), name, options).map(Self::from_file)
     }
 
     /// Opens an existing file to add to it, with `options`
@@ -523,10 +525,10 @@ impl FileWriter {
     /// the update wrote.
     pub fn update_in(
         source: impl rhizoid_source::ReadAt + 'static,
-        sink: Box<dyn WriteAt>,
+        sink: impl WriteAt + 'static,
         options: UpdateOptions,
     ) -> Result<Self> {
-        WritableFile::update_in(source, sink, options).map(Self::from_file)
+        WritableFile::update_in(source, Box::new(sink), options).map(Self::from_file)
     }
 
     /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
@@ -541,7 +543,7 @@ impl FileWriter {
     /// use rhizoid_io::{FileWriter, UpdateOptions};
     ///
     /// let url = "root://storage.example.org//store/user/run.root";
-    /// let file = FileWriter::update_xrootd(url, XrootdOptions::default(), UpdateOptions::new())?;
+    /// let file = FileWriter::update_xrootd(url, XrootdOptions::new(), UpdateOptions::new())?;
     /// file.put("note", &Named::new("note", "added over XRootD"))?;
     /// file.finish()?; // committed here
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -672,8 +674,9 @@ impl FileWriter {
         &self,
         name: &str,
         columns: impl IntoIterator<Item = (S, Column)>,
+        options: TreeOptions,
     ) -> Result<()> {
-        self.root().put_tree(name, columns)
+        self.root().put_tree(name, columns, options)
     }
 
     /// Writes a whole `RNTuple` of these columns into the root directory;
@@ -686,8 +689,9 @@ impl FileWriter {
         &self,
         name: &str,
         columns: impl IntoIterator<Item = (S, Column)>,
+        options: RNTupleOptions,
     ) -> Result<()> {
-        self.root().put_rntuple(name, columns)
+        self.root().put_rntuple(name, columns, options)
     }
 
     /// Starts an `RNTuple` of columns named and typed here, in the root

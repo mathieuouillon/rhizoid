@@ -158,7 +158,7 @@ fn update(data: &[u8]) {
     }
     let options = UpdateOptions::default().reproducible(true);
     let written =
-        FileWriter::update_in(data.to_vec(), Box::new(sink.clone()), options).and_then(|f| {
+        FileWriter::update_in(data.to_vec(), sink.clone(), options).and_then(|f| {
             f.put("a new one", &Named::new("new", ""))?;
             f.finish()
         });

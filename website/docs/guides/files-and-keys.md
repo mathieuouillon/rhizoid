@@ -175,8 +175,7 @@ or `RNTuple` whose writer was dropped before `finish` is not in the file:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 #[derive(rhizoid_io::Root)]
 struct Event { run: i32 }

@@ -44,9 +44,7 @@ Typed rows write and read trees and `RNTuple`s; columns read typed or
 untyped, over any entry selection.
 
 ```rust
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, TreeOptions, WriteOptions};
 # let dir = std::env::temp_dir().join(format!("rhizoid-readme-rows-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("events.root");

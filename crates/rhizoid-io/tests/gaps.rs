@@ -700,8 +700,7 @@ fn writers_that_failed_do_not_finish() {
                 bytes: std::sync::Arc::default(),
                 left: std::sync::Arc::new(at.into()),
             };
-            let Ok(f) = FileWriter::to_sink(Box::new(sink.clone()), "f.root", WriteOptions::new())
-            else {
+            let Ok(f) = FileWriter::create_in(sink.clone(), "f.root", WriteOptions::new()) else {
                 continue;
             };
             let rows = (0..6).map(|x| Two { x, y: f64::from(x) });
@@ -761,16 +760,17 @@ fn failed_puts_leave_their_name_free() {
         bytes: std::sync::Arc::default(),
         left: std::sync::Arc::new(i32::MAX.into()),
     };
-    let f =
-        FileWriter::to_sink(Box::new(sink.clone()), "f.root", WriteOptions::new()).expect("create");
+    let f = FileWriter::create_in(sink.clone(), "f.root", WriteOptions::new()).expect("create");
     // The next write fails: the first cluster's, written by `write` as soon
     // as the entries reach the default 30 MB of a cluster.
     sink.left.store(0, Ordering::Relaxed);
     let x: Vec<i32> = (0..7_500_000).collect();
-    let e = f.put_tree("t", [("x", x.into())]).expect_err("no room");
+    let e = f
+        .put_tree("t", [("x", x.into())], TreeOptions::new())
+        .expect_err("no room");
     assert_eq!(e.kind(), ErrorKind::Io, "{e}");
     assert_eq!(e.to_string(), "full (in key `t`)");
-    f.put_tree("t", [("x", vec![1_i32, 2].into())])
+    f.put_tree("t", [("x", vec![1_i32, 2].into())], TreeOptions::new())
         .expect("the name is free");
     f.finish().expect("finish");
     let bytes = sink.bytes.lock().expect("bytes").clone();

@@ -72,8 +72,8 @@ fuzz_target!(|input: Input| {
             .page_bytes(usize::from(input.page_bytes) + 16)
     };
     let sink = Shared::default();
-    let file = FileWriter::to_sink(
-        Box::new(sink.clone()),
+    let file = FileWriter::create_in(
+        sink.clone(),
         "fuzz.root",
         WriteOptions::default().reproducible(true),
     )

@@ -132,11 +132,11 @@ impl MergeOptions {
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-merge-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # std::env::set_current_dir(&dir)?;
-/// use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, TreeOptions, WriteOptions};
 ///
 /// for run in 1..=3 {
 ///     let f = FileWriter::create(format!("run{run}.root"), WriteOptions::new())?;
-///     f.put_tree("Events", [("run", vec![run; 10].into())])?;
+///     f.put_tree("Events", [("run", vec![run; 10].into())], TreeOptions::new())?;
 ///     f.finish()?;
 /// }
 /// rhizoid_io::merge(["run1.root", "run2.root", "run3.root"], "all.root", MergeOptions::new())?;
@@ -1955,8 +1955,12 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("rhizoid-range-start-{}.root", std::process::id()));
         let f = crate::FileWriter::create(&path, WriteOptions::new()).expect("write");
-        f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_i64]))])
-            .expect("write");
+        f.put_rntuple(
+            "nt",
+            [("_rangeStart", Column::from(vec![1_i64]))],
+            RNTupleOptions::new(),
+        )
+        .expect("write");
         f.finish().expect("write");
         let e = range_start(&header_of(&path)).expect_err("signed");
         assert_eq!(
@@ -1968,8 +1972,12 @@ mod tests {
             )
         );
         let f = crate::FileWriter::create(&path, WriteOptions::new()).expect("write");
-        f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_u64]))])
-            .expect("write");
+        f.put_rntuple(
+            "nt",
+            [("_rangeStart", Column::from(vec![1_u64]))],
+            RNTupleOptions::new(),
+        )
+        .expect("write");
         f.finish().expect("write");
         assert_eq!(
             range_start(&header_of(&path)).expect("u64"),

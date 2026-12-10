@@ -9,8 +9,7 @@
 use std::time::Instant;
 
 use rayon::iter::ParallelIterator;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Result, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, Result, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event {

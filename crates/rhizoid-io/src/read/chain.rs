@@ -50,9 +50,7 @@ impl Part for RNTuple {
 /// in parallel keeps all of its files open.
 ///
 /// ```
-/// use rhizoid_io::{FileWriter, Root, WriteOptions};
-/// use rhizoid_io::Chain;
-/// use rhizoid_io::tree::TreeOptions;
+/// use rhizoid_io::{Chain, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-chain-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 ///
@@ -69,7 +67,7 @@ impl Part for RNTuple {
 ///     f.finish()?;
 /// }
 ///
-/// let chain = Chain::glob(dir.join("run*.root"), "Events")?;
+/// let chain = Chain::glob(dir.join("run*.root"), "Events", ReadOptions::new())?;
 /// for event in chain.rows::<Event>()? {
 ///     assert!(event?.run > 0);
 /// }
@@ -169,14 +167,18 @@ impl<H: Part> ChainOf<H> {
     }
 
     /// The tree or `RNTuple` at `name` in each of the local files at
-    /// `paths`.
+    /// `paths`, each opened with `options`.
     ///
     /// # Errors
     ///
     /// Those of opening the first file, and as [`new`](Self::new). The
     /// others are opened when they are reached; the error of one that
     /// fails names it.
-    pub fn open<P: Into<PathBuf>>(paths: impl IntoIterator<Item = P>, name: &str) -> Result<Self> {
+    pub fn open<P: Into<PathBuf>>(
+        paths: impl IntoIterator<Item = P>,
+        name: &str,
+        options: ReadOptions,
+    ) -> Result<Self> {
         let paths: Vec<PathBuf> = paths.into_iter().map(Into::into).collect();
         let labels = paths.iter().map(|p| p.display().to_string()).collect();
         let name = name.to_owned();
@@ -186,7 +188,7 @@ impl<H: Part> ChainOf<H> {
                 let path = paths
                     .get(i)
                     .ok_or_else(|| Error::malformed("a part past the last"))?;
-                H::open_in(&File::open(path, ReadOptions::new())?, &name)
+                H::open_in(&File::open(path, options.clone())?, &name)
             }),
         )
     }
@@ -199,7 +201,7 @@ impl<H: Part> ChainOf<H> {
     ///
     /// `NotFound` if no file matches; `Io` for a directory that cannot be
     /// listed; as [`open`](Self::open).
-    pub fn glob(pattern: impl AsRef<Path>, name: &str) -> Result<Self> {
+    pub fn glob(pattern: impl AsRef<Path>, name: &str, options: ReadOptions) -> Result<Self> {
         let pattern = pattern.as_ref();
         let paths = matching(pattern)?;
         if paths.is_empty() {
@@ -208,7 +210,7 @@ impl<H: Part> ChainOf<H> {
                 pattern.display()
             )));
         }
-        Self::open(paths, name)
+        Self::open(paths, name, options)
     }
 
     /// How many trees or `RNTuple`s there are.

@@ -101,7 +101,7 @@ Not with this crate: [histograms are data here](../guides/histograms.md). The
 
 ### How do I read a `TChain`?
 
-With a [chain](../guides/reading-trees.md#chains): `Chain::glob("run*.root", "Events")`.
+With a [chain](../guides/reading-trees.md#chains): `Chain::glob("run*.root", "Events", ReadOptions::new())`.
 
 ### How do I read many entries that are far apart?
 
@@ -110,15 +110,15 @@ without any of them are skipped.
 
 ### Is the file locked while I read it?
 
-Reading takes no lock. A writer that uses `update` can commit while you read: you keep
+Reading takes no lock. A program that updates the file with `FileWriter::update` can commit while you read: you keep
 seeing the file as it was when you opened it, because nothing it refers to is written over
 by that update. A *later* update may reuse space that the first one freed, so reopen a file
 you watch.
 
 ### Can two threads write to one file?
 
-Writers can be used from several places in one closure, since they take turns on a lock
-inside. Two processes cannot: the second `update` fails.
+Writers of one `FileWriter` can be used from several threads, since they take turns on a
+lock inside. Two processes cannot: the second `FileWriter::update` fails.
 
 ### How much memory does reading use?
 

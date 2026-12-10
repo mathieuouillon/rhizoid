@@ -90,9 +90,8 @@ pub enum FieldType {
 ///
 /// ```
 /// use std::sync::atomic::AtomicU32;
-/// use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, WriteOptions};
 /// use rhizoid_io::columnar::{Bitset, Owned};
-/// use rhizoid_io::ntuple::RNTupleOptions;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-bitset-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("hits.root");

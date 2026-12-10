@@ -16,8 +16,7 @@ The same [rows](typed-rows.md) as for trees:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, WriteOptions};
 
 #[derive(Root)]
 struct Event {
@@ -186,8 +185,7 @@ or be empty. The set is written with its `RNTuple`, by `finish`, as ROOT 6.42's
 API a prototype that may change; only ROOT 6.42 and later read the sets.
 
 ```rust
-use rhizoid_io::{FileWriter, WriteOptions};
-use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::{FileWriter, RNTupleOptions, WriteOptions};
 
 #[derive(rhizoid_io::Root)]
 struct Run {

@@ -62,6 +62,41 @@ assert!(File::open("f.root", ReadOptions::new())?.get_dyn("b").is_err());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## When something fails
+
+`?` inside an update returns early and drops the `FileWriter` without `abort`: the
+file still reads as it was, but what the update appended stays past its end until the
+next update. Put the body of the update in a function of its own, then `finish` on `Ok`
+and `abort` on `Err`:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::objects::Named;
+use rhizoid_io::{FileWriter, UpdateOptions, WriteOptions};
+
+# let f = FileWriter::create("f.root", WriteOptions::new())?;
+# f.finish()?;
+fn add(file: &FileWriter) -> rhizoid_io::Result<()> {
+    file.put("b", &Named::new("b", "added"))?;
+    file.mkdir("more")?.put("c", &Named::new("c", "deeper"))?;
+    Ok(())
+}
+
+let file = FileWriter::update("f.root", UpdateOptions::new())?;
+match add(&file) {
+    Ok(()) => file.finish()?,
+    Err(e) => {
+        file.abort()?;      // the file is as it was, appended bytes included
+        return Err(e.into());
+    }
+}
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Extending a tree
 
 A tree is not written where there is one of its name already (`AlreadyExists`),
@@ -73,8 +108,7 @@ and new entries together.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::IfExists;
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{IfExists, TreeOptions};
 use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 #[derive(Root)]
@@ -128,8 +162,7 @@ of that name are `AlreadyExists`, and `remove` is `InvalidInput`:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{ErrorKind, FileWriter, Root, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{ErrorKind, FileWriter, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event { run: i32 }
@@ -160,12 +193,11 @@ computed from them, say. The others are neither read nor copied.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{FileWriter, IfExists, ReadOptions, UpdateOptions, WriteOptions};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{FileWriter, IfExists, ReadOptions, TreeOptions, UpdateOptions, WriteOptions};
 use rhizoid_io::File;
 
 let f = FileWriter::create("f.root", WriteOptions::new())?;
-f.put_tree("t", [("x", vec![0.5_f32, 1.5].into())])?;
+f.put_tree("t", [("x", vec![0.5_f32, 1.5].into())], TreeOptions::new())?;
 f.finish()?;
 
 let x = File::open("f.root", ReadOptions::new())?.tree("t")?.column::<f32>("x")?.read(..)?;
@@ -190,7 +222,7 @@ have its version: [a tree has one](user-classes.md#one-layout-a-version).
 
 ## Two programs at once
 
-The file is locked while it is updated. A second `update` fails at once with an
+The file is locked while it is updated. A second `FileWriter::update` fails at once with an
 `Io` error rather than waiting or corrupting. Programs that only read are not
 blocked on Unix, where the lock is advisory: they see the file as it was. On
 Windows the lock keeps every other program out until the update is done.
@@ -274,7 +306,7 @@ open. A file on an HTTP server cannot be updated: HTTP has no standard way to
 write part of a file, and a server that does not know `Content-Range` on a `PUT`
 takes the bytes for the whole file (XRootD 6.2.1's HTTP server does), so the
 file would be lost. Update it over `root://` if the server speaks it, or copy it
-here, update it, and send it back. A URL given to `update` is refused with that
+here, update it, and send it back. A URL given to `FileWriter::update` is refused with that
 advice.
 
 ## Removing

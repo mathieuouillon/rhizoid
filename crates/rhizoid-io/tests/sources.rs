@@ -14,8 +14,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rhizoid_io::io::{
-    Coalesce, CoalesceOptions, Counted, FileOffset, HttpOptions, HttpPool, HttpSource, ReadAt,
-    ReadCache,
+    Coalesce, CoalesceOptions, Counted, FileOffset, HttpOptions, HttpPool, HttpPoolOptions,
+    HttpSource, ReadAt, ReadCache,
 };
 use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use support::server::Server;
@@ -81,7 +81,7 @@ fn open(source: impl ReadAt + 'static) -> File {
 }
 
 fn fast() -> HttpOptions {
-    HttpOptions::default().backoff(Duration::from_millis(1))
+    HttpOptions::new().backoff(Duration::from_millis(1))
 }
 
 fn server() -> Server {
@@ -96,7 +96,7 @@ fn server() -> Server {
 #[test]
 fn every_source_reads_like_a_local_file() {
     let server = server();
-    let pool = HttpPool::new().expect("pool");
+    let pool = HttpPool::new(HttpPoolOptions::new()).expect("pool");
     let mut refused = 0;
     for name in FIXTURES {
         let local = fingerprint(
@@ -114,13 +114,13 @@ fn every_source_reads_like_a_local_file() {
         };
         check(
             "Coalesce<Vec<u8>>",
-            open(Coalesce::new(bytes.clone(), CoalesceOptions::default())),
+            open(Coalesce::new(bytes.clone(), CoalesceOptions::new())),
         );
         check(
             "ReadCache<Coalesce<std::fs::File>>",
             open(ReadCache::new(Coalesce::new(
                 std::fs::File::open(data(name)).expect("file"),
-                CoalesceOptions::default(),
+                CoalesceOptions::new(),
             ))),
         );
         check(
@@ -130,9 +130,13 @@ fn every_source_reads_like_a_local_file() {
         check(
             "ReadCache<Coalesce<HttpSource>>",
             open(ReadCache::new(Coalesce::new(
-                HttpSource::new(&url, HttpPool::new().expect("http"), HttpOptions::default())
-                    .expect("http"),
-                CoalesceOptions::default(),
+                HttpSource::new(
+                    &url,
+                    HttpPool::new(HttpPoolOptions::new()).expect("http"),
+                    HttpOptions::new(),
+                )
+                .expect("http"),
+                CoalesceOptions::new(),
             ))),
         );
 
@@ -141,7 +145,7 @@ fn every_source_reads_like_a_local_file() {
             "HttpSource, single ranges only",
             open(Coalesce::new(
                 HttpSource::new(&url, pool.clone(), fast()).expect("http"),
-                CoalesceOptions::default(),
+                CoalesceOptions::new(),
             )),
         );
         server.behaviour.multipart.store(true, Ordering::Relaxed);
@@ -155,7 +159,7 @@ fn every_source_reads_like_a_local_file() {
                 &format!("HttpSource, several ranges answered {status}"),
                 open(Coalesce::new(
                     HttpSource::new(&url, pool.clone(), fast().retries(0)).expect("http"),
-                    CoalesceOptions::default(),
+                    CoalesceOptions::new(),
                 )),
             );
             let n = b.multi_range_refused.load(Ordering::Relaxed);
@@ -201,7 +205,7 @@ fn faults_are_retried_or_reported() {
     let server = server();
     let url = server.url("uproot_hists.root");
     let b = &server.behaviour;
-    let pool = HttpPool::new().expect("pool");
+    let pool = HttpPool::new(HttpPoolOptions::new()).expect("pool");
 
     // Two 503s, then success.
     b.fail_next.store(2, Ordering::Relaxed);
@@ -254,10 +258,16 @@ fn faults_are_retried_or_reported() {
 fn coalescing_stays_within_the_over_read_bound() {
     let server = server();
     let url = server.url("uproot_trees.root");
-    let inner =
-        Counted::new(HttpSource::new(&url, HttpPool::new().expect("pool"), fast()).expect("http"));
+    let inner = Counted::new(
+        HttpSource::new(
+            &url,
+            HttpPool::new(HttpPoolOptions::new()).expect("pool"),
+            fast(),
+        )
+        .expect("http"),
+    );
     let fetched = inner.stats_handle();
-    let outer = Counted::new(Coalesce::new(inner, CoalesceOptions::default()));
+    let outer = Counted::new(Coalesce::new(inner, CoalesceOptions::new()));
     let needed = outer.stats_handle();
     let file = open(outer);
     let tree = file.tree("events").expect("tree");
@@ -303,11 +313,11 @@ fn corpus_over_http() {
             &open(ReadCache::new(Coalesce::new(
                 HttpSource::new(
                     server.url(&name),
-                    HttpPool::new().expect("http"),
-                    HttpOptions::default(),
+                    HttpPool::new(HttpPoolOptions::new()).expect("http"),
+                    HttpOptions::new(),
                 )
                 .expect("http"),
-                CoalesceOptions::default(),
+                CoalesceOptions::new(),
             ))),
             50,
         );
@@ -342,14 +352,14 @@ fn a_file_is_put_whole_when_it_is_finished() {
     };
 
     let url = server.url("out/new.root");
-    let sink = HttpSink::new(&url, HttpPool::new().expect("pool"), fast());
+    let sink = HttpSink::new(
+        &url,
+        HttpPool::new(HttpPoolOptions::new()).expect("pool"),
+        fast(),
+    );
     assert_eq!(sink.url(), url);
-    let file = FileWriter::to_sink(
-        Box::new(sink),
-        "new.root",
-        WriteOptions::new().reproducible(true),
-    )
-    .expect("writer");
+    let file = FileWriter::create_in(sink, "new.root", WriteOptions::new().reproducible(true))
+        .expect("writer");
     write(&file).expect("write");
     assert_eq!(b.puts.load(Ordering::Relaxed), 0, "nothing before the end");
     // A server that is busy once is asked again, with the same bytes.
@@ -358,8 +368,8 @@ fn a_file_is_put_whole_when_it_is_finished() {
     assert_eq!(b.puts.load(Ordering::Relaxed), 2);
 
     let local = MemorySink::new();
-    let file = FileWriter::to_sink(
-        Box::new(local.clone()),
+    let file = FileWriter::create_in(
+        local.clone(),
         "new.root",
         WriteOptions::new().reproducible(true),
     )
@@ -373,13 +383,13 @@ fn a_file_is_put_whole_when_it_is_finished() {
     assert!(back.check().expect("check").is_ok());
     assert_eq!(back.tree("data/events").expect("tree").len(), 5000);
 
-    // The file is named as `to_sink` is told, and a client of yours
+    // The file is named as `create_in` is told, and a client of yours
     // carries what the server asks of every request.
-    let file = FileWriter::to_sink(
+    let file = FileWriter::create_in(
         Box::new(HttpSink::new(
             format!("{}?version=2", server.url("runs/run7.root")),
-            HttpPool::new().expect("create"),
-            HttpOptions::default(),
+            HttpPool::new(HttpPoolOptions::new()).expect("create"),
+            HttpOptions::new(),
         )),
         "run7.root",
         WriteOptions::new(),
@@ -409,8 +419,7 @@ fn a_file_is_put_whole_when_it_is_finished() {
         HttpPool::with_client(client, 2),
         fast(),
     );
-    let file =
-        FileWriter::to_sink(Box::new(sink), "auth.root", WriteOptions::new()).expect("writer");
+    let file = FileWriter::create_in(sink, "auth.root", WriteOptions::new()).expect("writer");
     file.finish().expect("finish");
     assert_eq!(stored("/auth.root").1.as_deref(), Some("Bearer s3cret"));
 }
@@ -424,10 +433,10 @@ fn a_put_that_is_refused_is_an_error() {
 
     let server = server();
     let b = &server.behaviour;
-    let pool = || HttpPool::new().expect("pool");
+    let pool = || HttpPool::new(HttpPoolOptions::new()).expect("pool");
     let writer = |name: &str| {
         let sink = HttpSink::new(server.url(name), pool(), fast().retries(2));
-        FileWriter::to_sink(Box::new(sink), "f.root", WriteOptions::new()).expect("writer")
+        FileWriter::create_in(sink, "f.root", WriteOptions::new()).expect("writer")
     };
 
     let err = writer("readonly/f.root").finish().expect_err("forbidden");

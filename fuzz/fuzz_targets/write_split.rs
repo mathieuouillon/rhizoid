@@ -143,8 +143,8 @@ fuzz_target!(|input: Input| {
     let wide: Vec<Wide> = input.wide.into_iter().take(64).collect();
     let deep: Vec<Deep> = input.deep.into_iter().take(16).collect();
     let sink = Shared::default();
-    let file = FileWriter::to_sink(
-        Box::new(sink.clone()),
+    let file = FileWriter::create_in(
+        sink.clone(),
         "fuzz.root",
         WriteOptions::default().reproducible(true),
     )

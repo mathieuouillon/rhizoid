@@ -100,7 +100,7 @@ pub fn write(input: &Input) -> Option<(Vec<Event>, Vec<u8>)> {
     let options = WriteOptions::default()
         .compression(compression)
         .reproducible(true);
-    let file = FileWriter::to_sink(Box::new(sink.clone()), "fuzz.root", options).expect("create");
+    let file = FileWriter::create_in(sink.clone(), "fuzz.root", options).expect("create");
     if input.rntuple {
         let options = RNTupleOptions::default()
             .cluster_bytes(usize::from(input.cluster_bytes).max(1))

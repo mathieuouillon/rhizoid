@@ -619,8 +619,8 @@ fn root_and_uproot_read_zstd_pages_at_every_level() {
 #[test]
 fn finish_writes_the_ntuple_at_once() {
     let sink = support::accounting::Shared::default();
-    let f = FileWriter::to_sink(Box::new(sink.clone()), "finish.root", WriteOptions::new())
-        .expect("create");
+    let f =
+        FileWriter::create_in(sink.clone(), "finish.root", WriteOptions::new()).expect("create");
     let mut w = f
         .rntuple::<Every>("t", RNTupleOptions::new())
         .expect("rntuple");

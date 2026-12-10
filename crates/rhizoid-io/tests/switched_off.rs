@@ -138,7 +138,7 @@ fn branches_of_no_entries_read_only_empty() {
     let dir = Dir::new("chain");
     let path = dir.0.join("copy.root");
     std::fs::write(&path, FIXTURE).expect("file");
-    let chain = Chain::open([&path], "copy").expect("chain");
+    let chain = Chain::open([&path], "copy", ReadOptions::new()).expect("chain");
     let built = chain.reader().projection(["v.fZ"]).build();
     refused(built.map(|_| ()).expect_err("refused"));
     refused(

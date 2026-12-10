@@ -16,10 +16,8 @@
 pub use crate::columnar::{
     Batch, Bitset, Column, FieldType, Jagged, JaggedVec, Owned, Record, Scalar, Scalars, Strings,
 };
-pub use crate::ntuple::RNTupleOptions;
 pub use crate::read::{BatchSize, EntrySelection, Projection};
-pub use crate::tree::TreeOptions;
 pub use crate::{
-    Chain, Compression, DynObject, File, FileWriter, IfExists, RNTuple, RNTupleChain, ReadOptions,
-    Root, Tree, UpdateOptions, Value, WriteOptions,
+    Chain, Compression, DynObject, File, FileWriter, IfExists, RNTuple, RNTupleChain,
+    RNTupleOptions, ReadOptions, Root, Tree, TreeOptions, UpdateOptions, Value, WriteOptions,
 };

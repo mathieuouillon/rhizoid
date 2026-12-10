@@ -299,8 +299,12 @@ fn merge_makes_one_tree_of_several() {
     let path = |name: &str| dir.join(name).display().to_string();
     for (name, title) in [("a.root", "one"), ("b.root", "two")] {
         let f = FileWriter::create(path(name), WriteOptions::new()).expect("write");
-        f.put_tree("t", [("x", vec![1, 2, 3].into())])
-            .expect("write");
+        f.put_tree(
+            "t",
+            [("x", vec![1, 2, 3].into())],
+            rhizoid_io::TreeOptions::new(),
+        )
+        .expect("write");
         f.put("n", &rhizoid_io::objects::Named::new("n", title))
             .expect("write");
         f.finish().expect("write");

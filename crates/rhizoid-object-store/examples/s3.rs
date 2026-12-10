@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = rhizoid_io::File::from_source(
         ReadCache::new(Coalesce::new(
             ObjectStoreSource::new(&rt, Arc::new(store), key)?,
-            CoalesceOptions::default(),
+            CoalesceOptions::new(),
         )),
         rhizoid_io::ReadOptions::new(),
     )?;

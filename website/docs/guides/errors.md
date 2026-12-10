@@ -66,10 +66,10 @@ member, so `object_path` is always the path of a key:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{Context, ErrorKind, File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{Context, ErrorKind, File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 let f = FileWriter::create("f.root", WriteOptions::new())?;
-f.put_tree("data/Events", [("met", vec![0.5_f32].into())])?;
+f.put_tree("data/Events", [("met", vec![0.5_f32].into())], TreeOptions::new())?;
 f.finish()?;
 let tree = File::open("f.root", ReadOptions::new())?.tree("data/Events")?;
 

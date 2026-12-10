@@ -177,7 +177,7 @@ fn every_file_reads_the_same_async() {
         let file = block_on(File::open_async(
             Coalesce::new(
                 Inline(std::fs::File::open(&path).expect("file")),
-                CoalesceOptions::default(),
+                CoalesceOptions::new(),
             ),
             ReadOptions::new(),
         ))
@@ -731,7 +731,7 @@ mod http {
     }
 
     fn fast() -> HttpOptions {
-        HttpOptions::default().backoff(Duration::from_millis(1))
+        HttpOptions::new().backoff(Duration::from_millis(1))
     }
 
     fn server(paths: &[PathBuf]) -> Server {
@@ -786,11 +786,11 @@ mod http {
                                 .expect("client")
                                 .build()
                                 .expect("client"),
-                            HttpOptions::default(),
+                            HttpOptions::new(),
                         )
                         .await
                         .expect("open"),
-                        CoalesceOptions::default(),
+                        CoalesceOptions::new(),
                     ),
                     ReadOptions::new(),
                 )
@@ -924,7 +924,7 @@ mod http {
                     .expect("client")
                     .build()
                     .expect("client"),
-                HttpOptions::default(),
+                HttpOptions::new(),
             )
             .await
             .expect_err("404");
@@ -939,7 +939,7 @@ mod http {
         runtime().block_on(async {
             let inner = Counted::new(source(&url, fast()).await);
             let fetched = inner.stats_handle();
-            let outer = Counted::new(Coalesce::new(inner, CoalesceOptions::default()));
+            let outer = Counted::new(Coalesce::new(inner, CoalesceOptions::new()));
             let needed = outer.stats_handle();
             let file = File::open_async(outer, ReadOptions::new())
                 .await

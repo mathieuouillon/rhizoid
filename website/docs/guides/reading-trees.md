@@ -313,9 +313,8 @@ a branch, a reader of batches, typed rows.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{FileWriter, Root, WriteOptions};
+use rhizoid_io::{FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
 use rhizoid_io::Chain;
-use rhizoid_io::tree::TreeOptions;
 
 #[derive(Root)]
 struct Event {
@@ -330,7 +329,7 @@ for (run, name) in [(1, "run1.root"), (2, "run2.root")] {
     f.finish()?;
 }
 
-let chain = Chain::open(["run1.root", "run2.root"], "Events")?;
+let chain = Chain::open(["run1.root", "run2.root"], "Events", ReadOptions::new())?;
 assert_eq!(chain.num_entries()?, 6);
 // Entries 2..4 are the last of the first file and the first of the second.
 assert_eq!(chain.column::<i32>("run")?.read(2..4)?, [1, 2]);
@@ -342,8 +341,9 @@ for batch in chain.reader().projection(["run"]).build()? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Chain::glob("run*.root", "Events")` finds the files by a pattern. The first file is
-opened when the chain is made, and names the branches and their types; the others as
+`Chain::glob("run*.root", "Events", ReadOptions::new())` finds the files by a pattern.
+Each file is opened with the `ReadOptions` given (its strictness, limits and
+decoders); the first is opened when the chain is made, and names the branches and their types; the others as
 they are reached, and few are kept open. What needs to know how many entries there are,
 such as `num_entries`, opens each once. A file that holds a branch with another type is
 an error when its entries are read; a field of a row with `#[root(default)]` may be in

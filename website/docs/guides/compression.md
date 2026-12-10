@@ -97,8 +97,7 @@ blocks).
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, FileWriter, Root, WriteOptions};
+use rhizoid_io::{Compression, FileWriter, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event { x: f64 }

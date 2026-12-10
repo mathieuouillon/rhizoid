@@ -60,8 +60,8 @@ fn same_axes(a: &[Axis], b: &[Axis]) {
 fuzz_target!(|input: Input| {
     let Some(x) = axis(&input.x) else { return };
     let sink = Shared::default();
-    let file = FileWriter::to_sink(
-        Box::new(sink.clone()),
+    let file = FileWriter::create_in(
+        sink.clone(),
         "fuzz.root",
         WriteOptions::default().reproducible(true),
     )

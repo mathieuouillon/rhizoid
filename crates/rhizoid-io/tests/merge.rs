@@ -332,15 +332,20 @@ fn what_does_not_go_together_is_refused() {
     let to = path("out.root");
     let tree = |name: &str, column: Column| {
         let f = FileWriter::create(path(name), WriteOptions::new()).expect("write");
-        f.put_tree("t", [("x", column)]).expect("write");
+        f.put_tree("t", [("x", column)], TreeOptions::new())
+            .expect("write");
         f.finish().expect("write");
     };
     tree("floats.root", vec![0.5_f32].into());
     tree("doubles.root", vec![0.5_f64].into());
     tree("lists.root", vec![vec![0.5_f32]].into());
     let f = FileWriter::create(path("two.root"), WriteOptions::new()).expect("write");
-    f.put_tree("t", [("x", vec![0.5_f32].into()), ("y", vec![1].into())])
-        .expect("write");
+    f.put_tree(
+        "t",
+        [("x", vec![0.5_f32].into()), ("y", vec![1].into())],
+        TreeOptions::new(),
+    )
+    .expect("write");
     f.finish().expect("write");
     let f = FileWriter::create(path("note.root"), WriteOptions::new()).expect("write");
     f.put("t", &Named::new("t", "")).expect("write");
@@ -362,7 +367,8 @@ fn what_does_not_go_together_is_refused() {
         ("b.root", vec![1.5_f64].into()),
     ] {
         let f = FileWriter::create(path(name), WriteOptions::new()).expect("write");
-        f.put_rntuple("nt", [("x", column)]).expect("write");
+        f.put_rntuple("nt", [("x", column)], RNTupleOptions::new())
+            .expect("write");
         f.finish().expect("write");
     }
     let merged = rhizoid_io::merge([path("a.root"), path("b.root")], &to, MergeOptions::new());

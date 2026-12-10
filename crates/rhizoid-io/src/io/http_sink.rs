@@ -17,13 +17,13 @@ use super::http_common::{Failure, HttpOptions, check_status, transport};
 /// it held before. It takes its size in memory until then.
 ///
 /// ```no_run
-/// use rhizoid_io::io::{HttpOptions, HttpPool, HttpSink};
+/// use rhizoid_io::io::{HttpOptions, HttpPool, HttpPoolOptions, HttpSink};
 /// use rhizoid_io::objects::Named;
 /// use rhizoid_io::{FileWriter, WriteOptions};
 ///
 /// let url = "https://storage.example.org/store/user/run.root";
-/// let sink = HttpSink::new(url, HttpPool::new()?, HttpOptions::default());
-/// let file = FileWriter::to_sink(Box::new(sink), "run.root", WriteOptions::new())?;
+/// let sink = HttpSink::new(url, HttpPool::new(HttpPoolOptions::new())?, HttpOptions::new());
+/// let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "sent with one PUT"))?;
 /// file.finish()?;      // sent here
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -45,7 +45,7 @@ pub struct HttpSink {
 impl HttpSink {
     /// A sink for the file at `url`, sent through `pool` with `options`
     /// (its retries and their backoff). Give it to
-    /// [`FileWriter::to_sink`](crate::FileWriter::to_sink), whose `finish`
+    /// [`FileWriter::create_in`](crate::FileWriter::create_in), whose `finish`
     /// sends the file.
     pub fn new(url: impl Into<String>, pool: HttpPool, options: HttpOptions) -> Self {
         Self {
@@ -75,7 +75,6 @@ impl WriteAt for HttpSink {
     /// returns.
     fn sync(&mut self) -> io::Result<()> {
         // Shared with each attempt, not copied for it.
-        super::http_common::check_tls(&self.url, self.pool.tls)?;
         let body = Bytes::from(std::mem::take(&mut self.data));
         let sent = retrying(&self.options, &self.url, || {
             let _permit = self.pool.acquire();

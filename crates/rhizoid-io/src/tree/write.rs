@@ -104,8 +104,7 @@ impl TreeOptions {
     /// tuple row needs, having no field names.
     ///
     /// ```
-    /// use rhizoid_io::tree::TreeOptions;
-    /// use rhizoid_io::{FileWriter, WriteOptions};
+    /// use rhizoid_io::{FileWriter, TreeOptions, WriteOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-names-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
@@ -133,8 +132,7 @@ impl TreeOptions {
     /// is to refuse.
     ///
     /// ```
-    /// use rhizoid_io::{File, FileWriter, IfExists, ReadOptions, UpdateOptions, WriteOptions};
-    /// use rhizoid_io::tree::TreeOptions;
+    /// use rhizoid_io::{File, FileWriter, IfExists, ReadOptions, TreeOptions, UpdateOptions, WriteOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-exists-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
@@ -1559,8 +1557,7 @@ fn existing_tree(
 /// uproot read all of it. (An `RNTuple`'s `std::string` has no such limit.)
 ///
 /// ```
-/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
-/// use rhizoid_io::tree::TreeOptions;
+/// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 ///
 /// #[derive(rhizoid_io::Root)]
 /// struct Hit {
@@ -1806,7 +1803,7 @@ mod tests {
         let n = 1500;
         let strings: Vec<String> = (0..n).map(|i| "s".repeat(i % 7)).collect();
         let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
-        f.put_tree("t", [("s", Column::from(strings))])
+        f.put_tree("t", [("s", Column::from(strings))], TreeOptions::new())
             .expect("write");
         f.finish().expect("write");
         let tree = crate::File::open(&path, crate::ReadOptions::new())

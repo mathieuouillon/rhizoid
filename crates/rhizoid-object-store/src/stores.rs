@@ -834,7 +834,7 @@ mod tests {
         let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
         let source = rhizoid_io::io::ReadCache::new(rhizoid_io::io::Coalesce::new(
             source,
-            rhizoid_io::io::CoalesceOptions::default(),
+            rhizoid_io::io::CoalesceOptions::new(),
         ));
         let file =
             rhizoid_io::File::from_source(source, rhizoid_io::ReadOptions::new()).expect("file");

@@ -110,7 +110,7 @@ fuzz_target!(|data: &[u8]| {
         "through the read cache"
     );
     assert_eq!(
-        open(Coalesce::new(data.to_vec(), CoalesceOptions::default())),
+        open(Coalesce::new(data.to_vec(), CoalesceOptions::new())),
         plain,
         "through the coalescing source"
     );

@@ -11,8 +11,7 @@ The same row type writes both, so a conversion is a loop:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{Compression, File, FileWriter, ReadOptions, Root, WriteOptions};
-use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::{Compression, File, FileWriter, RNTupleOptions, ReadOptions, Root, WriteOptions};
 
 #[derive(Root, PartialEq, Debug)]
 struct Event {

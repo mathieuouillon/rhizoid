@@ -132,7 +132,7 @@ mod served {
     }
 
     fn fast() -> DcapOptions {
-        DcapOptions::default()
+        DcapOptions::new()
             .backoff(Duration::from_millis(1))
             .timeout(Duration::from_secs(10))
     }
@@ -534,8 +534,7 @@ mod served {
             "{said}"
         );
         // Not a dcap URL.
-        let e =
-            DcapSource::new("dcap:///pnfs/f.root", DcapOptions::default()).expect_err("no host");
+        let e = DcapSource::new("dcap:///pnfs/f.root", DcapOptions::new()).expect_err("no host");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         assert_eq!(
             e.to_string(),
@@ -902,7 +901,7 @@ mod served {
         }
 
         fn options() -> DcapOptions {
-            DcapOptions::default()
+            DcapOptions::new()
                 .backoff(Duration::from_millis(100))
                 .timeout(Duration::from_secs(30))
         }
@@ -1215,7 +1214,7 @@ mod gsi {
     }
 
     fn options(pki: &Pki) -> DcapOptions {
-        DcapOptions::default()
+        DcapOptions::new()
             .backoff(Duration::from_millis(1))
             .timeout(Duration::from_secs(10))
             .x509_proxy(&pki.proxy)
@@ -1325,7 +1324,7 @@ mod gsi {
         let server = door(&pki);
         let door = format!("127.0.0.1:{}", server.port);
         let url = server.url(NAME);
-        let fast = DcapOptions::default()
+        let fast = DcapOptions::new()
             .backoff(Duration::from_millis(1))
             .timeout(Duration::from_secs(10));
         let e = DcapSource::new(&url, fast.clone()).expect_err("no proxy");

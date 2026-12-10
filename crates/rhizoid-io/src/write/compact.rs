@@ -1171,7 +1171,7 @@ mod tests {
     fn envelopes_are_read_up_to_the_limit() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
         let most = 1 << 20;
-        let limits = crate::ReadLimits::default().max_object_bytes(most);
+        let limits = crate::ReadLimits::new().max_object_bytes(most);
         let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
         let mover = Mover::new(&file).expect("mover");
         // Nothing is stored there: of the length allowed, it cannot be

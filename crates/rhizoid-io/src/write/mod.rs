@@ -176,7 +176,7 @@ pub enum IfExists {
 }
 
 /// Options for writing a new file: [`FileWriter::create`] and
-/// [`FileWriter::to_sink`].
+/// [`FileWriter::create_in`].
 #[derive(Clone, Debug, Default)]
 pub struct WriteOptions {
     compression: Compression,

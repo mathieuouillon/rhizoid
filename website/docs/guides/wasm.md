@@ -24,8 +24,8 @@ use rhizoid_io::io::{AsyncHttpSource, Coalesce, CoalesceOptions, HttpOptions};
 /// The sum of a branch of a file on the web.
 async fn sum(url: &str, tree: &str, branch: &str) -> Result<f64, Box<dyn std::error::Error>> {
     let client = AsyncHttpSource::client_builder()?.build()?;
-    let source = AsyncHttpSource::new(url, client, HttpOptions::default()).await?;
-    let source = Coalesce::new(source, CoalesceOptions::default());
+    let source = AsyncHttpSource::new(url, client, HttpOptions::new()).await?;
+    let source = Coalesce::new(source, CoalesceOptions::new());
     let file = File::open_local_async(source, ReadOptions::new()).await?;
     let values = file.tree(tree).await?.column::<f32>(branch)?.read(..).await?;
     Ok(values.iter().map(|v| f64::from(*v)).sum())
@@ -46,5 +46,6 @@ and the source reports that it cannot check the answers.
 ## What is missing
 
 There are no threads (no `rayon`) and no raw sockets (no `xrootd`, no `dcap`) in a browser.
-`update` needs a filesystem; writing a new file into memory works, with
-`FileWriter::to_sink` and an `io::MemorySink`, which gives the bytes back.
+`FileWriter::update` needs a filesystem; `FileWriter::create_in` writes a new file into
+an `io::MemorySink`, which gives the bytes back, and `FileWriter::update_in` updates one
+in memory.

@@ -405,13 +405,13 @@ fn misread_since(file: &File, before: usize) -> bool {
 /// Opens a file, with patience for XRootD servers.
 fn open(url: &str) -> rhizoid_io::Result<File> {
     if url.starts_with("root://") {
-        let options = XrootdOptions::default()
+        let options = XrootdOptions::new()
             .retries(6)
             .backoff(Duration::from_millis(500))
             .timeout(Duration::from_secs(30));
         let source = XrootdSource::new(url, options)?;
         File::from_source(
-            ReadCache::new(Coalesce::new(source, CoalesceOptions::default())),
+            ReadCache::new(Coalesce::new(source, CoalesceOptions::new())),
             ReadOptions::new(),
         )
     } else {

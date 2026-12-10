@@ -9,8 +9,7 @@
 
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::objects::Object;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, UpdateOptions, WriteOptions};
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) };`
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -94,10 +93,16 @@ fn main() -> rhizoid_io::Result<()> {
         id: 8,
         comment: "which version?".to_owned(),
     };
+    // On an error the update is aborted, not dropped by `?`: dropped, what it
+    // appended would stay past the end of the file until the next update.
     let f = FileWriter::update(&path, UpdateOptions::new())?;
-    let refused = f.put("new", &forgot);
-    println!("refused: {:?}", refused.err().map(|e| e.to_string()));
-    f.abort()?;
+    match f.put("new", &forgot) {
+        Ok(()) => f.finish()?,
+        Err(e) => {
+            println!("refused: {e}");
+            f.abort()?;
+        }
+    }
 
     let new = HitV2 {
         object: Object::default(),

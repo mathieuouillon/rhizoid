@@ -179,8 +179,7 @@ fn write(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("tree", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let f = FileWriter::to_sink(Box::new(Vec::new()), "bench.root", options)
-                    .expect("create");
+                let f = FileWriter::create_in(Vec::new(), "bench.root", options).expect("create");
                 let mut w = f.tree::<Event>("events", TreeOptions::new()).expect("tree");
                 w.extend(&rows).expect("fill");
                 w.finish().expect("finish");
@@ -190,8 +189,7 @@ fn write(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("rntuple", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let f = FileWriter::to_sink(Box::new(Vec::new()), "bench.root", options)
-                    .expect("create");
+                let f = FileWriter::create_in(Vec::new(), "bench.root", options).expect("create");
                 let mut w = f
                     .rntuple::<Event>("events", RNTupleOptions::new())
                     .expect("rntuple");

@@ -37,6 +37,13 @@ impl Default for HttpOptions {
 }
 
 impl HttpOptions {
+    /// The default options: 3 retries from 100 ms, 10 requests in
+    /// parallel, multi-range requests of up to 64 ranges.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Retries after a transient failure. The default is 3.
     #[must_use]
     pub fn retries(mut self, n: u32) -> Self {
@@ -144,34 +151,6 @@ pub(super) fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<()
         return Err(Failure::Fatal(io::Error::other(format!("HTTP {status}"))));
     }
     Ok(())
-}
-
-/// Whether rhizoid's own HTTP clients have TLS here: where graviola
-/// builds (`x86_64`, `aarch64`); elsewhere they are made without it, for
-/// `http://`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) const OWN_TLS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
-
-/// Refuses `https://` before a request, for a client of rhizoid's made
-/// without TLS (`tls` false): what, why, and what to do.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn check_tls(url: &str, tls: bool) -> io::Result<()> {
-    let https = url
-        .get(..8)
-        .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
-    if tls || !https {
-        return Ok(());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!(
-            "{url}: rhizoid's HTTP client has no TLS on this computer: its TLS is graviola's, \
-             which runs on x86_64 and aarch64 processors only, and this one is neither; pass a \
-             reqwest client of yours, built with reqwest's rustls feature, to \
-             HttpPool::with_client (AsyncHttpSource::new for async), or read the file over \
-             http://"
-        ),
-    ))
 }
 
 /// What hyper's connector says when it has no TLS and is given
@@ -382,26 +361,6 @@ mod tests {
             "https://h/f.root: the HTTP client has no TLS: it was built without any of \
              reqwest's TLS features, as rhizoid's own client is on processors other than \
              x86_64 and aarch64; pass a reqwest client built with reqwest's rustls feature to \
-             HttpPool::with_client (AsyncHttpSource::new for async), or read the file over \
-             http://"
-        );
-    }
-
-    /// A client of rhizoid's without TLS (on an architecture graviola does
-    /// not build for) refuses `https://` before any request, saying what
-    /// to do; `http://`, and any URL with a client that has TLS, go on.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn https_needs_a_client_with_tls() {
-        assert!(check_tls("http://h/f.root", false).is_ok());
-        assert!(check_tls("https://h/f.root", true).is_ok());
-        let e = check_tls("HTTPS://h/f.root", false).expect_err("refused");
-        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
-        assert_eq!(
-            e.to_string(),
-            "HTTPS://h/f.root: rhizoid's HTTP client has no TLS on this computer: its TLS is \
-             graviola's, which runs on x86_64 and aarch64 processors only, and this one is \
-             neither; pass a reqwest client of yours, built with reqwest's rustls feature, to \
              HttpPool::with_client (AsyncHttpSource::new for async), or read the file over \
              http://"
         );

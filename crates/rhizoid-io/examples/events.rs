@@ -8,10 +8,8 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, TreeOptions, WriteOptions};
 
 #[derive(Root, Clone)]
 struct Event {

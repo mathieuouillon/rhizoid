@@ -20,7 +20,7 @@ const MAX_WRITE: usize = 8 << 20;
 /// A file on an XRootD server (`root://`, or `roots://` with the
 /// `xrootd-tls` feature), written as it is produced: a new one
 /// ([`new`](Self::new), given to
-/// [`FileWriter::to_sink`](crate::FileWriter::to_sink)), or one there is,
+/// [`FileWriter::create_in`](crate::FileWriter::create_in)), or one there is,
 /// updated in place
 /// ([`FileWriter::update_xrootd`](crate::FileWriter::update_xrootd)).
 ///
@@ -42,8 +42,8 @@ const MAX_WRITE: usize = 8 << 20;
 /// use rhizoid_io::{FileWriter, WriteOptions};
 ///
 /// let url = "root://storage.example.org//store/user/run.root";
-/// let sink = XrootdSink::new(url, XrootdOptions::default())?;
-/// let file = FileWriter::to_sink(Box::new(sink), "run.root", WriteOptions::new())?;
+/// let sink = XrootdSink::new(url, XrootdOptions::new())?;
+/// let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "written over XRootD"))?;
 /// file.finish()?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -76,7 +76,7 @@ impl core::fmt::Debug for XrootdSink {
 
 impl XrootdSink {
     /// Opens a new file at `url` with `options`. Give it to
-    /// [`FileWriter::to_sink`](crate::FileWriter::to_sink).
+    /// [`FileWriter::create_in`](crate::FileWriter::create_in).
     ///
     /// # Errors
     ///

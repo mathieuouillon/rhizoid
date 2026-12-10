@@ -95,7 +95,7 @@ fn local_store_reads_like_a_local_file() {
         assert_eq!(fingerprint(&direct), local, "{name}");
         let wrapped = open(ReadCache::new(Coalesce::new(
             ObjectStoreSource::new(&rt, store.clone(), name).expect("source"),
-            CoalesceOptions::default(),
+            CoalesceOptions::new(),
         )));
         assert_eq!(fingerprint(&wrapped), local, "{name}, coalesced");
     }
@@ -143,7 +143,7 @@ fn async_reads_match_sync_reads() {
                     AsyncObjectStoreSource::new(store, name)
                         .await
                         .expect("source"),
-                    CoalesceOptions::default(),
+                    CoalesceOptions::new(),
                 );
                 let file = File::open_async(source, ReadOptions::new())
                     .await
@@ -220,7 +220,7 @@ fn the_sync_api_works_from_async_code() {
     let (writer_rt, writer_store) = (rt.clone(), store.clone());
     outer
         .block_on(outer.spawn_blocking(move || {
-            let file = FileWriter::to_sink(
+            let file = FileWriter::create_in(
                 Box::new(ObjectStoreSink::new(
                     &writer_rt,
                     writer_store,
@@ -236,7 +236,7 @@ fn the_sync_api_works_from_async_code() {
         .expect("finish");
     let source = ReadCache::new(Coalesce::new(
         ObjectStoreSource::new(&rt, store.clone(), "runs/out.root").expect("source"),
-        CoalesceOptions::default(),
+        CoalesceOptions::new(),
     ));
     let note: Named = File::from_source(source, ReadOptions::new())
         .expect("open")
@@ -278,7 +278,7 @@ fn the_runtime_is_the_callers() {
     // So does a sink: it uploads after the caller's is dropped.
     let memory = Arc::new(InMemory::new());
     let rt = Runtime::start().expect("runtime");
-    let file = FileWriter::to_sink(
+    let file = FileWriter::create_in(
         Box::new(ObjectStoreSink::new(&rt, memory.clone(), "runs/late.root")),
         "late.root",
         WriteOptions::new(),
@@ -290,7 +290,7 @@ fn the_runtime_is_the_callers() {
     let rt = Runtime::start().expect("runtime");
     let source = ReadCache::new(Coalesce::new(
         ObjectStoreSource::new(&rt, memory, "runs/late.root").expect("source"),
-        CoalesceOptions::default(),
+        CoalesceOptions::new(),
     ));
     assert!(
         File::from_source(source, ReadOptions::new())
@@ -342,7 +342,7 @@ fn files_are_written_to_a_store() {
     // A file `runs/NAME` of the store.
     let start = |name: &str| {
         let sink = ObjectStoreSink::new(&rt, store.clone(), format!("runs/{name}"));
-        FileWriter::to_sink(Box::new(sink), name, WriteOptions::new()).expect("create")
+        FileWriter::create_in(sink, name, WriteOptions::new()).expect("create")
     };
 
     let file = start("out.root");
@@ -365,7 +365,7 @@ fn files_are_written_to_a_store() {
 
     let source = ReadCache::new(Coalesce::new(
         ObjectStoreSource::new(&rt, store.clone(), "runs/out.root").expect("source"),
-        CoalesceOptions::default(),
+        CoalesceOptions::new(),
     ));
     let file = File::from_source(source, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());

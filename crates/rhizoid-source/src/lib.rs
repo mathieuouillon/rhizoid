@@ -488,6 +488,24 @@ pub trait WriteAt: Send {
     }
 }
 
+impl<T: WriteAt + ?Sized> WriteAt for Box<T> {
+    fn write_all_at(&mut self, offset: FileOffset, buf: &[u8]) -> io::Result<()> {
+        (**self).write_all_at(offset, buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (**self).flush()
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        (**self).sync()
+    }
+    fn close(&mut self) -> io::Result<()> {
+        (**self).close()
+    }
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        (**self).set_len(len)
+    }
+}
+
 impl WriteAt for Vec<u8> {
     fn write_all_at(&mut self, offset: FileOffset, buf: &[u8]) -> io::Result<()> {
         let start = usize::try_from(offset.get()).map_err(|_| io::ErrorKind::InvalidInput)?;

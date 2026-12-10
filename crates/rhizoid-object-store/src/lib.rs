@@ -15,7 +15,7 @@
 //! let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 //! let source = ObjectStoreSource::new(&rt, store, "uproot_trees.root")?;
 //! // Coalesced and cached, as remote files are best read.
-//! let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::default()));
+//! let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
 //! let file = File::from_source(source, ReadOptions::new())?;
 //! assert_eq!(file.tree("events")?.len(), 1001);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -434,7 +434,7 @@ impl AsyncReadAt for AsyncObjectStoreSource {
 /// let rt = Runtime::start()?;
 /// let store = Arc::new(InMemory::new());
 /// let sink = ObjectStoreSink::new(&rt, store.clone(), "out/run.root");
-/// let file = FileWriter::to_sink(Box::new(sink), "run.root", WriteOptions::new())?;
+/// let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "written to a store"))?;
 /// file.finish()?; // uploaded here, on `rt`
 ///
@@ -465,7 +465,7 @@ impl std::fmt::Debug for ObjectStoreSink {
 
 impl ObjectStoreSink {
     /// A sink for the object at `path` of `store`, uploaded on `runtime`:
-    /// give it to [`FileWriter::to_sink`](rhizoid_io::FileWriter::to_sink),
+    /// give it to [`FileWriter::create_in`](rhizoid_io::FileWriter::create_in),
     /// whose `finish` uploads it.
     pub fn new(runtime: &Runtime, store: Arc<dyn ObjectStore>, path: impl Into<Path>) -> Self {
         Self {

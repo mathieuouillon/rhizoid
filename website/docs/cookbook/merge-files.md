@@ -12,11 +12,11 @@ are copied as they are stored, so it takes the time of a copy.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, Repeated, WriteOptions};
+use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, Repeated, TreeOptions, WriteOptions};
 
 for job in 0..4 {
     let f = FileWriter::create(format!("job{job}.root"), WriteOptions::new())?;
-    f.put_tree("Events", [("job", vec![job; 25].into())])?;
+    f.put_tree("Events", [("job", vec![job; 25].into())], TreeOptions::new())?;
     f.finish()?;
 }
 let jobs = (0..4).map(|job| format!("job{job}.root"));
@@ -84,9 +84,9 @@ From a shell: `rhizoid merge all.root job*.root`.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # let f = FileWriter::create("all.root", WriteOptions::new())?;
-# f.put_tree("Events", [("x", vec![1, 2].into())])?;
+# f.put_tree("Events", [("x", vec![1, 2].into())], TreeOptions::new())?;
 # f.finish()?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 let all = File::open("all.root", ReadOptions::new())?;
 let f = FileWriter::create("events.root", WriteOptions::new())?;

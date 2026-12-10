@@ -45,6 +45,14 @@ pub struct ReadLimits {
 }
 
 impl ReadLimits {
+    /// The default limits: 1 GiB per object.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            max_object_bytes: 1 << 30,
+        }
+    }
+
     /// Tight limits for untrusted input (64 MiB per object).
     pub const fn untrusted() -> Self {
         Self {
@@ -68,9 +76,7 @@ pub(crate) const DEFAULT_READ_BUDGET: u64 = OBJECTS_PER_READ << 30;
 
 impl Default for ReadLimits {
     fn default() -> Self {
-        Self {
-            max_object_bytes: 1 << 30,
-        }
+        Self::new()
     }
 }
 
@@ -117,6 +123,15 @@ pub struct ReadOptions {
     xrootd: Option<crate::io::XrootdOptions>,
     #[cfg(all(feature = "dcap", not(target_arch = "wasm32")))]
     dcap: Option<crate::io::DcapOptions>,
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    http: crate::io::HttpOptions,
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    http_pool: crate::io::HttpPoolOptions,
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
+    coalesce: crate::io::CoalesceOptions,
     other_files: OtherFiles,
 }
 
@@ -178,6 +193,43 @@ impl ReadOptions {
         self
     }
 
+    /// How `http://`, `https://`, `dav://` and `davs://` URLs are read
+    /// (feature `http`): retries and how requests are split. The other
+    /// files a tree names are read with them too. The default is
+    /// [`HttpOptions::new`](crate::io::HttpOptions::new).
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn http(mut self, options: crate::io::HttpOptions) -> Self {
+        self.http = options;
+        self
+    }
+
+    /// The pool each HTTP file is read through (feature `http`): its cap
+    /// on requests in flight and its timeout. The other files a tree names
+    /// are read with it too. The default is
+    /// [`HttpPoolOptions::new`](crate::io::HttpPoolOptions::new). For a
+    /// client of yours (what every request must carry, a proxy), make the
+    /// source yourself and open it with [`File::from_source`].
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn http_pool(mut self, options: crate::io::HttpPoolOptions) -> Self {
+        self.http_pool = options;
+        self
+    }
+
+    /// How the reads of a remote file are merged: the largest gap merged
+    /// over and the most a merged request may over-read. The default is
+    /// [`CoalesceOptions::new`](crate::io::CoalesceOptions::new).
+    #[cfg(all(
+        any(feature = "http", feature = "xrootd", feature = "dcap"),
+        not(target_arch = "wasm32")
+    ))]
+    #[must_use]
+    pub fn coalesce(mut self, options: crate::io::CoalesceOptions) -> Self {
+        self.coalesce = options;
+        self
+    }
+
     /// Reads the other files a tree names (of its baskets, or of its
     /// friends) by an absolute path, a URL or a name with `..`, when that
     /// file is in one of the places `places` allows; the default allows
@@ -196,22 +248,23 @@ impl ReadOptions {
     any(feature = "http", feature = "xrootd", feature = "dcap"),
     not(target_arch = "wasm32")
 ))]
-fn remote<S: ReadAt>(source: S) -> crate::io::ReadCache<crate::io::Coalesce<S>> {
-    crate::io::ReadCache::new(crate::io::Coalesce::new(
-        source,
-        crate::io::CoalesceOptions::default(),
-    ))
+fn remote<S: ReadAt>(
+    source: S,
+    options: &ReadOptions,
+) -> crate::io::ReadCache<crate::io::Coalesce<S>> {
+    crate::io::ReadCache::new(crate::io::Coalesce::new(source, options.coalesce))
 }
 
-/// A file served over HTTP(S), with a pool of its own and the default
-/// options, read as [`remote`] says.
+/// A file served over HTTP(S), with a pool of its own, read as [`remote`]
+/// says.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 fn remote_http(
     url: String,
+    options: &ReadOptions,
 ) -> Result<crate::io::ReadCache<crate::io::Coalesce<crate::io::HttpSource>>> {
-    let pool = crate::io::HttpPool::new()?;
-    let source = crate::io::HttpSource::new(url, pool, crate::io::HttpOptions::default())?;
-    Ok(remote(source))
+    let pool = crate::io::HttpPool::new(options.http_pool)?;
+    let source = crate::io::HttpSource::new(url, pool, options.http)?;
+    Ok(remote(source, options))
 }
 
 /// How many times the object limit one read may decode to, and how many
@@ -419,20 +472,20 @@ impl File {
             "dav" | "davs" => {
                 let rest = url.split_once("://").map_or(url, |(_, r)| r);
                 let http = if scheme == "davs" { "https" } else { "http" };
-                remote_http(format!("{http}://{rest}"))
+                remote_http(format!("{http}://{rest}"), &options)
                     .and_then(|source| Self::from_source(source, options))
                     .map(|file| file.located(url))
                     .context(Context::File(url.to_owned()))
             }
             #[cfg(feature = "http")]
-            "http" | "https" => remote_http(url.to_owned())
+            "http" | "https" => remote_http(url.to_owned(), &options)
                 .and_then(|source| Self::from_source(source, options))
                 .map(|file| file.located(url))
                 .context(Context::File(url.to_owned())),
             #[cfg(feature = "xrootd")]
             "root" | "xroot" | "roots" | "xroots" => {
                 crate::io::XrootdSource::new(url, options.xrootd.clone().unwrap_or_default())
-                    .map(remote)
+                    .map(|source| remote(source, &options))
                     .map_err(Error::from)
             }
             .and_then(|source| Self::from_source(source, options))
@@ -441,7 +494,7 @@ impl File {
             #[cfg(feature = "dcap")]
             "dcap" | "gsidcap" => {
                 crate::io::DcapSource::new(url, options.dcap.clone().unwrap_or_default())
-                    .map(remote)
+                    .map(|source| remote(source, &options))
                     .map_err(Error::from)
             }
             .and_then(|source| Self::from_source(source, options))

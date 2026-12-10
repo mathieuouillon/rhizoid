@@ -110,6 +110,13 @@ impl Default for XrootdOptions {
 }
 
 impl XrootdOptions {
+    /// The default options: 3 retries from 100 ms, a 60 s timeout, 16
+    /// redirects, 8 requests in flight per read; no credentials.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// The default options, with the credentials XRootD's own client
     /// would find, looked for now and only here:
     ///
@@ -1834,7 +1841,7 @@ mod tests {
     #[cfg(feature = "xrootd-tls")]
     #[test]
     fn tls_is_offered_only_where_it_runs() {
-        let none = XrootdOptions::default();
+        let none = XrootdOptions::new();
         assert_eq!(tls_flags(&none, false, false).expect("plain"), 0);
         let e = tls_flags(&none, true, false).expect_err("roots://");
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
@@ -1854,7 +1861,7 @@ mod tests {
         .expect("versions")
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
-        let given = XrootdOptions::default().tls(super::super::TlsConfig::new(config));
+        let given = XrootdOptions::new().tls(super::super::TlsConfig::new(config));
         assert_eq!(
             tls_flags(&given, true, false).expect("given"),
             proto::ABLE_TLS | proto::WANT_TLS
@@ -1871,11 +1878,11 @@ mod tests {
         let file = dir.join("bundle.pem");
         std::fs::write(&file, b"no certificate").expect("write");
         let var = |name: &str| (name == "X509_CERT_FILE").then(|| file.clone().into_os_string());
-        let skipped = XrootdOptions::default()
+        let skipped = XrootdOptions::new()
             .with_env(&var, None, false)
             .expect("left out");
         assert!(skipped.tls.is_none());
-        let e = XrootdOptions::default()
+        let e = XrootdOptions::new()
             .with_env(&var, None, true)
             .expect_err("read");
         assert_eq!(
@@ -2041,7 +2048,7 @@ mod tests {
 
     #[test]
     fn options_keep_what_they_are_given() {
-        let o = XrootdOptions::default()
+        let o = XrootdOptions::new()
             .retries(5)
             .backoff(Duration::from_millis(7))
             .timeout(Duration::ZERO)
@@ -2057,6 +2064,6 @@ mod tests {
             ),
             (5, Duration::from_millis(7), Duration::from_millis(1), 3, 1)
         );
-        assert_eq!(XrootdOptions::default().max_in_flight(4).max_in_flight, 4);
+        assert_eq!(XrootdOptions::new().max_in_flight(4).max_in_flight, 4);
     }
 }
