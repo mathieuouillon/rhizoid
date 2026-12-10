@@ -8,10 +8,14 @@
 //! ```text
 //! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- URL…
 //! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt
+//! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt --shard 1/8
 //! ```
 //!
 //! A list has a file a line: the most branches it may refuse, the most it
-//! may keep undecoded, and its URL; `#` starts a comment. `ENTRIES` (5 by
+//! may keep undecoded, and its URL; `#` starts a comment. `--shard I/N`
+//! reads the I-th of N shares of it: its files number 0, 1, 2… in the
+//! order listed, and file `k` is in share `k % N + 1` (the rule
+//! `RHIZOID_CORPUS_SHARD` follows in tests/support/corpus.rs). `ENTRIES` (5 by
 //! default) is how many entries of each branch are read; `WORKERS` (8) how
 //! many branches of a tree or fields of an `RNTuple` are read at once: the
 //! round trips to the server take the time. A field and each of its
@@ -495,6 +499,47 @@ fn list(path: &str) -> Result<Vec<(usize, usize, String)>, String> {
     Ok(out)
 }
 
+/// The share `I/N` of a list (1 ≤ I ≤ N), as `(I, N)`.
+fn shard(text: &str) -> Result<(usize, usize), String> {
+    let parsed = text
+        .split_once('/')
+        .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)));
+    match parsed {
+        Some((i, n)) if (1..=n).contains(&i) => Ok((i, n)),
+        _ => Err(format!(
+            "--shard {text}: not `I/N` with 1 ≤ I ≤ N, as `--shard 1/8`"
+        )),
+    }
+}
+
+/// The files the arguments name, with what each may have: URLs, which
+/// may have anything, or a list, or a share of a list.
+fn files(args: &[String]) -> Result<Vec<(usize, usize, String)>, String> {
+    let (path, (i, n)) = match args {
+        [] => return Err("usage: survey URL… | survey --list FILE [--shard I/N]".to_owned()),
+        [flag, path] if flag == "--list" => (path, (1, 1)),
+        [flag, path, s, share] if flag == "--list" && s == "--shard" => (path, shard(share)?),
+        [flag, ..] if flag.starts_with("--") => {
+            return Err("usage: survey --list FILE [--shard I/N]".to_owned());
+        }
+        urls => {
+            return Ok(urls
+                .iter()
+                .map(|u| (usize::MAX, usize::MAX, u.clone()))
+                .collect());
+        }
+    };
+    if n > 1 {
+        println!("share {i}/{n} of {path}");
+    }
+    Ok(list(path)?
+        .into_iter()
+        .enumerate()
+        .filter(|(k, _)| k % n + 1 == i)
+        .map(|(_, file)| file)
+        .collect())
+}
+
 /// A limit, or `-` for none.
 fn limit(n: usize) -> String {
     if n == usize::MAX {
@@ -516,27 +561,18 @@ fn main() -> ExitCode {
             }
         },
     };
-    let files = match args.as_slice() {
-        [flag, path] if flag == "--list" => match list(path) {
-            Ok(files) => files,
-            Err(e) => {
-                println!("{e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        [] => {
-            println!("usage: survey URL… | survey --list FILE");
+    let files = match files(&args) {
+        Ok(files) => files,
+        Err(e) => {
+            println!("{e}");
             return ExitCode::FAILURE;
         }
-        urls => urls
-            .iter()
-            .map(|u| (usize::MAX, usize::MAX, u.clone()))
-            .collect(),
     };
     println!("{entries} entries of each branch");
     let (mut worse, mut reached) = (false, 0);
     for (may_refuse, may_keep, url) in &files {
         println!("\n### {url}");
+        let start = std::time::Instant::now();
         let s = match survey(url, entries) {
             Ok(s) => s,
             // The server, not the file: a warning.
@@ -553,7 +589,7 @@ fn main() -> ExitCode {
         reached += 1;
         println!(
             "{} branches: {} refused (at most {}), {} with objects kept undecoded or misread (at most {}), \
-             {} failed on the network, {} empty trees, {} RNTuples",
+             {} failed on the network, {} empty trees, {} RNTuples, in {} s",
             s.branches,
             s.refused,
             limit(*may_refuse),
@@ -562,6 +598,7 @@ fn main() -> ExitCode {
             s.network,
             s.empty_trees,
             s.rntuples,
+            start.elapsed().as_secs(),
         );
         if s.skipped > 0 {
             println!(

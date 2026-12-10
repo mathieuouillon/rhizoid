@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 mod corpus;
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use support::leaves::{Leaf, column_leaves, object_leaves_with_tobject, tolerance};
 
 use rhizoid_io::tree::Branch;
@@ -158,21 +158,16 @@ type Readings = HashMap<(String, String), (String, Vec<String>)>;
 /// What uproot reads of every branch of `trees`; `Err` if it cannot read
 /// the file at all.
 fn uproot(python: &str, file: &str, trees: &[String]) -> Result<Readings, String> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/uproot_leaves.py");
-    let out = std::process::Command::new(python)
-        .arg(script)
-        .arg(file)
-        .arg(entry_stop().to_string())
-        .args(trees)
-        .output()
-        .expect("run uproot_leaves.py");
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
+    let args = [file.to_owned(), entry_stop().to_string()]
+        .into_iter()
+        .chain(trees.iter().cloned())
+        .collect::<Vec<_>>();
+    let out = corpus::oracle(python, "uproot_leaves.py", &args).map_err(|why| {
         let last = why.lines().rev().find(|l| !l.trim().is_empty());
-        return Err(last.unwrap_or("no message").to_owned());
-    }
+        last.unwrap_or("no message").to_owned()
+    })?;
     let mut map: Readings = HashMap::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in out.lines() {
         let mut it = line.split('\t');
         let (Some(t), Some(b), Some(kind)) = (it.next(), it.next(), it.next()) else {
             continue;
@@ -627,7 +622,7 @@ fn uproot_noted(
 ) -> Option<Readings> {
     match uproot(python, path, names) {
         Ok(theirs) => Some(theirs),
-        Err(why) if path.contains("://") && uproot_network(&why) => {
+        Err(why) if path.contains("://") && corpus::uproot_network(&why) => {
             total.skipped.push(format!("{fname}: uproot: {why}"));
             None
         }
@@ -639,6 +634,7 @@ fn uproot_noted(
 }
 
 fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
+    let start = std::time::Instant::now();
     let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
     let file = open_noted(path, &fname, total)?;
     let mut names = Vec::new();
@@ -707,12 +703,13 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         }
     }
     let row = format!(
-        "| {fname} | {} | {branches} | {} | {} | {} | {} |",
+        "| {fname} | {} | {branches} | {} | {} | {} | {} | {} |",
         names.len(),
         t.groups,
         t.matched,
         t.unsupported,
-        t.differs.len()
+        t.differs.len(),
+        start.elapsed().as_secs()
     );
     total.add(t, &fname);
     Some(row)
@@ -741,7 +738,7 @@ impl Tally {
 
 fn render(rows: &[String], total: &Tally) -> String {
     let mut report = String::from(
-        "# Corpus coverage\n\n| file | trees | branches | groups | match | unsupported | differ |\n|---|---|---|---|---|---|---|\n",
+        "# Corpus coverage\n\n| file | trees | branches | groups | match | unsupported | differ | seconds |\n|---|---|---|---|---|---|---|---|\n",
     );
     for row in rows {
         let _ = writeln!(report, "{row}");
@@ -826,21 +823,6 @@ fn open(path: &str) -> rhizoid_io::Result<File> {
         return rhizoid_io::ReadOptions::new().open_url(path);
     }
     File::open(path)
-}
-
-/// Whether what uproot printed on failing is the network's doing.
-fn uproot_network(why: &str) -> bool {
-    [
-        "OSError",
-        "XRootD",
-        "timed out",
-        "Timeout",
-        "Connection",
-        "ServerError",
-        "HTTP",
-    ]
-    .iter()
-    .any(|w| why.contains(w))
 }
 
 /// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`

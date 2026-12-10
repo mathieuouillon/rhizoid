@@ -21,6 +21,8 @@ mode, HTTP, XRootD (GSI included) and dcap against servers the tests start.
 | `RHIZOID_CORPUS` | a directory of `.root` files | corpus tests |
 | `RHIZOID_CORPUS_REQUIRED` | `1` | corpus tests fail instead of skipping: a corpus, an oracle or a file not there, no file compared, or the network failing for more than a quarter of the files (`tests/support/corpus.rs`) |
 | `RHIZOID_CORPUS_LIST` | a list of remote files, as `tools/real-files.txt` | corpus tests on real files, where they are (features `http`, `xrootd`; uproot with `fsspec-xrootd xrootd`) |
+| `RHIZOID_CORPUS_SHARD` | `I/N` | of that list, only the I-th of N shares: file `k` (comments not counted) is in share `k % N + 1`, as `examples/survey.rs --shard I/N` takes them |
+| `RHIZOID_ORACLE_CACHE` | a directory | uproot's answers for remote files kept there and given again, one file each, named by the script, its arguments and `RHIZOID_ORACLE_MEMORY_MB`; uproot's version is the directory's to match |
 | `RHIZOID_ORACLE_MEMORY_MB` | megabytes | the most memory uproot may take for a branch (with `psutil`); past it, the branch is one uproot cannot read |
 | `RHIZOID_CORPUS_ENTRIES` | a number (200) | how many entries of each branch the corpus tests compare |
 | `RHIZOID_COVERAGE_ENTRIES` | a number | the comparison with ROOT (`coverage.rs`) on the first entries of each tree only |

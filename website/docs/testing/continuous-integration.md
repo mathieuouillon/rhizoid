@@ -33,8 +33,9 @@ sidebar_position: 9
 | `benchmarks` | the last tag and this commit, alternately, on one machine |
 | `crash` | the crash harness in release mode |
 | `timings` | compile times, for information |
-| `survey` | every branch of real open-data files, over XRootD: no more refused or undecoded than `tools/real-files.txt` allows |
-| `survey-uproot` | the same files' values, the same as uproot reads them |
+| `survey 1/8` … `8/8` | every branch of real open-data files, over XRootD, an eighth of `tools/real-files.txt` each (file `k` in share `k % 8 + 1`): no more refused or undecoded than the list allows; `survey-build` builds the programs once for them and `survey-uproot` |
+| `survey-uproot 1/8` … `8/8` | the same files' values, the same as uproot reads them; uproot's answers are kept in the Actions cache, keyed by `tests/cross/requirements*.txt` and its scripts, and only files without one are read by uproot (`refresh-uproot`, when run by hand, asks again for all) |
+| `surveys` | the shares' reports in one summary; on `main`, uproot's new answers saved in the cache |
 | `measure` | every key, branch and RNTuple field of every scikit-hep-testdata file, and the references of the first 100 entries of each tree with a table of references, each file in a process of its own (`examples/measure.rs`): nothing refused or undecoded beyond what `tools/measure-allow.tsv` lists, no panic, no crash |
 | `report` | a failed or timed-out night opens an issue "nightly failed", or comments on the open one, naming the jobs; a night that passes closes it |
 | `mutants` (workflow `mutants.yml`) | the lines changed on `main` since the last night it passed (a week at most), mutated, in four parts; its own issue "mutants failed (nightly)" (and "(weekly)" for the weekly run) |
