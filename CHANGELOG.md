@@ -25,16 +25,19 @@ All notable changes, per release.
   tests. Every job has a time limit, and third-party actions are pinned to
   commits.
 
-### Performance
-
-- Tree branches read as values (`column::<Value>`) take the time they took
-  in 1.6.0 again. 1.7.0 made an allocation for every entry and went over
-  every value twice, numbers included, to give objects their file's
-  descriptions. The `read/value_f32/tree_lz4` and
-  `read/value_jagged_f32/tree_lz4` benchmarks (a million entries), on an
-  Apple M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms in 1.7.0, 1.83 ms in
-  1.6.0), lists of floats 20.9 ms (35.6 ms in 1.7.0, 21.4 ms in 1.6.0).
-### Added
+- **Project:** the nightly's `survey` and `survey-uproot` read
+  `tools/real-files.txt` in 10 and 16 shares, on as many runners at once
+  (`examples/survey.rs --shard I/N`, `RHIZOID_CORPUS_SHARD`), from programs
+  one job builds. The list gives the seconds each file took each job,
+  which balance the shares; a file longer than a share's even part is
+  read in parts, its branches split by a hash of their names (the
+  uproot scripts take `--part=J/P`), no two parts in one share. A file
+  read in parts must allow nothing refused or undecoded, and more shares
+  than files are refused. uproot's answers are kept in the Actions cache
+  (`RHIZOID_ORACLE_CACHE`), keyed by its version and scripts: a night reads
+  with uproot only the files the cache has no answer for. An answer that
+  holds an error that may not come again (the memory limit, the network,
+  an error of a kind not known to come again) is not kept.
 
 - **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client
   what a door and a pool may send: the door's answers to `hello` and
@@ -45,10 +48,56 @@ All notable changes, per release.
   without comparing anything. Every test that reads `RHIZOID_CORPUS` (or
   `RHIZOID_CORPUS_LIST`) fails when the corpus, the oracle's Python or a
   file it reads is not there, instead of skipping; `corpus_matches_uproot`
-  and `rntuples_match_uproot` also fail when they compared no file, or when
-  the network failed for more than a quarter of the files
-  (`tests/support/corpus.rs`). It was only `custom_streamers` and
+  and `rntuples_match_uproot` also fail when they compared no file though
+  some hold trees (or `RNTuple`s) or the network failed for some, or when
+  the network failed for more than one file and a quarter of them
+  (`tests/support/corpus.rs`). The nightly's `survey-uproot` shares set it. It was only `custom_streamers` and
   `geometry`; the others passed with nothing compared.
+- **Project:** the `survey` example reads a tree's branches `WORKERS` (8)
+  at a time, as it read the fields of an `RNTuple`: its time is round
+  trips to the server, not CPU. CMS 2016 MiniAOD (2354 branches) over
+  XRootD from an Apple M4 Pro in Europe on 2026-12-09: 24 s, was 165 s
+  (4.1 s of CPU either way). On the nightly, the whole list (26 files)
+  took 73 minutes, and its limit is 110 minutes; `survey-uproot` took 133
+  minutes, and its limit is 200. The nightly's fuzz jobs start from their
+  own findings in `tests/data/fuzz` too.
+
+### Fixed
+
+- An XRootD read that reconnects to another data server no longer stops
+  with "changed on the server while it was read" when only the
+  modification time differs: replicas of one file on EOS give each their
+  own. The size must still be the same everywhere, and the time the same
+  on the server that gave it first. The message now says which of the two
+  changed, and where.
+
+### Performance
+
+- Tree branches read as values (`column::<Value>`) take the time they took
+  in 1.6.0 again. 1.7.0 made an allocation for every entry and went over
+  every value twice, numbers included, to give objects their file's
+  descriptions. The `read/value_f32/tree_lz4` and
+  `read/value_jagged_f32/tree_lz4` benchmarks (a million entries), on an
+  Apple M4 Pro on 2026-12-09: floats 1.84 ms (15.9 ms in 1.7.0, 1.83 ms in
+  1.6.0), lists of floats 20.9 ms (35.6 ms in 1.7.0, 21.4 ms in 1.6.0).
+- Under AddressSanitizer with `detect_stack_use_after_return` (its
+  default on Linux), a collection's values no longer start a thread each.
+  The depth of a recursion is measured by the addresses of locals, which
+  the sanitizer moves to the heap, so that each of 60 000 values seemed
+  deep. The `nested` fuzz target's input `nested-a-thread-per-value.bin`,
+  with `ASAN_OPTIONS=detect_stack_use_after_return=1` on an Apple M4 Pro
+  on 2026-12-09: 5.8 s before, 0.23 s after; 13 s before on the nightly's
+  Linux runner, past libFuzzer's 10 s limit.
+- Objects whose byte counts end before what they read no longer make the
+  decoder read the same bytes again and again. Each goes back to where its
+  count says it ends, and what follows was read again: at every level of
+  a list of branches, twice. Going back over more than 64 KiB plus 4 times
+  the bytes of the key, entry or element being read is now
+  `LimitExceeded`. A file of 97 KB whose objects' buffer is 15 KB, found
+  by the `sources_agree` fuzz target and kept in
+  `crates/rhizoid-io/tests/data/fuzz/tree-objects-reading-past-their-byte-counts.bin`,
+  on an Apple M4 Pro on 2026-12-10: 60 ms for each read before, 2.5 ms
+  after; 12 s under the fuzzer before, 0.5 s after.
 
 ## 1.7.0 — 2026-12-09
 
@@ -155,7 +204,11 @@ dropped, it writes nothing (see Breaking).
   version alone: a key or member of a class with a `ClassDef`, an object of
   a `TClonesArray` streamed member by member, and the items of a collection
   that say only their version. Descriptions that lay out the same bytes (a
-  member renamed, an enum named otherwise) are one layout.
+  member renamed, an enum named otherwise, a vector of `ROOT::Math` with
+  its default `DefaultCoordinateSystemTag` spelled out or not) are one
+  layout: CMS's AOD of 2010 describes `reco::LeafCandidate` and
+  `reco::TrackBase` both ways. Such a second description is written
+  without being refused, too.
 - **A class written with the members of a base as its own, or with a base
   whose members the file has as its own, is refused**
   (`Unsupported`), at any version, where the file (as it was, or what was

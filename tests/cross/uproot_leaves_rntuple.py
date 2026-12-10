@@ -6,13 +6,17 @@ Lines (tab-separated):
     NTUPLE  FIELD  leaves  L0 L1 ...
 or  NTUPLE  FIELD  error   MESSAGE
 
-Usage: python uproot_leaves_rntuple.py FILE ENTRY_STOP NTUPLE...
+Usage: python uproot_leaves_rntuple.py FILE ENTRY_STOP [--part=J/P] NTUPLE...
+
+With `--part=J/P`, only the fields in part J of P (uproot_leaves.py says
+which).
 """
 
 import json
 import sys
 
 import uproot
+from uproot_leaves_parts import in_part, parse_part
 
 
 def leaves(x):
@@ -33,10 +37,13 @@ def leaves(x):
 
 
 path, stop = sys.argv[1], int(sys.argv[2])
+part, names = parse_part(sys.argv[3:])
 with uproot.open(path) as f:
-    for name in sys.argv[3:]:
+    for name in names:
         nt = f[name]
         for field in nt.fields:
+            if not in_part(part, name, field.name):
+                continue
             try:
                 entries = field.array(library="ak", entry_stop=stop).to_list()
             except Exception as e:  # noqa: BLE001

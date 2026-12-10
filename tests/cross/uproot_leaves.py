@@ -8,7 +8,12 @@ or  TREE  BRANCH  error   MESSAGE
 Leaves are Python literals; strings are JSON (ASCII-escaped). Objects are
 flattened field by field, lists item by item; None is skipped.
 
-Usage: python uproot_leaves.py FILE ENTRY_STOP TREE...
+Usage: python uproot_leaves.py FILE ENTRY_STOP [--part=J/P] TREE...
+
+With `--part=J/P`, only the branches in part J of P: those whose
+`TREE\tBRANCH` has an FNV-1a hash of J - 1 modulo P, as the nightly's
+shares split a file (uproot_leaves_parts.py, and
+crates/rhizoid-io/tests/support/shares.rs alike).
 
 With `RHIZOID_ORACLE_MEMORY_MB` set (psutil needed), the branches are read
 by a child process this one watches: one that takes it past that much
@@ -25,6 +30,7 @@ import threading
 import time
 
 import uproot
+from uproot_leaves_parts import in_part, parse_part
 
 LIMIT_MB = int(os.environ.get("RHIZOID_ORACLE_MEMORY_MB", "0"))
 # Set in the child: the index of the first branch it reads.
@@ -101,6 +107,14 @@ def leaves(x):
         for v in x:
             yield from leaves(v)
     elif isinstance(x, str):
+        # Bytes that are not UTF-8 come as lone surrogates (uproot decodes
+        # with "surrogateescape"); a `Value::String` replaces each invalid
+        # sequence with U+FFFD, as "replace" does (CMS 2010's binary
+        # process ids). Other lone surrogates are kept as their bytes.
+        try:
+            x = x.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        except UnicodeEncodeError:
+            x = x.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
         yield json.dumps(x, ensure_ascii=True)
     elif isinstance(x, bytes):
         yield json.dumps(x.decode("utf-8", "replace"), ensure_ascii=True)
@@ -109,14 +123,17 @@ def leaves(x):
 
 
 path, stop = sys.argv[1], int(sys.argv[2])
+part, trees = parse_part(sys.argv[3:])
 first = int(START or 0)
 index = -1
 with uproot.open(path) as f:
-    for tname in sys.argv[3:]:
+    for tname in trees:
         if START is not None:
             print("OPEN", tname, sep="\t", file=sys.stderr, flush=True)
         tree = f[tname]
         for bpath, b in tree.iteritems(recursive=True, full_paths=True):
+            if not in_part(part, tname, bpath):
+                continue
             index += 1
             if index < first:
                 continue

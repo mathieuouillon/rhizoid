@@ -18,7 +18,8 @@ use std::fmt::Write as _;
 mod corpus;
 mod support;
 
-use std::path::{Path, PathBuf};
+use corpus::Part;
+use std::path::PathBuf;
 use support::leaves::{Leaf, column_leaves, object_leaves_with_tobject, tolerance};
 
 use rhizoid_io::tree::Branch;
@@ -53,6 +54,15 @@ const UPROOT_OVER_READS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Why the branches of objects holding an `edm::RefCore` are not compared.
+const REF_CORE: &str = "uproot reads the version of each `edm::RefCore` in a split collection as a \
+                        member, and finds more of them (CMS MiniAOD, AOD)";
+
+/// Why a member of a split collection is not compared at an entry of no
+/// items, when uproot gives it values there.
+const EMPTY_ENTRY: &str = "uproot gives values to a member of a split collection at an entry \
+                           whose count, which it reads alike, is 0 (CMS AOD of 2010)";
+
 /// Branches uproot misreads (or rhizoid cannot hold), which are not
 /// compared: why, by what their reading says, or by file and branch.
 fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
@@ -68,10 +78,7 @@ fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
                     | "recoTracks_cosmicMuons1Leg__RECO.obj"
             ));
     if holds_ref_core {
-        return Some(
-            "uproot reads the version of each `edm::RefCore` in a split collection as a \
-             member, and finds more of them (CMS MiniAOD, AOD)",
-        );
+        return Some(REF_CORE);
     }
     if reads_as.contains("ElementLink<") {
         return Some(
@@ -123,6 +130,8 @@ struct Tally {
     skipped: Vec<String>,
     /// Files with `RNTuple`s, which this test does not compare.
     rntuples: Vec<String>,
+    /// Files reached that hold trees, compared or not.
+    with_trees: usize,
 }
 
 fn trees(dir: &Directory, prefix: &str, out: &mut Vec<String>) {
@@ -149,24 +158,20 @@ fn trees(dir: &Directory, prefix: &str, out: &mut Vec<String>) {
 /// leaves, or `error` and why.
 type Readings = HashMap<(String, String), (String, Vec<String>)>;
 
-/// What uproot reads of every branch of `trees`; `Err` if it cannot read
-/// the file at all.
-fn uproot(python: &str, file: &str, trees: &[String]) -> Result<Readings, String> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/uproot_leaves.py");
-    let out = std::process::Command::new(python)
-        .arg(script)
-        .arg(file)
-        .arg(entry_stop().to_string())
-        .args(trees)
-        .output()
-        .expect("run uproot_leaves.py");
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
-        let last = why.lines().rev().find(|l| !l.trim().is_empty());
-        return Err(last.unwrap_or("no message").to_owned());
+/// What uproot reads of every branch of `trees` in `part`; `Err` if it
+/// cannot read the file at all.
+fn uproot(python: &str, (file, part): (&str, Part), trees: &[String]) -> Result<Readings, String> {
+    let mut args = vec![file.to_owned(), entry_stop().to_string()];
+    if part.of > 1 {
+        args.push(format!("--part={}", part.arg()));
     }
+    args.extend(trees.iter().cloned());
+    let out = corpus::oracle(python, "uproot_leaves.py", &args).map_err(|why| {
+        let last = why.lines().rev().find(|l| !l.trim().is_empty());
+        last.unwrap_or("no message").to_owned()
+    })?;
     let mut map: Readings = HashMap::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in out.lines() {
         let mut it = line.split('\t');
         let (Some(t), Some(b), Some(kind)) = (it.next(), it.next(), it.next()) else {
             continue;
@@ -205,6 +210,7 @@ fn uproot(python: &str, file: &str, trees: &[String]) -> Result<Readings, String
 }
 
 /// What comparing one branch with uproot found.
+#[derive(Debug)]
 enum Outcome {
     Match,
     /// Matched as a set of leaves, not in uproot's order: nested items.
@@ -216,6 +222,180 @@ enum Outcome {
     Group,
     Unsupported(String),
     Differs(String),
+    /// Not compared, found misread by uproot once read: why.
+    UprootMisreads(&'static str),
+}
+
+/// The objects of an `edm::RefCore` (or one with an index) in `v`.
+fn ref_cores(v: &rhizoid_io::Value, out: &mut Vec<rhizoid_io::Value>) {
+    fn object(o: &rhizoid_io::DynObject, out: &mut Vec<rhizoid_io::Value>) {
+        if o.class().starts_with("edm::RefCore") {
+            out.push(rhizoid_io::Value::Object(Box::new(o.clone())));
+            return;
+        }
+        for base in o.bases() {
+            object(base, out);
+        }
+        for (_, m) in o.members() {
+            ref_cores(m, out);
+        }
+    }
+    match v {
+        rhizoid_io::Value::Object(o) => object(o, out),
+        rhizoid_io::Value::List(items) => items.iter().for_each(|i| ref_cores(i, out)),
+        _ => {}
+    }
+}
+
+/// The leaves of the `edm::RefCore`s of each entry, which uproot misreads.
+fn ref_core_leaves(items: &[rhizoid_io::Value]) -> Vec<Vec<Leaf>> {
+    let cores = items.iter().map(|v| {
+        let mut out = Vec::new();
+        ref_cores(v, &mut out);
+        rhizoid_io::Value::List(out)
+    });
+    column_leaves(&rhizoid_io::columnar::Column::Objects(cores.collect())).unwrap_or_default()
+}
+
+/// What a collection whose leaves differ from uproot's comes to, where
+/// its items may hold `edm::RefCore`s (`refs`, the leaves of each entry's;
+/// `items`, how many items each has): its entries that hold none must
+/// match, and the others be what uproot's misreading of them makes
+/// ([`without_ref_cores`]).
+fn ref_core_outcome(
+    ours: &[Vec<Leaf>],
+    theirs: (&[usize], &[String]),
+    (refs, items): (&[Vec<Leaf>], &[usize]),
+    tol: f64,
+    over_read: bool,
+) -> Outcome {
+    let kept = without_ref_cores(ours, theirs, refs, items, tol).and_then(
+        |(ours, counts, values, items)| {
+            compare_leaves(
+                &ours,
+                &counts,
+                &values,
+                tol.max(1e-6),
+                over_read,
+                Some(&items),
+            )
+        },
+    );
+    match kept {
+        Ok(_) => Outcome::UprootMisreads(REF_CORE),
+        Err(why) => Outcome::Differs(why),
+    }
+}
+
+/// Ours and uproot's leaves (counts and values) of a collection whose
+/// items hold `edm::RefCore`s, with the entries that hold one left out of
+/// both, once checked as far as uproot's misreading lets them be: there,
+/// uproot reads more leaves than ours, and wrong values for the cores'.
+/// At such an entry, each of our leaves that is not a core's must be one
+/// of uproot's, and uproot's leaves beyond those must be at least as many
+/// as the cores' leaves of ours, and at most twice (what uproot was seen to
+/// read of them, CMS `MiniAOD` of 2015 and 2016). Else `Err`, why. `refs`:
+/// the leaves of each entry's `edm::RefCore`s; `items`, the items of each.
+#[expect(clippy::type_complexity, reason = "what compare_leaves takes, again")]
+fn without_ref_cores(
+    ours: &[Vec<Leaf>],
+    (counts, values): (&[usize], &[String]),
+    refs: &[Vec<Leaf>],
+    items: &[usize],
+    tol: f64,
+) -> Result<(Vec<Vec<Leaf>>, Vec<usize>, Vec<String>, Vec<usize>), String> {
+    if counts.len() != ours.len() {
+        return Err(format!(
+            "{} entries vs uproot's {}",
+            ours.len(),
+            counts.len()
+        ));
+    }
+    let tol = tol.max(1e-6);
+    let mut out = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut at = 0;
+    for (i, (entry, &n)) in ours.iter().zip(counts).enumerate() {
+        let theirs = values.get(at..at + n).unwrap_or_default();
+        at += n;
+        let cores = refs.get(i).map_or(&[][..], Vec::as_slice);
+        if cores.is_empty() {
+            out.0.push(entry.clone());
+            out.1.push(n);
+            out.2.extend_from_slice(theirs);
+            out.3.push(items.get(i).copied().unwrap_or(0));
+            continue;
+        }
+        // Ours without the cores' leaves.
+        let mut rest: Vec<&Leaf> = entry.iter().collect();
+        for core in cores {
+            if let Some(k) = rest.iter().position(|l| *l == core) {
+                rest.remove(k);
+            }
+        }
+        let extra = n.checked_sub(rest.len());
+        if !extra.is_some_and(|e| (cores.len()..=2 * cores.len()).contains(&e)) {
+            return Err(format!(
+                "entry {i}: {} leaves vs uproot's {n}, {} of them of edm::RefCores, which \
+                 uproot misreads into {} to {} leaves",
+                entry.len(),
+                cores.len(),
+                cores.len(),
+                2 * cores.len()
+            ));
+        }
+        if let Some(leaf) = not_among(&rest, theirs, tol) {
+            return Err(format!(
+                "entry {i}: ours {leaf:?}, not of an edm::RefCore, which uproot does not have"
+            ));
+        }
+        out.0.push(Vec::new());
+        out.1.push(0);
+        out.3.push(0);
+    }
+    Ok(out)
+}
+
+/// The first of `ours` that is none of `theirs`, each of theirs taken
+/// once; floats last (an integer of theirs, `0`, reads as a float too).
+fn not_among<'a>(ours: &[&'a Leaf], theirs: &[String], tol: f64) -> Option<&'a Leaf> {
+    let mut order: Vec<&Leaf> = ours.to_vec();
+    order.sort_by_key(|l| matches!(l, Leaf::Float(_)));
+    let mut used = vec![false; theirs.len()];
+    for leaf in order {
+        let found = theirs
+            .iter()
+            .enumerate()
+            .position(|(k, th)| !used[k] && leaf.matches(th, tol));
+        match found {
+            Some(k) => used[k] = true,
+            None => return Some(leaf),
+        }
+    }
+    None
+}
+
+/// For each entry, whether the collection `b` is a member of the items of
+/// holds no items there, by the nearest branch above that reads as its
+/// counts; `None` without one.
+fn empty_entries(tree: &Tree, b: &Branch, entries: std::ops::Range<u64>) -> Option<Vec<bool>> {
+    let mut name = b.unique_name();
+    while let Some((up, _)) = name.rsplit_once('.') {
+        name = up;
+        let Some(parent) = tree.find_branch(name) else {
+            continue;
+        };
+        if !parent.reads_as().contains("(counts)") {
+            continue;
+        }
+        let counts = column_leaves(&tree.read(name, entries).ok()?)?;
+        return Some(
+            counts
+                .iter()
+                .map(|c| c.as_slice() == [Leaf::Int(0)])
+                .collect(),
+        );
+    }
+    None
 }
 
 /// A branch uproot does not list: we must still read it.
@@ -271,6 +451,87 @@ fn walk<'a>(b: &'a Branch, out: &mut Vec<&'a Branch>) {
     }
 }
 
+/// Compares a collection in an object read whole, item by item, with
+/// uproot's leaves of it, member by member (`compare_branch`).
+fn compare_items(
+    tree: &Tree,
+    b: &Branch,
+    entries: std::ops::Range<u64>,
+    (their_counts, values): (&[usize], &[String]),
+    (tol, over_read): (f64, bool),
+) -> Outcome {
+    let items = tree
+        .column::<rhizoid_io::Value>(b.unique_name())
+        .and_then(|c| c.read(entries.clone()));
+    let items = match items {
+        Ok(items) => items,
+        Err(e) => return Outcome::Differs(format!("read failed: {e}")),
+    };
+    let per_entry: Vec<usize> = items
+        .iter()
+        .map(|v| v.as_list().map_or(0, <[rhizoid_io::Value]>::len))
+        .collect();
+    // Split, items whose class has a `TObject` part have its members as
+    // branches of their own, which uproot lists with the others.
+    let tobject = b
+        .branches()
+        .iter()
+        .any(|s| s.name() == format!("{}.fUniqueID", b.name()));
+    let refs = ref_core_leaves(&items);
+    let ours = if tobject {
+        object_leaves_with_tobject(&items)
+    } else {
+        column_leaves(&rhizoid_io::columnar::Column::Objects(items))
+    };
+    let Some(ours) = ours else {
+        return Outcome::Unsupported("kept undecoded".to_owned());
+    };
+    let compare = |tol| {
+        compare_leaves(
+            &ours,
+            their_counts,
+            values,
+            tol,
+            over_read,
+            Some(&per_entry),
+        )
+    };
+    if let Ok(ordered) = compare(tol) {
+        return if ordered {
+            Outcome::Match
+        } else {
+            Outcome::Loose
+        };
+    }
+    // The items are objects, which may hold packed floats, read by
+    // ROOT's formulas where uproot approximates them: close, reported.
+    if let Ok(ordered) = compare(tol.max(1e-6)) {
+        return if ordered {
+            Outcome::Close
+        } else {
+            Outcome::Loose
+        };
+    }
+    let counts_match = tree
+        .read(b.unique_name(), entries)
+        .ok()
+        .and_then(|col| column_leaves(&col))
+        .is_some_and(|ours| {
+            compare_leaves(&ours, their_counts, values, tol, over_read, None).is_ok()
+        });
+    if counts_match {
+        Outcome::Unverified
+    } else {
+        ref_core_outcome(
+            &ours,
+            (their_counts, values),
+            (&refs, &per_entry),
+            tol,
+            over_read,
+        )
+    }
+}
+
 /// Compares one branch with uproot's leaves (`counts`, `values`).
 fn compare_branch(
     tree: &Tree,
@@ -306,77 +567,53 @@ fn compare_branch(
     // ROOT's `Scan` shows them), or the counts of a `TClonesArray`, which
     // leave the items unchecked.
     if b.reads_as().contains("(counts), or Value") {
-        let items = tree
-            .column::<rhizoid_io::Value>(b.unique_name())
-            .and_then(|c| c.read(entries.clone()));
-        let items = match items {
-            Ok(items) => items,
-            Err(e) => return Outcome::Differs(format!("read failed: {e}")),
-        };
-        let per_entry: Vec<usize> = items
-            .iter()
-            .map(|v| v.as_list().map_or(0, <[rhizoid_io::Value]>::len))
-            .collect();
-        // Split, items whose class has a `TObject` part have its members as
-        // branches of their own, which uproot lists with the others.
-        let tobject = b
-            .branches()
-            .iter()
-            .any(|s| s.name() == format!("{}.fUniqueID", b.name()));
-        let ours = if tobject {
-            object_leaves_with_tobject(&items)
-        } else {
-            column_leaves(&rhizoid_io::columnar::Column::Objects(items))
-        };
-        let Some(ours) = ours else {
-            return Outcome::Unsupported("kept undecoded".to_owned());
-        };
-        let compare = |tol| {
-            compare_leaves(
-                &ours,
-                &their_counts,
-                values,
-                tol,
-                over_read,
-                Some(&per_entry),
-            )
-        };
-        let why = match compare(tol) {
-            Ok(true) => return Outcome::Match,
-            Ok(false) => return Outcome::Loose,
-            Err(why) => why,
-        };
-        // The items are objects, which may hold packed floats, read by
-        // ROOT's formulas where uproot approximates them: close, reported.
-        match compare(tol.max(1e-6)) {
-            Ok(true) => return Outcome::Close,
-            Ok(false) => return Outcome::Loose,
-            Err(_) => {}
-        }
-        let counts_match = tree
-            .read(b.unique_name(), entries)
-            .ok()
-            .and_then(|col| column_leaves(&col))
-            .is_some_and(|ours| {
-                compare_leaves(&ours, &their_counts, values, tol, over_read, None).is_ok()
-            });
-        return if counts_match {
-            Outcome::Unverified
-        } else {
-            Outcome::Differs(why)
-        };
+        return compare_items(tree, b, entries, (&their_counts, values), (tol, over_read));
     }
-    let col = match tree.read(b.unique_name(), entries) {
+    let col = match tree.read(b.unique_name(), entries.clone()) {
         Ok(c) => c,
         Err(e) => return Outcome::Differs(format!("read failed: {e}")),
     };
     let Some(ours) = column_leaves(&col) else {
         return Outcome::Unsupported("kept undecoded".to_owned());
     };
-    match compare_leaves(&ours, &their_counts, values, tol, over_read, None) {
-        Ok(_) => Outcome::Match,
+    let Err(why) = compare_leaves(&ours, &their_counts, values, tol, over_read, None) else {
+        return Outcome::Match;
+    };
+    let Some((counts, kept)) = why
+        .contains(": 0 leaves vs uproot's ")
+        .then(|| without_empty_entries(tree, b, entries, &ours, &their_counts, values))
+        .flatten()
+    else {
+        return Outcome::Differs(why);
+    };
+    match compare_leaves(&ours, &counts, &kept, tol, over_read, None) {
+        Ok(_) => Outcome::UprootMisreads(EMPTY_ENTRY),
         Err(why) => Outcome::Differs(why),
     }
+}
+
+/// uproot's counts and values with those at entries where the collection
+/// `b` is a member of the items of holds none, and ours has no leaves,
+/// left out: the others must still match.
+fn without_empty_entries(
+    tree: &Tree,
+    b: &Branch,
+    entries: std::ops::Range<u64>,
+    ours: &[Vec<Leaf>],
+    their_counts: &[usize],
+    values: &[String],
+) -> Option<(Vec<usize>, Vec<String>)> {
+    let empty = empty_entries(tree, b, entries)?;
+    let (mut counts, mut kept, mut at) = (Vec::new(), Vec::new(), 0);
+    for (i, &n) in their_counts.iter().enumerate() {
+        let skip = empty.get(i) == Some(&true) && ours.get(i).is_some_and(Vec::is_empty);
+        if !skip {
+            kept.extend_from_slice(values.get(at..at + n).unwrap_or_default());
+        }
+        counts.push(if skip { 0 } else { n });
+        at += n;
+    }
+    Some((counts, kept))
 }
 
 /// Our leaves of each entry against uproot's: `Ok(true)` if they match in
@@ -463,7 +700,6 @@ fn compare_leaves(
     Ok(ordered)
 }
 
-/// Compares every branch of every tree of one file; returns the report row.
 /// A file to compare, opened; `None`, noted, when the network fails. Its
 /// `RNTuple`s are noted: tests/rntuple.rs compares them.
 fn open_noted(path: &str, fname: &str, total: &mut Tally) -> Option<File> {
@@ -494,14 +730,14 @@ fn open_noted(path: &str, fname: &str, total: &mut Tally) -> Option<File> {
 /// network (skipped), or at all (uproot's failure, not ours).
 fn uproot_noted(
     python: &str,
-    path: &str,
+    (path, part): (&str, Part),
     fname: &str,
     names: &[String],
     total: &mut Tally,
 ) -> Option<Readings> {
-    match uproot(python, path, names) {
+    match uproot(python, (path, part), names) {
         Ok(theirs) => Some(theirs),
-        Err(why) if path.contains("://") && uproot_network(&why) => {
+        Err(why) if path.contains("://") && corpus::uproot_network(&why) => {
             total.skipped.push(format!("{fname}: uproot: {why}"));
             None
         }
@@ -512,15 +748,24 @@ fn uproot_noted(
     }
 }
 
-fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
+/// Compares the branches of every tree of one file in `part`; returns the
+/// report row.
+fn compare_file(python: &str, (path, part): (&str, Part), total: &mut Tally) -> Option<String> {
+    let start = std::time::Instant::now();
     let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let label = if part.of > 1 {
+        format!("{fname} (part {})", part.arg())
+    } else {
+        fname.clone()
+    };
     let file = open_noted(path, &fname, total)?;
     let mut names = Vec::new();
     trees(&file.root(), "", &mut names);
     if names.is_empty() {
         return None;
     }
-    let theirs = uproot_noted(python, path, &fname, &names, total)?;
+    total.with_trees += 1;
+    let theirs = uproot_noted(python, (path, part), &fname, &names, total)?;
     let mut t = Tally::default();
     let mut branches = 0;
     for tname in &names {
@@ -536,6 +781,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         for b in tree.branches() {
             walk(b, &mut all);
         }
+        all.retain(|b| part.holds(tname, b.path()));
         let alike = alike_paths(&all);
         t.differs
             .extend(unmatched_keys(&theirs, tname, &all, &alike));
@@ -576,18 +822,20 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
                     *t.unsupported_why.entry(why).or_default() += 1;
                 }
                 Outcome::Differs(d) => t.differs.push(format!("{tname}:{}: {d}", b.path())),
+                Outcome::UprootMisreads(why) => *t.uproot_misreads.entry(why).or_default() += 1,
             }
         }
     }
     let row = format!(
-        "| {fname} | {} | {branches} | {} | {} | {} | {} |",
+        "| {label} | {} | {branches} | {} | {} | {} | {} | {} |",
         names.len(),
         t.groups,
         t.matched,
         t.unsupported,
-        t.differs.len()
+        t.differs.len(),
+        start.elapsed().as_secs()
     );
-    total.add(t, &fname);
+    total.add(t, &label);
     Some(row)
 }
 
@@ -614,7 +862,7 @@ impl Tally {
 
 fn render(rows: &[String], total: &Tally) -> String {
     let mut report = String::from(
-        "# Corpus coverage\n\n| file | trees | branches | groups | match | unsupported | differ |\n|---|---|---|---|---|---|---|\n",
+        "# Corpus coverage\n\n| file | trees | branches | groups | match | unsupported | differ | seconds |\n|---|---|---|---|---|---|---|---|\n",
     );
     for row in rows {
         let _ = writeln!(report, "{row}");
@@ -701,36 +949,22 @@ fn open(path: &str) -> rhizoid_io::Result<File> {
     File::open(path)
 }
 
-/// Whether what uproot printed on failing is the network's doing.
-fn uproot_network(why: &str) -> bool {
-    [
-        "OSError",
-        "XRootD",
-        "timed out",
-        "Timeout",
-        "Connection",
-        "ServerError",
-        "HTTP",
-    ]
-    .iter()
-    .any(|w| why.contains(w))
-}
-
 /// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`
 /// names, or the `.root` files of `RHIZOID_CORPUS`.
-fn files() -> Option<Vec<String>> {
+fn files() -> Option<Vec<(String, Part)>> {
     remote_list().or_else(|| {
         corpus::root_files().map(|files| {
             files
                 .iter()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| (p.to_string_lossy().into_owned(), Part::WHOLE))
                 .collect()
         })
     })
 }
 
-/// With `RHIZOID_CORPUS_REQUIRED`, also fails when it compared no file, or
-/// when the network failed for too many (`support/corpus.rs`).
+/// With `RHIZOID_CORPUS_REQUIRED`, also fails when it compared no file of
+/// those with trees, or when the network failed for too many
+/// (`support/corpus.rs`).
 #[test]
 fn corpus_matches_uproot() {
     let (Some(files), Some(python)) = (files(), corpus::oracle_python()) else {
@@ -739,7 +973,7 @@ fn corpus_matches_uproot() {
     let mut total = Tally::default();
     let rows: Vec<String> = files
         .iter()
-        .filter_map(|p| compare_file(&python, p, &mut total))
+        .filter_map(|(p, part)| compare_file(&python, (p, *part), &mut total))
         .collect();
     let report = render(&rows, &total);
     let out = std::env::var("RHIZOID_CORPUS_REPORT").map_or_else(
@@ -747,11 +981,14 @@ fn corpus_matches_uproot() {
         PathBuf::from,
     );
     std::fs::write(&out, &report).expect("write report");
+    // The differences in the message too: a job's log is kept where its
+    // report may not be.
     assert!(
         total.differs.is_empty(),
-        "{} branches differ from uproot; see {}",
+        "{} branches differ from uproot; see {}:\n{}",
         total.differs.len(),
-        out.display()
+        out.display(),
+        total.differs.join("\n")
     );
     // A file uproot cannot read is not compared at all: not a pass.
     assert!(
@@ -760,13 +997,13 @@ fn corpus_matches_uproot() {
         total.uproot_failed.len(),
         out.display()
     );
-    corpus::check_compared(files.len(), rows.len(), &total.skipped);
+    corpus::check_compared(files.len(), total.with_trees, rows.len(), &total.skipped);
 }
 
 /// The URLs of `RHIZOID_CORPUS_LIST`, which only a build with the features
 /// `http` and `xrootd` reads: without them every file would count as left
 /// out by the network.
-fn remote_list() -> Option<Vec<String>> {
+fn remote_list() -> Option<Vec<(String, Part)>> {
     let urls = corpus::list();
     #[cfg(not(all(feature = "http", feature = "xrootd")))]
     assert!(
@@ -775,4 +1012,72 @@ fn remote_list() -> Option<Vec<String>> {
          and xrootd: build it with --features http,xrootd"
     );
     urls
+}
+
+#[cfg(test)]
+mod ref_cores {
+    use super::*;
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// A member dropped by us, in a collection with no `edm::RefCore`,
+    /// differs: nothing of uproot's misreading of cores excuses it.
+    #[test]
+    fn a_dropped_member_without_ref_cores_differs() {
+        let ours = vec![vec![Leaf::Int(1), Leaf::Int(2)]];
+        let values = strings(&["1", "2", "3"]);
+        let outcome = ref_core_outcome(&ours, (&[3], &values), (&[vec![]], &[1]), 0.0, false);
+        assert!(
+            matches!(&outcome, Outcome::Differs(why) if why == "entry 0: 2 leaves vs uproot's 3"),
+            "{outcome:?}"
+        );
+        // A wrong value equal to one of an `edm::RefCore` elsewhere is
+        // not excused either.
+        let ours = vec![
+            vec![Leaf::Int(2), Leaf::Int(273)],
+            vec![Leaf::Int(7), Leaf::Int(2)],
+        ];
+        let refs = vec![vec![Leaf::Int(2), Leaf::Int(273)], vec![]];
+        let values = strings(&["9", "9", "9", "7", "5"]);
+        let outcome = ref_core_outcome(&ours, (&[3, 2], &values), (&refs, &[1, 1]), 0.0, false);
+        assert!(matches!(outcome, Outcome::Differs(_)), "{outcome:?}");
+    }
+
+    /// Where an entry holds cores, uproot's more leaves and its values of
+    /// them are excused, but not a leaf of ours that is not a core's and
+    /// that uproot does not have, nor more leaves than the cores explain.
+    #[test]
+    fn only_what_ref_cores_explain_is_excused() {
+        let ours = vec![
+            vec![Leaf::Float(6.5), Leaf::Int(2), Leaf::Int(273)],
+            vec![Leaf::Int(4)],
+        ];
+        let refs = vec![vec![Leaf::Int(2), Leaf::Int(273)], vec![]];
+        let compare = |values: &[&str], counts: &[usize]| {
+            ref_core_outcome(
+                &ours,
+                (counts, &strings(values)),
+                (&refs, &[1, 1]),
+                0.0,
+                false,
+            )
+        };
+        let excused = compare(&["6.5", "0", "0", "9", "4"], &[4, 1]);
+        assert!(matches!(excused, Outcome::UprootMisreads(_)), "{excused:?}");
+        // Our 6.5 is not a core's: uproot must have it.
+        let wrong = compare(&["6.0", "0", "0", "9", "4"], &[4, 1]);
+        assert!(
+            matches!(&wrong, Outcome::Differs(w) if w.contains("ours Float(6.5)")),
+            "{wrong:?}"
+        );
+        // Five more leaves than ours that are not cores', for two leaves
+        // of cores: a member dropped.
+        let dropped = compare(&["6.5", "0", "0", "9", "9", "9", "4"], &[6, 1]);
+        assert!(matches!(dropped, Outcome::Differs(_)), "{dropped:?}");
+        // An entry with no core is compared whole.
+        let other = compare(&["6.5", "0", "0", "9", "5"], &[4, 1]);
+        assert!(matches!(other, Outcome::Differs(_)), "{other:?}");
+    }
 }

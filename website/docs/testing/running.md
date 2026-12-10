@@ -19,8 +19,10 @@ mode, HTTP, XRootD (GSI included) and dcap against servers the tests start.
 | `RHIZOID_ORACLE_PYTHON` | a Python with `uproot numpy awkward lz4 zstandard xxhash` | uproot cross-checks |
 | `RHIZOID_ROOT` | a `root` executable, 6.26 or later | ROOT cross-checks |
 | `RHIZOID_CORPUS` | a directory of `.root` files | corpus tests |
-| `RHIZOID_CORPUS_REQUIRED` | `1` | corpus tests fail instead of skipping: a corpus, an oracle or a file not there, no file compared, or the network failing for more than a quarter of the files (`tests/support/corpus.rs`) |
+| `RHIZOID_CORPUS_REQUIRED` | `1` | corpus tests fail instead of skipping: a corpus, an oracle or a file not there, no file compared though some hold what the test compares or the network failed for some, or the network failing for more than one file and a quarter of them (`tests/support/corpus.rs`) |
 | `RHIZOID_CORPUS_LIST` | a list of remote files, as `tools/real-files.txt` | corpus tests on real files, where they are (features `http`, `xrootd`; uproot with `fsspec-xrootd xrootd`) |
+| `RHIZOID_CORPUS_SHARD` | `I/N` | of that list, only the I-th of N shares, balanced by the seconds its `UPROOT` column gives each file, a long file in parts (`tests/support/shares.rs`; `examples/survey.rs --shard I/N` balances by its `SURVEY` column) |
+| `RHIZOID_ORACLE_CACHE` | a directory | uproot's answers for remote files kept there and given again instead of running uproot, one file each, named by the script, its arguments and `RHIZOID_ORACLE_MEMORY_MB`. Nothing checks uproot's version: use one directory for each version of uproot. An answer that holds an error is not kept |
 | `RHIZOID_ORACLE_MEMORY_MB` | megabytes | the most memory uproot may take for a branch (with `psutil`); past it, the branch is one uproot cannot read |
 | `RHIZOID_CORPUS_ENTRIES` | a number (200) | how many entries of each branch the corpus tests compare |
 | `RHIZOID_COVERAGE_ENTRIES` | a number | the comparison with ROOT (`coverage.rs`) on the first entries of each tree only |
@@ -48,15 +50,51 @@ cargo test --workspace --all-features
 
 ## Real files
 
-The files of `tools/real-files.txt`, value by value against uproot, where
-they are, over XRootD; uproot abandons a branch past 3 GB, as some LHCb
-branches take it:
+The files of `tools/real-files.txt` are read where they are, over XRootD
+and HTTPS. First the Python, with uproot's XRootD client, and what the
+comparisons with uproot read:
 
 ```bash
-export RHIZOID_CORPUS_LIST="$PWD/tools/real-files.txt" RHIZOID_ORACLE_MEMORY_MB=3000
-export RHIZOID_CORPUS_ENTRIES=20     # what uproot reads of every branch is held at once
-cargo test --release -p rhizoid-io --features http,xrootd --test corpus
+pip install -r tests/cross/requirements-survey.txt
+export RHIZOID_ORACLE_PYTHON="$(which python3)"
+export RHIZOID_CORPUS_LIST="$PWD/tools/real-files.txt"
+export RHIZOID_ORACLE_MEMORY_MB=3000    # uproot gives up a branch past 3 GB, as some LHCb branches take it
+export RHIZOID_CORPUS_ENTRIES=20        # what uproot reads of every branch is held at once
+export RHIZOID_ORACLE_CACHE="$HOME/.cache/rhizoid-uproot-5.7.8"   # uproot's answers, kept
 ```
+
+The survey reads every branch and every field, and fails when a file
+refuses more, or keeps more undecoded, than the list allows. The whole
+list took about 12 minutes on a Mac; `--shard I/N` reads one of N shares,
+as the nightly does:
+
+```bash
+cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt
+cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt --shard 3/10
+```
+
+The comparison with uproot, value by value, of the whole list, or of one
+of N shares (`RHIZOID_CORPUS_SHARD`; the nightly reads 16):
+
+```bash
+cargo test --release -p rhizoid-io --features http,xrootd --test corpus --test rntuple
+RHIZOID_CORPUS_SHARD=3/16 cargo test --release -p rhizoid-io --features http,xrootd --test corpus --test rntuple
+```
+
+One file: the survey takes URLs instead of a list, and the comparison a
+list of one line, copied from `tools/real-files.txt`:
+
+```bash
+cargo run --release -p rhizoid-io --features http,xrootd --example survey -- root://eospublic.cern.ch//eos/opendata/...
+grep DAOD_HION14 tools/real-files.txt > one.txt
+RHIZOID_CORPUS_LIST="$PWD/one.txt" cargo test --release -p rhizoid-io --features http,xrootd --test corpus --test rntuple
+```
+
+A file longer than a share's even part is read in parts, so changing the
+number of shares, or a file's seconds in the list, splits long files
+anew, and uproot is asked again for their parts. A file changed behind
+the same URL keeps its old answers: empty `RHIZOID_ORACLE_CACHE`, or run
+the nightly by hand with `refresh-uproot`.
 
 ## Everything in every test file
 

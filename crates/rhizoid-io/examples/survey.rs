@@ -8,18 +8,26 @@
 //! ```text
 //! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- URL…
 //! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt
+//! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt --shard 1/10
 //! ```
 //!
 //! A list has a file a line: the most branches it may refuse, the most it
-//! may keep undecoded, and its URL; `#` starts a comment. `ENTRIES` (5 by
+//! may keep undecoded, the seconds the survey and the comparison with
+//! uproot took it on the nightly, and its URL; `#` starts a comment.
+//! `--shard I/N` reads the I-th of N shares of it, balanced by the
+//! survey's seconds, a long file in parts (tests/support/shares.rs). A
+//! file read in parts must allow 0 refused and 0 undecoded, as each part
+//! is held to that: the other parts are not seen. `ENTRIES` (5 by
 //! default) is how many entries of each branch are read; `WORKERS` (8) how
-//! many fields of an `RNTuple` are read at once. A field and each of its
+//! many branches of a tree or fields of an `RNTuple` are read at once: the
+//! round trips to the server take the time. A field and each of its
 //! sub-fields count apart, as a branch and its sub-branches do.
 //!
 //! A read that fails on the network is tried again; one that still does is
 //! counted apart, and a file that cannot be reached is a warning: a server
-//! that is down is no regression. After 20 branches in a row failed so, the
-//! rest of the file is not read, with a warning.
+//! that is down is no regression. After 20 branches failed so one after
+//! the other (in the order their reads ended), the rest of the file is not
+//! read, with a warning.
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
@@ -33,6 +41,10 @@ use rhizoid_io::io::{Coalesce, ReadCache, XrootdOptions, XrootdSource};
 use rhizoid_io::ntuple::Field;
 use rhizoid_io::tree::{Branch, Tree};
 use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, ReadOptions, Value};
+
+#[path = "../tests/support/shares.rs"]
+mod shares;
+use shares::Part;
 
 /// How many times a read that failed on the network is tried again.
 const RETRIES: u32 = 2;
@@ -162,7 +174,7 @@ fn undecoded_column(c: &Column, out: &mut Vec<String>) {
     }
 }
 
-/// What reading one field came to.
+/// What reading one branch or field came to.
 enum FieldRead {
     /// Read, with the classes kept undecoded.
     Read(Vec<String>),
@@ -195,8 +207,28 @@ fn read_field(nt: &RNTuple, path: &str, end: u64) -> FieldRead {
     }
 }
 
-/// How many fields are read at once: the round trips to a remote file,
-/// not the CPU, take the time.
+/// One branch of a tree, as it reads and as values: refused if neither
+/// reads.
+fn read_branch(tree: &Tree, name: &str, end: u64) -> FieldRead {
+    let read = retried(|| tree.read(name, 0..end).map(drop));
+    let values = retried(|| tree.column::<Value>(name).and_then(|c| c.read(0..end)));
+    let mut kept = Vec::new();
+    if let Ok(values) = &values {
+        for v in values {
+            undecoded(v, &mut kept);
+        }
+    }
+    kept.sort();
+    kept.dedup();
+    match (read, values) {
+        (Ok(()), _) | (_, Ok(_)) => FieldRead::Read(kept),
+        (Err(e), Err(_)) if network(&e) => FieldRead::Network(format!("network: {}", reason(&e))),
+        (Err(e), Err(_)) => FieldRead::Refused(reason(&e)),
+    }
+}
+
+/// How many branches or fields are read at once: the round trips to a
+/// remote file, not the CPU, take the time.
 fn workers() -> usize {
     std::env::var("WORKERS")
         .ok()
@@ -205,22 +237,17 @@ fn workers() -> usize {
         .unwrap_or(8)
 }
 
-/// Every field of an `RNTuple`, to any depth (a field and each of its
-/// sub-fields count apart), as a branch is: refused if it does not read.
-/// Fields are read a few at a time; when an object then turns out misread,
-/// they are read again one at a time, to say which.
-fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) {
-    survey.rntuples += 1;
-    if nt.is_empty() {
-        survey.empty_trees += 1;
-        return;
-    }
-    let mut fields = Vec::new();
-    for f in nt.fields() {
-        all_fields(f, &mut fields);
-    }
-    let paths: Vec<String> = fields.iter().map(Field::path).collect();
-    let end = entries.min(nt.len());
+/// The branches of a tree or the fields of an `RNTuple`, by their paths,
+/// each read with `read` and counted. They are read a few at a time; when
+/// an object then turns out misread, they are read again one at a time, to
+/// say which. Once `GIVE_UP_AFTER` in a row failed on the network, the rest
+/// are not read.
+fn survey_paths(
+    file: &File,
+    paths: &[String],
+    survey: &mut Survey,
+    read: impl Fn(&str) -> FieldRead + Sync,
+) {
     let before = file.diagnostics().len();
     let next = AtomicUsize::new(0);
     let failing = AtomicUsize::new(survey.failing_in_a_row);
@@ -236,7 +263,7 @@ fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) 
                             done.push((i, FieldRead::Skipped));
                             continue;
                         }
-                        let read = read_field(nt, path, end);
+                        let read = read(path);
                         if matches!(read, FieldRead::Network(_)) {
                             failing.fetch_add(1, Ordering::Relaxed);
                         } else {
@@ -257,11 +284,16 @@ fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) 
     survey.failing_in_a_row = failing.into_inner();
     let mut misread = vec![false; paths.len()];
     if misread_since(file, before) {
-        // Which: one at a time.
-        for (i, path) in paths.iter().enumerate() {
+        // Which: one at a time, of those that read (not again on a server
+        // that is down).
+        for (i, done) in &reads {
+            if !matches!(done, FieldRead::Read(_)) {
+                continue;
+            }
+            let path = &paths[*i];
             let at = file.diagnostics().len();
-            let _ = read_field(nt, path, end);
-            misread[i] = misread_since(file, at);
+            let _ = read(path);
+            misread[*i] = misread_since(file, at);
         }
     }
     for (i, read) in reads {
@@ -295,9 +327,42 @@ fn survey_rntuple(file: &File, nt: &RNTuple, entries: u64, survey: &mut Survey) 
     }
 }
 
-/// Every branch of a tree, as it reads and as values: refused if neither
-/// reads.
-fn survey_tree(file: &File, tree: &Tree, entries: u64, survey: &mut Survey) {
+/// Every field of an `RNTuple`, to any depth (a field and each of its
+/// sub-fields count apart), as a branch is: refused if it does not read.
+fn survey_rntuple(
+    file: &File,
+    (nt, at): (&RNTuple, &str),
+    entries: u64,
+    part: Part,
+    survey: &mut Survey,
+) {
+    survey.rntuples += 1;
+    if nt.is_empty() {
+        survey.empty_trees += 1;
+        return;
+    }
+    let mut fields = Vec::new();
+    for f in nt.fields() {
+        all_fields(f, &mut fields);
+    }
+    let paths: Vec<String> = fields
+        .iter()
+        .map(Field::path)
+        .filter(|f| part.holds(at, f))
+        .collect();
+    let end = entries.min(nt.len());
+    survey_paths(file, &paths, survey, |path| read_field(nt, path, end));
+}
+
+/// Every branch of a tree, to any depth (a branch and each of its
+/// sub-branches count apart): refused if it does not read.
+fn survey_tree(
+    file: &File,
+    (tree, at): (&Tree, &str),
+    entries: u64,
+    part: Part,
+    survey: &mut Survey,
+) {
     if tree.is_empty() {
         survey.empty_trees += 1;
         return;
@@ -310,62 +375,22 @@ fn survey_tree(file: &File, tree: &Tree, entries: u64, survey: &mut Survey) {
     // A branch is read by its name: one of a name already read is the same
     // branch to the tree.
     let mut names = HashSet::new();
+    let mut paths = Vec::new();
     for b in branches {
-        survey.branches += 1;
-        if !names.insert(b.unique_name()) {
+        if !part.holds(at, b.unique_name()) {
+            continue;
+        }
+        if names.insert(b.unique_name()) {
+            paths.push(b.unique_name().to_owned());
+        } else {
+            survey.branches += 1;
             survey.note(
                 "a name another branch has: not read".to_owned(),
                 b.unique_name(),
             );
-            continue;
         }
-        if survey.failing_in_a_row >= GIVE_UP_AFTER {
-            survey.skipped += 1;
-            continue;
-        }
-        let before = file.diagnostics().len();
-        let read = retried(|| tree.read(b.unique_name(), 0..end).map(drop));
-        let values = retried(|| {
-            tree.column::<Value>(b.unique_name())
-                .and_then(|c| c.read(0..end))
-        });
-        // An object that does not end where its byte count says was read
-        // wrongly, though it read: ROOT's own byte counts disagree with us.
-        let misread = misread_since(file, before);
-        if misread {
-            survey.note(
-                "misread: an object did not end at its byte count".to_owned(),
-                b.unique_name(),
-            );
-        }
-        if let Ok(values) = &values {
-            let mut kept = Vec::new();
-            for v in values {
-                undecoded(v, &mut kept);
-            }
-            kept.sort();
-            kept.dedup();
-            if !kept.is_empty() || misread {
-                survey.undecoded += 1;
-            }
-            for class in kept {
-                survey.note(format!("kept undecoded: {class}"), b.unique_name());
-            }
-        }
-        survey.failing_in_a_row = match (read, values) {
-            (Ok(()), _) | (_, Ok(_)) => 0,
-            (Err(e), Err(_)) if network(&e) => {
-                survey.network += 1;
-                survey.note(format!("network: {}", reason(&e)), b.unique_name());
-                survey.failing_in_a_row + 1
-            }
-            (Err(e), Err(_)) => {
-                survey.refused += 1;
-                survey.note(reason(&e), b.unique_name());
-                0
-            }
-        };
     }
+    survey_paths(file, &paths, survey, |name| read_branch(tree, name, end));
 }
 
 /// Whether an object did not end where its byte count says, since the
@@ -391,7 +416,7 @@ fn open(url: &str) -> rhizoid_io::Result<File> {
     }
 }
 
-fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
+fn survey(url: &str, entries: u64, part: Part) -> rhizoid_io::Result<Survey> {
     let file = retried(|| open(url))?;
     let mut survey = Survey::default();
     for dir in file.root().walk() {
@@ -424,7 +449,7 @@ fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
             if key.class_name() == "ROOT::RNTuple" && trees.insert(key.name().to_owned()) {
                 let path = format!("{}/{}", dir.path().trim_end_matches('/'), key.name());
                 match retried(|| dir.rntuple(key.name())) {
-                    Ok(nt) => survey_rntuple(&file, &nt, entries, &mut survey),
+                    Ok(nt) => survey_rntuple(&file, (&nt, &path), entries, part, &mut survey),
                     Err(e) if network(&e) => {
                         survey.network += 1;
                         survey.failing_in_a_row += 1;
@@ -451,7 +476,7 @@ fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
                     );
                 }
                 match tree {
-                    Ok(tree) => survey_tree(&file, &tree, entries, &mut survey),
+                    Ok(tree) => survey_tree(&file, (&tree, &path), entries, part, &mut survey),
                     Err(e) if network(&e) => {
                         survey.network += 1;
                         survey.failing_in_a_row += 1;
@@ -478,25 +503,40 @@ fn survey(url: &str, entries: u64) -> rhizoid_io::Result<Survey> {
     Ok(survey)
 }
 
-/// The files of a list, with what each may have.
-fn list(path: &str) -> Result<Vec<(usize, usize, String)>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        if line.is_empty() {
-            continue;
+/// The files the arguments name, with what each may have, and the part of
+/// it to read: URLs, which may have anything, or a list, or a share of a
+/// list. A file read in parts must be allowed nothing: a part cannot be
+/// held to its file's numbers, as the other parts are not seen.
+fn files(args: &[String]) -> Result<Vec<(usize, usize, String, Part)>, String> {
+    let (path, (i, n)) = match shares::survey_args(args)? {
+        shares::Wanted::Urls(urls) => {
+            return Ok(urls
+                .into_iter()
+                .map(|u| (usize::MAX, usize::MAX, u, Part::WHOLE))
+                .collect());
         }
-        let mut words = line.split_whitespace();
-        let (Some(refused), Some(undecoded), Some(url)) =
-            (words.next(), words.next(), words.next())
-        else {
-            return Err(format!("{path}: not `REFUSED UNDECODED URL`: {line}"));
-        };
-        let number = |w: &str| w.parse::<usize>().map_err(|e| format!("{path}: {w}: {e}"));
-        out.push((number(refused)?, number(undecoded)?, url.to_owned()));
+        shares::Wanted::List { path, share } => (path, share),
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let listed = shares::parse(&path, &text)?;
+    let parts = shares::parts(&listed, |f| f.survey, n);
+    for (f, of) in listed.iter().zip(parts) {
+        if of > 1 && (f.refused > 0 || f.undecoded > 0) {
+            return Err(format!(
+                "{path}: {} is read in {of} parts in {n} shares, and allows {} refused and {} \
+                 undecoded: a part cannot be held to its file's numbers: fix the file's \
+                 branches until both are 0, or read the list in fewer shares",
+                f.url, f.refused, f.undecoded
+            ));
+        }
     }
-    Ok(out)
+    if n > 1 {
+        println!("share {i}/{n} of {path}");
+    }
+    Ok(shares::assign(&listed, |f| f.survey, (i, n))?
+        .into_iter()
+        .map(|(f, part)| (f.refused, f.undecoded, f.url, part))
+        .collect())
 }
 
 /// A limit, or `-` for none.
@@ -520,28 +560,23 @@ fn main() -> ExitCode {
             }
         },
     };
-    let files = match args.as_slice() {
-        [flag, path] if flag == "--list" => match list(path) {
-            Ok(files) => files,
-            Err(e) => {
-                println!("{e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        [] => {
-            println!("usage: survey URL… | survey --list FILE");
+    let files = match files(&args) {
+        Ok(files) => files,
+        Err(e) => {
+            println!("{e}");
             return ExitCode::FAILURE;
         }
-        urls => urls
-            .iter()
-            .map(|u| (usize::MAX, usize::MAX, u.clone()))
-            .collect(),
     };
     println!("{entries} entries of each branch");
     let (mut worse, mut reached) = (false, 0);
-    for (may_refuse, may_keep, url) in &files {
-        println!("\n### {url}");
-        let s = match survey(url, entries) {
+    for (may_refuse, may_keep, url, part) in &files {
+        if part.of > 1 {
+            println!("\n### {url} (part {})", part.arg());
+        } else {
+            println!("\n### {url}");
+        }
+        let start = std::time::Instant::now();
+        let s = match survey(url, entries, *part) {
             Ok(s) => s,
             // The server, not the file: a warning.
             Err(e) if network(&e) => {
@@ -557,7 +592,7 @@ fn main() -> ExitCode {
         reached += 1;
         println!(
             "{} branches: {} refused (at most {}), {} with objects kept undecoded or misread (at most {}), \
-             {} failed on the network, {} empty trees, {} RNTuples",
+             {} failed on the network, {} empty trees, {} RNTuples, in {} s",
             s.branches,
             s.refused,
             limit(*may_refuse),
@@ -566,6 +601,7 @@ fn main() -> ExitCode {
             s.network,
             s.empty_trees,
             s.rntuples,
+            start.elapsed().as_secs(),
         );
         if s.skipped > 0 {
             println!(
@@ -591,6 +627,7 @@ fn main() -> ExitCode {
             println!("WORSE than the list allows");
             worse = true;
         } else if s.skipped == 0
+            && part.of == 1
             && (s.refused < *may_refuse && *may_refuse != usize::MAX
                 || s.undecoded < *may_keep && *may_keep != usize::MAX)
         {

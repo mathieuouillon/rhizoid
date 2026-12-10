@@ -18,7 +18,9 @@
 # - survey: every branch of real experiment files on CERN Open Data, no
 #   more refused or kept undecoded than tools/real-files.txt allows
 #   (examples/survey.rs); survey-uproot: their values the same as uproot
-#   reads (tests/corpus.rs);
+#   reads (tests/corpus.rs, tests/rntuple.rs), its answers kept in the
+#   cache; each in shares balanced by tools/real-files.txt's seconds (10
+#   and 16), their reports gathered by `surveys`;
 # - measure: every key, branch and RNTuple field of every scikit-hep-testdata
 #   file, and the references of the first 100 entries of each tree with a
 #   table of references, each file in a process of its own: nothing not ok
@@ -36,6 +38,11 @@ on:
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
+    inputs:
+      refresh-uproot:
+        description: Ask uproot again for every file of the survey, its kept answers unused
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -224,6 +231,12 @@ jobs:
             open_file|sources_agree)
               mkdir -p seeds && cp crates/rhizoid-io/tests/data/*.root crates/rhizoid-io/tests/data/fuzz/* seeds/
               seeds=seeds ;;
+            # The target's own findings (`<target>-*.bin`), run again first.
+            *)
+              if compgen -G "crates/rhizoid-io/tests/data/fuzz/${{ matrix.target }}-*" > /dev/null; then
+                mkdir -p seeds && cp crates/rhizoid-io/tests/data/fuzz/${{ matrix.target }}-* seeds/
+                seeds=seeds
+              fi ;;
           esac
           echo "corpus: $(find fuzz/corpus/${{ matrix.target }} -type f | wc -l) inputs"
           len="-max_len=262144"
@@ -319,12 +332,20 @@ jobs:
           save-if: false
       - run: cargo test --release -p rhizoid-io --test crash --test update
 
-  # Real files, over XRootD from eospublic.cern.ch: what rhizoid cannot
-  # read of them must not grow (examples/survey.rs). Each of the two
-  # surveys takes over two hours, most of it on the network.
-  survey:
+  # Real files, over XRootD from eospublic.cern.ch (tools/real-files.txt):
+  # `survey` reads every branch of them, and what rhizoid cannot read must
+  # not grow (examples/survey.rs); `survey-uproot` compares their values
+  # with uproot's (tests/corpus.rs, tests/rntuple.rs). Both are round trips
+  # to the server more than CPU: on one runner they took 55 and 84 minutes
+  # and more (run 48487444798), so each reads a share of the list on many
+  # runners at once, balanced by the seconds the list gives each file
+  # (tests/support/shares.rs): a file longer than a share's even part (the
+  # PHYSLITE RNTuples: 50 minutes and 67) is read in parts, its branches
+  # split by a hash of their names. One job builds the programs, which the
+  # shares download.
+  survey-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -334,56 +355,205 @@ jobs:
         with:
           shared-key: nightly-release
           save-if: false
-      - run: cargo build --release -p rhizoid-io --features http,xrootd --example survey
-      - name: Read every branch of the files the list names
+      - name: Build the survey and the comparisons with uproot
         shell: bash
         run: |
-          cargo run --release -p rhizoid-io --features http,xrootd --example survey -- \
-            --list tools/real-files.txt | tee survey.txt
-      - name: Summary
-        if: always()
-        shell: bash
-        run: |
-          if [ -f survey.txt ]; then
-            { echo '```'; grep -E '^###|branches:|WORSE|better|cannot|::warning' survey.txt || true; echo '```'; } \
-              >> "$GITHUB_STEP_SUMMARY"
-          fi
+          mkdir survey-bin
+          cargo build --release -p rhizoid-io --features http,xrootd --example survey
+          cp target/release/examples/survey survey-bin/
+          cargo test --release -p rhizoid-io --features http,xrootd --test corpus --test rntuple \
+            --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | "\(.target.name) \(.executable)"' \
+            | while read -r name exe; do cp "$exe" "survey-bin/$name"; done
+          # Their debug information is most of their size.
+          strip --strip-debug survey-bin/*
+          ls -l survey-bin
+          test -x survey-bin/corpus && test -x survey-bin/rntuple
+      - uses: actions/upload-artifact@v7
+        with:
+          name: survey-bin
+          path: survey-bin
+          # Long enough to re-run a failed share days later.
+          retention-days: 7
 
-  # The same files' values, as uproot reads them over XRootD.
-  survey-uproot:
+  survey:
+    needs: survey-build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    # A share's even part of the list's seconds, about 8 minutes (the
+    # longest 512 s), and half again with the download.
+    timeout-minutes: 15
+    name: survey ${{ matrix.shard }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: actions/download-artifact@v8
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          name: survey-bin
+          path: survey-bin
+      - name: Read every branch of the share's files
+        shell: bash
+        run: |
+          # An artifact keeps no file modes.
+          chmod +x survey-bin/*
+          survey-bin/survey --list tools/real-files.txt \
+            --shard ${{ matrix.shard }}/${{ strategy.job-total }} | tee survey.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          shared-key: nightly-release
-          save-if: false
+          name: survey-report-${{ matrix.shard }}
+          path: survey.txt
+          if-no-files-found: ignore
+
+  # uproot's answers depend on its version (tests/cross/requirements*.txt),
+  # its scripts, and what they are asked: they are kept in the Actions
+  # cache, one file each (tests/support/corpus.rs, RHIZOID_ORACLE_CACHE),
+  # and uproot reads only the files the cache has no answer for. The
+  # `surveys` job saves them, on main; `refresh-uproot` asks uproot again.
+  survey-uproot:
+    needs: survey-build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    runs-on: ubuntu-latest
+    # A share's even part of the list's seconds when uproot reads every
+    # file, about 13 minutes, and more for a part of the PHYSLITE
+    # RNTuples, whose fields differ in size: with no answer kept, the
+    # longest share took 18.6 minutes in eight parts. A part cut short by
+    # the limit keeps no answer, and would be cut short every night: 40
+    # minutes. With uproot's answers kept, much less.
+    timeout-minutes: 40
+    name: survey-uproot ${{ matrix.shard }}/${{ strategy.job-total }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: survey-bin
+          path: survey-bin
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: python -m pip install -r tests/cross/requirements-survey.txt
+      - name: uproot's answers of earlier nights
+        if: ${{ !inputs.refresh-uproot }}
+        uses: actions/cache/restore@v6
+        with:
+          path: uproot-answers
+          key: uproot-answers-${{ hashFiles('tests/cross/requirements*.txt', 'tests/cross/uproot_leaves*.py') }}-${{ github.run_id }}
+          restore-keys: uproot-answers-${{ hashFiles('tests/cross/requirements*.txt', 'tests/cross/uproot_leaves*.py') }}-
       - name: Compare their values with uproot's
         shell: bash
         run: |
+          chmod +x survey-bin/*
+          mkdir -p uproot-answers
+          ls uproot-answers > answers-before.txt
+          echo "$(wc -l < answers-before.txt) answers of uproot restored"
           RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
-          export RHIZOID_ORACLE_PYTHON
+          export RHIZOID_ORACLE_PYTHON RHIZOID_ORACLE_CACHE="$PWD/uproot-answers"
           export RHIZOID_CORPUS_LIST="$PWD/tools/real-files.txt" RHIZOID_ORACLE_MEMORY_MB=3000
+          export RHIZOID_CORPUS_SHARD=${{ matrix.shard }}/${{ strategy.job-total }}
           export RHIZOID_CORPUS_ENTRIES=20
           export RHIZOID_CORPUS_REPORT="$PWD/real-files-report.md"
+          # A share that compared nothing of what it holds fails: the
+          # network failed for all of it.
+          export RHIZOID_CORPUS_REQUIRED=1
           export RHIZOID_RNTUPLE_REPORT="$PWD/real-rntuples-report.txt"
-          cargo test --release -p rhizoid-io --features http,xrootd --test corpus --test rntuple
-      - name: Summary
+          # Both, even if the first fails; the rest of tests/rntuple.rs
+          # needs no network, and ci.yml runs it.
+          status=0
+          survey-bin/corpus --exact corpus_matches_uproot || status=1
+          survey-bin/rntuple --exact rntuples_match_uproot || status=1
+          exit $status
+      - name: Keep the new answers
         if: always()
         shell: bash
         run: |
-          if [ -f real-files-report.md ]; then cat real-files-report.md >> "$GITHUB_STEP_SUMMARY"; fi
-          if [ -f real-rntuples-report.txt ]; then
-            { echo '```'; cat real-rntuples-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          mkdir -p answers-new uproot-answers
+          for f in uproot-answers/*.tsv; do
+            [ -e "$f" ] || continue
+            grep -qxF "$(basename "$f")" answers-before.txt 2> /dev/null || cp "$f" answers-new/
+          done
+          # Never empty: the `surveys` job finds an artifact of every share.
+          ls answers-new > "answers-new/share-${{ matrix.shard }}.txt"
+          echo "$(grep -c . "answers-new/share-${{ matrix.shard }}.txt") new answers of uproot, $(du -sh answers-new | cut -f1)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: uproot-answers-${{ matrix.shard }}
+          path: answers-new
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: survey-uproot-report-${{ matrix.shard }}
+          path: |
+            real-files-report.md
+            real-rntuples-report.txt
+          if-no-files-found: ignore
+
+  # The shares' reports in one summary, and, on main, uproot's new answers
+  # added to those of earlier nights in the cache.
+  surveys:
+    needs: [survey-build, survey, survey-uproot]
+    if: ${{ !cancelled() && needs.survey-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: survey-*report-*
+          path: reports
+      - name: Summary
+        shell: bash
+        run: |
+          {
+            echo '## survey'
+            echo '```'
+            for f in $(find reports -maxdepth 1 -name 'survey-report-*' | sort -V); do
+              grep -E '^share|^###|branches:|WORSE|better|cannot|::warning' "$f/survey.txt" || true
+            done
+            echo '```'
+            for d in $(find reports -maxdepth 1 -name 'survey-uproot-report-*' | sort -V); do
+              echo "## survey-uproot, share ${d##*-}"
+              if [ -f "$d/real-files-report.md" ]; then sed 's/^#/###/' "$d/real-files-report.md"; fi
+              if [ -f "$d/real-rntuples-report.txt" ]; then
+                echo '```'; cat "$d/real-rntuples-report.txt"; echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: uproot's answers of earlier nights
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.refresh-uproot }}
+        uses: actions/cache/restore@v6
+        with:
+          path: uproot-answers
+          key: uproot-answers-${{ hashFiles('tests/cross/requirements*.txt', 'tests/cross/uproot_leaves*.py') }}-${{ github.run_id }}
+          restore-keys: uproot-answers-${{ hashFiles('tests/cross/requirements*.txt', 'tests/cross/uproot_leaves*.py') }}-
+      - name: uproot's answers of tonight
+        if: github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: uproot-answers-*
+          path: answers-new
+          merge-multiple: true
+      - name: Add them
+        id: answers
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          mkdir -p uproot-answers
+          new=$(find answers-new -name '*.tsv' | wc -l)
+          if [ "$new" -gt 0 ]; then cp answers-new/*.tsv uproot-answers/; fi
+          echo "$new new answers of uproot; the cache holds $(find uproot-answers -name '*.tsv' | wc -l), $(du -sh uproot-answers | cut -f1)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+      - if: github.ref == 'refs/heads/main' && steps.answers.outputs.new != '0'
+        uses: actions/cache/save@v6
+        with:
+          path: uproot-answers
+          key: uproot-answers-${{ hashFiles('tests/cross/requirements*.txt', 'tests/cross/uproot_leaves*.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The whole scikit-hep-testdata corpus, everything in it read, and the
   # references of trees that have a table of them followed, each file in a
@@ -454,7 +624,7 @@ jobs:
           path: target/cargo-timings/cargo-timing.html
 
   report:
-    needs: [roots, latest, fuzz, differential, benchmarks, crash, survey, survey-uproot, measure, timings]
+    needs: [roots, latest, fuzz, differential, benchmarks, crash, survey-build, survey, survey-uproot, surveys, measure, timings]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
