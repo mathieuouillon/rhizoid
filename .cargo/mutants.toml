@@ -129,6 +129,8 @@ exclude_re = [
     "rhizoid-source/src/lib\\.rs:\\d+:\\d+: replace << with >>$",
     # A free segment that ends at fEND is not inside a gap either.
     "replace < with <= in open_sink",
+    # Cutting a file to the length it already has changes nothing.
+    "replace > with >= in commit_steps",
     # Loops for ever: a timeout, where a test would catch a wrong result.
     "replace <= with > in walk",
     # Built for other systems than the one the mutants run on.

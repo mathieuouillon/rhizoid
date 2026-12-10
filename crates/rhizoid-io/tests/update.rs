@@ -291,6 +291,20 @@ fn a_copy_is_made_new_whatever_is_at_its_name() {
         );
         assert!(dump(&path).contains("NAMED y not through a link"));
     }
+
+    // What cannot be removed is said, and the file is left as it was.
+    let before = std::fs::read(&path).expect("read");
+    std::fs::create_dir(&copy).expect("a directory at the copy's name");
+    let e = options
+        .update(&path)
+        .expect_err("a directory is not removed");
+    assert!(
+        e.to_string()
+            .contains("remove the copy an earlier update left"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&path).expect("read"), before);
+    std::fs::remove_dir(&copy).expect("remove the directory");
 }
 
 /// A `copy_on_write` update dropped without `finish` or `abort` leaves
