@@ -1,5 +1,6 @@
-//! `ObjectStoreSource` reads every fixture like a local file; a replaced
-//! object is refused. (The stores of `from_url` that use the network are
+//! `ObjectStoreSource` and `AsyncObjectStoreSource` read every fixture
+//! like a local file; a replaced object is refused; the caller's runtime
+//! runs the sync API, from any thread. (The stores of `from_url` that use the network are
 //! tested in the crate, where their options can be given without the
 //! environment.)
 
@@ -11,7 +12,7 @@ use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use rhizoid_io::io::ReadAt;
 use rhizoid_io::{File, FileOffset};
-use rhizoid_object_store::ObjectStoreSource;
+use rhizoid_object_store::{AsyncObjectStoreSource, ObjectStoreSource, Runtime};
 
 const FIXTURES: [&str; 2] = ["uproot_trees.root", "uproot_hists.root"];
 
@@ -84,12 +85,13 @@ fn open(source: impl ReadAt + 'static) -> File {
 
 #[test]
 fn local_store_reads_like_a_local_file() {
+    let rt = Runtime::start().expect("runtime");
     let store = Arc::new(LocalFileSystem::new_with_prefix(data_dir()).expect("store"));
     for name in FIXTURES {
         let local = fingerprint(&File::open(data_dir().join(name)).expect("local"));
-        let direct = open(ObjectStoreSource::new(store.clone(), name).expect("source"));
+        let direct = open(ObjectStoreSource::new(&rt, store.clone(), name).expect("source"));
         assert_eq!(fingerprint(&direct), local, "{name}");
-        let wrapped = open(ObjectStoreSource::open(store.clone(), name).expect("source"));
+        let wrapped = open(ObjectStoreSource::open(&rt, store.clone(), name).expect("source"));
         assert_eq!(fingerprint(&wrapped), local, "{name}, coalesced");
     }
     let url = format!(
@@ -104,9 +106,9 @@ fn local_store_reads_like_a_local_file() {
             .trim_start_matches("//?/")
             .trim_start_matches('/')
     );
-    let from_url = open(ObjectStoreSource::from_url(&url).expect("file url"));
+    let from_url = open(ObjectStoreSource::from_url(&rt, &url).expect("file url"));
     assert_eq!(from_url.tree("events").expect("tree").len(), 1001);
-    let e = ObjectStoreSource::new(store, "missing.root").expect_err("absent");
+    let e = ObjectStoreSource::new(&rt, store, "missing.root").expect_err("absent");
     assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
 }
 
@@ -131,7 +133,7 @@ fn async_reads_match_sync_reads() {
             ),
         ] {
             let got = rt.block_on(async {
-                let source = ObjectStoreSource::open_async(store, name)
+                let source = AsyncObjectStoreSource::open(store, name)
                     .await
                     .expect("source");
                 let file = File::open_async(source).await.expect("open");
@@ -142,9 +144,10 @@ fn async_reads_match_sync_reads() {
     }
     // The source can be made and dropped inside a runtime.
     rt.block_on(async {
-        let s = ObjectStoreSource::new_async(local_store, FIXTURES[0])
+        let s = AsyncObjectStoreSource::new(local_store, FIXTURES[0])
             .await
             .expect("source");
+        assert_eq!(s.path().as_ref(), FIXTURES[0]);
         drop(s);
     });
 }
@@ -159,7 +162,8 @@ fn a_replaced_object_is_refused() {
     let v1 = std::fs::read(data_dir().join(FIXTURES[1])).expect("read");
     rt.block_on(store.put(&path, v1.clone().into()))
         .expect("put");
-    let source = ObjectStoreSource::new(store.clone(), "f.root").expect("source");
+    let sync_rt = Runtime::start().expect("runtime");
+    let source = ObjectStoreSource::new(&sync_rt, store.clone(), "f.root").expect("source");
     assert_eq!(
         source
             .read_at(FileOffset::new(0)..FileOffset::new(4))
@@ -175,13 +179,101 @@ fn a_replaced_object_is_refused() {
         .read_at(FileOffset::new(0)..FileOffset::new(4))
         .expect_err("changed");
     assert!(e.to_string().contains("changed"), "{e}");
+}
 
-    // From inside a runtime the sync methods refuse to block it.
-    let e = rt.block_on(async { source.read_at(FileOffset::new(0)..FileOffset::new(4)) });
+/// A sync call blocks only the thread that makes it: from a tokio
+/// runtime's `spawn_blocking`, and even on one of its worker threads, it
+/// runs on the caller's `Runtime`.
+#[test]
+fn the_sync_api_works_from_async_code() {
+    use rhizoid_io::objects::Named;
+    use rhizoid_object_store::ObjectStoreSink;
+
+    let outer = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .build()
+        .expect("rt");
+    let rt = Runtime::start().expect("runtime");
+    let store = Arc::new(LocalFileSystem::new_with_prefix(data_dir()).expect("store"));
+    let source = ObjectStoreSource::new(&rt, store, FIXTURES[0]).expect("source");
+    let head = outer
+        .block_on(
+            outer.spawn_blocking(move || source.read_at(FileOffset::new(0)..FileOffset::new(4))),
+        )
+        .expect("task")
+        .expect("read");
+    assert_eq!(head.as_ref(), b"root");
+
+    // The documented way to write from async code.
+    let store = Arc::new(InMemory::new());
+    let (writer_rt, writer_store) = (rt.clone(), store.clone());
+    outer
+        .block_on(outer.spawn_blocking(move || {
+            let file = ObjectStoreSink::create(&writer_rt, writer_store, "runs/out.root")?;
+            file.put("note", &Named::new("note", "from a task"))?;
+            file.finish()
+        }))
+        .expect("task")
+        .expect("finish");
+    let source = ObjectStoreSource::open(&rt, store.clone(), "runs/out.root").expect("source");
+    let note: Named = File::from_source(source)
+        .expect("open")
+        .get("note")
+        .expect("note");
+    assert_eq!(note.title(), "from a task");
+
+    // On a worker thread itself it blocks that thread, as std's I/O would,
+    // but neither panics nor stalls.
+    let source = ObjectStoreSource::new(&rt, store, "runs/out.root").expect("source");
+    assert_eq!(source.path().as_ref(), "runs/out.root");
+    let head = outer
+        .block_on(async move { source.read_at(FileOffset::new(0)..FileOffset::new(4)) })
+        .expect("read");
+    assert_eq!(head.as_ref(), b"root");
+}
+
+/// The runtime runs until its last clone is dropped, and that drop neither
+/// panics nor waits, inside an async runtime too.
+#[test]
+fn the_runtime_is_the_callers() {
+    use rhizoid_io::objects::Named;
+    use rhizoid_object_store::ObjectStoreSink;
+
+    let store = Arc::new(LocalFileSystem::new_with_prefix(data_dir()).expect("store"));
+    let rt = Runtime::start().expect("runtime");
+    let source = ObjectStoreSource::new(&rt, store.clone(), FIXTURES[0]).expect("source");
+    // The source keeps a clone: it reads after the caller's is dropped.
+    drop(rt);
     assert_eq!(
-        e.expect_err("inside a runtime").kind(),
-        std::io::ErrorKind::Unsupported
+        source
+            .read_at(FileOffset::new(0)..FileOffset::new(4))
+            .expect("read")
+            .as_ref(),
+        b"root"
     );
+    drop(source);
+
+    // So does a sink: it uploads after the caller's is dropped.
+    let memory = Arc::new(InMemory::new());
+    let rt = Runtime::start().expect("runtime");
+    let file = ObjectStoreSink::create(&rt, memory.clone(), "runs/late.root").expect("create");
+    drop(rt);
+    file.put("note", &Named::new("note", "late")).expect("put");
+    file.finish().expect("finish");
+    let rt = Runtime::start().expect("runtime");
+    let source = ObjectStoreSource::open(&rt, memory, "runs/late.root").expect("source");
+    assert!(File::from_source(source).expect("open").contains("note"));
+    drop(rt);
+
+    // Dropped inside an async runtime, the last clone stops its threads
+    // without waiting (tokio's own runtime would panic there).
+    let outer = runtime();
+    let rt = Runtime::start().expect("runtime");
+    outer.block_on(async move { drop(rt) });
+    let rt = Runtime::start().expect("runtime");
+    let source = ObjectStoreSource::new(&rt, store, FIXTURES[0]).expect("source");
+    drop(rt);
+    outer.block_on(async move { drop(source) });
 }
 
 /// A file written to a store is uploaded when it is finished, whole: a
@@ -206,6 +298,7 @@ fn files_are_written_to_a_store() {
         })
         .collect();
 
+    let rt = Runtime::start().expect("runtime");
     let store = Arc::new(InMemory::new());
     let exists = |path: &str| {
         let store = store.clone();
@@ -213,7 +306,7 @@ fn files_are_written_to_a_store() {
         runtime().block_on(async move { store.head(&path).await.is_ok() })
     };
 
-    let file = ObjectStoreSink::create(store.clone(), "runs/out.root").expect("create");
+    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/out.root").expect("create");
     assert_eq!(file.name(), "out.root");
     file.put("note", &Named::new("note", "in a store"))
         .expect("put");
@@ -231,7 +324,7 @@ fn files_are_written_to_a_store() {
     file.finish().expect("finish");
     assert!(exists("runs/out.root"));
 
-    let source = ObjectStoreSource::open(store.clone(), "runs/out.root").expect("source");
+    let source = ObjectStoreSource::open(&rt, store.clone(), "runs/out.root").expect("source");
     let file = File::from_source(source).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(
@@ -248,14 +341,14 @@ fn files_are_written_to_a_store() {
     assert_eq!(back, events);
 
     // Dropped unfinished: no object.
-    let file = ObjectStoreSink::create(store.clone(), "runs/dropped.root").expect("create");
+    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/dropped.root").expect("create");
     file.put("note", &Named::new("note", "never uploaded"))
         .expect("put");
     drop(file);
     assert!(!exists("runs/dropped.root"));
 
     // Aborted: no object.
-    let file = ObjectStoreSink::create(store.clone(), "runs/aborted.root").expect("create");
+    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/aborted.root").expect("create");
     file.put("note", &Named::new("note", "never uploaded"))
         .expect("put");
     file.abort().expect("abort");
@@ -263,7 +356,7 @@ fn files_are_written_to_a_store() {
 
     // With a writer dropped before its `finish`: the file is not
     // completed, so nothing is uploaded.
-    let file = ObjectStoreSink::create(store.clone(), "runs/writer.root").expect("create");
+    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/writer.root").expect("create");
     file.put("note", &Named::new("note", "never uploaded"))
         .expect("put");
     let mut tree = file.tree::<Event>("Events").expect("tree");
@@ -274,7 +367,7 @@ fn files_are_written_to_a_store() {
     assert!(!exists("runs/writer.root"));
 
     // Whose closure failed: no object either.
-    let e = ObjectStoreSink::create(store.clone(), "runs/failed.root")
+    let e = ObjectStoreSink::create(&rt, store.clone(), "runs/failed.root")
         .expect("create")
         .scope(|f| {
             f.put("note", &Named::new("note", "never uploaded"))?;
@@ -283,49 +376,6 @@ fn files_are_written_to_a_store() {
         .expect_err("body error");
     assert_eq!(e.to_string(), "the body failed");
     assert!(!exists("runs/failed.root"));
-}
-
-/// From async code a file is written into memory, which never waits, and
-/// its bytes are uploaded with `.await`: nothing blocks the runtime.
-#[test]
-fn files_are_written_from_async_code() {
-    use rhizoid_io::FileWriter;
-    use rhizoid_io::io::MemorySink;
-    use rhizoid_io::objects::Named;
-
-    let store = Arc::new(InMemory::new());
-    let (title, runs) = runtime().block_on(async {
-        let sink = MemorySink::new();
-        let file = FileWriter::to_sink(Box::new(sink.clone()), "out.root").expect("start");
-        file.put("note", &Named::new("note", "from a task"))
-            .expect("put");
-        let options = rhizoid_io::tree::TreeOptions::new().column_names(["run"]);
-        let mut tree = file.tree_with::<(i32,)>("t", options).expect("tree");
-        tree.extend((0..300).map(|i| (i,)).collect::<Vec<_>>())
-            .expect("fill");
-        tree.finish().expect("tree");
-        file.finish().expect("finish");
-
-        let path = object_store::path::Path::from("runs/out.root");
-        store.put(&path, sink.take().into()).await.expect("put");
-        assert!(sink.is_empty(), "the bytes were moved, not copied");
-
-        let source = ObjectStoreSource::new_async(store.clone(), "runs/out.root")
-            .await
-            .expect("source");
-        let file = File::open_async(source).await.expect("open");
-        let note: Named = file.get("note").await.expect("note");
-        let tree = file.tree("t").await.expect("tree");
-        let runs: Vec<i32> = tree
-            .column::<i32>("run")
-            .expect("branch")
-            .read(..)
-            .await
-            .expect("read");
-        (note.title().to_owned(), runs)
-    });
-    assert_eq!(title, "from a task");
-    assert_eq!(runs, (0..300).collect::<Vec<_>>());
 }
 
 /// A store built by hand without `WithRhizoid` has no HTTP client (whose

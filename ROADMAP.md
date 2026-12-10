@@ -72,8 +72,6 @@ second way to do something. What rhizoid supports today is in
 11. **An update dropped without `finish` or `abort` is undone in `Drop`.**
    Make `abort` the only way to undo it, so that nothing runs hidden in
    `Drop`.
-12. **`rhizoid-object-store`'s runtime starts without being asked.** The
-   caller passes a runtime, or starts it with a named call.
 13. **One way per task.** A file is created three ways
    (`create(path, closure)`, `WriteOptions::create(…).scope(…)` and
    `FileWriter`), and these pairs do one task twice: `tree`/`tree_with`,

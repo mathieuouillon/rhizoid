@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use object_store::ClientConfigKey;
 use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
-use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+use rhizoid_object_store::{ObjectStoreSource, Runtime, WithRhizoid as _};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::args().nth(1).ok_or("usage: s3 s3://BUCKET/KEY")?;
@@ -33,7 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_config(timeout, "120s")
         .with_rhizoid()
         .build()?;
-    let file = rhizoid_io::File::from_source(ObjectStoreSource::open(Arc::new(store), key)?)?;
+    // The runtime the requests run on: two threads, until it is dropped.
+    let rt = Runtime::start()?;
+    let file = rhizoid_io::File::from_source(ObjectStoreSource::open(&rt, Arc::new(store), key)?)?;
     for key in file.keys() {
         println!("{};{}  {}", key.name(), key.cycle(), key.class_name());
     }

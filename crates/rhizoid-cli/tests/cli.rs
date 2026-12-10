@@ -228,8 +228,8 @@ fn urls_are_told_from_paths_by_their_scheme() {
     assert_eq!(
         fails(&["ls", "gs://bucket/run.root"]),
         "rhizoid: \"gs://bucket/run.root\": object stores are read by the \
-         `rhizoid-object-store` crate (`ObjectStoreSource::from_url`, then \
-         `File::from_source`)\n"
+         `rhizoid-object-store` crate (`Runtime::start`, `ObjectStoreSource::from_url`, \
+         then `File::from_source`)\n"
     );
     assert_eq!(
         fails(&["ls", "svn+ssh://host/run.root"]),

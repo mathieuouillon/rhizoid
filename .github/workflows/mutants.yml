@@ -182,8 +182,11 @@ jobs:
           # three shards so.
           ulimit -v $((6 * 1024 * 1024))
           ulimit -f $((4 * 1024 * 1024))
-          # All features: .cargo/mutants.toml says so.
-          cargo mutants --workspace --in-diff changed.diff --jobs 2 --no-shuffle --shard "$SHARD/$SHARDS"
+          # All features: .cargo/mutants.toml says so. The baseline tests only
+          # the packages changed, but each mutant the whole workspace: the
+          # time limit set from the baseline (20 s for one small package)
+          # would call every mutant a timeout, so it is at least 10 minutes.
+          cargo mutants --workspace --in-diff changed.diff --jobs 2 --no-shuffle --minimum-test-timeout 600 --shard "$SHARD/$SHARDS"
       # A part cut short by its time limit is cancelled, not failed: what
       # it found so far is kept too.
       - uses: actions/upload-artifact@v7
