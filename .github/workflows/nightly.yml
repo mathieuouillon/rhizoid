@@ -19,7 +19,8 @@
 #   more refused or kept undecoded than tools/real-files.txt allows
 #   (examples/survey.rs); survey-uproot: their values the same as uproot
 #   reads (tests/corpus.rs, tests/rntuple.rs), its answers kept in the
-#   cache; each in eight shares, their reports gathered by `surveys`;
+#   cache; each in shares balanced by tools/real-files.txt's seconds (10
+#   and 16), their reports gathered by `surveys`;
 # - measure: every key, branch and RNTuple field of every scikit-hep-testdata
 #   file, and the references of the first 100 entries of each tree with a
 #   table of references, each file in a process of its own: nothing not ok
@@ -335,14 +336,13 @@ jobs:
   # `survey` reads every branch of them, and what rhizoid cannot read must
   # not grow (examples/survey.rs); `survey-uproot` compares their values
   # with uproot's (tests/corpus.rs, tests/rntuple.rs). Both are round trips
-  # to the server more than CPU: one runner took 55 and 84 minutes
-  # (run 48487444798), so each job reads its share of the list on eight
-  # runners at once. File k of the list (comments not counted) is in share
-  # k % 8 + 1, round robin: one file, ATLAS PHYSLITE as RNTuples, takes the
-  # survey 30 of its 55 minutes, and no split of whole files ends sooner;
-  # round robin needs no sizes, and spreads the files of an experiment,
-  # listed together and alike in size, over the shares. One job builds
-  # the programs, which the shares download.
+  # to the server more than CPU: on one runner they took 55 and 84 minutes
+  # and more (run 48487444798), so each reads a share of the list on many
+  # runners at once, balanced by the seconds the list gives each file
+  # (tests/support/shares.rs): a file longer than a share's even part (the
+  # PHYSLITE RNTuples: 50 minutes and 67) is read in parts, its branches
+  # split by a hash of their names. One job builds the programs, which the
+  # shares download.
   survey-build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -380,11 +380,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-latest
-    # The longest share, the PHYSLITE RNTuples' (32 minutes on run
-    # 48487444798's times), and half again.
-    timeout-minutes: 50
+    # A share's even part of the list's seconds, about 8 minutes (the
+    # longest 512 s), and half again with the download.
+    timeout-minutes: 15
     name: survey ${{ matrix.shard }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v7
@@ -416,9 +416,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # A share's even part of the list's seconds when uproot reads every
+    # file, about 11.5 minutes (the longest 694 s), and half again with
+    # the installs; with its answers kept, much less.
+    timeout-minutes: 20
     name: survey-uproot ${{ matrix.shard }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v7

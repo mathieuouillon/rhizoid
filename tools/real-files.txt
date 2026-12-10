@@ -1,6 +1,11 @@
 # Real experiment files on CERN Open Data, read by the nightly `survey` job
 # (crates/rhizoid-io/examples/survey.rs): the most branches each may refuse,
-# the most it may read with objects kept undecoded, and its URL. The fields
+# the most it may read with objects kept undecoded, the seconds the survey
+# and the comparison with uproot (`survey-uproot`, uproot's answers not
+# kept yet) took it on the nightly, which balance the jobs' shares
+# (crates/rhizoid-io/tests/support/shares.rs), and its URL. The seconds are
+# of run 48508085435; the PHYSLITE RNTuples' survey ran past 50 minutes
+# there, 3000 is a floor. The fields
 # of an RNTuple count as branches, a field and each of its sub-fields apart,
 # as a branch and its sub-branches do. "record N" is the file's record on
 # opendata.cern.ch, where to look when its storage path moves; "may move"
@@ -8,61 +13,61 @@
 
 # CMS MiniAOD: Run 2 UL (record 75592), 2016 (80X; no record found) and
 # 2015 (record 24119), and a flat ntuple of 2015 (POET, record 31001).
-0 0 root://eospublic.cern.ch//eos/opendata/cms/mc/RunIISummer20UL16MiniAODv2/ZZ_TuneCP5_13TeV-pythia8/MINIAODSIM/106X_mcRun2_asymptotic_v17-v1/120000/BB3EB5DF-6B33-E44E-8F0F-646EF7A48DC1.root
-0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2015D/SingleMuon/MINIAOD/16Dec2015-v1/10000/00006301-CAA8-E511-AD39-549F35AD8BC9.root
-0 0 root://eospublic.cern.ch//eos/opendata/cms/derived-data/POET/23-Jul-22/Run2015D_SingleMuon/07FC2CD2-106C-4419-9260-12B3E271C345.root
-0 0 root://eospublic.cern.ch//eos/opendata/cms/MonteCarlo2016/RunIISummer16MiniAODv2/BulkGravTohhTohbbhbb_narrow_M-2500_13TeV-madgraph/MINIAODSIM/PUMoriond17_80X_mcRun2_asymptotic_2016_TrancheIV_v6-v1/80000/A88400F5-39B6-E611-BEB3-A0369F7F9DE0.root
+0 0 58 126 root://eospublic.cern.ch//eos/opendata/cms/mc/RunIISummer20UL16MiniAODv2/ZZ_TuneCP5_13TeV-pythia8/MINIAODSIM/106X_mcRun2_asymptotic_v17-v1/120000/BB3EB5DF-6B33-E44E-8F0F-646EF7A48DC1.root
+0 0 199 465 root://eospublic.cern.ch//eos/opendata/cms/Run2015D/SingleMuon/MINIAOD/16Dec2015-v1/10000/00006301-CAA8-E511-AD39-549F35AD8BC9.root
+0 0 11 56 root://eospublic.cern.ch//eos/opendata/cms/derived-data/POET/23-Jul-22/Run2015D_SingleMuon/07FC2CD2-106C-4419-9260-12B3E271C345.root
+0 0 250 705 root://eospublic.cern.ch//eos/opendata/cms/MonteCarlo2016/RunIISummer16MiniAODv2/BulkGravTohhTohbbhbb_narrow_M-2500_13TeV-madgraph/MINIAODSIM/PUMoriond17_80X_mcRun2_asymptotic_2016_TrancheIV_v6-v1/80000/A88400F5-39B6-E611-BEB3-A0369F7F9DE0.root
 # CMS of 2010, by ROOT 5: RAW (record 43), and AOD (record 14).
-0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2010B/Mu/RAW/v1/000/146/589/6609EC50-86C8-DF11-898D-001D09F25456.root
-0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2010B/Mu/AOD/Apr21ReReco-v1/0000/00459D48-EB70-E011-AF09-90E6BA19A252.root
+0 0 8 25 root://eospublic.cern.ch//eos/opendata/cms/Run2010B/Mu/RAW/v1/000/146/589/6609EC50-86C8-DF11-898D-001D09F25456.root
+0 0 318 1337 root://eospublic.cern.ch//eos/opendata/cms/Run2010B/Mu/AOD/Apr21ReReco-v1/0000/00459D48-EB70-E011-AF09-90E6BA19A252.root
 # CMS NanoAOD (record 30561), and AOD of 2012 (record 6004).
-0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2016H/MuonEG/NANOAOD/UL2016_MiniAODv2_NanoAODv9-v1/130000/0E3D51CB-3B75-974F-B868-0E2ABA272073.root
-0 0 root://eospublic.cern.ch//eos/opendata/cms/Run2012B/DoubleMuParked/AOD/22Jan2013-v1/10000/1EC938EF-ABEC-E211-94E0-90E6BA442F24.root
+0 0 47 398 root://eospublic.cern.ch//eos/opendata/cms/Run2016H/MuonEG/NANOAOD/UL2016_MiniAODv2_NanoAODv9-v1/130000/0E3D51CB-3B75-974F-B868-0E2ABA272073.root
+0 0 313 1467 root://eospublic.cern.ch//eos/opendata/cms/Run2012B/DoubleMuParked/AOD/22Jan2013-v1/10000/1EC938EF-ABEC-E211-94E0-90E6BA442F24.root
 # CMS NanoAODv9, simulation, with GenPart and LHE (record 67993).
-0 0 root://eospublic.cern.ch//eos/opendata/cms/mc/RunIISummer20UL16NanoAODv9/TTToSemiLeptonic_TuneCP5_13TeV-powheg-pythia8/NANOAODSIM/106X_mcRun2_asymptotic_v17-v1/120000/7D120E49-E712-B74B-9E1C-67F2D0057995.root
+0 0 64 299 root://eospublic.cern.ch//eos/opendata/cms/mc/RunIISummer20UL16NanoAODv9/TTToSemiLeptonic_TuneCP5_13TeV-powheg-pythia8/NANOAODSIM/106X_mcRun2_asymptotic_v17-v1/120000/7D120E49-E712-B74B-9E1C-67F2D0057995.root
 # ATLAS ntuples for education released in 2016 (no record found) and 2020
 # (record 15005), and PHYSLITE (record 80001).
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/OutreachDatasets/2016-07-29/MC/mc_105986.ZZ.root
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/OutreachDatasets/2020-01-22/4lep/MC/mc_345060.ggH125_ZZ4lep.4lep.root
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data16_13TeV/DAOD_PHYSLITE.37019878._000001.pool.root.1
+0 0 9 18 root://eospublic.cern.ch//eos/opendata/atlas/OutreachDatasets/2016-07-29/MC/mc_105986.ZZ.root
+0 0 6 32 root://eospublic.cern.ch//eos/opendata/atlas/OutreachDatasets/2020-01-22/4lep/MC/mc_345060.ggH125_ZZ4lep.4lep.root
+0 0 52 281 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data16_13TeV/DAOD_PHYSLITE.37019878._000001.pool.root.1
 # ATLAS open data for education of 2025, beta (records 93924, data, and
 # 93932, MC; may move): RDataFrame snapshots, whose 66
 # `ROOT::VecOps::RVec<T>` branches (jets, leptons, photons) read as
 # vectors (11ea81e).
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_exactly4lep_data16_periodF.exactly4lep.root
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_4lep_mc_345060.PowhegPythia8EvtGen_NNLOPS_nnlo_30_ggH125_ZZ4l.4lep.root
+0 0 6 48 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_exactly4lep_data16_periodF.exactly4lep.root
+0 0 4 39 root://eospublic.cern.ch//eos/opendata/atlas/rucio/opendata/ODEO_FEB2025_v0_4lep_mc_345060.PowhegPythia8EvtGen_NNLOPS_nnlo_30_ggH125_ZZ4l.4lep.root
 # ATLAS heavy-ion DAODs of 2015, xAOD but not PHYSLITE: HION14 (record
 # 80036) and HIONHPOD (no record found yet; may move).
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data15_hi/DAOD_HION14.41691923._000005.pool.root.1
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data15_hi/DAOD_HIONHPOD.51678087._000324.pool.root.1
+0 0 14 80 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data15_hi/DAOD_HION14.41691923._000005.pool.root.1
+0 0 14 125 root://eospublic.cern.ch//eos/opendata/atlas/rucio/data15_hi/DAOD_HIONHPOD.51678087._000324.pool.root.1
 # ATLAS PHYSLITE as RNTuples (record atlas-160011): seven RNTuples, 32044
 # fields and sub-fields.
-0 0 root://eospublic.cern.ch//eos/opendata/atlas/rucio/mc20_13TeV/DAOD_PHYSLITE.45469881._000001.pool.root.1
+0 0 3000 4016 root://eospublic.cern.ch//eos/opendata/atlas/rucio/mc20_13TeV/DAOD_PHYSLITE.45469881._000001.pool.root.1
 # LHCb: an ntuple (no record found), and a DST (record 24509).
-0 0 root://eospublic.cern.ch//eos/opendata/lhcb/AntimatterMatters2017/data/B2HHH_MagnetUp.root
-0 0 root://eospublic.cern.ch//eos/opendata/lhcb/Collision12/EW/LHCb_2012_Beam4000GeV_VeloClosed_MagUp_RealData_Reco14_Stripping21_EW_DST/00041834/0000/00041834_00000008_1.ew.dst
+0 0 5 14 root://eospublic.cern.ch//eos/opendata/lhcb/AntimatterMatters2017/data/B2HHH_MagnetUp.root
+0 0 6 142 root://eospublic.cern.ch//eos/opendata/lhcb/Collision12/EW/LHCb_2012_Beam4000GeV_VeloClosed_MagUp_RealData_Reco14_Stripping21_EW_DST/00041834/0000/00041834_00000008_1.ew.dst
 # LHCb: a DaVinci ntuple of the ntuple service (record 94044; may move),
 # and jet tagging ntuples (record 4910; versioned path, may move).
-0 0 root://eospublic.cern.ch//eos/opendata/lhcb/CollisionNtuples/OPENDATA.LHCB.UYGW.MIJU/outputs/real-production/00402306_00000001_1.dvntuple.root
-0 0 root://eospublic.cern.ch//eos/opendata/lhcb/JetTaggingTTN/data/v1.0/Dijet_bb_pt10_15_dw.root
+0 0 29 201 root://eospublic.cern.ch//eos/opendata/lhcb/CollisionNtuples/OPENDATA.LHCB.UYGW.MIJU/outputs/real-production/00402306_00000001_1.dvntuple.root
+0 0 34 315 root://eospublic.cern.ch//eos/opendata/lhcb/JetTaggingTTN/data/v1.0/Dijet_bb_pt10_15_dw.root
 # LHCb masterclass (records 401 and 400): 148 of 152 branches of
 # `DecayTree` hold no entry (a copy of the tree with those branches off),
 # refused as entries outside them; and events whose `LbMclassTrack`s hold
 # a `TPointsArray3D`, a class with a hand-written streamer the file does
 # not describe, read by rhizoid's decoder of it (52bc538).
-148 0 root://eospublic.cern.ch//eos/opendata/lhcb/MasterclassDatasets/D0lifetime/2014/MasterclassData.root
-0 0 root://eospublic.cern.ch//eos/opendata/lhcb/MasterclassDatasets/D0lifetime/2014/mclasseventv2_D0_1.root
+148 0 2 7 root://eospublic.cern.ch//eos/opendata/lhcb/MasterclassDatasets/D0lifetime/2014/MasterclassData.root
+0 0 3 6 root://eospublic.cern.ch//eos/opendata/lhcb/MasterclassDatasets/D0lifetime/2014/mclasseventv2_D0_1.root
 # ALICE ESD of 2010 (record 1102).
-0 0 root://eospublic.cern.ch//eos/opendata/alice/2010/LHC10h/000139038/ESD/0001/AliESDs.root
+0 0 65 364 root://eospublic.cern.ch//eos/opendata/alice/2010/LHC10h/000139038/ESD/0001/AliESDs.root
 # ALICE Run 2 AO2D, 2015 Pb-Pb converted for O2 (record 11465), and a
 # masterclass VSD (no record found).
-0 0 root://eospublic.cern.ch//eos/opendata/alice/2015/LHC15o/000244980/0001/AO2D.root
-0 0 root://eospublic.cern.ch//eos/opendata/alice/masterclass/AliVSD_Masterclass_1.root
+0 0 22 64 root://eospublic.cern.ch//eos/opendata/alice/2015/LHC15o/000244980/0001/AO2D.root
+0 0 258 259 root://eospublic.cern.ch//eos/opendata/alice/masterclass/AliVSD_Masterclass_1.root
 # Belle II mdst and udst: basf2's test files, as no Belle II data is
 # public. Every branch reads, but they are not listed: their relations
 # (RelationContainer) are split without a dot, so their sub-branches share
 # names (`m_fromName`, `m_elements`, `fBits`), and the comparison with
 # uproot reads a different one of each.
-# 0 0 https://raw.githubusercontent.com/belle2/basf2/8abc14a1d7838043d9508564695c6541b9a21364/mdst/tests/mdst-v00-09-03.root
-# 0 0 https://raw.githubusercontent.com/belle2/basf2/8abc14a1d7838043d9508564695c6541b9a21364/mdst/tests/mdst-v09-00-00.root
-# 0 0 https://raw.githubusercontent.com/belle2/basf2/8abc14a1d7838043d9508564695c6541b9a21364/analysis/tests/udst-v05-00-00.root
+# 0 0 1 1 https://raw.githubusercontent.com/belle2/basf2/8abc14a1d7838043d9508564695c6541b9a21364/mdst/tests/mdst-v00-09-03.root
+# 0 0 1 1 https://raw.githubusercontent.com/belle2/basf2/8abc14a1d7838043d9508564695c6541b9a21364/mdst/tests/mdst-v09-00-00.root
+# 0 0 1 1 https://raw.githubusercontent.com/belle2/basf2/8abc14a1d7838043d9508564695c6541b9a21364/analysis/tests/udst-v05-00-00.root

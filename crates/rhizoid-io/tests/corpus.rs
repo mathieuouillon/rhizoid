@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 mod corpus;
 mod support;
 
+use corpus::Part;
 use std::path::PathBuf;
 use support::leaves::{Leaf, column_leaves, object_leaves_with_tobject, tolerance};
 
@@ -155,13 +156,14 @@ fn trees(dir: &Directory, prefix: &str, out: &mut Vec<String>) {
 /// leaves, or `error` and why.
 type Readings = HashMap<(String, String), (String, Vec<String>)>;
 
-/// What uproot reads of every branch of `trees`; `Err` if it cannot read
-/// the file at all.
-fn uproot(python: &str, file: &str, trees: &[String]) -> Result<Readings, String> {
-    let args = [file.to_owned(), entry_stop().to_string()]
-        .into_iter()
-        .chain(trees.iter().cloned())
-        .collect::<Vec<_>>();
+/// What uproot reads of every branch of `trees` in `part`; `Err` if it
+/// cannot read the file at all.
+fn uproot(python: &str, (file, part): (&str, Part), trees: &[String]) -> Result<Readings, String> {
+    let mut args = vec![file.to_owned(), entry_stop().to_string()];
+    if part.of > 1 {
+        args.push(format!("--part={}", part.arg()));
+    }
+    args.extend(trees.iter().cloned());
     let out = corpus::oracle(python, "uproot_leaves.py", &args).map_err(|why| {
         let last = why.lines().rev().find(|l| !l.trim().is_empty());
         last.unwrap_or("no message").to_owned()
@@ -584,7 +586,6 @@ fn compare_leaves(
     Ok(ordered)
 }
 
-/// Compares every branch of every tree of one file; returns the report row.
 /// A file to compare, opened; `None`, noted, when the network fails. Its
 /// `RNTuple`s are noted: tests/rntuple.rs compares them.
 fn open_noted(path: &str, fname: &str, total: &mut Tally) -> Option<File> {
@@ -615,12 +616,12 @@ fn open_noted(path: &str, fname: &str, total: &mut Tally) -> Option<File> {
 /// network (skipped), or at all (uproot's failure, not ours).
 fn uproot_noted(
     python: &str,
-    path: &str,
+    (path, part): (&str, Part),
     fname: &str,
     names: &[String],
     total: &mut Tally,
 ) -> Option<Readings> {
-    match uproot(python, path, names) {
+    match uproot(python, (path, part), names) {
         Ok(theirs) => Some(theirs),
         Err(why) if path.contains("://") && corpus::uproot_network(&why) => {
             total.skipped.push(format!("{fname}: uproot: {why}"));
@@ -633,16 +634,23 @@ fn uproot_noted(
     }
 }
 
-fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
+/// Compares the branches of every tree of one file in `part`; returns the
+/// report row.
+fn compare_file(python: &str, (path, part): (&str, Part), total: &mut Tally) -> Option<String> {
     let start = std::time::Instant::now();
     let fname = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let label = if part.of > 1 {
+        format!("{fname} (part {})", part.arg())
+    } else {
+        fname.clone()
+    };
     let file = open_noted(path, &fname, total)?;
     let mut names = Vec::new();
     trees(&file.root(), "", &mut names);
     if names.is_empty() {
         return None;
     }
-    let theirs = uproot_noted(python, path, &fname, &names, total)?;
+    let theirs = uproot_noted(python, (path, part), &fname, &names, total)?;
     let mut t = Tally::default();
     let mut branches = 0;
     for tname in &names {
@@ -658,6 +666,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         for b in tree.branches() {
             walk(b, &mut all);
         }
+        all.retain(|b| part.holds(tname, b.path()));
         let alike = alike_paths(&all);
         t.differs
             .extend(unmatched_keys(&theirs, tname, &all, &alike));
@@ -703,7 +712,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         }
     }
     let row = format!(
-        "| {fname} | {} | {branches} | {} | {} | {} | {} | {} |",
+        "| {label} | {} | {branches} | {} | {} | {} | {} | {} |",
         names.len(),
         t.groups,
         t.matched,
@@ -711,7 +720,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
         t.differs.len(),
         start.elapsed().as_secs()
     );
-    total.add(t, &fname);
+    total.add(t, &label);
     Some(row)
 }
 
@@ -827,12 +836,12 @@ fn open(path: &str) -> rhizoid_io::Result<File> {
 
 /// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`
 /// names, or the `.root` files of `RHIZOID_CORPUS`.
-fn files() -> Option<Vec<String>> {
+fn files() -> Option<Vec<(String, Part)>> {
     remote_list().or_else(|| {
         corpus::root_files().map(|files| {
             files
                 .iter()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| (p.to_string_lossy().into_owned(), Part::WHOLE))
                 .collect()
         })
     })
@@ -848,7 +857,7 @@ fn corpus_matches_uproot() {
     let mut total = Tally::default();
     let rows: Vec<String> = files
         .iter()
-        .filter_map(|p| compare_file(&python, p, &mut total))
+        .filter_map(|(p, part)| compare_file(&python, (p, *part), &mut total))
         .collect();
     let report = render(&rows, &total);
     let out = std::env::var("RHIZOID_CORPUS_REPORT").map_or_else(
@@ -878,7 +887,7 @@ fn corpus_matches_uproot() {
 /// The URLs of `RHIZOID_CORPUS_LIST`, which only a build with the features
 /// `http` and `xrootd` reads: without them every file would count as left
 /// out by the network.
-fn remote_list() -> Option<Vec<String>> {
+fn remote_list() -> Option<Vec<(String, Part)>> {
     let urls = corpus::list();
     #[cfg(not(all(feature = "http", feature = "xrootd")))]
     assert!(

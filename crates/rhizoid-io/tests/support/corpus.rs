@@ -14,6 +14,10 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "shares.rs"]
+mod shares;
+pub(crate) use shares::Part;
+
 /// The most files of a comparison, in percent, that may be left out
 /// because the network failed (remote files only), when the corpus is
 /// required: a few servers down is the network's doing, more is a broken
@@ -86,40 +90,23 @@ pub(crate) fn root_files() -> Option<Vec<PathBuf>> {
 }
 
 /// The URLs of the list `RHIZOID_CORPUS_LIST` names, as
-/// `tools/real-files.txt` lists them: the URL last on each line, `#`
-/// starting a comment. `None` if it is not set. With
-/// `RHIZOID_CORPUS_SHARD=I/N`, only the I-th of N shares of them: the URLs
-/// number 0, 1, 2… in the order listed, and URL `k` is in share
-/// `k % N + 1`, as the survey's `--shard` takes them (examples/survey.rs).
-pub(crate) fn list() -> Option<Vec<String>> {
+/// `tools/real-files.txt` lists them, with the part of each to compare.
+/// `None` if it is not set. With `RHIZOID_CORPUS_SHARD=I/N`, only the I-th
+/// of N shares of them, balanced by the comparison's seconds, as the
+/// survey's `--shard` takes them by its own (shares.rs).
+pub(crate) fn list() -> Option<Vec<(String, Part)>> {
     let list = std::env::var("RHIZOID_CORPUS_LIST").ok()?;
     let text = std::fs::read_to_string(&list)
         .unwrap_or_else(|e| unreachable!("RHIZOID_CORPUS_LIST {list}: {e}"));
-    let (i, n) = shard();
+    let files = shares::parse(&list, &text).unwrap_or_else(|e| unreachable!("{e}"));
+    let share = std::env::var("RHIZOID_CORPUS_SHARD").map_or(Ok((1, 1)), |s| shares::share(&s));
+    let share = share.unwrap_or_else(|e| unreachable!("RHIZOID_CORPUS_SHARD: {e}"));
     Some(
-        text.lines()
-            .map(|l| l.split('#').next().unwrap_or_default().trim())
-            .filter_map(|l| l.split_whitespace().last())
-            .enumerate()
-            .filter(|(k, _)| k % n + 1 == i)
-            .map(|(_, url)| url.to_owned())
+        shares::assign(&files, |f| f.uproot, share)
+            .into_iter()
+            .map(|(f, part)| (f.url, part))
             .collect(),
     )
-}
-
-/// The share `RHIZOID_CORPUS_SHARD` names, `I/N` (1 ≤ I ≤ N), as `(I, N)`;
-/// `(1, 1)`, all of the list, if it is not set.
-fn shard() -> (usize, usize) {
-    let Ok(text) = std::env::var("RHIZOID_CORPUS_SHARD") else {
-        return (1, 1);
-    };
-    let parsed = text
-        .split_once('/')
-        .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)));
-    match parsed {
-        Some((i, n)) if (1..=n).contains(&i) => (i, n),
-        _ => unreachable!("RHIZOID_CORPUS_SHARD={text}: not `I/N` with 1 ≤ I ≤ N, as `1/8`"),
-    }
 }
 
 /// What the oracle script `script` (in `tests/cross`) prints, run by
@@ -178,22 +165,22 @@ pub(crate) fn oracle(python: &str, script: &str, args: &[String]) -> Result<Stri
 }
 
 /// What names an oracle's output: a 64-bit FNV-1a hash of its script, its
-/// arguments and `RHIZOID_ORACLE_MEMORY_MB`, the same from build to build.
+/// arguments and `RHIZOID_ORACLE_MEMORY_MB`, each after its length, the
+/// same from build to build.
 fn oracle_key(script: &Path, args: &[String]) -> u64 {
     let code = std::fs::read(script)
         .unwrap_or_else(|e| unreachable!("oracle script {}: {e}", script.display()));
     let limit = std::env::var("RHIZOID_ORACLE_MEMORY_MB").unwrap_or_default();
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let parts = [code.as_slice(), limit.as_bytes()]
         .into_iter()
         .chain(args.iter().map(String::as_bytes));
+    let mut bytes = Vec::new();
     for part in parts {
         // Each part's length first: `ab`,`c` is not `a`,`bc`.
-        for &byte in part.len().to_le_bytes().iter().chain(part) {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
+        bytes.extend_from_slice(&part.len().to_le_bytes());
+        bytes.extend_from_slice(part);
     }
-    hash
+    shares::fnv1a(&[&bytes])
 }
 
 /// Whether what uproot printed on failing is the network's doing.

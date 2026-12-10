@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use corpus::Part;
 use rhizoid_io::columnar::{Column, Jagged};
 use rhizoid_io::{DynObject, ErrorKind, File, Value};
 use support::leaves::column_leaves;
@@ -119,13 +120,14 @@ fn entry_stop() -> u64 {
         .unwrap_or(300)
 }
 
-/// `(ntuple, field) → (counts, leaves)` from uproot; `Err` if it cannot
-/// read the file at all.
-fn uproot(python: &str, file: &str, names: &[String]) -> Result<Oracle, String> {
-    let args = [file.to_owned(), entry_stop().to_string()]
-        .into_iter()
-        .chain(names.iter().cloned())
-        .collect::<Vec<_>>();
+/// `(ntuple, field) → (counts, leaves)` from uproot, of the fields in
+/// `part`; `Err` if it cannot read the file at all.
+fn uproot(python: &str, (file, part): (&str, Part), names: &[String]) -> Result<Oracle, String> {
+    let mut args = vec![file.to_owned(), entry_stop().to_string()];
+    if part.of > 1 {
+        args.push(format!("--part={}", part.arg()));
+    }
+    args.extend(names.iter().cloned());
     let out = corpus::oracle(python, "uproot_leaves_rntuple.py", &args)
         .map_err(|why| format!("{file}: {why}"))?;
     let mut map = Oracle::new();
@@ -178,12 +180,14 @@ fn open(path: &str) -> Result<File, rhizoid_io::Error> {
     File::open(path)
 }
 
-fn compare_file(python: &str, path: &str, t: &mut Tally) {
+/// A file and the names of its `RNTuple`s; `None` if it has none, or,
+/// noted, if the network failed.
+fn ntuples(path: &str, t: &mut Tally) -> Option<(File, Vec<String>)> {
     let file = match open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::Io && path.contains("://") => {
             t.skipped.push(format!("{path}: {e}"));
-            return;
+            return None;
         }
         Err(e) => unreachable!("{path}: {e}"),
     };
@@ -193,10 +197,15 @@ fn compare_file(python: &str, path: &str, t: &mut Tally) {
         .map(|k| k.name().to_owned())
         .collect();
     names.dedup();
-    if names.is_empty() {
+    (!names.is_empty()).then_some((file, names))
+}
+
+/// Compares the top-level fields in `part` of every `RNTuple` of a file.
+fn compare_file(python: &str, (path, part): (&str, Part), t: &mut Tally) {
+    let Some((file, names)) = ntuples(path, t) else {
         return;
-    }
-    let theirs = match uproot(python, path, &names) {
+    };
+    let theirs = match uproot(python, (path, part), &names) {
         Ok(theirs) => theirs,
         Err(why) if path.contains("://") && corpus::uproot_network(&why) => {
             t.skipped.push(why);
@@ -217,7 +226,11 @@ fn compare_file(python: &str, path: &str, t: &mut Tally) {
                 continue;
             }
         };
-        for field in nt.fields() {
+        for field in nt
+            .fields()
+            .into_iter()
+            .filter(|f| part.holds(name, f.name()))
+        {
             let label = format!("{fname}:{name}:{}", field.name());
             let Some((counts, values)) = theirs.get(&(name.clone(), field.name().to_owned()))
             else {
@@ -286,27 +299,28 @@ fn rntuples_match_uproot() {
         return;
     };
     let mut t = Tally::default();
-    compare_file(&python, &fixture().to_string_lossy(), &mut t);
-    let files: Vec<String> = remote_list()
+    compare_file(&python, (&fixture().to_string_lossy(), Part::WHOLE), &mut t);
+    let files: Vec<(String, Part)> = remote_list()
         .or_else(|| {
             corpus::root_files().map(|files| {
                 files
                     .iter()
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(|p| (p.to_string_lossy().into_owned(), Part::WHOLE))
                     .collect()
             })
         })
         .unwrap_or_default();
     // The corpus's files whose RNTuples were compared.
     let mut compared = 0;
-    for path in &files {
+    for (path, part) in &files {
         let (before, start) = (t.ntuples, std::time::Instant::now());
-        compare_file(&python, path, &mut t);
+        compare_file(&python, (path, *part), &mut t);
         if t.ntuples > before {
             compared += 1;
             let took = start.elapsed().as_secs();
             t.took.push(format!(
-                "{path}: {} RNTuples in {took} s",
+                "{path} (part {}): {} RNTuples in {took} s",
+                part.arg(),
                 t.ntuples - before
             ));
         }
@@ -1650,7 +1664,7 @@ fn attribute_sets_written_otherwise_are_refused() {
 /// The URLs of `RHIZOID_CORPUS_LIST`, which only a build with the features
 /// `http` and `xrootd` reads: without them every file would count as left
 /// out by the network.
-fn remote_list() -> Option<Vec<String>> {
+fn remote_list() -> Option<Vec<(String, Part)>> {
     let urls = corpus::list();
     #[cfg(not(all(feature = "http", feature = "xrootd")))]
     assert!(

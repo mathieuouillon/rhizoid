@@ -8,7 +8,11 @@ or  TREE  BRANCH  error   MESSAGE
 Leaves are Python literals; strings are JSON (ASCII-escaped). Objects are
 flattened field by field, lists item by item; None is skipped.
 
-Usage: python uproot_leaves.py FILE ENTRY_STOP TREE...
+Usage: python uproot_leaves.py FILE ENTRY_STOP [--part=J/P] TREE...
+
+With `--part=J/P`, only the branches in part J of P: those whose
+`TREE\tBRANCH` has an FNV-1a hash of J - 1 modulo P, as the nightly's
+shares split a file (crates/rhizoid-io/tests/support/shares.rs).
 
 With `RHIZOID_ORACLE_MEMORY_MB` set (psutil needed), the branches are read
 by a child process this one watches: one that takes it past that much
@@ -116,15 +120,39 @@ def leaves(x):
         yield repr(x)
 
 
+def in_part(part, tree, branch):
+    """Whether branch `branch` of `tree` is in `part`, `(J, P)` from 1: the
+    FNV-1a hash of `TREE\tBRANCH` is J - 1 modulo P, as
+    crates/rhizoid-io/tests/support/shares.rs takes them."""
+    index, of = part
+    if of <= 1:
+        return True
+    h = 0xCBF29CE484222325
+    for byte in f"{tree}\t{branch}".encode():
+        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h % of == index - 1
+
+
+def parse_part(args):
+    """`--part=J/P`, first of `args` if there: `(J, P)` and the rest."""
+    if args and args[0].startswith("--part="):
+        index, of = args[0].removeprefix("--part=").split("/")
+        return (int(index), int(of)), args[1:]
+    return (1, 1), args
+
+
 path, stop = sys.argv[1], int(sys.argv[2])
+part, trees = parse_part(sys.argv[3:])
 first = int(START or 0)
 index = -1
 with uproot.open(path) as f:
-    for tname in sys.argv[3:]:
+    for tname in trees:
         if START is not None:
             print("OPEN", tname, sep="\t", file=sys.stderr, flush=True)
         tree = f[tname]
         for bpath, b in tree.iteritems(recursive=True, full_paths=True):
+            if not in_part(part, tname, bpath):
+                continue
             index += 1
             if index < first:
                 continue
