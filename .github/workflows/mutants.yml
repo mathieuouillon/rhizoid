@@ -2,11 +2,20 @@
 # a change touched are mutated, and a mutant no test catches fails the run.
 # What is mutated depends on why it runs:
 #
-# - a pull request: the lines it changes, in four parts;
-# - every night: the lines changed on main since the last scheduled run
-#   that passed, but no more than a week of them, in four parts;
+# - a pull request: the lines it changes;
+# - every night: the lines changed on main since the last nightly run that
+#   finished (passed or failed: what failed is already in an issue), or
+#   since a day ago;
 # - every week, and by hand: the lines changed since the last release (or
-#   since the commit or tag given), in eight parts, some hours each.
+#   since the commit or tag given).
+#
+# The plan counts the mutants first (`--list`, a second) and splits them
+# into parts of about 80, from 4 to 20 parts. A mutant takes about a minute
+# (two at a time, 1 to 1.3 minutes each, in pull requests' runs of
+# December 2026), and each part gets 1.5 times what its share should take
+# plus 30 minutes for the build, at most 345: a part cut short loses its
+# results. 1201 mutants, a week of changes, timed out in four parts of
+# 180 minutes on 2026-12-10.
 #
 # A scheduled run that fails opens or updates an issue, "mutants failed
 # (nightly)" or "mutants failed (weekly)"; one of the same schedule that
@@ -55,6 +64,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-mutants@27.1.0
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,25 +78,35 @@ jobs:
           latest=$(git tag --list 'v*' --sort=-version:refname | head -1)
           if [ "$EVENT" = pull_request ]; then
             base=$(git merge-base HEAD "origin/$BASE_REF")
-            why="the pull request"; shards=4; minutes=120
+            why="the pull request"
           elif [ "$EVENT" = schedule ] && [ "$SCHEDULE" = "41 1 * * *" ]; then
-            green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?branch=main&event=schedule&status=success&per_page=1" \
-              --jq '.workflow_runs[0].head_sha // empty')
-            week=$(git rev-list -1 --before='7 days ago' HEAD)
-            if [ -n "$green" ] && git merge-base --is-ancestor "$green" HEAD &&
-              { [ -z "$week" ] || ! git merge-base --is-ancestor "$green" "$week"; }; then
-              base=$green; why="the last run that passed"
+            # The last nightly run that finished: passed or failed, not
+            # cancelled (a part cut short tested only some of its lines).
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?branch=main&event=schedule&status=completed&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // empty')
+            day=$(git rev-list -1 --before='1 day ago' HEAD)
+            if [ -n "$last" ] && git merge-base --is-ancestor "$last" HEAD; then
+              base=$last; why="the last nightly run that finished"
             else
-              base=${week:-$latest}; why="a week ago"
+              base=${day:-$latest}; why="a day ago"
             fi
-            shards=4; minutes=180
           else
-            base=${SINCE:-$latest}; why="${SINCE:-the last release}"; shards=8; minutes=330
+            base=${SINCE:-$latest}; why="${SINCE:-the last release}"
           fi
           if [ -z "$base" ]; then echo "nothing to compare with"; base=HEAD; fi
           echo "Mutating the lines changed since $why ($base)" | tee -a "$GITHUB_STEP_SUMMARY"
           git diff "$base"...HEAD -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
           if [ -s changed.diff ]; then changed=true; else changed=false; echo "no library code changed" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          # How many mutants, to size the parts: --list reads the code and
+          # builds nothing. All features and the exclusions: mutants.toml.
+          n=0
+          if [ "$changed" = true ]; then
+            n=$(cargo mutants --workspace --list --in-diff changed.diff | wc -l)
+          fi
+          shards=$(( (n + 79) / 80 )); shards=$(( shards < 4 ? 4 : shards > 20 ? 20 : shards ))
+          per=$(( (n + shards - 1) / shards ))
+          minutes=$(( per * 3 / 2 + 30 )); minutes=$(( minutes < 60 ? 60 : minutes > 345 ? 345 : minutes ))
+          echo "$n mutants, in $shards parts of at most $per, $minutes minutes each" | tee -a "$GITHUB_STEP_SUMMARY"
           {
             echo "changed=$changed"
             echo "shards=$(seq -s, 0 $((shards - 1)) | sed 's/.*/[&]/')"
@@ -162,8 +184,10 @@ jobs:
           ulimit -f $((4 * 1024 * 1024))
           # All features: .cargo/mutants.toml says so.
           cargo mutants --workspace --in-diff changed.diff --jobs 2 --no-shuffle --shard "$SHARD/$SHARDS"
+      # A part cut short by its time limit is cancelled, not failed: what
+      # it found so far is kept too.
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: failure() || cancelled()
         with:
           name: mutants-${{ matrix.shard }}
           path: mutants.out
