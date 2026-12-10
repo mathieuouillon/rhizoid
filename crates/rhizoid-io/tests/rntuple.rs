@@ -168,6 +168,8 @@ struct Tally {
     skipped: Vec<String>,
     /// The files whose `RNTuple`s were compared, with how long it took.
     took: Vec<String>,
+    /// Files reached that hold `RNTuple`s, compared or not.
+    with_rntuples: usize,
 }
 
 /// A file of the corpus: on disk, or where a URL says; `Err` for a
@@ -197,7 +199,11 @@ fn ntuples(path: &str, t: &mut Tally) -> Option<(File, Vec<String>)> {
         .map(|k| k.name().to_owned())
         .collect();
     names.dedup();
-    (!names.is_empty()).then_some((file, names))
+    if names.is_empty() {
+        return None;
+    }
+    t.with_rntuples += 1;
+    Some((file, names))
 }
 
 /// Compares the top-level fields in `part` of every `RNTuple` of a file.
@@ -300,6 +306,8 @@ fn rntuples_match_uproot() {
     };
     let mut t = Tally::default();
     compare_file(&python, (&fixture().to_string_lossy(), Part::WHOLE), &mut t);
+    // The fixture is not of the corpus.
+    let of_fixture = t.with_rntuples;
     let files: Vec<(String, Part)> = remote_list()
         .or_else(|| {
             corpus::root_files().map(|files| {
@@ -318,9 +326,13 @@ fn rntuples_match_uproot() {
         if t.ntuples > before {
             compared += 1;
             let took = start.elapsed().as_secs();
+            let label = if part.of > 1 {
+                format!("{path} (part {})", part.arg())
+            } else {
+                path.clone()
+            };
             t.took.push(format!(
-                "{path} (part {}): {} RNTuples in {took} s",
-                part.arg(),
+                "{label}: {} RNTuples in {took} s",
                 t.ntuples - before
             ));
         }
@@ -349,7 +361,12 @@ fn rntuples_match_uproot() {
         std::fs::write(out, &report).expect("report");
     }
     assert!(t.differs.is_empty(), "{report}");
-    corpus::check_compared(files.len(), compared, &t.skipped);
+    corpus::check_compared(
+        files.len(),
+        t.with_rntuples - of_fixture,
+        compared,
+        &t.skipped,
+    );
 }
 
 #[path = "support/small_stack.rs"]

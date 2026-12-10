@@ -91,7 +91,7 @@ fn leaves_as(v: &Value, out: &mut Vec<Leaf>, tobject: bool) -> Option<()> {
     Some(())
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Leaf {
     Bool(bool),
     Int(i128),

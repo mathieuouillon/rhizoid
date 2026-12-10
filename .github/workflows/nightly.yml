@@ -373,7 +373,8 @@ jobs:
         with:
           name: survey-bin
           path: survey-bin
-          retention-days: 1
+          # Long enough to re-run a failed share days later.
+          retention-days: 7
 
   survey:
     needs: survey-build
@@ -420,10 +421,11 @@ jobs:
     runs-on: ubuntu-latest
     # A share's even part of the list's seconds when uproot reads every
     # file, about 13 minutes, and more for a part of the PHYSLITE
-    # RNTuples, whose fields differ in size (their six parts took 632 to
-    # more than 1190 s on run 48524255453): 25 minutes. With uproot's
-    # answers kept, much less.
-    timeout-minutes: 25
+    # RNTuples, whose fields differ in size: with no answer kept, the
+    # longest share took 18.6 minutes in eight parts. A part cut short by
+    # the limit keeps no answer, and would be cut short every night: 40
+    # minutes. With uproot's answers kept, much less.
+    timeout-minutes: 40
     name: survey-uproot ${{ matrix.shard }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v7
@@ -455,6 +457,9 @@ jobs:
           export RHIZOID_CORPUS_SHARD=${{ matrix.shard }}/${{ strategy.job-total }}
           export RHIZOID_CORPUS_ENTRIES=20
           export RHIZOID_CORPUS_REPORT="$PWD/real-files-report.md"
+          # A share that compared nothing of what it holds fails: the
+          # network failed for all of it.
+          export RHIZOID_CORPUS_REQUIRED=1
           export RHIZOID_RNTUPLE_REPORT="$PWD/real-rntuples-report.txt"
           # Both, even if the first fails; the rest of tests/rntuple.rs
           # needs no network, and ci.yml runs it.
