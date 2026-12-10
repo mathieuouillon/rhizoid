@@ -31,9 +31,13 @@ All notable changes, per release.
   one job builds. The list gives the seconds each file took each job,
   which balance the shares; a file longer than a share's even part is
   read in parts, its branches split by a hash of their names (the
-  uproot scripts take `--part=J/P`). uproot's answers are kept in the Actions cache
+  uproot scripts take `--part=J/P`), no two parts in one share. A file
+  read in parts must allow nothing refused or undecoded, and more shares
+  than files are refused. uproot's answers are kept in the Actions cache
   (`RHIZOID_ORACLE_CACHE`), keyed by its version and scripts: a night reads
-  with uproot only the files the cache has no answer for.
+  with uproot only the files the cache has no answer for. An answer that
+  holds an error that may not come again (the memory limit, the network,
+  an error of a kind not known to come again) is not kept.
 
 - **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client
   what a door and a pool may send: the door's answers to `hello` and
@@ -44,9 +48,10 @@ All notable changes, per release.
   without comparing anything. Every test that reads `RHIZOID_CORPUS` (or
   `RHIZOID_CORPUS_LIST`) fails when the corpus, the oracle's Python or a
   file it reads is not there, instead of skipping; `corpus_matches_uproot`
-  and `rntuples_match_uproot` also fail when they compared no file, or when
-  the network failed for more than a quarter of the files
-  (`tests/support/corpus.rs`). It was only `custom_streamers` and
+  and `rntuples_match_uproot` also fail when they compared no file though
+  some hold trees (or `RNTuple`s) or the network failed for some, or when
+  the network failed for more than one file and a quarter of them
+  (`tests/support/corpus.rs`). The nightly's `survey-uproot` shares set it. It was only `custom_streamers` and
   `geometry`; the others passed with nothing compared.
 - **Project:** the `survey` example reads a tree's branches `WORKERS` (8)
   at a time, as it read the fields of an `RNTuple`: its time is round
@@ -78,8 +83,10 @@ All notable changes, per release.
   decoder read the same bytes again and again. Each goes back to where its
   count says it ends, and what follows was read again: at every level of
   a list of branches, twice. Going back over more than 64 KiB plus 4 times
-  the object's bytes is now `LimitExceeded`. A damaged tree of 15 KB (the
-  `sources_agree` fuzz target's `tree-objects-reading-past-their-byte-counts.bin`),
+  the bytes of the key, entry or element being read is now
+  `LimitExceeded`. A file of 97 KB whose objects' buffer is 15 KB, found
+  by the `sources_agree` fuzz target and kept in
+  `crates/rhizoid-io/tests/data/fuzz/tree-objects-reading-past-their-byte-counts.bin`,
   on an Apple M4 Pro on 2026-12-10: 60 ms for each read before, 2.5 ms
   after; 12 s under the fuzzer before, 0.5 s after.
 

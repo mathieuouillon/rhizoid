@@ -519,8 +519,9 @@ impl<'s> Decoder<'s> {
     /// ([`frame::finish`]). One read past it goes back there, and the
     /// bytes after are read again: a list of objects that each end inside
     /// the next read each level twice, `2^depth` times in all (a fuzzed
-    /// tree of 97 KB took 60 ms for each of its reads, seconds under the
-    /// fuzzer). The bytes gone back over are bounded by the buffer's.
+    /// file of 97 KB whose objects' buffer is 15 KB took 60 ms for each of
+    /// its reads, seconds under the fuzzer). The bytes gone back over are
+    /// bounded by the buffer's.
     fn close_frame(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, what: &str) -> Result<()> {
         let at = r.position();
         frame::finish(r, end, what, self.on_mismatch, &mut self.diagnostics)?;
@@ -3920,6 +3921,22 @@ mod tests {
             )),
             "{e}"
         );
+    }
+
+    /// An object that ends past where it was read skips forward to its
+    /// end: no byte is gone back over, so none counts.
+    #[test]
+    fn skipping_forward_is_not_going_back_over() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Reposition);
+        let bytes = vec![0; 6000];
+        d.rewound = 7;
+        let mut r = RBuffer::new(&bytes, 0);
+        r.seek(10).expect("seek");
+        d.close_frame(&mut r, Some(5000), "TNamed")
+            .expect("forward");
+        assert_eq!(r.position(), 5000);
+        assert_eq!(d.rewound, 7);
     }
 
     /// Irregularities are recorded up to a number: the first say enough.
