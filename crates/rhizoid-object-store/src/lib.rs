@@ -5,14 +5,18 @@
 //! ```
 //! use std::sync::Arc;
 //! use object_store::local::LocalFileSystem;
+//! use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
+//! use rhizoid_io::{File, ReadOptions};
 //! use rhizoid_object_store::{ObjectStoreSource, Runtime};
 //! # let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rhizoid-io/tests/data");
 //!
 //! // One per process, shared by every sync source and sink.
 //! let rt = Runtime::start()?;
 //! let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
-//! let source = ObjectStoreSource::open(&rt, store, "uproot_trees.root")?;   // coalesced and cached
-//! let file = rhizoid_io::File::from_source(source)?;
+//! let source = ObjectStoreSource::new(&rt, store, "uproot_trees.root")?;
+//! // Coalesced and cached, as remote files are best read.
+//! let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::default()));
+//! let file = File::from_source(source, ReadOptions::new())?;
 //! assert_eq!(file.tree("events")?.len(), 1001);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -60,8 +64,10 @@
 //! - Each range is one `get` with a byte range; several run concurrently
 //!   (10 at a time). `object_store`'s own `get_ranges` is not used: it
 //!   merges ranges across 1 MiB gaps, which on ROOT's interleaved baskets
-//!   can download most of a file. Wrap the source in [`Coalesce`] (as the
-//!   `open` constructors do) for merging within rhizoid's bounds.
+//!   can download most of a file. Wrap the source in
+//!   [`Coalesce`](rhizoid_io::io::Coalesce) for merging within rhizoid's
+//!   bounds, and in [`ReadCache`](rhizoid_io::io::ReadCache) for a cache
+//!   of the head and recent metadata reads, as the example above does.
 //! - Every request carries the `ETag` seen at open (`If-Match`), so a file
 //!   replaced while it is read is an error, not a mix of two versions.
 //! - Every response's length is checked against the request.
@@ -83,7 +89,6 @@ use futures_util::future::BoxFuture;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt as _};
-use rhizoid_io::io::{Coalesce, ReadCache};
 use rhizoid_source::{AsyncReadAt, FileOffset, ReadAt};
 
 #[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
@@ -318,22 +323,6 @@ impl ObjectStoreSource {
         })
     }
 
-    /// [`new`](Self::new), wrapped as remote files are best read: bounded
-    /// coalescing and a cache of the head and recent metadata reads.
-    ///
-    /// # Errors
-    ///
-    /// As [`new`](Self::new).
-    pub fn open(
-        runtime: &Runtime,
-        store: Arc<dyn ObjectStore>,
-        path: impl Into<Path>,
-    ) -> io::Result<ReadCache<Coalesce<Self>>> {
-        Ok(ReadCache::new(Coalesce::new(Self::new(
-            runtime, store, path,
-        )?)))
-    }
-
     /// The object named by a URL (`s3://bucket/key`, `gs://…`, `az://…`,
     /// `https://…`, `file:///…`), with the store configured from the
     /// environment (credentials, region, client options), as
@@ -396,18 +385,6 @@ impl AsyncObjectStoreSource {
         })
     }
 
-    /// [`new`](Self::new), with bounded coalescing.
-    ///
-    /// # Errors
-    ///
-    /// As [`new`](Self::new).
-    pub async fn open(
-        store: Arc<dyn ObjectStore>,
-        path: impl Into<Path>,
-    ) -> io::Result<Coalesce<Self>> {
-        Ok(Coalesce::new(Self::new(store, path).await?))
-    }
-
     /// The object named by a URL, as
     /// [`ObjectStoreSource::from_url`] names it.
     ///
@@ -451,16 +428,18 @@ impl AsyncReadAt for AsyncObjectStoreSource {
 /// use std::sync::Arc;
 /// use object_store::memory::InMemory;
 /// use rhizoid_io::objects::Named;
+/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 /// use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource, Runtime};
 ///
 /// let rt = Runtime::start()?;
 /// let store = Arc::new(InMemory::new());
-/// let file = ObjectStoreSink::create(&rt, store.clone(), "out/run.root")?;
+/// let sink = ObjectStoreSink::new(&rt, store.clone(), "out/run.root");
+/// let file = FileWriter::to_sink(Box::new(sink), "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "written to a store"))?;
 /// file.finish()?; // uploaded here, on `rt`
 ///
-/// let source = ObjectStoreSource::open(&rt, store, "out/run.root")?;
-/// let back: Named = rhizoid_io::File::from_source(source)?.get("note")?;
+/// let source = ObjectStoreSource::new(&rt, store, "out/run.root")?;
+/// let back: Named = File::from_source(source, ReadOptions::new())?.get("note")?;
 /// assert_eq!(back.title(), "written to a store");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -485,9 +464,9 @@ impl std::fmt::Debug for ObjectStoreSink {
 }
 
 impl ObjectStoreSink {
-    /// A sink for the object at `path` of `store`, for
-    /// [`WriteOptions::to_sink`](rhizoid_io::WriteOptions::to_sink),
-    /// uploaded on `runtime`.
+    /// A sink for the object at `path` of `store`, uploaded on `runtime`:
+    /// give it to [`FileWriter::to_sink`](rhizoid_io::FileWriter::to_sink),
+    /// whose `finish` uploads it.
     pub fn new(runtime: &Runtime, store: Arc<dyn ObjectStore>, path: impl Into<Path>) -> Self {
         Self {
             runtime: runtime.clone(),
@@ -495,23 +474,6 @@ impl ObjectStoreSink {
             path: path.into(),
             data: Vec::new(),
         }
-    }
-
-    /// Starts a file at `path` of `store`, with the default options: a
-    /// [`FileWriter`](rhizoid_io::FileWriter) whose `finish` uploads it
-    /// on `runtime`.
-    ///
-    /// # Errors
-    ///
-    /// As [`FileWriter::to_sink`](rhizoid_io::FileWriter::to_sink).
-    pub fn create(
-        runtime: &Runtime,
-        store: Arc<dyn ObjectStore>,
-        path: impl Into<Path>,
-    ) -> rhizoid_io::Result<rhizoid_io::FileWriter> {
-        let path = path.into();
-        let name = path.filename().unwrap_or_default().to_owned();
-        rhizoid_io::FileWriter::to_sink(Box::new(Self::new(runtime, store, path)), name)
     }
 }
 

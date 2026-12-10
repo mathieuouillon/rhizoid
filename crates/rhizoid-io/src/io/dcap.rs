@@ -52,8 +52,6 @@ use rhizoid_source::{FileOffset, ReadAt};
 #[cfg(feature = "dcap-gsi")]
 use std::path::PathBuf;
 
-use super::{Coalesce, ReadCache};
-
 #[cfg(feature = "dcap-gsi")]
 mod gsi;
 
@@ -1206,9 +1204,11 @@ fn retrying<T>(
 ///   (up to 1024), as are its retries: the bytes, or what the pool or door
 ///   said, at once rather than after the timeout.
 ///
-/// Open it with [`DcapSource::open`] for remote use: coalesced ranges and
-/// a cache of the head and metadata, as for HTTP and XRootD. Only
-/// [`File::open_url`](crate::File::open_url) knows dCache's other schemes
+/// Wrap it in [`Coalesce`](super::Coalesce) and
+/// [`ReadCache`](super::ReadCache) for remote use: coalesced ranges and a
+/// cache of the head and metadata, as for HTTP and XRootD; so
+/// [`File::open_url`](crate::File::open_url) reads it. Only `open_url`
+/// knows dCache's other schemes
 /// (`krbdcap://` and the like), to refuse them.
 #[derive(Debug)]
 pub struct DcapSource {
@@ -1222,10 +1222,11 @@ pub struct DcapSource {
 
 impl DcapSource {
     /// Opens `url` (`dcap://host[:port]/path`, port 22125 by default, or
-    /// `gsidcap://`, port 22128) with the default options. This connects to
+    /// `gsidcap://`, port 22128) with `options`. This connects to
     /// the door and to the pool that holds the file, and keeps both
     /// connections until the source is dropped. A `gsidcap://` URL needs
-    /// [`DcapSource::with`] and a proxy: the default options have none.
+    /// a proxy: the default options have none ([`DcapOptions::from_env`]
+    /// finds it).
     ///
     /// # Errors
     ///
@@ -1245,16 +1246,7 @@ impl DcapSource {
     ///   `InvalidInput` (`EISDIR`), `Other` otherwise;
     /// - `InvalidData` for an answer that breaks the protocol;
     /// - network errors and timeouts, after the retries.
-    pub fn new(url: &str) -> io::Result<Self> {
-        Self::with(url, DcapOptions::default())
-    }
-
-    /// Opens `url` with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`DcapSource::new`].
-    pub fn with(url: &str, options: DcapOptions) -> io::Result<Self> {
+    pub fn new(url: &str, options: DcapOptions) -> io::Result<Self> {
         let parsed = Url::parse(url)?;
         let session = retrying(&options, url, || open_session(&parsed, &options))?;
         Ok(Self {
@@ -1264,16 +1256,6 @@ impl DcapSource {
             len: session.len,
             session: Mutex::new(Some(session)),
         })
-    }
-
-    /// `url` as remote files are best read: coalesced reads (bounded, see
-    /// [`Coalesce`]) and a cache of the head and recent metadata reads.
-    ///
-    /// # Errors
-    ///
-    /// As [`DcapSource::new`].
-    pub fn open(url: &str) -> io::Result<ReadCache<Coalesce<Self>>> {
-        Ok(ReadCache::new(Coalesce::new(Self::new(url)?)))
     }
 
     /// The URL, as given.

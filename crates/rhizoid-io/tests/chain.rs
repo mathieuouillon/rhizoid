@@ -7,9 +7,10 @@ use rhizoid_io::Chain;
 use rhizoid_io::RNTupleChain;
 use rhizoid_io::columnar::FieldType;
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, Root};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -49,12 +50,13 @@ fn files(tag: &str, sizes: &[i32]) -> Files {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let write = |name: &str, events: &[Event]| {
         let path = dir.join(name);
-        rhizoid_io::create(&path, |f| {
-            let mut t = f.tree_with::<Event>("Events", TreeOptions::new().cluster_entries(7))?;
-            t.extend(events)?;
-            t.finish()
-        })
-        .expect("write");
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+        let mut t = f
+            .tree::<Event>("Events", TreeOptions::new().cluster_entries(7))
+            .expect("write");
+        t.extend(events).expect("write");
+        t.finish().expect("write");
+        f.finish().expect("write");
         path
     };
     let mut all = Vec::new();
@@ -77,7 +79,7 @@ fn files(tag: &str, sizes: &[i32]) -> Files {
 fn a_chain_reads_like_one_tree() {
     let f = files("like", &[10, 0, 23, 1]);
     let chain = Chain::open(&f.paths, "Events").expect("chain");
-    let whole = File::open(f.dir.join("whole.root"))
+    let whole = File::open(f.dir.join("whole.root"), ReadOptions::new())
         .expect("open")
         .tree("Events")
         .expect("tree");
@@ -239,12 +241,13 @@ fn chains_refuse_what_does_not_fit() {
 
     // A tree whose branch has another type.
     let odd = f.dir.join("odd.root");
-    rhizoid_io::create(&odd, |f| {
-        let mut t = f.tree::<Other>("Events")?;
-        t.fill(&Other { run: 1.0 })?;
-        t.finish()
-    })
-    .expect("write");
+    let w = FileWriter::create(&odd, WriteOptions::new()).expect("write");
+    let mut t = w
+        .tree::<Other>("Events", TreeOptions::new())
+        .expect("write");
+    t.fill(&Other { run: 1.0 }).expect("write");
+    t.finish().expect("write");
+    w.finish().expect("write");
     let chain = Chain::open([&f.paths[0], &odd], "Events").expect("chain");
     let typed = chain.column::<i32>("run").expect("the first tree");
     let e = typed.read(..).expect_err("the second");
@@ -309,7 +312,7 @@ fn files_are_opened_when_they_are_reached() {
     let (count, paths) = (Arc::clone(&opened), f.paths.clone());
     let chain = Chain::from_fn(3, move |i| {
         count.fetch_add(1, Ordering::Relaxed);
-        File::open(&paths[i])?.tree("Events")
+        File::open(&paths[i], ReadOptions::new())?.tree("Events")
     })
     .expect("chain");
     let opened = || opened.load(Ordering::Relaxed);
@@ -351,28 +354,30 @@ fn rntuples_chain_too() {
     }
     let f = files("rntuples", &[1]);
     let paths = [f.dir.join("old.root"), f.dir.join("new.root")];
-    rhizoid_io::create(&paths[0], |f| {
-        let mut nt = f.rntuple::<Old>("nt")?;
-        nt.fill(&Old { run: 1 })?;
-        nt.finish()?;
-        let mut t = f.tree::<Old>("t")?;
-        t.fill(&Old { run: 1 })?;
-        t.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&paths[0], WriteOptions::new()).expect("write");
+    let mut nt = f
+        .rntuple::<Old>("nt", RNTupleOptions::new())
+        .expect("write");
+    nt.fill(&Old { run: 1 }).expect("write");
+    nt.finish().expect("write");
+    let mut t = f.tree::<Old>("t", TreeOptions::new()).expect("write");
+    t.fill(&Old { run: 1 }).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     let new = New {
         run: 2,
         pt: vec![0.5],
     };
-    rhizoid_io::create(&paths[1], |f| {
-        let mut nt = f.rntuple::<New>("nt")?;
-        nt.fill(&new)?;
-        nt.finish()?;
-        let mut t = f.tree::<New>("t")?;
-        t.fill(&new)?;
-        t.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&paths[1], WriteOptions::new()).expect("write");
+    let mut nt = f
+        .rntuple::<New>("nt", RNTupleOptions::new())
+        .expect("write");
+    nt.fill(&new).expect("write");
+    nt.finish().expect("write");
+    let mut t = f.tree::<New>("t", TreeOptions::new()).expect("write");
+    t.fill(&new).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     let wanted = [
         Read { run: 1, pt: vec![] },
         Read {

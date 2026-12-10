@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use arbitrary::Arbitrary;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Algorithm, Compression, Root, WriteOptions};
+use rhizoid_io::{Algorithm, Compression, FileWriter, Root, WriteOptions};
 
 use crate::Shared;
 
@@ -100,14 +100,12 @@ pub fn write(input: &Input) -> Option<(Vec<Event>, Vec<u8>)> {
     let options = WriteOptions::default()
         .compression(compression)
         .reproducible(true);
-    let file = options
-        .to_sink(Box::new(sink.clone()), "fuzz.root")
-        .expect("create");
+    let file = FileWriter::to_sink(Box::new(sink.clone()), "fuzz.root", options).expect("create");
     if input.rntuple {
         let options = RNTupleOptions::default()
             .cluster_bytes(usize::from(input.cluster_bytes).max(1))
             .page_bytes(usize::from(input.page_bytes).max(1));
-        let mut w = file.rntuple_with::<Event>("t", options).expect("rntuple");
+        let mut w = file.rntuple::<Event>("t", options).expect("rntuple");
         w.extend(&rows).expect("fill");
         w.finish().expect("finish");
     } else {
@@ -115,7 +113,7 @@ pub fn write(input: &Input) -> Option<(Vec<Event>, Vec<u8>)> {
         let options = TreeOptions::default()
             .cluster_entries(u64::from(input.cluster_entries).max(1))
             .basket_bytes(usize::from(input.cluster_entries) * 8);
-        let mut w = file.tree_with::<Event>("t", options).expect("tree");
+        let mut w = file.tree::<Event>("t", options).expect("tree");
         w.extend(&rows).expect("fill");
         w.finish().expect("finish");
     }

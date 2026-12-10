@@ -7,8 +7,9 @@ use rhizoid_io::columnar::Batch;
 use rhizoid_io::columnar::Scalar;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::columnar::{Column, FieldType, Record};
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
 
 fn scalar(scalar: Scalar) -> FieldType {
     FieldType::Scalar(scalar)
@@ -98,23 +99,28 @@ fn columns_are_written_as_given() {
     let dir = dir("given");
     let path = dir.join("f.root");
     let fields = fields();
-    rhizoid_io::create(&path, |f| {
-        let mut tree = f.tree_columns_with("t", &fields, TreeOptions::new().cluster_entries(40))?;
-        let mut ntuple = f.mkdir("sub")?.rntuple_columns("nt", &fields)?;
-        assert!(tree.is_empty());
-        assert_eq!(tree.columns().len(), 6);
-        // Batches of several sizes, an empty one among them.
-        for (first, n) in [(0, 1), (1, 0), (1, 70), (71, 29)] {
-            tree.write(&batch(first, n))?;
-            ntuple.write(&batch(first, n))?;
-        }
-        assert_eq!((tree.len(), ntuple.len()), (100, 100));
-        tree.finish()?;
-        ntuple.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut tree = f
+        .tree_columns("t", &fields, TreeOptions::new().cluster_entries(40))
+        .expect("write");
+    let mut ntuple = f
+        .mkdir("sub")
+        .expect("write")
+        .rntuple_columns("nt", &fields, RNTupleOptions::new())
+        .expect("write");
+    assert!(tree.is_empty());
+    assert_eq!(tree.columns().len(), 6);
+    // Batches of several sizes, an empty one among them.
+    for (first, n) in [(0, 1), (1, 0), (1, 70), (71, 29)] {
+        tree.write(&batch(first, n)).expect("write");
+        ntuple.write(&batch(first, n)).expect("write");
+    }
+    assert_eq!((tree.len(), ntuple.len()), (100, 100));
+    tree.finish().expect("write");
+    ntuple.finish().expect("write");
+    f.finish().expect("write");
 
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let whole = batch(0, 100);
     let tree = file.tree("t").expect("tree");
@@ -140,16 +146,20 @@ fn columns_are_written_as_given() {
 
     // A tree read in batches and written again is the same tree.
     let copy = dir.join("copy.root");
-    rhizoid_io::create(&copy, |f| {
-        let mut out = f.tree_columns("t", &fields)?;
-        for batch in tree.reader().build()? {
-            // The reader gives the counter of `pt` too: left out.
-            out.write(&batch?)?;
-        }
-        out.finish()
-    })
-    .expect("copy");
-    let copied = File::open(&copy).expect("open").tree("t").expect("tree");
+    let f = FileWriter::create(&copy, WriteOptions::new()).expect("copy");
+    let mut out = f
+        .tree_columns("t", &fields, TreeOptions::new())
+        .expect("copy");
+    for batch in tree.reader().build().expect("copy") {
+        // The reader gives the counter of `pt` too: left out.
+        out.write(&batch.expect("copy")).expect("copy");
+    }
+    out.finish().expect("copy");
+    f.finish().expect("copy");
+    let copied = File::open(&copy, ReadOptions::new())
+        .expect("open")
+        .tree("t")
+        .expect("tree");
     for (name, wanted) in whole.columns() {
         assert_eq!(&copied.read(name, ..).expect(name), wanted, "copy {name}");
     }
@@ -181,76 +191,84 @@ fn columns_that_do_not_fit_are_refused() {
     let dir = dir("refused");
     let path = dir.join("f.root");
     let fields = fields();
-    rhizoid_io::create(&path, |f| {
-        let kind = |r: rhizoid_io::Result<()>| r.expect_err("refused").kind();
-        let mut t = f.tree_columns("t", &fields)?;
-        let good = batch(0, 4);
-        let swap = |name: &str, column: Column| {
-            Batch::from_columns(good.columns().map(|(n, c)| {
-                (
-                    n.to_owned(),
-                    if n == name { column.clone() } else { c.clone() },
-                )
-            }))
-        };
-        // Another type, another length of array, offsets past the values.
-        let wrong = swap("run", Column::Values(Scalars::I64(vec![0; 4]))).expect("batch");
-        assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
-        let wrong = swap(
-            "xyz",
-            Column::Fixed {
-                len: 2,
-                values: Scalars::F32(vec![0.0; 8]),
-            },
-        )
-        .expect("batch");
-        assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
-        let wrong = swap(
-            "pt",
-            Column::Jagged {
-                offsets: vec![0, 1, 2, 3, 9],
-                values: Scalars::F64(vec![0.0; 4]),
-            },
-        )
-        .expect("batch");
-        assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
-        // A column missing, or too few columns.
-        let fewer = Batch::from_columns(
-            good.columns()
-                .skip(1)
-                .map(|(n, c)| (n.to_owned(), c.clone())),
-        )
-        .expect("batch");
-        assert_eq!(kind(t.write(&fewer)), ErrorKind::NotFound);
-        assert_eq!(kind(t.write_columns(&[])), ErrorKind::InvalidInput);
-        // Nothing of a refused batch was written.
-        assert_eq!(t.len(), 0);
-        t.write(&good)?;
-        t.finish()?;
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let kind = |r: rhizoid_io::Result<()>| r.expect_err("refused").kind();
+    let mut t = f
+        .tree_columns("t", &fields, TreeOptions::new())
+        .expect("write");
+    let good = batch(0, 4);
+    let swap = |name: &str, column: Column| {
+        Batch::from_columns(good.columns().map(|(n, c)| {
+            (
+                n.to_owned(),
+                if n == name { column.clone() } else { c.clone() },
+            )
+        }))
+    };
+    // Another type, another length of array, offsets past the values.
+    let wrong = swap("run", Column::Values(Scalars::I64(vec![0; 4]))).expect("batch");
+    assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
+    let wrong = swap(
+        "xyz",
+        Column::Fixed {
+            len: 2,
+            values: Scalars::F32(vec![0.0; 8]),
+        },
+    )
+    .expect("batch");
+    assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
+    let wrong = swap(
+        "pt",
+        Column::Jagged {
+            offsets: vec![0, 1, 2, 3, 9],
+            values: Scalars::F64(vec![0.0; 4]),
+        },
+    )
+    .expect("batch");
+    assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
+    // A column missing, or too few columns.
+    let fewer = Batch::from_columns(
+        good.columns()
+            .skip(1)
+            .map(|(n, c)| (n.to_owned(), c.clone())),
+    )
+    .expect("batch");
+    assert_eq!(kind(t.write(&fewer)), ErrorKind::NotFound);
+    assert_eq!(kind(t.write_columns(&[])), ErrorKind::InvalidInput);
+    // Nothing of a refused batch was written.
+    assert_eq!(t.len(), 0);
+    t.write(&good).expect("write");
+    t.finish().expect("write");
 
-        // Objects of any class have no field; a tree has no branch for an
-        // optional value.
-        let objects = [("o", FieldType::Any)];
-        let maybe = [("m", FieldType::Optional(Box::new(scalar(Scalar::I32))))];
-        assert_eq!(
-            f.tree_columns("v", &maybe).expect_err("optional").kind(),
-            ErrorKind::Unsupported
-        );
-        assert_eq!(
-            f.rntuple_columns("w", &objects)
-                .expect_err("objects")
-                .kind(),
-            ErrorKind::Unsupported
-        );
-        assert_eq!(
-            f.tree_columns("u", &objects).expect_err("objects").kind(),
-            ErrorKind::Unsupported
-        );
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("write");
+    // Objects of any class have no field; a tree has no branch for an
+    // optional value.
+    let objects = [("o", FieldType::Any)];
+    let maybe = [("m", FieldType::Optional(Box::new(scalar(Scalar::I32))))];
     assert_eq!(
-        File::open(&path).expect("open").tree("t").expect("t").len(),
+        f.tree_columns("v", &maybe, TreeOptions::new())
+            .expect_err("optional")
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        f.rntuple_columns("w", &objects, RNTupleOptions::new())
+            .expect_err("objects")
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        f.tree_columns("u", &objects, TreeOptions::new())
+            .expect_err("objects")
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    f.finish().expect("write");
+    assert_eq!(
+        File::open(&path, ReadOptions::new())
+            .expect("open")
+            .tree("t")
+            .expect("t")
+            .len(),
         4
     );
 
@@ -356,15 +374,17 @@ fn nested_columns_are_written_and_read_back() {
             .zip(columns.iter().cloned()),
     )
     .expect("batch");
-    rhizoid_io::create(&path, |f| {
-        // A cluster an entry: every list and every variant starts again.
-        let options = rhizoid_io::ntuple::RNTupleOptions::new().cluster_bytes(1);
-        let mut nt = f.rntuple_columns_with("nt", &fields, options)?;
-        nt.write(&batch)?;
-        nt.finish()
-    })
-    .expect("write");
-    let nt = File::open(&path).expect("open").rntuple("nt").expect("nt");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    // A cluster an entry: every list and every variant starts again.
+    let options = RNTupleOptions::new().cluster_bytes(1);
+    let mut nt = f.rntuple_columns("nt", &fields, options).expect("write");
+    nt.write(&batch).expect("write");
+    nt.finish().expect("write");
+    f.finish().expect("write");
+    let nt = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .rntuple("nt")
+        .expect("nt");
     assert_eq!(nt.clusters().len(), 3);
     for ((name, _), wanted) in fields.iter().zip(&columns) {
         assert_eq!(&nt.read(name, ..).expect(name), wanted, "{name}");
@@ -378,31 +398,32 @@ fn nested_columns_are_written_and_read_back() {
 fn nested_columns_of_another_type_are_refused() {
     let dir = dir("nested-refused");
     let (fields, columns) = nested();
-    rhizoid_io::create(dir.join("bad.root"), |f| {
-        let mut nt = f.rntuple_columns("nt", &fields)?;
-        let good: Vec<&Column> = columns.iter().collect();
-        let refused = |nt: &mut rhizoid_io::ColumnWriter<'_>, at: usize, c: Column| {
-            let mut own = good.clone();
-            own[at] = &c;
-            nt.write_columns(&own).expect_err("refused").kind()
-        };
-        let two = Column::Jagged {
-            offsets: vec![0, 2, 2, 2],
-            values: Scalars::I16(vec![7, -8]),
-        };
-        assert_eq!(refused(&mut nt, 2, two), ErrorKind::TypeMismatch);
-        let unpicked = Column::Union {
-            tags: vec![2, 2, 2],
-            alternatives: vec![
-                Column::Values(Scalars::F64(vec![0.25])),
-                strings(&["s", "t", "u"]),
-            ],
-        };
-        assert_eq!(refused(&mut nt, 4, unpicked), ErrorKind::TypeMismatch);
-        assert!(nt.is_empty());
-        nt.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(dir.join("bad.root"), WriteOptions::new()).expect("write");
+    let mut nt = f
+        .rntuple_columns("nt", &fields, RNTupleOptions::new())
+        .expect("write");
+    let good: Vec<&Column> = columns.iter().collect();
+    let refused = |nt: &mut rhizoid_io::ColumnWriter<'_>, at: usize, c: Column| {
+        let mut own = good.clone();
+        own[at] = &c;
+        nt.write_columns(&own).expect_err("refused").kind()
+    };
+    let two = Column::Jagged {
+        offsets: vec![0, 2, 2, 2],
+        values: Scalars::I16(vec![7, -8]),
+    };
+    assert_eq!(refused(&mut nt, 2, two), ErrorKind::TypeMismatch);
+    let unpicked = Column::Union {
+        tags: vec![2, 2, 2],
+        alternatives: vec![
+            Column::Values(Scalars::F64(vec![0.25])),
+            strings(&["s", "t", "u"]),
+        ],
+    };
+    assert_eq!(refused(&mut nt, 4, unpicked), ErrorKind::TypeMismatch);
+    assert!(nt.is_empty());
+    nt.finish().expect("write");
+    f.finish().expect("write");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -413,31 +434,31 @@ fn types_nested_too_deep_are_refused() {
     let nested =
         |depth: usize| (0..depth).fold(scalar(Scalar::I32), |ty, _| FieldType::Vec(Box::new(ty)));
     let path = dir.join("deep.root");
-    rhizoid_io::create(&path, |f| {
-        let deep = [("x", nested(32))];
-        let mut nt = f.rntuple_columns("deep", &deep)?;
-        let mut column = Column::Jagged {
-            offsets: vec![0, 2],
-            values: Scalars::I32(vec![7, 8]),
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let deep = [("x", nested(32))];
+    let mut nt = f
+        .rntuple_columns("deep", &deep, RNTupleOptions::new())
+        .expect("write");
+    let mut column = Column::Jagged {
+        offsets: vec![0, 2],
+        values: Scalars::I32(vec![7, 8]),
+    };
+    for _ in 1..32 {
+        column = Column::List {
+            offsets: vec![0, 1],
+            items: Box::new(column),
         };
-        for _ in 1..32 {
-            column = Column::List {
-                offsets: vec![0, 1],
-                items: Box::new(column),
-            };
-        }
-        nt.write_columns(&[&column])?;
-        nt.finish()?;
-        for depth in [33, 40] {
-            let e = f
-                .rntuple_columns("deeper", &[("x", nested(depth))])
-                .expect_err("too deep");
-            assert_eq!(e.kind(), ErrorKind::Unsupported, "{depth}: {e}");
-        }
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
-    let nt = File::open(&path)
+    }
+    nt.write_columns(&[&column]).expect("write");
+    nt.finish().expect("write");
+    for depth in [33, 40] {
+        let e = f
+            .rntuple_columns("deeper", &[("x", nested(depth))], RNTupleOptions::new())
+            .expect_err("too deep");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{depth}: {e}");
+    }
+    f.finish().expect("write");
+    let nt = File::open(&path, ReadOptions::new())
         .expect("open")
         .rntuple("deep")
         .expect("nt");
@@ -459,16 +480,20 @@ fn dropped_column_writers_write_nothing() {
     let dir = dir("dropped");
     let path = dir.join("f.root");
     let fields = [("x", FieldType::of::<i32>())];
-    let e = rhizoid_io::create(&path, |f| {
-        for mut w in [
-            f.tree_columns("t", &fields)?,
-            f.rntuple_columns("n", &fields)?,
-        ] {
-            w.write_columns(&[&Column::from(vec![1, 2, 3])])?;
-        }
-        f.tree_columns("kept", &fields)?.finish()
-    })
-    .expect_err("writers dropped");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("open");
+    for mut w in [
+        f.tree_columns("t", &fields, TreeOptions::new())
+            .expect("write"),
+        f.rntuple_columns("n", &fields, RNTupleOptions::new())
+            .expect("write"),
+    ] {
+        w.write_columns(&[&Column::from(vec![1, 2, 3])])
+            .expect("write");
+    }
+    f.tree_columns("kept", &fields, TreeOptions::new())
+        .and_then(rhizoid_io::ColumnWriter::finish)
+        .expect("write");
+    let e = f.finish().expect_err("writers dropped");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert_eq!(
         e.to_string(),
@@ -476,7 +501,7 @@ fn dropped_column_writers_write_nothing() {
          and the file was left not closed (`File::open` recovers what was finished); call \
          `finish` on every writer before finishing the file"
     );
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(!file.diagnostics().is_empty(), "not closed, recovered");
     assert!(!file.contains("t") && !file.contains("n") && file.contains("kept"));
     std::fs::remove_dir_all(&dir).ok();
@@ -488,22 +513,26 @@ fn dropped_column_writers_write_nothing() {
 fn dropped_column_writers_fail_their_update() {
     let dir = dir("dropped-update");
     let path = dir.join("f.root");
-    rhizoid_io::create(&path, |f| f.put_tree("kept", [("x", vec![1_i32].into())])).expect("create");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put_tree("kept", [("x", vec![1_i32].into())])
+        .expect("create");
+    f.finish().expect("create");
     let original = std::fs::read(&path).expect("read");
     let fields = [("x", FieldType::of::<i32>())];
     for ntuple in [false, true] {
-        let e = rhizoid_io::update(&path, |f| {
-            let d = f.mkdir("d")?;
-            let mut w = if ntuple {
-                d.rntuple_columns("t", &fields)?
-            } else {
-                d.tree_columns("t", &fields)?
-            };
-            w.write_columns(&[&Column::from(vec![1, 2, 3])])?;
-            drop(w);
-            Ok::<(), rhizoid_io::Error>(())
-        })
-        .expect_err("writer dropped");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+        let d = f.mkdir("d").expect("write");
+        let mut w = if ntuple {
+            d.rntuple_columns("t", &fields, RNTupleOptions::new())
+                .expect("write")
+        } else {
+            d.tree_columns("t", &fields, TreeOptions::new())
+                .expect("write")
+        };
+        w.write_columns(&[&Column::from(vec![1, 2, 3])])
+            .expect("write");
+        drop(w);
+        let e = f.finish().expect_err("writer dropped");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         assert_eq!(e.object_path(), Some("d/t"));
         assert_eq!(

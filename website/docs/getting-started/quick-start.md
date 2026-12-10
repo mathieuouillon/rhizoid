@@ -14,7 +14,8 @@ A row of a tree is a struct. Each field is a branch:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::Root;
+use rhizoid_io::{FileWriter, Root, WriteOptions};
+use rhizoid_io::tree::TreeOptions;
 
 #[derive(Root)]
 struct Event {
@@ -24,22 +25,22 @@ struct Event {
     muon_pt: Vec<f32>,
 }
 
-rhizoid_io::create("events.root", |f| {
-    let mut tree = f.tree::<Event>("Events")?;
-    tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
-    tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
-    tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
-    tree.finish()
-})?;
+let f = FileWriter::create("events.root", WriteOptions::new())?;
+let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
+tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
+tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
+tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
+tree.finish()?;
+f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`create` opens the file, runs your closure, and closes the file when the
-closure returns `Ok`. The tree is completed by its `finish`: call it on every
-writer. If the closure returns an error, the file is left not closed, and
-`File::open` recovers what was finished. Variable-length fields get a *counter* branch, as ROOT lays them
+`FileWriter::create` opens the file, and its `finish` closes it. The tree is
+completed by its own `finish`: call it on every writer. A file ended with
+`abort` instead is left not closed, and `File::open` recovers what was
+finished. Variable-length fields get a *counter* branch, as ROOT lays them
 out: `Muon_pt[nMuon]/F` behind `nMuon/I`.
 
 ## 2. Look at it
@@ -60,17 +61,18 @@ ROOT reads it too: `root -l events.root`, then `Events->Scan()`.
 # std::env::set_current_dir(&dir)?;
 # #[derive(rhizoid_io::Root)]
 # struct Event { run: i32, met: f32, #[root(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
-# rhizoid_io::create("events.root", |f| {
-#     let mut tree = f.tree::<Event>("Events")?;
-#     tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
-#     tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
-#     tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
-#     tree.finish()
-# })?;
-use rhizoid_io::File;
+# let f = FileWriter::create("events.root", WriteOptions::new())?;
+# let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
+# tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
+# tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
+# tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
+# tree.finish()?;
+# f.finish()?;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::tree::TreeOptions;
 
-let file = File::open("events.root")?;
+let file = File::open("events.root", ReadOptions::new())?;
 let tree = file.tree("Events")?;
 assert_eq!(tree.len(), 3);
 
@@ -105,14 +107,15 @@ not read, so it can list just what you need:
 # std::env::set_current_dir(&dir)?;
 # #[derive(rhizoid_io::Root)]
 # struct Event { run: i32, met: f32, #[root(rename = "Muon_pt", count = "nMuon")] muon_pt: Vec<f32> }
-# rhizoid_io::create("events.root", |f| {
-#     let mut tree = f.tree::<Event>("Events")?;
-#     tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
-#     tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
-#     tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
-#     tree.finish()
-# })?;
-use rhizoid_io::{File, Root};
+# let f = FileWriter::create("events.root", WriteOptions::new())?;
+# let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
+# tree.fill(&Event { run: 1, met: 12.5, muon_pt: vec![41.5, 20.25] })?;
+# tree.fill(&Event { run: 1, met: 8.0, muon_pt: vec![] })?;
+# tree.fill(&Event { run: 2, met: 31.0, muon_pt: vec![55.0] })?;
+# tree.finish()?;
+# f.finish()?;
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::tree::TreeOptions;
 
 #[derive(Root)]
 struct Muons {
@@ -122,7 +125,7 @@ struct Muons {
 }
 
 let mut hardest = 0.0_f32;
-for event in File::open("events.root")?.tree("Events")?.rows::<Muons>()? {
+for event in File::open("events.root", ReadOptions::new())?.tree("Events")?.rows::<Muons>()? {
     let event = event?;
     for &pt in &event.pt {
         hardest = hardest.max(pt);
@@ -147,7 +150,7 @@ overflow last:
 # std::env::set_current_dir(&dir)?;
 use ndhistogram::axis::Uniform;
 use ndhistogram::{Histogram, ndhistogram};
-use rhizoid_io::File;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::objects::{Axis, Hist1};
 
 let mut met = ndhistogram!(Uniform::new(4, 0.0, 100.0)?);
@@ -160,9 +163,11 @@ let axis = Axis::uniform(4, 0.0, 100.0)?.with_title("MET [GeV]");
 let mut h = Hist1::<f64>::new("h_met", "missing energy", axis).with_values_flow(cells)?;
 h.stats_mut().entries = 4.0;
 
-rhizoid_io::create("hists.root", |f| f.put("h_met", &h))?;
+let f = FileWriter::create("hists.root", WriteOptions::new())?;
+f.put("h_met", &h)?;
+f.finish()?;
 
-let back: Hist1<f64> = File::open("hists.root")?.get("h_met")?;
+let back: Hist1<f64> = File::open("hists.root", ReadOptions::new())?.get("h_met")?;
 assert_eq!(back.values(), [2.0, 1.0, 0.0, 0.0]);   // in range
 assert_eq!(back.values_flow()[5], 1.0);            // the overflow
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -172,24 +177,26 @@ assert_eq!(back.values_flow()[5], 1.0);            // the overflow
 
 ## 6. Add to an existing file
 
-`update` is all or nothing: until it has finished, every reader sees the file
+`FileWriter::update` is all or nothing: until it has finished, every reader sees the file
 as it was, even if the machine loses power half way.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::File;
+use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
 use rhizoid_io::objects::Named;
 
-rhizoid_io::create("notes.root", |f| f.put("first", &Named::new("first", "one")))?;
+let f = FileWriter::create("notes.root", WriteOptions::new())?;
+f.put("first", &Named::new("first", "one"))?;
+f.finish()?;
 
-rhizoid_io::update("notes.root", |f| {
-    f.put("second", &Named::new("second", "two"))?;
-    f.mkdir("calib/run2")?.put("third", &Named::new("third", "three"))
-})?;
+let f = FileWriter::update("notes.root", UpdateOptions::new())?;
+f.put("second", &Named::new("second", "two"))?;
+f.mkdir("calib/run2")?.put("third", &Named::new("third", "three"))?;
+f.finish()?;
 
-let file = File::open("notes.root")?;
+let file = File::open("notes.root", ReadOptions::new())?;
 let third: Named = file.get("calib/run2/third")?;
 assert_eq!(third.title(), "three");
 # std::env::set_current_dir(std::env::temp_dir())?;

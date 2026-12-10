@@ -42,7 +42,7 @@
 //!   browser's `fetch`.
 //!
 //! - **Directories and updates**: [`FileWriter::mkdir`] writes into
-//!   subdirectories; [`update`] adds objects, directories, trees (and to
+//!   subdirectories; [`FileWriter::update`] adds objects, directories, trees (and to
 //!   an existing one, entries or branches) and `RNTuple`s to an existing file, all or nothing:
 //!   the file reads as it was until the update is complete, even after a
 //!   crash, and other writers are locked out meanwhile. [`merge`] and
@@ -67,6 +67,7 @@
 //!
 //! ```
 //! use rhizoid_io::objects::{Axis, Hist1};
+//! use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 //! # let dir = std::env::temp_dir().join(format!("rhizoid-doc-{}", std::process::id()));
 //! # std::fs::create_dir_all(&dir)?;
 //! # let path = dir.join("h.root");
@@ -76,9 +77,11 @@
 //! let mut h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
 //!     .with_values_flow(cells)?;
 //! h.stats_mut().entries = 1.0;
-//! rhizoid_io::create(&path, |f| f.put("h", &h))?;
+//! let f = FileWriter::create(&path, WriteOptions::new())?;
+//! f.put("h", &h)?;
+//! f.finish()?;
 //!
-//! let file = rhizoid_io::File::open(&path)?;
+//! let file = File::open(&path, ReadOptions::new())?;
 //! let back: Hist1<f64> = file.get("h")?;
 //! assert_eq!(back.values()[2], 1.0);
 //! assert_eq!(file.get_dyn("h")?.f64("fEntries")?, 1.0);
@@ -111,9 +114,8 @@
 //! Work that can fail is a call that returns its error. A `Drop` only
 //! releases what a value holds (a lock, a connection). A file is
 //! completed by [`FileWriter::finish`] (or ended without it by
-//! [`FileWriter::abort`]), a tree or an `RNTuple` by its writer's `finish`;
-//! [`create`] and [`update`] finish the file when their closure returns
-//! `Ok`, and abort it when it fails. A writer dropped before `finish`
+//! [`FileWriter::abort`]), a tree or an `RNTuple` by its writer's `finish`.
+//! A writer dropped before `finish`
 //! writes nothing more, and the file's `finish` then fails, naming it. A
 //! new file dropped or aborted is left "not closed", which [`File::open`]
 //! recovers, with a diagnostic (unless reading is strict). An update that
@@ -262,7 +264,7 @@ pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 pub use crate::tree::Tree;
 pub use crate::write::{
     ColumnWriter, CompactOptions, DirWriter, FileWriter, IfExists, MergeOptions, Repeated,
-    UpdateOptions, WriteOptions, compact, create, merge, update,
+    UpdateOptions, WriteOptions, compact, merge,
 };
 /// `#[derive(Root)]`: a struct or an enum stored in a file. A struct is a
 /// row of a tree or an `RNTuple`, a record inside another, and a class (see

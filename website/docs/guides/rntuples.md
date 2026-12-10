@@ -16,7 +16,8 @@ The same [rows](typed-rows.md) as for trees:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::ntuple::RNTupleOptions;
 
 #[derive(Root)]
 struct Event {
@@ -27,21 +28,21 @@ struct Event {
     label: String,
 }
 
-rhizoid_io::create("nt.root", |f| {
-    let mut nt = f.rntuple::<Event>("Events")?;
-    for i in 0..1000_u16 {
-        nt.fill(&Event {
-            run: 1,
-            met: f32::from(i) * 0.5,
-            p: [0.0; 4],
-            muon_pt: vec![10.0; usize::from(i % 3)],
-            label: format!("event {i}"),
-        })?;
-    }
-    nt.finish()
-})?;
+let f = FileWriter::create("nt.root", WriteOptions::new())?;
+let mut nt = f.rntuple::<Event>("Events", RNTupleOptions::new())?;
+for i in 0..1000_u16 {
+    nt.fill(&Event {
+        run: 1,
+        met: f32::from(i) * 0.5,
+        p: [0.0; 4],
+        muon_pt: vec![10.0; usize::from(i % 3)],
+        label: format!("event {i}"),
+    })?;
+}
+nt.finish()?;
+f.finish()?;
 
-let nt = File::open("nt.root")?.rntuple("Events")?;
+let nt = File::open("nt.root", ReadOptions::new())?.rntuple("Events")?;
 assert_eq!(nt.len(), 1000);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -70,7 +71,7 @@ ones too: the message says which is not.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_rntuple.root"), "nt.root")?;
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_io::ntuple::Field;
 
 // Each field: its path, which reads take, its C++ type, and the type to ask
@@ -82,7 +83,7 @@ fn show(field: &Field<'_>) {
     }
 }
 
-let nt = File::open("nt.root")?.rntuple("events")?;
+let nt = File::open("nt.root", ReadOptions::new())?.rntuple("events")?;
 println!("format {:?}, written by {}", nt.format_version(), nt.written_by());
 for field in nt.fields() {
     show(&field);
@@ -102,9 +103,9 @@ The calls are the trees' calls:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_rntuple.root"), "nt.root")?;
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, ReadOptions, Root};
 
-let nt = File::open("nt.root")?.rntuple("events")?;
+let nt = File::open("nt.root", ReadOptions::new())?.rntuple("events")?;
 
 // A field, typed and checked once.
 let x: Vec<f64> = nt.column::<f64>("x")?.read(..)?;
@@ -185,6 +186,9 @@ or be empty. The set is written with its `RNTuple`, by `finish`, as ROOT 6.42's
 API a prototype that may change; only ROOT 6.42 and later read the sets.
 
 ```rust
+use rhizoid_io::{FileWriter, WriteOptions};
+use rhizoid_io::ntuple::RNTupleOptions;
+
 #[derive(rhizoid_io::Root)]
 struct Run {
     run: i32,
@@ -194,24 +198,24 @@ struct Run {
 # let dir = std::env::temp_dir().join(format!("rhizoid-guide-attrs-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("run.root");
-rhizoid_io::create(&path, |f| {
-    let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["e"]);
-    let mut w = f.rntuple_with::<(f32,)>("Events", options)?;
-    w.attribute_set::<Run>("runs")?;
-    let first = w.len();
-    w.extend([(1.5,), (2.5,)])?;
-    w.attribute("runs", first..w.len(), &Run { run: 1, tag: "physics".into() })?;
-    w.finish()
-})?;
+let f = FileWriter::create(&path, WriteOptions::new())?;
+let options = RNTupleOptions::new().column_names(["e"]);
+let mut w = f.rntuple::<(f32,)>("Events", options)?;
+w.attribute_set::<Run>("runs")?;
+let first = w.len();
+w.extend([(1.5,), (2.5,)])?;
+w.attribute("runs", first..w.len(), &Run { run: 1, tag: "physics".into() })?;
+w.finish()?;
+f.finish()?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), rhizoid_io::Error>(())
 ```
 
 ```rust,no_run
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_io::columnar::Column;
 
-let nt = File::open("run.root")?.rntuple("Events")?;
+let nt = File::open("run.root", ReadOptions::new())?.rntuple("Events")?;
 for name in nt.attribute_sets() {
     let set = nt.attributes(name)?;
     if let Column::Values(starts) = set.read("_rangeStart", ..)? {

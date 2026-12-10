@@ -24,7 +24,7 @@ pub fn untrusted() -> ReadOptions {
 /// `RNTuple`'s fields, and the integrity check. Errors are fine; a panic,
 /// a hang or an unbounded allocation is a bug.
 pub fn read_everything(data: &[u8]) {
-    let Ok(file) = untrusted().open_source(data.to_vec()) else {
+    let Ok(file) = File::from_source(data.to_vec(), untrusted()) else {
         return;
     };
     let _ = file.diagnostics();

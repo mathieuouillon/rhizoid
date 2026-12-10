@@ -8,7 +8,10 @@
 use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{Algorithm, Compression, File, WriteOptions};
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{
+    Algorithm, Compression, File, FileWriter, ReadOptions, UpdateOptions, WriteOptions,
+};
 use std::path::{Path, PathBuf};
 
 const CODECS: [&str; 7] = ["zlib", "zlib9", "lzma", "old", "lz4", "zstd", "none"];
@@ -47,7 +50,7 @@ fn k() -> Column {
 
 #[test]
 fn every_codec_root_writes_is_read() {
-    let file = File::open(data("root_codecs.root")).expect("open");
+    let file = File::open(data("root_codecs.root"), ReadOptions::new()).expect("open");
     for codec in CODECS {
         let named: Named = file.get(codec).expect(codec);
         assert_eq!(named.title(), title(), "{codec}");
@@ -83,18 +86,14 @@ fn every_codec_we_write_reads_back() {
         Compression::NONE,
     ] {
         let path = dir.join(format!("w{}.root", setting.setting()));
-        WriteOptions::default()
-            .compression(setting)
-            .create(&path)
-            .expect("open")
-            .scope(|f| {
-                f.put("n", &Named::new("n", title()))?;
-                let mut t = f.tree::<Row>("t")?;
-                t.extend(&rows)?;
-                t.finish()
-            })
-            .expect("write");
-        let file = File::open(&path).expect("open");
+        let f =
+            FileWriter::create(&path, WriteOptions::default().compression(setting)).expect("open");
+        f.put("n", &Named::new("n", title())).expect("write");
+        let mut t = f.tree::<Row>("t", TreeOptions::new()).expect("write");
+        t.extend(&rows).expect("write");
+        t.finish().expect("write");
+        f.finish().expect("write");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         assert_eq!(
             file.header().compression_setting(),
             setting.setting(),
@@ -120,17 +119,20 @@ fn updates_keep_the_file_s_codec() {
         let bytes = std::fs::read(&path).expect("read");
         bytes.windows(3).filter(|w| w == tag).count()
     };
-    WriteOptions::default()
-        .compression(Compression::zstd::<5>())
-        .create(&path)
-        .expect("open")
-        .scope(|f| f.put("a", &Named::new("a", title())))
-        .expect("write");
+    let f = FileWriter::create(
+        &path,
+        WriteOptions::default().compression(Compression::zstd::<5>()),
+    )
+    .expect("open");
+    f.put("a", &Named::new("a", title())).expect("write");
+    f.finish().expect("write");
     let before = blocks(b"ZS\x01");
-    rhizoid_io::update(&path, |f| f.put("b", &Named::new("b", title()))).expect("update");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("b", &Named::new("b", title())).expect("update");
+    f.finish().expect("update");
     assert!(blocks(b"ZS\x01") > before, "the new record is Zstandard");
     assert_eq!(blocks(b"ZL\x08"), 0, "no zlib record");
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.get::<Named>("b").expect("b").title(), title());
     let _ = std::fs::remove_dir_all(&dir);
 }

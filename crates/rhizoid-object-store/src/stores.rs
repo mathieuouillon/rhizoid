@@ -831,8 +831,13 @@ mod tests {
             assert_eq!(&read[..], &bytes[..], "{name}, async");
         }
         let (store, path) = store_for(&server.url(names[0]), allow_http).expect("store");
-        let source = crate::ObjectStoreSource::open(&runtime, store, path).expect("source");
-        let file = rhizoid_io::File::from_source(source).expect("file");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+        let source = rhizoid_io::io::ReadCache::new(rhizoid_io::io::Coalesce::new(
+            source,
+            rhizoid_io::io::CoalesceOptions::default(),
+        ));
+        let file =
+            rhizoid_io::File::from_source(source, rhizoid_io::ReadOptions::new()).expect("file");
         assert_eq!(file.tree("events").expect("tree").len(), 1001);
     }
 

@@ -12,7 +12,7 @@ files are unchanged (`TH1D`, `fEntries`).
 
 | Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
 |---|---|---|---|
-| Open | `TFile f("a.root")` | `f = uproot.open("a.root")` | `let f = File::open("a.root")?` |
+| Open | `TFile f("a.root")` | `f = uproot.open("a.root")` | `let f = File::open("a.root", ReadOptions::new())?` |
 | List keys | `f.ls()` | `f.keys()` | `f.keys()` |
 | Directory | `f.GetDirectory("a/b")` | `f["a/b"]` | `f.root().subdir("a/b")?` |
 | Histogram | `f.Get<TH1D>("h")` | `f["h"]` | `f.get::<Hist1<f64>>("h")?` |
@@ -28,7 +28,7 @@ files are unchanged (`TH1D`, `fEntries`).
 | Some branches | `SetBranchStatus("Muon_*", 1)` | `filter_name="Muon_*"` | `.projection("Muon_*")` |
 | An STL collection | `f.Get<std::vector<float>>("v")` | – | `f.get::<Vec<f32>>("v")?` |
 | RNTuple | `RNTupleReader::Open` | `f["nt"]` | `f.rntuple("nt")?` |
-| Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…")?` |
+| Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…", ReadOptions::new())?` |
 | RNTuples of several files | `RNTupleProcessor::CreateChain` | – | `RNTupleChain::glob("*.root", "nt")?` |
 | A branch's type | `b->GetLeaf("x")->GetTypeName()` | `t["x"].interpretation` | `t.find_branch("x")?.field_type()?` |
 | A branch whose name repeats | `t->FindBranch("b.fX")` | `t["b/fX"]` | `t.column::<i32>("b/fX")?` |
@@ -38,12 +38,12 @@ files are unchanged (`TH1D`, `fEntries`).
 
 | Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
 |---|---|---|---|
-| New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `rhizoid_io::create("a.root", …)` |
-| Add to a file | `"UPDATE"` | `uproot.update` | `rhizoid_io::update("a.root", …)` |
+| New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `FileWriter::create("a.root", WriteOptions::new())` |
+| Add to a file | `"UPDATE"` | `uproot.update` | `FileWriter::update("a.root", UpdateOptions::new())` |
 | Object | `h.Write()` | `f["h"] = h` | `f.put("h", &h)?` |
 | Directory | `f.mkdir("a/b")` | `f.mkdir("a/b")` | `f.mkdir("a/b")?` |
-| Tree | `TTree`, `Branch`, `Fill` | `f.mktree` | `f.tree::<Event>("t")?` |
-| RNTuple | `RNTupleWriter` | `f.mkrntuple` | `f.rntuple::<Event>("nt")?` |
+| Tree | `TTree`, `Branch`, `Fill` | `f.mktree` | `f.tree::<Event>("t", TreeOptions::new())?` |
+| RNTuple | `RNTupleWriter` | `f.mkrntuple` | `f.rntuple::<Event>("nt", RNTupleOptions::new())?` |
 | Columns at hand | – | `f["t"] = {"x": x}` | `f.put_tree("t", [("x", x.into())])?` |
 | Add a branch | `t->Branch(…)`, `b->Fill()` | `f.add_branches("t", {…})` | `IfExists::AddBranches` |
 | Compression | `SetCompressionSettings(505)` | `compression=uproot.ZSTD(5)` | `Compression::zstd::<5>()` |
@@ -91,7 +91,7 @@ a value is an error. That is deliberate: convert once you have it.
   `EnableThreadSafety`.
 - **Nothing is written behind your back.** No data is written when a value goes
   out of scope: a tree is completed by its writer's `finish`, and a file closed by
-  its own `finish` (or by `create` and `update`, when the closure returns `Ok`).
+  its own `finish`.
   A writer dropped before `finish` writes nothing, and the file's `finish` fails,
   naming it. An error is returned, not printed.
 - **Errors are values.** A truncated file gives an `Error` with a kind, a byte

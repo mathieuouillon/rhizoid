@@ -15,7 +15,7 @@ it, which an `ObjectIndex` follows.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_geometry.root"), "geometry.root")?;
-use rhizoid_io::{DynObject, File, ObjectIndex, Result};
+use rhizoid_io::{DynObject, File, ObjectIndex, ReadOptions, Result};
 
 /// Prints the nodes in `volume`, and theirs.
 fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()> {
@@ -28,7 +28,7 @@ fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()>
     Ok(())
 }
 
-let file = File::open("geometry.root")?;
+let file = File::open("geometry.root", ReadOptions::new())?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

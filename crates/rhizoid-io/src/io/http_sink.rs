@@ -17,10 +17,13 @@ use super::http_common::{Failure, HttpOptions, check_status, transport};
 /// it held before. It takes its size in memory until then.
 ///
 /// ```no_run
-/// use rhizoid_io::io::HttpSink;
+/// use rhizoid_io::io::{HttpOptions, HttpPool, HttpSink};
 /// use rhizoid_io::objects::Named;
+/// use rhizoid_io::{FileWriter, WriteOptions};
 ///
-/// let file = HttpSink::create("https://storage.example.org/store/user/run.root")?;
+/// let url = "https://storage.example.org/store/user/run.root";
+/// let sink = HttpSink::new(url, HttpPool::new()?, HttpOptions::default());
+/// let file = FileWriter::to_sink(Box::new(sink), "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "sent with one PUT"))?;
 /// file.finish()?;      // sent here
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -28,7 +31,7 @@ use super::http_common::{Failure, HttpOptions, check_status, transport};
 ///
 /// What every request must carry, such as an `Authorization` header with a
 /// token, is set on the client of the [`HttpPool`] given to
-/// [`with`](Self::with). A `PUT` puts the same bytes at the same place
+/// [`new`](Self::new). A `PUT` puts the same bytes at the same place
 /// however often it is sent, so one that fails for a passing reason is
 /// sent again, as the options say.
 #[derive(Debug)]
@@ -40,38 +43,17 @@ pub struct HttpSink {
 }
 
 impl HttpSink {
-    /// A sink for the file at `url`, with a pool of its own and the
-    /// default options.
-    ///
-    /// # Errors
-    ///
-    /// If the HTTP client cannot be built.
-    pub fn new(url: impl Into<String>) -> io::Result<Self> {
-        Ok(Self::with(url, HttpPool::new()?, HttpOptions::default()))
-    }
-
     /// A sink for the file at `url`, sent through `pool` with `options`
-    /// (its retries and their backoff).
-    pub fn with(url: impl Into<String>, pool: HttpPool, options: HttpOptions) -> Self {
+    /// (its retries and their backoff). Give it to
+    /// [`FileWriter::to_sink`](crate::FileWriter::to_sink), whose `finish`
+    /// sends the file.
+    pub fn new(url: impl Into<String>, pool: HttpPool, options: HttpOptions) -> Self {
         Self {
             url: url.into(),
             pool,
             options,
             data: Vec::new(),
         }
-    }
-
-    /// Starts a file at `url`, with the default options: a
-    /// [`FileWriter`](crate::FileWriter) whose `finish` sends it.
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpSink::new`], and
-    /// [`FileWriter::to_sink`](crate::FileWriter::to_sink).
-    pub fn create(url: &str) -> crate::Result<crate::FileWriter> {
-        let path = url.split(['?', '#']).next().unwrap_or(url);
-        let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-        crate::FileWriter::to_sink(Box::new(Self::new(url)?), name)
     }
 
     /// The URL, as given.

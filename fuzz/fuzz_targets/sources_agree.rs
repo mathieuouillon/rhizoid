@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Waker};
 
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::untrusted;
-use rhizoid_io::io::{Coalesce, ReadCache};
+use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
 use rhizoid_io::{AsyncFile, File, ReadAt};
 
 const MAX_KEYS: usize = 32;
@@ -97,8 +97,7 @@ async fn fingerprint_async(file: &AsyncFile) -> String {
 }
 
 fn open(source: impl ReadAt + 'static) -> Option<String> {
-    untrusted()
-        .open_source(source)
+    File::from_source(source, untrusted())
         .ok()
         .map(|f| fingerprint(&f))
 }
@@ -111,11 +110,11 @@ fuzz_target!(|data: &[u8]| {
         "through the read cache"
     );
     assert_eq!(
-        open(Coalesce::new(data.to_vec())),
+        open(Coalesce::new(data.to_vec(), CoalesceOptions::default())),
         plain,
         "through the coalescing source"
     );
-    let async_file = block_on(untrusted().open_async(data.to_vec()));
+    let async_file = block_on(File::open_async(data.to_vec(), untrusted()));
     let fingerprint = async_file.ok().map(|f| block_on(fingerprint_async(&f)));
     // The async API stops reads that need too many dependent requests.
     let too_many = fingerprint

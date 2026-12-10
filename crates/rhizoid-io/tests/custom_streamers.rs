@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::streamer::Decoders;
 use rhizoid_io::tree::Tree;
-use rhizoid_io::{DynObject, Error, ErrorKind, File, ReadOptions, Value};
+use rhizoid_io::{
+    DynObject, Error, ErrorKind, File, FileWriter, ReadOptions, UpdateOptions, Value, WriteOptions,
+};
 
 #[path = "support/corpus.rs"]
 mod corpus;
@@ -124,7 +126,7 @@ fn options_with_decoders_are_send_sync_and_unwind_safe() {
 
 #[test]
 fn root_objects_without_descriptions() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let canvas = file.get_dyn("canvas").expect("canvas");
     assert_eq!(canvas.class(), "TCanvas");
     assert_eq!(text(&canvas, "fTitle"), "a canvas");
@@ -163,7 +165,7 @@ fn root_objects_without_descriptions() {
 /// `TSortedList` as `TList`; `TBtree` has six numbers first.
 #[test]
 fn collections_that_stream_as_their_bases() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     for (key, order) in [
         ("hash", ["a", "b"]),
         ("ord", ["b", "a"]),
@@ -190,7 +192,7 @@ fn collections_that_stream_as_their_bases() {
 
 #[test]
 fn roofit_objects() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let x = file.get_dyn("x").expect("x");
     assert_eq!((num(&x, "_value"), num(&x, "_error")), (1.5, 0.25));
     let binning = object(x.get("_binning").expect("_binning"));
@@ -213,7 +215,7 @@ fn roofit_objects() {
 /// `-(100 e + 10 k + i)`; entry 1 is empty.
 #[test]
 fn split_bases_and_loops() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     let ids = |v: &Value| -> Vec<Vec<i64>> {
         list(v)
@@ -245,10 +247,7 @@ fn split_bases_and_loops() {
 #[test]
 fn unsplit_branches_of_classes_of_streamers_of_their_own() {
     let decoders = Decoders::new().register("CsBase", |r| Ok(Value::I32(r.read_i32()?)));
-    let file = ReadOptions::new()
-        .decoders(decoders)
-        .open(fixture())
-        .expect("open");
+    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
     let tree = file.tree("t").expect("tree");
     assert_eq!(
         values(&tree, "base"),
@@ -256,7 +255,7 @@ fn unsplit_branches_of_classes_of_streamers_of_their_own() {
     );
     // Without a decoder, read as described (a header, then `fB`), it is
     // not what the streamer wrote.
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     let read = tree.column::<Value>("base").and_then(|c| c.read(..));
     assert!(
@@ -268,7 +267,7 @@ fn unsplit_branches_of_classes_of_streamers_of_their_own() {
 /// a header, is read as the file describes it: so ROOT wrote it.
 #[test]
 fn members_of_classes_of_decoders_are_their_description() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     for branch in ["time0", "fMilliSec"] {
         let got: Vec<i64> = values(&tree, branch)
@@ -294,19 +293,13 @@ fn registered_decoders_come_first_and_may_decline() {
         r.finish(h)?;
         Ok(Value::I64(-ms))
     });
-    let file = ReadOptions::new()
-        .decoders(decoders)
-        .open(fixture())
-        .expect("open");
+    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
     assert_eq!(file.get::<Value>("time").expect("time"), Value::I64(-1234));
 
     let declining = Decoders::new().register("TTime", |_| {
         Err(Error::new(ErrorKind::Unsupported, "not this one"))
     });
-    let file = ReadOptions::new()
-        .decoders(declining)
-        .open(fixture())
-        .expect("open");
+    let file = File::open(fixture(), ReadOptions::new().decoders(declining)).expect("open");
     assert_eq!(int(&file.get_dyn("time").expect("time"), "fMilliSec"), 1234);
 }
 
@@ -342,7 +335,11 @@ fn async_reads_use_the_decoders() {
         Ok(Value::I32(7))
     });
     let bytes = std::fs::read(fixture()).expect("read");
-    let file = block_on(ReadOptions::new().decoders(decoders).open_async(bytes)).expect("open");
+    let file = block_on(File::open_async(
+        bytes,
+        ReadOptions::new().decoders(decoders),
+    ))
+    .expect("open");
     let time = block_on(file.get_dyn("time")).expect("time");
     assert_eq!(int(&time, "fMilliSec"), 1234);
     let tree = block_on(file.tree("t")).expect("tree");
@@ -361,8 +358,10 @@ fn refused(name: &str, o: &DynObject, needle: &str) {
     // A file of each: tests run at once.
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let e =
-        rhizoid_io::create(temp(&format!("refused{n}.root")), |w| w.put(name, o)).expect_err(name);
+    let w =
+        FileWriter::create(temp(&format!("refused{n}.root")), WriteOptions::new()).expect("create");
+    let e = w.put(name, o).expect_err(name);
+    w.abort().expect("abort");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{name}: {e}");
     assert!(e.to_string().contains(needle), "{name}: {e}");
 }
@@ -371,11 +370,13 @@ fn refused(name: &str, o: &DynObject, needle: &str) {
 /// keys are copied whole.
 #[test]
 fn decoded_objects_are_copied_not_written() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     for key in ["time", "chain", "canvas", "btree", "list", "x"] {
         let o = file.get_dyn(key).expect(key);
-        let e = rhizoid_io::create(temp(&format!("refused-{key}.root")), |w| w.put(key, &o))
-            .expect_err(key);
+        let w = FileWriter::create(temp(&format!("refused-{key}.root")), WriteOptions::new())
+            .expect("open");
+        let e = w.put(key, &o).expect_err(key);
+        w.abort().expect("abort");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{key}");
         assert!(e.to_string().contains("copy_from"), "{key}: {e}");
     }
@@ -407,11 +408,12 @@ fn decoded_objects_are_copied_not_written() {
     // `list` too, not read back by ROOT here: its items are `RooAbsArg`s,
     // which ROOT reads only within a workspace or a dataset.
     let keys = ["time", "chain", "canvas", "btree", "x", "list"];
-    rhizoid_io::create(&path, |w| {
-        keys.iter().try_for_each(|k| w.copy_from(&file, k))
-    })
-    .expect("copy");
-    let again = File::open(&path).expect("reopen");
+    let w = FileWriter::create(&path, WriteOptions::new()).expect("copy");
+    keys.iter()
+        .try_for_each(|k| w.copy_from(&file, k))
+        .expect("copy");
+    w.finish().expect("copy");
+    let again = File::open(&path, ReadOptions::new()).expect("reopen");
     for key in keys {
         assert_eq!(
             again.get_dyn(key).expect(key),
@@ -466,28 +468,31 @@ fn trees_holding_decoded_objects_are_merged_and_added_to() {
         let items = list(user.get("fObjects").expect("items")).to_vec();
         (tree.f64("fEntries").expect("entries"), items)
     };
-    let source = File::open(fixture()).expect("open");
+    let source = File::open(fixture(), ReadOptions::new()).expect("open");
     let (_, items) = info(&source);
     assert_eq!(object(&items[0]).class(), "TChainElement");
 
     let merged = temp("merged.root");
-    rhizoid_io::merge([fixture(), fixture()], &merged).expect("merge");
-    let (entries, again) = info(&File::open(&merged).expect("merged"));
+    rhizoid_io::merge(
+        [fixture(), fixture()],
+        &merged,
+        rhizoid_io::MergeOptions::new(),
+    )
+    .expect("merge");
+    let (entries, again) = info(&File::open(&merged, ReadOptions::new()).expect("merged"));
     assert_eq!((entries, without_ids(&again)), (6.0, without_ids(&items)));
 
     let added = temp("added.root");
     std::fs::copy(fixture(), &added).expect("copy");
-    rhizoid_io::update(&added, |f| {
-        let options =
-            rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::AddBranches);
-        let mut t = f.tree_with::<Added>("info", options)?;
-        for m in 0..3 {
-            t.fill(Added { m })?;
-        }
-        t.finish()
-    })
-    .expect("add a branch");
-    let file = File::open(&added).expect("added");
+    let f = FileWriter::update(&added, UpdateOptions::new()).expect("add a branch");
+    let options = rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::AddBranches);
+    let mut t = f.tree::<Added>("info", options).expect("add a branch");
+    for m in 0..3 {
+        t.fill(Added { m }).expect("add a branch");
+    }
+    t.finish().expect("add a branch");
+    f.finish().expect("add a branch");
+    let file = File::open(&added, ReadOptions::new()).expect("added");
     let (entries, again) = info(&file);
     assert_eq!((entries, without_ids(&again)), (3.0, without_ids(&items)));
     let m = file
@@ -503,13 +508,15 @@ fn trees_holding_decoded_objects_are_merged_and_added_to() {
 /// reads: written, edited or not.
 #[test]
 fn pads_are_written_edited() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let mut pad = file.get_dyn("pad").expect("pad");
     assert!(pad.base("TQObject").is_some());
     pad.set("fTitle", "an edited pad");
     let path = temp("pad.root");
-    rhizoid_io::create(&path, |w| w.put("pad", &pad)).expect("write");
-    let again = File::open(&path).expect("reopen");
+    let w = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    w.put("pad", &pad).expect("write");
+    w.finish().expect("write");
+    let again = File::open(&path, ReadOptions::new()).expect("reopen");
     let back = again.get_dyn("pad").expect("pad");
     assert_eq!(text(&back, "fTitle"), "an edited pad");
     assert_eq!(back, pad);
@@ -537,10 +544,7 @@ fn objects_of_registered_decoders_are_not_written() {
         r.finish(h)?;
         Ok(Value::Object(Box::new(o)))
     });
-    let file = ReadOptions::new()
-        .decoders(decoders)
-        .open(fixture())
-        .expect("open");
+    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
     refused("time", &file.get_dyn("time").expect("time"), "copy_from");
     // Read from a tree too.
     let decoders = Decoders::new().register("CsHit", |r| {
@@ -548,10 +552,7 @@ fn objects_of_registered_decoders_are_not_written() {
         r.skip_to_end(h)?;
         Ok(Value::Object(Box::new(DynObject::new("CsHit"))))
     });
-    let file = ReadOptions::new()
-        .decoders(decoders)
-        .open(fixture())
-        .expect("open");
+    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
     let tree = file.tree("t").expect("tree");
     let hits = values(&tree, "v.fHits");
     refused(
@@ -568,7 +569,7 @@ fn km3net_events_and_summary_slices() {
     let Some(path) = find("uproot-issue407.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let events = file.tree("KM3NET_EVENT").expect("events");
     // Per event: hits, and the sums of their `id`, `tdc`, `tot`, `pmt`.
     let snapshot = [
@@ -643,7 +644,7 @@ fn km3net_timeslices() {
     let Some(path) = find("uproot-issue407.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     // Unsplit: the frames streamed member by member.
     let tree = file.tree("KM3NET_TIMESLICE").expect("timeslices");
     let expected = [
@@ -695,7 +696,7 @@ fn km3net_hits_are_never_kept() {
         .iter()
         .filter_map(|n| find(n));
     for path in paths {
-        let file = File::open(&path).expect("open");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         for tree in [
             "KM3NET_EVENT",
             "KM3NET_SUMMARYSLICE",
@@ -729,7 +730,7 @@ fn km3net_frames_streamed_member_by_member_have_one_loop_header() {
     let Some(path) = find("uproot-issue433-splitlevel2.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let tree = file.tree("KM3NET_TIMESLICE_L0").expect("L0");
     let expected = [
         (10, 486_236_336),
@@ -754,7 +755,7 @@ fn a_fit_result_holding_linked_lists() {
     let Some(path) = find("uproot-issue49.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let fit = file.get_dyn("fitResult").expect("fitResult");
     assert_eq!(fit.class(), "RooFitResult");
     assert_eq!(int(&fit, "_status"), 0);
@@ -775,7 +776,7 @@ fn real_vars_in_a_plot() {
     let Some(path) = find("uproot-issue-350.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let plot = file
         .get::<Value>("frame_obs_x_singlechannel_55ec53337000")
         .expect("plot");
@@ -793,7 +794,7 @@ fn ttime() {
     let Some(path) = find("uproot-issue-861.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     for (name, ms) in [("RealTime_0", 66_222_404), ("LiveTime_0", 66_125_790)] {
         let t = file.get_dyn(name).expect("a TTime");
         assert_eq!(t.class(), "TTime");
@@ -808,7 +809,7 @@ fn symmetric_matrices_in_vectors() {
     let Some(path) = find("uproot-issue-1610.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let tree = file.tree("TMatrixTSymAnalysis").expect("tree");
     let entries = values(&tree, "covMatrixOfTurn");
     for entry in &entries {
@@ -850,7 +851,7 @@ fn star_io_events() {
     let Some(path) = find("uproot-issue-418.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let event = file
         .get_dyn("geantBranch.0000000123.0000000322")
         .expect("an StIOEvent");
@@ -931,7 +932,7 @@ fn star_tables() {
     let Some(path) = find("uproot-issue-418.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let event = file
         .get_dyn("geantBranch.0000000123.0000000322")
         .expect("an StIOEvent");
@@ -1070,7 +1071,7 @@ fn nexo_smart_refs() {
     let Some(path) = find("uproot-issue475.root") else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     let fields = |o: &DynObject| {
         assert_eq!((o.class(), o.version()), ("nEXO::SmartRef", 2));
         (int(o, "fUniqueID"), int(o, "fPID"), int(o, "m_entry"))

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::Named;
 use rhizoid_io::{
-    DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Strictness, WriteOptions,
+    DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Strictness, UpdateOptions,
+    WriteOptions,
 };
 
 struct TempDir(PathBuf);
@@ -31,17 +32,11 @@ impl Drop for TempDir {
 fn empty_file_round_trips() {
     let dir = TempDir::new("empty");
     let path = dir.path("empty.root");
-    WriteOptions::default()
-        .title("a title")
-        .create(&path)
-        .expect("open")
-        .scope(|f| {
-            assert_eq!(f.name(), "empty.root");
-            Ok::<(), rhizoid_io::Error>(())
-        })
-        .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::default().title("a title")).expect("open");
+    assert_eq!(f.name(), "empty.root");
+    f.finish().expect("write");
 
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.name(), "empty.root");
     assert_eq!(file.title(), "a title");
     assert_eq!(file.keys().count(), 0);
@@ -57,22 +52,17 @@ fn empty_file_round_trips() {
     assert_eq!(report.free_segments, 1);
 }
 
-/// The closure's own error comes back, and the file is not completed: it
-/// is recovered as one that was not closed.
+/// An aborted file is not completed: it is recovered as one that was not
+/// closed.
 #[test]
-fn closure_error_is_returned_and_file_is_left_not_closed() {
-    #[derive(Debug)]
-    struct MyError;
-    impl From<rhizoid_io::Error> for MyError {
-        fn from(_: rhizoid_io::Error) -> Self {
-            Self
-        }
-    }
-    let dir = TempDir::new("closure");
+fn an_aborted_file_is_left_not_closed() {
+    let dir = TempDir::new("aborted");
     let path = dir.path("f.root");
-    let r: Result<(), MyError> = rhizoid_io::create(&path, |_| Err(MyError));
-    assert!(r.is_err());
-    let file = File::open(&path).expect("recovered");
+    FileWriter::create(&path, WriteOptions::new())
+        .expect("create")
+        .abort()
+        .expect("abort");
+    let file = File::open(&path, ReadOptions::new()).expect("recovered");
     let said: Vec<String> = file
         .diagnostics()
         .iter()
@@ -88,7 +78,7 @@ fn closure_error_is_returned_and_file_is_left_not_closed() {
 }
 
 fn unclosed(path: &Path) {
-    let w = FileWriter::create(path).expect("create");
+    let w = FileWriter::create(path, WriteOptions::new()).expect("create");
     drop(w); // no I/O in Drop: the header still says "not closed"
 }
 
@@ -97,7 +87,7 @@ fn unclosed_file_is_recovered_by_default() {
     let dir = TempDir::new("unclosed");
     let path = dir.path("u.root");
     unclosed(&path);
-    let file = File::open(&path).expect("recovered");
+    let file = File::open(&path, ReadOptions::new()).expect("recovered");
     let diags = file.diagnostics();
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0].kind(), DiagnosticKind::Recovered);
@@ -123,7 +113,7 @@ fn unname_info(path: &Path) {
 }
 
 fn recovered(path: &Path) -> (File, Vec<String>) {
-    let file = File::open(path).expect("recovered");
+    let file = File::open(path, ReadOptions::new()).expect("recovered");
     let diagnostics = file.diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].kind(), DiagnosticKind::Recovered);
@@ -147,11 +137,12 @@ fn describes(file: &File, class: &str) -> bool {
 fn recovered_files_find_their_class_descriptions() {
     let dir = TempDir::new("unnamed-info");
     let path = dir.path("u.root");
-    rhizoid_io::create(&path, |f| {
-        f.put("s", &rhizoid_io::objects::StringObject::new("kept"))?;
-        f.put("StreamerInfo", &Named::new("StreamerInfo", "a key"))
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("s", &rhizoid_io::objects::StringObject::new("kept"))
+        .expect("write");
+    f.put("StreamerInfo", &Named::new("StreamerInfo", "a key"))
+        .expect("write");
+    f.finish().expect("write");
     unname_info(&path);
     let (file, keys) = recovered(&path);
     assert_eq!(keys, ["StreamerInfo", "s"]);
@@ -175,11 +166,13 @@ fn recovered_files_find_their_class_descriptions() {
 fn recovered_files_take_their_last_class_descriptions() {
     let dir = TempDir::new("two-infos");
     let path = dir.path("u.root");
-    rhizoid_io::create(&path, |f| {
-        f.put("s", &rhizoid_io::objects::StringObject::new("kept"))
-    })
-    .expect("write");
-    rhizoid_io::update(&path, |f| f.put("n", &Named::new("n", "added"))).expect("update");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("s", &rhizoid_io::objects::StringObject::new("kept"))
+        .expect("write");
+    f.finish().expect("write");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("n", &Named::new("n", "added")).expect("update");
+    f.finish().expect("update");
     unname_info(&path);
     let (file, keys) = recovered(&path);
     assert_eq!(keys, ["n", "s"]);
@@ -192,9 +185,7 @@ fn strict_mode_refuses_unclosed_files() {
     let dir = TempDir::new("strict");
     let path = dir.path("u.root");
     unclosed(&path);
-    let e = ReadOptions::default()
-        .strictness(Strictness::Strict)
-        .open(&path)
+    let e = File::open(&path, ReadOptions::default().strictness(Strictness::Strict))
         .expect_err("strict");
     assert_eq!(e.kind(), ErrorKind::Strict);
 }
@@ -203,10 +194,13 @@ fn strict_mode_refuses_unclosed_files() {
 fn truncated_file_is_recovered() {
     let dir = TempDir::new("trunc");
     let path = dir.path("t.root");
-    rhizoid_io::create(&path, |_| Ok::<(), rhizoid_io::Error>(())).expect("write");
+    FileWriter::create(&path, WriteOptions::new())
+        .expect("write")
+        .finish()
+        .expect("write");
     let bytes = std::fs::read(&path).expect("read");
     std::fs::write(&path, &bytes[..bytes.len() - 20]).expect("truncate");
-    let file = File::open(&path).expect("recovered");
+    let file = File::open(&path, ReadOptions::new()).expect("recovered");
     assert_eq!(file.diagnostics()[0].kind(), DiagnosticKind::Recovered);
 }
 
@@ -216,7 +210,9 @@ fn garbage_is_not_a_root_file() {
     let path = dir.path("g.root");
     std::fs::write(&path, b"PK\x03\x04 definitely a zip file, not ROOT").expect("write");
     assert_eq!(
-        File::open(&path).expect_err("not root").kind(),
+        File::open(&path, ReadOptions::new())
+            .expect_err("not root")
+            .kind(),
         ErrorKind::NotRootFile
     );
 }
@@ -243,7 +239,11 @@ fn uproot_cross_check() {
         String::from_utf8_lossy(&out.stderr)
     );
     for codec in ["zlib", "lz4", "zstd", "lzma", "none"] {
-        let file = File::open(dir.path(&format!("uproot_{codec}.root"))).expect("open uproot file");
+        let file = File::open(
+            dir.path(&format!("uproot_{codec}.root")),
+            ReadOptions::new(),
+        )
+        .expect("open uproot file");
         let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
         assert_eq!(names, ["hist", "dir", "events"], "{codec}");
         let sub = file.root().subdir("dir/sub").expect("subdir");
@@ -262,7 +262,10 @@ fn uproot_cross_check() {
 
     // We write, uproot reads.
     let ours = dir.path("ours.root");
-    rhizoid_io::create(&ours, |_| Ok::<(), rhizoid_io::Error>(())).expect("write");
+    FileWriter::create(&ours, WriteOptions::new())
+        .expect("write")
+        .finish()
+        .expect("write");
     let out = std::process::Command::new(&python)
         .arg(scripts.join("uproot_read.py"))
         .arg(&ours)

@@ -11,7 +11,8 @@ The same row type writes both, so a conversion is a loop:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{Compression, File, Root, WriteOptions};
+use rhizoid_io::{Compression, File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::ntuple::RNTupleOptions;
 
 #[derive(Root, PartialEq, Debug)]
 struct Event {
@@ -23,17 +24,18 @@ struct Event {
     jet_pt: Vec<f32>,
 }
 
-let input = File::open("events.root")?.tree("events")?;
-WriteOptions::new().compression(Compression::zstd::<5>()).create("events_nt.root")?.scope(|f| {
-        let mut out = f.rntuple::<Event>("events")?;
-        for event in input.rows::<Event>()? {
-            out.fill(&event?)?;
-        }
-        out.finish()
-    })?;
+let input = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let options = WriteOptions::new().compression(Compression::zstd::<5>());
+let f = FileWriter::create("events_nt.root", options)?;
+let mut out = f.rntuple::<Event>("events", RNTupleOptions::new())?;
+for event in input.rows::<Event>()? {
+    out.fill(&event?)?;
+}
+out.finish()?;
+f.finish()?;
 
 // Entry by entry, the same.
-let nt = File::open("events_nt.root")?.rntuple("events")?;
+let nt = File::open("events_nt.root", ReadOptions::new())?.rntuple("events")?;
 for (a, b) in input.rows::<Event>()?.zip(nt.rows::<Event>()?) {
     assert_eq!(a?, b?);
 }

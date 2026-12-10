@@ -13,7 +13,7 @@ second way to do something. What rhizoid supports today is in
 2. **Proxy delegation over `gsidcap://`.** A door that needs the user's
    proxy to reach other storage cannot get one from rhizoid; the XRootD
    client delegates already (`kXGS_pxyreq`).
-3. **Updating files in place on EOS.** `io::XrootdSink::update` is
+3. **Updating files in place on EOS.** `FileWriter::update_xrootd` is
    tested against XRootD 6.2.1, not EOS.
 4. **XRootD third-party copy** (`root://` to `root://`), so that
    `rhizoid copy` between two sites does not route the data through the
@@ -67,24 +67,15 @@ second way to do something. What rhizoid supports today is in
      `Streamer` writes something else) in `uproot-issue-607.root`: MGDO's
      source is in a private repository (github.com/mppmu/MGDO).
 
-## Code that breaks STYLE.md
-
-11. **One way per task.** A file is created three ways
-   (`create(path, closure)`, `WriteOptions::create(…).scope(…)` and
-   `FileWriter`), and these pairs do one task twice: `tree`/`tree_with`,
-   `rntuple`/`rntuple_with`, `File::open`/`ReadOptions::open`,
-   `HttpSource::new`/`HttpSource::open`. Keeping one of each breaks the
-   API.
-
 ## Testing
 
-12. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
+11. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
    formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
    GSI and 15 in `merge`.
 
 ## A viewer
 
-13. **A GUI to explore ROOT files and look at what they hold**, in its own
+12. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and

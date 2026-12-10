@@ -75,54 +75,10 @@ impl MergeOptions {
         self.read = options;
         self
     }
-
-    /// Merges the files `from` into `to`; see [`merge`].
-    ///
-    /// # Errors
-    ///
-    /// As [`merge`].
-    pub fn merge<P: AsRef<Path>>(
-        self,
-        from: impl IntoIterator<Item = P>,
-        to: impl AsRef<Path>,
-    ) -> Result<u64> {
-        let from: Vec<PathBuf> = from.into_iter().map(|p| p.as_ref().to_owned()).collect();
-        let to = to.as_ref();
-        // It would take the place of one of those read.
-        if let Ok(to) = to.canonicalize()
-            && from.iter().any(|f| f.canonicalize().is_ok_and(|f| f == to))
-        {
-            return Err(Error::invalid_input(
-                "files are merged into another file, not into one of them",
-            ));
-        }
-        if from.is_empty() {
-            return Err(Error::invalid_input("no files to merge"));
-        }
-        let mut again = sets_written_again(&from, &self.read);
-        super::replace(to, |create| {
-            let mut merge: Option<Merge> = None;
-            for path in &from {
-                let in_file = |e: Error| e.with_context(Context::file(path));
-                let file = self.read.clone().open(path)?;
-                let merge = match &mut merge {
-                    Some(merge) => merge,
-                    None => merge.insert(Merge::new(
-                        &file,
-                        (self.clone(), core::mem::take(&mut again)),
-                        &mut *create,
-                    )?),
-                };
-                merge.add(&file).map_err(in_file)?;
-            }
-            merge
-                .ok_or_else(|| Error::malformed("a merge of no file"))?
-                .finish()
-        })
-    }
 }
 
-/// Merges the files `from` into a new one, `to`: the trees and the
+/// Merges the files `from` into a new one, `to`, with `options`
+/// ([`MergeOptions::new`] for the default ones): the trees and the
 /// `RNTuple`s of one path become one, the entries of each file after those
 /// of the files before it. Other objects are copied; one that several files
 /// have is refused, unless it is the same in all of them
@@ -176,14 +132,16 @@ impl MergeOptions {
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-merge-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # std::env::set_current_dir(&dir)?;
-/// for run in 1..=3 {
-///     rhizoid_io::create(format!("run{run}.root"), |f| {
-///         f.put_tree("Events", [("run", vec![run; 10].into())])
-///     })?;
-/// }
-/// rhizoid_io::merge(["run1.root", "run2.root", "run3.root"], "all.root")?;
+/// use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, WriteOptions};
 ///
-/// let tree = rhizoid_io::File::open("all.root")?.tree("Events")?;
+/// for run in 1..=3 {
+///     let f = FileWriter::create(format!("run{run}.root"), WriteOptions::new())?;
+///     f.put_tree("Events", [("run", vec![run; 10].into())])?;
+///     f.finish()?;
+/// }
+/// rhizoid_io::merge(["run1.root", "run2.root", "run3.root"], "all.root", MergeOptions::new())?;
+///
+/// let tree = File::open("all.root", ReadOptions::new())?.tree("Events")?;
 /// assert_eq!(tree.len(), 30);
 /// assert_eq!(tree.column::<i32>("run")?.read(9..11)?, [1, 2]);
 /// # std::env::set_current_dir(std::env::temp_dir())?;
@@ -222,8 +180,42 @@ impl MergeOptions {
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,
+    mut options: MergeOptions,
 ) -> Result<u64> {
-    MergeOptions::new().merge(from, to)
+    let from: Vec<PathBuf> = from.into_iter().map(|p| p.as_ref().to_owned()).collect();
+    let to = to.as_ref();
+    // It would take the place of one of those read.
+    if let Ok(to) = to.canonicalize()
+        && from.iter().any(|f| f.canonicalize().is_ok_and(|f| f == to))
+    {
+        return Err(Error::invalid_input(
+            "files are merged into another file, not into one of them",
+        ));
+    }
+    if from.is_empty() {
+        return Err(Error::invalid_input("no files to merge"));
+    }
+    let read = options.read.clone();
+    let mut again = sets_written_again(&from, &read);
+    super::replace(to, |create| {
+        let mut merge: Option<Merge> = None;
+        for path in &from {
+            let in_file = |e: Error| e.with_context(Context::file(path));
+            let file = File::open(path, read.clone())?;
+            let merge = match &mut merge {
+                Some(merge) => merge,
+                None => merge.insert(Merge::new(
+                    &file,
+                    (core::mem::take(&mut options), core::mem::take(&mut again)),
+                    &mut *create,
+                )?),
+            };
+            merge.add(&file).map_err(in_file)?;
+        }
+        merge
+            .ok_or_else(|| Error::malformed("a merge of no file"))?
+            .finish()
+    })
 }
 
 /// An object, an `RNTuple` or a tree being merged.
@@ -375,7 +367,7 @@ fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<(Strin
     let mut first: HashMap<(String, String), (Vec<u8>, format::Schema)> = HashMap::new();
     let mut again = HashSet::new();
     for path in from {
-        let Ok(file) = options.clone().open(path) else {
+        let Ok(file) = File::open(path, options.clone()) else {
             continue;
         };
         let Ok(mut mover) = Mover::new(&file) else {
@@ -1766,7 +1758,7 @@ mod tests {
         then: impl Fn(&mut Vec<u8>, u64),
     ) {
         let path = attributes_fixture();
-        let file = File::open(&path).expect("open");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let mut object = file.read_object(key, "nt").expect("anchor");
@@ -1812,7 +1804,7 @@ mod tests {
 
     /// The header of `nt` in the file at `path`.
     fn header_of(path: &Path) -> Vec<u8> {
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -1827,7 +1819,7 @@ mod tests {
     fn deferred_columns_count_their_repetitions() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_extended.root");
-        let file = File::open(&path).expect("open");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -1859,7 +1851,7 @@ mod tests {
     /// value only C++ knows is refused too.
     #[test]
     fn attribute_sets_are_of_roots_fields() {
-        let file = File::open(attributes_fixture()).expect("open");
+        let file = File::open(attributes_fixture(), ReadOptions::new()).expect("open");
         let nt = file.rntuple("nt").expect("nt");
         let e = attribute_entries(&nt).expect_err("not a set");
         assert_eq!(
@@ -1962,10 +1954,10 @@ mod tests {
         );
         let path =
             std::env::temp_dir().join(format!("rhizoid-range-start-{}.root", std::process::id()));
-        crate::create(&path, |f| {
-            f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_i64]))])
-        })
-        .expect("write");
+        let f = crate::FileWriter::create(&path, WriteOptions::new()).expect("write");
+        f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_i64]))])
+            .expect("write");
+        f.finish().expect("write");
         let e = range_start(&header_of(&path)).expect_err("signed");
         assert_eq!(
             (e.kind(), e.to_string()),
@@ -1975,10 +1967,10 @@ mod tests {
                     .to_owned()
             )
         );
-        crate::create(&path, |f| {
-            f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_u64]))])
-        })
-        .expect("write");
+        let f = crate::FileWriter::create(&path, WriteOptions::new()).expect("write");
+        f.put_rntuple("nt", [("_rangeStart", Column::from(vec![1_u64]))])
+            .expect("write");
+        f.finish().expect("write");
         assert_eq!(
             range_start(&header_of(&path)).expect("u64"),
             (0, kind::SPLIT_UINT64)
@@ -1988,7 +1980,7 @@ mod tests {
 
     /// The fixture's attribute set "runs", as its footer links to it.
     fn with_runs() -> format::AttributeSet {
-        let file = File::open(attributes_fixture()).expect("open");
+        let file = File::open(attributes_fixture(), ReadOptions::new()).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -2009,8 +2001,9 @@ mod tests {
     /// at `from`, if `kind`.
     fn refusals(from: &Path, kind: ErrorKind) -> (String, String) {
         let to = from.with_extension("out.root");
-        let merged = merge([from], &to).expect_err("merge");
-        let compacted = crate::compact(from, &to).expect_err("compact");
+        let merged = merge([from], &to, MergeOptions::new()).expect_err("merge");
+        let compacted =
+            crate::compact(from, &to, crate::CompactOptions::new()).expect_err("compact");
         assert_eq!(
             (merged.kind(), compacted.kind()),
             (kind, kind),
@@ -2032,7 +2025,7 @@ mod tests {
         let none = |_: &mut Vec<u8>, _| {};
 
         with_sets(&from, |sets, _| [sets, sets].concat(), none);
-        let e = merge([&from], dir.join("out.root")).expect_err("two");
+        let e = merge([&from], dir.join("out.root"), MergeOptions::new()).expect_err("two");
         assert_eq!(e.kind(), ErrorKind::Malformed);
         assert_eq!(
             e.to_string(),
@@ -2051,7 +2044,7 @@ mod tests {
             },
             none,
         );
-        let e = merge([&from], dir.join("out.root")).expect_err("version");
+        let e = merge([&from], dir.join("out.root"), MergeOptions::new()).expect_err("version");
         assert_eq!(e.kind(), ErrorKind::UnsupportedVersion);
         assert_eq!(
             e.to_string(),
@@ -2086,7 +2079,8 @@ mod tests {
             }]
         };
         with_sets(&from, shifted, none);
-        let e = crate::compact(&from, dir.join("out.root")).expect_err("not a key");
+        let e = crate::compact(&from, dir.join("out.root"), crate::CompactOptions::new())
+            .expect_err("not a key");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         let runs = with_runs();
         assert_eq!(
@@ -2160,7 +2154,10 @@ mod tests {
     #[test]
     fn basket_tables_end_at_all_the_entries() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let tree = File::open(path).expect("open").get_dyn("t").expect("tree");
+        let tree = File::open(path, ReadOptions::new())
+            .expect("open")
+            .get_dyn("t")
+            .expect("tree");
         let branch = items(&tree, "fBranches")
             .iter()
             .find_map(Value::as_object)
@@ -2185,7 +2182,10 @@ mod tests {
     #[test]
     fn branches_of_no_baskets_join_to_none() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let tree = File::open(path).expect("open").get_dyn("t").expect("tree");
+        let tree = File::open(path, ReadOptions::new())
+            .expect("open")
+            .get_dyn("t")
+            .expect("tree");
         let mut empty = items(&tree, "fBranches")
             .iter()
             .find_map(Value::as_object)

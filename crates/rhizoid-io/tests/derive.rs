@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
 
 mod support;
 
@@ -90,7 +90,7 @@ fn event(i: u8) -> UserEvent {
 /// included), and the checksum ROOT checks.
 #[test]
 fn descriptions_are_root_s() {
-    let file = File::open(data("root_user.root")).expect("open");
+    let file = File::open(data("root_user.root"), ReadOptions::new()).expect("open");
     let theirs = file.streamer_infos().expect("descriptions");
     for ours in [UserEvent::streamer_info(), Hit::streamer_info()] {
         let ours = ours.expect("a class");
@@ -111,7 +111,7 @@ fn descriptions_are_root_s() {
 /// ROOT's objects read into the twins, as ROOT read them.
 #[test]
 fn we_read_root_s_user_objects() {
-    let file = File::open(data("root_user.root")).expect("open");
+    let file = File::open(data("root_user.root"), ReadOptions::new()).expect("open");
     for i in 0..3_u8 {
         let ev: UserEvent = file.get(&format!("ev{i}")).expect("read");
         let mut expected = event(i);
@@ -141,13 +141,11 @@ impl Drop for TempDir {
 }
 
 fn write_ours(path: &Path) {
-    rhizoid_io::create(path, |f| {
-        for i in 0..3 {
-            f.put(&format!("ev{i}"), &event(i))?;
-        }
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("write");
+    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    for i in 0..3 {
+        f.put(&format!("ev{i}"), &event(i)).expect("write");
+    }
+    f.finish().expect("write");
 }
 
 /// Ours read back, with the descriptions stored.
@@ -156,7 +154,7 @@ fn our_user_objects_read_back() {
     let dir = TempDir::new("back");
     let path = dir.0.join("ours.root");
     write_ours(&path);
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     for i in 0..3 {
         let ev: UserEvent = file.get(&format!("ev{i}")).expect("read");
         assert_eq!(ev, event(i));
@@ -222,7 +220,7 @@ struct UserEventV4 {
 
 #[test]
 fn newer_versions_read_older_objects() {
-    let file = File::open(data("root_user.root")).expect("open");
+    let file = File::open(data("root_user.root"), ReadOptions::new()).expect("open");
     let v4: UserEventV4 = file.get("ev2").expect("evolve");
     assert_eq!(v4.run_number, 102);
     assert_eq!(v4.p, [2.0, 2.5, 3.0, 3.5]);
@@ -242,8 +240,10 @@ fn newer_versions_read_older_objects() {
         added: 2.0,
         cache: Some(1),
     };
-    rhizoid_io::create(&path, |f| f.put("e", &v4)).expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("e", &v4).expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let back: UserEventV4 = file.get("e").expect("same version");
     assert_eq!(back, UserEventV4 { cache: None, ..v4 });
     let v3: UserEvent = file.get("e").expect("older version");
@@ -268,13 +268,12 @@ fn each_object_keeps_its_version() {
         added: 2.0,
         cache: None,
     };
-    rhizoid_io::create(&path, |f| {
-        f.put("v4", &v4)?;
-        f.put("v3", &v3)?;
-        f.put("v4again", &v4)
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("v4", &v4).expect("write");
+    f.put("v3", &v3).expect("write");
+    f.put("v4again", &v4).expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.get::<UserEvent>("v3").expect("v3"), v3);
     assert_eq!(file.get::<UserEventV4>("v4").expect("v4"), v4);
     assert_eq!(file.get::<UserEventV4>("v4again").expect("v4"), v4);
@@ -291,14 +290,16 @@ fn each_object_keeps_its_version() {
     // keeps its own.
     let copy = dir.0.join("copy.root");
     let read = file.get_dyn("v3").expect("v3");
-    rhizoid_io::create(&copy, |f| f.put("v3", &read)).expect("copy");
-    let copied = File::open(&copy).expect("open");
+    let f = FileWriter::create(&copy, WriteOptions::new()).expect("copy");
+    f.put("v3", &read).expect("copy");
+    f.finish().expect("copy");
+    let copied = File::open(&copy, ReadOptions::new()).expect("open");
     assert_eq!(copied.get::<UserEvent>("v3").expect("v3"), v3);
 }
 
 #[test]
 fn objects_of_another_class_are_refused() {
-    let file = File::open(data("root_hists.root")).expect("open");
+    let file = File::open(data("root_hists.root"), ReadOptions::new()).expect("open");
     let e = file.get::<UserEvent>("named").expect_err("a TNamed");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::ClassMismatch);
 }
@@ -316,7 +317,7 @@ struct Jets {
 
 #[test]
 fn rows_of_a_tree() {
-    let file = File::open(data("uproot_trees.root")).expect("open");
+    let file = File::open(data("uproot_trees.root"), ReadOptions::new()).expect("open");
     let tree = file.tree("events").expect("tree");
     let rows: Vec<Jets> = tree
         .rows::<Jets>()
@@ -377,7 +378,7 @@ struct Particles {
 
 #[test]
 fn rows_of_an_rntuple() {
-    let file = File::open(data("uproot_rntuple.root")).expect("open");
+    let file = File::open(data("uproot_rntuple.root"), ReadOptions::new()).expect("open");
     let nt = file.rntuple("events").expect("rntuple");
     let rows: Vec<Particles> = nt
         .rows::<Particles>()

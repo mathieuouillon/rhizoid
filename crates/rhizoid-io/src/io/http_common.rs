@@ -168,7 +168,7 @@ pub(super) fn check_tls(url: &str, tls: bool) -> io::Result<()> {
             "{url}: rhizoid's HTTP client has no TLS on this computer: its TLS is graviola's, \
              which runs on x86_64 and aarch64 processors only, and this one is neither; pass a \
              reqwest client of yours, built with reqwest's rustls feature, to \
-             HttpPool::with_client (AsyncHttpSource::with for async), or read the file over \
+             HttpPool::with_client (AsyncHttpSource::new for async), or read the file over \
              http://"
         ),
     ))
@@ -203,7 +203,7 @@ fn client_without_tls(url: &str) -> io::Error {
             "{url}: the HTTP client has no TLS: it was built without any of reqwest's TLS \
              features, as rhizoid's own client is on processors other than x86_64 and \
              aarch64; pass a reqwest client built with reqwest's rustls feature to \
-             HttpPool::with_client (AsyncHttpSource::with for async), or read the file over \
+             HttpPool::with_client (AsyncHttpSource::new for async), or read the file over \
              http://"
         ),
     )
@@ -223,7 +223,7 @@ pub(super) fn transport(e: &reqwest::Error) -> Failure {
         }
         // A client without TLS (reqwest built with no TLS feature, as
         // rhizoid's own is off x86_64 and aarch64, given to
-        // `AsyncHttpSource::with` or `HttpPool::with_client`): its
+        // `AsyncHttpSource::new` or `HttpPool::with_client`): its
         // connector refuses `https://`, which reqwest calls a connection
         // error. Said plainly, and not retried.
         if let Some(url) = e.url().filter(|u| u.scheme() == "https")
@@ -367,7 +367,7 @@ mod tests {
     use super::*;
 
     /// A client without TLS given `https://` (through
-    /// `AsyncHttpSource::with` or `HttpPool::with_client`): hyper's refusal
+    /// `AsyncHttpSource::new` or `HttpPool::with_client`): hyper's refusal
     /// is found however deep reqwest wraps it, and said plainly.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -382,7 +382,7 @@ mod tests {
             "https://h/f.root: the HTTP client has no TLS: it was built without any of \
              reqwest's TLS features, as rhizoid's own client is on processors other than \
              x86_64 and aarch64; pass a reqwest client built with reqwest's rustls feature to \
-             HttpPool::with_client (AsyncHttpSource::with for async), or read the file over \
+             HttpPool::with_client (AsyncHttpSource::new for async), or read the file over \
              http://"
         );
     }
@@ -402,7 +402,7 @@ mod tests {
             "HTTPS://h/f.root: rhizoid's HTTP client has no TLS on this computer: its TLS is \
              graviola's, which runs on x86_64 and aarch64 processors only, and this one is \
              neither; pass a reqwest client of yours, built with reqwest's rustls feature, to \
-             HttpPool::with_client (AsyncHttpSource::with for async), or read the file over \
+             HttpPool::with_client (AsyncHttpSource::new for async), or read the file over \
              http://"
         );
     }

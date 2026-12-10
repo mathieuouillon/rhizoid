@@ -915,7 +915,7 @@ mod tests {
         let limits = crate::ReadLimits::default();
         let limits = limits.max_object_bytes(u64::try_from(most).expect("small"));
         let options = crate::ReadOptions::default().limits(limits);
-        let tree = options.open(path).expect("open").tree("t");
+        let tree = crate::File::open(path, options).expect("open").tree("t");
         let tree = tree.expect("tree");
         assert!(tree.bound(1000).is_ok());
         let e = tree.bound(1001).expect_err("one more");

@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
-use rhizoid_io::{File, Value};
+use rhizoid_io::{File, ReadOptions, Value};
 
 /// A value of the TOML subset the cases use.
 #[derive(Clone, Debug, PartialEq)]
@@ -239,7 +239,7 @@ mod asynchronous {
     /// A case's outcome through the async API.
     pub(super) fn outcome(bytes: Vec<u8>, case: &BTreeMap<String, Toml>) -> String {
         block_on(async {
-            let file = match File::open_async(bytes).await {
+            let file = match File::open_async(bytes, ReadOptions::new()).await {
                 Ok(f) => f,
                 Err(e) => return error(&e),
             };
@@ -362,12 +362,15 @@ fn every_case_through_every_source() {
             expect(unused_mut, reason = "the other sources are features")
         )]
         let mut outcomes: Vec<(&str, String)> = vec![
-            ("memory", outcome(&File::from_source(bytes.clone()), case)),
-            ("file", outcome(&File::open(path), case)),
+            (
+                "memory",
+                outcome(&File::from_source(bytes.clone(), ReadOptions::new()), case),
+            ),
+            ("file", outcome(&File::open(path, ReadOptions::new()), case)),
         ];
         #[cfg(feature = "http")]
         {
-            let open = |url: String| File::open_url(&url);
+            let open = |url: String| File::open_url(&url, ReadOptions::new());
             outcomes.push(("http", outcome(&open(servers.0.url(file)), case)));
             outcomes.push((
                 "http, single ranges",

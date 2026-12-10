@@ -126,7 +126,7 @@ pub fn zstd_levels(data: &[u8]) {
 pub fn compact(data: &[u8]) {
     let limits = crate::ReadLimits::untrusted().max_object_bytes(8 << 20);
     let options = crate::ReadOptions::default().limits(limits);
-    let Ok(file) = options.open_source(data.to_vec()) else {
+    let Ok(file) = crate::File::from_source(data.to_vec(), options) else {
         return;
     };
     let create = |options| {

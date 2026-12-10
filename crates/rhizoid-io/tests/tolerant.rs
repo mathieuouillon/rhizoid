@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{ErrorKind, File, Root};
+use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, WriteOptions};
 
 #[derive(Root)]
 struct Old {
@@ -47,16 +49,17 @@ fn file(dir: &Dir) -> File {
             name: format!("n{i}"),
         })
         .collect();
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<Old>("t")?;
-        t.extend(&rows)?;
-        t.finish()?;
-        let mut nt = f.rntuple::<Old>("nt")?;
-        nt.extend(&rows)?;
-        nt.finish()
-    })
-    .expect("write");
-    File::open(path).expect("open")
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<Old>("t", TreeOptions::new()).expect("write");
+    t.extend(&rows).expect("write");
+    t.finish().expect("write");
+    let mut nt = f
+        .rntuple::<Old>("nt", RNTupleOptions::new())
+        .expect("write");
+    nt.extend(&rows).expect("write");
+    nt.finish().expect("write");
+    f.finish().expect("write");
+    File::open(path, ReadOptions::new()).expect("open")
 }
 
 /// The rows of the tree, which are those of the `RNTuple`.
@@ -217,8 +220,13 @@ fn members_of_classes_have_defaults() {
     }
     let dir = Dir::new("members");
     let path = dir.0.join("config.root");
-    rhizoid_io::create(&path, |f| f.put("c", &V1 { cut: 0.5 })).expect("write");
-    let read: V2 = File::open(path).expect("open").get("c").expect("get");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("c", &V1 { cut: 0.5 }).expect("write");
+    f.finish().expect("write");
+    let read: V2 = File::open(path, ReadOptions::new())
+        .expect("open")
+        .get("c")
+        .expect("get");
     let scale = Scale { by: 1.0 };
     assert_eq!(read, V2 { cut: 0.5, scale });
 }

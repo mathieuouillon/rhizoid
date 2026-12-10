@@ -1,10 +1,10 @@
 error[E0277]: the trait bound `&Run: Borrow<Event>` is not satisfied
-  --> tests/ui/rntuple_writer_wrong_row.rs:14:21
+  --> tests/ui/rntuple_writer_wrong_row.rs:16:17
    |
-14 |         events.fill(&Run { number: 1 })
-   |                ---- ^^^^^^^^^^^^^^^^^^ the trait `Borrow<Event>` is not implemented for `&Run`
-   |                |
-   |                required by a bound introduced by this call
+16 |     events.fill(&Run { number: 1 })?;
+   |            ---- ^^^^^^^^^^^^^^^^^^ the trait `Borrow<Event>` is not implemented for `&Run`
+   |            |
+   |            required by a bound introduced by this call
    |
 note: required by a bound in `RNTupleWriter::<'a, R>::fill`
   --> src/ntuple/write.rs

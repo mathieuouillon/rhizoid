@@ -29,7 +29,7 @@ const MAX_ENTRIES: u64 = 4096;
 
 fn read_everything(data: Vec<u8>) {
     let options = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(8 << 20));
-    let Ok(file) = options.open_source(data) else {
+    let Ok(file) = File::from_source(data, options) else {
         return;
     };
     let _ = file.diagnostics();
@@ -194,8 +194,8 @@ fn every_fuzz_finding_reads_the_same_async() {
         let path = entry.expect("entry").path();
         let data = std::fs::read(&path).expect("read");
         let (Ok(sync), Ok(file)) = (
-            options().open_source(data.clone()),
-            block_on(options().open_async(data)),
+            File::from_source(data.clone(), options()),
+            block_on(File::open_async(data, options())),
         ) else {
             continue;
         };
@@ -237,7 +237,7 @@ fn objects_reading_past_their_byte_counts_are_not_read_over_and_over() {
         .join("tests/data/fuzz/tree-objects-reading-past-their-byte-counts.bin");
     let data = std::fs::read(path).expect("read");
     let options = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(8 << 20));
-    let file = options.open_source(data).expect("opens");
+    let file = File::from_source(data, options).expect("opens");
     let start = std::time::Instant::now();
     for _ in 0..20 {
         let e = file.get_dyn("boxes_split;1").expect_err("damaged");

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::{Axis, Hist1, Hist2, StringObject};
-use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, Value, WriteOptions};
+use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, ReadOptions, Value, WriteOptions};
 
 #[path = "support/corpus.rs"]
 mod corpus;
@@ -42,7 +42,7 @@ fn counting(n: usize) -> Vec<f64> {
 
 #[test]
 fn reads_uproot_histograms() {
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
 
     let h: Hist1<f64> = file.get("h_d").expect("TH1D");
     assert_eq!(h.title(), "a TH1D");
@@ -119,18 +119,17 @@ fn written_objects_read_back() {
         .with_values_flow(vec![0, 0, 1, 0, 0])
         .expect("cells");
 
-    rhizoid_io::create(&path, |f| {
-        f.put("h_pt", &pt)?;
-        f.put("h_eta_phi", &eta)?;
-        f.put("counts", &counts)?;
-        f.put("note", &StringObject::new("v1.2"))?;
-        // The same name again: a new cycle.
-        counts.set_values_flow(vec![0, 0, 1, 1, 0])?;
-        f.put("counts", &counts)
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("h_pt", &pt).expect("write");
+    f.put("h_eta_phi", &eta).expect("write");
+    f.put("counts", &counts).expect("write");
+    f.put("note", &StringObject::new("v1.2")).expect("write");
+    // The same name again: a new cycle.
+    counts.set_values_flow(vec![0, 0, 1, 1, 0]).expect("write");
+    f.put("counts", &counts).expect("write");
+    f.finish().expect("write");
 
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let keys: Vec<String> = file
         .keys()
         .map(|k| format!("{};{} {}", k.name(), k.cycle(), k.class_name()))
@@ -199,10 +198,10 @@ fn written_objects_read_back() {
 
 #[test]
 fn objects_read_from_a_file_are_written_back_unchanged() {
-    let source = File::open(fixture()).expect("open");
+    let source = File::open(fixture(), ReadOptions::new()).expect("open");
     let dir = TempDir::new("copy");
     let path = dir.path("copy.root");
-    let out = FileWriter::create(&path).expect("create");
+    let out = FileWriter::create(&path, WriteOptions::new()).expect("create");
     for name in ["h_d", "h_f", "h_i", "h2_d", "h2_f", "note"] {
         out.put(name, &source.get_dyn(name).expect("read"))
             .expect("put");
@@ -213,7 +212,7 @@ fn objects_read_from_a_file_are_written_back_unchanged() {
     out.put("typed", &h).expect("put typed");
     out.finish().expect("close");
 
-    let copy = File::open(&path).expect("open copy");
+    let copy = File::open(&path, ReadOptions::new()).expect("open copy");
     for name in ["h_d", "h_f", "h_i", "h2_d", "h2_f", "note"] {
         assert_eq!(
             copy.get_dyn(name).expect("reread"),
@@ -233,12 +232,10 @@ fn reproducible_object_files_are_byte_identical() {
         std::fs::create_dir_all(dir.path(sub)).expect("dir");
         let path = dir.path(sub).join("h.root");
         let h = Hist1::<f64>::new("h", "t", Axis::uniform(10, 0.0, 1.0).expect("x"));
-        WriteOptions::default()
-            .reproducible(true)
-            .create(&path)
-            .expect("open")
-            .scope(|f| f.put("h", &h))
-            .expect("write");
+        let f =
+            FileWriter::create(&path, WriteOptions::default().reproducible(true)).expect("open");
+        f.put("h", &h).expect("write");
+        f.finish().expect("write");
         std::fs::read(path).expect("read")
     };
     assert_eq!(write("a"), write("b"));
@@ -247,7 +244,7 @@ fn reproducible_object_files_are_byte_identical() {
 #[test]
 fn put_rejects_what_it_cannot_write() {
     let dir = TempDir::new("reject");
-    let out = FileWriter::create(dir.path("x.root")).expect("create");
+    let out = FileWriter::create(dir.path("x.root"), WriteOptions::new()).expect("create");
     let unknown = DynObject::new("MyClass").with("fX", 1);
     assert_eq!(
         out.put("x", &unknown).expect_err("unknown class").kind(),
@@ -303,7 +300,7 @@ fn put_rejects_what_it_cannot_write() {
     // A failed put leaves the file writable.
     out.put("ok", &note).expect("put");
     out.finish().expect("close");
-    let file = File::open(dir.path("x.root")).expect("open");
+    let file = File::open(dir.path("x.root"), ReadOptions::new()).expect("open");
     assert_eq!(file.keys().count(), 1);
 }
 
@@ -350,7 +347,7 @@ fn uproot_cross_check_objects() {
 
     // uproot wrote the fixture: we read what uproot reads.
     let theirs = uproot_dump(&python, &fixture());
-    let file = File::open(fixture()).expect("open");
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
     for (key, values, sumw2) in [
         (
             "h_d;1",
@@ -410,13 +407,13 @@ fn uproot_cross_check_objects() {
     )
     .with_values_flow((0..5).map(|_| next() as f32).collect())
     .expect("cells");
-    rhizoid_io::create(&path, |f| {
-        f.put("h1", &h1)?;
-        f.put("h2", &h2)?;
-        f.put("hf", &hf)?;
-        f.put("s", &StringObject::new("from rhizoid"))
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("h1", &h1).expect("write");
+    f.put("h2", &h2).expect("write");
+    f.put("hf", &hf).expect("write");
+    f.put("s", &StringObject::new("from rhizoid"))
+        .expect("write");
+    f.finish().expect("write");
     let seen = uproot_dump(&python, &path);
     assert_eq!(field(&seen, "h1;1", "class"), "TH1D");
     assert_eq!(field(&seen, "h1;1", "title"), "one");
@@ -457,7 +454,7 @@ mod corrupted {
                 }
             }
             on_small_stack(format!("corrupted objects, flips {flips:x?}"), move || {
-                let Ok(file) = File::from_source(bytes) else {
+                let Ok(file) = File::from_source(bytes, ReadOptions::new()) else {
                     return;
                 };
                 let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
@@ -478,7 +475,9 @@ mod corrupted {
 fn objects_of_classes_not_described_are_kept_undecoded() {
     let dir = TempDir::new("undescribed");
     let path = dir.path("u.root");
-    rhizoid_io::create(&path, |f| f.put("s", &StringObject::new("kept"))).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("s", &StringObject::new("kept")).expect("write");
+    f.finish().expect("write");
     // The class renamed where the key names it (its descriptions are
     // compressed): a class neither the file nor rhizoid describes.
     let mut bytes = std::fs::read(&path).expect("read");
@@ -491,7 +490,7 @@ fn objects_of_classes_not_described_are_kept_undecoded() {
     }
     assert!(renamed > 0);
     std::fs::write(&path, &bytes).expect("write");
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let raw = file.root().read_raw("s").expect("raw");
     match file.get::<Value>("s").expect("kept") {
         Value::Opaque { class, bytes } => {
@@ -518,7 +517,7 @@ fn objects_of_classes_not_described_are_kept_undecoded() {
         );
     }
     // Refused, it is not reported as kept.
-    let refused = File::open(&path).expect("open");
+    let refused = File::open(&path, ReadOptions::new()).expect("open");
     refused.get_dyn("s").expect_err("not an object");
     assert!(
         refused.diagnostics().is_empty(),
@@ -533,12 +532,14 @@ fn objects_of_classes_not_described_are_kept_undecoded() {
 fn damaged_objects_of_keys_are_not_kept() {
     let dir = TempDir::new("damaged");
     let path = dir.path("d.root");
-    WriteOptions::default()
-        .compression(rhizoid_io::Compression::NONE)
-        .create(&path)
-        .expect("create")
-        .scope(|f| f.put("s", &StringObject::new("a string long enough")))
+    let f = FileWriter::create(
+        &path,
+        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
+    )
+    .expect("create");
+    f.put("s", &StringObject::new("a string long enough"))
         .expect("write");
+    f.finish().expect("write");
     // The object's byte count, past the end of its record.
     let mut bytes = std::fs::read(&path).expect("read");
     let at = bytes
@@ -549,7 +550,7 @@ fn damaged_objects_of_keys_are_not_kept() {
     let count = at - 17;
     bytes[count..count + 4].copy_from_slice(&0x4000_ffff_u32.to_be_bytes());
     std::fs::write(&path, &bytes).expect("write");
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let e = file.get::<Value>("s").expect_err("damaged");
     assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
 }
@@ -563,7 +564,7 @@ fn keys_of_undescribed_classes_in_a_real_file_are_kept() {
     let Some(path) = corpus::file("uproot-issue-861.root", &[]) else {
         return;
     };
-    let file = File::open(path).expect("open");
+    let file = File::open(path, ReadOptions::new()).expect("open");
     match file.get::<Value>("Energy/Calibration_0").expect("kept") {
         Value::Opaque { class, bytes } => {
             assert_eq!(class, "CalibrationCoefficient");

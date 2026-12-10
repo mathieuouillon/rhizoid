@@ -19,8 +19,10 @@ const MAX_WRITE: usize = 8 << 20;
 
 /// A file on an XRootD server (`root://`, or `roots://` with the
 /// `xrootd-tls` feature), written as it is produced: a new one
-/// ([`create`](Self::create)), or one there is, updated in place
-/// ([`update`](Self::update)).
+/// ([`new`](Self::new), given to
+/// [`FileWriter::to_sink`](crate::FileWriter::to_sink)), or one there is,
+/// updated in place
+/// ([`FileWriter::update_xrootd`](crate::FileWriter::update_xrootd)).
 ///
 /// A new file replaces one of the same path, and its directories are made.
 /// It is open on the server from the start, and is closed by the writer's
@@ -32,13 +34,16 @@ const MAX_WRITE: usize = 8 << 20;
 /// storage that keeps a new file only once it is closed without an error
 /// (EOS, a server that persists on a successful close) deletes it. An
 /// update left so reads as it was (see
-/// [`UpdateOptions::update_xrootd`](crate::UpdateOptions::update_xrootd)).
+/// [`FileWriter::update_xrootd`](crate::FileWriter::update_xrootd)).
 ///
 /// ```no_run
-/// use rhizoid_io::io::XrootdSink;
+/// use rhizoid_io::io::{XrootdOptions, XrootdSink};
 /// use rhizoid_io::objects::Named;
+/// use rhizoid_io::{FileWriter, WriteOptions};
 ///
-/// let file = XrootdSink::create("root://storage.example.org//store/user/run.root")?;
+/// let url = "root://storage.example.org//store/user/run.root";
+/// let sink = XrootdSink::new(url, XrootdOptions::default())?;
+/// let file = FileWriter::to_sink(Box::new(sink), "run.root", WriteOptions::new())?;
 /// file.put("note", &Named::new("note", "written over XRootD"))?;
 /// file.finish()?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -48,7 +53,7 @@ const MAX_WRITE: usize = 8 << 20;
 /// bearer token over TLS, or an X.509 proxy (`xrootd-gsi`). A write that
 /// fails is not tried again on another connection: a new file is then of
 /// unknown content, and the error says so; an update says how far it went
-/// (see [`UpdateOptions::update_xrootd`](crate::UpdateOptions::update_xrootd)).
+/// (see [`FileWriter::update_xrootd`](crate::FileWriter::update_xrootd)).
 pub struct XrootdSink {
     /// `None` once closed. An update reads the file on it too.
     conn: Option<Arc<Connection>>,
@@ -70,22 +75,14 @@ impl core::fmt::Debug for XrootdSink {
 }
 
 impl XrootdSink {
-    /// Opens a new file at `url` with the default options.
+    /// Opens a new file at `url` with `options`. Give it to
+    /// [`FileWriter::to_sink`](crate::FileWriter::to_sink).
     ///
     /// # Errors
     ///
     /// If the URL is not a `root://` URL, the server cannot be reached or
     /// logged in to, or it refuses the file.
-    pub fn new(url: &str) -> io::Result<Self> {
-        Self::with(url, XrootdOptions::default())
-    }
-
-    /// Opens a new file at `url` with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`XrootdSink::new`].
-    pub fn with(url: &str, options: XrootdOptions) -> io::Result<Self> {
+    pub fn new(url: &str, options: XrootdOptions) -> io::Result<Self> {
         let start = Url::parse(url)?;
         // Opening is safe to try again: nothing is written yet.
         let (conn, fh, at) = retrying(&options, &start, || {
@@ -149,49 +146,6 @@ impl XrootdSink {
             lost: AtomicBool::new(false),
         };
         Ok((sink, reader))
-    }
-
-    /// Starts a file at `url`, with the default options: a
-    /// [`FileWriter`](crate::FileWriter) that writes to the server as it
-    /// goes.
-    ///
-    /// # Errors
-    ///
-    /// As [`XrootdSink::new`], and
-    /// [`FileWriter::to_sink`](crate::FileWriter::to_sink).
-    pub fn create(url: &str) -> crate::Result<crate::FileWriter> {
-        let sink = Self::new(url)?;
-        let name = sink
-            .url
-            .path
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        crate::FileWriter::to_sink(Box::new(sink), name)
-    }
-
-    /// Opens the file at `url` to add to it, with the default options: a
-    /// [`FileWriter`](crate::FileWriter) whose `finish` commits the update,
-    /// as [`FileWriter::update`](crate::FileWriter::update) does for a local
-    /// file; [`UpdateOptions::update_xrootd`](crate::UpdateOptions::update_xrootd)
-    /// takes options, and says what differs from a local update.
-    ///
-    /// ```no_run
-    /// use rhizoid_io::io::XrootdSink;
-    /// use rhizoid_io::objects::Named;
-    ///
-    /// let file = XrootdSink::update("root://storage.example.org//store/user/run.root")?;
-    /// file.put("note", &Named::new("note", "added over XRootD"))?;
-    /// file.finish()?;      // committed here
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// As [`UpdateOptions::update_xrootd`](crate::UpdateOptions::update_xrootd).
-    pub fn update(url: &str) -> crate::Result<crate::FileWriter> {
-        crate::UpdateOptions::new().update_xrootd(url, XrootdOptions::default())
     }
 
     /// The URL, as given.

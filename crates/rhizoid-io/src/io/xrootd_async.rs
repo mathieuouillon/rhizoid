@@ -19,7 +19,6 @@ use bytes::Bytes;
 use futures_timer::Delay;
 use rhizoid_source::{AsyncReadAt, BoxFuture, FileOffset};
 
-use super::Coalesce;
 use super::xrootd::{
     Core, Failure, MAX_WAITS, Op, Plan, Reply, Session, Ticket, XrootdOptions, check_ranges,
     open_session, outcome_failure, retrying, timed_out, transport,
@@ -162,21 +161,15 @@ pub struct AsyncXrootdSource {
 }
 
 impl AsyncXrootdSource {
-    /// Opens `url` (`root://host[:port]//path`) with the default options.
+    /// Opens `url` (`root://host[:port]//path`) with `options`.
+    ///
+    /// Each read is one request: wrap the source in [`Coalesce`](super::Coalesce) to read a
+    /// ROOT file the way remote files are best read.
     ///
     /// # Errors
     ///
     /// As `XrootdSource::new`.
-    pub async fn new(url: &str) -> io::Result<Self> {
-        Self::with(url, XrootdOptions::default()).await
-    }
-
-    /// Opens `url` with options.
-    ///
-    /// # Errors
-    ///
-    /// As `XrootdSource::new`.
-    pub async fn with(url: &str, options: XrootdOptions) -> io::Result<Self> {
+    pub async fn new(url: &str, options: XrootdOptions) -> io::Result<Self> {
         let start = Url::parse(url)?;
         let s = start.clone();
         let opening = options.clone();
@@ -191,16 +184,6 @@ impl AsyncXrootdSource {
             core: Arc::new(Core::new(start, url, options, first)),
             connecting: Mutex::new(None),
         })
-    }
-
-    /// `url` with bounded coalescing ([`Coalesce`]), as remote files are
-    /// best read.
-    ///
-    /// # Errors
-    ///
-    /// As `XrootdSource::new`.
-    pub async fn open(url: &str) -> io::Result<Coalesce<Self>> {
-        Ok(Coalesce::new(Self::new(url).await?))
     }
 
     /// The URL, as given.

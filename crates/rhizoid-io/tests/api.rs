@@ -8,10 +8,14 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::io::{FileOffset, ReadAt};
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Graph, Hist1, Named};
 use rhizoid_io::read::EntrySelection;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Root, Strictness, WriteOptions};
+use rhizoid_io::{
+    ErrorKind, File, FileWriter, ReadLimits, ReadOptions, Root, Strictness, UpdateOptions,
+    WriteOptions,
+};
 
 struct TempDir(PathBuf);
 
@@ -67,22 +71,27 @@ fn events(n: i32) -> Vec<Event> {
 }
 
 fn write_data(path: &Path) {
-    rhizoid_io::create(path, |f| {
-        f.put("h", &hist("h", 1.0))?;
-        f.put("h", &hist("h", 2.0))?;
-        f.put(
-            "g",
-            &Graph::new("g", "a graph", vec![1.0, 2.0], vec![3.0, 4.0])?,
-        )?;
-        f.mkdir("a/b")?.put("n", &Named::new("n", "nested"))?;
-        let mut t = f.tree::<Event>("t")?;
-        t.extend(events(50))?;
-        t.finish()?;
-        let mut nt = f.rntuple::<Event>("nt")?;
-        nt.extend(events(50))?;
-        nt.finish()
-    })
+    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    f.put("h", &hist("h", 1.0)).expect("write");
+    f.put("h", &hist("h", 2.0)).expect("write");
+    f.put(
+        "g",
+        &Graph::new("g", "a graph", vec![1.0, 2.0], vec![3.0, 4.0]).expect("write"),
+    )
     .expect("write");
+    f.mkdir("a/b")
+        .expect("write")
+        .put("n", &Named::new("n", "nested"))
+        .expect("write");
+    let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
+    t.extend(events(50)).expect("write");
+    t.finish().expect("write");
+    let mut nt = f
+        .rntuple::<Event>("nt", RNTupleOptions::new())
+        .expect("write");
+    nt.extend(events(50)).expect("write");
+    nt.finish().expect("write");
+    f.finish().expect("write");
 }
 
 #[test]
@@ -90,7 +99,7 @@ fn paths_name_cycles_and_directories() {
     let dir = TempDir::new("paths");
     let path = dir.path("paths.root");
     write_data(&path);
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
 
     // Writing a name twice makes a new cycle; the plain name is the highest.
     let cycles: Vec<u16> = file
@@ -137,7 +146,7 @@ fn trees_and_rntuples_refuse_misuse() {
     let dir = TempDir::new("misuse");
     let path = dir.path("misuse.root");
     write_data(&path);
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
 
     // A tree is not an RNTuple, and the other way round.
     assert!(file.tree("nt").is_err());
@@ -169,7 +178,7 @@ fn trees_and_rntuples_read_back_typed_and_untyped() {
     let dir = TempDir::new("back");
     let path = dir.path("back.root");
     write_data(&path);
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let want = events(50);
     let t = file.tree("t").expect("tree");
     let rows: Vec<Event> = t
@@ -205,12 +214,14 @@ fn read_limits_refuse_large_objects() {
     let dir = TempDir::new("limits");
     let path = dir.path("limits.root");
     let big = Hist1::<f64>::new("big", "", Axis::uniform(10_000, 0.0, 1.0).expect("axis"));
-    rhizoid_io::create(&path, |f| f.put("big", &big)).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("big", &big).expect("write");
+    f.finish().expect("write");
     let tight = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(1024));
-    let file = tight.open(&path).expect("open");
+    let file = File::open(&path, tight).expect("open");
     assert_eq!(kind(file.get_dyn("big")), ErrorKind::LimitExceeded);
     // The default limits read it.
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(
         file.get::<Hist1<f64>>("big").expect("big").values().len(),
         10_000
@@ -227,20 +238,21 @@ fn read_limits_bound_what_a_read_decodes_to() {
     }
     let dir = TempDir::new("budget");
     let path = dir.path("zeros.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<Zeros>("t")?;
-        let mut nt = f.rntuple::<Zeros>("nt")?;
-        for _ in 0..2000 {
-            t.fill(&Zeros { x: vec![0.0; 1000] })?;
-            nt.fill(&Zeros { x: vec![0.0; 1000] })?;
-        }
-        t.finish()?;
-        nt.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<Zeros>("t", TreeOptions::new()).expect("write");
+    let mut nt = f
+        .rntuple::<Zeros>("nt", RNTupleOptions::new())
+        .expect("write");
+    for _ in 0..2000 {
+        t.fill(&Zeros { x: vec![0.0; 1000] }).expect("write");
+        nt.fill(&Zeros { x: vec![0.0; 1000] }).expect("write");
+    }
+    t.finish().expect("write");
+    nt.finish().expect("write");
+    f.finish().expect("write");
     // 16 MB each, in a file of some hundred kB; 8 times 1 MiB at once.
     let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(1 << 20));
-    let file = tight.open(&path).expect("open");
+    let file = File::open(&path, tight).expect("open");
     assert!(file.len() < 120_000, "{}", file.len());
     let tree = file.tree("t").expect("tree");
     let nt = file.rntuple("nt").expect("nt");
@@ -249,7 +261,7 @@ fn read_limits_bound_what_a_read_decodes_to() {
     assert_eq!(tree.read("x", 0..100).expect("some").len(), 100);
     assert_eq!(nt.read("x", 0..100).expect("some").len(), 100);
     // The default limits read it all.
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     for n in [
         file.tree("t").and_then(|t| t.read("x", ..)),
         file.rntuple("nt").and_then(|t| t.read("x", ..)),
@@ -266,15 +278,14 @@ struct Zero {
 /// A tree of `n` zeros, in clusters of `cluster`, a basket each.
 fn zeros(dir: &TempDir, n: usize, cluster: u64) -> PathBuf {
     let path = dir.path(&format!("zeros{n}.root"));
-    rhizoid_io::create(&path, |f| {
-        let options = TreeOptions::new()
-            .cluster_entries(cluster)
-            .basket_bytes(1 << 20);
-        let mut t = f.tree_with::<Zero>("t", options)?;
-        t.extend((0..n).map(|_| Zero { x: 0.0 }))?;
-        t.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let options = TreeOptions::new()
+        .cluster_entries(cluster)
+        .basket_bytes(1 << 20);
+    let mut t = f.tree::<Zero>("t", options).expect("write");
+    t.extend((0..n).map(|_| Zero { x: 0.0 })).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     path
 }
 
@@ -286,7 +297,10 @@ fn baskets_past_the_object_limit_are_refused() {
     // One basket of 160 000 bytes.
     let path = zeros(&dir, 20_000, 20_000);
     let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(100_000));
-    let tree = tight.open(&path).expect("open").tree("t").expect("tree");
+    let tree = File::open(&path, tight)
+        .expect("open")
+        .tree("t")
+        .expect("tree");
     // 0xe2 is where a file's first record is: the basket, written before
     // anything else, after the header and the key of the file itself.
     assert_eq!(
@@ -306,7 +320,7 @@ fn a_read_spends_its_budget_once_per_basket() {
     // decode eight times the object limit plus 64 times the file's size.
     let path = zeros(&dir, 400_000, 50_000);
     let tight = || ReadOptions::default().limits(ReadLimits::default().max_object_bytes(400_000));
-    let file = tight().open(&path).expect("open");
+    let file = File::open(&path, tight()).expect("open");
     assert!(file.len() < 20_000, "{}", file.len());
     let tree = file.tree("t").expect("tree");
     let first = EntrySelection::from_ranges((0..8).map(|k| k * 50_000..k * 50_000 + 1));
@@ -315,7 +329,7 @@ fn a_read_spends_its_budget_once_per_basket() {
     assert_eq!(tree.read("x", last).expect("last of each").len(), 8);
     // Twelve baskets are more.
     let path = zeros(&dir, 600_000, 50_000);
-    let file = tight().open(&path).expect("open");
+    let file = File::open(&path, tight()).expect("open");
     assert!(file.len() < 20_000, "{}", file.len());
     let e = file
         .tree("t")
@@ -351,18 +365,25 @@ fn empty_writers_and_edge_strings_round_trip() {
     .iter()
     .map(|s| Text { s: (*s).to_owned() })
     .collect();
-    rhizoid_io::create(&path, |f| {
-        f.tree::<Event>("empty_tree")?.finish()?;
-        f.rntuple::<Event>("empty_nt")?.finish()?;
-        let mut t = f.tree::<Text>("texts")?;
-        t.extend(&texts)?;
-        t.finish()?;
-        let mut nt = f.rntuple::<Text>("texts_nt")?;
-        nt.extend(&texts)?;
-        nt.finish()
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.tree::<Event>("empty_tree", TreeOptions::new())
+        .expect("write")
+        .finish()
+        .expect("write");
+    f.rntuple::<Event>("empty_nt", RNTupleOptions::new())
+        .expect("write")
+        .finish()
+        .expect("write");
+    let mut t = f.tree::<Text>("texts", TreeOptions::new()).expect("write");
+    t.extend(&texts).expect("write");
+    t.finish().expect("write");
+    let mut nt = f
+        .rntuple::<Text>("texts_nt", RNTupleOptions::new())
+        .expect("write");
+    nt.extend(&texts).expect("write");
+    nt.finish().expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(file.tree("empty_tree").expect("tree").len(), 0);
     assert_eq!(file.rntuple("empty_nt").expect("nt").len(), 0);
@@ -399,21 +420,22 @@ fn reproducible_files_are_byte_identical() {
     let write = |sub: &str| {
         std::fs::create_dir_all(dir.path(sub)).expect("mkdir");
         let path = dir.path(sub).join("same.root");
-        WriteOptions::default()
-            .reproducible(true)
-            .create(&path)
-            .expect("open")
-            .scope(|f| {
-                f.put("h", &hist("h", 1.0))?;
-                f.mkdir("d")?.put("n", &Named::new("n", "t"))?;
-                let mut t = f.tree::<Event>("t")?;
-                t.extend(events(100))?;
-                t.finish()?;
-                let mut nt = f.rntuple::<Event>("nt")?;
-                nt.extend(events(100))?;
-                nt.finish()
-            })
+        let f =
+            FileWriter::create(&path, WriteOptions::default().reproducible(true)).expect("open");
+        f.put("h", &hist("h", 1.0)).expect("write");
+        f.mkdir("d")
+            .expect("write")
+            .put("n", &Named::new("n", "t"))
             .expect("write");
+        let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
+        t.extend(events(100)).expect("write");
+        t.finish().expect("write");
+        let mut nt = f
+            .rntuple::<Event>("nt", RNTupleOptions::new())
+            .expect("write");
+        nt.extend(events(100)).expect("write");
+        nt.finish().expect("write");
+        f.finish().expect("write");
         std::fs::read(path).expect("read")
     };
     let (a, b) = (write("a"), write("b"));
@@ -424,13 +446,14 @@ fn reproducible_files_are_byte_identical() {
 fn handles_are_shared_across_threads() {
     let dir = TempDir::new("threads");
     let path = dir.path("threads.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree_with::<Event>("t", TreeOptions::default().cluster_entries(500))?;
-        t.extend(events(5_000))?;
-        t.finish()
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f
+        .tree::<Event>("t", TreeOptions::default().cluster_entries(500))
+        .expect("write");
+    t.extend(events(5_000)).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     let want: Vec<Event> = events(5_000);
     std::thread::scope(|s| {
@@ -468,34 +491,44 @@ fn handles_are_shared_across_threads() {
 #[test]
 fn the_writer_refuses_what_it_cannot_write() {
     let dir = TempDir::new("refuse");
-    // A failing scope returns its error, and the file is still readable.
+    // A refused object leaves the file as it was, and an aborted file is
+    // still readable.
     let path = dir.path("refuse.root");
-    let r = rhizoid_io::create(&path, |f| {
-        f.put("ok", &Named::new("ok", "kept"))?;
-        f.put("a/", &Named::new("a/", "a path of no name"))
-    });
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("ok", &Named::new("ok", "kept")).expect("put");
+    let r = f.put("a/", &Named::new("a/", "a path of no name"));
     assert!(r.is_err(), "a key name that ends with a slash");
-    let file = File::open(&path).expect("open");
+    f.abort().expect("abort");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.get::<Named>("ok").expect("ok").title(), "kept");
 
     for bad in ["", "x;1"] {
         let path = dir.path("bad.root");
-        let r = rhizoid_io::create(&path, |f| f.put(bad, &Named::new(bad, "")));
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        let r = f.put(bad, &Named::new(bad, ""));
         assert!(r.is_err(), "key name {bad:?}");
+        f.abort().expect("abort");
     }
     let path = dir.path("twice.root");
-    let r = rhizoid_io::create(&path, |f| {
-        let mut a = f.tree::<Event>("t")?;
-        let mut b = f.tree::<Event>("t")?;
-        a.fill(&events(1)[0])?;
-        b.fill(&events(1)[0])?;
-        a.finish()?;
-        b.finish()
-    });
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let a = f.tree::<Event>("t", TreeOptions::new());
+    let b = f.tree::<Event>("t", TreeOptions::new());
     // Two trees of one name: refused, or two cycles that both read.
-    if r.is_ok() {
-        let file = File::open(&path).expect("open");
+    let both = if let (Ok(mut a), Ok(mut b)) = (a, b) {
+        a.fill(&events(1)[0]).expect("fill");
+        b.fill(&events(1)[0]).expect("fill");
+        a.finish().expect("finish");
+        b.finish().expect("finish");
+        true
+    } else {
+        false
+    };
+    if both {
+        f.finish().expect("finish");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         assert_eq!(file.keys().filter(|k| k.name() == "t").count(), 2);
+    } else {
+        f.abort().expect("abort");
     }
 }
 
@@ -521,11 +554,11 @@ fn public_types_are_send_and_sync() {
     send_sync::<Axis>();
     send_sync::<Graph>();
     send_sync::<Named>();
-    send::<rhizoid_io::FileWriter>();
+    send::<FileWriter>();
 }
 
 /// A file's writers share it: directories, and several trees filled side
-/// by side, without a closure.
+/// by side.
 #[test]
 fn writers_share_their_file() {
     #[derive(Root, Debug, PartialEq)]
@@ -538,10 +571,10 @@ fn writers_share_their_file() {
     }
     let dir = TempDir::new("shared");
     let path = dir.path("shared.root");
-    let file = rhizoid_io::FileWriter::create(&path).expect("create");
+    let file = FileWriter::create(&path, WriteOptions::new()).expect("create");
     let sub = file.mkdir("sub").expect("mkdir");
-    let mut a = file.tree::<A>("a").expect("a");
-    let mut b = sub.tree::<B>("b").expect("b");
+    let mut a = file.tree::<A>("a", TreeOptions::new()).expect("a");
+    let mut b = sub.tree::<B>("b", TreeOptions::new()).expect("b");
     for i in 0..3_u8 {
         a.fill(&A { x: i32::from(i) }).expect("fill");
         b.fill(&B { y: f32::from(i) }).expect("fill");
@@ -554,7 +587,7 @@ fn writers_share_their_file() {
     b.finish().expect("b");
     file.finish().expect("finish");
 
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.tree("a").expect("a").len(), 3);
     assert_eq!(file.tree("sub/b").expect("b").len(), 3);
     assert!(file.contains("sub/n2") && file.contains("sub") && !file.contains("sub/n3"));
@@ -580,8 +613,10 @@ fn read_limits_take_what_is_as_large() {
     let dir = TempDir::new("as-large");
     let path = dir.path("big.root");
     let big = Hist1::<f64>::new("big", "", Axis::uniform(10_000, 0.0, 1.0).expect("axis"));
-    rhizoid_io::create(&path, |f| f.put("big", &big)).expect("write");
-    let len = File::open(&path)
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("big", &big).expect("write");
+    f.finish().expect("write");
+    let len = File::open(&path, ReadOptions::new())
         .expect("open")
         .keys()
         .next()
@@ -590,14 +625,14 @@ fn read_limits_take_what_is_as_large() {
     let limited = |n: u32| {
         ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(u64::from(n)))
     };
-    let file = limited(len).open(&path).expect("open");
+    let file = File::open(&path, limited(len)).expect("open");
     assert!(file.get_dyn("big").is_ok());
-    let file = limited(len - 1).open(&path).expect("open");
+    let file = File::open(&path, limited(len - 1)).expect("open");
     assert_eq!(kind(file.get_dyn("big")), ErrorKind::LimitExceeded);
 
     // The largest of this RNTuple's envelopes is its header.
     let path = data("root_ntuple.root");
-    let anchor = File::open(&path)
+    let anchor = File::open(&path, ReadOptions::new())
         .expect("open")
         .get_dyn("t")
         .expect("anchor");
@@ -609,13 +644,12 @@ fn read_limits_take_what_is_as_large() {
         })
         .expect("fLenHeader");
     assert!(
-        limited(header)
-            .open(&path)
+        File::open(&path, limited(header))
             .expect("open")
             .rntuple("t")
             .is_ok()
     );
-    let file = limited(header - 1).open(&path).expect("open");
+    let file = File::open(&path, limited(header - 1)).expect("open");
     assert_eq!(kind(file.rntuple("t")), ErrorKind::LimitExceeded);
 }
 
@@ -625,23 +659,22 @@ fn read_limits_take_what_is_as_large() {
 fn read_limits_take_stored_headers_and_pages_as_large() {
     let dir = TempDir::new("as-large-stored");
     let path = dir.path("nt.root");
-    let f = WriteOptions::default()
-        .compression(rhizoid_io::Compression::NONE)
-        .create(&path)
-        .expect("create");
-    let options = rhizoid_io::ntuple::RNTupleOptions::new()
+    let f = FileWriter::create(
+        &path,
+        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
+    )
+    .expect("create");
+    let options = RNTupleOptions::new()
         .description("d".repeat(3000))
         .column_names(["x"])
         .page_bytes(4096)
         .max_key_size(1024);
-    let mut w = f
-        .rntuple_with::<(Vec<f32>,)>("nt", options)
-        .expect("rntuple");
+    let mut w = f.rntuple::<(Vec<f32>,)>("nt", options).expect("rntuple");
     w.fill(&(vec![0.5; 1024],)).expect("fill");
     w.finish().expect("finish");
     f.finish().expect("close");
     let size = |name: &str| {
-        let anchor = File::open(&path)
+        let anchor = File::open(&path, ReadOptions::new())
             .expect("open")
             .get_dyn("nt")
             .expect("anchor");
@@ -657,9 +690,9 @@ fn read_limits_take_stored_headers_and_pages_as_large() {
     assert_eq!(size("fNBytesHeader"), header, "stored as it is");
     let limited =
         |n: u64| ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(n));
-    let file = limited(header).open(&path).expect("open");
+    let file = File::open(&path, limited(header)).expect("open");
     assert!(file.rntuple("nt").is_ok());
-    let file = limited(header - 1).open(&path).expect("open");
+    let file = File::open(&path, limited(header - 1)).expect("open");
     let e = file.rntuple("nt").expect_err("over the limit");
     assert_eq!(
         e.to_string(),
@@ -667,7 +700,7 @@ fn read_limits_take_stored_headers_and_pages_as_large() {
     );
     // The page of 1024 floats, with its checksum.
     let page = 4096 + 8;
-    let file = limited(page).open(&path).expect("open");
+    let file = File::open(&path, limited(page)).expect("open");
     assert_eq!(
         file.rntuple("nt")
             .expect("nt")
@@ -676,7 +709,7 @@ fn read_limits_take_stored_headers_and_pages_as_large() {
             .len(),
         1
     );
-    let file = limited(page - 1).open(&path).expect("open");
+    let file = File::open(&path, limited(page - 1)).expect("open");
     let e = file
         .rntuple("nt")
         .expect("nt")
@@ -717,7 +750,9 @@ impl ReadAt for Failing {
 fn failed_reads_are_not_damage() {
     let dir = TempDir::new("failed-reads");
     let path = dir.path("keys.root");
-    rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "a title"))).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("n", &Named::new("n", "a title")).expect("write");
+    f.finish().expect("write");
     let bytes = std::fs::read(&path).expect("read");
     let source = |fail| Failing {
         bytes: bytes.clone(),
@@ -727,13 +762,11 @@ fn failed_reads_are_not_damage() {
     let strict = || ReadOptions::default().strictness(Strictness::Strict);
     let all = source(None);
     let asked = std::sync::Arc::clone(&all.asked);
-    strict().open_source(all).expect("open");
+    File::from_source(all, strict()).expect("open");
     let asked = asked.lock().expect("lock").clone();
     assert!(asked.len() > 1);
     for range in asked {
-        let e = strict()
-            .open_source(source(Some(range.clone())))
-            .expect_err("fails");
+        let e = File::from_source(source(Some(range.clone())), strict()).expect_err("fails");
         assert_ne!(e.kind(), ErrorKind::Strict, "{range:?}: {e}");
     }
 }
@@ -743,7 +776,7 @@ fn failed_reads_are_not_damage() {
 fn missing_files_named_with_an_object_are_missing() {
     let dir = TempDir::new("missing");
     let target = format!("{}:t", dir.path("none.root").display());
-    let e = File::open(&target).expect_err("missing");
+    let e = File::open(&target, ReadOptions::new()).expect_err("missing");
     assert!(!e.to_string().contains("opened by the file"), "{e}");
 }
 
@@ -752,12 +785,16 @@ fn missing_files_named_with_an_object_are_missing() {
 fn tuple_rows_need_names() {
     let dir = TempDir::new("tuple-names");
     let path = dir.path("t.root");
-    let e =
-        rhizoid_io::create(&path, |f| f.tree::<(i32, f64)>("t").map(drop)).expect_err("no names");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let e = f
+        .tree::<(i32, f64)>("t", TreeOptions::new())
+        .expect_err("no names");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert!(e.to_string().contains("column_names"), "{e}");
-    let e = rhizoid_io::create(&path, |f| f.rntuple::<(i32, f64)>("n").map(drop))
+    let e = f
+        .rntuple::<(i32, f64)>("n", RNTupleOptions::new())
         .expect_err("no names");
+    f.abort().expect("abort");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert!(e.to_string().contains("column_names"), "{e}");
 }
@@ -768,16 +805,14 @@ fn tuple_rows_need_names() {
 fn paths_of_no_name_are_refused_whole() {
     let dir = TempDir::new("no-name");
     let path = dir.path("no-name.root");
-    rhizoid_io::create(&path, |f| {
-        let e = f.put("d/", &Named::new("n", "t")).expect_err("no name");
-        assert!(e.to_string().contains("`d/`"), "{e}");
-        f.mkdir("e")?;
-        let e = f.remove("e/").expect_err("no name");
-        assert!(e.to_string().contains("`e/`"), "{e}");
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("write");
-    let names: Vec<String> = File::open(&path)
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let e = f.put("d/", &Named::new("n", "t")).expect_err("no name");
+    assert!(e.to_string().contains("`d/`"), "{e}");
+    f.mkdir("e").expect("write");
+    let e = f.remove("e/").expect_err("no name");
+    assert!(e.to_string().contains("`e/`"), "{e}");
+    f.finish().expect("write");
+    let names: Vec<String> = File::open(&path, ReadOptions::new())
         .expect("open")
         .keys()
         .map(|k| k.name().to_owned())
@@ -801,12 +836,9 @@ fn the_first_key_holds_what_it_says() {
     let dir = TempDir::new("first-key");
     let record = |title: &str| {
         let path = dir.path(&format!("first-{}.root", title.len()));
-        WriteOptions::new()
-            .title(title)
-            .create(&path)
-            .expect("create")
-            .scope(|f| f.put("n", &Named::new("n", "t")))
-            .expect("write");
+        let f = FileWriter::create(&path, WriteOptions::new().title(title)).expect("create");
+        f.put("n", &Named::new("n", "t")).expect("write");
+        f.finish().expect("write");
         let bytes = std::fs::read(&path).expect("read");
         let obj_len = u32::from_be_bytes([bytes[106], bytes[107], bytes[108], bytes[109]]);
         let named =
@@ -824,7 +856,9 @@ fn the_first_key_holds_what_it_says() {
 fn records_that_say_they_are_elsewhere_are_not_updated() {
     let dir = TempDir::new("elsewhere-record");
     let path = dir.path("moved.root");
-    rhizoid_io::create(&path, |f| f.put("n", &Named::new("n", "t"))).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("n", &Named::new("n", "t")).expect("write");
+    f.finish().expect("write");
     let mut bytes = std::fs::read(&path).expect("read");
     let record = root_record(&bytes);
     let large = i16::from_be_bytes([bytes[record], bytes[record + 1]]) > 1000;
@@ -835,7 +869,7 @@ fn records_that_say_they_are_elsewhere_are_not_updated() {
         bytes[seek_dir..seek_dir + 4].copy_from_slice(&101_u32.to_be_bytes());
     }
     std::fs::write(&path, &bytes).expect("write");
-    let e = rhizoid_io::update(&path, |f| f.put("m", &Named::new("m", "t"))).expect_err("moved");
+    let e = FileWriter::update(&path, UpdateOptions::new()).expect_err("moved");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     assert!(e.to_string().contains("does not say where it is"), "{e}");
 }
@@ -847,23 +881,21 @@ fn records_that_say_they_are_elsewhere_are_not_updated() {
 fn updates_write_only_the_directories_they_change() {
     let dir = TempDir::new("untouched");
     let path = dir.path("dirs.root");
-    rhizoid_io::create(&path, |f| {
-        f.put("a/n", &Named::new("n", "t"))?;
-        f.put("c/d/n", &Named::new("n", "t"))
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("a/n", &Named::new("n", "t")).expect("write");
+    f.put("c/d/n", &Named::new("n", "t")).expect("write");
+    f.finish().expect("write");
     let records = || {
-        let file = File::open(&path).expect("open");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         let top = file.root();
         (top.read_raw("a").expect("a"), top.read_raw("c").expect("c"))
     };
     let (a, c) = records();
-    rhizoid_io::update(&path, |f| {
-        // `c/d` is opened, and not changed.
-        f.mkdir("c/d")?;
-        f.put("a/m", &Named::new("m", "t"))
-    })
-    .expect("update");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    // `c/d` is opened, and not changed.
+    f.mkdir("c/d").expect("update");
+    f.put("a/m", &Named::new("m", "t")).expect("update");
+    f.finish().expect("update");
     let (a_after, c_after) = records();
     assert_ne!(a_after, a);
     assert_eq!(c_after, c);
@@ -879,19 +911,18 @@ fn numbers_read_as_values_keep_to_the_limits() {
     }
     let dir = TempDir::new("value-limits");
     let path = dir.path("x.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<X>("t")?;
-        let mut nt = f.rntuple::<X>("nt")?;
-        for _ in 0..300_000 {
-            t.fill(&X { x: 0.0 })?;
-            nt.fill(&X { x: 0.0 })?;
-        }
-        t.finish()?;
-        nt.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<X>("t", TreeOptions::new()).expect("write");
+    let mut nt = f.rntuple::<X>("nt", RNTupleOptions::new()).expect("write");
+    for _ in 0..300_000 {
+        t.fill(&X { x: 0.0 }).expect("write");
+        nt.fill(&X { x: 0.0 }).expect("write");
+    }
+    t.finish().expect("write");
+    nt.finish().expect("write");
+    f.finish().expect("write");
     let tight = ReadOptions::default().limits(ReadLimits::default().max_object_bytes(1 << 18));
-    let file = tight.open(&path).expect("open");
+    let file = File::open(&path, tight).expect("open");
     let tree = file.tree("t").expect("tree");
     let nt = file.rntuple("nt").expect("nt");
     let tree_read = tree.column::<rhizoid_io::Value>("x").expect("x").read(..);

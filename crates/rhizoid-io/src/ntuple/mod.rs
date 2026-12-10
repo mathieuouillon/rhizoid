@@ -14,8 +14,9 @@
 //!
 //! ```
 //! use rhizoid_io::columnar::Jagged;
+//! use rhizoid_io::{File, ReadOptions};
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_rntuple.root");
-//! let file = rhizoid_io::File::open(path)?;
+//! let file = File::open(path, ReadOptions::new())?;
 //! let ntuple = file.rntuple("events")?;
 //! let x: Vec<f64> = ntuple.column::<f64>("x")?.read(..)?;
 //! let jets = ntuple.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
@@ -2439,7 +2440,7 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
         .collect();
     let limits = crate::ReadLimits::untrusted().max_object_bytes(1 << 20);
     let options = crate::ReadOptions::default().limits(limits);
-    let Ok(file) = options.open_source(bytes) else {
+    let Ok(file) = File::from_source(bytes, options) else {
         return;
     };
     let schema = format::Schema {
@@ -2493,6 +2494,7 @@ pub(crate) fn fuzz_page(column: u16, bits: u16, range: Option<(f64, f64)>, raw: 
 mod tests {
     use super::format::{COLLECTION, ColumnRecord, LEAF, RECORD, Schema, VARIANT};
     use super::*;
+    use crate::ReadOptions;
     use crate::core::error::ErrorKind;
 
     /// Only a page with its own checksum skips zlib's.
@@ -2559,7 +2561,10 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_ntuple_types.root"
         );
-        let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
+        let nt = File::open(path, ReadOptions::new())
+            .expect("open")
+            .rntuple("nt")
+            .expect("nt");
         let mut read = 0;
         for field in nt.fields() {
             if field.field_type().is_err() {
@@ -2643,7 +2648,7 @@ mod tests {
         };
         let ntuple = RNTuple {
             kept: None,
-            file: File::open(path).expect("open"),
+            file: File::open(path, ReadOptions::new()).expect("open"),
             inner: Arc::new(Inner {
                 path: "nt".to_owned(),
                 name: "nt".to_owned(),
@@ -2741,7 +2746,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_ntuple_flagged.root"
         );
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         let anchor = file.root().read_raw("nt").expect("anchor");
         let meta = metadata(&file, &anchor).expect("metadata");
         assert_eq!(meta.footer.flags, 1);
@@ -2757,10 +2762,11 @@ mod tests {
             "/tests/data/root_ntuple_attributes.root"
         );
         let limit = 1 << 20;
-        let file = crate::ReadOptions::default()
-            .limits(crate::ReadLimits::default().max_object_bytes(limit))
-            .open(path)
-            .expect("open");
+        let file = File::open(
+            path,
+            ReadOptions::default().limits(crate::ReadLimits::default().max_object_bytes(limit)),
+        )
+        .expect("open");
         let anchor = file.root().read_raw("nt").expect("anchor");
         let len = |n: u64| u32::try_from(n).expect("small");
         for (n, said) in [
@@ -2788,19 +2794,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-nt-blobs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("blobs.root");
-        let f = crate::FileWriter::create(&path).expect("create");
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("create");
         let options = RNTupleOptions::new()
             .column_names(["x"])
             .compression(crate::Compression::NONE)
             .page_bytes(4096)
             .max_key_size(1024);
-        let mut w = f
-            .rntuple_with::<(Vec<f32>,)>("nt", options)
-            .expect("rntuple");
+        let mut w = f.rntuple::<(Vec<f32>,)>("nt", options).expect("rntuple");
         w.fill(&(vec![0.5; 1024],)).expect("fill");
         w.finish().expect("finish");
         f.finish().expect("close");
-        let file = File::open(&path).expect("open");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         let anchor = file.root().read_raw("nt").expect("anchor");
         let mut offsets = metadata(&file, &anchor)
             .expect("metadata")
@@ -2827,7 +2831,7 @@ mod tests {
     #[test]
     fn blobs_larger_than_their_file_are_refused() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_ntuple.root");
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         let e = read_blob(&file, 0, file.len() + 1, 1024).expect_err("too large");
         assert_eq!(e.to_string(), "an RNTuple blob larger than its file");
     }
@@ -2840,10 +2844,10 @@ mod tests {
         let fields = (0..n).map(|i| field(i.saturating_sub(1), LEAF, 0));
         let ntuple = RNTuple {
             kept: None,
-            file: File::open(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/data/root_dirs.root"
-            ))
+            file: File::open(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"),
+                ReadOptions::new(),
+            )
             .expect("open"),
             inner: Arc::new(Inner {
                 path: "nt".to_owned(),

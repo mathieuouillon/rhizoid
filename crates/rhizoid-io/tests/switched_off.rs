@@ -8,12 +8,12 @@
 
 use rhizoid_io::columnar::{Column, Jagged};
 
-use rhizoid_io::{Chain, DynObject, ErrorKind, File, Value};
+use rhizoid_io::{Chain, DynObject, ErrorKind, File, ReadOptions, Value};
 
 const FIXTURE: &[u8] = include_bytes!("data/root_switched_off.root");
 
 fn file() -> File {
-    File::from_source(FIXTURE.to_vec()).expect("file")
+    File::from_source(FIXTURE.to_vec(), ReadOptions::new()).expect("file")
 }
 
 /// A member of an object, its bases' parts searched too.
@@ -180,7 +180,7 @@ fn trees_with_branches_of_no_entries_are_not_merged() {
     let path = dir.0.join("in.root");
     std::fs::write(&path, FIXTURE).expect("file");
     let to = dir.0.join("out.root");
-    let merged = rhizoid_io::merge([&path, &path], &to);
+    let merged = rhizoid_io::merge([&path, &path], &to, rhizoid_io::MergeOptions::new());
     assert_eq!(merged.err().map(|e| e.kind()), Some(ErrorKind::Unsupported));
     assert!(!to.exists());
 }

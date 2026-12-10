@@ -17,7 +17,9 @@ use std::path::PathBuf;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rhizoid_io::columnar::Jagged;
-use rhizoid_io::{Compression, File, Root, Value, WriteOptions};
+use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{Compression, File, FileWriter, ReadOptions, Root, Value, WriteOptions};
 
 /// Entries in the generated files.
 const ENTRIES: u64 = 1_000_000;
@@ -68,22 +70,27 @@ fn files() -> [(&'static str, PathBuf); 3] {
         } else {
             Compression::zlib::<1>()
         };
-        WriteOptions::default()
-            .compression(compression)
-            .create(path)
-            .expect("open")
-            .scope(|f| {
-                if *name == "rntuple" {
-                    let mut w = f.rntuple::<Event>("events")?;
-                    (0..ENTRIES).try_for_each(|i| w.fill(event(i)))?;
-                    w.finish()
-                } else {
-                    let mut w = f.tree::<Event>("events")?;
-                    (0..ENTRIES).try_for_each(|i| w.fill(event(i)))?;
-                    w.finish()
-                }
-            })
-            .expect("write bench data");
+        let f = FileWriter::create(path, WriteOptions::default().compression(compression))
+            .expect("open");
+        if *name == "rntuple" {
+            let mut w = f
+                .rntuple::<Event>("events", RNTupleOptions::new())
+                .expect("write bench data");
+            (0..ENTRIES)
+                .try_for_each(|i| w.fill(event(i)))
+                .expect("write bench data");
+            w.finish()
+        } else {
+            let mut w = f
+                .tree::<Event>("events", TreeOptions::new())
+                .expect("write bench data");
+            (0..ENTRIES)
+                .try_for_each(|i| w.fill(event(i)))
+                .expect("write bench data");
+            w.finish()
+        }
+        .expect("write bench data");
+        f.finish().expect("write bench data");
     }
     files
 }
@@ -94,7 +101,7 @@ fn open(c: &mut Criterion) {
     for (name, path) in &files {
         g.bench_function(*name, |b| {
             b.iter(|| {
-                let f = File::open(path).expect("open");
+                let f = File::open(path, ReadOptions::new()).expect("open");
                 black_box(f.keys().count())
             });
         });
@@ -108,7 +115,7 @@ fn read(c: &mut Criterion) {
     g.throughput(Throughput::Elements(ENTRIES));
     g.sample_size(20);
     for (name, path) in &files {
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         if *name == "rntuple" {
             let nt = file.rntuple("events").expect("rntuple");
             g.bench_function(BenchmarkId::new("f32", name), |b| {
@@ -172,10 +179,9 @@ fn write(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("tree", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let f = options
-                    .to_sink(Box::new(Vec::new()), "bench.root")
+                let f = FileWriter::to_sink(Box::new(Vec::new()), "bench.root", options)
                     .expect("create");
-                let mut w = f.tree::<Event>("events").expect("tree");
+                let mut w = f.tree::<Event>("events", TreeOptions::new()).expect("tree");
                 w.extend(&rows).expect("fill");
                 w.finish().expect("finish");
                 f.finish().expect("close");
@@ -184,10 +190,11 @@ fn write(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("rntuple", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let f = options
-                    .to_sink(Box::new(Vec::new()), "bench.root")
+                let f = FileWriter::to_sink(Box::new(Vec::new()), "bench.root", options)
                     .expect("create");
-                let mut w = f.rntuple::<Event>("events").expect("rntuple");
+                let mut w = f
+                    .rntuple::<Event>("events", RNTupleOptions::new())
+                    .expect("rntuple");
                 w.extend(&rows).expect("fill");
                 w.finish().expect("finish");
                 f.finish().expect("close");

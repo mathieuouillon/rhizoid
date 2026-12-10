@@ -8,11 +8,14 @@ use std::path::Path;
 
 use rhizoid_io::columnar::{Column, Scalars};
 use rhizoid_io::tree::{Branch, Tree};
-use rhizoid_io::{File, Value};
+use rhizoid_io::{File, ReadOptions, Value};
 
 fn tree() -> Tree {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_twin_names.root");
-    File::open(path).expect("open").tree("t").expect("t")
+    File::open(path, ReadOptions::new())
+        .expect("open")
+        .tree("t")
+        .expect("t")
 }
 
 fn all<'a>(branches: &'a [Branch], out: &mut Vec<&'a Branch>) {

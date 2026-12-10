@@ -1410,6 +1410,9 @@ fn attribute_fields<A: Row>(set: &str) -> Result<Vec<(String, FieldType)>> {
 /// stays taken, and finishing the file fails with an error naming it.
 ///
 /// ```
+/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+/// use rhizoid_io::ntuple::RNTupleOptions;
+///
 /// #[derive(rhizoid_io::Root)]
 /// struct Event {
 ///     run: i32,          // std::int32_t
@@ -1420,14 +1423,14 @@ fn attribute_fields<A: Row>(set: &str) -> Result<Vec<(String, FieldType)>> {
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-nt-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("events.root");
-/// rhizoid_io::create(&path, |f| {
-///     let mut w = f.rntuple::<Event>("Events")?;
-///     for run in 0..3 {
-///         w.fill(&Event { run, xyz: [1.0, 2.0, 3.0], e: vec![0.5; run as usize], label: "ev".into() })?;
-///     }
-///     w.finish()
-/// })?;
-/// let ntuple = rhizoid_io::File::open(&path)?.rntuple("Events")?;
+/// let f = FileWriter::create(&path, WriteOptions::new())?;
+/// let mut w = f.rntuple::<Event>("Events", RNTupleOptions::new())?;
+/// for run in 0..3 {
+///     w.fill(&Event { run, xyz: [1.0, 2.0, 3.0], e: vec![0.5; run as usize], label: "ev".into() })?;
+/// }
+/// w.finish()?;
+/// f.finish()?;
+/// let ntuple = File::open(&path, ReadOptions::new())?.rntuple("Events")?;
 /// assert_eq!(ntuple.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
@@ -1520,6 +1523,9 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// ROOT 6.42 and later read.
     ///
     /// ```
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+    /// use rhizoid_io::ntuple::RNTupleOptions;
+    ///
     /// #[derive(rhizoid_io::Root)]
     /// struct Run {
     ///     run: i32,
@@ -1528,18 +1534,18 @@ impl<'a, R: Row> RNTupleWriter<'a, R> {
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-attrs-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("events.root");
-    /// rhizoid_io::create(&path, |f| {
-    ///     let options = rhizoid_io::ntuple::RNTupleOptions::new().column_names(["e"]);
-    ///     let mut w = f.rntuple_with::<(f32,)>("Events", options)?;
-    ///     w.attribute_set::<Run>("runs")?;
-    ///     for run in 1..=2 {
-    ///         let first = w.len();
-    ///         w.extend([(1.5,), (2.5,), (3.5,)])?;
-    ///         w.attribute("runs", first..w.len(), &Run { run, tag: format!("run {run}") })?;
-    ///     }
-    ///     w.finish()
-    /// })?;
-    /// let events = rhizoid_io::File::open(&path)?.rntuple("Events")?;
+    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let options = RNTupleOptions::new().column_names(["e"]);
+    /// let mut w = f.rntuple::<(f32,)>("Events", options)?;
+    /// w.attribute_set::<Run>("runs")?;
+    /// for run in 1..=2 {
+    ///     let first = w.len();
+    ///     w.extend([(1.5,), (2.5,), (3.5,)])?;
+    ///     w.attribute("runs", first..w.len(), &Run { run, tag: format!("run {run}") })?;
+    /// }
+    /// w.finish()?;
+    /// f.finish()?;
+    /// let events = File::open(&path, ReadOptions::new())?.rntuple("Events")?;
     /// let runs = events.attributes("runs")?;
     /// assert_eq!(runs.column::<u64>("_rangeStart")?.read(..)?, [0, 3]);
     /// assert_eq!(runs.column::<i32>("_userData.run")?.read(..)?, [1, 2]);
@@ -1781,12 +1787,12 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("pages.root");
         let n: u64 = 20_000;
-        let f = crate::FileWriter::create(&path).expect("create");
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("create");
         let options = RNTupleOptions::new()
             .page_bytes(1000)
             .column_names(["i", "b", "x"]);
         let mut w = f
-            .rntuple_with::<(i32, bool, f64)>("t", options)
+            .rntuple::<(i32, bool, f64)>("t", options)
             .expect("rntuple");
         for i in 0..n {
             w.fill((i32::try_from(i).unwrap_or(0), i % 3 == 0, 0.5))
@@ -1823,13 +1829,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-nt-keys-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("keys.root");
-        let f = crate::FileWriter::create(&path).expect("create");
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("create");
         let options = RNTupleOptions::new()
             .column_names(["x"])
             .compression(Compression::NONE)
             .page_bytes(120)
             .max_key_size(1024);
-        let mut w = f.rntuple_with::<(f64,)>("t", options).expect("rntuple");
+        let mut w = f.rntuple::<(f64,)>("t", options).expect("rntuple");
         for i in 0..360_u32 {
             w.fill((f64::from(i),)).expect("fill");
         }
@@ -1941,7 +1947,7 @@ mod tests {
     /// An `RNTuple`'s metadata, decoded.
     fn meta(path: &std::path::Path) -> Meta {
         let bytes = std::fs::read(path).expect("read");
-        let file = crate::File::open(path).expect("open");
+        let file = crate::File::open(path, crate::ReadOptions::new()).expect("open");
         let anchor = Anchor::decode(&file.root().read_raw("t").expect("anchor")).expect("decode");
         let blob = |seek: u64, nbytes: u64, len: u64| -> Vec<u8> {
             let (seek, nbytes) = (
@@ -2075,20 +2081,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-nt-meta-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("ours.root");
-        crate::create(&path, |f| {
-            let mut w = f.rntuple_with::<Every>(
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+        let mut w = f
+            .rntuple::<Every>(
                 "t",
                 RNTupleOptions::new().column_names([
                     "b", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "xyz",
                     "jag", "str",
                 ]),
-            )?;
-            for i in 0..20 {
-                w.fill(every(i))?;
-            }
-            w.finish()
-        })
-        .expect("write");
+            )
+            .expect("write");
+        for i in 0..20 {
+            w.fill(every(i)).expect("write");
+        }
+        w.finish().expect("write");
+        f.finish().expect("write");
         same_meta(&meta(&path), &meta(&data("root_ntuple.root")));
     }
 
@@ -2137,19 +2144,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-nt-std-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("ours.root");
-        crate::create(&path, |f| {
-            let mut w = f.rntuple_with::<Std>(
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+        let mut w = f
+            .rntuple::<Std>(
                 "t",
                 RNTupleOptions::new().column_names([
                     "count", "on", "flags", "wide", "words", "hit", "label", "sets", "hits",
                 ]),
-            )?;
-            for i in 0..20 {
-                w.fill(std_entry(i))?;
-            }
-            w.finish()
-        })
-        .expect("write");
+            )
+            .expect("write");
+        for i in 0..20 {
+            w.fill(std_entry(i)).expect("write");
+        }
+        w.finish().expect("write");
+        f.finish().expect("write");
         same_meta(&meta(&path), &meta(&data("root_ntuple_std.root")));
         std::fs::remove_dir_all(&dir).ok();
     }

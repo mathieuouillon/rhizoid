@@ -9,7 +9,10 @@ use rhizoid_io::columnar::{Column, Scalars};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{DynObject, ErrorKind, File, MergeOptions, Repeated, Root, Value, WriteOptions};
+use rhizoid_io::{
+    DynObject, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, Repeated, Root,
+    UpdateOptions, Value, WriteOptions,
+};
 
 #[path = "support/corpus.rs"]
 mod corpus;
@@ -113,18 +116,18 @@ fn files(dir: &Dir, sizes: &[usize]) -> (Vec<PathBuf>, Vec<Event>) {
     for (file, &size) in sizes.iter().enumerate() {
         let path = dir.path(&format!("in{file}.root"));
         let events: Vec<Event> = (0..size).map(|i| event(file, i)).collect();
-        rhizoid_io::create(&path, |f| {
-            let options = TreeOptions::new().cluster_entries(20 + file as u64);
-            let mut tree = f.tree_with::<Event>("t", options)?;
-            tree.extend(&events)?;
-            tree.finish()?;
-            let options = RNTupleOptions::new().cluster_bytes(2000);
-            let mut ntuple = f.rntuple_with::<Event>("d/nt", options)?;
-            ntuple.extend(&events)?;
-            ntuple.finish()?;
-            f.put("d/same", &Named::new("same", "in all"))
-        })
-        .expect("write");
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+        let options = TreeOptions::new().cluster_entries(20 + file as u64);
+        let mut tree = f.tree::<Event>("t", options).expect("write");
+        tree.extend(&events).expect("write");
+        tree.finish().expect("write");
+        let options = RNTupleOptions::new().cluster_bytes(2000);
+        let mut ntuple = f.rntuple::<Event>("d/nt", options).expect("write");
+        ntuple.extend(&events).expect("write");
+        ntuple.finish().expect("write");
+        f.put("d/same", &Named::new("same", "in all"))
+            .expect("write");
+        f.finish().expect("write");
         paths.push(path);
         all.extend(events);
     }
@@ -144,9 +147,9 @@ fn trees_and_rntuples_become_one() {
     let dir = Dir::new("one");
     let (paths, all) = files(&dir, &[50, 0, 33, 1]);
     let to = dir.path("out.root");
-    let len = rhizoid_io::merge(&paths, &to).expect("merged");
+    let len = rhizoid_io::merge(&paths, &to, MergeOptions::new()).expect("merged");
     assert_eq!(len, std::fs::metadata(&to).expect("out").len());
-    let file = File::open(&to).expect("open");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let tree = file.tree("t").expect("tree");
     assert_eq!(rows(tree.rows::<Event>()), all);
@@ -178,19 +181,20 @@ fn trees_and_rntuples_become_one() {
     }
     // Merged again, and extended.
     let twice = dir.path("twice.root");
-    rhizoid_io::merge([&to, &to], &twice).expect("merged");
-    rhizoid_io::update(&twice, |f| {
-        let extend = rhizoid_io::IfExists::Extend;
-        let mut tree = f.tree_with::<Event>("t", TreeOptions::new().if_exists(extend))?;
-        tree.fill(event(9, 1))?;
-        tree.finish()?;
-        let options = RNTupleOptions::new().if_exists(extend);
-        let mut ntuple = f.rntuple_with::<Event>("d/nt", options)?;
-        ntuple.fill(event(9, 1))?;
-        ntuple.finish()
-    })
-    .expect("extended");
-    let file = File::open(&twice).expect("open");
+    rhizoid_io::merge([&to, &to], &twice, MergeOptions::new()).expect("merged");
+    let f = FileWriter::update(&twice, UpdateOptions::new()).expect("extended");
+    let extend = rhizoid_io::IfExists::Extend;
+    let mut tree = f
+        .tree::<Event>("t", TreeOptions::new().if_exists(extend))
+        .expect("extended");
+    tree.fill(event(9, 1)).expect("extended");
+    tree.finish().expect("extended");
+    let options = RNTupleOptions::new().if_exists(extend);
+    let mut ntuple = f.rntuple::<Event>("d/nt", options).expect("extended");
+    ntuple.fill(event(9, 1)).expect("extended");
+    ntuple.finish().expect("extended");
+    f.finish().expect("extended");
+    let file = File::open(&twice, ReadOptions::new()).expect("open");
     let wanted = [all.clone(), all, vec![event(9, 1)]].concat();
     assert_eq!(rows(file.tree("t").expect("tree").rows::<Event>()), wanted);
     let ntuple = file.rntuple("d/nt").expect("rntuple");
@@ -208,16 +212,16 @@ fn what_others_wrote_is_merged() {
         if path.extension().is_none_or(|e| e != "root") {
             continue;
         }
-        let file = File::open(&path).expect("open");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         let to = dir.path("out.root");
         let first = MergeOptions::new().repeated(Repeated::First);
-        if let Err(e) = first.merge([&path, &path], &to) {
+        if let Err(e) = rhizoid_io::merge([&path, &path], &to, first) {
             assert_eq!(e.kind(), ErrorKind::Unsupported, "{}: {e}", path.display());
             refused.push(format!("{}: {e}", path.display()));
             continue;
         }
         merged += 1;
-        let out = File::open(&to).expect("open");
+        let out = File::open(&to, ReadOptions::new()).expect("open");
         assert!(out.check().expect("check").is_ok(), "{}", path.display());
         let twice = |read: Column, all: Column, name: &str| {
             let n = read.len();
@@ -289,23 +293,28 @@ fn what_is_repeated_is_as_asked() {
         let cells = vec![f64::from(i); 4];
         let h = Hist1::<f64>::new("h", "h", axis());
         let h = h.with_values_flow(cells).expect("cells");
-        rhizoid_io::create(&path, |f| f.put("h", &h)).expect("write");
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+        f.put("h", &h).expect("write");
+        f.finish().expect("write");
         paths.push(path);
     }
     let to = dir.path("out.root");
     assert_eq!(
-        kind(rhizoid_io::merge(&paths, &to)),
+        kind(rhizoid_io::merge(&paths, &to, MergeOptions::new())),
         ErrorKind::AlreadyExists
     );
     let cells = |name: &str| {
-        let h: Hist1<f64> = File::open(&to).expect("open").get(name).expect(name);
+        let h: Hist1<f64> = File::open(&to, ReadOptions::new())
+            .expect("open")
+            .get(name)
+            .expect(name);
         h.values()[0]
     };
     let options = MergeOptions::new().repeated(Repeated::First);
-    options.merge(&paths, &to).expect("merged");
+    rhizoid_io::merge(&paths, &to, options).expect("merged");
     assert_eq!(cells("h").to_bits(), 1.0_f64.to_bits());
     let options = MergeOptions::new().repeated(Repeated::Cycles);
-    options.merge(&paths, &to).expect("merged");
+    rhizoid_io::merge(&paths, &to, options).expect("merged");
     let all = ["h;1", "h;2", "h;3"].map(cells);
     assert!(
         all.iter()
@@ -322,23 +331,28 @@ fn what_does_not_go_together_is_refused() {
     let path = |name: &str| dir.path(name);
     let to = path("out.root");
     let tree = |name: &str, column: Column| {
-        rhizoid_io::create(path(name), |f| f.put_tree("t", [("x", column)])).expect("write");
+        let f = FileWriter::create(path(name), WriteOptions::new()).expect("write");
+        f.put_tree("t", [("x", column)]).expect("write");
+        f.finish().expect("write");
     };
     tree("floats.root", vec![0.5_f32].into());
     tree("doubles.root", vec![0.5_f64].into());
     tree("lists.root", vec![vec![0.5_f32]].into());
-    rhizoid_io::create(path("two.root"), |f| {
-        f.put_tree("t", [("x", vec![0.5_f32].into()), ("y", vec![1].into())])
-    })
-    .expect("write");
-    rhizoid_io::create(path("note.root"), |f| f.put("t", &Named::new("t", ""))).expect("write");
+    let f = FileWriter::create(path("two.root"), WriteOptions::new()).expect("write");
+    f.put_tree("t", [("x", vec![0.5_f32].into()), ("y", vec![1].into())])
+        .expect("write");
+    f.finish().expect("write");
+    let f = FileWriter::create(path("note.root"), WriteOptions::new()).expect("write");
+    f.put("t", &Named::new("t", "")).expect("write");
+    f.finish().expect("write");
     for (other, wanted) in [
         ("doubles.root", ErrorKind::InvalidInput),
         ("lists.root", ErrorKind::InvalidInput),
         ("two.root", ErrorKind::InvalidInput),
         ("note.root", ErrorKind::ClassMismatch),
     ] {
-        let merged = rhizoid_io::merge([path("floats.root"), path(other)], &to);
+        let merged =
+            rhizoid_io::merge([path("floats.root"), path(other)], &to, MergeOptions::new());
         let e = merged.expect_err(other);
         assert_eq!(e.kind(), wanted, "{e}");
         assert!(e.to_string().contains(other), "{e}");
@@ -347,19 +361,31 @@ fn what_does_not_go_together_is_refused() {
         ("a.root", Column::from(vec![1_i32])),
         ("b.root", vec![1.5_f64].into()),
     ] {
-        rhizoid_io::create(path(name), |f| f.put_rntuple("nt", [("x", column)])).expect("write");
+        let f = FileWriter::create(path(name), WriteOptions::new()).expect("write");
+        f.put_rntuple("nt", [("x", column)]).expect("write");
+        f.finish().expect("write");
     }
-    let merged = rhizoid_io::merge([path("a.root"), path("b.root")], &to);
+    let merged = rhizoid_io::merge([path("a.root"), path("b.root")], &to, MergeOptions::new());
     assert_eq!(kind(merged), ErrorKind::InvalidInput);
     // One class version, two descriptions.
-    rhizoid_io::create(path("one.root"), |f| f.put("one", &One::default())).expect("write");
-    rhizoid_io::create(path("other.root"), |f| f.put("other", &OtherOne::default()))
-        .expect("write");
-    let merged = rhizoid_io::merge([path("one.root"), path("other.root")], &to);
+    let f = FileWriter::create(path("one.root"), WriteOptions::new()).expect("write");
+    f.put("one", &One::default()).expect("write");
+    f.finish().expect("write");
+    let f = FileWriter::create(path("other.root"), WriteOptions::new()).expect("write");
+    f.put("other", &OtherOne::default()).expect("write");
+    f.finish().expect("write");
+    let merged = rhizoid_io::merge(
+        [path("one.root"), path("other.root")],
+        &to,
+        MergeOptions::new(),
+    );
     assert_eq!(kind(merged), ErrorKind::Unsupported);
     let none: [PathBuf; 0] = [];
-    assert_eq!(kind(rhizoid_io::merge(none, &to)), ErrorKind::InvalidInput);
-    let itself = rhizoid_io::merge([path("a.root")], path("a.root"));
+    assert_eq!(
+        kind(rhizoid_io::merge(none, &to, MergeOptions::new())),
+        ErrorKind::InvalidInput
+    );
+    let itself = rhizoid_io::merge([path("a.root")], path("a.root"), MergeOptions::new());
     assert_eq!(kind(itself), ErrorKind::InvalidInput);
 }
 
@@ -368,7 +394,9 @@ fn what_does_not_go_together_is_refused() {
 fn directories_in_themselves_are_refused() {
     let dir = Dir::new("loop");
     let (from, to) = (dir.path("in.root"), dir.path("out.root"));
-    rhizoid_io::create(&from, |f| f.mkdir("sub").map(drop)).expect("write");
+    let f = FileWriter::create(&from, WriteOptions::new()).expect("write");
+    f.mkdir("sub").map(drop).expect("write");
+    f.finish().expect("write");
     let mut bytes = std::fs::read(&from).expect("read");
     // Directory records: a version (5), two dates, the sizes of the keys and
     // of the name, and where the directory, its parent and its keys are.
@@ -385,7 +413,7 @@ fn directories_in_themselves_are_refused() {
         bytes.copy_within(root + field..root + field + len, sub + field);
     }
     std::fs::write(&from, &bytes).expect("write");
-    let merged = rhizoid_io::merge([&from], &to);
+    let merged = rhizoid_io::merge([&from], &to, MergeOptions::new());
     let e = merged.expect_err("a directory in itself");
     assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
 }
@@ -394,30 +422,29 @@ fn directories_in_themselves_are_refused() {
 fn objects_are_copied() {
     let dir = Dir::new("copy");
     let (paths, all) = files(&dir, &[40]);
-    let from = File::open(&paths[0]).expect("open");
+    let from = File::open(&paths[0], ReadOptions::new()).expect("open");
     let to = dir.path("out.root");
     let zstd = WriteOptions::new().compression(rhizoid_io::Compression::NONE);
-    zstd.create(&to)
-        .expect("create")
-        .scope(|f| {
-            f.put("kept", &Named::new("kept", ""))?;
-            f.copy_from(&from, "t")?;
-            f.mkdir("sub")?.copy_from(&from, "d/nt;1")?;
-            f.copy_from(&from, "d")?;
-            for (path, wanted) in [
-                ("t", ErrorKind::AlreadyExists),
-                ("d", ErrorKind::AlreadyExists),
-                ("none", ErrorKind::NotFound),
-                ("d/nt;7", ErrorKind::NotFound),
-                ("none/t", ErrorKind::NotFound),
-            ] {
-                assert_eq!(kind(f.copy_from(&from, path)), wanted, "{path}");
-            }
-            Ok::<_, rhizoid_io::Error>(())
-        })
+    let f = FileWriter::create(&to, zstd).expect("create");
+    f.put("kept", &Named::new("kept", "")).expect("copied");
+    f.copy_from(&from, "t").expect("copied");
+    f.mkdir("sub")
+        .expect("copied")
+        .copy_from(&from, "d/nt;1")
         .expect("copied");
+    f.copy_from(&from, "d").expect("copied");
+    for (path, wanted) in [
+        ("t", ErrorKind::AlreadyExists),
+        ("d", ErrorKind::AlreadyExists),
+        ("none", ErrorKind::NotFound),
+        ("d/nt;7", ErrorKind::NotFound),
+        ("none/t", ErrorKind::NotFound),
+    ] {
+        assert_eq!(kind(f.copy_from(&from, path)), wanted, "{path}");
+    }
+    f.finish().expect("copied");
     let check = |copied: &[&str]| {
-        let file = File::open(&to).expect("open");
+        let file = File::open(&to, ReadOptions::new()).expect("open");
         assert!(file.check().expect("check").is_ok());
         assert_eq!(rows(file.tree("t").expect("tree").rows::<Event>()), all);
         for path in copied {
@@ -431,7 +458,12 @@ fn objects_are_copied() {
     };
     check(&["sub/nt", "d/nt"]);
     // Into a file that is there.
-    rhizoid_io::update(&to, |f| f.mkdir("later")?.copy_from(&from, "d/nt")).expect("update");
+    let f = FileWriter::update(&to, UpdateOptions::new()).expect("update");
+    f.mkdir("later")
+        .expect("update")
+        .copy_from(&from, "d/nt")
+        .expect("update");
+    f.finish().expect("update");
     check(&["sub/nt", "d/nt", "later/nt"]);
     let body = "auto t = f.Get<TTree>(\"t\"); for (int i = 0; i < t->GetEntries(); ++i) t->GetEntry(i); \
          printf(\"%lld;\", t->GetEntries());";
@@ -444,14 +476,12 @@ fn objects_are_copied() {
 fn a_copy_is_the_first_cycle() {
     let dir = Dir::new("cycle");
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_cycles.root");
-    let from = File::open(from).expect("open");
+    let from = File::open(from, ReadOptions::new()).expect("open");
     let to = dir.path("out.root");
-    WriteOptions::new()
-        .create(&to)
-        .expect("create")
-        .scope(|f| f.copy_from(&from, "t;2"))
-        .expect("copy");
-    let file = File::open(&to).expect("open");
+    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    f.copy_from(&from, "t;2").expect("copy");
+    f.finish().expect("copy");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     let keys: Vec<(String, u16)> = file
         .keys()
         .map(|k| (k.name().to_owned(), k.cycle()))
@@ -620,10 +650,10 @@ fn what_hadd_merges_is_merged() {
         };
         let from = data.join(name);
         let to = dir.path(name);
-        rhizoid_io::merge([&from, &from], &to).expect(name);
+        rhizoid_io::merge([&from, &from], &to, MergeOptions::new()).expect(name);
         let (alone, merged) = (
-            File::open(&from).expect("open"),
-            File::open(&to).expect("open"),
+            File::open(&from, ReadOptions::new()).expect("open"),
+            File::open(&to, ReadOptions::new()).expect("open"),
         );
         assert!(merged.check().expect("check").is_ok(), "{name}");
         for key in alone.keys() {
@@ -651,8 +681,8 @@ fn what_hadd_merges_is_merged() {
         // With a file whose baskets are all ordinary ones, in either order.
         for (order, out) in [([&from, &to], "ft"), ([&to, &from], "tf")] {
             let thrice = dir.path(&format!("{out}_{name}"));
-            rhizoid_io::merge(order, &thrice).expect(name);
-            let file = File::open(&thrice).expect("open");
+            rhizoid_io::merge(order, &thrice, MergeOptions::new()).expect(name);
+            let file = File::open(&thrice, ReadOptions::new()).expect("open");
             assert!(file.check().expect("check").is_ok(), "{name}");
             for key in alone.keys() {
                 if let Ok(tree) = alone.tree(key.name()) {
@@ -695,24 +725,23 @@ fn rntuples_of_other_keys_merge() {
         .collect();
     let write = |name: &str, max_key: u64| {
         let path = dir.path(name);
-        rhizoid_io::create(&path, |f| {
-            let options = RNTupleOptions::new()
-                .column_names(["n", "x"])
-                .compression(rhizoid_io::Compression::NONE)
-                .page_bytes(4096)
-                .max_key_size(max_key);
-            let mut w = f.rntuple_with::<(i32, Vec<f32>)>("nt", options)?;
-            w.extend(&rows)?;
-            w.finish()
-        })
-        .expect("write");
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+        let options = RNTupleOptions::new()
+            .column_names(["n", "x"])
+            .compression(rhizoid_io::Compression::NONE)
+            .page_bytes(4096)
+            .max_key_size(max_key);
+        let mut w = f.rntuple::<(i32, Vec<f32>)>("nt", options).expect("write");
+        w.extend(&rows).expect("write");
+        w.finish().expect("write");
+        f.finish().expect("write");
         path
     };
     let (small, large) = (write("small.root", 1024), write("large.root", 1 << 30));
     for (order, name) in [([&small, &large], "sl.root"), ([&large, &small], "ls.root")] {
         let to = dir.path(name);
-        rhizoid_io::merge(order, &to).expect("merged");
-        let file = File::open(&to).expect("open");
+        rhizoid_io::merge(order, &to, MergeOptions::new()).expect("merged");
+        let file = File::open(&to, ReadOptions::new()).expect("open");
         assert!(file.check().expect("check").is_ok(), "{name}");
         let read: Vec<(i32, Vec<f32>)> = file
             .rntuple("nt")
@@ -727,9 +756,9 @@ fn rntuples_of_other_keys_merge() {
     }
     // A compacted file keeps its own size of keys.
     let compacted = dir.path("compacted.root");
-    rhizoid_io::compact(&small, &compacted).expect("compacted");
+    rhizoid_io::compact(&small, &compacted, rhizoid_io::CompactOptions::new()).expect("compacted");
     assert_eq!(
-        max_key_size(&File::open(&compacted).expect("open")),
+        max_key_size(&File::open(&compacted, ReadOptions::new()).expect("open")),
         Some(1024)
     );
     root_reads_times(&dir, (&small, &compacted), 1, &[]);
@@ -757,11 +786,11 @@ fn trees_of_g4tools_merge() {
             continue;
         };
         let (merged_to, compacted_to) = (dir.path(name), dir.path(&format!("c_{name}")));
-        rhizoid_io::merge([&from, &from], &merged_to).expect(name);
-        rhizoid_io::compact(&from, &compacted_to).expect(name);
-        let alone = File::open(&from).expect("open");
+        rhizoid_io::merge([&from, &from], &merged_to, MergeOptions::new()).expect(name);
+        rhizoid_io::compact(&from, &compacted_to, rhizoid_io::CompactOptions::new()).expect(name);
+        let alone = File::open(&from, ReadOptions::new()).expect("open");
         for (to, times) in [(&merged_to, 2_usize), (&compacted_to, 1)] {
-            let out = File::open(to).expect("open");
+            let out = File::open(to, ReadOptions::new()).expect("open");
             assert!(out.check().expect("check").is_ok(), "{name}");
             for key in alone.keys().filter(|k| k.class_name() == "TTree") {
                 let (tree, all) = (
@@ -894,8 +923,8 @@ fn trees_with_tables_of_references_merge() {
     // Of two processes: each file's is written, numbered after those of
     // the files before.
     let to = dir.path("refs.root");
-    rhizoid_io::merge([&one, &other], &to).expect("merge");
-    let file = File::open(&to).expect("open");
+    rhizoid_io::merge([&one, &other], &to, MergeOptions::new()).expect("merge");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(file.tree("t").expect("tree").len(), 6);
     let keys: Vec<String> = file
@@ -903,7 +932,7 @@ fn trees_with_tables_of_references_merge() {
         .map(|k| format!("{} {} {}", k.class_name(), k.name(), k.title()))
         .collect();
     let title = |path: &Path| {
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         let key = file
             .keys()
             .find(|k| k.name() == "ProcessID0")
@@ -929,8 +958,8 @@ fn trees_with_tables_of_references_merge() {
     // Of a file whose baskets are in another, and whose table's basket is
     // in the tree's object, twice.
     let to = dir.path("twice.root");
-    rhizoid_io::merge([&elsewhere, &elsewhere], &to).expect("merge");
-    let file = File::open(&to).expect("open");
+    rhizoid_io::merge([&elsewhere, &elsewhere], &to, MergeOptions::new()).expect("merge");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let tree = file.tree("t").expect("tree");
     let es = tree.column::<i32>("e").expect("e").read(..).expect("e");
@@ -954,8 +983,8 @@ fn trees_with_tables_of_references_merge() {
     // Compacted, the tree holds the baskets it kept in another file, and
     // ROOT follows its references.
     let to = dir.path("compacted.root");
-    rhizoid_io::compact(&elsewhere, &to).expect("compact");
-    let file = File::open(&to).expect("open");
+    rhizoid_io::compact(&elsewhere, &to, rhizoid_io::CompactOptions::new()).expect("compact");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     // It reads with no other file allowed, its process kept.
     let es = file
@@ -984,26 +1013,30 @@ fn trees_without_tables_follow_those_with() {
     // Without a table after: those references, as in their file, name no
     // branch.
     let to = dir.path("then_none.root");
-    rhizoid_io::merge([&one, &none], &to).expect("merge");
+    rhizoid_io::merge([&one, &none], &to, MergeOptions::new()).expect("merge");
     let mut want = named(1, 3);
     want.extend(["-"; 3].map(str::to_owned));
     if let Some(found) = root_follows(&dir, &to) {
         assert_eq!(found, want);
     }
-    let file = File::open(&to).expect("open");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(file.tree("t").expect("tree").len(), 6);
     // More without one: the table, short, takes no entries from them.
     let to = dir.path("then_nones.root");
-    rhizoid_io::merge([&one, &none, &none], &to).expect("merge");
+    rhizoid_io::merge([&one, &none, &none], &to, MergeOptions::new()).expect("merge");
     want.extend(["-"; 3].map(str::to_owned));
     if let Some(found) = root_follows(&dir, &to) {
         assert_eq!(found, want);
     }
     // One with a table after: ROOT would look its references up in the
     // table's basket of the files before.
-    let e =
-        rhizoid_io::merge([&one, &none, &other], dir.path("then_one.root")).expect_err("refused");
+    let e = rhizoid_io::merge(
+        [&one, &none, &other],
+        dir.path("then_one.root"),
+        MergeOptions::new(),
+    )
+    .expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
@@ -1016,7 +1049,12 @@ fn trees_without_tables_follow_those_with() {
             other.display()
         )
     );
-    let e = rhizoid_io::merge([&none, &one], dir.path("none_first.root")).expect_err("refused");
+    let e = rhizoid_io::merge(
+        [&none, &one],
+        dir.path("none_first.root"),
+        MergeOptions::new(),
+    )
+    .expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
@@ -1065,8 +1103,8 @@ fn branches_with_fewer_entries_merge_last() {
 
     // Compacted: the baskets it keeps in another file are copied in.
     let to = dir.path("compacted.root");
-    rhizoid_io::compact(&short, &to).expect("compact");
-    let file = File::open(&to).expect("open");
+    rhizoid_io::compact(&short, &to, rhizoid_io::CompactOptions::new()).expect("compact");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let tree = file.tree("t").expect("tree");
     assert_eq!(tree.len(), 400);
@@ -1079,8 +1117,8 @@ fn branches_with_fewer_entries_merge_last() {
 
     // Last: merged.
     let to = dir.path("last.root");
-    rhizoid_io::merge([&full, &short], &to).expect("merge");
-    let file = File::open(&to).expect("open");
+    rhizoid_io::merge([&full, &short], &to, MergeOptions::new()).expect("merge");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let tree = file.tree("t").expect("tree");
     assert_eq!(tree.len(), 403);
@@ -1100,8 +1138,12 @@ fn branches_with_fewer_entries_merge_last() {
 
     // Before another: refused.
     for (second, name) in [(&full, "full"), (&short, "short")] {
-        let e = rhizoid_io::merge([&short, second], dir.path(&format!("{name}.root")))
-            .expect_err("refused");
+        let e = rhizoid_io::merge(
+            [&short, second],
+            dir.path(&format!("{name}.root")),
+            MergeOptions::new(),
+        )
+        .expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),
@@ -1193,10 +1235,10 @@ fn rntuples_with_extended_schemas_merge() {
         ([&late, &late], [6, 6]),
     ] {
         let to = dir.path("merged.root");
-        rhizoid_io::merge(files, &to).expect("merge");
+        rhizoid_io::merge(files, &to, MergeOptions::new()).expect("merge");
         let mut want = extended(starts[0]);
         want.extend(extended(starts[1]));
-        let file = File::open(&to).expect("open");
+        let file = File::open(&to, ReadOptions::new()).expect("open");
         assert!(file.check().expect("check").is_ok());
         let nt = file.rntuple("nt").expect("rntuple");
         assert_eq!(nt.len(), 16);
@@ -1214,7 +1256,7 @@ fn rntuples_with_extended_schemas_merge() {
         for field in ["x", "late", "late_v", "late_a"] {
             let all = nt.read(field, ..).expect(field);
             for (k, from) in files.iter().enumerate() {
-                let alone = File::open(from)
+                let alone = File::open(from, ReadOptions::new())
                     .expect("open")
                     .rntuple("nt")
                     .expect("rntuple");
@@ -1236,7 +1278,8 @@ fn rntuples_with_extended_schemas_merge() {
     // entry before them, are not those added after.
     let first = data("root_ntuple_extended_first.root");
     for files in [[&first, &late], [&late, &first]] {
-        let e = rhizoid_io::merge(files, dir.path("refused.root")).expect_err("schemas");
+        let e = rhizoid_io::merge(files, dir.path("refused.root"), MergeOptions::new())
+            .expect_err("schemas");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         assert_eq!(
             e.to_string(),

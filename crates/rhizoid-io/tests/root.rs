@@ -17,7 +17,7 @@ use rhizoid_io::objects::{
     Axis, Cell, ErrorMode, Function1, Graph, GraphAsymErrors, GraphErrors, Hist1, Hist2, Hist3,
     HistStats, Named, Profile1, Profile2, Profile3, StringObject,
 };
-use rhizoid_io::{File, FileWriter};
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -457,7 +457,7 @@ impl Drop for TempDir {
 #[test]
 fn we_read_root_written_objects() {
     let theirs = parse(&std::fs::read_to_string(data("root_hists.txt")).expect("dump"));
-    let file = File::open(data("root_hists.root")).expect("open");
+    let file = File::open(data("root_hists.root"), ReadOptions::new()).expect("open");
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     compare("root_hists.root", &exact(theirs), &exact(our_dump(&file)));
 }
@@ -474,7 +474,7 @@ fn we_read_what_this_root_writes() {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     compare("made by ROOT", &root_dump(&root, &path), &our_dump(&file));
 }
 
@@ -685,9 +685,11 @@ fn root_reads_our_objects() {
     let dir = TempDir::new("ours");
     let path = dir.0.join("ours.root");
     let longs = has_long_histograms(&root);
-    rhizoid_io::create(&path, |f| write_every_class(f, longs)).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    write_every_class(&f, longs).expect("write");
+    f.finish().expect("write");
     let theirs = root_dump(&root, &path);
-    let ours = our_dump(&File::open(&path).expect("open"));
+    let ours = our_dump(&File::open(&path, ReadOptions::new()).expect("open"));
     compare("written by rhizoid", &theirs, &ours);
     assert_eq!(
         theirs.keys().filter(|(_, f)| f == "class").count(),
@@ -701,8 +703,10 @@ fn root_reads_our_objects() {
 fn our_objects_read_back() {
     let dir = TempDir::new("back");
     let path = dir.0.join("back.root");
-    rhizoid_io::create(&path, |f| write_every_class(f, true)).expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    write_every_class(&f, true).expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let dump = our_dump(&file);
     assert_eq!(dump.keys().filter(|(_, f)| f == "class").count(), 27);
     assert!(file.check().expect("check").is_ok());
@@ -714,7 +718,7 @@ fn our_objects_read_back() {
 #[test]
 fn root_reads_root_objects_we_rewrite() {
     let Some(root) = root() else { return };
-    let original = File::open(data("root_hists.root")).expect("open");
+    let original = File::open(data("root_hists.root"), ReadOptions::new()).expect("open");
     let dir = TempDir::new("rewrite");
     let path = dir.0.join("rewritten.root");
     let longs = has_long_histograms(&root);
@@ -724,51 +728,50 @@ fn root_reads_root_objects_we_rewrite() {
         .filter(|k| !longs && LONG_HISTOGRAMS.contains(&k.class_name()))
         .map(|k| k.name().to_owned())
         .collect();
-    rhizoid_io::create(&path, |f| {
-        for k in original.keys() {
-            let name = k.name().to_owned();
-            if skipped.contains(&name) {
-                continue;
-            }
-            macro_rules! copy {
-                ($t:ty) => {
-                    f.put(&name, &original.get::<$t>(&name)?)?
-                };
-            }
-            match k.class_name() {
-                "TH1C" => copy!(Hist1<i8>),
-                "TH1S" => copy!(Hist1<i16>),
-                "TH1I" => copy!(Hist1<i32>),
-                "TH1L" => copy!(Hist1<i64>),
-                "TH1F" => copy!(Hist1<f32>),
-                "TH1D" => copy!(Hist1<f64>),
-                "TH2C" => copy!(Hist2<i8>),
-                "TH2S" => copy!(Hist2<i16>),
-                "TH2I" => copy!(Hist2<i32>),
-                "TH2L" => copy!(Hist2<i64>),
-                "TH2F" => copy!(Hist2<f32>),
-                "TH2D" => copy!(Hist2<f64>),
-                "TH3C" => copy!(Hist3<i8>),
-                "TH3S" => copy!(Hist3<i16>),
-                "TH3I" => copy!(Hist3<i32>),
-                "TH3L" => copy!(Hist3<i64>),
-                "TH3F" => copy!(Hist3<f32>),
-                "TH3D" => copy!(Hist3<f64>),
-                "TProfile" => copy!(Profile1),
-                "TProfile2D" => copy!(Profile2),
-                "TProfile3D" => copy!(Profile3),
-                "TGraph" => copy!(Graph),
-                "TGraphErrors" => copy!(GraphErrors),
-                "TGraphAsymmErrors" => copy!(GraphAsymErrors),
-                "TF1" => copy!(Function1),
-                "TNamed" => copy!(Named),
-                "TObjString" => copy!(StringObject),
-                other => unreachable!("no model for {other}"),
-            }
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("rewrite");
+    for k in original.keys() {
+        let name = k.name().to_owned();
+        if skipped.contains(&name) {
+            continue;
         }
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("rewrite");
+        macro_rules! copy {
+            ($t:ty) => {
+                f.put(&name, &original.get::<$t>(&name).expect("rewrite"))
+                    .expect("rewrite")
+            };
+        }
+        match k.class_name() {
+            "TH1C" => copy!(Hist1<i8>),
+            "TH1S" => copy!(Hist1<i16>),
+            "TH1I" => copy!(Hist1<i32>),
+            "TH1L" => copy!(Hist1<i64>),
+            "TH1F" => copy!(Hist1<f32>),
+            "TH1D" => copy!(Hist1<f64>),
+            "TH2C" => copy!(Hist2<i8>),
+            "TH2S" => copy!(Hist2<i16>),
+            "TH2I" => copy!(Hist2<i32>),
+            "TH2L" => copy!(Hist2<i64>),
+            "TH2F" => copy!(Hist2<f32>),
+            "TH2D" => copy!(Hist2<f64>),
+            "TH3C" => copy!(Hist3<i8>),
+            "TH3S" => copy!(Hist3<i16>),
+            "TH3I" => copy!(Hist3<i32>),
+            "TH3L" => copy!(Hist3<i64>),
+            "TH3F" => copy!(Hist3<f32>),
+            "TH3D" => copy!(Hist3<f64>),
+            "TProfile" => copy!(Profile1),
+            "TProfile2D" => copy!(Profile2),
+            "TProfile3D" => copy!(Profile3),
+            "TGraph" => copy!(Graph),
+            "TGraphErrors" => copy!(GraphErrors),
+            "TGraphAsymmErrors" => copy!(GraphAsymErrors),
+            "TF1" => copy!(Function1),
+            "TNamed" => copy!(Named),
+            "TObjString" => copy!(StringObject),
+            other => unreachable!("no model for {other}"),
+        }
+    }
+    f.finish().expect("rewrite");
     let before = parse(&std::fs::read_to_string(data("root_hists.txt")).expect("dump"));
     let after = root_dump(&root, &path);
     let mut differ = Vec::new();
@@ -863,7 +866,7 @@ fn built_functions() -> Vec<(Function1, Expected)> {
         0.5 * x * x + 3.0 * (-0.5 * ((x - 0.25) / 1.0_f64).powi(2)).exp()
     }));
     // ROOT's own, read and changed: its new values in ROOT's TFormula.
-    let mut read: Function1 = File::open(data("root_hists.root"))
+    let mut read: Function1 = File::open(data("root_hists.root"), ReadOptions::new())
         .expect("open")
         .get("line")
         .expect("line");
@@ -931,13 +934,11 @@ fn root_evaluates_functions_we_build() {
     let dir = TempDir::new("functions");
     let path = dir.0.join("functions.root");
     let cases = built_functions();
-    rhizoid_io::create(&path, |f| {
-        for (func, _) in &cases {
-            f.put(func.name(), func)?;
-        }
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    for (func, _) in &cases {
+        f.put(func.name(), func).expect("write");
+    }
+    f.finish().expect("write");
 
     let theirs = root_functions(&root, &path, &[]);
     let get = |name: &str, field: &str| -> &str {
@@ -1011,7 +1012,7 @@ fn root_reads_functions_of_every_kind_as_its_own() {
     let Some(root) = root() else { return };
     let fft = has_fft(&root);
     let fixture = data("root_function_kinds.root");
-    let file = File::open(&fixture).expect("open");
+    let file = File::open(&fixture, ReadOptions::new()).expect("open");
     let mut ours = Vec::new();
     let mut convolutions = Vec::new();
     for key in file.keys() {
@@ -1043,13 +1044,11 @@ fn root_reads_functions_of_every_kind_as_its_own() {
     }
     let dir = TempDir::new("function-kinds");
     let path = dir.0.join("kinds.root");
-    rhizoid_io::create(&path, |f| {
-        for func in &ours {
-            f.put(func.name(), func)?;
-        }
-        Ok::<(), rhizoid_io::Error>(())
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    for func in &ours {
+        f.put(func.name(), func).expect("write");
+    }
+    f.finish().expect("write");
     // Not the line naming the file, nor the convolutions ROOT cannot
     // evaluate, of which it complains.
     let facts = |file: &Path, allowed: &[&str]| {

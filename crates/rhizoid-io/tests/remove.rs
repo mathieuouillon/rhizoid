@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::Named;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, Root};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -41,31 +42,38 @@ impl Drop for Dir {
 
 /// A file of objects, trees and `RNTuple`s, at the top and in directories.
 fn sample(path: &Path) {
-    rhizoid_io::create(path, |f| {
-        f.put("a", &Named::new("a", "first"))?;
-        f.put("b", &Named::new("b", "one"))?;
-        f.put("b", &Named::new("b", "two"))?;
-        let small = TreeOptions::new().cluster_entries(50).basket_bytes(256);
-        let mut t = f.tree_with::<Event>("gone", small.clone())?;
-        t.extend(events(1000))?;
-        t.finish()?;
-        let mut t = f.tree_with::<Event>("kept", small.clone())?;
-        t.extend(events(300))?;
-        t.finish()?;
-        for name in ["nt_gone", "nt_kept"] {
-            let mut nt = f.rntuple::<Event>(name)?;
-            nt.extend(events(200))?;
-            nt.finish()?;
-        }
-        let deep = f.mkdir("dir/deep")?;
-        deep.put("n", &Named::new("n", "deep"))?;
-        let mut t = deep.tree_with::<Event>("t", small)?;
-        t.extend(events(400))?;
-        t.finish()?;
-        f.mkdir("dir")?.put("m", &Named::new("m", "in dir"))?;
-        f.mkdir("other")?.put("o", &Named::new("o", "stays"))
-    })
-    .expect("write");
+    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    f.put("a", &Named::new("a", "first")).expect("write");
+    f.put("b", &Named::new("b", "one")).expect("write");
+    f.put("b", &Named::new("b", "two")).expect("write");
+    let small = TreeOptions::new().cluster_entries(50).basket_bytes(256);
+    let mut t = f.tree::<Event>("gone", small.clone()).expect("write");
+    t.extend(events(1000)).expect("write");
+    t.finish().expect("write");
+    let mut t = f.tree::<Event>("kept", small.clone()).expect("write");
+    t.extend(events(300)).expect("write");
+    t.finish().expect("write");
+    for name in ["nt_gone", "nt_kept"] {
+        let mut nt = f
+            .rntuple::<Event>(name, RNTupleOptions::new())
+            .expect("write");
+        nt.extend(events(200)).expect("write");
+        nt.finish().expect("write");
+    }
+    let deep = f.mkdir("dir/deep").expect("write");
+    deep.put("n", &Named::new("n", "deep")).expect("write");
+    let mut t = deep.tree::<Event>("t", small).expect("write");
+    t.extend(events(400)).expect("write");
+    t.finish().expect("write");
+    f.mkdir("dir")
+        .expect("write")
+        .put("m", &Named::new("m", "in dir"))
+        .expect("write");
+    f.mkdir("other")
+        .expect("write")
+        .put("o", &Named::new("o", "stays"))
+        .expect("write");
+    f.finish().expect("write");
 }
 
 /// What stays reads as written.
@@ -94,20 +102,22 @@ fn what_is_removed_is_gone_and_its_space_is_free() {
     let dir = Dir::new("gone");
     let path = dir.0.join("f.root");
     sample(&path);
-    let before = File::open(&path).expect("open").check().expect("check");
+    let before = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .check()
+        .expect("check");
     assert!(before.is_ok() && before.gaps == 0, "{before:?}");
     let size = std::fs::metadata(&path).expect("stat").len();
 
-    rhizoid_io::update(&path, |f| {
-        f.remove("a")?;
-        f.remove("b;1")?;
-        f.remove("gone")?;
-        f.remove("nt_gone")?;
-        f.remove("dir")
-    })
-    .expect("update");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("a").expect("update");
+    f.remove("b;1").expect("update");
+    f.remove("gone").expect("update");
+    f.remove("nt_gone").expect("update");
+    f.remove("dir").expect("update");
+    f.finish().expect("update");
 
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.diagnostics().len(), 0, "{:?}", file.diagnostics());
     for path in ["a", "b;1", "gone", "nt_gone", "dir", "dir/m", "dir/deep/t"] {
         assert!(!file.contains(path), "{path}");
@@ -123,18 +133,17 @@ fn what_is_removed_is_gone_and_its_space_is_free() {
 
     // Later updates write into that space, and what stayed still reads.
     for round in 0..3 {
-        rhizoid_io::update(&path, |f| {
-            for i in 0..20 {
-                f.put(
-                    &format!("new{round}_{i}"),
-                    &Named::new("new", "in the gaps"),
-                )?;
-            }
-            Ok::<(), rhizoid_io::Error>(())
-        })
-        .expect("update");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        for i in 0..20 {
+            f.put(
+                &format!("new{round}_{i}"),
+                &Named::new("new", "in the gaps"),
+            )
+            .expect("update");
+        }
+        f.finish().expect("update");
     }
-    let file = File::open(&path).expect("open");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     kept_is_intact(&file);
     assert_eq!(
         file.get::<Named>("new2_19").expect("new").title(),
@@ -154,9 +163,10 @@ fn removals_are_refused_or_undone() {
     let original = std::fs::read(&path).expect("read");
 
     let kind = |name: &'static str| {
-        rhizoid_io::update(&path, move |f| f.remove(name))
-            .expect_err(name)
-            .kind()
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+        let e = f.remove(name).expect_err(name);
+        f.abort().expect("abort");
+        e.kind()
     };
     assert_eq!(kind("nope"), ErrorKind::NotFound);
     assert_eq!(kind("b;7"), ErrorKind::NotFound);
@@ -164,35 +174,36 @@ fn removals_are_refused_or_undone() {
     assert_eq!(kind("dir/nope"), ErrorKind::NotFound);
     assert_eq!(kind("dri/m"), ErrorKind::NotFound);
     // A directory this update has written to.
-    let e = rhizoid_io::update(&path, |f| {
-        f.mkdir("dir/deep")?.put("late", &Named::new("late", "t"))?;
-        f.remove("dir")
-    })
-    .expect_err("written to");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    f.mkdir("dir/deep")
+        .expect("write")
+        .put("late", &Named::new("late", "t"))
+        .expect("write");
+    let e = f.remove("dir").expect_err("written to");
+    f.abort().expect("abort");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
 
-    // An update that fails removes nothing.
-    rhizoid_io::update(&path, |f| {
-        f.remove("gone")?;
-        Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
-    })
-    .expect_err("body");
+    // An update aborted removes nothing.
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    f.remove("gone").expect("remove");
+    f.abort().expect("abort");
     assert_eq!(std::fs::read(&path).expect("read"), original);
 
     // In a directory, and in a file being created.
-    rhizoid_io::update(&path, |f| f.remove("dir/m")).expect("update");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("dir/m").expect("update");
+    f.finish().expect("update");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(!file.contains("dir/m") && file.contains("dir/deep/n"));
     assert!(file.check().expect("check").is_ok());
 
     let fresh = dir.0.join("fresh.root");
-    rhizoid_io::create(&fresh, |f| {
-        f.put("x", &Named::new("x", "t"))?;
-        f.put("y", &Named::new("y", "t"))?;
-        f.remove("x")
-    })
-    .expect("create");
-    let file = File::open(&fresh).expect("open");
+    let f = FileWriter::create(&fresh, WriteOptions::new()).expect("create");
+    f.put("x", &Named::new("x", "t")).expect("create");
+    f.put("y", &Named::new("y", "t")).expect("create");
+    f.remove("x").expect("create");
+    f.finish().expect("create");
+    let file = File::open(&fresh, ReadOptions::new()).expect("open");
     assert!(!file.contains("x") && file.contains("y"));
     assert!(file.check().expect("check").is_ok());
 }

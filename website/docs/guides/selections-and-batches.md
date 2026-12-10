@@ -23,8 +23,9 @@ Every read takes a selection. Ranges convert to one:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::read::EntrySelection;
+use rhizoid_io::{File, ReadOptions};
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let x = tree.column::<f32>("f32")?;
 
 assert_eq!(x.read(0..10)?.len(), 10);
@@ -72,8 +73,9 @@ entries that pass. Baskets without any such entry are never fetched:
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::read::EntrySelection;
+use rhizoid_io::{File, ReadOptions};
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 
 let f = tree.column::<f32>("f32")?.read(..)?;
 let passing: Vec<u64> = (0_u64..).zip(&f).filter(|(_, v)| **v > 240.0).map(|(i, _)| i).collect();
@@ -97,8 +99,9 @@ one cluster by default, so each basket is fetched and decompressed once:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::{File, ReadOptions};
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let mut entries = 0;
 for batch in tree.reader().projection(["f32", "jet_pt"]).build()? {
     let batch = batch?;
@@ -135,8 +138,9 @@ builder method that receives them, before anything is read.
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::read::{BatchSize, EntrySelection};
+use rhizoid_io::{File, ReadOptions};
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let sizes: Vec<usize> = tree
     .reader()
     .projection(["f32"])
@@ -179,8 +183,9 @@ With the `rayon` feature, batches are independent pieces of work:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rayon::iter::ParallelIterator;
+use rhizoid_io::{File, ReadOptions};
 
-let tree = rhizoid_io::File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let sum: f64 = tree
     .reader()
     .projection(["f32"])

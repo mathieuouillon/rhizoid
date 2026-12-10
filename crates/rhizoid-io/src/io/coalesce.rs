@@ -107,13 +107,9 @@ pub struct Coalesce<S> {
 }
 
 impl<S> Coalesce<S> {
-    /// Wraps `inner` with the default bounds.
-    pub fn new(inner: S) -> Self {
-        Self::with_options(inner, CoalesceOptions::default())
-    }
-
-    /// Wraps `inner` with the given bounds.
-    pub fn with_options(inner: S, options: CoalesceOptions) -> Self {
+    /// Wraps `inner` with the bounds of `options`
+    /// ([`CoalesceOptions::default`] for the default ones).
+    pub fn new(inner: S, options: CoalesceOptions) -> Self {
         Self { inner, options }
     }
 
@@ -266,7 +262,7 @@ mod tests {
             let o = CoalesceOptions::default().max_over_read(ratio);
             assert_eq!(plan(&[0..10, 100..110], o).len(), 2, "{ratio}");
         }
-        let src = Coalesce::with_options(vec![1_u8, 2, 3], tight);
+        let src = Coalesce::new(vec![1_u8, 2, 3], tight);
         assert_eq!(src.get_ref(), &[1, 2, 3]);
         assert_eq!(src.into_inner(), [1, 2, 3]);
     }
@@ -284,7 +280,7 @@ mod tests {
     fn async_sources_coalesce_the_same_way() {
         let data: Vec<u8> = (0..=255).collect();
         let at = |a: u64, b: u64| FileOffset::new(a)..FileOffset::new(b);
-        let src = Coalesce::new(data.clone());
+        let src = Coalesce::new(data.clone(), CoalesceOptions::default());
         let got =
             ready(AsyncReadAt::read_ranges(&src, vec![at(200, 210), at(0, 4)])).expect("read");
         assert_eq!(
@@ -312,7 +308,7 @@ mod tests {
     #[test]
     fn results_come_back_in_the_callers_order() {
         let data: Vec<u8> = (0..=255).cycle().take(10_000).collect();
-        let src = Coalesce::new(data.clone());
+        let src = Coalesce::new(data.clone(), CoalesceOptions::default());
         let rs = [5000..5100, 0..10, 9990..10_000, 20..30];
         let ranges: Vec<_> = rs
             .iter()

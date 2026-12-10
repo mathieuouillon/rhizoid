@@ -10,7 +10,7 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::objects::Named;
-use rhizoid_io::{DynObject, File, ObjectIndex, Result, Root};
+use rhizoid_io::{DynObject, File, ObjectIndex, ReadOptions, Result, Root};
 
 /// Written by ROOT (`tests/cross/root_geometry.C`).
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_geometry.root");
@@ -84,7 +84,7 @@ fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()>
 }
 
 fn main() -> Result<()> {
-    let file = File::open(PATH)?;
+    let file = File::open(PATH, ReadOptions::new())?;
     let geometry = file.get_dyn("geometry")?;
     let index = geometry.index();
 

@@ -5,7 +5,7 @@ sidebar_position: 8
 # Append to a file as data arrives
 
 A monitoring job adds its measurements to one file, every few minutes, while others
-read it. Each `update` is all or nothing, so a reader sees complete updates only,
+read it. Each update is all or nothing, so a reader sees complete updates only,
 whenever it opens the file.
 
 ```rust
@@ -14,21 +14,23 @@ whenever it opens the file.
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::IfExists;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, Root};
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 #[derive(Root)]
 struct Sample { time: u64, temperature: f32 }
 
 fn append(path: &str, samples: &[Sample]) -> rhizoid_io::Result<()> {
-    rhizoid_io::update(path, |f| {
-        let options = TreeOptions::new().if_exists(IfExists::Extend);
-        let mut t = f.tree_with::<Sample>("samples", options)?;
-        t.extend(samples)?;
-        t.finish()
-    })
+    let f = FileWriter::update(path, UpdateOptions::new())?;
+    let options = TreeOptions::new().if_exists(IfExists::Extend);
+    let mut t = f.tree::<Sample>("samples", options)?;
+    t.extend(samples)?;
+    t.finish()?;
+    f.finish()
 }
 
-rhizoid_io::create("log.root", |f| f.tree::<Sample>("samples")?.finish())?;
+let f = FileWriter::create("log.root", WriteOptions::new())?;
+f.tree::<Sample>("samples", TreeOptions::new())?.finish()?;
+f.finish()?;
 
 for minute in 0..5_u64 {
     let batch: Vec<Sample> =
@@ -36,7 +38,7 @@ for minute in 0..5_u64 {
     append("log.root", &batch)?;
 }
 
-let tree = File::open("log.root")?.tree("samples")?;
+let tree = File::open("log.root", ReadOptions::new())?.tree("samples")?;
 assert_eq!(tree.len(), 300);
 let times = tree.column::<u64>("time")?.read(..)?;
 assert!(times.windows(2).all(|w| w[0] < w[1]));

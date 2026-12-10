@@ -47,7 +47,6 @@ use super::xrootd_proto::{
     MAX_READV_ELEMENTS, OK, OKSOFAR, Outcome, Stat, StreamId, Url, WAITRESP,
 };
 use super::xrootd_sign::{Key, Requirements, Signer};
-use super::{Coalesce, ReadCache};
 
 /// The most bytes asked by one request.
 const MAX_REQUEST: u64 = 16 << 20;
@@ -1554,8 +1553,9 @@ impl Core {
 /// A file served by XRootD (`root://`), read with `kXR_read` and
 /// `kXR_readv` over one multiplexed connection.
 ///
-/// Open it with [`XrootdSource::open`] for remote use: coalesced ranges
-/// and a cache of the head and metadata, as for HTTP.
+/// For remote use, wrap it in [`ReadCache`](super::ReadCache) and
+/// [`Coalesce`](super::Coalesce), as [`File::open_url`](crate::File::open_url)
+/// does: coalesced ranges and a cache of the head and metadata.
 #[derive(Debug)]
 pub struct XrootdSource {
     core: Core,
@@ -1565,8 +1565,13 @@ pub struct XrootdSource {
 
 impl XrootdSource {
     /// Opens `url` (`root://host[:port]//path`, or `roots://` with the
-    /// `xrootd-tls` feature) with the default options: no token, no proxy
-    /// (see [`with`](Self::with) and [`XrootdOptions::from_env`]).
+    /// `xrootd-tls` feature) with `options`: the default ones have no
+    /// token and no proxy ([`XrootdOptions::from_env`] finds those).
+    ///
+    /// Each read is one request: wrap the source in
+    /// [`Coalesce`](super::Coalesce) and [`ReadCache`](super::ReadCache)
+    /// (as [`File::open_url`](crate::File::open_url) does) to read a ROOT
+    /// file the way remote files are best read.
     ///
     /// # Errors
     ///
@@ -1578,32 +1583,13 @@ impl XrootdSource {
     /// processor rhizoid's TLS does not run on; `PermissionDenied` if the
     /// server's certificate does not check or the server refuses the
     /// login.
-    pub fn new(url: &str) -> io::Result<Self> {
-        Self::with(url, XrootdOptions::default())
-    }
-
-    /// Opens `url` with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`XrootdSource::new`].
-    pub fn with(url: &str, options: XrootdOptions) -> io::Result<Self> {
+    pub fn new(url: &str, options: XrootdOptions) -> io::Result<Self> {
         let start = Url::parse(url)?;
         let first = retrying(&options, &start, || open_session(&start, &options))?;
         Ok(Self {
             core: Core::new(start, url, options, Arc::new(first)),
             connecting: Mutex::new(()),
         })
-    }
-
-    /// `url` as remote files are best read: coalesced reads (bounded, see
-    /// [`Coalesce`]) and a cache of the head and recent metadata reads.
-    ///
-    /// # Errors
-    ///
-    /// As [`XrootdSource::new`].
-    pub fn open(url: &str) -> io::Result<ReadCache<Coalesce<Self>>> {
-        Ok(ReadCache::new(Coalesce::new(Self::new(url)?)))
     }
 
     /// The URL, as given.

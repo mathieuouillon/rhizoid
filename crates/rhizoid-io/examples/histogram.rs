@@ -7,8 +7,8 @@
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
-use rhizoid_io::File;
 use rhizoid_io::objects::{Axis, Hist1};
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 
 const BINS: u16 = 20;
 const LOW: f64 = -4.0;
@@ -51,9 +51,11 @@ fn main() -> rhizoid_io::Result<()> {
     (s.tsumw, s.tsumw2, s.tsumwx, s.tsumwx2) = (n, n, sum, sum2);
 
     let path = std::env::temp_dir().join("rhizoid-example-histogram.root");
-    rhizoid_io::create(&path, |f| f.put("h", &h))?;
+    let f = FileWriter::create(&path, WriteOptions::new())?;
+    f.put("h", &h)?;
+    f.finish()?;
 
-    let h: Hist1<f64> = File::open(&path)?.get("h")?;
+    let h: Hist1<f64> = File::open(&path, ReadOptions::new())?.get("h")?;
     let s = h.stats();
     let mean = s.tsumwx / s.tsumw;
     let rms = (s.tsumwx2 / s.tsumw - mean * mean).sqrt();

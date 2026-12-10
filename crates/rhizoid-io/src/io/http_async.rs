@@ -16,7 +16,6 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use rhizoid_source::{AsyncReadAt, BoxFuture};
 use rhizoid_source::{FileOffset, LocalAsyncReadAt, LocalBoxFuture};
 
-use super::Coalesce;
 use super::http_common::{
     Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
     invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
@@ -54,31 +53,21 @@ async fn sleep(d: Duration) {
 }
 
 impl AsyncHttpSource {
-    /// Opens `url` with a client of its own and the default options.
+    /// Opens `url`, sending its requests through `client` with `options`
+    /// (their retries and backoff). [`client_builder`](Self::client_builder)
+    /// starts a client with rhizoid's settings.
+    ///
+    /// Each read is one request: wrap the source in [`Coalesce`](super::Coalesce) to read a
+    /// ROOT file the way remote files are best read.
     ///
     /// # Errors
     ///
     /// If the server cannot be reached, the file does not exist, or the
-    /// server does not serve byte ranges; `Unsupported` for `https://` on a
-    /// processor rhizoid's TLS does not run on, and as
-    /// [`client_builder`](Self::client_builder).
-    pub async fn new(url: impl Into<String>) -> io::Result<Self> {
-        let url = url.into();
-        #[cfg(not(target_arch = "wasm32"))]
-        super::http_common::check_tls(&url, super::http_common::OWN_TLS)?;
-        let client = Self::client_builder()?.build().map_err(io::Error::other)?;
-        Self::with(url, client, HttpOptions::default()).await
-    }
-
-    /// Opens `url` with a shared client and options.
-    ///
-    /// # Errors
-    ///
-    /// As [`AsyncHttpSource::new`]; `Unsupported`, not retried, for
+    /// server does not serve byte ranges; `Unsupported`, not retried, for
     /// `https://` with a client that has no TLS (built without any of
     /// reqwest's TLS features, as [`client_builder`](Self::client_builder)'s
     /// is on processors other than `x86_64` and `aarch64`).
-    pub async fn with(
+    pub async fn new(
         url: impl Into<String>,
         client: Client,
         options: HttpOptions,
@@ -95,21 +84,11 @@ impl AsyncHttpSource {
         Ok(source)
     }
 
-    /// `url` with bounded coalescing ([`Coalesce`]), as remote files are
-    /// best read.
-    ///
-    /// # Errors
-    ///
-    /// As [`AsyncHttpSource::new`].
-    pub async fn open(url: impl Into<String>) -> io::Result<Coalesce<Self>> {
-        Ok(Coalesce::new(Self::new(url).await?))
-    }
-
     /// A builder of the client the sources make their own: rhizoid's user
     /// agent and, on native targets, a 30 s timeout and rhizoid's TLS
     /// (rustls with graviola, the operating system's verifier and roots),
     /// as `HttpPool::client_builder` says. Add what every request must carry (`default_headers`), build
-    /// it, and give it to [`with`](Self::with).
+    /// it, and give it to [`new`](Self::new).
     ///
     /// # Errors
     ///

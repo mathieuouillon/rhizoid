@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::tree::Branch;
-use rhizoid_io::{DynObject, File, Value, WriteOptions};
+use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, Value, WriteOptions};
 
 /// Inspect and check CERN ROOT files: local, or over HTTP(S), XRootD or dcap.
 #[derive(Debug, Parser)]
@@ -28,7 +28,7 @@ struct Cli {
 impl Cli {
     /// How files are read: from the places `--other-files` gives, with the
     /// grid's credentials when one of them is an XRootD or `gsidcap://` URL.
-    fn read_options(&self) -> Result<rhizoid_io::ReadOptions> {
+    fn read_options(&self) -> Result<ReadOptions> {
         let mut places = rhizoid_io::OtherFiles::new();
         let mut xrootd = false;
         let mut gsidcap = false;
@@ -47,7 +47,7 @@ impl Cli {
                 places.directory(place)
             };
         }
-        let mut read = rhizoid_io::ReadOptions::new().other_files(places);
+        let mut read = ReadOptions::new().other_files(places);
         if xrootd {
             read = read.xrootd(xrootd_options()?);
         }
@@ -242,22 +242,22 @@ fn dcap_options() -> Result<rhizoid_io::io::DcapOptions> {
 /// (XRootD), `dcap://` and `gsidcap://` (dCache), `file://`; another scheme
 /// is refused with what to use instead. The files a tree names are read as
 /// `read` allows.
-fn open_file(path: &std::path::Path, read: &rhizoid_io::ReadOptions) -> Result<File> {
+fn open_file(path: &std::path::Path, read: &ReadOptions) -> Result<File> {
     let s = path.to_string_lossy();
     if s.starts_with("file:") {
-        return Ok(read.clone().open_url(&s)?);
+        return Ok(File::open_url(&s, read.clone())?);
     }
     if is_url(&s) {
         // The grid's credentials, for XRootD and gsidcap:// only.
         if is_xrootd(&s) {
-            return Ok(read.clone().xrootd(xrootd_options()?).open_url(&s)?);
+            return Ok(File::open_url(&s, read.clone().xrootd(xrootd_options()?))?);
         }
         if is_gsidcap(&s) {
-            return Ok(read.clone().dcap(dcap_options()?).open_url(&s)?);
+            return Ok(File::open_url(&s, read.clone().dcap(dcap_options()?))?);
         }
-        return Ok(read.clone().open_url(&s)?);
+        return Ok(File::open_url(&s, read.clone())?);
     }
-    Ok(read.clone().open(path)?)
+    Ok(File::open(path, read.clone())?)
 }
 
 /// The file a target names, and the path in it.
@@ -349,19 +349,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             file: path,
             reproducible,
         } => {
-            WriteOptions::new()
-                .reproducible(reproducible)
-                .create(&path)?
-                .finish()?;
+            FileWriter::create(&path, WriteOptions::new().reproducible(reproducible))?.finish()?;
             writeln!(out, "wrote {}", path.display())?;
         }
         Command::Compact { from, to } => {
             let before = std::fs::metadata(&from)
                 .with_context(|| format!("cannot open {}", from.display()))?
                 .len();
-            let after = rhizoid_io::CompactOptions::new()
-                .read(read.clone())
-                .compact(&from, &to)?;
+            let after = rhizoid_io::compact(
+                &from,
+                &to,
+                rhizoid_io::CompactOptions::new().read(read.clone()),
+            )?;
             writeln!(out, "wrote {}: {after} bytes, from {before}", to.display())?;
         }
         Command::Merge { to, from, repeated } => {
@@ -373,8 +372,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let options = rhizoid_io::MergeOptions::new()
                 .repeated(repeated)
                 .read(read.clone());
-            let len = options
-                .merge(&from, &to)
+            let len = rhizoid_io::merge(&from, &to, options)
                 .with_context(|| format!("cannot merge into {}", to.display()))?;
             let files = from.len();
             writeln!(
@@ -435,12 +433,7 @@ fn list(
     Ok(())
 }
 
-fn dump_object(
-    out: &mut impl Write,
-    target: &str,
-    full: bool,
-    read: &rhizoid_io::ReadOptions,
-) -> Result<()> {
+fn dump_object(out: &mut impl Write, target: &str, full: bool, read: &ReadOptions) -> Result<()> {
     let (path, object) = split_target(target);
     anyhow::ensure!(!object.is_empty(), "give the object as FILE:path");
     let file = open_file(&path, read)?;
@@ -455,14 +448,14 @@ fn dump_object(
     Ok(())
 }
 
-fn open_tree(target: &str, read: &rhizoid_io::ReadOptions) -> Result<rhizoid_io::Tree> {
+fn open_tree(target: &str, read: &ReadOptions) -> Result<rhizoid_io::Tree> {
     let (path, name) = split_target(target);
     anyhow::ensure!(!name.is_empty(), "give the tree as FILE:path");
     let file = open_file(&path, read)?;
     Ok(file.tree(&name)?)
 }
 
-fn show_tree(out: &mut impl Write, target: &str, read: &rhizoid_io::ReadOptions) -> Result<()> {
+fn show_tree(out: &mut impl Write, target: &str, read: &ReadOptions) -> Result<()> {
     let tree = open_tree(target, read)?;
     writeln!(
         out,
@@ -492,7 +485,7 @@ fn describe_field(rows: &mut Vec<[String; 3]>, f: &rhizoid_io::ntuple::Field<'_>
     }
 }
 
-fn show_rntuple(out: &mut impl Write, target: &str, read: &rhizoid_io::ReadOptions) -> Result<()> {
+fn show_rntuple(out: &mut impl Write, target: &str, read: &ReadOptions) -> Result<()> {
     let (path, name) = split_target(target);
     anyhow::ensure!(!name.is_empty(), "give the RNTuple as FILE:path");
     let nt = open_file(&path, read)?.rntuple(&name)?;
@@ -522,7 +515,7 @@ fn scan(
     target: &str,
     branches: Vec<String>,
     (start, count): (u64, u64),
-    read: &rhizoid_io::ReadOptions,
+    read: &ReadOptions,
 ) -> Result<()> {
     let (path, name) = split_target(target);
     anyhow::ensure!(!name.is_empty(), "give the tree or RNTuple as FILE:path");
@@ -782,7 +775,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../rhizoid-io/tests/data")
             .join(name);
-        File::open(path).expect("fixture")
+        File::open(path, ReadOptions::new()).expect("fixture")
     }
 
     /// Columns are as wide as their widest cell: the first two to the left,

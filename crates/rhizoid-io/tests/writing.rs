@@ -12,8 +12,10 @@ use rhizoid_io::columnar::Scalars;
 use rhizoid_io::columnar::{Column, FieldType, Jagged, JaggedVec, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, ErrorKind, File, Root, Value};
+use rhizoid_io::tree::{TreeOptions, TreeWriter};
+use rhizoid_io::{
+    Compression, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, Value, WriteOptions,
+};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -140,12 +142,14 @@ fn trees_and_rntuples_are_written_of_columns() {
             ("hits", hits.clone().into()),
         ]
     };
-    rhizoid_io::create(&path, |f| {
-        f.put_tree("t", columns())?;
-        f.mkdir("d")?.put_rntuple("nt", columns())
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put_tree("t", columns()).expect("write");
+    f.mkdir("d")
+        .expect("write")
+        .put_rntuple("nt", columns())
+        .expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     assert_eq!(
         tree.column::<f32>("x").expect("x").read(..).expect("read"),
@@ -168,17 +172,15 @@ fn trees_and_rntuples_are_written_of_columns() {
     assert_eq!(rows[0].hits, hits[0]);
     assert_eq!(rows[2].names, "ccc");
     // Columns of different lengths, and of values.
-    rhizoid_io::create(dir.path("bad.root"), |f| {
-        let uneven = [
-            ("a", Column::from(vec![1])),
-            ("b", Column::from(vec![1, 2])),
-        ];
-        assert_eq!(kind(f.put_tree("t", uneven)), ErrorKind::InvalidInput);
-        let values = [("v", Column::Objects(vec![Value::Null]))];
-        assert_eq!(kind(f.put_rntuple("t", values)), ErrorKind::Unsupported);
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
+    let f = FileWriter::create(dir.path("bad.root"), WriteOptions::new()).expect("write");
+    let uneven = [
+        ("a", Column::from(vec![1])),
+        ("b", Column::from(vec![1, 2])),
+    ];
+    assert_eq!(kind(f.put_tree("t", uneven)), ErrorKind::InvalidInput);
+    let values = [("v", Column::Objects(vec![Value::Null]))];
+    assert_eq!(kind(f.put_rntuple("t", values)), ErrorKind::Unsupported);
+    f.finish().expect("write");
     if let Some(out) = root(
         &path,
         "auto t = (TTree*)f.Get(\"t\"); printf(\"sum %g\\n\", (t->Draw(\"x\", \"\", \"goff\"), t->GetV1()[0] + t->GetV1()[2]));",
@@ -192,21 +194,22 @@ fn rows_are_filled_by_value_or_by_reference() {
     let dir = Dir::new("fill");
     let path = dir.path("f.root");
     let events: Vec<Event> = (0..6).map(event).collect();
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<Event>("t")?;
-        t.fill(&events[0])?;
-        t.fill(event(1))?;
-        t.extend(&events[2..4])?;
-        t.extend(events[4..].to_vec())?;
-        t.finish()?;
-        let mut nt = f.rntuple::<Event>("nt")?;
-        nt.fill(event(0))?;
-        nt.fill(&events[1])?;
-        nt.extend(events[2..].to_vec())?;
-        nt.finish()
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
+    t.fill(&events[0]).expect("write");
+    t.fill(event(1)).expect("write");
+    t.extend(&events[2..4]).expect("write");
+    t.extend(events[4..].to_vec()).expect("write");
+    t.finish().expect("write");
+    let mut nt = f
+        .rntuple::<Event>("nt", RNTupleOptions::new())
+        .expect("write");
+    nt.fill(event(0)).expect("write");
+    nt.fill(&events[1]).expect("write");
+    nt.extend(events[2..].to_vec()).expect("write");
+    nt.finish().expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let read: Vec<Event> = file
         .tree("t")
         .expect("t")
@@ -229,20 +232,19 @@ fn rows_are_filled_by_value_or_by_reference() {
 fn paths_make_their_directories() {
     let dir = Dir::new("paths");
     let path = dir.path("f.root");
-    rhizoid_io::create(&path, |f| {
-        f.put("a/b/n", &Named::new("n", "deep"))?;
-        f.put("/top", &Named::new("top", "top"))?;
-        let mut t = f.tree::<Event>("a/t")?;
-        t.fill(event(1))?;
-        t.finish()?;
-        f.put_rntuple("a/b/nt", [("x", Column::from(vec![1]))])?;
-        for bad in ["a/", "/", "", "a//", "x;1", "top/n"] {
-            assert!(f.put(bad, &Named::new("n", "")).is_err(), "{bad}");
-        }
-        Ok::<_, rhizoid_io::Error>(())
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("a/b/n", &Named::new("n", "deep")).expect("write");
+    f.put("/top", &Named::new("top", "top")).expect("write");
+    let mut t = f.tree::<Event>("a/t", TreeOptions::new()).expect("write");
+    t.fill(event(1)).expect("write");
+    t.finish().expect("write");
+    f.put_rntuple("a/b/nt", [("x", Column::from(vec![1]))])
+        .expect("write");
+    for bad in ["a/", "/", "", "a//", "x;1", "top/n"] {
+        assert!(f.put(bad, &Named::new("n", "")).is_err(), "{bad}");
+    }
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     for (name, title) in [("a/b/n", "deep"), ("top", "top")] {
         assert_eq!(file.get::<Named>(name).expect(name).title(), title);
     }
@@ -254,52 +256,58 @@ fn paths_make_their_directories() {
 fn what_is_there_is_not_extended_unless_asked() {
     let dir = Dir::new("exists");
     let path = dir.path("f.root");
-    rhizoid_io::create(&path, |f| {
-        let mut t = f.tree::<Event>("t")?;
-        t.fill(event(0))?;
-        t.finish()?;
-        assert_eq!(kind(f.tree::<Event>("t")), ErrorKind::AlreadyExists);
-        let mut nt = f.rntuple::<Event>("nt")?;
-        nt.fill(event(0))?;
-        nt.finish()?;
-        assert_eq!(kind(f.rntuple::<Event>("nt")), ErrorKind::AlreadyExists);
-        f.put("n", &Named::new("n", ""))
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
+    t.fill(event(0)).expect("write");
+    t.finish().expect("write");
+    assert_eq!(
+        kind(f.tree::<Event>("t", TreeOptions::new())),
+        ErrorKind::AlreadyExists
+    );
+    let mut nt = f
+        .rntuple::<Event>("nt", RNTupleOptions::new())
+        .expect("write");
+    nt.fill(event(0)).expect("write");
+    nt.finish().expect("write");
+    assert_eq!(
+        kind(f.rntuple::<Event>("nt", RNTupleOptions::new())),
+        ErrorKind::AlreadyExists
+    );
+    f.put("n", &Named::new("n", "")).expect("write");
+    f.finish().expect("write");
     let extend = || TreeOptions::new().if_exists(IfExists::Extend);
-    rhizoid_io::update(&path, |f| {
-        let e = f.tree::<Event>("t").expect_err("there");
-        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
-        assert!(e.to_string().contains("if_exists"), "{e}");
-        assert_eq!(kind(f.rntuple::<Event>("nt")), ErrorKind::AlreadyExists);
-        assert_eq!(
-            kind(f.put_tree("t", [("x", vec![1].into())])),
-            ErrorKind::AlreadyExists
-        );
-        // Something else of that name.
-        assert_eq!(
-            kind(f.tree_with::<Event>("n", extend())),
-            ErrorKind::AlreadyExists
-        );
-        let mut t = f.tree_with::<Event>("t", extend())?;
-        t.fill(event(1))?;
-        t.finish()?;
-        let add = RNTupleOptions::new().if_exists(IfExists::AddBranches);
-        assert_eq!(
-            kind(f.rntuple_with::<Event>("nt", add)),
-            ErrorKind::Unsupported
-        );
-        let more = RNTupleOptions::new().if_exists(IfExists::Extend);
-        let mut nt = f.rntuple_with::<Event>("nt", more)?;
-        nt.fill(event(1))?;
-        nt.finish()?;
-        // One that is not there is made.
-        let mut t = f.tree_with::<Event>("new", extend())?;
-        t.fill(event(2))?;
-        t.finish()
-    })
-    .expect("update");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let e = f.tree::<Event>("t", TreeOptions::new()).expect_err("there");
+    assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+    assert!(e.to_string().contains("if_exists"), "{e}");
+    assert_eq!(
+        kind(f.rntuple::<Event>("nt", RNTupleOptions::new())),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        kind(f.put_tree("t", [("x", vec![1].into())])),
+        ErrorKind::AlreadyExists
+    );
+    // Something else of that name.
+    assert_eq!(
+        kind(f.tree::<Event>("n", extend())),
+        ErrorKind::AlreadyExists
+    );
+    let mut t = f.tree::<Event>("t", extend()).expect("update");
+    t.fill(event(1)).expect("update");
+    t.finish().expect("update");
+    let add = RNTupleOptions::new().if_exists(IfExists::AddBranches);
+    assert_eq!(kind(f.rntuple::<Event>("nt", add)), ErrorKind::Unsupported);
+    let more = RNTupleOptions::new().if_exists(IfExists::Extend);
+    let mut nt = f.rntuple::<Event>("nt", more).expect("update");
+    nt.fill(event(1)).expect("update");
+    nt.finish().expect("update");
+    // One that is not there is made.
+    let mut t = f.tree::<Event>("new", extend()).expect("update");
+    t.fill(event(2)).expect("update");
+    t.finish().expect("update");
+    f.finish().expect("update");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let len = |name: &str| file.tree(name).expect(name).len();
     assert_eq!((len("t"), len("new")), (2, 1));
     assert_eq!(file.rntuple("nt").expect("nt").len(), 2);
@@ -328,27 +336,26 @@ fn branches_are_added_to_trees() {
     let dir = Dir::new("add");
     let path = dir.path("f.root");
     let events: Vec<Event> = (0..50).map(event).collect();
-    rhizoid_io::create(&path, |f| {
-        let mut t =
-            f.tree_with::<Event>("t", TreeOptions::new().cluster_entries(7).title("kept"))?;
-        t.extend(&events)?;
-        t.finish()
-    })
-    .expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f
+        .tree::<Event>("t", TreeOptions::new().cluster_entries(7).title("kept"))
+        .expect("write");
+    t.extend(&events).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
     let add = || {
         TreeOptions::new()
             .if_exists(IfExists::AddBranches)
             .cluster_entries(20)
     };
     let mores: Vec<More> = (0..50).map(more).collect();
-    rhizoid_io::update(&path, |f| {
-        let mut t = f.tree_with::<More>("t", add())?;
-        t.extend(&mores)?;
-        t.finish()
-    })
-    .expect("add");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("add");
+    let mut t = f.tree::<More>("t", add()).expect("add");
+    t.extend(&mores).expect("add");
+    t.finish().expect("add");
+    f.finish().expect("add");
     let check = |path: &Path| {
-        let file = File::open(path).expect("open");
+        let file = File::open(path, ReadOptions::new()).expect("open");
         assert!(file.check().expect("check").is_ok());
         let tree = file.tree("t").expect("tree");
         assert_eq!((tree.len(), tree.title()), (50, "kept"));
@@ -369,14 +376,19 @@ fn branches_are_added_to_trees() {
     check(&path);
     // Refused: too few entries, a name that is there, no tree to add to.
     let before = std::fs::read(&path).expect("bytes");
-    let few = rhizoid_io::update(&path, |f| {
-        let mut t = f.tree_with::<(i32,)>("t", add().column_names(["few"]))?;
-        t.fill((1,))?;
-        t.finish()
-    });
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let few = f
+        .tree::<(i32,)>("t", add().column_names(["few"]))
+        .and_then(|mut t| {
+            t.fill((1,))?;
+            t.finish()
+        });
     assert_eq!(kind(few), ErrorKind::InvalidInput);
-    let twice = rhizoid_io::update(&path, |f| f.tree_with::<More>("t", add()).map(drop));
+    f.abort().expect("abort");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let twice = f.tree::<More>("t", add());
     assert_eq!(kind(twice), ErrorKind::AlreadyExists);
+    f.abort().expect("abort");
     assert_eq!(std::fs::read(&path).expect("bytes"), before);
     if let Some(out) = root(
         &path,
@@ -389,8 +401,10 @@ fn branches_are_added_to_trees() {
     }
     // The tree is extended with neither's rows alone.
     let extend = TreeOptions::new().if_exists(IfExists::Extend);
-    let part = rhizoid_io::update(&path, |f| f.tree_with::<Event>("t", extend)?.finish());
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let part = f.tree::<Event>("t", extend).and_then(TreeWriter::finish);
     assert_eq!(kind(part), ErrorKind::InvalidInput);
+    f.abort().expect("abort");
     check(&path);
 }
 
@@ -404,16 +418,20 @@ fn branches_are_added_to_roots_trees() {
             .join(name);
         let path = dir.path(name);
         std::fs::copy(&data, &path).expect("copy");
-        let old = File::open(&data).expect("open").tree(tree).expect("tree");
+        let old = File::open(&data, ReadOptions::new())
+            .expect("open")
+            .tree(tree)
+            .expect("tree");
         let n = i32::try_from(old.len()).expect("small");
         let options = TreeOptions::new().if_exists(IfExists::AddBranches);
-        rhizoid_io::update(&path, |f| {
-            let mut t = f.tree_with::<(i32,)>(tree, options.column_names(["added"]))?;
-            t.extend((0..n).map(|i| (i,)))?;
-            t.finish()
-        })
-        .expect("add");
-        let file = File::open(&path).expect("open");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("add");
+        let mut t = f
+            .tree::<(i32,)>(tree, options.column_names(["added"]))
+            .expect("add");
+        t.extend((0..n).map(|i| (i,))).expect("add");
+        t.finish().expect("add");
+        f.finish().expect("add");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
         assert!(file.check().expect("check").is_ok(), "{name}");
         let new = file.tree(tree).expect("tree");
         let added = new.column::<i32>("added").expect("added").read(..);
@@ -439,18 +457,22 @@ fn branches_are_compressed_in_their_own_way() {
     let dir = Dir::new("compression");
     let write = |name: &str, options: TreeOptions, nt: RNTupleOptions| {
         let path = dir.path(name);
-        let file = rhizoid_io::WriteOptions::new().compression(Compression::NONE);
-        let file = file.create(&path).expect("create");
-        file.scope(|f| {
-            let mut t = f.tree_with::<(f64, Vec<i32>)>("t", options.column_names(["x", "v"]))?;
-            t.extend((0..2000).map(|_| (0.5, vec![7; 3])))?;
-            t.finish()?;
-            let mut nt = f.rntuple_with::<(f64,)>("nt", nt.column_names(["x"]))?;
-            nt.extend((0..2000).map(|_| (0.5,)))?;
-            nt.finish()
-        })
-        .expect("write");
-        File::open(&path).expect("open")
+        let file = WriteOptions::new().compression(Compression::NONE);
+        let file = FileWriter::create(&path, file).expect("create");
+        let f = file;
+        let mut t = f
+            .tree::<(f64, Vec<i32>)>("t", options.column_names(["x", "v"]))
+            .expect("write");
+        t.extend((0..2000).map(|_| (0.5, vec![7; 3])))
+            .expect("write");
+        t.finish().expect("write");
+        let mut nt = f
+            .rntuple::<(f64,)>("nt", nt.column_names(["x"]))
+            .expect("write");
+        nt.extend((0..2000).map(|_| (0.5,))).expect("write");
+        nt.finish().expect("write");
+        f.finish().expect("write");
+        File::open(&path, ReadOptions::new()).expect("open")
     };
     let ratio = |file: &File, branch: &str| {
         let tree = file.tree("t").expect("t");
@@ -477,11 +499,12 @@ fn branches_are_compressed_in_their_own_way() {
         .branch_compression("n_v", Compression::NONE);
     let all = write("all.root", all, nt());
     assert!(ratio(&all, "x") > 4 && ratio(&all, "n_v") == 1);
-    let unknown = rhizoid_io::create(dir.path("bad.root"), |f| {
-        f.tree_with::<Event>("t", tree().branch_compression("no", Compression::NONE))?
-            .finish()
-    });
+    let f = FileWriter::create(dir.path("bad.root"), WriteOptions::new()).expect("create");
+    let unknown = f
+        .tree::<Event>("t", tree().branch_compression("no", Compression::NONE))
+        .and_then(TreeWriter::finish);
     assert_eq!(kind(unknown), ErrorKind::InvalidInput);
+    f.abort().expect("abort");
     if let Some(out) = root(
         &dir.path("one.root"),
         "auto t = (TTree*)f.Get(\"t\"); printf(\"x %d v %d\\n\", t->GetBranch(\"x\")->GetCompressionSettings(), t->GetBranch(\"v\")->GetCompressionSettings()); t->Draw(\"v\", \"\", \"goff\"); printf(\"v0 %g\\n\", t->GetV1()[0]);",
@@ -503,8 +526,10 @@ fn axes_have_labels() {
     assert!(Axis::categories(Vec::<String>::new()).is_err());
     let h = Hist1::<f64>::new("h", "", axis).with_values_flow(vec![0.0, 1.0, 2.0, 3.0, 0.0]);
     let h = h.expect("cells");
-    rhizoid_io::create(&path, |f| f.put("h", &h)).expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("h", &h).expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let mut read: Hist1<f64> = file.get("h").expect("h");
     let labels = [(1, "mu".to_owned()), (2, "electron".to_owned())];
     assert_eq!(read.x_axis().labels(), labels);
@@ -520,12 +545,22 @@ fn axes_have_labels() {
     }
     read.x_axis_mut().set_label(3, "tau").expect("label");
     let path = dir.path("g.root");
-    rhizoid_io::create(&path, |f| f.put("h", &read)).expect("write");
-    let again: Hist1<f64> = File::open(&path).expect("open").get("h").expect("h");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("h", &read).expect("write");
+    f.finish().expect("write");
+    let again: Hist1<f64> = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .get("h")
+        .expect("h");
     assert_eq!(again.x_axis().labels(), [(3, "tau".to_owned())]);
     read.x_axis_mut().set_label(3, "").expect("no label");
-    rhizoid_io::create(&path, |f| f.put("h", &read)).expect("write");
-    let again: Hist1<f64> = File::open(&path).expect("open").get("h").expect("h");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    f.put("h", &read).expect("write");
+    f.finish().expect("write");
+    let again: Hist1<f64> = File::open(&path, ReadOptions::new())
+        .expect("open")
+        .get("h")
+        .expect("h");
     assert_eq!(again.x_axis().labels(), []);
 }
 
@@ -552,15 +587,23 @@ fn types_read_are_the_types_written() {
     );
     let dir = Dir::new("types");
     let path = dir.path("f.root");
-    rhizoid_io::create(&path, |f| {
-        let options = TreeOptions::new().column_names(NAMES);
-        f.tree_with::<Wide>("t", options)?.finish()?;
-        let options = || RNTupleOptions::new().column_names(NAMES);
-        f.rntuple_with::<Wide>("nt", options())?.finish()?;
-        f.rntuple_with::<Deep>("deep", options())?.finish()
-    })
-    .expect("write");
-    let file = File::open(&path).expect("open");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let options = TreeOptions::new().column_names(NAMES);
+    f.tree::<Wide>("t", options)
+        .expect("write")
+        .finish()
+        .expect("write");
+    let options = || RNTupleOptions::new().column_names(NAMES);
+    f.rntuple::<Wide>("nt", options())
+        .expect("write")
+        .finish()
+        .expect("write");
+    f.rntuple::<Deep>("deep", options())
+        .expect("write")
+        .finish()
+        .expect("write");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
     let written = |ty: FieldType| match ty {
         FieldType::Tuple(items) => items,
         other => vec![other],
@@ -586,8 +629,13 @@ fn types_read_are_the_types_written() {
     }
     // Written again.
     let again = dir.path("again.root");
-    rhizoid_io::create(&again, |f| f.rntuple_columns("deep", &read)?.finish()).expect("write");
-    let again = File::open(&again).expect("open");
+    let f = FileWriter::create(&again, WriteOptions::new()).expect("write");
+    f.rntuple_columns("deep", &read, RNTupleOptions::new())
+        .expect("write")
+        .finish()
+        .expect("write");
+    f.finish().expect("write");
+    let again = File::open(&again, ReadOptions::new()).expect("open");
     let again = again.rntuple("deep").expect("rntuple");
     for (name, ty) in &read {
         let field = again.find_field(name).expect(name);

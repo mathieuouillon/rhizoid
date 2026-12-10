@@ -4,7 +4,7 @@ sidebar_position: 11
 
 # Updating files
 
-`update` adds to an existing file. It is **all or nothing**: until it has
+`FileWriter::update` adds to an existing file. It is **all or nothing**: until it has
 finished, the file reads exactly as before. An error, a panic, a kill or a power
 cut leaves the old file, not a broken one.
 
@@ -12,16 +12,18 @@ cut leaves the old file, not a broken one.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::File;
+use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
 use rhizoid_io::objects::Named;
 
-# rhizoid_io::create("f.root", |f| f.put("a", &Named::new("a", "first")))?;
-rhizoid_io::update("f.root", |f| {
-    f.put("a", &Named::new("a", "second"))?;      // a new cycle of `a`
-    f.mkdir("new/dir")?.put("b", &Named::new("b", "deep"))
-})?;
+# let f = FileWriter::create("f.root", WriteOptions::new())?;
+# f.put("a", &Named::new("a", "first"))?;
+# f.finish()?;
+let f = FileWriter::update("f.root", UpdateOptions::new())?;
+f.put("a", &Named::new("a", "second"))?;      // a new cycle of `a`
+f.mkdir("new/dir")?.put("b", &Named::new("b", "deep"))?;
+f.finish()?;
 
-let file = File::open("f.root")?;
+let file = File::open("f.root", ReadOptions::new())?;
 assert_eq!(file.get::<Named>("a")?.title(), "second");
 assert_eq!(file.get::<Named>("a;1")?.title(), "first");
 assert_eq!(file.get::<Named>("new/dir/b")?.title(), "deep");
@@ -30,52 +32,31 @@ assert_eq!(file.get::<Named>("new/dir/b")?.title(), "deep");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-If the closure returns an error, nothing happened:
-
-```rust
-# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
-# std::fs::create_dir_all(&dir)?;
-# std::env::set_current_dir(&dir)?;
-use rhizoid_io::{Error, File};
-use rhizoid_io::objects::Named;
-
-# rhizoid_io::create("f.root", |f| f.put("a", &Named::new("a", "first")))?;
-let failed = rhizoid_io::update("f.root", |f| {
-    f.put("b", &Named::new("b", "never seen"))?;
-    Err::<(), _>(Error::custom("changed my mind"))
-});
-assert!(failed.is_err());
-assert!(File::open("f.root")?.get_dyn("b").is_err());
-# std::env::set_current_dir(std::env::temp_dir())?;
-# std::fs::remove_dir_all(&dir).ok();
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
-
-Without the closure, a `FileWriter` from `FileWriter::update` is committed by
-`finish`, or undone by `abort`. `abort` returns an error if the update cannot
-be undone: the copy of a `copy_on_write` update cannot be removed, or the file
-cannot be given its size back. Call one of them: only `abort` undoes an update.
+An update is committed by `finish`, or undone by `abort`. `abort` returns an error
+if the update cannot be undone: the copy of a `copy_on_write` update cannot be
+removed, or the file cannot be given its size back. Call one of them: only `abort` undoes an update.
 An update dropped without either, or ended by a panic, does no I/O and is not
 undone. The file still reads as it was: updated in place, it keeps what the update
 appended past the end it refers to, until the next committed update, which gives that
 space back; with `copy_on_write`, the file is untouched and the copy
 (`.f.root.rhizoid-update` for `f.root`) stays next to it, until you remove it or the
-next `copy_on_write` update of the file does. `rhizoid_io::update` and `scope` call
-`abort` when the closure returns an error, not when it panics. `abort`, and a `finish`
-that fails, close the sink too: a file on an XRootD server is let go at once.
+next `copy_on_write` update of the file does. `abort`, and a `finish` that fails,
+close the sink too: a file on an XRootD server is let go at once.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter};
+use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
 use rhizoid_io::objects::Named;
 
-# rhizoid_io::create("f.root", |f| f.put("a", &Named::new("a", "first")))?;
-let file = FileWriter::update("f.root")?;
+# let f = FileWriter::create("f.root", WriteOptions::new())?;
+# f.put("a", &Named::new("a", "first"))?;
+# f.finish()?;
+let file = FileWriter::update("f.root", UpdateOptions::new())?;
 file.put("b", &Named::new("b", "never seen"))?;
 file.abort()?;
-assert!(File::open("f.root")?.get_dyn("b").is_err());
+assert!(File::open("f.root", ReadOptions::new())?.get_dyn("b").is_err());
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -94,36 +75,38 @@ and new entries together.
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::IfExists;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, Root};
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event { run: i32, x: f32 }
 
-rhizoid_io::create("f.root", |f| {
-    let mut t = f.tree::<Event>("t")?;
-    t.extend(&[Event { run: 1, x: 0.5 }, Event { run: 1, x: 1.5 }])?;
-    t.finish()
-})?;
+let f = FileWriter::create("f.root", WriteOptions::new())?;
+let mut t = f.tree::<Event>("t", TreeOptions::new())?;
+t.extend(&[Event { run: 1, x: 0.5 }, Event { run: 1, x: 1.5 }])?;
+t.finish()?;
+f.finish()?;
 
 let extend = TreeOptions::new().if_exists(IfExists::Extend);
-rhizoid_io::update("f.root", |f| {
-    let mut t = f.tree_with::<Event>("t", extend.clone())?;
-    t.fill(Event { run: 2, x: 2.5 })?;
-    t.finish()
-})?;
+let f = FileWriter::update("f.root", UpdateOptions::new())?;
+let mut t = f.tree::<Event>("t", extend.clone())?;
+t.fill(Event { run: 2, x: 2.5 })?;
+t.finish()?;
+f.finish()?;
 
-let tree = File::open("f.root")?.tree("t")?;
+let tree = File::open("f.root", ReadOptions::new())?.tree("t")?;
 assert_eq!(tree.column::<i32>("run")?.read(..)?, [1, 1, 2]);
 
 // The rows must be the same: another type is refused, and the file kept.
 #[derive(Root)]
 struct Other { run: i32, y: f64 }
-let refused = rhizoid_io::update("f.root", |f| f.tree_with::<Other>("t", extend).map(drop));
+let f = FileWriter::update("f.root", UpdateOptions::new())?;
+let refused = f.tree::<Other>("t", extend).map(drop);
 assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput);
 
 // Without saying so, a tree is not added to one that is there.
-let refused = rhizoid_io::update("f.root", |f| f.tree::<Event>("t").map(drop));
+let refused = f.tree::<Event>("t", TreeOptions::new()).map(drop);
 assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
+f.abort()?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -145,23 +128,24 @@ of that name are `AlreadyExists`, and `remove` is `InvalidInput`:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{ErrorKind, Root};
+use rhizoid_io::{ErrorKind, FileWriter, Root, WriteOptions};
+use rhizoid_io::tree::TreeOptions;
 
 #[derive(Root)]
 struct Event { run: i32 }
 
-rhizoid_io::create("f.root", |f| {
-    let mut t = f.tree::<Event>("t")?;
-    t.fill(Event { run: 1 })?;
+let f = FileWriter::create("f.root", WriteOptions::new())?;
+let mut t = f.tree::<Event>("t", TreeOptions::new())?;
+t.fill(Event { run: 1 })?;
 
-    let e = f.put("t", &Named::new("t", "a note")).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::AlreadyExists);
-    let e = f.remove("t").unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+let e = f.put("t", &Named::new("t", "a note")).unwrap_err();
+assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+let e = f.remove("t").unwrap_err();
+assert_eq!(e.kind(), ErrorKind::InvalidInput);
 
-    t.finish()?;
-    f.remove("t")                       // finished, so it can go
-})?;
+t.finish()?;
+f.remove("t")?;                     // finished, so it can go
+f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -176,21 +160,23 @@ computed from them, say. The others are neither read nor copied.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::IfExists;
+use rhizoid_io::{FileWriter, IfExists, ReadOptions, UpdateOptions, WriteOptions};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::File;
 
-rhizoid_io::create("f.root", |f| f.put_tree("t", [("x", vec![0.5_f32, 1.5].into())]))?;
+let f = FileWriter::create("f.root", WriteOptions::new())?;
+f.put_tree("t", [("x", vec![0.5_f32, 1.5].into())])?;
+f.finish()?;
 
-let x = File::open("f.root")?.tree("t")?.column::<f32>("x")?.read(..)?;
-rhizoid_io::update("f.root", |f| {
-    let add = TreeOptions::new().if_exists(IfExists::AddBranches).column_names(["twice"]);
-    let mut t = f.tree_with::<(f32,)>("t", add)?;
-    t.extend(x.iter().map(|x| (2.0 * x,)))?;
-    t.finish()
-})?;
+let x = File::open("f.root", ReadOptions::new())?.tree("t")?.column::<f32>("x")?.read(..)?;
+let f = FileWriter::update("f.root", UpdateOptions::new())?;
+let add = TreeOptions::new().if_exists(IfExists::AddBranches).column_names(["twice"]);
+let mut t = f.tree::<(f32,)>("t", add)?;
+t.extend(x.iter().map(|x| (2.0 * x,)))?;
+t.finish()?;
+f.finish()?;
 
-let tree = File::open("f.root")?.tree("t")?;
+let tree = File::open("f.root", ReadOptions::new())?.tree("t")?;
 assert_eq!(tree.column::<f32>("twice")?.read(..)?, [1.0, 3.0]);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -219,12 +205,16 @@ afford to lose, work on a copy:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::UpdateOptions;
+use rhizoid_io::{FileWriter, UpdateOptions, WriteOptions};
 use rhizoid_io::objects::Named;
 
-# rhizoid_io::create("f.root", |f| f.put("a", &Named::new("a", "first")))?;
+# let f = FileWriter::create("f.root", WriteOptions::new())?;
+# f.put("a", &Named::new("a", "first"))?;
+# f.finish()?;
 let options = UpdateOptions::new().copy_on_write(true);
-options.update("f.root")?.scope(|f| f.put("b", &Named::new("b", "safe")))?;
+let f = FileWriter::update("f.root", options)?;
+f.put("b", &Named::new("b", "safe"))?;
+f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -245,19 +235,16 @@ commit:
 ```rust,no_run
 # #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-use rhizoid_io::io::{XrootdOptions, XrootdSink};
+use rhizoid_io::io::XrootdOptions;
 use rhizoid_io::objects::Named;
-use rhizoid_io::UpdateOptions;
+use rhizoid_io::{FileWriter, UpdateOptions};
 
 let url = "root://storage.example.org//store/user/run.root";
-let file = XrootdSink::update(url)?;
+// The XRootD options carry a token or a proxy, and TLS.
+let xrootd = XrootdOptions::from_env()?;
+let file = FileWriter::update_xrootd(url, xrootd, UpdateOptions::new())?;
 file.put("note", &Named::new("note", "added over XRootD"))?;
 file.finish()?;      // committed here, or `abort()` to truncate it back
-
-// With options: a token or a proxy, TLS, and those of the update.
-let options = UpdateOptions::new().reproducible(true);
-let file = options.update_xrootd(url, XrootdOptions::from_env()?)?;
-file.abort()?;
 # Ok(())
 # }
 # #[cfg(not(all(feature = "xrootd", not(target_arch = "wasm32"))))]
@@ -301,20 +288,21 @@ advice.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
+use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
 
-rhizoid_io::create("f.root", |f| {
-    f.put("draft", &Named::new("draft", "to go"))?;
-    f.put("old/n", &Named::new("n", "to go too"))?;
-    f.put("runs/r1", &Named::new("r1", "to go, from its directory"))?;
-    f.put("kept", &Named::new("kept", "to stay"))
-})?;
-rhizoid_io::update("f.root", |f| {
-    f.remove("draft")?;
-    f.remove("old")?;
-    f.remove("runs/r1")
-})?;
+let f = FileWriter::create("f.root", WriteOptions::new())?;
+f.put("draft", &Named::new("draft", "to go"))?;
+f.put("old/n", &Named::new("n", "to go too"))?;
+f.put("runs/r1", &Named::new("r1", "to go, from its directory"))?;
+f.put("kept", &Named::new("kept", "to stay"))?;
+f.finish()?;
+let f = FileWriter::update("f.root", UpdateOptions::new())?;
+f.remove("draft")?;
+f.remove("old")?;
+f.remove("runs/r1")?;
+f.finish()?;
 
-let file = rhizoid_io::File::open("f.root")?;
+let file = File::open("f.root", ReadOptions::new())?;
 assert!(!file.contains("draft") && !file.contains("old/n") && file.contains("kept"));
 assert!(file.contains("runs") && !file.contains("runs/r1"));
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -342,16 +330,19 @@ space, which later updates fill. `compact` writes the file again without it:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
+use rhizoid_io::{CompactOptions, FileWriter, UpdateOptions, WriteOptions};
 
-rhizoid_io::create("run.root", |f| f.put("status", &Named::new("status", "started")))?;
+let f = FileWriter::create("run.root", WriteOptions::new())?;
+f.put("status", &Named::new("status", "started"))?;
+f.finish()?;
 for pass in 0..50 {
-    rhizoid_io::update("run.root", |f| {
-        f.remove("status")?;
-        f.put("status", &Named::new("status", format!("pass {pass}")))
-    })?;
+    let f = FileWriter::update("run.root", UpdateOptions::new())?;
+    f.remove("status")?;
+    f.put("status", &Named::new("status", format!("pass {pass}")))?;
+    f.finish()?;
 }
 
-let new_len = rhizoid_io::compact("run.root", "run.compact.root")?;
+let new_len = rhizoid_io::compact("run.root", "run.compact.root", CompactOptions::new())?;
 assert!(new_len <= std::fs::metadata("run.root")?.len());
 std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
 # std::env::set_current_dir(std::env::temp_dir())?;

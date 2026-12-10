@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
-use rhizoid_io::{File, Value};
+use rhizoid_io::{File, ReadOptions, Value};
 
 /// ROOT's readings of a file's branches, by tree and branch.
 type Readings = BTreeMap<(String, String), Root>;
@@ -449,7 +449,7 @@ fn coverage_against_root() {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let mut tally = Tally::default();
-        let file = File::open(path);
+        let file = File::open(path, ReadOptions::new());
         for ((tree, branch), r) in sums {
             compare(&mut tally, &file, &name, tree, branch, r);
         }

@@ -9,7 +9,7 @@
 //! their `from_env` finds them where XRootD's and dCache's own clients do.
 //!
 //! Adapters compose: a remote file is typically read through
-//! `ReadCache<Coalesce<HttpSource>>`, which [`HttpSource::open`] builds.
+//! `ReadCache<Coalesce<HttpSource>>`, as [`File::open_url`](crate::File::open_url) builds it.
 //!
 //! Files are written through sinks: [`MemorySink`], and with their features
 //! `HttpSink` (a new file, sent whole when it is finished) and `XrootdSink`

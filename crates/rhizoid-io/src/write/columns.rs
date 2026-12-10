@@ -28,6 +28,8 @@ use crate::tree::write::{Target, TreeOptions, TreeState};
 ///
 /// ```
 /// use rhizoid_io::columnar::{Batch, Column, FieldType};
+/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+/// use rhizoid_io::tree::TreeOptions;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-columns-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("t.root");
@@ -36,16 +38,16 @@ use crate::tree::write::{Target, TreeOptions, TreeState};
 ///     ("run", FieldType::of::<i32>()),
 ///     ("pt", FieldType::of::<Vec<f32>>()),
 /// ];
-/// rhizoid_io::create(&path, |f| {
-///     let mut t = f.tree_columns("Events", &fields)?;
-///     t.write(&Batch::from_columns([
-///         ("run", Column::from(vec![1, 1, 2])),
-///         ("pt", Column::from(vec![vec![41.5_f32, 20.25], vec![], vec![7.0]])),
-///     ])?)?;
-///     t.finish()
-/// })?;
+/// let f = FileWriter::create(&path, WriteOptions::new())?;
+/// let mut t = f.tree_columns("Events", &fields, TreeOptions::new())?;
+/// t.write(&Batch::from_columns([
+///     ("run", Column::from(vec![1, 1, 2])),
+///     ("pt", Column::from(vec![vec![41.5_f32, 20.25], vec![], vec![7.0]])),
+/// ])?)?;
+/// t.finish()?;
+/// f.finish()?;
 ///
-/// let tree = rhizoid_io::File::open(&path)?.tree("Events")?;
+/// let tree = File::open(&path, ReadOptions::new())?.tree("Events")?;
 /// assert_eq!(tree.column::<i32>("run")?.read(..)?, [1, 1, 2]);
 /// # std::fs::remove_dir_all(&dir).ok();
 /// # Ok::<(), rhizoid_io::Error>(())

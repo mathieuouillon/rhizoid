@@ -10,8 +10,9 @@ use std::sync::Arc;
 use object_store::ObjectStoreExt as _;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
-use rhizoid_io::io::ReadAt;
-use rhizoid_io::{File, FileOffset};
+use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadAt, ReadCache};
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileOffset, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_object_store::{AsyncObjectStoreSource, ObjectStoreSource, Runtime};
 
 const FIXTURES: [&str; 2] = ["uproot_trees.root", "uproot_hists.root"];
@@ -80,7 +81,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source).expect("open")
+    File::from_source(source, ReadOptions::new()).expect("open")
 }
 
 #[test]
@@ -88,10 +89,14 @@ fn local_store_reads_like_a_local_file() {
     let rt = Runtime::start().expect("runtime");
     let store = Arc::new(LocalFileSystem::new_with_prefix(data_dir()).expect("store"));
     for name in FIXTURES {
-        let local = fingerprint(&File::open(data_dir().join(name)).expect("local"));
+        let local =
+            fingerprint(&File::open(data_dir().join(name), ReadOptions::new()).expect("local"));
         let direct = open(ObjectStoreSource::new(&rt, store.clone(), name).expect("source"));
         assert_eq!(fingerprint(&direct), local, "{name}");
-        let wrapped = open(ObjectStoreSource::open(&rt, store.clone(), name).expect("source"));
+        let wrapped = open(ReadCache::new(Coalesce::new(
+            ObjectStoreSource::new(&rt, store.clone(), name).expect("source"),
+            CoalesceOptions::default(),
+        )));
         assert_eq!(fingerprint(&wrapped), local, "{name}, coalesced");
     }
     let url = format!(
@@ -118,7 +123,8 @@ fn async_reads_match_sync_reads() {
     let memory = Arc::new(InMemory::new());
     let rt = runtime();
     for name in FIXTURES {
-        let local = fingerprint(&File::open(data_dir().join(name)).expect("local"));
+        let local =
+            fingerprint(&File::open(data_dir().join(name), ReadOptions::new()).expect("local"));
         let bytes = std::fs::read(data_dir().join(name)).expect("read");
         rt.block_on(memory.put(&object_store::path::Path::from(name), bytes.into()))
             .expect("put");
@@ -133,10 +139,15 @@ fn async_reads_match_sync_reads() {
             ),
         ] {
             let got = rt.block_on(async {
-                let source = AsyncObjectStoreSource::open(store, name)
+                let source = Coalesce::new(
+                    AsyncObjectStoreSource::new(store, name)
+                        .await
+                        .expect("source"),
+                    CoalesceOptions::default(),
+                );
+                let file = File::open_async(source, ReadOptions::new())
                     .await
-                    .expect("source");
-                let file = File::open_async(source).await.expect("open");
+                    .expect("open");
                 fingerprint_async(&file).await
             });
             assert_eq!(got, local, "{name} through {label}");
@@ -209,14 +220,25 @@ fn the_sync_api_works_from_async_code() {
     let (writer_rt, writer_store) = (rt.clone(), store.clone());
     outer
         .block_on(outer.spawn_blocking(move || {
-            let file = ObjectStoreSink::create(&writer_rt, writer_store, "runs/out.root")?;
+            let file = FileWriter::to_sink(
+                Box::new(ObjectStoreSink::new(
+                    &writer_rt,
+                    writer_store,
+                    "runs/out.root",
+                )),
+                "out.root",
+                WriteOptions::new(),
+            )?;
             file.put("note", &Named::new("note", "from a task"))?;
             file.finish()
         }))
         .expect("task")
         .expect("finish");
-    let source = ObjectStoreSource::open(&rt, store.clone(), "runs/out.root").expect("source");
-    let note: Named = File::from_source(source)
+    let source = ReadCache::new(Coalesce::new(
+        ObjectStoreSource::new(&rt, store.clone(), "runs/out.root").expect("source"),
+        CoalesceOptions::default(),
+    ));
+    let note: Named = File::from_source(source, ReadOptions::new())
         .expect("open")
         .get("note")
         .expect("note");
@@ -256,13 +278,25 @@ fn the_runtime_is_the_callers() {
     // So does a sink: it uploads after the caller's is dropped.
     let memory = Arc::new(InMemory::new());
     let rt = Runtime::start().expect("runtime");
-    let file = ObjectStoreSink::create(&rt, memory.clone(), "runs/late.root").expect("create");
+    let file = FileWriter::to_sink(
+        Box::new(ObjectStoreSink::new(&rt, memory.clone(), "runs/late.root")),
+        "late.root",
+        WriteOptions::new(),
+    )
+    .expect("create");
     drop(rt);
     file.put("note", &Named::new("note", "late")).expect("put");
     file.finish().expect("finish");
     let rt = Runtime::start().expect("runtime");
-    let source = ObjectStoreSource::open(&rt, memory, "runs/late.root").expect("source");
-    assert!(File::from_source(source).expect("open").contains("note"));
+    let source = ReadCache::new(Coalesce::new(
+        ObjectStoreSource::new(&rt, memory, "runs/late.root").expect("source"),
+        CoalesceOptions::default(),
+    ));
+    assert!(
+        File::from_source(source, ReadOptions::new())
+            .expect("open")
+            .contains("note")
+    );
     drop(rt);
 
     // Dropped inside an async runtime, the last clone stops its threads
@@ -305,15 +339,20 @@ fn files_are_written_to_a_store() {
         let path = object_store::path::Path::from(path);
         runtime().block_on(async move { store.head(&path).await.is_ok() })
     };
+    // A file `runs/NAME` of the store.
+    let start = |name: &str| {
+        let sink = ObjectStoreSink::new(&rt, store.clone(), format!("runs/{name}"));
+        FileWriter::to_sink(Box::new(sink), name, WriteOptions::new()).expect("create")
+    };
 
-    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/out.root").expect("create");
+    let file = start("out.root");
     assert_eq!(file.name(), "out.root");
     file.put("note", &Named::new("note", "in a store"))
         .expect("put");
     let mut tree = file
         .mkdir("data")
         .expect("mkdir")
-        .tree::<Event>("Events")
+        .tree::<Event>("Events", TreeOptions::new())
         .expect("tree");
     tree.extend(&events).expect("fill");
     tree.finish().expect("tree");
@@ -324,8 +363,11 @@ fn files_are_written_to_a_store() {
     file.finish().expect("finish");
     assert!(exists("runs/out.root"));
 
-    let source = ObjectStoreSource::open(&rt, store.clone(), "runs/out.root").expect("source");
-    let file = File::from_source(source).expect("open");
+    let source = ReadCache::new(Coalesce::new(
+        ObjectStoreSource::new(&rt, store.clone(), "runs/out.root").expect("source"),
+        CoalesceOptions::default(),
+    ));
+    let file = File::from_source(source, ReadOptions::new()).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(
         file.get::<Named>("note").expect("note").title(),
@@ -341,14 +383,14 @@ fn files_are_written_to_a_store() {
     assert_eq!(back, events);
 
     // Dropped unfinished: no object.
-    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/dropped.root").expect("create");
+    let file = start("dropped.root");
     file.put("note", &Named::new("note", "never uploaded"))
         .expect("put");
     drop(file);
     assert!(!exists("runs/dropped.root"));
 
     // Aborted: no object.
-    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/aborted.root").expect("create");
+    let file = start("aborted.root");
     file.put("note", &Named::new("note", "never uploaded"))
         .expect("put");
     file.abort().expect("abort");
@@ -356,26 +398,17 @@ fn files_are_written_to_a_store() {
 
     // With a writer dropped before its `finish`: the file is not
     // completed, so nothing is uploaded.
-    let file = ObjectStoreSink::create(&rt, store.clone(), "runs/writer.root").expect("create");
+    let file = start("writer.root");
     file.put("note", &Named::new("note", "never uploaded"))
         .expect("put");
-    let mut tree = file.tree::<Event>("Events").expect("tree");
+    let mut tree = file
+        .tree::<Event>("Events", TreeOptions::new())
+        .expect("tree");
     tree.extend(&events).expect("fill");
     drop(tree);
     let e = file.finish().expect_err("writer dropped");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput);
     assert!(!exists("runs/writer.root"));
-
-    // Whose closure failed: no object either.
-    let e = ObjectStoreSink::create(&rt, store.clone(), "runs/failed.root")
-        .expect("create")
-        .scope(|f| {
-            f.put("note", &Named::new("note", "never uploaded"))?;
-            Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
-        })
-        .expect_err("body error");
-    assert_eq!(e.to_string(), "the body failed");
-    assert!(!exists("runs/failed.root"));
 }
 
 /// A store built by hand without `WithRhizoid` has no HTTP client (whose

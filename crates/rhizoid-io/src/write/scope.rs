@@ -1,4 +1,4 @@
-//! The writing API: [`FileWriter`], [`DirWriter`], [`create`], [`update`].
+//! The writing API: [`FileWriter`] and [`DirWriter`].
 
 use core::fmt;
 use std::path::Path;
@@ -18,8 +18,10 @@ use crate::streamer::ToDyn;
 use crate::tree::write::Target;
 use crate::tree::{TreeOptions, TreeWriter};
 
-/// A file being written: a new one ([`create`](Self::create)) or an
-/// existing one being added to ([`update`](Self::update)).
+/// A file being written: a new one ([`create`](Self::create),
+/// [`to_sink`](Self::to_sink)) or an existing one being added to
+/// ([`update`](Self::update), [`update_in`](Self::update_in),
+/// [`update_xrootd`](Self::update_xrootd)).
 ///
 /// Its methods take `&self`, so several trees and `RNTuple`s are filled
 /// side by side; their writers borrow the file, so none outlives it.
@@ -40,8 +42,9 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// `copy_on_write` update removes it. Only `abort` undoes an update.
 ///
 /// ```
-/// use rhizoid_io::FileWriter;
+/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 /// use rhizoid_io::objects::Named;
+/// use rhizoid_io::tree::TreeOptions;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-writer-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("out.root");
@@ -55,9 +58,9 @@ use crate::tree::{TreeOptions, TreeWriter};
 ///     pt: f64,
 /// }
 ///
-/// let file = FileWriter::create(&path)?;
-/// let mut hits = file.tree::<Hit>("hits")?;
-/// let mut tracks = file.tree::<Track>("tracks")?;
+/// let file = FileWriter::create(&path, WriteOptions::new())?;
+/// let mut hits = file.tree::<Hit>("hits", TreeOptions::new())?;
+/// let mut tracks = file.tree::<Track>("tracks", TreeOptions::new())?;
 /// hits.fill(&Hit { x: 1.0 })?;
 /// tracks.fill(&Track { pt: 20.5 })?;
 /// hits.finish()?;
@@ -65,7 +68,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// file.mkdir("meta")?.put("run", &Named::new("run", "2026A"))?;
 /// file.finish()?;
 ///
-/// let file = rhizoid_io::File::open(&path)?;
+/// let file = File::open(&path, ReadOptions::new())?;
 /// assert_eq!(file.tree("hits")?.len(), 1);
 /// assert_eq!(file.get::<Named>("meta/run")?.title(), "2026A");
 /// # std::fs::remove_dir_all(&dir).ok();
@@ -208,14 +211,18 @@ impl<'f> DirWriter<'f> {
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-copy-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # std::env::set_current_dir(&dir)?;
-    /// # rhizoid_io::create("all.root", |f| {
-    /// #     f.put_tree("data/Events", [("x", vec![0.5_f32, 1.5].into())])?;
-    /// #     f.put_tree("Runs", [("run", vec![1].into())])
-    /// # })?;
-    /// let all = rhizoid_io::File::open("all.root")?;
-    /// rhizoid_io::create("events.root", |f| f.copy_from(&all, "data/Events"))?;
+    /// # let f = FileWriter::create("all.root", WriteOptions::new())?;
+    /// # f.put_tree("data/Events", [("x", vec![0.5_f32, 1.5].into())])?;
+    /// # f.put_tree("Runs", [("run", vec![1].into())])?;
+    /// # f.finish()?;
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
     ///
-    /// assert_eq!(rhizoid_io::File::open("events.root")?.tree("Events")?.len(), 2);
+    /// let all = File::open("all.root", ReadOptions::new())?;
+    /// let f = FileWriter::create("events.root", WriteOptions::new())?;
+    /// f.copy_from(&all, "data/Events")?;
+    /// f.finish()?;
+    ///
+    /// assert_eq!(File::open("events.root", ReadOptions::new())?.tree("Events")?.len(), 2);
     /// # std::env::set_current_dir(std::env::temp_dir())?;
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -242,16 +249,19 @@ impl<'f> DirWriter<'f> {
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-remove-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("f.root");
-    /// rhizoid_io::create(&path, |f| {
-    ///     f.put("old", &Named::new("old", "to go"))?;
-    ///     f.put("kept", &Named::new("kept", "to stay"))
-    /// })?;
-    /// rhizoid_io::update(&path, |f| f.remove("old"))?;
+    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// f.put("old", &Named::new("old", "to go"))?;
+    /// f.put("kept", &Named::new("kept", "to stay"))?;
+    /// f.finish()?;
+    /// let f = FileWriter::update(&path, UpdateOptions::new())?;
+    /// f.remove("old")?;
+    /// f.finish()?;
     ///
-    /// let file = rhizoid_io::File::open(&path)?;
+    /// let file = File::open(&path, ReadOptions::new())?;
     /// assert!(!file.contains("old") && file.contains("kept"));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -298,17 +308,7 @@ impl<'f> DirWriter<'f> {
     /// cannot be written (`Value`), for a class the file has otherwise at
     /// the same version, and for an existing tree whose entries are not all
     /// in baskets.
-    pub fn tree<R: Row>(&self, name: &str) -> Result<TreeWriter<'f, R>> {
-        self.tree_with(name, TreeOptions::default())
-    }
-
-    /// [`tree`](Self::tree) with options: a title, the size of clusters and
-    /// baskets, the branch names of a tuple row.
-    ///
-    /// # Errors
-    ///
-    /// As [`tree`](Self::tree).
-    pub fn tree_with<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'f, R>> {
+    pub fn tree<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'f, R>> {
         let (at, name) = self.place_tree(name, &options)?;
         TreeWriter::new(Target::scope(self.file, at.dir), name, options)
     }
@@ -321,19 +321,6 @@ impl<'f> DirWriter<'f> {
     /// `Unsupported` for a column of a type a tree has no branch for; as
     /// [`tree`](Self::tree).
     pub fn tree_columns(
-        &self,
-        name: &str,
-        columns: &[(&str, FieldType)],
-    ) -> Result<ColumnWriter<'f>> {
-        self.tree_columns_with(name, columns, TreeOptions::default())
-    }
-
-    /// [`tree_columns`](Self::tree_columns) with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`tree_columns`](Self::tree_columns).
-    pub fn tree_columns_with(
         &self,
         name: &str,
         columns: &[(&str, FieldType)],
@@ -350,9 +337,13 @@ impl<'f> DirWriter<'f> {
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-put-tree-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+    ///
     /// let (x, pt) = (vec![0.5_f32, 1.5], vec![vec![41.5_f64], vec![]]);
-    /// rhizoid_io::create(&path, |f| f.put_tree("Events", [("x", x.into()), ("pt", pt.into())]))?;
-    /// # let tree = rhizoid_io::File::open(&path)?.tree("Events")?;
+    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// f.put_tree("Events", [("x", x.into()), ("pt", pt.into())])?;
+    /// f.finish()?;
+    /// # let tree = File::open(&path, ReadOptions::new())?.tree("Events")?;
     /// # assert_eq!((tree.len(), tree.column::<f32>("x")?.read(..)?), (2, vec![0.5, 1.5]));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -371,7 +362,7 @@ impl<'f> DirWriter<'f> {
         columns: impl IntoIterator<Item = (S, Column)>,
     ) -> Result<()> {
         let batch = Batch::from_columns(columns)?;
-        let mut writer = self.tree_columns(name, &types_of(&batch)?)?;
+        let mut writer = self.tree_columns(name, &types_of(&batch)?, TreeOptions::new())?;
         // A call that fails leaves nothing behind: the name is free again.
         if let Err(e) = writer.write(&batch) {
             writer.discard();
@@ -392,7 +383,7 @@ impl<'f> DirWriter<'f> {
         columns: impl IntoIterator<Item = (S, Column)>,
     ) -> Result<()> {
         let batch = Batch::from_columns(columns)?;
-        let mut writer = self.rntuple_columns(name, &types_of(&batch)?)?;
+        let mut writer = self.rntuple_columns(name, &types_of(&batch)?, RNTupleOptions::new())?;
         // A call that fails leaves nothing behind: the name is free again.
         if let Err(e) = writer.write(&batch) {
             writer.discard();
@@ -409,19 +400,6 @@ impl<'f> DirWriter<'f> {
     /// As [`tree_columns`](Self::tree_columns) and
     /// [`rntuple`](Self::rntuple).
     pub fn rntuple_columns(
-        &self,
-        name: &str,
-        columns: &[(&str, FieldType)],
-    ) -> Result<ColumnWriter<'f>> {
-        self.rntuple_columns_with(name, columns, RNTupleOptions::default())
-    }
-
-    /// [`rntuple_columns`](Self::rntuple_columns) with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`rntuple_columns`](Self::rntuple_columns).
-    pub fn rntuple_columns_with(
         &self,
         name: &str,
         columns: &[(&str, FieldType)],
@@ -442,17 +420,7 @@ impl<'f> DirWriter<'f> {
     /// for an `RNTuple` the file has with other fields; `Unsupported` for
     /// fields that cannot be written (`Value`), or for an `RNTuple` the
     /// file has with a schema extension; I/O errors writing the header.
-    pub fn rntuple<R: Row>(&self, name: &str) -> Result<RNTupleWriter<'f, R>> {
-        self.rntuple_with(name, RNTupleOptions::default())
-    }
-
-    /// [`rntuple`](Self::rntuple) with options: a description, the size of
-    /// clusters and pages, the field names of a tuple row.
-    ///
-    /// # Errors
-    ///
-    /// As [`rntuple`](Self::rntuple).
-    pub fn rntuple_with<R: Row>(
+    pub fn rntuple<R: Row>(
         &self,
         name: &str,
         options: RNTupleOptions,
@@ -469,8 +437,8 @@ impl FileWriter {
         }
     }
 
-    /// Creates (or truncates) a file, with the default options; see
-    /// [`WriteOptions::create`] for others.
+    /// Creates (or truncates) a file, with `options`
+    /// ([`WriteOptions::new`] for the default ones).
     ///
     /// The file is locked until it is finished, against other writers.
     ///
@@ -478,30 +446,139 @@ impl FileWriter {
     ///
     /// I/O errors creating or writing the file; `Io` if another writer holds
     /// it, which is then left as it is.
-    pub fn create(path: impl AsRef<Path>) -> Result<Self> {
-        WriteOptions::new().create(path)
-    }
-
-    /// Opens an existing file to add to it: objects, directories, trees and
-    /// `RNTuple`s, new or extended. Nothing the file refers
-    /// to changes until [`finish`](Self::finish) commits; see [`update`]
-    /// for what that promises, and [`UpdateOptions::update`] for options.
-    ///
-    /// # Errors
-    ///
-    /// As [`update`].
-    pub fn update(path: impl AsRef<Path>) -> Result<Self> {
-        UpdateOptions::new().update(path)
+    pub fn create(path: impl AsRef<Path>, options: WriteOptions) -> Result<Self> {
+        WritableFile::create(path.as_ref(), options).map(Self::from_file)
     }
 
     /// Starts a file in any [`WriteAt`] sink, under the given file name,
-    /// with the default options; see [`WriteOptions::to_sink`] for others.
+    /// with `options`.
     ///
     /// # Errors
     ///
     /// I/O errors of the sink.
-    pub fn to_sink(sink: Box<dyn WriteAt>, name: impl Into<String>) -> Result<Self> {
-        WriteOptions::new().to_sink(sink, name)
+    pub fn to_sink(
+        sink: Box<dyn WriteAt>,
+        name: impl Into<String>,
+        options: WriteOptions,
+    ) -> Result<Self> {
+        WritableFile::to_sink(sink, name, options).map(Self::from_file)
+    }
+
+    /// Opens an existing file to add to it, with `options`
+    /// ([`UpdateOptions::new`] for the default ones): objects, directories,
+    /// trees and `RNTuple`s, new or extended
+    /// ([`IfExists::Extend`](crate::IfExists::Extend)).
+    ///
+    /// **All or nothing**: the file reads as it was until
+    /// [`finish`](Self::finish) commits the update. If the commit fails,
+    /// nothing is committed, and the update is undone: the file gets its
+    /// size back. [`abort`](Self::abort) undoes it too. A writer dropped
+    /// without either commits nothing, and the file reads as it was, but
+    /// nothing is undone (see [`FileWriter`]). The file is locked against
+    /// other writers while it is updated. See [`UpdateOptions`] for files
+    /// on storage without atomic sector writes.
+    ///
+    /// ```
+    /// use rhizoid_io::objects::Named;
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-update-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("run.root");
+    /// let file = FileWriter::create(&path, WriteOptions::new())?;
+    /// file.put("first", &Named::new("first", "written first"))?;
+    /// file.finish()?;
+    ///
+    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// file.put("second", &Named::new("second", "added later"))?;
+    /// file.finish()?; // committed here
+    ///
+    /// let file = File::open(&path, ReadOptions::new())?;
+    /// assert!(file.contains("first") && file.contains("second"));
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// I/O errors opening the file; `Unsupported` for a file that was not
+    /// closed, or whose layout the update cannot commit atomically without
+    /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it.
+    pub fn update(path: impl AsRef<Path>, options: UpdateOptions) -> Result<Self> {
+        WritableFile::update(path.as_ref(), options).map(Self::from_file)
+    }
+
+    /// Updates a file read through `source` and written through `sink`,
+    /// which must be the same bytes (an in-memory file, a test double):
+    /// the sink is given the length of the source when the update opens,
+    /// so a sink longer than the source loses its end.
+    /// The sink must support [`WriteAt::sync`], and [`WriteAt::set_len`],
+    /// which gives the file its size back when the update is aborted.
+    /// Nothing is locked, and `copy_on_write` does not apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`update`](Self::update). `Unsupported` for a sink that cannot
+    /// be given a size: one that sends whole files, such as
+    /// [`HttpSink`](crate::io::HttpSink), would replace the file with what
+    /// the update wrote.
+    pub fn update_in(
+        source: impl rhizoid_source::ReadAt + 'static,
+        sink: Box<dyn WriteAt>,
+        options: UpdateOptions,
+    ) -> Result<Self> {
+        WritableFile::update_in(source, sink, options).map(Self::from_file)
+    }
+
+    /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
+    /// with the `xrootd-tls` feature) to add to it in place, with `xrootd`'s
+    /// options for the server and `options` for the update. It is read and
+    /// written through one connection, which holds the file open until the
+    /// writer is finished or aborted.
+    ///
+    /// ```no_run
+    /// use rhizoid_io::io::XrootdOptions;
+    /// use rhizoid_io::objects::Named;
+    /// use rhizoid_io::{FileWriter, UpdateOptions};
+    ///
+    /// let url = "root://storage.example.org//store/user/run.root";
+    /// let file = FileWriter::update_xrootd(url, XrootdOptions::default(), UpdateOptions::new())?;
+    /// file.put("note", &Named::new("note", "added over XRootD"))?;
+    /// file.finish()?; // committed here
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// The commit is a local update's: nothing the file refers to is
+    /// written over before it, every step is synced (`kXR_sync`), and it
+    /// is the write of 60 bytes. What differs:
+    ///
+    /// - The server keeps others out: an XRootD server lets one client have
+    ///   a file open for writing, and no reader meanwhile. An update of a
+    ///   file being read is refused, and so is a read of a file being
+    ///   updated.
+    /// - [`abort`](Self::abort) truncates the file on the
+    ///   server (`kXR_truncate`). If the connection is lost, it cannot: the
+    ///   file keeps what was appended, past the end it refers to, and
+    ///   reads as it was. A writer dropped without `finish` or `abort` is
+    ///   not undone either: nothing is sent from a `Drop`, which only ends
+    ///   the connection (the server closes the file with it).
+    /// - That a write of 60 bytes happens whole, or not at all, is the
+    ///   server's storage to promise: a disk does; storage that spreads a
+    ///   file over several servers may not.
+    /// - `copy_on_write` is refused (`Unsupported`): the server has no copy
+    ///   of a file to make.
+    ///
+    /// # Errors
+    ///
+    /// As [`update`](Self::update); I/O errors of the server (the file is
+    /// not there, it is open elsewhere, the login is refused), with the
+    /// URL.
+    #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+    pub fn update_xrootd(
+        url: &str,
+        xrootd: crate::io::XrootdOptions,
+        options: UpdateOptions,
+    ) -> Result<Self> {
+        super::update::open_xrootd(url, xrootd, options).map(Self::from_file)
     }
 
     /// The root directory.
@@ -556,17 +633,8 @@ impl FileWriter {
     /// # Errors
     ///
     /// As [`DirWriter::tree`].
-    pub fn tree<R: Row>(&self, name: &str) -> Result<TreeWriter<'_, R>> {
-        self.root().tree(name)
-    }
-
-    /// [`tree`](Self::tree) with options; see [`DirWriter::tree_with`].
-    ///
-    /// # Errors
-    ///
-    /// As [`DirWriter::tree`].
-    pub fn tree_with<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'_, R>> {
-        self.root().tree_with(name, options)
+    pub fn tree<R: Row>(&self, name: &str, options: TreeOptions) -> Result<TreeWriter<'_, R>> {
+        self.root().tree(name, options)
     }
 
     /// Starts a tree of columns named and typed here, in the root
@@ -579,22 +647,9 @@ impl FileWriter {
         &self,
         name: &str,
         columns: &[(&str, FieldType)],
-    ) -> Result<ColumnWriter<'_>> {
-        self.root().tree_columns(name, columns)
-    }
-
-    /// [`tree_columns`](Self::tree_columns) with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`DirWriter::tree_columns`].
-    pub fn tree_columns_with(
-        &self,
-        name: &str,
-        columns: &[(&str, FieldType)],
         options: TreeOptions,
     ) -> Result<ColumnWriter<'_>> {
-        self.root().tree_columns_with(name, columns, options)
+        self.root().tree_columns(name, columns, options)
     }
 
     /// Copies what `from` has under `path` into the root directory; see
@@ -645,22 +700,9 @@ impl FileWriter {
         &self,
         name: &str,
         columns: &[(&str, FieldType)],
-    ) -> Result<ColumnWriter<'_>> {
-        self.root().rntuple_columns(name, columns)
-    }
-
-    /// [`rntuple_columns`](Self::rntuple_columns) with options.
-    ///
-    /// # Errors
-    ///
-    /// As [`DirWriter::rntuple_columns`].
-    pub fn rntuple_columns_with(
-        &self,
-        name: &str,
-        columns: &[(&str, FieldType)],
         options: RNTupleOptions,
     ) -> Result<ColumnWriter<'_>> {
-        self.root().rntuple_columns_with(name, columns, options)
+        self.root().rntuple_columns(name, columns, options)
     }
 
     /// Starts an `RNTuple` of `R` entries, a `#[derive(Root)]` type, in the
@@ -669,22 +711,12 @@ impl FileWriter {
     /// # Errors
     ///
     /// As [`DirWriter::rntuple`].
-    pub fn rntuple<R: Row>(&self, name: &str) -> Result<RNTupleWriter<'_, R>> {
-        self.root().rntuple(name)
-    }
-
-    /// [`rntuple`](Self::rntuple) with options; see
-    /// [`DirWriter::rntuple_with`].
-    ///
-    /// # Errors
-    ///
-    /// As [`DirWriter::rntuple`].
-    pub fn rntuple_with<R: Row>(
+    pub fn rntuple<R: Row>(
         &self,
         name: &str,
         options: RNTupleOptions,
     ) -> Result<RNTupleWriter<'_, R>> {
-        self.root().rntuple_with(name, options)
+        self.root().rntuple(name, options)
     }
 
     /// Completes the file: writes the key lists, the class descriptions
@@ -713,25 +745,27 @@ impl FileWriter {
     /// Ends the writing without completing the file. An update is undone:
     /// the copy of a [`copy_on_write`](UpdateOptions::copy_on_write)
     /// update is removed, and a file updated in place gets its size back
-    /// (through the sink, for [`UpdateOptions::update_in`]; on the server,
-    /// for [`UpdateOptions::update_xrootd`]), so it reads as it was. A new
+    /// (through the sink, for [`update_in`](Self::update_in); on the server,
+    /// for [`update_xrootd`](Self::update_xrootd)), so it reads as it was. A new
     /// file is left as it is, marked "not closed", and not synced: a sink
     /// that uploads on sync uploads nothing. Then the sink is closed
     /// ([`WriteAt::close`]): a file on an XRootD server is let go at once.
     ///
     /// ```
-    /// use rhizoid_io::FileWriter;
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
     /// use rhizoid_io::objects::Named;
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-abort-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
-    /// # rhizoid_io::create(&path, |f| f.put("a", &Named::new("a", "")))?;
+    /// # let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// # f.put("a", &Named::new("a", ""))?;
+    /// # f.finish()?;
     ///
-    /// let file = FileWriter::update(&path)?;
+    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
     /// file.put("b", &Named::new("b", ""))?;
     /// file.abort()?;
     ///
-    /// assert!(rhizoid_io::File::open(&path)?.get::<Named>("b").is_err());
+    /// assert!(File::open(&path, ReadOptions::new())?.get::<Named>("b").is_err());
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
     /// ```
@@ -750,102 +784,4 @@ impl FileWriter {
             .ok_or_else(|| Error::invalid_input("the file is closed"))?
             .abort()
     }
-
-    /// Runs `body` on the file, then finishes it, returning `body`'s
-    /// result: what [`create`] and [`update`] do, for a file opened with
-    /// options.
-    ///
-    /// If `body` returns an error, `scope` calls [`abort`](Self::abort):
-    /// a new file is left "not closed" (what was finished in it is
-    /// recovered by [`File::open`], with a diagnostic), and an update is
-    /// undone. The error returned is `body`'s; an error undoing an update
-    /// is lost there (`body`'s error is of any type), so call `abort`
-    /// yourself to see it. If `body` panics, nothing is aborted: the file
-    /// is dropped, as the type's documentation says, and an update is not
-    /// undone, though the file reads as it was (what it appended stays
-    /// past its end, or, with `copy_on_write`, its copy is left).
-    ///
-    /// # Errors
-    ///
-    /// `body`'s own error, or an error finishing the file.
-    pub fn scope<T, E>(
-        self,
-        body: impl FnOnce(&Self) -> core::result::Result<T, E>,
-    ) -> core::result::Result<T, E>
-    where
-        E: From<Error>,
-    {
-        match body(&self) {
-            Ok(v) => {
-                self.finish()?;
-                Ok(v)
-            }
-            Err(e) => {
-                // The body's error is the one to report, and `E` cannot
-                // say a second one: the file is neither completed nor
-                // committed.
-                let _ = self.abort();
-                Err(e)
-            }
-        }
-    }
-}
-
-/// Creates a file, runs `body`, then finishes it, returning `body`'s
-/// result.
-///
-/// If `body` returns an error, the file is not completed: it is left "not
-/// closed", and `body`'s error is returned. [`File::open`] recovers the
-/// objects put, and the trees and `RNTuple`s finished, before the error,
-/// with a diagnostic; a tree or `RNTuple` whose writer the error dropped
-/// before `finish` is not in the file.
-///
-/// `body` may fail with any error a [`rhizoid_io::Error`](Error) converts
-/// to, so `?` works in it on other errors too. Where nothing says which
-/// (the result is unwrapped at once, say), name it:
-/// `Ok::<(), rhizoid_io::Error>(())`.
-///
-/// # Errors
-///
-/// `body`'s own error, or an error creating or finishing the file; `Io` if
-/// another writer holds the file, which is then left as it is.
-pub fn create<T, E>(
-    path: impl AsRef<Path>,
-    body: impl FnOnce(&FileWriter) -> core::result::Result<T, E>,
-) -> core::result::Result<T, E>
-where
-    E: From<Error>,
-{
-    FileWriter::create(path)?.scope(body)
-}
-
-/// Opens an existing file, runs `body`, then commits what it added,
-/// returning `body`'s result: objects, directories, trees, `RNTuple`s, and
-/// entries of those there are ([`IfExists::Extend`](crate::IfExists::Extend)).
-///
-/// **All or nothing**: the file reads as it was until the update is
-/// complete. If `body` returns an error, or the commit fails, nothing is
-/// committed, and the update is aborted: the file gets its size back. If
-/// `body` panics, nothing is committed either, and the file reads as it
-/// was, but nothing is aborted: what the update appended stays past the
-/// end the file refers to, until the next committed update; with
-/// [`UpdateOptions::copy_on_write`], the file is untouched and its copy,
-/// `.NAME.rhizoid-update`, is left (see [`FileWriter`]). The file is locked against
-/// other writers while it is updated. See [`UpdateOptions`] for files on
-/// storage without atomic sector writes.
-///
-/// # Errors
-///
-/// `body`'s own error; an error opening the file (`Unsupported` for a file
-/// that was not closed, or whose layout the update cannot commit
-/// atomically without [`UpdateOptions::copy_on_write`]; `Io` if another
-/// writer holds it); or an error committing.
-pub fn update<T, E>(
-    path: impl AsRef<Path>,
-    body: impl FnOnce(&FileWriter) -> core::result::Result<T, E>,
-) -> core::result::Result<T, E>
-where
-    E: From<Error>,
-{
-    FileWriter::update(path)?.scope(body)
 }

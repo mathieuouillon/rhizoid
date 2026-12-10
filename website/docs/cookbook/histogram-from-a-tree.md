@@ -15,12 +15,12 @@ of [`ndhistogram`](https://docs.rs/ndhistogram), weighted, and writes it as a `T
 use ndhistogram::axis::Uniform;
 use ndhistogram::value::WeightedSum;
 use ndhistogram::{Histogram, ndhistogram};
-use rhizoid_io::File;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::objects::{Axis, Hist1};
 
 let mut hist = ndhistogram!(Uniform::new(50, 0.0, 250.0)?; WeightedSum);
 let mut entries = 0;
-let tree = File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 for batch in tree.reader().projection(["f32"]).build()? {
     for x in batch?.get::<f32>("f32")? {
         hist.fill_with(&f64::from(x), 0.5);
@@ -33,7 +33,9 @@ let mut h = Hist1::<f64>::new("h_f32", "f32", Axis::uniform(50, 0.0, 250.0)?)
     .with_values_flow(hist.values().map(|v| v.get()).collect())?
     .with_sumw2(hist.values().map(|v| v.variance()).collect())?;
 h.stats_mut().entries = f64::from(entries);
-rhizoid_io::create("hists.root", |f| f.put("h_f32", &h))?;
+let f = FileWriter::create("hists.root", WriteOptions::new())?;
+f.put("h_f32", &h)?;
+f.finish()?;
 
 assert_eq!(h.entries(), 1001.0);
 assert_eq!(h.values_flow().iter().sum::<f64>(), 500.5);

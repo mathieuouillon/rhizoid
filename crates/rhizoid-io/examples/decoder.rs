@@ -20,7 +20,7 @@ const PATH: &str = concat!(
 fn main() -> rhizoid_io::Result<()> {
     // `TCanvas`, `TTime` and `RooRealVar` have streamers of their own,
     // read by the built-in decoders.
-    let file = File::open(PATH)?;
+    let file = File::open(PATH, ReadOptions::new())?;
     let canvas = file.get_dyn("canvas")?;
     println!(
         "{} {:?}, {} x {}",
@@ -51,7 +51,7 @@ fn main() -> rhizoid_io::Result<()> {
         let base = DynObject::new("CsBase").with("fB", r.read_i32()?);
         Ok(Value::Object(Box::new(base)))
     });
-    let file = ReadOptions::new().decoders(decoders).open(PATH)?;
+    let file = File::open(PATH, ReadOptions::new().decoders(decoders))?;
     let tree = file.tree("t")?;
     for (entry, value) in tree.column::<Value>("base")?.read(..)?.iter().enumerate() {
         match value.as_object() {

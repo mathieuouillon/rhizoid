@@ -1387,7 +1387,7 @@ mod tests {
             "root_user_tree.root",
         ] {
             let bytes = std::fs::read(dir.join(name)).expect("read");
-            let file = crate::File::open(dir.join(name)).expect("open");
+            let file = crate::File::open(dir.join(name), crate::ReadOptions::new()).expect("open");
             for key in file.keys().filter(|k| !k.is_directory()) {
                 let at = usize::try_from(key.offset().get()).expect("small");
                 let header = KeyHeader::decode(&mut RBuffer::new(&bytes[at..], 0).at(key.offset()))

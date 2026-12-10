@@ -13,7 +13,7 @@ A generic tool does not know the branches in advance, so it reads untyped column
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use std::io::Write;
 
-use rhizoid_io::File;
+use rhizoid_io::{File, ReadOptions};
 use rhizoid_io::columnar::{Column, FieldType, Scalars};
 
 /// Whether a cell holds a number, a string or a list of numbers.
@@ -43,7 +43,7 @@ fn cell(column: &Column, entry: usize) -> String {
     }
 }
 
-let tree = File::open("events.root")?.tree("events")?;
+let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let names: Vec<String> = tree
     .readable_branches()
     .iter()

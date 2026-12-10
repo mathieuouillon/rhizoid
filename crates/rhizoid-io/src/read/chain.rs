@@ -15,7 +15,7 @@ use crate::columnar::{Column, ColumnType, ColumnTypes, FieldType};
 use crate::core::error::{Context, Error, Result, at_path};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow};
-use crate::file::File;
+use crate::file::{File, ReadOptions};
 use crate::ntuple::RNTuple;
 use crate::tree::Tree;
 
@@ -50,8 +50,9 @@ impl Part for RNTuple {
 /// in parallel keeps all of its files open.
 ///
 /// ```
-/// use rhizoid_io::Root;
+/// use rhizoid_io::{FileWriter, Root, WriteOptions};
 /// use rhizoid_io::Chain;
+/// use rhizoid_io::tree::TreeOptions;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-chain-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 ///
@@ -61,11 +62,11 @@ impl Part for RNTuple {
 /// }
 ///
 /// for run in 1..3 {
-///     rhizoid_io::create(dir.join(format!("run{run}.root")), |f| {
-///         let mut t = f.tree::<Event>("Events")?;
-///         t.extend(&[Event { run }, Event { run }])?;
-///         t.finish()
-///     })?;
+///     let f = FileWriter::create(dir.join(format!("run{run}.root")), WriteOptions::new())?;
+///     let mut t = f.tree::<Event>("Events", TreeOptions::new())?;
+///     t.extend(&[Event { run }, Event { run }])?;
+///     t.finish()?;
+///     f.finish()?;
 /// }
 ///
 /// let chain = Chain::glob(dir.join("run*.root"), "Events")?;
@@ -185,7 +186,7 @@ impl<H: Part> ChainOf<H> {
                 let path = paths
                     .get(i)
                     .ok_or_else(|| Error::malformed("a part past the last"))?;
-                H::open_in(&File::open(path)?, &name)
+                H::open_in(&File::open(path, ReadOptions::new())?, &name)
             }),
         )
     }

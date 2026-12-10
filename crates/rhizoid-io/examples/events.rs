@@ -8,8 +8,10 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::{File, Root};
+use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
 
 #[derive(Root, Clone)]
 struct Event {
@@ -29,19 +31,19 @@ fn event(i: u16) -> Event {
 
 fn main() -> rhizoid_io::Result<()> {
     let path = std::env::temp_dir().join("rhizoid-example-events.root");
-    rhizoid_io::create(&path, |f| {
-        let mut tree = f.tree::<Event>("Events")?;
-        let mut ntuple = f.rntuple::<Event>("EventsNT")?;
-        for i in 0..1000 {
-            tree.fill(event(i))?;
-            ntuple.fill(event(i))?;
-        }
-        tree.finish()?;
-        ntuple.finish()
-    })?;
+    let f = FileWriter::create(&path, WriteOptions::new())?;
+    let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
+    let mut ntuple = f.rntuple::<Event>("EventsNT", RNTupleOptions::new())?;
+    for i in 0..1000 {
+        tree.fill(event(i))?;
+        ntuple.fill(event(i))?;
+    }
+    tree.finish()?;
+    ntuple.finish()?;
+    f.finish()?;
     println!("wrote {}", path.display());
 
-    let file = File::open(&path)?;
+    let file = File::open(&path, ReadOptions::new())?;
     let tree = file.tree("Events")?;
     for b in tree.branches() {
         println!("  {}: {}", b.name(), b.field_type()?);

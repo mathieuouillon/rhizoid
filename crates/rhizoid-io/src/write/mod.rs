@@ -1,10 +1,10 @@
-//! Writing files: [`FileWriter`], [`create`], [`update`].
+//! Writing files: [`FileWriter`].
 //!
 //! Objects are written with [`put`](FileWriter::put), trees with
 //! [`tree`](FileWriter::tree), `RNTuple`s with [`rntuple`](FileWriter::rntuple),
 //! into the root directory or a subdirectory ([`mkdir`](FileWriter::mkdir)).
-//! [`update`] adds to an existing file with one commit point: the file
-//! reads as before until the update is complete.
+//! [`FileWriter::update`] adds to an existing file with one commit point:
+//! the file reads as before until the update is complete.
 
 mod columns;
 mod compact;
@@ -27,7 +27,7 @@ pub use compact::{CompactOptions, compact};
 #[cfg(feature = "_fuzz")]
 pub(crate) use merge::twice;
 pub use merge::{MergeOptions, Repeated, merge};
-pub use scope::{DirWriter, FileWriter, create, update};
+pub use scope::{DirWriter, FileWriter};
 pub use update::UpdateOptions;
 
 use crate::class;
@@ -175,7 +175,8 @@ pub enum IfExists {
     AddBranches,
 }
 
-/// Options for writing.
+/// Options for writing a new file: [`FileWriter::create`] and
+/// [`FileWriter::to_sink`].
 #[derive(Clone, Debug, Default)]
 pub struct WriteOptions {
     compression: Compression,
@@ -189,26 +190,6 @@ impl WriteOptions {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Creates (or truncates) the file at `path` with these options, as
-    /// [`FileWriter::create`] does with the default ones.
-    ///
-    /// # Errors
-    ///
-    /// I/O errors creating or writing the file; `Io` if another writer holds
-    /// it, which is then left as it is.
-    pub fn create(self, path: impl AsRef<Path>) -> Result<FileWriter> {
-        WritableFile::create(path.as_ref(), self).map(FileWriter::from_file)
-    }
-
-    /// Starts a file in any [`WriteAt`] sink, under the given file name.
-    ///
-    /// # Errors
-    ///
-    /// I/O errors of the sink.
-    pub fn to_sink(self, sink: Box<dyn WriteAt>, name: impl Into<String>) -> Result<FileWriter> {
-        WritableFile::to_sink(sink, name, self).map(FileWriter::from_file)
     }
 
     /// Sets the default compression. The default is zlib level 2, which
@@ -490,7 +471,7 @@ impl WritableFile {
     ///
     /// # Errors
     ///
-    /// As [`update`].
+    /// As [`FileWriter::update`].
     pub(crate) fn update_in(
         source: impl rhizoid_source::ReadAt + 'static,
         sink: Box<dyn WriteAt>,

@@ -32,7 +32,6 @@ use super::http_common::{
     content_range, header, invalid, parse_multipart, range_spec, refuses_multi_range, transport,
     validator,
 };
-use super::{Coalesce, ReadCache};
 
 /// An HTTP client shared by many sources, with a cap on requests in flight.
 /// Cheap to clone; clones share the client and the cap. There is no global
@@ -194,24 +193,20 @@ pub struct HttpSource {
 }
 
 impl HttpSource {
-    /// Opens `url` with a pool of its own and the default options.
+    /// Opens `url`, sending its requests through `pool` with `options`
+    /// (their retries and backoff). A pool is shared by the sources of a
+    /// process; [`HttpPool::new`] makes one.
+    ///
+    /// Each read is one request: wrap the source in
+    /// [`Coalesce`](super::Coalesce) and [`ReadCache`](super::ReadCache) (as [`File::open_url`](crate::File::open_url) does) to
+    /// read a ROOT file the way remote files are best read.
     ///
     /// # Errors
     ///
     /// If the server cannot be reached, the file does not exist, or the
     /// server does not serve byte ranges; `Unsupported` for `https://` on a
-    /// processor rhizoid's TLS does not run on, and as
-    /// [`HttpPool::new`].
-    pub fn new(url: impl Into<String>) -> io::Result<Self> {
-        Self::with(url, HttpPool::new()?, HttpOptions::default())
-    }
-
-    /// Opens `url` with a shared pool and options.
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpSource::new`].
-    pub fn with(url: impl Into<String>, pool: HttpPool, options: HttpOptions) -> io::Result<Self> {
+    /// processor rhizoid's TLS does not run on.
+    pub fn new(url: impl Into<String>, pool: HttpPool, options: HttpOptions) -> io::Result<Self> {
         let url = url.into();
         check_tls(&url, pool.tls)?;
         let mut source = Self {
@@ -224,17 +219,6 @@ impl HttpSource {
         };
         source.probe()?;
         Ok(source)
-    }
-
-    /// `url` as remote files are best read: coalesced range requests
-    /// (bounded, see [`Coalesce`]) and a cache of the head and recent
-    /// metadata reads.
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpSource::new`].
-    pub fn open(url: impl Into<String>) -> io::Result<ReadCache<Coalesce<Self>>> {
-        Ok(ReadCache::new(Coalesce::new(Self::new(url)?)))
     }
 
     /// The URL.

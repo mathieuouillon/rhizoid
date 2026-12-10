@@ -18,20 +18,22 @@ wasm-bindgen-futures = "0.4"
 In the browser, the HTTP source uses `fetch` with `Range` headers:
 
 ```rust,no_run
-use rhizoid_io::File;
-use rhizoid_io::io::AsyncHttpSource;
+use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::io::{AsyncHttpSource, Coalesce, CoalesceOptions, HttpOptions};
 
 /// The sum of a branch of a file on the web.
 async fn sum(url: &str, tree: &str, branch: &str) -> Result<f64, Box<dyn std::error::Error>> {
-    let source = AsyncHttpSource::open(url).await?;
-    let file = File::open_local_async(source).await?;
+    let client = AsyncHttpSource::client_builder()?.build()?;
+    let source = AsyncHttpSource::new(url, client, HttpOptions::default()).await?;
+    let source = Coalesce::new(source, CoalesceOptions::default());
+    let file = File::open_local_async(source, ReadOptions::new()).await?;
     let values = file.tree(tree).await?.column::<f32>(branch)?.read(..).await?;
     Ok(values.iter().map(|v| f64::from(*v)).sum())
 }
 ```
 
 For a file the user picked, read it into bytes and open those:
-`File::from_source(bytes)` is synchronous and needs no
+`File::from_source(bytes, options)` is synchronous and needs no
 feature at all.
 
 ## What the server must allow

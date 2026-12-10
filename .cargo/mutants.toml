@@ -153,7 +153,7 @@ exclude_re = [
     # the mutants' build, which has every feature. Their text is that of the
     # arms they stand for; tests/dcap.rs checks the `dcap` one's message in a
     # build without it.
-    "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\"|\"dcap\" \\| \"gsidcap\") in ReadOptions::open_url",
+    "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\"|\"dcap\" \\| \"gsidcap\") in File::open_url",
     # The decoders of a decoder given none: an empty set, shared or leaked.
     "replace no_decoders -> &'static Decoders with Box::leak\\(Box::new\\(Default::default\\(\\)\\)\\)",
     # Built for other systems than the one the mutants run on (`wasm32`).
