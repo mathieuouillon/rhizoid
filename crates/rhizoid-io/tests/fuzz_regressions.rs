@@ -224,3 +224,34 @@ fn every_fuzz_finding_reads_the_same_async() {
     }
     assert!(compared > 0, "no branch compared");
 }
+
+/// What `sources_agree` found slow (12 s on the nightly, 2026-12-10): a
+/// tree whose branches each read past their byte count, into the next.
+/// Each went back to where its count says it ends and the next read again
+/// what was read, twice at each level of branches: 60 ms for each read of
+/// its 15 KB, past 8 MB of objects. Going back over more than the buffer's
+/// bytes a few times is refused, at once.
+#[test]
+fn objects_reading_past_their_byte_counts_are_not_read_over_and_over() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/fuzz/tree-objects-reading-past-their-byte-counts.bin");
+    let data = std::fs::read(path).expect("read");
+    let options = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(8 << 20));
+    let file = options.open_source(data).expect("opens");
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        let e = file.get_dyn("boxes_split;1").expect_err("damaged");
+        assert_eq!(e.kind(), rhizoid_io::ErrorKind::LimitExceeded, "{e}");
+        let message = e.to_string();
+        assert!(
+            message.starts_with(
+                "objects read past their byte counts and went back over 125706 bytes to read \
+                 them again, more than 125004 for a buffer of 14867 bytes: the byte counts are \
+                 damaged (last in TBranchElement, at byte 14352)"
+            ),
+            "{message}"
+        );
+    }
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+}

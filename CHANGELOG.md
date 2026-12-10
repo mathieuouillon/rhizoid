@@ -64,6 +64,14 @@ All notable changes, per release.
   with `ASAN_OPTIONS=detect_stack_use_after_return=1` on an Apple M4 Pro
   on 2026-12-09: 5.8 s before, 0.23 s after; 13 s before on the nightly's
   Linux runner, past libFuzzer's 10 s limit.
+- Objects whose byte counts end before what they read no longer make the
+  decoder read the same bytes again and again. Each goes back to where its
+  count says it ends, and what follows was read again: at every level of
+  a list of branches, twice. Going back over more than 64 KiB plus 4 times
+  the object's bytes is now `LimitExceeded`. A damaged tree of 15 KB (the
+  `sources_agree` fuzz target's `tree-objects-reading-past-their-byte-counts.bin`),
+  on an Apple M4 Pro on 2026-12-10: 60 ms for each read before, 2.5 ms
+  after; 12 s under the fuzzer before, 0.5 s after.
 
 ## 1.7.0 — 2026-12-09
 

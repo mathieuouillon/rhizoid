@@ -33,6 +33,10 @@ pub(super) const MAX_DEPTH: u32 = if cfg!(target_arch = "wasm32") {
 /// it.
 const DECODED: usize = 64 << 20;
 const DECODED_PER_BYTE: usize = 64;
+/// The bytes objects that read past their byte counts may go back over, to
+/// be read again: this, and as much for each byte of the buffer.
+const REWOUND: usize = 64 << 10;
+const REWOUND_PER_BYTE: usize = 4;
 /// The most values room is made for at once, before they are read.
 const ROOM: usize = 4096;
 /// The most irregularities recorded; the first ones say what is wrong.
@@ -190,6 +194,8 @@ pub(crate) struct Decoder<'s> {
     /// The bytes decoded to, and the most allowed.
     spent: usize,
     budget: usize,
+    /// The bytes gone back over, where objects read past their byte counts.
+    rewound: usize,
     on_mismatch: OnMismatch,
     diagnostics: Vec<Diagnostic>,
     depth: u32,
@@ -330,6 +336,7 @@ impl<'s> Decoder<'s> {
             next_id: 1,
             spent: 0,
             budget: usize::MAX,
+            rewound: 0,
             on_mismatch,
             diagnostics: Vec::new(),
             depth: 0,
@@ -502,6 +509,29 @@ impl<'s> Decoder<'s> {
         let most = DECODED.saturating_add(r.len().saturating_mul(DECODED_PER_BYTE));
         if self.spent > most.min(self.budget) {
             return Err(Error::limit_exceeded("objects expand too far"));
+        }
+        Ok(())
+    }
+
+    /// Ends the object or member `what` at `end`, its byte count's end
+    /// ([`frame::finish`]). One read past it goes back there, and the
+    /// bytes after are read again: a list of objects that each end inside
+    /// the next read each level twice, `2^depth` times in all (a fuzzed
+    /// tree of 97 KB took 60 ms for each of its reads, seconds under the
+    /// fuzzer). The bytes gone back over are bounded by the buffer's.
+    fn close_frame(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, what: &str) -> Result<()> {
+        let at = r.position();
+        frame::finish(r, end, what, self.on_mismatch, &mut self.diagnostics)?;
+        self.rewound = self.rewound.saturating_add(at.saturating_sub(r.position()));
+        let most = REWOUND.saturating_add(r.len().saturating_mul(REWOUND_PER_BYTE));
+        if self.rewound > most {
+            return Err(Error::limit_exceeded(format!(
+                "objects read past their byte counts and went back over {} bytes to read \
+                 them again, more than {most} for a buffer of {} bytes: the byte counts are \
+                 damaged (last in {what}, at byte {at})",
+                self.rewound,
+                r.len()
+            )));
         }
         Ok(())
     }
@@ -811,7 +841,7 @@ impl<'s> Decoder<'s> {
         for el in info.elements() {
             self.element(r, el, &mut obj)?;
         }
-        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, class)?;
         Ok(obj)
     }
 
@@ -930,7 +960,7 @@ impl<'s> Decoder<'s> {
             let at = r.position();
             match self.registered(r, class, h.end) {
                 Ok(Some(v)) => {
-                    frame::finish(r, h.end, name, self.on_mismatch, &mut self.diagnostics)?;
+                    self.close_frame(r, h.end, name)?;
                     return Ok(v);
                 }
                 Ok(None) => {}
@@ -1015,7 +1045,7 @@ impl<'s> Decoder<'s> {
             0 => Vec::new(),
             n => self.members_of(r, &info, version.max(0), n)?,
         };
-        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, class)?;
         Ok(Some(Value::List(
             items
                 .into_iter()
@@ -1060,7 +1090,7 @@ impl<'s> Decoder<'s> {
                 Err(e) => return Err(e),
             }
         }
-        frame::finish(r, h.end, el.name(), self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, el.name())?;
         Ok(Value::List(objects))
     }
 
@@ -1156,7 +1186,7 @@ impl<'s> Decoder<'s> {
                 // streamed by `TString::Streamer`: the string alone.
                 if class == "TString" {
                     let s = Value::String(r.read_string()?);
-                    frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
+                    self.close_frame(r, end, &class)?;
                     self.mapped.insert(position, Mapped::Copy(s.clone(), 0));
                     return Ok(s);
                 }
@@ -1204,7 +1234,7 @@ impl<'s> Decoder<'s> {
                     }
                     (Err(e), _) => return Err(e),
                 };
-                frame::finish(r, end, &class, self.on_mismatch, &mut self.diagnostics)?;
+                self.close_frame(r, end, &class)?;
                 Ok(v)
             }
         }
@@ -1268,13 +1298,7 @@ impl<'s> Decoder<'s> {
             }
         }
         if let Some(h) = header {
-            frame::finish(
-                r,
-                h.end,
-                el.type_name(),
-                self.on_mismatch,
-                &mut self.diagnostics,
-            )?;
+            self.close_frame(r, h.end, el.type_name())?;
         }
         Ok(Value::List(items))
     }
@@ -1333,7 +1357,7 @@ impl<'s> Decoder<'s> {
             ElementKind::StdString if matches!(el.type_code(), 300 | 500) => {
                 let h = read_header(r)?;
                 let s = r.read_string()?;
-                frame::finish(r, h.end, "string", self.on_mismatch, &mut self.diagnostics)?;
+                self.close_frame(r, h.end, "string")?;
                 Value::String(s)
             }
             ElementKind::TString | ElementKind::StdString => Value::String(r.read_string()?),
@@ -1544,7 +1568,7 @@ impl<'s> Decoder<'s> {
         });
         self.depth -= 1;
         let (h, pair) = read?;
-        frame::finish(r, h.end, &class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, &class)?;
         Ok(Value::Object(Box::new(pair)))
     }
 
@@ -1722,7 +1746,7 @@ impl<'s> Decoder<'s> {
                         .map_err(|_| Error::malformed(format!("negative count {count} = {k}")))?;
                     values.push(Value::List(self.loop_items(r, el, k)?));
                 }
-                frame::finish(r, h.end, name, self.on_mismatch, &mut self.diagnostics)?;
+                self.close_frame(r, h.end, name)?;
                 values
             }
             ElementKind::Stl {
@@ -1764,13 +1788,7 @@ impl<'s> Decoder<'s> {
         } else {
             self.values(r, t, n)?
         };
-        frame::finish(
-            r,
-            h.end,
-            "collection",
-            self.on_mismatch,
-            &mut self.diagnostics,
-        )?;
+        self.close_frame(r, h.end, "collection")?;
         Ok(values)
     }
 
@@ -1892,7 +1910,7 @@ impl<'s> Decoder<'s> {
         self.depth -= 1;
         match body {
             Ok(v) => {
-                frame::finish(r, end, container, self.on_mismatch, &mut self.diagnostics)?;
+                self.close_frame(r, end, container)?;
                 Ok(v)
             }
             Err(e) if e.kind() == ErrorKind::Unsupported => {
@@ -1996,7 +2014,7 @@ impl<'s> Decoder<'s> {
         let pid = r.read_u16()?;
         self.spend(r, n.saturating_mul(4))?;
         let uids = read_array(r, Scalar::U32, n)?;
-        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, class)?;
         // Its own members, pushed: `with` would set a referenced base's
         // `fPID` instead of the array's.
         let mut array = DynObject::with_version(class, h.version).with_base(base);
@@ -2033,7 +2051,7 @@ impl<'s> Decoder<'s> {
             keys.push(r.read_i64()?);
             values.push(r.read_i64()?);
         }
-        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, class)?;
         Ok(DynObject::with_version(class, h.version)
             .with_base(base)
             .with("fKeys", Value::Array(Scalars::I64(keys)))
@@ -2147,13 +2165,7 @@ impl<'s> Decoder<'s> {
             });
         }
         if let Some(h) = h {
-            frame::finish(
-                r,
-                h.end,
-                el.type_name(),
-                self.on_mismatch,
-                &mut self.diagnostics,
-            )?;
+            self.close_frame(r, h.end, el.type_name())?;
         }
         Ok(Value::List(items))
     }
@@ -2205,7 +2217,7 @@ impl<'s> Decoder<'s> {
             self.spend(r, n)?;
             read_array(r, Scalar::U8, n)?
         };
-        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, class)?;
         Ok(DynObject::with_version(class, h.version)
             .with_base(base)
             .with("fNbits", nbits)
@@ -2279,7 +2291,7 @@ impl<'s> Decoder<'s> {
             let value = self.object_any(r)?;
             items.push(pair_value(TMAP_PAIR, key, value));
         }
-        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, class)?;
         obj.push_member("fName", Value::String(name));
         obj.push_member("fObjects", Value::List(items));
         Ok(obj)
@@ -2320,13 +2332,7 @@ impl<'s> Decoder<'s> {
                 });
             }
         }
-        frame::finish(
-            r,
-            h.end,
-            "TClonesArray",
-            self.on_mismatch,
-            &mut self.diagnostics,
-        )?;
+        self.close_frame(r, h.end, "TClonesArray")?;
         obj.push_member("fName", Value::String(name));
         obj.push_member("fClass", Value::String(of));
         obj.push_member("fLowerBound", Value::I32(lower_bound));
@@ -2350,7 +2356,7 @@ impl<'s> Decoder<'s> {
                 options.push(Value::String(option));
             }
         }
-        frame::finish(r, h.end, class, self.on_mismatch, &mut self.diagnostics)?;
+        self.close_frame(r, h.end, class)?;
         obj.push_member("fName", Value::String(name));
         if is_array {
             obj.push_member("fLowerBound", Value::I32(lower_bound));
@@ -2398,7 +2404,7 @@ impl Nested for Decoder<'_> {
         self.value_of(r, &CppType::parse(type_name), true)
     }
     fn finish(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, class: &str) -> Result<()> {
-        frame::finish(r, end, class, self.on_mismatch, &mut self.diagnostics)
+        self.close_frame(r, end, class)
     }
     fn note(&mut self, r: &RBuffer<'_>, message: String) {
         Decoder::note(self, r, message);

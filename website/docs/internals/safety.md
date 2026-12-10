@@ -35,6 +35,7 @@ file's size does not justify.
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
 | Nested objects and collections | 256 deep (64 on `wasm32`); past 64 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, `expanded`, merging trees |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
+| Bytes read again, where objects read past their byte counts and go back to where the counts say they end | 64 KiB, plus 4 for each byte of the object's buffer (`LimitExceeded`) | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
 | The dictionary of an xz stream | 64 MiB, the largest preset's | `compress` |
@@ -127,6 +128,7 @@ All of these were real, in this code, and each has a test:
 | review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | 1.7.0 |
 | review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | 1.7.0 |
 | fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes on the nightly's runner | Unreleased |
+| fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of 15 KB, seconds under the fuzzer | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 
