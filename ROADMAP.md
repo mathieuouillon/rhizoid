@@ -86,13 +86,10 @@ second way to do something. What rhizoid supports today is in
 14. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
    formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
    GSI and 15 in `merge`.
-15. **Paths nothing runs:** the WASM `fetch` source is linted, never
-   tested; the MSRV job only checks that the code compiles; the `remote`
-   example never runs.
 
 ## A viewer
 
-16. **A GUI to explore ROOT files and look at what they hold**, in its own
+15. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and
