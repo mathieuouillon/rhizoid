@@ -25,7 +25,7 @@ provoke.
 | `io::dcap` | 7 | URLs, door lines, plans, ids as libdcap gives them |
 | others | 1 to 6 each | |
 
-The other crates have theirs: `rhizoid-object-store` 31 (signatures against published
+The other crates have theirs: `rhizoid-object-store` 32 (signatures against published
 vectors, client options), `rhizoid-cli` 5, and `examples/measure.rs` 3.
 
 A taste of what they check:

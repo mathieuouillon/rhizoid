@@ -12,8 +12,8 @@ use std::sync::Arc;
 use object_store::local::LocalFileSystem;
 use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
-// The runtime of the sync API: two threads, until it is dropped. Share
-// one across every source and sink.
+// The threads of the sync API. Start one per process, and share it
+// across every source and sink.
 let rt = Runtime::start()?;
 // Any store. For S3, GCS, Azure and HTTP, `ObjectStoreSource::from_url`,
 // or a builder given `with_rhizoid` (see below), with this crate's `aws`,
@@ -93,10 +93,13 @@ the program when the store makes its client.
 
 Without features (local files, `InMemory`) the crate makes no requests.
 
-The sync API (`new`, `open`, `from_url`, `ReadAt`, `ObjectStoreSink`) runs
-on a `Runtime` the caller starts with `Runtime::start`: two threads, until
-its last clone is dropped. Nothing starts it otherwise. The async API
-(`new_async`, `open_async`, `from_url_async`, `AsyncReadAt`) runs on the
-caller's own async runtime, and takes none.
+The sync API, `ObjectStoreSource` and `ObjectStoreSink`, runs on a
+`Runtime` the caller starts with `Runtime::start`: two threads, and up to 4
+more for DNS lookups and local file I/O, until its last clone is dropped.
+Nothing starts it otherwise. **Start one per process and share it**: a
+store pools its connections on the runtime that opened them. A sync call
+blocks its thread, as std's I/O does; from async code, make it in
+`spawn_blocking`. The async source, `AsyncObjectStoreSource`, runs on the
+caller's tokio runtime, and takes none.
 
 License: MIT.

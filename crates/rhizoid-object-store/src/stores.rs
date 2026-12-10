@@ -548,9 +548,8 @@ mod tests {
         let (base, server) = one_head();
         let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
         let (store, path) = s3_store("s3://bucket/runs/run 1.root", &base, secret);
-        let source =
-            crate::ObjectStoreSource::new(&crate::Runtime::start().expect("runtime"), store, path)
-                .expect("head");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(request.method, "HEAD");
@@ -602,12 +601,9 @@ mod tests {
             .with_rhizoid()
             .build()
             .expect("store");
-        let source = crate::ObjectStoreSource::new(
-            &crate::Runtime::start().expect("runtime"),
-            Arc::new(store),
-            "run.root",
-        )
-        .expect("head");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let source =
+            crate::ObjectStoreSource::new(&runtime, Arc::new(store), "run.root").expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(
@@ -681,9 +677,8 @@ mod tests {
             ],
         )
         .expect("store");
-        let source =
-            crate::ObjectStoreSource::new(&crate::Runtime::start().expect("runtime"), store, path)
-                .expect("head");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(
@@ -736,9 +731,8 @@ mod tests {
             ],
         )
         .expect("store");
-        let source =
-            crate::ObjectStoreSource::new(&crate::Runtime::start().expect("runtime"), store, path)
-                .expect("head");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("head");
         assert_eq!(rhizoid_source::ReadAt::len(&source).expect("len"), 4);
         let request = server.join().expect("server");
         assert_eq!(
@@ -827,7 +821,7 @@ mod tests {
                 .build()
                 .expect("runtime");
             let read = rt.block_on(async {
-                let source = crate::ObjectStoreSource::new_async(store, path)
+                let source = crate::AsyncObjectStoreSource::new(store, path)
                     .await
                     .expect("source");
                 rhizoid_source::AsyncReadAt::read_at(&source, all(bytes.len()))
@@ -840,5 +834,43 @@ mod tests {
         let source = crate::ObjectStoreSource::open(&runtime, store, path).expect("source");
         let file = rhizoid_io::File::from_source(source).expect("file");
         assert_eq!(file.tree("events").expect("tree").len(), 1001);
+    }
+
+    /// A store whose connections were pooled by a runtime since dropped
+    /// still reads on another: those connections closed with the runtime,
+    /// and the request opens a new one (within a minute, or the test
+    /// fails rather than hang).
+    #[cfg(feature = "http")]
+    #[test]
+    fn a_store_outlives_the_runtime_that_pooled_its_connections() {
+        use rhizoid_source::FileOffset;
+        let name = "uproot_hists.root";
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../rhizoid-io/tests/data")
+                .join(name),
+        )
+        .expect("fixture");
+        let server = crate::test_server::Server::start(vec![(name.to_owned(), bytes)]);
+        let (store, path) = store_for(&server.url(name), [("allow_http", "true")]).expect("store");
+        let first = crate::Runtime::start().expect("runtime");
+        let source =
+            crate::ObjectStoreSource::new(&first, store.clone(), path.clone()).expect("source");
+        let head = FileOffset::new(0)..FileOffset::new(4);
+        let read = rhizoid_source::ReadAt::read_at(&source, head.clone()).expect("read");
+        assert_eq!(&read[..], b"root");
+        drop((source, first));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let second = crate::Runtime::start().expect("runtime");
+            let read = crate::ObjectStoreSource::new(&second, store, path)
+                .and_then(|source| rhizoid_source::ReadAt::read_at(&source, head));
+            let _ = tx.send(read.map(|b| b.to_vec()).map_err(|e| e.to_string()));
+        });
+        let read = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the read ended");
+        assert_eq!(read, Ok(b"root".to_vec()));
     }
 }
