@@ -35,7 +35,7 @@ file's size does not justify.
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
 | Nested objects and collections | 256 deep (64 on `wasm32`); past 64 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, `expanded`, merging trees |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
-| Bytes read again, where objects read past their byte counts and go back to where the counts say they end | 64 KiB, plus 4 for each byte of the object's buffer (`LimitExceeded`) | object decoder |
+| Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
 | The dictionary of an xz stream | 64 MiB, the largest preset's | `compress` |

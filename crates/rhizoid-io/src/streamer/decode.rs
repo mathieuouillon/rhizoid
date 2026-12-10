@@ -408,6 +408,8 @@ impl<'s> Decoder<'s> {
         self.kept.clear();
         self.next_id = 1;
         self.own = Own::None;
+        // What was gone back over is the other buffer's.
+        self.rewound = 0;
     }
 
     /// The same decoder, of objects of a key whose process-ID indices are
@@ -528,7 +530,8 @@ impl<'s> Decoder<'s> {
             return Err(Error::limit_exceeded(format!(
                 "objects read past their byte counts and went back over {} bytes to read \
                  them again, more than {most} for a buffer of {} bytes: the byte counts are \
-                 damaged (last in {what}, at byte {at})",
+                 damaged (last in {what}, at byte {at} of the buffer); \
+                 `ReadOptions::strictness(Strictness::Strict)` names the first one",
                 self.rewound,
                 r.len()
             )));
@@ -3879,7 +3882,9 @@ mod tests {
         d.own = Own::Object(ObjectRef::new(0, "TList"));
         d.next_id = 5;
         d.kept.insert(1, Arc::new(()));
+        d.rewound = 100;
         d.reset_map();
+        assert_eq!(d.rewound, 0);
         assert!(d.mapped.is_empty());
         assert!(d.kept.is_empty());
         assert_eq!(d.next_id, 1);
