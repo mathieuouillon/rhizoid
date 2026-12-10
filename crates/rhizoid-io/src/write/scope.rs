@@ -29,13 +29,15 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// dropped before its `finish` makes the file's `finish` fail.
 /// [`abort`](Self::abort) ends the writing without completing the file.
 ///
-/// A new file dropped unfinished performs no I/O, and reads as "not
-/// closed", which readers (ROOT, and this crate) recover. An update of a
-/// local file dropped uncommitted is undone as `abort` does, as a last
-/// resort: an error doing so is lost there, where `abort` returns it. An
-/// update of a sink, or over XRootD, dropped uncommitted is not undone:
-/// what it appended stays past the end the file refers to, and it reads as
-/// it was.
+/// A file dropped without `finish` or `abort` performs no I/O: dropping
+/// it only releases what it holds (its lock, its connection). A new file
+/// left so reads as "not closed", which readers (ROOT, and this crate)
+/// recover. An update left so is not undone, and the file reads as it was:
+/// updated in place, it keeps what the update appended, past the end it
+/// refers to, until the next committed update, which gives that space
+/// back; with [`copy_on_write`](UpdateOptions::copy_on_write), the copy
+/// `.NAME.rhizoid-update` stays next to it, until the next
+/// `copy_on_write` update removes it. Only `abort` undoes an update.
 ///
 /// ```
 /// use rhizoid_io::FileWriter;
@@ -714,7 +716,8 @@ impl FileWriter {
     /// (through the sink, for [`UpdateOptions::update_in`]; on the server,
     /// for [`UpdateOptions::update_xrootd`]), so it reads as it was. A new
     /// file is left as it is, marked "not closed", and not synced: a sink
-    /// that uploads on sync uploads nothing.
+    /// that uploads on sync uploads nothing. Then the sink is closed
+    /// ([`WriteAt::close`]): a file on an XRootD server is let go at once.
     ///
     /// ```
     /// use rhizoid_io::FileWriter;
@@ -736,9 +739,10 @@ impl FileWriter {
     /// # Errors
     ///
     /// `Io` if the update cannot be undone (the copy removed, or the file
-    /// truncated): the error names the file. A file that cannot be given
-    /// its size back still reads as it was: what the update appended is
-    /// past the end it refers to.
+    /// truncated), or the sink cannot be closed; both, the undoing first,
+    /// if neither can. The error names the file. A file that cannot be
+    /// given its size back still reads as it was: what the update appended
+    /// is past the end it refers to, until the next committed update.
     pub fn abort(self) -> Result<()> {
         self.file
             .into_inner()
@@ -751,12 +755,15 @@ impl FileWriter {
     /// result: what [`create`] and [`update`] do, for a file opened with
     /// options.
     ///
-    /// If `body` returns an error, the file is not completed, as
-    /// [`abort`](Self::abort) does: a new file is left "not closed" (what
-    /// was finished in it is recovered by [`File::open`], with a
-    /// diagnostic), and an update is undone. The error returned is
-    /// `body`'s; an error undoing an update is lost there (`body`'s error
-    /// is of any type), so call `abort` yourself to see it.
+    /// If `body` returns an error, `scope` calls [`abort`](Self::abort):
+    /// a new file is left "not closed" (what was finished in it is
+    /// recovered by [`File::open`], with a diagnostic), and an update is
+    /// undone. The error returned is `body`'s; an error undoing an update
+    /// is lost there (`body`'s error is of any type), so call `abort`
+    /// yourself to see it. If `body` panics, nothing is aborted: the file
+    /// is dropped, as the type's documentation says, and an update is not
+    /// undone, though the file reads as it was (what it appended stays
+    /// past its end, or, with `copy_on_write`, its copy is left).
     ///
     /// # Errors
     ///
@@ -817,10 +824,15 @@ where
 /// entries of those there are ([`IfExists::Extend`](crate::IfExists::Extend)).
 ///
 /// **All or nothing**: the file reads as it was until the update is
-/// complete. If `body` returns an error or panics, or the commit fails,
-/// nothing is committed, and the file gets its size back. The file is
-/// locked against other writers while it is updated. See [`UpdateOptions`]
-/// for files on storage without atomic sector writes.
+/// complete. If `body` returns an error, or the commit fails, nothing is
+/// committed, and the update is aborted: the file gets its size back. If
+/// `body` panics, nothing is committed either, and the file reads as it
+/// was, but nothing is aborted: what the update appended stays past the
+/// end the file refers to, until the next committed update; with
+/// [`UpdateOptions::copy_on_write`], the file is untouched and its copy,
+/// `.NAME.rhizoid-update`, is left (see [`FileWriter`]). The file is locked against
+/// other writers while it is updated. See [`UpdateOptions`] for files on
+/// storage without atomic sector writes.
 ///
 /// # Errors
 ///

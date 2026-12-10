@@ -769,7 +769,7 @@ impl Connection {
         Ok(ticket)
     }
 
-    fn is_broken(&self) -> bool {
+    pub(super) fn is_broken(&self) -> bool {
         self.demux.is_broken()
     }
 
@@ -957,7 +957,9 @@ pub(super) fn call(
     Err(outcome_failure(Outcome::Wait(Duration::ZERO)))
 }
 
-/// An open file on a logged-in connection.
+/// An open file on a logged-in connection. Dropped, it sends nothing:
+/// its connection ends (`Connection`'s `Drop`), and the server closes the
+/// file with it.
 #[derive(Debug)]
 pub(super) struct Session {
     pub(super) conn: Connection,
@@ -965,18 +967,6 @@ pub(super) struct Session {
     pub(super) stat: Stat,
     /// Where the file was opened (after redirects).
     pub(super) url: Url,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // Best effort: the server also closes the file with the connection.
-        // Not waited for: a drop must not block (it may run in a task).
-        let fh = self.fh;
-        let _ = self
-            .conn
-            .submit(MAX_CONTROL_BODY, |sid| proto::close(sid, fh));
-        self.conn.shutdown();
-    }
 }
 
 /// How a login ended.

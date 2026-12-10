@@ -3,6 +3,7 @@
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use rhizoid_source::{FileOffset, ReadAt, WriteAt};
@@ -10,7 +11,7 @@ use rhizoid_source::{FileOffset, ReadAt, WriteAt};
 use super::xrootd::{
     Connection, Failure, Plan, XrootdOptions, call, check_ranges, opened, retrying, run_ops,
 };
-use super::xrootd_proto::{self as proto, FileHandle, MAX_CONTROL_BODY, Url};
+use super::xrootd_proto::{self as proto, FileHandle, Url};
 
 /// The most bytes in one `kXR_write`: enough to keep requests few, small
 /// enough that one never holds a connection for long.
@@ -23,9 +24,15 @@ const MAX_WRITE: usize = 8 << 20;
 ///
 /// A new file replaces one of the same path, and its directories are made.
 /// It is open on the server from the start, and is closed by the writer's
-/// `finish`, which reports an error closing it; a sink dropped otherwise
-/// closes it then: a file left unfinished stays on the server, not a file
-/// to read.
+/// `finish` or `abort` (`kXR_close`, its answer waited for), which report
+/// an error closing it. A sink dropped otherwise sends nothing and waits
+/// for nothing: dropping it ends the connection, the server closes the
+/// file with it, and the file is left as the server leaves it. A new file
+/// left so is "not closed", which readers recover, as a local one is;
+/// storage that keeps a new file only once it is closed without an error
+/// (EOS, a server that persists on a successful close) deletes it. An
+/// update left so reads as it was (see
+/// [`UpdateOptions::update_xrootd`](crate::UpdateOptions::update_xrootd)).
 ///
 /// ```no_run
 /// use rhizoid_io::io::XrootdSink;
@@ -49,6 +56,9 @@ pub struct XrootdSink {
     url: Url,
     options: XrootdOptions,
     given: String,
+    /// A request of this sink failed with the connection lost, and said
+    /// so: the server closed the file with the connection.
+    lost: AtomicBool,
 }
 
 impl core::fmt::Debug for XrootdSink {
@@ -92,6 +102,7 @@ impl XrootdSink {
             url: at,
             options,
             given: url.to_owned(),
+            lost: AtomicBool::new(false),
         })
     }
 
@@ -135,6 +146,7 @@ impl XrootdSink {
             url: at,
             options,
             given: url.to_owned(),
+            lost: AtomicBool::new(false),
         };
         Ok((sink, reader))
     }
@@ -195,10 +207,15 @@ impl XrootdSink {
             .ok_or_else(|| io::Error::other("the file is closed"))?;
         match call(conn, &self.url, &self.options, build) {
             Ok(_) => Ok(()),
-            Err(Failure::Retry(e) | Failure::Fatal(e)) => Err(io::Error::new(
-                e.kind(),
-                format!("{what} {}: {e}", self.url.display()),
-            )),
+            Err(Failure::Retry(e) | Failure::Fatal(e)) => {
+                if conn.is_broken() {
+                    self.lost.store(true, Ordering::Relaxed);
+                }
+                Err(io::Error::new(
+                    e.kind(),
+                    format!("{what} {}: {e}", self.url.display()),
+                ))
+            }
             Err(Failure::Redirect(to)) => Err(io::Error::other(format!(
                 "{what} {}: redirected to {} with the file open",
                 self.url.display(),
@@ -230,8 +247,17 @@ impl WriteAt for XrootdSink {
     }
 
     /// `kXR_close`, its answer waited for: a server may settle the file
-    /// (its size, its replicas, its checksum) only then.
+    /// (its size, its replicas, its checksum) only then. After a request
+    /// that failed with the connection lost, which was an error then,
+    /// there is nothing to close: the server closed the file with the
+    /// connection.
     fn close(&mut self) -> io::Result<()> {
+        if self.lost.load(Ordering::Relaxed) {
+            if let Some(conn) = self.conn.take() {
+                conn.shutdown();
+            }
+            return Ok(());
+        }
         let fh = self.fh;
         let closed = self.request("closing", |sid| proto::close(sid, fh));
         if let Some(conn) = self.conn.take() {
@@ -303,20 +329,5 @@ impl ReadAt for UpdateReader {
             .map(|r| r.ok_or_else(|| io::Error::other("a read was not done")))
             .collect::<io::Result<Vec<_>>>()?;
         plan.assemble(&results)
-    }
-}
-
-impl Drop for XrootdSink {
-    fn drop(&mut self) {
-        // A sink not closed by its writer (dropped unfinished): a server may
-        // make the file what it is only when it is closed, so the answer is
-        // waited for; there is no one to tell of an error.
-        if let Some(conn) = self.conn.take() {
-            let fh = self.fh;
-            if let Ok(ticket) = conn.submit(MAX_CONTROL_BODY, |sid| proto::close(sid, fh)) {
-                let _ = ticket.wait(self.options.timeout);
-            }
-            conn.shutdown();
-        }
     }
 }

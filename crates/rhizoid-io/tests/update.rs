@@ -188,11 +188,149 @@ fn a_failed_update_changes_nothing() {
     w.put("y", &Named::new("y", "aborted")).expect("put");
     w.abort().expect("abort");
     assert_eq!(std::fs::read(&path).expect("read"), original);
-    // Dropping an uncommitted FileWriter does too, as a last resort.
+}
+
+/// Only `abort` undoes an update. Dropped without `finish` or `abort`, an
+/// update in place does no I/O: the file keeps what it appended, past the
+/// end the file refers to, and reads as it was. `abort`, after a body
+/// that failed, then gives it back the size it had when it was opened;
+/// the next committed update gives back the rest.
+#[test]
+fn a_dropped_update_is_not_undone() {
+    let path = copy_of("root_dirs.root", "dropped_in_place.root");
+    let original = std::fs::read(&path).expect("read");
+    let before = dump(&path);
     let w = FileWriter::update(&path).expect("open");
+    // Many bytes, which compression does not make few.
+    let long: String = (0..20_000_u32)
+        .map(|i| {
+            char::from(b'a' + u8::try_from(i.wrapping_mul(2_654_435_761) >> 27).unwrap_or(0) % 26)
+        })
+        .collect();
+    w.put("y", &Named::new("y", &long)).expect("put");
+    drop(w);
+    let left = std::fs::read(&path).expect("read");
+    assert!(left.len() > original.len(), "what was appended stays");
+    assert!(
+        left[..original.len()] == original[..],
+        "the file's own bytes"
+    );
+    let file = File::open(&path).expect("open");
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    assert!(!file.contains("y"));
+    drop(file);
+    assert_eq!(dump(&path), before);
+
+    // The lock went with the writer. A body that fails, then `abort`:
+    // the file gets back the size it had when it was opened (what was
+    // left past its end is written over, from the end the file refers
+    // to), and reads as it was.
+    let w = FileWriter::update(&path).expect("unlocked");
+    let body = || -> rhizoid_io::Result<()> {
+        w.put("z", &Named::new("z", "aborted"))?;
+        Err(rhizoid_io::Error::custom("the body failed"))
+    };
+    assert!(body().is_err());
+    w.abort().expect("abort");
+    let aborted = std::fs::read(&path).expect("read");
+    assert_eq!(aborted.len(), left.len());
+    assert!(
+        aborted[..original.len()] == original[..],
+        "the file's own bytes"
+    );
+    assert_eq!(dump(&path), before);
+
+    // An update committed afterwards reads whole, and the file ends where
+    // it says it does: what was left past its end is given back.
+    rhizoid_io::update(&path, |f| f.put("n", &Named::new("n", "after"))).expect("update");
+    let len = std::fs::metadata(&path).expect("stat").len();
+    assert!(len < left.len() as u64, "{len} bytes, {} left", left.len());
+    let file = File::open(&path).expect("open");
+    assert_eq!(file.header().end().get(), len);
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    let report = file.check().expect("check");
+    assert!(report.is_ok(), "{report:?}");
+    assert!(!file.contains("y"));
+    assert_eq!(file.get::<Named>("n").expect("n").title(), "after");
+}
+
+/// The copy of a `copy_on_write` update is made new: what is at its name,
+/// a copy an earlier update left or a link, is removed, not written
+/// through, and the link's target is untouched.
+#[test]
+fn a_copy_is_made_new_whatever_is_at_its_name() {
+    let path = copy_of("root_dirs.root", "stale_cow.root");
+    let copy = path.with_file_name(".stale_cow.root.rhizoid-update");
+    let options = UpdateOptions::default().copy_on_write(true);
+    std::fs::write(&copy, b"left by an update dropped before").expect("stale copy");
+    options
+        .update(&path)
+        .expect("open")
+        .scope(|f| f.put("x", &Named::new("x", "over a stale copy")))
+        .expect("update");
+    assert!(!copy.exists());
+    assert!(dump(&path).contains("NAMED x over a stale copy"));
+
+    #[cfg(unix)]
+    {
+        let target = out("stale_cow_target.bin");
+        std::fs::write(&target, b"not to be written").expect("target");
+        std::os::unix::fs::symlink(&target, &copy).expect("link");
+        options
+            .update(&path)
+            .expect("open")
+            .scope(|f| f.put("y", &Named::new("y", "not through a link")))
+            .expect("update");
+        assert!(
+            std::fs::symlink_metadata(&copy).is_err(),
+            "the link is gone"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("target"),
+            b"not to be written"
+        );
+        assert!(dump(&path).contains("NAMED y not through a link"));
+    }
+
+    // What cannot be removed is said, and the file is left as it was.
+    let before = std::fs::read(&path).expect("read");
+    std::fs::create_dir(&copy).expect("a directory at the copy's name");
+    let e = options
+        .update(&path)
+        .expect_err("a directory is not removed");
+    assert!(
+        e.to_string()
+            .contains("remove the copy an earlier update left"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&path).expect("read"), before);
+    std::fs::remove_dir(&copy).expect("remove the directory");
+}
+
+/// A `copy_on_write` update dropped without `finish` or `abort` leaves
+/// its copy, `.NAME.rhizoid-update`, and the file untouched; the next
+/// `copy_on_write` update writes over the copy, and removes it.
+#[test]
+fn a_dropped_copy_on_write_update_leaves_its_copy() {
+    let path = copy_of("root_dirs.root", "dropped_cow.root");
+    let copy = path.with_file_name(".dropped_cow.root.rhizoid-update");
+    let original = std::fs::read(&path).expect("read");
+    let options = UpdateOptions::default().copy_on_write(true);
+    let w = options.update(&path).expect("open");
     w.put("y", &Named::new("y", "dropped")).expect("put");
     drop(w);
-    assert_eq!(dump(&path), before);
+    assert!(copy.exists(), "the copy is left");
+    assert_eq!(std::fs::read(&path).expect("read"), original);
+
+    options
+        .update(&path)
+        .expect("unlocked")
+        .scope(|f| f.put("n", &Named::new("n", "after")))
+        .expect("update");
+    assert!(!copy.exists());
+    let after = dump(&path);
+    assert!(after.contains("NAMED n after"), "{after}");
+    assert!(!after.contains("dropped"), "{after}");
 }
 
 /// `abort` removes the copy of a `copy_on_write` update, and reports it
@@ -291,16 +429,18 @@ fn dropped_writers_leave_an_update_undone() {
     }
 }
 
-/// A panic in an update's closure, with a writer open: the update is
-/// undone (by the last resort of its `Drop`), the copy removed, and the
-/// lock released.
+/// A panic in an update's closure, with a writer open: nothing is
+/// committed, nor undone (nothing runs in a `Drop`), and the lock is
+/// released. The file reads as it was; a `copy_on_write` update leaves
+/// its copy, and the file untouched.
 #[test]
-fn a_panic_in_an_update_leaves_the_file_as_it_was() {
+fn a_panic_in_an_update_leaves_the_file_reading_as_it_was() {
     for copy_on_write in [false, true] {
         let name = format!("panicked_{copy_on_write}.root");
         let path = copy_of("root_dirs.root", &name);
         let copy = path.with_file_name(format!(".{name}.rhizoid-update"));
         let original = std::fs::read(&path).expect("read");
+        let before = dump(&path);
         let options = UpdateOptions::default().copy_on_write(copy_on_write);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = options.update(&path).expect("open").scope(|f| {
@@ -312,8 +452,12 @@ fn a_panic_in_an_update_leaves_the_file_as_it_was() {
             });
         }));
         assert!(panicked.is_err());
-        assert!(!copy.exists());
-        assert_eq!(std::fs::read(&path).expect("read"), original);
+        assert_eq!(copy.exists(), copy_on_write);
+        if copy_on_write {
+            assert_eq!(std::fs::read(&path).expect("read"), original);
+            std::fs::remove_file(&copy).expect("remove the copy");
+        }
+        assert_eq!(dump(&path), before);
         FileWriter::update(&path)
             .expect("unlocked")
             .abort()

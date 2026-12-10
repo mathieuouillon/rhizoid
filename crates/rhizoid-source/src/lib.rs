@@ -457,10 +457,11 @@ pub trait WriteAt: Send {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    /// Ends the writing of a file that is complete: a sink that holds a
-    /// file open on a server closes it, and says whether the server took
-    /// it. Writers call it once, last, after `sync`; the sink is not
-    /// written to afterwards.
+    /// Ends the writing of a file: a sink that holds a file open on a
+    /// server closes it, and says whether the server took it. Writers
+    /// call it once, last: after `sync` for a file that is complete, and
+    /// when the writing is aborted (an update undone, a new file left
+    /// unfinished). The sink is not written to afterwards.
     ///
     /// # Errors
     ///

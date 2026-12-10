@@ -87,7 +87,8 @@ impl UpdateOptions {
     ///   server (`kXR_truncate`). If the connection is lost, it cannot: the
     ///   file keeps what was appended, past the end it refers to, and
     ///   reads as it was. A writer dropped without `finish` or `abort` is
-    ///   not undone either: nothing is sent from a `Drop` but the close.
+    ///   not undone either: nothing is sent from a `Drop`, which only ends
+    ///   the connection (the server closes the file with it).
     /// - That a write of 60 bytes happens whole, or not at all, is the
     ///   server's storage to promise: a disk does; storage that spreads a
     ///   file over several servers may not.
@@ -135,6 +136,12 @@ impl UpdateOptions {
     /// files, and for storage that does not write 512-byte sectors
     /// atomically (network and FUSE filesystems). It needs room for a copy.
     /// The default is `false`.
+    ///
+    /// The copy is `.NAME.rhizoid-update`, next to the file `NAME`. `finish`
+    /// renames it over the file, and [`abort`](super::FileWriter::abort)
+    /// removes it. An update dropped without either (or ended by a panic)
+    /// leaves it there, and the file as it was: remove it, or let the next
+    /// `copy_on_write` update of the file remove it, and make a new one.
     #[must_use]
     pub fn copy_on_write(mut self, yes: bool) -> Self {
         self.copy_on_write = yes;
@@ -185,9 +192,15 @@ pub(crate) struct UpdateState {
     /// For `copy_on_write`: the copy being updated and the original.
     pub(crate) rename: Option<(PathBuf, PathBuf)>,
     /// The size of the file updated in place, until its header is written:
-    /// an update abandoned before that gives back what it appended.
+    /// an abort before that gives back what it appended.
     undo: Option<u64>,
-    /// The locked original (released when the update ends).
+    /// The size of the file (or of its copy) when the update opened: past
+    /// its end, it may hold what an update not committed left, which the
+    /// commit gives back.
+    opened_len: Option<u64>,
+    /// The locked original, released when the update is dropped (on
+    /// Windows, by a `copy_on_write` commit just before its rename, which
+    /// Windows refuses for a locked file).
     lock: Option<LockGuard>,
 }
 
@@ -242,22 +255,6 @@ impl UpdateState {
             })
         } else {
             Ok(())
-        }
-    }
-}
-
-/// The last resort for a local update that ends without being committed
-/// or aborted (a panic, a `FileWriter` dropped): it is undone as
-/// [`abort`](UpdateState::abort) does, through the locked file, and an
-/// error doing so is lost. [`FileWriter::abort`](crate::FileWriter::abort)
-/// is the call that says. An update of a sink holds no file, and is left
-/// as it is: what it appended is past the end the file refers to.
-impl Drop for UpdateState {
-    fn drop(&mut self) {
-        if let Some((copy, _)) = self.rename.take() {
-            let _ = std::fs::remove_file(copy);
-        } else if let (Some(len), Some(lock)) = (self.undo.take(), self.lock.as_ref()) {
-            let _ = lock.0.set_len(len);
         }
     }
 }
@@ -330,10 +327,18 @@ pub(super) fn lock(path: &Path) -> Result<LockGuard> {
 }
 
 /// Creates the copy a `copy_on_write` update works on, readable by no one
-/// else until it has the original's permissions.
+/// else until it has the original's permissions. What is at its name (the
+/// copy of an update dropped before, or a link) is removed first, not
+/// opened: a link's target is not written to.
 fn create_copy(copy: &Path, original: &std::fs::File) -> Result<std::fs::File> {
+    match std::fs::remove_file(copy) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(at_path("remove the copy an earlier update left", copy, e));
+        }
+        _ => {}
+    }
     let mut options = std::fs::File::options();
-    options.read(true).write(true).create(true).truncate(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let sink = options.open(copy)?;
@@ -369,6 +374,7 @@ pub(super) fn open_in(
     let mut file = open_sink(reader, sink, options, false)?;
     if let Some(u) = file.update.as_mut() {
         u.undo = Some(len);
+        u.opened_len = Some(len);
     }
     Ok(file)
 }
@@ -398,6 +404,7 @@ fn open_xrootd(
     file.file = Some(Context::File(url.to_owned()));
     if let Some(u) = file.update.as_mut() {
         u.undo = Some(len);
+        u.opened_len = Some(len);
     }
     Ok(file)
 }
@@ -416,13 +423,13 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
         // Copied through the locked handle (Windows keeps others out).
         let prepared = (|| {
             let mut sink = create_copy(&copy, &original.0)?;
-            std::io::copy(&mut &original.0, &mut sink)?;
+            let len = std::io::copy(&mut &original.0, &mut sink)?;
             sink.sync_all()?;
             let reader = reader(std::fs::File::open(&copy)?)?;
-            open_sink(reader, Box::new(sink), options, true)
+            open_sink(reader, Box::new(sink), options, true).map(|file| (file, len))
         })();
-        let mut file = match prepared.map_err(in_file) {
-            Ok(file) => file,
+        let (mut file, len) = match prepared.map_err(in_file) {
+            Ok(done) => done,
             Err(e) => {
                 let _ = std::fs::remove_file(&copy);
                 return Err(e);
@@ -432,6 +439,7 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
         if let Some(u) = file.update.as_mut() {
             u.rename = Some((copy, path.to_path_buf()));
             u.lock = Some(original);
+            u.opened_len = Some(len);
         }
         return Ok(file);
     }
@@ -445,6 +453,7 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
     file.file = Some(Context::file(path));
     if let Some(u) = file.update.as_mut() {
         u.undo = Some(len);
+        u.opened_len = Some(len);
         u.lock = Some(original);
     }
     Ok(file)
@@ -624,8 +633,10 @@ pub(crate) fn open_sink(
             rename: None,
             undo: None,
             lock: None,
+            opened_len: None,
             reader,
         })),
+        sink_closed: false,
     })
 }
 
@@ -762,6 +773,8 @@ enum Stage {
     Committing,
     /// The update is in the file.
     Committed,
+    /// The update is in the file, which was being cut back to its end.
+    Trimming,
     /// The update is in the file, synced, and the file was being closed.
     Closing,
     /// The copy of a `copy_on_write` update was renamed over the file, and
@@ -781,6 +794,11 @@ impl Stage {
             Self::Committed => {
                 "the update was committed; only what it replaced is not all listed as free \
                  space, which later updates then leave unused (`compact` gets it back)"
+            }
+            Self::Trimming => {
+                "the update was committed; only the bytes past the end the file refers to, \
+                 which an update not committed left, were not given back (the next update \
+                 gives them back)"
             }
             Self::Closing => {
                 "the update was committed and synced; closing the file failed, which storage \
@@ -823,8 +841,7 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
             file.named(cut)?;
         }
         finish_rename(file, stage)?;
-        let closed = file.sink.close();
-        return file.named(closed);
+        return file.close_sink();
     }
 
     // PREPARE 1–2: every changed subdirectory that existed moves: reserve
@@ -975,10 +992,30 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
 
     // AFTER 9: what this session made garbage is free.
     release(file, &free, seek_info, nbytes_info, commit_list)?;
+    // AFTER 10: a file longer than its end holds what an update not
+    // committed (dropped, or not given its size back) appended. Nothing
+    // refers to it, and this update wrote over what it needed of it: the
+    // rest is given back. Committed, the file reads as updated whether or
+    // not this is done.
+    let end = file.end.get();
+    if file
+        .update
+        .as_ref()
+        .and_then(|u| u.opened_len)
+        .is_some_and(|len| len > end)
+    {
+        if in_place {
+            *stage = Stage::Trimming;
+        }
+        let cut = file.sink.set_len(end);
+        file.named(cut)?;
+        if in_place {
+            *stage = Stage::Committed;
+        }
+    }
     finish_rename(file, stage)?;
     *stage = Stage::Closing;
-    let closed = file.sink.close();
-    file.named(closed)
+    file.close_sink()
 }
 
 /// Where directory `d` is (or will be, once committed).

@@ -254,10 +254,27 @@ impl Error {
 
     /// The error, and a second one that happened while handling it: the
     /// message says both, and the kind, the context and the source stay
-    /// the first one's.
+    /// the first one's. The second's context is said only where the first
+    /// does not say it already.
     #[must_use]
     pub(crate) fn and(mut self, other: &Error) -> Self {
-        self.0.message = format!("{}; and {other}", self.0.message);
+        let own: Vec<String> = other
+            .0
+            .context
+            .iter()
+            .filter(|c| !self.0.context.contains(c))
+            .map(ToString::to_string)
+            .collect();
+        self.0.message = if own.is_empty() {
+            format!("{}; and {}", self.0.message, other.0.message)
+        } else {
+            format!(
+                "{}; and {} ({})",
+                self.0.message,
+                other.0.message,
+                own.join(", ")
+            )
+        };
         self
     }
 
@@ -492,6 +509,14 @@ mod tests {
         assert_eq!(e.object_path(), Some("d/t"));
         assert_eq!(e.context().count(), 2);
         assert!(e.source().is_some());
+        // What both are in is said once, by the first.
+        let file = || Context::File("f.root".into());
+        let first = Error::invalid_input("cannot undo").with_context(file());
+        let second = Error::from(std::io::Error::other("cannot close")).with_context(file());
+        assert_eq!(
+            first.and(&second).to_string(),
+            "cannot undo; and cannot close (in file `f.root`)"
+        );
     }
 
     #[test]
