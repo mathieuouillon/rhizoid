@@ -121,7 +121,8 @@
 //! it: it gives the file back its size (or removes the copy of a
 //! `copy_on_write` update), and returns the error if it cannot. An update
 //! dropped, or ended by a panic, leaves what it appended past the file's
-//! end (or its copy, `.NAME.rhizoid-update`, next to the file).
+//! end, until the next committed update gives it back (or its copy,
+//! `.NAME.rhizoid-update`, next to the file).
 //!
 //! # Crate features
 //!

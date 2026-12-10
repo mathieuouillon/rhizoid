@@ -193,15 +193,21 @@ fn a_failed_update_changes_nothing() {
 /// Only `abort` undoes an update. Dropped without `finish` or `abort`, an
 /// update in place does no I/O: the file keeps what it appended, past the
 /// end the file refers to, and reads as it was. `abort`, after a body
-/// that failed, then gives it back the size it had when it was opened,
-/// and the next update writes over what was left.
+/// that failed, then gives it back the size it had when it was opened;
+/// the next committed update gives back the rest.
 #[test]
 fn a_dropped_update_is_not_undone() {
     let path = copy_of("root_dirs.root", "dropped_in_place.root");
     let original = std::fs::read(&path).expect("read");
     let before = dump(&path);
     let w = FileWriter::update(&path).expect("open");
-    w.put("y", &Named::new("y", "dropped")).expect("put");
+    // Many bytes, which compression does not make few.
+    let long: String = (0..20_000_u32)
+        .map(|i| {
+            char::from(b'a' + u8::try_from(i.wrapping_mul(2_654_435_761) >> 27).unwrap_or(0) % 26)
+        })
+        .collect();
+    w.put("y", &Named::new("y", &long)).expect("put");
     drop(w);
     let left = std::fs::read(&path).expect("read");
     assert!(left.len() > original.len(), "what was appended stays");
@@ -234,14 +240,57 @@ fn a_dropped_update_is_not_undone() {
     );
     assert_eq!(dump(&path), before);
 
-    // An update committed afterwards reads whole.
+    // An update committed afterwards reads whole, and the file ends where
+    // it says it does: what was left past its end is given back.
     rhizoid_io::update(&path, |f| f.put("n", &Named::new("n", "after"))).expect("update");
+    let len = std::fs::metadata(&path).expect("stat").len();
+    assert!(len < left.len() as u64, "{len} bytes, {} left", left.len());
     let file = File::open(&path).expect("open");
+    assert_eq!(file.header().end().get(), len);
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     assert!(!file.contains("y"));
     assert_eq!(file.get::<Named>("n").expect("n").title(), "after");
+}
+
+/// The copy of a `copy_on_write` update is made new: what is at its name,
+/// a copy an earlier update left or a link, is removed, not written
+/// through, and the link's target is untouched.
+#[test]
+fn a_copy_is_made_new_whatever_is_at_its_name() {
+    let path = copy_of("root_dirs.root", "stale_cow.root");
+    let copy = path.with_file_name(".stale_cow.root.rhizoid-update");
+    let options = UpdateOptions::default().copy_on_write(true);
+    std::fs::write(&copy, b"left by an update dropped before").expect("stale copy");
+    options
+        .update(&path)
+        .expect("open")
+        .scope(|f| f.put("x", &Named::new("x", "over a stale copy")))
+        .expect("update");
+    assert!(!copy.exists());
+    assert!(dump(&path).contains("NAMED x over a stale copy"));
+
+    #[cfg(unix)]
+    {
+        let target = out("stale_cow_target.bin");
+        std::fs::write(&target, b"not to be written").expect("target");
+        std::os::unix::fs::symlink(&target, &copy).expect("link");
+        options
+            .update(&path)
+            .expect("open")
+            .scope(|f| f.put("y", &Named::new("y", "not through a link")))
+            .expect("update");
+        assert!(
+            std::fs::symlink_metadata(&copy).is_err(),
+            "the link is gone"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("target"),
+            b"not to be written"
+        );
+        assert!(dump(&path).contains("NAMED y not through a link"));
+    }
 }
 
 /// A `copy_on_write` update dropped without `finish` or `abort` leaves

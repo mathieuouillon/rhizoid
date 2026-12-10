@@ -57,11 +57,12 @@ be undone: the copy of a `copy_on_write` update cannot be removed, or the file
 cannot be given its size back. Call one of them: only `abort` undoes an update.
 An update dropped without either, or ended by a panic, does no I/O and is not
 undone. The file still reads as it was: updated in place, it keeps what the update
-appended past the end it refers to, which the next update writes over; with
-`copy_on_write`, the copy (`.f.root.rhizoid-update` for `f.root`) stays next to it,
-to be removed (the next `copy_on_write` update of the file writes over it too).
-`rhizoid_io::update` and `scope` call `abort` when the closure returns an error, not
-when it panics.
+appended past the end it refers to, until the next committed update, which gives that
+space back; with `copy_on_write`, the file is untouched and the copy
+(`.f.root.rhizoid-update` for `f.root`) stays next to it, until you remove it or the
+next `copy_on_write` update of the file does. `rhizoid_io::update` and `scope` call
+`abort` when the closure returns an error, not when it panics. `abort`, and a `finish`
+that fails, close the sink too: a file on an XRootD server is let go at once.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -232,7 +233,9 @@ options.update("f.root")?.scope(|f| f.put("b", &Named::new("b", "safe")))?;
 The copy is renamed over the original when it is complete, which is atomic on
 every filesystem. It needs room for a second copy while it runs. The copy of
 `f.root` is `.f.root.rhizoid-update`, in the same directory; `abort` removes it, and
-an update dropped without `finish` or `abort` leaves it there.
+an update dropped without `finish` or `abort` leaves it there. The next
+`copy_on_write` update removes whatever is at that name, a link included, and makes a
+new copy.
 
 ## Files on a server
 

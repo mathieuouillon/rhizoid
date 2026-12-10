@@ -205,7 +205,8 @@ kept in a struct, or one that outlives a function. Its methods take `&self`,
 so several trees are filled side by side. You must call `finish`, or `abort` to
 undo an update. A `FileWriter` dropped without either does no I/O: it leaves a new
 file not closed, and an update not undone (the file reads as it was, with what the
-update appended past its end). Only `abort` undoes an update.
+update appended past its end until the next committed update). Only `abort` undoes an
+update.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

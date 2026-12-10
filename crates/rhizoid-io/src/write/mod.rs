@@ -341,6 +341,8 @@ pub(crate) struct WritableFile {
     update: Option<Box<update::UpdateState>>,
     /// The file created at a path, locked until it is closed.
     lock: Option<update::LockGuard>,
+    /// Whether the sink was closed (`WriteAt::close`): it is closed once.
+    sink_closed: bool,
 }
 
 impl fmt::Debug for WritableFile {
@@ -572,6 +574,7 @@ impl WritableFile {
             open: Vec::new(),
             update: None,
             lock: None,
+            sink_closed: false,
         };
         let mut w = WBuffer::new();
         key.encode(&mut w)?;
@@ -1826,8 +1829,8 @@ impl WritableFile {
         )
     }
 
-    /// The error `e` that ends an update, after undoing it: with the error
-    /// of undoing it, if that fails too.
+    /// The error `e` that ends the writing, after aborting it: with the
+    /// error of aborting it, if that fails too.
     pub(crate) fn aborted(&mut self, e: Error) -> Error {
         match self.abort() {
             Ok(()) => e,
@@ -1837,22 +1840,48 @@ impl WritableFile {
 
     /// Ends the writing without completing the file: an update is undone
     /// (its copy removed, or the file given its size back); a new file
-    /// is left as it is, "not closed".
+    /// is left as it is, "not closed". Then the sink is closed, if it was
+    /// not: a sink that holds the file open on a server lets it go.
     ///
     /// # Errors
     ///
-    /// `Io` if an update cannot be undone.
+    /// `Io` if an update cannot be undone, or the sink cannot be closed;
+    /// both, the undoing first, if neither can.
     pub(crate) fn abort(&mut self) -> Result<()> {
-        match self.update.as_mut() {
-            Some(u) => {
-                let undone = u.abort(self.sink.as_mut());
-                undone.map_err(|e| match &self.file {
-                    Some(file) => e.with_context(file.clone()),
-                    None => e,
-                })
-            }
+        let undone = match self.update.as_mut() {
+            Some(u) => u.abort(self.sink.as_mut()),
             None => Ok(()),
+        };
+        // Both errors are of this file: it is named once, after both.
+        let closed = self.close_unnamed().map_err(Error::from);
+        let aborted = match (undone, closed) {
+            (Ok(()), closed) => closed,
+            (Err(undo), Ok(())) => Err(undo),
+            (Err(undo), Err(close)) => Err(undo.and(&close)),
+        };
+        aborted.map_err(|e| match &self.file {
+            Some(file) => e.with_context(file.clone()),
+            None => e,
+        })
+    }
+
+    /// Closes the sink (`WriteAt::close`), once: a second call does
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// The sink's error closing, naming the file.
+    pub(crate) fn close_sink(&mut self) -> Result<()> {
+        let closed = self.close_unnamed();
+        self.named(closed)
+    }
+
+    /// [`close_sink`](Self::close_sink), its error not naming the file.
+    fn close_unnamed(&mut self) -> std::io::Result<()> {
+        if std::mem::replace(&mut self.sink_closed, true) {
+            return Ok(());
         }
+        self.sink.close()
     }
 
     /// Writes the bookkeeping records and the final header, then syncs; in
@@ -1863,12 +1892,13 @@ impl WritableFile {
     ///
     /// # Errors
     ///
-    /// I/O errors of the sink. On error a new file stays marked "not
-    /// closed", and an update is undone.
+    /// I/O errors of the sink. On error the writing is aborted: a new
+    /// file stays marked "not closed", an update is undone, and the sink
+    /// is closed.
     ///
     /// `InvalidInput` if a writer was dropped before `finish`: the file is
     /// then neither completed nor synced (a new file stays "not closed",
-    /// an update is undone), with the error of undoing it, if any.
+    /// an update is undone), with the error of aborting it, if any.
     pub(crate) fn close(mut self) -> Result<()> {
         if let Some(e) = self.unfinished() {
             return Err(self.aborted(e));
@@ -1876,12 +1906,13 @@ impl WritableFile {
         if self.update.is_some() {
             return update::commit(self);
         }
-        self.complete()
+        let completed = self.complete();
+        completed.map_err(|e| self.aborted(e))
     }
 
     /// Writes the bookkeeping records and the final header of a new file,
-    /// then syncs.
-    fn complete(mut self) -> Result<()> {
+    /// then syncs and closes the sink.
+    fn complete(&mut self) -> Result<()> {
         // StreamerInfo: the descriptions of every class written, and of
         // what they depend on.
         let (info_class, info_name, info_title) = ("TList", "StreamerInfo", "Doubly linked list");
@@ -1937,8 +1968,7 @@ impl WritableFile {
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
             synced => self.named(synced)?,
         }
-        let closed = self.sink.close();
-        self.named(closed)
+        self.close_sink()
     }
 
     /// Writes the free list at the end of the file: `segments`, then one

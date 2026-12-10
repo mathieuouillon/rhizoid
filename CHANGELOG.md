@@ -67,11 +67,22 @@ All notable changes, per release.
 - An update dropped without `finish` or `abort`, or ended by a panic, is no
   longer undone in `Drop`: only `FileWriter::abort` undoes an update. The
   file still reads as it was; updated in place, it keeps what the update
-  appended past its end, and a `copy_on_write` update leaves its copy,
+  appended past its end until the next committed update, which now cuts
+  the file back to its end; a `copy_on_write` update leaves its copy,
   `.NAME.rhizoid-update`, next to the file. `update` and `scope` still call
   `abort` when their closure returns an error.
-- An `XrootdSink` dropped unclosed sends nothing and waits for nothing: it
-  ends the connection, and the server closes the file with it.
+- `FileWriter::abort`, and a `finish` that fails, close the sink after
+  undoing the update (`WriteAt::close`): over XRootD the file is let go at
+  once, and can be opened again. An error closing is reported after the
+  error undoing, if both fail.
+- A `copy_on_write` update removes what is at the name of its copy (a copy
+  an earlier update left, or a link) and makes a new file, instead of
+  opening it: a link's target is never written to.
+- XRootD files and sinks dropped unclosed send nothing and wait for
+  nothing (no `kXR_close`): the connection ends, and the server closes the
+  file with it.
+- An error said with a second one (an update that fails, then cannot be
+  undone) names the file once.
 
 ### Fixed
 

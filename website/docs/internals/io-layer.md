@@ -118,9 +118,11 @@ revocation lists, or the operating system's roots.
 `XrootdSink` writes a new file, and updates one in place
 ([the update protocol](updates.md#an-update-over-xrootd)): the file is opened for
 update and read and written on one handle. `finish` closes it (`WriteAt::close`,
-`kXR_close`) and reports the close's error. A sink dropped unfinished sends nothing
-and waits for nothing: it ends the connection, the server closes the file with it, and
-the file is left as the server leaves it.
+`kXR_close`) and reports the close's error; so do `abort` and a `finish` that fails,
+unless the connection was lost, with which the server closed the file. A sink dropped
+unfinished sends nothing and waits for nothing: it ends the connection, the server
+closes the file with it, and the file is left as the server leaves it. A source dropped
+sends nothing either.
 
 ## dcap
 

@@ -73,7 +73,15 @@ yet); from that write until its sync, not known; afterwards, committed. An abort
 that cannot give the file its size back says that the file still reads as it was.
 Last, `finish` closes the sink, once (`WriteAt::close`; `kXR_close` over XRootD), and
 a close that fails is an error too: storage that settles a file when it is closed
-(EOS) needs it.
+(EOS) needs it. `abort`, and a `finish` that fails, close it as well, after undoing the
+update, so that the server lets the file go; their error says both, the undoing first.
+Over a connection already lost there is nothing to close: the server closed the file
+with it.
+
+A file longer than its end holds what an update not committed appended (one dropped, or
+one whose abort could not give the file its size back). Once committed, an update gives
+that space back: it cuts the file to its end. If that fails, its error says the update
+was committed, and only the space was not given back.
 
 A sink gives its file its size back through `WriteAt::set_len`. A sink without it (one
 that sends whole files, such as `HttpSink` or an object store's) is refused when the
@@ -82,9 +90,12 @@ what the update appended.
 
 A `FileWriter` dropped uncommitted (a panic, say) is not undone: nothing is written
 from a `Drop`, which only releases the lock, or ends the XRootD connection. The file
-reads as it was. Updated in place, it keeps the bytes past its end, which the next
-update writes over; a `copy_on_write` update leaves its copy, `.NAME.rhizoid-update`,
-next to the file, and the next one writes over it.
+reads as it was. Updated in place, it keeps the bytes past its end until the next
+committed update gives them back; a `copy_on_write` update leaves its copy,
+`.NAME.rhizoid-update`, next to the file, and the next one removes it (a link at that
+name too, never writing through it) and makes a new one. One caveat: if the file's key
+list is later found damaged, recovery walks the records to the length of the file, not
+to its end, and can bring back records of such an uncommitted update.
 
 ## What it relies on
 

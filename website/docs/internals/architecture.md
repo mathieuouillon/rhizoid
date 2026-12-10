@@ -103,7 +103,9 @@ scoped threads for `HttpPool`'s parallel reads, and the runtime of two threads t
 
 **No work in `Drop`.** Work that can fail is a call that returns a `Result`:
 `finish`, `close`, `commit`, `abort`. `Drop` releases what a value holds (memory, a
-lock, a connection, a remote file's handle) and writes none of the user's data. A
+lock, a connection) and writes none of the user's data. Over XRootD, dropping a file
+sends no `kXR_close`: the connection ends, and the server closes the file with it;
+the one thing sent is TLS's `close_notify`, which ends a TLS connection. A
 writer dropped before `finish` writes nothing more; the file's `finish` then fails,
 naming it. An update dropped uncommitted is not undone: only `abort` undoes one (see
 [updates](updates.md#an-update-that-fails)).

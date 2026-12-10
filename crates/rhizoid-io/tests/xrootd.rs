@@ -1542,8 +1542,9 @@ fn waits_and_redirects_are_bounded() {
 }
 
 /// A short vector read is retried; data that cannot be trusted is not;
-/// connections refused while opening are retried; a dropped source closes
-/// its file and its connection, and so does a refused one.
+/// connections refused while opening are retried; a dropped source ends
+/// its connection, with which the server closes its file, and sends
+/// nothing; a refused connection is closed too.
 #[test]
 fn faults_are_retried_or_not_and_sources_close() {
     let server = server();
@@ -1578,8 +1579,8 @@ fn faults_are_retried_or_not_and_sources_close() {
         b.disconnects.load(Ordering::Relaxed),
     );
     drop(src);
-    assert!(passes(&b.closes, closes), "no kXR_close");
     assert!(passes(&b.disconnects, gone), "the connection stays");
+    assert_eq!(b.closes.load(Ordering::Relaxed), closes, "a kXR_close sent");
     // A connection refused after the handshake is closed too.
     b.tls_required.store(true, Ordering::Relaxed);
     let gone = b.disconnects.load(Ordering::Relaxed);
@@ -2447,9 +2448,30 @@ mod updating {
         let file = updating(&server);
         fill(&file).expect("fill");
         assert!(held(&server).len() > original().len(), "appended");
+        let closes = server.behaviour.closes.load(Ordering::Relaxed);
         file.abort().expect("abort");
         assert_eq!(server.behaviour.truncates.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            server.behaviour.closes.load(Ordering::Relaxed),
+            closes + 1,
+            "closed by the abort"
+        );
         assert!(held(&server) == original(), "as it was");
+        // Closed, the file is let go at once: it is updated again.
+        updating(&server).abort().expect("open again, and abort");
+
+        // `scope` aborts on its body's error, which closes the file too.
+        let closes = server.behaviour.closes.load(Ordering::Relaxed);
+        let e = updating(&server)
+            .scope(|f| {
+                fill(f)?;
+                Err::<(), _>(rhizoid_io::Error::custom("the body failed"))
+            })
+            .expect_err("the body's error");
+        assert_eq!(e.to_string(), "the body failed");
+        assert_eq!(server.behaviour.closes.load(Ordering::Relaxed), closes + 1);
+        assert!(held(&server) == original(), "as it was");
+        updating(&server).abort().expect("open again, and abort");
     }
 
     /// A write the server refuses in the middle of an update is an error
@@ -2474,13 +2496,18 @@ mod updating {
                 "writing to {url}: XRootD error 3008: no space left on device (in file `{url}`)"
             )
         );
+        let closes = b.closes.load(Ordering::Relaxed);
         file.abort().expect("abort");
+        assert_eq!(b.closes.load(Ordering::Relaxed), closes + 1, "closed");
         assert!(held(&server) == original());
 
+        // Closed by the abort, the file is opened again at once.
         let file = updating(&server);
         fill(&file).expect("fill");
         b.full_next.store(1, Ordering::Relaxed);
+        let closes = b.closes.load(Ordering::Relaxed);
         let e = file.finish().expect_err("no space");
+        assert_eq!(b.closes.load(Ordering::Relaxed), closes + 1, "closed");
         assert_eq!(
             e.to_string(),
             format!(
@@ -2489,6 +2516,7 @@ mod updating {
             )
         );
         assert!(held(&server) == original(), "undone by finish");
+        updating(&server).abort().expect("open again, and abort");
     }
 
     /// A connection lost in the middle of an update: the abort cannot
@@ -2824,8 +2852,8 @@ fn a_real_server_updates_a_file_in_place() {
         base.trim_end_matches('/'),
         std::process::id()
     );
-    // A reader closes its file without waiting for the answer: the server
-    // may still hold it open for a moment.
+    // A reader dropped ends its connection, and sends nothing: the server
+    // closes its file with the connection, and may hold it open a moment.
     let update = || -> FileWriter {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
