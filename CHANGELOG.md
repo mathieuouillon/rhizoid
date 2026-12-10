@@ -178,7 +178,10 @@ dropped, it writes nothing (see Breaking).
   version alone: a key or member of a class with a `ClassDef`, an object of
   a `TClonesArray` streamed member by member, and the items of a collection
   that say only their version. Descriptions that lay out the same bytes (a
-  member renamed, an enum named otherwise) are one layout.
+  member renamed, an enum named otherwise, a vector of `ROOT::Math` with
+  its default `DefaultCoordinateSystemTag` spelled out or not) are one
+  layout: CMS's AOD of 2010 describes `reco::LeafCandidate` and
+  `reco::TrackBase` both ways.
 - **A class written with the members of a base as its own, or with a base
   whose members the file has as its own, is refused**
   (`Unsupported`), at any version, where the file (as it was, or what was

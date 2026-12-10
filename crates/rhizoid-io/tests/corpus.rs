@@ -53,6 +53,15 @@ const UPROOT_OVER_READS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Why the branches of objects holding an `edm::RefCore` are not compared.
+const REF_CORE: &str = "uproot reads the version of each `edm::RefCore` in a split collection as a \
+                        member, and finds more of them (CMS MiniAOD, AOD)";
+
+/// Why a member of a split collection is not compared at an entry of no
+/// items, when uproot gives it values there.
+const EMPTY_ENTRY: &str = "uproot gives values to a member of a split collection at an entry \
+                           whose count, which it reads alike, is 0 (CMS AOD of 2010)";
+
 /// Branches uproot misreads (or rhizoid cannot hold), which are not
 /// compared: why, by what their reading says, or by file and branch.
 fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
@@ -68,10 +77,7 @@ fn uproot_misreads(file: &str, b: &Branch) -> Option<&'static str> {
                     | "recoTracks_cosmicMuons1Leg__RECO.obj"
             ));
     if holds_ref_core {
-        return Some(
-            "uproot reads the version of each `edm::RefCore` in a split collection as a \
-             member, and finds more of them (CMS MiniAOD, AOD)",
-        );
+        return Some(REF_CORE);
     }
     if reads_as.contains("ElementLink<") {
         return Some(
@@ -216,6 +222,50 @@ enum Outcome {
     Group,
     Unsupported(String),
     Differs(String),
+    /// Not compared, found misread by uproot once read: why.
+    UprootMisreads(&'static str),
+}
+
+/// Whether `v` holds an object of an `edm::RefCore` (or one with an index).
+fn holds_ref_core(v: &rhizoid_io::Value) -> bool {
+    fn object(o: &rhizoid_io::DynObject) -> bool {
+        o.class().starts_with("edm::RefCore")
+            || o.bases().iter().any(object)
+            || o.members().any(|(_, m)| holds_ref_core(m))
+    }
+    match v {
+        rhizoid_io::Value::Object(o) => object(o),
+        rhizoid_io::Value::List(items) => items.iter().any(holds_ref_core),
+        _ => false,
+    }
+}
+
+/// Whether the collection `b` is a member of the items of holds no items
+/// at `entry`: `why` says ours has no leaves there and uproot's some.
+fn empty_entry(tree: &Tree, b: &Branch, why: &str) -> bool {
+    let Some(entry) = why
+        .strip_prefix("entry ")
+        .and_then(|w| w.split_once(": 0 leaves vs uproot's "))
+        .and_then(|(i, _)| i.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    // The nearest branch above that reads as the collection's counts.
+    let mut name = b.unique_name();
+    while let Some((up, _)) = name.rsplit_once('.') {
+        name = up;
+        let Some(parent) = tree.find_branch(name) else {
+            continue;
+        };
+        if !parent.reads_as().contains("(counts)") {
+            continue;
+        }
+        let counts = tree.read(name, entry..entry + 1).ok();
+        return counts.and_then(|c| column_leaves(&c)).is_some_and(
+            |c| matches!(c.as_slice(), [one] if matches!(one.as_slice(), [Leaf::Int(0)])),
+        );
+    }
+    false
 }
 
 /// A branch uproot does not list: we must still read it.
@@ -323,6 +373,8 @@ fn compare_branch(
             .branches()
             .iter()
             .any(|s| s.name() == format!("{}.fUniqueID", b.name()));
+        // Objects holding an `edm::RefCore`, which uproot misreads.
+        let refs = items.iter().any(holds_ref_core);
         let ours = if tobject {
             object_leaves_with_tobject(&items)
         } else {
@@ -362,6 +414,8 @@ fn compare_branch(
             });
         return if counts_match {
             Outcome::Unverified
+        } else if refs {
+            Outcome::UprootMisreads(REF_CORE)
         } else {
             Outcome::Differs(why)
         };
@@ -375,6 +429,7 @@ fn compare_branch(
     };
     match compare_leaves(&ours, &their_counts, values, tol, over_read, None) {
         Ok(_) => Outcome::Match,
+        Err(why) if empty_entry(tree, b, &why) => Outcome::UprootMisreads(EMPTY_ENTRY),
         Err(why) => Outcome::Differs(why),
     }
 }
@@ -576,6 +631,7 @@ fn compare_file(python: &str, path: &str, total: &mut Tally) -> Option<String> {
                     *t.unsupported_why.entry(why).or_default() += 1;
                 }
                 Outcome::Differs(d) => t.differs.push(format!("{tname}:{}: {d}", b.path())),
+                Outcome::UprootMisreads(why) => *t.uproot_misreads.entry(why).or_default() += 1,
             }
         }
     }

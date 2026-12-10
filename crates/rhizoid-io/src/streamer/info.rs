@@ -1208,12 +1208,23 @@ fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
         return false;
     }
     let both = |names: &[&str]| names.contains(&a) && names.contains(&b);
-    // An allocator or a comparison spelled out is the default one.
+    // An allocator or a comparison spelled out is the default one, as is
+    // the coordinate system of a vector of `ROOT::Math`: CMS's files of
+    // 2010 describe `reco::LeafCandidate` with `vertex_` of
+    // `PositionVector3D<Cartesian3D<Double32_t> >` and of the same with
+    // `DefaultCoordinateSystemTag` spelled out, at one version.
     let stored = |args: &str| -> Vec<String> {
         split_args(args)
             .into_iter()
             .map(&plain)
-            .filter(|arg| !arg.starts_with("allocator<") && !arg.starts_with("less<"))
+            .filter(|arg| {
+                !arg.starts_with("allocator<")
+                    && !arg.starts_with("less<")
+                    && !matches!(
+                        arg.as_str(),
+                        "ROOT::Math::DefaultCoordinateSystemTag" | "DefaultCoordinateSystemTag"
+                    )
+            })
             .collect()
     };
     let (a_args, b_args) = (stored(a_args), stored(b_args));
@@ -2087,6 +2098,11 @@ mod tests {
             ("vector<Color>", "vector<int>"),
             ("Tm<Long64_t>", "Tm<long long>"),
             ("Hit*", "Hit *"),
+            (
+                "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<Double32_t>,\
+                 ROOT::Math::DefaultCoordinateSystemTag>",
+                "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<Double32_t> >",
+            ),
         ] {
             assert!(same(a, b), "{a} {b}");
         }
@@ -2103,6 +2119,10 @@ mod tests {
             ("vector<A<int>*>", "vector<A<int>>"),
             ("vector<size_t>", "vector<int>"),
             ("Hit", "Other"),
+            (
+                "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<Double32_t> >",
+                "ROOT::Math::PositionVector3D<ROOT::Math::Cartesian3D<double> >",
+            ),
             // A collection and a class of a template are not the same.
             ("vector<int>", "Box<int>"),
             ("map<int,int>", "Box<int,int>"),
