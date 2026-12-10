@@ -128,7 +128,7 @@ All of these were real, in this code, and each has a test:
 | review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | 1.7.0 |
 | review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | 1.7.0 |
 | fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes on the nightly's runner | Unreleased |
-| fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of 15 KB, seconds under the fuzzer | Unreleased |
+| fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of a file of 97 KB whose objects' buffer is 15 KB, seconds under the fuzzer | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 

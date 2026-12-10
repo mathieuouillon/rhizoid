@@ -16,6 +16,7 @@ import json
 import sys
 
 import uproot
+from uproot_leaves_parts import in_part, parse_part
 
 
 def leaves(x):
@@ -33,27 +34,6 @@ def leaves(x):
         yield json.dumps(x.decode("utf-8", "replace"), ensure_ascii=True)
     else:
         yield repr(x)
-
-
-def in_part(part, tree, branch):
-    """Whether branch `branch` of `tree` is in `part`, `(J, P)` from 1: the
-    FNV-1a hash of `TREE\tBRANCH` is J - 1 modulo P, as
-    crates/rhizoid-io/tests/support/shares.rs takes them."""
-    index, of = part
-    if of <= 1:
-        return True
-    h = 0xCBF29CE484222325
-    for byte in f"{tree}\t{branch}".encode():
-        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return h % of == index - 1
-
-
-def parse_part(args):
-    """`--part=J/P`, first of `args` if there: `(J, P)` and the rest."""
-    if args and args[0].startswith("--part="):
-        index, of = args[0].removeprefix("--part=").split("/")
-        return (int(index), int(of)), args[1:]
-    return (1, 1), args
 
 
 path, stop = sys.argv[1], int(sys.argv[2])

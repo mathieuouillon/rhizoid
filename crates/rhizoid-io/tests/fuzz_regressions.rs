@@ -229,7 +229,7 @@ fn every_fuzz_finding_reads_the_same_async() {
 /// tree whose branches each read past their byte count, into the next.
 /// Each went back to where its count says it ends and the next read again
 /// what was read, twice at each level of branches: 60 ms for each read of
-/// its 15 KB, past 8 MB of objects. Going back over more than the buffer's
+/// a file of 97 KB whose objects' buffer is 15 KB, past 8 MB of objects. Going back over more than the buffer's
 /// bytes a few times is refused, at once.
 #[test]
 fn objects_reading_past_their_byte_counts_are_not_read_over_and_over() {

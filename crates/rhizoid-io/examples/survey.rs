@@ -8,7 +8,7 @@
 //! ```text
 //! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- URL…
 //! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt
-//! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt --shard 1/8
+//! cargo run --release -p rhizoid-io --features http,xrootd --example survey -- --list tools/real-files.txt --shard 1/10
 //! ```
 //!
 //! A list has a file a line: the most branches it may refuse, the most it
@@ -16,8 +16,8 @@
 //! uproot took it on the nightly, and its URL; `#` starts a comment.
 //! `--shard I/N` reads the I-th of N shares of it, balanced by the
 //! survey's seconds, a long file in parts (tests/support/shares.rs). A
-//! part is held to its file's numbers, and is not said to be better than
-//! them: the other parts are not seen. `ENTRIES` (5 by
+//! file read in parts must allow 0 refused and 0 undecoded, as each part
+//! is held to that: the other parts are not seen. `ENTRIES` (5 by
 //! default) is how many entries of each branch are read; `WORKERS` (8) how
 //! many branches of a tree or fields of an `RNTuple` are read at once: the
 //! round trips to the server take the time. A field and each of its
@@ -505,30 +505,35 @@ fn survey(url: &str, entries: u64, part: Part) -> rhizoid_io::Result<Survey> {
 
 /// The files the arguments name, with what each may have, and the part of
 /// it to read: URLs, which may have anything, or a list, or a share of a
-/// list.
+/// list. A file read in parts must be allowed nothing: a part cannot be
+/// held to its file's numbers, as the other parts are not seen.
 fn files(args: &[String]) -> Result<Vec<(usize, usize, String, Part)>, String> {
-    let (path, (i, n)) = match args {
-        [] => return Err("usage: survey URL… | survey --list FILE [--shard I/N]".to_owned()),
-        [flag, path] if flag == "--list" => (path, (1, 1)),
-        [flag, path, s, share] if flag == "--list" && s == "--shard" => {
-            (path, shares::share(share)?)
-        }
-        [flag, ..] if flag.starts_with("--") => {
-            return Err("usage: survey --list FILE [--shard I/N]".to_owned());
-        }
-        urls => {
+    let (path, (i, n)) = match shares::survey_args(args)? {
+        shares::Wanted::Urls(urls) => {
             return Ok(urls
-                .iter()
-                .map(|u| (usize::MAX, usize::MAX, u.clone(), Part::WHOLE))
+                .into_iter()
+                .map(|u| (usize::MAX, usize::MAX, u, Part::WHOLE))
                 .collect());
         }
+        shares::Wanted::List { path, share } => (path, share),
     };
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let listed = shares::parse(path, &text)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let listed = shares::parse(&path, &text)?;
+    let parts = shares::parts(&listed, |f| f.survey, n);
+    for (f, of) in listed.iter().zip(parts) {
+        if of > 1 && (f.refused > 0 || f.undecoded > 0) {
+            return Err(format!(
+                "{path}: {} is read in {of} parts in {n} shares, and allows {} refused and {} \
+                 undecoded: a part cannot be held to its file's numbers: fix the file's \
+                 branches until both are 0, or read the list in fewer shares",
+                f.url, f.refused, f.undecoded
+            ));
+        }
+    }
     if n > 1 {
         println!("share {i}/{n} of {path}");
     }
-    Ok(shares::assign(&listed, |f| f.survey, (i, n))
+    Ok(shares::assign(&listed, |f| f.survey, (i, n))?
         .into_iter()
         .map(|(f, part)| (f.refused, f.undecoded, f.url, part))
         .collect())
