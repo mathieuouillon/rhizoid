@@ -747,11 +747,14 @@ fn corpus_matches_uproot() {
         PathBuf::from,
     );
     std::fs::write(&out, &report).expect("write report");
+    // The differences in the message too: a job's log is kept where its
+    // report may not be.
     assert!(
         total.differs.is_empty(),
-        "{} branches differ from uproot; see {}",
+        "{} branches differ from uproot; see {}:\n{}",
         total.differs.len(),
-        out.display()
+        out.display(),
+        total.differs.join("\n")
     );
     // A file uproot cannot read is not compared at all: not a pass.
     assert!(

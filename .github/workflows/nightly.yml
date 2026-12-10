@@ -392,6 +392,15 @@ jobs:
           if [ -f real-rntuples-report.txt ]; then
             { echo '```'; cat real-rntuples-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: survey-uproot-reports
+          path: |
+            real-files-report.md
+            real-rntuples-report.txt
+          if-no-files-found: ignore
 
   # The whole scikit-hep-testdata corpus, everything in it read, and the
   # references of trees that have a table of them followed, each file in a

@@ -336,12 +336,13 @@ mod tests {
     fn counted_steps_and_what_is_proof() {
         let top = 1 << 30;
         let mut state = State::new(FIRST, true).step(top).expect("first");
-        let mut steps = 0;
-        while let Ok(inner) = state.step(top) {
-            state = inner;
-            steps += 1;
-        }
+        // At most a step more than the count, so that a rule that never
+        // hops fails here rather than loops.
+        let steps = (0..FIRST / STEP)
+            .take_while(|_| state.step(top).map(|inner| state = inner).is_ok())
+            .count();
         assert_eq!(steps, FIRST / STEP - 1);
+        assert_eq!(state.open, u32::try_from(FIRST / STEP).expect("small"));
         let first = State::new(FIRST, false).step(top).expect("first");
         let level = first.step(top + FIRST).expect("in the budget");
         assert!(!level.counted);
@@ -359,9 +360,14 @@ mod tests {
         assert!(after.step(top - 99 + FIRST).is_ok_and(|s| s.counted));
         // On a stack, steps near each other are measured, not counted.
         let mut real = first;
-        while let Ok(inner) = real.step(real.last - 1000) {
-            real = inner;
-        }
+        let steps = (0..100)
+            .take_while(|_| {
+                real.step(real.last - 1000)
+                    .map(|inner| real = inner)
+                    .is_ok()
+            })
+            .count();
+        assert_eq!(steps, 65);
         assert!(!real.counted);
         assert_eq!(real.base - real.last, 65_000);
     }
