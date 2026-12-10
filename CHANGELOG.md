@@ -25,6 +25,16 @@ All notable changes, per release.
   tests. Every job has a time limit, and third-party actions are pinned to
   commits.
 
+- **Project:** the nightly's `survey` and `survey-uproot` read
+  `tools/real-files.txt` in 10 and 16 shares, on as many runners at once
+  (`examples/survey.rs --shard I/N`, `RHIZOID_CORPUS_SHARD`), from programs
+  one job builds. The list gives the seconds each file took each job,
+  which balance the shares; a file longer than a share's even part is
+  read in parts, its branches split by a hash of their names (the
+  uproot scripts take `--part=J/P`). uproot's answers are kept in the Actions cache
+  (`RHIZOID_ORACLE_CACHE`), keyed by its version and scripts: a night reads
+  with uproot only the files the cache has no answer for.
+
 - **Project:** a fuzz target, `dcap_replies`, gives the `dcap://` client
   what a door and a pool may send: the door's answers to `hello` and
   `open`, its GSI token lines, and the pool's replies and data blocks to

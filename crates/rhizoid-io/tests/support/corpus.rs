@@ -1,7 +1,8 @@
 //! The corpus the tests read beyond `tests/data`: scikit-hep-testdata's
 //! files in the folder `RHIZOID_CORPUS` names (`tests/cross/fetch_corpus.py`
 //! fetches them), or, for the comparisons with uproot, the remote files of
-//! the list `RHIZOID_CORPUS_LIST` names.
+//! the list `RHIZOID_CORPUS_LIST` names (or the share of it
+//! `RHIZOID_CORPUS_SHARD` says).
 //!
 //! A test skips what is not there, so that `cargo test` runs without the
 //! corpus. With `RHIZOID_CORPUS_REQUIRED` set (CI sets it where it fetched
@@ -11,7 +12,11 @@
 //! [`MAX_SKIPPED_PERCENT`] percent of the files it compares.
 #![allow(dead_code, reason = "each test file uses part of it")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[path = "shares.rs"]
+mod shares;
+pub(crate) use shares::Part;
 
 /// The most files of a comparison, in percent, that may be left out
 /// because the network failed (remote files only), when the corpus is
@@ -85,19 +90,112 @@ pub(crate) fn root_files() -> Option<Vec<PathBuf>> {
 }
 
 /// The URLs of the list `RHIZOID_CORPUS_LIST` names, as
-/// `tools/real-files.txt` lists them: the URL last on each line, `#`
-/// starting a comment. `None` if it is not set.
-pub(crate) fn list() -> Option<Vec<String>> {
+/// `tools/real-files.txt` lists them, with the part of each to compare.
+/// `None` if it is not set. With `RHIZOID_CORPUS_SHARD=I/N`, only the I-th
+/// of N shares of them, balanced by the comparison's seconds, as the
+/// survey's `--shard` takes them by its own (shares.rs).
+pub(crate) fn list() -> Option<Vec<(String, Part)>> {
     let list = std::env::var("RHIZOID_CORPUS_LIST").ok()?;
     let text = std::fs::read_to_string(&list)
         .unwrap_or_else(|e| unreachable!("RHIZOID_CORPUS_LIST {list}: {e}"));
+    let files = shares::parse(&list, &text).unwrap_or_else(|e| unreachable!("{e}"));
+    let share = std::env::var("RHIZOID_CORPUS_SHARD").map_or(Ok((1, 1)), |s| shares::share(&s));
+    let share = share.unwrap_or_else(|e| unreachable!("RHIZOID_CORPUS_SHARD: {e}"));
     Some(
-        text.lines()
-            .map(|l| l.split('#').next().unwrap_or_default().trim())
-            .filter_map(|l| l.split_whitespace().last())
-            .map(str::to_owned)
+        shares::assign(&files, |f| f.uproot, share)
+            .into_iter()
+            .map(|(f, part)| (f.url, part))
             .collect(),
     )
+}
+
+/// What the oracle script `script` (in `tests/cross`) prints, run by
+/// `python` with `args`, the file first: its output, or, if it failed,
+/// what it printed on failing.
+///
+/// With `RHIZOID_ORACLE_CACHE` naming a folder, the output for a remote
+/// file is kept there, and given again without running uproot: it depends
+/// only on the script, its arguments (the URL, how many entries, what is
+/// read) and `RHIZOID_ORACLE_MEMORY_MB`, which name it, and on uproot's
+/// version, which the folder is for (the nightly keys its cache by
+/// tests/cross/requirements.txt). An output that holds an error of the
+/// network's is not kept.
+#[expect(clippy::print_stderr, reason = "says an answer could not be kept")]
+pub(crate) fn oracle(python: &str, script: &str, args: &[String]) -> Result<String, String> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cross")
+        .join(script);
+    let remote = args.first().is_some_and(|f| f.contains("://"));
+    let kept = std::env::var_os("RHIZOID_ORACLE_CACHE")
+        .filter(|_| remote)
+        .map(|dir| PathBuf::from(dir).join(format!("{:016x}.tsv", oracle_key(&script, args))));
+    if let Some(out) = kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
+        return Ok(out);
+    }
+    let run = std::process::Command::new(python)
+        .arg(&script)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| unreachable!("run {python} {}: {e}", script.display()));
+    let out = String::from_utf8_lossy(&run.stdout).into_owned();
+    if !run.status.success() {
+        return Err(String::from_utf8_lossy(&run.stderr).into_owned());
+    }
+    // `TREE  BRANCH  error  MESSAGE`: a branch uproot could not read.
+    let network = out.lines().any(|line| {
+        let mut columns = line.split('\t').skip(2);
+        columns.next() == Some("error") && columns.next().is_some_and(uproot_network)
+    });
+    if let Some(kept) = kept.filter(|_| !network) {
+        // Whole or not at all: a job cancelled while writing keeps nothing.
+        let part = kept.with_extension("part");
+        let keep = kept
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&part, &out))
+            .and_then(|()| std::fs::rename(&part, &kept));
+        if let Err(e) = keep {
+            eprintln!(
+                "warning: cannot keep uproot's answer in {}: {e}",
+                kept.display()
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// What names an oracle's output: a 64-bit FNV-1a hash of its script, its
+/// arguments and `RHIZOID_ORACLE_MEMORY_MB`, each after its length, the
+/// same from build to build.
+fn oracle_key(script: &Path, args: &[String]) -> u64 {
+    let code = std::fs::read(script)
+        .unwrap_or_else(|e| unreachable!("oracle script {}: {e}", script.display()));
+    let limit = std::env::var("RHIZOID_ORACLE_MEMORY_MB").unwrap_or_default();
+    let parts = [code.as_slice(), limit.as_bytes()]
+        .into_iter()
+        .chain(args.iter().map(String::as_bytes));
+    let mut bytes = Vec::new();
+    for part in parts {
+        // Each part's length first: `ab`,`c` is not `a`,`bc`.
+        bytes.extend_from_slice(&part.len().to_le_bytes());
+        bytes.extend_from_slice(part);
+    }
+    shares::fnv1a(&[&bytes])
+}
+
+/// Whether what uproot printed on failing is the network's doing.
+pub(crate) fn uproot_network(why: &str) -> bool {
+    [
+        "OSError",
+        "XRootD",
+        "timed out",
+        "Timeout",
+        "Connection",
+        "ServerError",
+        "HTTP",
+    ]
+    .iter()
+    .any(|w| why.contains(w))
 }
 
 /// Fails when the corpus is required and a comparison of `files` files

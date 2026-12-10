@@ -3894,6 +3894,34 @@ mod tests {
         assert_eq!(to.expect("null"), Value::Null);
     }
 
+    /// Going back over as many bytes as the bound allows is fine; one more
+    /// is refused.
+    #[test]
+    fn going_back_over_is_bounded_by_the_buffer() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Reposition);
+        let bytes = [0; 100];
+        let most = REWOUND + bytes.len() * REWOUND_PER_BYTE;
+        let back_over = |d: &mut Decoder<'_>, rewound: usize| {
+            d.rewound = rewound;
+            let mut r = RBuffer::new(&bytes, 0);
+            r.seek(30).expect("seek");
+            // Read up to 30, of an object that ends at 20: 10 bytes back.
+            d.close_frame(&mut r, Some(20), "TNamed")
+        };
+        back_over(&mut d, most - 10).expect("at the bound");
+        assert_eq!(d.rewound, most);
+        let e = back_over(&mut d, most - 9).expect_err("past the bound");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+        assert!(
+            e.to_string().starts_with(&format!(
+                "objects read past their byte counts and went back over {} bytes",
+                most + 1
+            )),
+            "{e}"
+        );
+    }
+
     /// Irregularities are recorded up to a number: the first say enough.
     #[test]
     fn few_diagnostics_are_kept() {
