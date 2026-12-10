@@ -98,8 +98,9 @@ runs in), and it reads no environment variable unless called for it
 without being asked for, and their documentation says so: the
 [`rhizoid-deep` thread](safety.md#deep-recursion) of deep recursion, a reader thread
 for each XRootD connection (`rhizoid-xrootd`) and one for each async XRootD open,
-scoped threads for `HttpPool`'s parallel reads, and the runtime of two threads that
-`rhizoid-object-store`'s sync sources share.
+and scoped threads for `HttpPool`'s parallel reads. The runtime of two threads that
+`rhizoid-object-store`'s sync API runs on is started by the caller
+(`Runtime::start`).
 
 **No work in `Drop`.** Work that can fail is a call that returns a `Result`:
 `finish`, `close`, `commit`, `abort`. `Drop` releases what a value holds (memory, a

@@ -83,6 +83,17 @@ All notable changes, per release.
   file with it.
 - An error said with a second one (an update that fails, then cannot be
   undone) names the file once.
+- **`rhizoid-object-store`'s runtime starts only when asked.**
+  `Runtime::start` starts it (two threads, and up to 4 more for DNS
+  lookups and local file I/O, until its last clone is dropped);
+  `ObjectStoreSource::new`, `open`, `from_url` and `ObjectStoreSink::new`,
+  `create` take it as their first argument. No runtime is started on first
+  use any more. A sync call works from any thread, `spawn_blocking`
+  included.
+- **`AsyncObjectStoreSource` reads from async code** (`AsyncReadAt`), with
+  `new`, `open` and `from_url` as async functions: what
+  `ObjectStoreSource::new_async`, `open_async` and `from_url_async` did.
+  `ObjectStoreSource` is now sync only (`ReadAt`).
 
 ### Fixed
 

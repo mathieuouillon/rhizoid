@@ -92,7 +92,7 @@ batch is decoded, the next can be on its way.
 |---|---|
 | `AsyncHttpSource` | `async` + `http` |
 | `AsyncXrootdSource` | `async` + `xrootd` |
-| `ObjectStoreSource` | crate `rhizoid-object-store` |
+| `AsyncObjectStoreSource` | crate `rhizoid-object-store` |
 | `Vec<u8>`, `Bytes`, shared bytes | `async` |
 | your own | implement `AsyncReadAt` |
 

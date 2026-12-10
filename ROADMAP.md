@@ -69,9 +69,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Code that breaks STYLE.md
 
-11. **`rhizoid-object-store`'s runtime starts without being asked.** The
-   caller passes a runtime, or starts it with a named call.
-12. **One way per task.** A file is created three ways
+11. **One way per task.** A file is created three ways
    (`create(path, closure)`, `WriteOptions::create(…).scope(…)` and
    `FileWriter`), and these pairs do one task twice: `tree`/`tree_with`,
    `rntuple`/`rntuple_with`, `File::open`/`ReadOptions::open`,
@@ -80,13 +78,13 @@ second way to do something. What rhizoid supports today is in
 
 ## Testing
 
-13. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
+12. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
    formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
    GSI and 15 in `merge`.
 
 ## A viewer
 
-14. **A GUI to explore ROOT files and look at what they hold**, in its own
+13. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and

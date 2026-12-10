@@ -71,9 +71,6 @@ Code that does not follow these rules yet, and should be changed:
 - Deep recursion spawns a `rhizoid-deep` thread without the caller asking
   for it. That is documented in `safety.md`; keep it documented wherever a
   reader's `Decoders` can run.
-- `rhizoid-object-store`'s sync sources run their requests on a runtime
-  of two threads, started on first use without the caller asking for it.
-  That is documented in the crate's docs.
 
 ## 3. Clear errors
 

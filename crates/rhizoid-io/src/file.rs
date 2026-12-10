@@ -238,7 +238,7 @@ impl ReadOptions {
             "s3" | "s3a" | "gs" | "az" | "adl" | "azure" | "abfs" | "abfss" => {
                 Err(Error::unsupported(format!(
                     "{url:?}: object stores are read by the `rhizoid-object-store` crate \
-                     (`ObjectStoreSource::from_url`, then `File::from_source`)"
+                     (`Runtime::start`, `ObjectStoreSource::from_url`, then `File::from_source`)"
                 )))
             }
             #[cfg(not(feature = "dcap"))]

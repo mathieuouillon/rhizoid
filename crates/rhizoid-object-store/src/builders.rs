@@ -12,7 +12,7 @@
 /// use std::sync::Arc;
 ///
 /// use object_store::aws::AmazonS3Builder;
-/// use rhizoid_object_store::{ObjectStoreSource, WithRhizoid as _};
+/// use rhizoid_object_store::{ObjectStoreSource, Runtime, WithRhizoid as _};
 ///
 /// let store = AmazonS3Builder::new()
 ///     .with_bucket_name("runs")
@@ -21,7 +21,8 @@
 ///     .with_secret_access_key("…")
 ///     .with_rhizoid()
 ///     .build()?;
-/// let source = ObjectStoreSource::open(Arc::new(store), "2026/events.root")?;
+/// let rt = Runtime::start()?;
+/// let source = ObjectStoreSource::open(&rt, Arc::new(store), "2026/events.root")?;
 /// # Ok(())
 /// # }
 /// # #[cfg(not(feature = "aws"))]
