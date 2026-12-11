@@ -164,4 +164,38 @@ exclude_re = [
     # In a valid file, keys of one name have different cycles: a cycle equal
     # to the last one seen is that key itself.
     "references\\.rs:\\d+:\\d+: replace > with >= in File::references",
+    # The formula parser's checks of positions that the slicing after them
+    # makes again: a start off the text or a negative length is empty, a
+    # search from the `]` it skips finds the same `[`, the byte at the end
+    # is 0 (not an `e`, a digit or a `]`, a name to `token`, which cuts at
+    # the end), and the bytes at a name's own start are not brackets.
+    "replace (\\|\\| with &&|< with (<=|==)) in Text::sub",
+    "replace (\\|\\| with &&|< with <=) in Text::replace_all",
+    "replace < with <= in Text::token",
+    "formula\\.rs:\\d+:30: replace \\+ with \\* in check_brackets",
+    "replace (> with >=|< with <=) in Text::is_scientific",
+    "formula\\.rs:\\d+:31: replace - with (\\+|/) in Text::is_scientific",
+    "replace (\\|\\| with &&|\\+ with (\\*|-)|< with <=) in Text::is_a_parameter_name",
+    "formula\\.rs:\\d+:(42: replace - with (\\+|/)|25: replace - with /) in Text::is_a_parameter_name",
+    "formula\\.rs:\\d+:25: replace - with (\\+|/) in pol_variable",
+    # The digits of a degree or a number read past their end: `atoi` stops
+    # at the first byte that is not one, and a `)` is not a comma.
+    "formula\\.rs:\\d+:27: replace < with <= in Steps::pol_n",
+    "formula\\.rs:\\d+:(49: replace - with \\+|55: replace - with (\\+|/)) in Steps::pol_n",
+    "formula\\.rs:\\d+:59: replace - with / in Steps::pol_n",
+    "formula\\.rs:\\d+:25: replace < with <= in Steps::parametrized",
+    # The bounds on the turns of `polN` and of the other shortcuts, which no
+    # formula reaches (each turn expands one or passes a name), and the one
+    # on powers past the last `^`, where it is spent; a bound that never
+    # falls loops for ever on `)^2`, whose `^` no turn takes out.
+    "replace -= with (\\+=|/=) in Steps::(pol_n|parametrized)",
+    "formula\\.rs:\\d+:22: replace < with (<=|==) in Steps::pol_n",
+    "formula\\.rs:\\d+:26: replace < with (<=|==) in Steps::parametrized",
+    "formula\\.rs:\\d+:(29: replace / with \\*|33: replace \\+ with \\*) in Steps::parametrized",
+    "formula\\.rs:\\d+:15: replace -= with (\\+=|/=) in exponentiation",
+    "formula\\.rs:\\d+:25: replace && with \\|\\| in exponentiation",
+    # The scans over parentheses around a `^` with `||`: on unbalanced ones
+    # (`x^(`, which the proptest makes) they loop for ever, a timeout,
+    # where a test catches the wrong result.
+    "formula\\.rs:\\d+:30: replace && with \\|\\| in exponentiation",
 ]
