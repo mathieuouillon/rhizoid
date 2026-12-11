@@ -24,7 +24,9 @@ carries its error, and does not prevent reading the others.
 
 The list of branches is the file's claim. Each branch is built once, at most 64 deep: a
 list that refers to a branch already built, or to one that contains it, is `Malformed`.
-Past 64 KiB of a thread's stack, branches are built on a thread of their own.
+They are built on the caller's thread, past 256 KiB of its stack refused, unless the
+file was opened with `ReadOptions::deep_threads(true)`: then, past 64 KiB of it, they
+are built on a thread of their own.
 
 Several branches may have one name: the `TObject`, `fUniqueID` and `fBits` of each
 split object in a branch named without a trailing dot, for instance. Each is found: the

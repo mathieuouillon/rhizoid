@@ -136,7 +136,8 @@ fn native_digests_match_the_record() {
     use std::fmt::Write as _;
     let mut record = String::new();
     for (name, bytes) in FIXTURES {
-        let file = File::from_source(bytes.to_vec(), ReadOptions::new()).expect("open");
+        let file =
+            File::from_source(bytes.to_vec(), ReadOptions::new().deep_threads(true)).expect("open");
         let d = digest(&fingerprint(&file));
         writeln!(record, "{name} {d}").expect("write");
         if std::env::var_os("RHIZOID_BLESS").is_none() {

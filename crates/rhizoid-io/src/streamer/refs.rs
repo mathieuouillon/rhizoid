@@ -693,6 +693,35 @@ mod tests {
         assert!(items.iter().all(|i| i.as_object().is_some()));
     }
 
+    /// More objects side by side than copies may nest deep, each a
+    /// member of one object, and items of a list: each copy ends before
+    /// the next starts, and none is too deep. One more level than
+    /// `MAX_DEPTH`, one inside the other, is.
+    #[test]
+    fn objects_side_by_side_are_not_deep() {
+        let n = usize::try_from(MAX_DEPTH).expect("small") + 10;
+        let mut wide = DynObject::new("Wide");
+        for i in 0..n {
+            wide.set(format!("m{i}"), DynObject::new("Leaf"));
+        }
+        let items = (0..n).map(|_| DynObject::new("Leaf").into()).collect();
+        wide.set("items", Value::List(items));
+        let index = wide.index();
+        let mut x = Expander::new(&index, usize::MAX / 64);
+        let copy = x.object(&wide).expect("side by side");
+        assert_eq!(copy.members().count(), n + 1);
+        assert_eq!(x.depth, 0);
+        let mut deep = DynObject::new("Leaf");
+        for _ in 0..MAX_DEPTH {
+            deep = DynObject::new("Node").with("in", deep);
+        }
+        let index = deep.index();
+        let e = Expander::new(&index, usize::MAX / 64)
+            .object(&deep)
+            .expect_err("too deep");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+    }
+
     /// Copies are charged their objects, their members' names and values,
     /// to the byte: what is allowed, and not a byte more.
     #[test]

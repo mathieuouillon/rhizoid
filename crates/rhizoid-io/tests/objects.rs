@@ -444,6 +444,20 @@ fn deep_lists(levels: usize) -> DynObject {
     list
 }
 
+/// The error of objects nested deeper than the caller's thread holds,
+/// when the option is off: it says to `set` it, and what is done to them.
+fn refused(e: &rhizoid_io::Error, set: &str, verb: &str) {
+    assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+    let message = e.to_string();
+    assert!(
+        message.contains(&format!(
+            "objects nest deeper than rhizoid {verb}s on the caller's thread (256 KiB of its \
+             stack): set `{set}` to {verb} them"
+        )),
+        "{message}"
+    );
+}
+
 /// Objects nested deeper than the caller's thread holds (in a debug
 /// build; a release build's frames are smaller): without `deep_threads`,
 /// writing and reading them stop with an error that names the option, on
@@ -464,14 +478,13 @@ fn objects_nested_deep_are_read_on_threads_only_when_asked() {
     let path = dir.path("deep.root");
     let deep = deep_lists(250);
     let refused = |e: rhizoid_io::Error, option: &str| {
-        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
-        let message = e.to_string();
-        assert!(
-            message.contains("on the caller's thread (256 KiB of its stack)")
-                && message.contains(&format!("`{option}(true)`"))
-                && message.contains("in key `deep`"),
-            "{message}"
-        );
+        let verb = if option.starts_with("Write") {
+            "write"
+        } else {
+            "read"
+        };
+        refused(&e, &format!("{option}(true)"), verb);
+        assert!(e.to_string().contains("in key `deep`"), "{e}");
     };
     // In a debug build, refused; in a release build, perhaps not.
     let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
@@ -524,6 +537,170 @@ fn objects_nested_deep_are_read_on_threads_only_when_asked() {
         seen.iter()
             .all(|(id, name)| *id == caller || name.as_deref() == Some("rhizoid-deep"))
     );
+}
+
+/// A tree of no entries whose `fUserInfo` holds lists 250 deep, the
+/// only tree of a file of its own at `path`: what an update, a merge and
+/// a compaction read.
+fn tree_of_deep_user_info(dir: &TempDir, path: &Path) {
+    use rhizoid_io::TreeOptions;
+    use rhizoid_io::columnar::{Column, Scalars};
+
+    let empty = dir.path("empty.root");
+    let f = FileWriter::create(&empty, WriteOptions::new()).expect("create");
+    let x = Column::Values(Scalars::I32(Vec::new()));
+    f.put_tree("t", [("x", x)], TreeOptions::new())
+        .expect("tree");
+    f.finish().expect("finish");
+    let mut tree = File::open(&empty, ReadOptions::new())
+        .expect("open")
+        .get_dyn("t")
+        .expect("tree");
+    tree.set("fUserInfo", Value::Object(Box::new(deep_lists(250))));
+    let f = FileWriter::create(path, WriteOptions::new().deep_threads(true)).expect("create");
+    f.put("t", &tree).expect("written on threads of its own");
+    f.finish().expect("finish");
+}
+
+/// An update reads objects nested deep (a tree's, to remove it) and
+/// writes them on threads of rhizoid's own only when asked
+/// (`UpdateOptions::deep_threads`); not asked, it says so.
+#[test]
+fn updates_of_objects_nested_deep_take_threads_only_when_asked() {
+    use rhizoid_io::UpdateOptions;
+
+    let dir = TempDir::new("deep-update");
+    let path = dir.path("deep.root");
+    tree_of_deep_user_info(&dir, &path);
+    let option = "UpdateOptions::deep_threads(true)";
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let removed = f.remove("t");
+    if cfg!(debug_assertions) || removed.is_err() {
+        refused(&removed.expect_err("refused"), option, "read");
+    }
+    let put = f.put("deep", &deep_lists(250));
+    if cfg!(debug_assertions) || put.is_err() {
+        refused(&put.expect_err("refused"), option, "write");
+    }
+    f.abort().expect("abort");
+
+    let f = FileWriter::update(&path, UpdateOptions::new().deep_threads(true)).expect("update");
+    f.remove("t").expect("read on threads of its own");
+    f.put("deep", &deep_lists(250))
+        .expect("written on threads of its own");
+    f.finish().expect("finish");
+    let file = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
+    assert!(!file.contains("t"));
+    assert_eq!(file.get_dyn("deep").expect("deep").class(), "TList");
+}
+
+/// A merge and a compaction read, walk and write a tree whose objects
+/// nest deep on threads of rhizoid's own only when their reads ask; not
+/// asked, they say how to.
+#[test]
+fn merges_and_compactions_of_objects_nested_deep_take_threads_only_when_asked() {
+    use rhizoid_io::{CompactOptions, MergeOptions, compact, merge};
+
+    let dir = TempDir::new("deep-merge");
+    let (a, b) = (dir.path("a.root"), dir.path("b.root"));
+    tree_of_deep_user_info(&dir, &a);
+    std::fs::copy(&a, &b).expect("copy");
+    let out = dir.path("out.root");
+    let deep = || ReadOptions::new().deep_threads(true);
+    let user_info = |path: &Path| {
+        let file = File::open(path, deep()).expect("open");
+        let tree = file.get_dyn("t").expect("tree");
+        tree.get("fUserInfo").expect("user info").clone()
+    };
+    let want = user_info(&a);
+
+    let merged = merge([&a, &b], &out, MergeOptions::new());
+    if cfg!(debug_assertions) || merged.is_err() {
+        let e = merged.expect_err("refused");
+        refused(
+            &e,
+            "MergeOptions::read(ReadOptions::new().deep_threads(true))",
+            "handle",
+        );
+    }
+    merge([&a, &b], &out, MergeOptions::new().read(deep())).expect("merged");
+    assert_eq!(user_info(&out), want);
+
+    let compacted = compact(&a, &out, CompactOptions::new());
+    if cfg!(debug_assertions) || compacted.is_err() {
+        let e = compacted.expect_err("refused");
+        refused(
+            &e,
+            "CompactOptions::read(ReadOptions::new().deep_threads(true))",
+            "handle",
+        );
+    }
+    compact(&a, &out, CompactOptions::new().read(deep())).expect("compacted");
+    assert_eq!(user_info(&out), want);
+}
+
+/// Records nested 200 deep, each of a class of its own, in a collection of
+/// collections, which a tree keeps whole: written and read on threads of
+/// rhizoid's own only when asked.
+#[test]
+fn records_nested_deep_in_a_tree_take_threads_only_when_asked() {
+    use rhizoid_io::TreeOptions;
+    use rhizoid_io::columnar::{Column, Scalars};
+
+    fn chain(level: usize) -> Column {
+        let field = if level == 199 {
+            ("x".to_owned(), Column::Values(Scalars::I32(vec![7])))
+        } else {
+            ("next".to_owned(), chain(level + 1))
+        };
+        Column::Struct {
+            name: format!("R{level}"),
+            len: 1,
+            fields: vec![field],
+        }
+    }
+    let column = || {
+        let items = Column::List {
+            offsets: vec![0, 1],
+            items: Box::new(chain(0)),
+        };
+        Column::List {
+            offsets: vec![0, 1],
+            items: Box::new(items),
+        }
+    };
+    let dir = TempDir::new("deep-records");
+    let path = dir.path("deep.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let put = f.put_tree("t", [("v", column())], TreeOptions::new());
+    if cfg!(debug_assertions) || put.is_err() {
+        refused(
+            &put.expect_err("refused"),
+            "WriteOptions::deep_threads(true)",
+            "write",
+        );
+    }
+    f.abort().expect("abort");
+    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("create");
+    f.put_tree("t", [("v", column())], TreeOptions::new())
+        .expect("written on threads of its own");
+    f.finish().expect("finish");
+    let file = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
+    let read = file.tree("t").expect("tree").read("v", ..).expect("read");
+    let Column::Objects(entries) = read else {
+        unreachable!("objects: {read:?}")
+    };
+    let mut value = &entries[0];
+    while let Value::List(items) = value {
+        value = &items[0];
+    }
+    let mut levels = 0;
+    while let Some(next) = value.as_object().and_then(|o| o.get("next")) {
+        value = next;
+        levels += 1;
+    }
+    let x = value.as_object().and_then(|o| o.get("x"));
+    assert_eq!((levels, x), (199, Some(&Value::I32(7))));
 }
 
 #[path = "support/small_stack.rs"]

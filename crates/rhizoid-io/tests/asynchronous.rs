@@ -157,12 +157,16 @@ async fn fingerprint_async<S: AsyncSource>(file: &AsyncFile<S>) -> Vec<String> {
 #[test]
 fn every_file_reads_the_same_async() {
     for path in files() {
-        let sync = File::open(&path, ReadOptions::new()).expect("sync");
+        let sync = File::open(&path, ReadOptions::new().deep_threads(true)).expect("sync");
         let expected = fingerprint(&sync);
         let bytes = std::fs::read(&path).expect("read");
         let name = path.display();
 
-        let file = block_on(File::open_async(bytes.clone(), ReadOptions::new())).expect("Vec<u8>");
+        let file = block_on(File::open_async(
+            bytes.clone(),
+            ReadOptions::new().deep_threads(true),
+        ))
+        .expect("Vec<u8>");
         assert_eq!(
             block_on(fingerprint_async(&file)),
             expected,
@@ -179,7 +183,7 @@ fn every_file_reads_the_same_async() {
                 Inline(std::fs::File::open(&path).expect("file")),
                 CoalesceOptions::new(),
             ),
-            ReadOptions::new(),
+            ReadOptions::new().deep_threads(true),
         ))
         .expect("Coalesce<Inline<File>>");
         assert_eq!(
@@ -188,8 +192,11 @@ fn every_file_reads_the_same_async() {
             "{name}: Coalesce<Inline<File>>"
         );
 
-        let file =
-            block_on(File::open_local_async(Inline(bytes), ReadOptions::new())).expect("local");
+        let file = block_on(File::open_local_async(
+            Inline(bytes),
+            ReadOptions::new().deep_threads(true),
+        ))
+        .expect("local");
         assert_eq!(
             block_on(fingerprint_async(&file)),
             expected,

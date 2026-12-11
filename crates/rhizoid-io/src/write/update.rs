@@ -99,10 +99,12 @@ impl UpdateOptions {
     /// threads of rhizoid's own: those of the file as it was, and those
     /// this update writes. The default is `false`.
     ///
-    /// Off, reading or writing an object takes at most 256 KiB of the stack
-    /// of the thread that calls it, for objects inside objects: past that,
-    /// it fails with [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded)
-    /// and a message that names this option, and starts no thread. On, it
+    /// Off, reading or writing objects inside objects goes 256 KiB below
+    /// where it starts on the stack of the thread that calls it, and one
+    /// level more: past that, it fails with
+    /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded) and a
+    /// message that names this option, and starts no thread. Whether a file
+    /// fits can depend on the build: frames are larger in a debug build. On, it
     /// starts threads as [`ReadOptions::deep_threads`](crate::ReadOptions::deep_threads)
     /// says. On `wasm32`, which has no threads, this does nothing.
     #[must_use]
@@ -431,12 +433,14 @@ pub(super) fn reader(
     source: impl rhizoid_source::ReadAt + 'static,
     deep_threads: bool,
 ) -> Result<crate::File> {
-    crate::File::from_source(source, strict().deep_of_update(deep_threads)).map_err(|e| {
-        if e.kind() == ErrorKind::Strict {
-            return super::not_closed().with_source(e);
-        }
-        e
-    })
+    crate::File::from_source(source, strict().with_deep(Deep::update_read(deep_threads))).map_err(
+        |e| {
+            if e.kind() == ErrorKind::Strict {
+                return super::not_closed().with_source(e);
+            }
+            e
+        },
+    )
 }
 
 /// Whether the records bear a free segment out: it lies inside one of
@@ -544,7 +548,7 @@ pub(crate) fn open_sink(
         compression,
         reproducible: options.reproducible,
         title: reader.title().to_owned(),
-        deep: Deep::update(options.deep_threads),
+        deep: Deep::update_write(options.deep_threads),
     };
     let root = DirState {
         name: reader.name().to_owned(),

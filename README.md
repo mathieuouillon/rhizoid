@@ -193,7 +193,8 @@ fn main() -> rhizoid_io::Result<()> {
 use rhizoid_io::{File, ReadOptions};
 
 fn main() -> rhizoid_io::Result<()> {
-    let file = File::open("geometry.root", ReadOptions::new())?;
+    // A geometry nests hundreds deep: read it on threads of rhizoid's own.
+    let file = File::open("geometry.root", ReadOptions::new().deep_threads(true))?;
     let geometry = file.get_dyn("geometry")?;
     let index = geometry.index();
 

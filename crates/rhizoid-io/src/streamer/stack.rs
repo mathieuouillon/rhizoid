@@ -21,9 +21,12 @@
 //! the two are inlined into one), and two steps of one step more than
 //! [`FIRST`] apart (each is where its frame ends, give or take the frames
 //! between). The thread then counts steps instead, as if each took
-//! [`STEP`], and so do a thread a recursion goes on on and, once it
-//! returns, the thread it came from. A step far below the one around it is
-//! no proof, as a frame may be large: it is measured.
+//! [`STEP`] (`OWN_STEP` when it may not go on on a thread of its own), and
+//! so do a thread a recursion goes on on and, once it returns, the thread
+//! it came from. A step far below the one around it is no proof, as a
+//! frame may be large: it is measured; but when the caller did not ask for
+//! threads, a step more than [`OWN`] below it is proof, as the fake stack's
+//! regions are that far apart and no frame of rhizoid's is that large.
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::error::Error;
@@ -43,42 +46,63 @@ use crate::core::error::Result;
 )]
 pub(crate) struct Deep {
     threads: bool,
-    /// The option, as `ReadOptions::deep_threads`.
+    /// The option set, as `ReadOptions::deep_threads(true)`.
     option: &'static str,
-    /// What the operation does to objects: "read", "write".
+    /// What the operation does to objects: "read", "write", "handle".
     verb: &'static str,
 }
 
 impl Deep {
     /// Of a read: [`ReadOptions::deep_threads`](crate::ReadOptions::deep_threads).
     pub(crate) const fn read(threads: bool) -> Self {
-        Self {
-            threads,
-            option: "ReadOptions::deep_threads",
-            verb: "read",
-        }
+        Self::of(threads, "ReadOptions::deep_threads(true)", "read")
     }
 
     /// Of a new file: [`WriteOptions::deep_threads`](crate::WriteOptions::deep_threads).
     pub(crate) const fn write(threads: bool) -> Self {
-        Self {
-            threads,
-            option: "WriteOptions::deep_threads",
-            verb: "write",
-        }
+        Self::of(threads, "WriteOptions::deep_threads(true)", "write")
     }
 
-    /// Of an update: [`UpdateOptions::deep_threads`](crate::UpdateOptions::deep_threads).
-    pub(crate) const fn update(threads: bool) -> Self {
+    /// Of the reads of an update:
+    /// [`UpdateOptions::deep_threads`](crate::UpdateOptions::deep_threads).
+    pub(crate) const fn update_read(threads: bool) -> Self {
+        Self::of(threads, "UpdateOptions::deep_threads(true)", "read")
+    }
+
+    /// Of the writes of an update.
+    pub(crate) const fn update_write(threads: bool) -> Self {
+        Self::of(threads, "UpdateOptions::deep_threads(true)", "write")
+    }
+
+    /// Of a merge, its reads and writes:
+    /// [`MergeOptions::read`](crate::MergeOptions::read).
+    pub(crate) const fn merge(threads: bool) -> Self {
+        Self::of(
+            threads,
+            "MergeOptions::read(ReadOptions::new().deep_threads(true))",
+            "handle",
+        )
+    }
+
+    /// Of a compaction, its reads and writes:
+    /// [`CompactOptions::read`](crate::CompactOptions::read).
+    pub(crate) const fn compact(threads: bool) -> Self {
+        Self::of(
+            threads,
+            "CompactOptions::read(ReadOptions::new().deep_threads(true))",
+            "handle",
+        )
+    }
+
+    const fn of(threads: bool, option: &'static str, verb: &'static str) -> Self {
         Self {
             threads,
-            option: "UpdateOptions::deep_threads",
-            verb: "write",
+            option,
+            verb,
         }
     }
 
     /// Whether the option is on.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn threads(self) -> bool {
         self.threads
     }
@@ -90,8 +114,7 @@ impl Deep {
         let Self { option, verb, .. } = self;
         Error::limit_exceeded(format!(
             "objects nest deeper than rhizoid {verb}s on the caller's thread ({} KiB of its \
-             stack): set `{option}(true)` to {verb} them on threads of {} MiB of rhizoid's \
-             own",
+             stack): set `{option}` to {verb} them on threads of {} MiB of rhizoid's own",
             OWN >> 10,
             HOP_STACK >> 20,
         ))
@@ -133,10 +156,17 @@ mod native {
     use std::sync::Mutex;
 
     use super::{Deep, FIRST, HOP_BUDGET, HOP_STACK, OWN, Result};
+
     /// What a step is taken to take of the stack where addresses do not
-    /// measure it: 32 steps of the first thread, 6144 of a thread of its
-    /// own.
+    /// measure it, when it may go on on a thread of its own: 32 steps of
+    /// [`FIRST`] on the caller's thread, 6144 of a thread of its own.
     pub(super) const STEP: usize = 2 << 10;
+    /// The same, when it may not: 32 steps of [`OWN`], all it gets. More
+    /// than [`STEP`]: with no thread to go on on, a step is taken to take
+    /// what it does in a debug build, where a tree's branches took 8 steps
+    /// and 70 KiB, a small geometry 15 steps and 136 KiB (9 KiB a step;
+    /// Apple M4 Pro, 2026-12-11). 32 steps hold those twice over.
+    pub(super) const OWN_STEP: usize = 8 << 10;
 
     /// The recursion of a thread.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,8 +200,9 @@ mod native {
         }
 
         /// A step at `here`: the state inside it, or `Err` with the state to
-        /// keep when the step goes on on a thread of its own.
-        pub(super) fn step(self, here: usize) -> Result<Self, Self> {
+        /// keep when the step goes on on a thread of its own, or stops.
+        /// Counted, each step is taken to take `unit`.
+        pub(super) fn step(self, here: usize, unit: usize) -> Result<Self, Self> {
             if self.open == 0 {
                 return Ok(Self {
                     base: here,
@@ -190,7 +221,7 @@ mod native {
                 || here.saturating_sub(self.last) > FIRST
                 || (self.first != 0 && here.abs_diff(self.first) > FIRST);
             let deep = if counted {
-                let most = u32::try_from(self.budget / STEP).unwrap_or(u32::MAX);
+                let most = u32::try_from(self.budget / unit).unwrap_or(u32::MAX);
                 self.open >= most
             } else {
                 self.base.saturating_sub(here) > self.budget
@@ -261,13 +292,28 @@ mod native {
         // Not asked for threads, a recursion has all the room it may take
         // of the caller's thread; asked, it leaves it early. (A thread of
         // rhizoid's own has more: never less.)
-        let budget = if deep.threads() {
-            before.budget
+        let (budget, unit) = if deep.threads() {
+            (before.budget, STEP)
         } else {
-            before.budget.max(OWN)
+            (before.budget.max(OWN), OWN_STEP)
         };
-        let measured = State { budget, ..before };
-        match measured.step(here) {
+        // Not asked for threads, a step more than all that room below the
+        // one around it is taken as proof of a fake stack: under
+        // `AddressSanitizer`, the frames of each size are in a region of
+        // their own, and a step whose frame is of another size than the one
+        // around it is regions away (1.4 MiB below it, 2026-12-09). Asked
+        // for threads, such a step goes on on a thread of its own, which
+        // measures afresh; with none, it would stop the shallowest read. No
+        // frame of rhizoid's comes near 256 KiB (9 KiB a step in a debug
+        // build); one that large (a decoder's) is taken so too, and what
+        // follows is counted, [`OWN_STEP`] a step: 32 steps at most.
+        let fake = !deep.threads() && before.open > 0 && before.last.saturating_sub(here) > OWN;
+        let measured = State {
+            budget,
+            counted: before.counted || fake,
+            ..before
+        };
+        match measured.step(here, unit) {
             Ok(inner) => {
                 STACK.set(inner);
                 let _step = Step(before);
@@ -350,7 +396,7 @@ pub(crate) fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + '
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::native::{STACK, STEP, State};
+    use super::native::{OWN_STEP, STACK, STEP, State};
     use super::*;
     use crate::core::error::ErrorKind;
 
@@ -436,11 +482,29 @@ mod tests {
                 && write.contains("`WriteOptions::deep_threads(true)`"),
             "{write}"
         );
-        let update = Deep::update(false).too_deep().to_string();
-        assert!(
-            update.contains("`UpdateOptions::deep_threads(true)`"),
-            "{update}"
-        );
+        for (deep, words) in [
+            (Deep::update_read(false), "rhizoid reads"),
+            (Deep::update_write(false), "rhizoid writes"),
+        ] {
+            let message = deep.too_deep().to_string();
+            assert!(
+                message.contains(words) && message.contains("`UpdateOptions::deep_threads(true)`"),
+                "{message}"
+            );
+        }
+        for (deep, option) in [
+            (Deep::merge(false), "MergeOptions"),
+            (Deep::compact(false), "CompactOptions"),
+        ] {
+            let message = deep.too_deep().to_string();
+            assert!(
+                message.contains("rhizoid handles")
+                    && message.contains(&format!(
+                        "`{option}::read(ReadOptions::new().deep_threads(true))`"
+                    )),
+                "{message}"
+            );
+        }
     }
 
     /// Goes down the stack without [`deeper`], from `start`, past `FIRST`
@@ -470,47 +534,88 @@ mod tests {
         });
     }
 
-    /// Under `AddressSanitizer`'s fake stack, the frames of a collection's
-    /// values were in a region 1.4 MiB below that of the step around them,
-    /// each 1 KiB above the one before (`ASAN_OPTIONS=
-    /// detect_stack_use_after_return=1`, Apple M4 Pro, 2026-12-09), and
-    /// each value went on on a thread of its own: 60 000 threads, 13 s on
-    /// the nightly's Linux runner. Values of one step 64 KiB apart, which a
-    /// real stack never shows, are proof: past them, the values stay where
-    /// they are. With the rule before, 2000 values took 2000 threads.
+    /// Not asked for threads, under `AddressSanitizer`'s fake stack: a
+    /// step 1.4 MiB below the one around it (a frame of another size, in
+    /// another region), then a collection's values each 1 KiB above the
+    /// one before, then objects inside one, as a shallow read makes them.
+    /// The first step is proof, not depth: nothing is refused, no thread
+    /// started; and steps are counted after it, 32 at most.
     #[test]
-    fn a_collection_on_a_fake_stack_takes_few_threads() {
+    fn without_threads_a_fake_stack_is_no_depth() {
         use std::collections::HashSet;
         use std::sync::Mutex;
-        use std::time::{Duration, Instant};
 
         use super::native::deeper_at;
 
+        fn down(levels: &mut usize) -> Result<()> {
+            *levels += 1;
+            deeper_at(1 << 30, OFF, || down(levels))
+        }
+
         let outer = 64 << 20;
         let threads = Mutex::new(HashSet::new());
-        let start = Instant::now();
-        let (n, counted) = on_small_stack(move || {
-            deeper_at(outer, ON, || {
-                for i in 0..2000_usize {
-                    deeper_at(outer - (1400 << 10) + i * 1024, ON, || {
-                        let id = std::thread::current().id();
-                        threads.lock().expect("lock").insert(id);
-                        Ok(())
+        let (n, counted, deepest) = on_small_stack(move || {
+            let read = deeper_at(outer, OFF, || {
+                let region = outer - (1400 << 10);
+                for i in 0..200_usize {
+                    deeper_at(region + i * 1024, OFF, || {
+                        threads
+                            .lock()
+                            .expect("lock")
+                            .insert(std::thread::current().id());
+                        deeper_at(region - (1 << 20), OFF, || {
+                            deeper_at(region - (1 << 20) + 512, OFF, || Ok(()))
+                        })
                     })?;
                 }
                 Ok(())
-            })
-            .expect("ran");
-            (
-                threads.into_inner().expect("lock").len(),
-                STACK.get().counted,
-            )
+            });
+            read.expect("shallow");
+            let counted = STACK.get().counted;
+            // Counted: as many steps as `OWN` holds, `OWN_STEP` each.
+            let mut levels = 0_usize;
+            let e = down(&mut levels).expect_err("counted past `OWN`");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+            (threads.into_inner().expect("lock").len(), counted, levels)
         });
-        let took = start.elapsed();
+        assert_eq!(n, 1);
         assert!(counted);
-        // The values until the 65th, each on a thread of its own.
-        assert_eq!(n, 1 + FIRST / 1024 + 1);
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert_eq!(deepest, OWN / OWN_STEP + 1);
+    }
+
+    /// Not asked for threads, frames of more than `OWN` each, one inside
+    /// the other: the first is taken as proof of a fake stack, and the
+    /// recursion is counted from there, `OWN_STEP` a step; it stops, as
+    /// one too deep would, after as many steps as `OWN` holds. Asked, such
+    /// a frame is measured, and goes on on a thread of its own.
+    #[test]
+    fn frames_larger_than_own_stop_without_threads() {
+        use super::native::deeper_at;
+
+        fn down(at: usize, levels: &mut usize) -> Result<()> {
+            *levels += 1;
+            deeper_at(at, OFF, || down(at - OWN - 1, levels))
+        }
+        let (e, levels) = on_small_stack(|| {
+            let mut levels = 0;
+            let e = down(1 << 40, &mut levels).expect_err("too deep");
+            (e, levels)
+        });
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+        assert_eq!(levels, OWN / OWN_STEP + 1);
+        let top = 1 << 30;
+        let first = State::new(FIRST, false).step(top, STEP).expect("first");
+        let far = first.step(top - OWN - 1, STEP).expect_err("past `FIRST`");
+        assert!(!far.counted);
+        // Step by step, each 8 KiB below the one before: measured.
+        let mut state = State::new(OWN, false).step(top, STEP).expect("first");
+        let mut steps = 0;
+        while let Ok(inner) = state.step(state.last - (8 << 10), OWN_STEP) {
+            state = inner;
+            steps += 1;
+        }
+        assert!(!state.counted);
+        assert_eq!(steps, OWN / (8 << 10));
     }
 
     /// Once a thread counts steps, a recursion goes on on a thread of its
@@ -520,34 +625,42 @@ mod tests {
     #[test]
     fn counted_steps_and_what_is_proof() {
         let top = 1 << 30;
-        let mut state = State::new(FIRST, true).step(top).expect("first");
+        let mut state = State::new(FIRST, true).step(top, STEP).expect("first");
         // At most a step more than the count, so that a rule that never
         // hops fails here rather than loops.
         let steps = (0..FIRST / STEP)
-            .take_while(|_| state.step(top).map(|inner| state = inner).is_ok())
+            .take_while(|_| state.step(top, STEP).map(|inner| state = inner).is_ok())
             .count();
         assert_eq!(steps, FIRST / STEP - 1);
         assert_eq!(state.open, u32::try_from(FIRST / STEP).expect("small"));
-        let first = State::new(FIRST, false).step(top).expect("first");
-        let level = first.step(top + FIRST).expect("in the budget");
+        let first = State::new(FIRST, false).step(top, STEP).expect("first");
+        let level = first.step(top + FIRST, STEP).expect("in the budget");
         assert!(!level.counted);
-        let above = first.step(top + FIRST + 1).expect("in the budget");
+        let above = first.step(top + FIRST + 1, STEP).expect("in the budget");
         assert!(above.counted);
-        assert!(first.step(top - FIRST).is_ok_and(|s| !s.counted));
-        let far_below = first.step(top - FIRST - 1).expect_err("past the budget");
+        assert!(first.step(top - FIRST, STEP).is_ok_and(|s| !s.counted));
+        let far_below = first
+            .step(top - FIRST - 1, STEP)
+            .expect_err("past the budget");
         assert!(!far_below.counted);
         // Steps one step takes, far from each other.
-        let wide = State::new(HOP_BUDGET, false).step(top).expect("first");
-        let one = wide.step(top - 100).expect("near");
+        let wide = State::new(HOP_BUDGET, false)
+            .step(top, STEP)
+            .expect("first");
+        let one = wide.step(top - 100, STEP).expect("near");
         let after = wide.closed(one);
         assert_eq!(after.first, top - 100);
-        assert!(after.step(top - 100 - FIRST).is_ok_and(|s| !s.counted));
-        assert!(after.step(top - 99 + FIRST).is_ok_and(|s| s.counted));
+        assert!(
+            after
+                .step(top - 100 - FIRST, STEP)
+                .is_ok_and(|s| !s.counted)
+        );
+        assert!(after.step(top - 99 + FIRST, STEP).is_ok_and(|s| s.counted));
         // On a stack, steps near each other are measured, not counted.
         let mut real = first;
         let steps = (0..100)
             .take_while(|_| {
-                real.step(real.last - 1000)
+                real.step(real.last - 1000, STEP)
                     .map(|inner| real = inner)
                     .is_ok()
             })
@@ -620,11 +733,15 @@ mod tests {
     #[test]
     fn steps_of_one_step_are_compared_with_the_first() {
         let top = 1 << 30;
-        let around = State::new(HOP_BUDGET, false).step(top).expect("first");
+        let around = State::new(HOP_BUDGET, false)
+            .step(top, STEP)
+            .expect("first");
         let mut state = around;
         let mut proof = None;
         for i in 0..100 {
-            let inner = state.step(top - 4096 + i * 1024).expect("in the budget");
+            let inner = state
+                .step(top - 4096 + i * 1024, STEP)
+                .expect("in the budget");
             if inner.counted {
                 proof = Some(i);
                 break;
@@ -635,9 +752,9 @@ mod tests {
         assert_eq!(proof, Some(FIRST / 1024 + 1));
         // A step's own steps are compared with each other, not with those
         // of the steps around it.
-        let child = state.step(top - 8192).expect("near");
+        let child = state.step(top - 8192, STEP).expect("near");
         assert_eq!(child.first, 0);
-        let far = child.step(top - 8192 - FIRST).expect("in the budget");
+        let far = child.step(top - 8192 - FIRST, STEP).expect("in the budget");
         assert!(!far.counted);
         // Between recursions, nothing is kept of where their steps were.
         let between = State::new(FIRST, false).closed(around);
@@ -649,11 +766,13 @@ mod tests {
     #[test]
     fn proof_past_the_count_goes_on_counted() {
         let top = 1 << 30;
-        let mut state = State::new(FIRST, false).step(top).expect("first");
+        let mut state = State::new(FIRST, false).step(top, STEP).expect("first");
         for _ in 1..FIRST / STEP {
-            state = state.step(state.last - 100).expect("near");
+            state = state.step(state.last - 100, STEP).expect("near");
         }
-        let kept = state.step(top + 2 * FIRST).expect_err("past the count");
+        let kept = state
+            .step(top + 2 * FIRST, STEP)
+            .expect_err("past the count");
         assert!(kept.counted);
     }
 }

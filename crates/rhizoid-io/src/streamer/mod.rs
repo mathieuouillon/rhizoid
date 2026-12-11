@@ -484,8 +484,12 @@ fn fuzz_chain(c: &mut crate::__fuzz::Choices<'_>) -> Vec<u8> {
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_nested(data: &[u8]) {
     let mut c = crate::__fuzz::Choices(data);
+    // Threads or not, by the last byte, which the choices also read: drawn
+    // as a choice, it would shift every input found before it (as
+    // `tests/data/fuzz/nested-a-thread-per-value.bin`, which ends with a
+    // byte below 0x80, and reads on threads as when it was found).
+    let deep = Deep::read(data.last().is_none_or(|b| b & 0x80 == 0));
     let (classes, set) = fuzz_classes(&mut c);
-    let deep = Deep::read(c.one_of(&[false, true]));
     let decoder = || {
         Decoder::new(&set, builtin(), OnMismatch::Reposition)
             .deep(deep)

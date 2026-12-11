@@ -74,8 +74,9 @@ pub(crate) type ReadFn =
 /// which is not what its own streamer reads. An `Arc<Decoders>` can be
 /// shared by several options.
 ///
-/// A decoder may run on another thread than the read's: objects nested
-/// deep go on on a thread of their own. It should keep no state in
+/// A decoder may run on another thread than the read's: with
+/// [`ReadOptions::deep_threads`](crate::ReadOptions::deep_threads), objects
+/// nested deep go on on a thread of their own. It should keep no state in
 /// thread-locals.
 #[derive(Clone, Default)]
 pub struct Decoders {

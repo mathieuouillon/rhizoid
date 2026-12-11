@@ -34,7 +34,9 @@ When two rules disagree, the earlier one wins.
   limits are in `website/docs/internals/safety.md`. Reaching one is a
   `LimitExceeded` error, not a crash.
 - Deep structures must not overflow the stack: `Drop` of a deep value is
-  iterative, and deep decoding moves onto a larger thread.
+  iterative, and deep decoding stops with an error past a fixed part of the
+  caller's stack, or moves onto a larger thread when the caller asks
+  (`deep_threads`).
 - An input that broke something becomes a test. A fuzz crash goes to
   `tests/data/fuzz/` and is replayed on every CI run.
 - A flaky test is a bug, even in CI only: find why, do not just re-run it.

@@ -161,13 +161,19 @@ impl ReadOptions {
     /// geometry's volumes and nodes, hundreds deep) are read on threads of
     /// rhizoid's own. The default is `false`.
     ///
-    /// Off, a read takes at most 256 KiB of the stack of the thread that
-    /// calls it, for objects inside objects: past that, it fails with
+    /// Off, a read of objects inside objects goes 256 KiB below where it
+    /// starts on the stack of the thread that calls it, and one level more:
+    /// past that, it fails with
     /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded) and a
     /// message that names this option, and starts no thread. A thread of
     /// 512 KiB holds that (Rust's threads have 2 MiB); one of less should
     /// set this option. A tree's branches take 70 KiB of it in a debug
-    /// build, a small geometry 136 KiB.
+    /// build, a small geometry 136 KiB (8 KiB and 27 KiB in a release
+    /// build).
+    ///
+    /// Whether a file fits can depend on the build: frames are larger in a
+    /// debug build. An application that reads files it does not know (a
+    /// geometry, a file of any user's) should set this option.
     ///
     /// On, past 64 KiB of the caller's stack, the read goes on on a thread
     /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
@@ -190,10 +196,11 @@ impl ReadOptions {
         self
     }
 
-    /// The same options, of an update: the error of objects nested too
-    /// deep names `UpdateOptions::deep_threads`.
-    pub(crate) fn deep_of_update(mut self, yes: bool) -> Self {
-        self.deep = streamer::Deep::update(yes);
+    /// The same options, objects nested deep read as `deep` says: an
+    /// update's, a merge's, a compaction's, whose errors name their own
+    /// option.
+    pub(crate) fn with_deep(mut self, deep: streamer::Deep) -> Self {
+        self.deep = deep;
         self
     }
 
@@ -918,7 +925,7 @@ impl File {
         let rec = fetch(&*self.source, at, u64::from(h.nbytes_info), self.inner.len)?;
         let key = KeyHeader::decode(&mut RBuffer::new(&rec, 0).at(at))?;
         let data = self.read_object(&key, "StreamerInfo")?;
-        streamer::decode_rules(&data, u32::from(key.key_len))
+        streamer::decode_rules(&data, u32::from(key.key_len), self.deep())
             .context(Context::Key("StreamerInfo".to_owned()))
     }
 

@@ -70,7 +70,11 @@ struct Manager {
 
 #[test]
 fn a_member_of_a_base_is_read_into_a_field() {
-    let file = File::open(data("root_geometry.root"), ReadOptions::new()).expect("open");
+    let file = File::open(
+        data("root_geometry.root"),
+        ReadOptions::new().deep_threads(true),
+    )
+    .expect("open");
     let geometry: Manager = file.get("geometry").expect("a geometry");
     assert_eq!(geometry.top.name, "World");
     assert_eq!(geometry.top.none, 0);
@@ -101,7 +105,11 @@ fn a_member_of_a_base_of_another_type_is_refused() {
         #[root(rename = "fMasterVolume")]
         top: Volume,
     }
-    let file = File::open(data("root_geometry.root"), ReadOptions::new()).expect("open");
+    let file = File::open(
+        data("root_geometry.root"),
+        ReadOptions::new().deep_threads(true),
+    )
+    .expect("open");
     let e = file.get::<Manager>("geometry").expect_err("a string");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch, "{e}");
     let said = e.to_string();

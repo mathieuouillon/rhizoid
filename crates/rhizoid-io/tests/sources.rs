@@ -77,7 +77,7 @@ fn at(a: u64, b: u64) -> core::ops::Range<FileOffset> {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source, ReadOptions::new()).expect("open")
+    File::from_source(source, ReadOptions::new().deep_threads(true)).expect("open")
 }
 
 fn fast() -> HttpOptions {
@@ -308,7 +308,10 @@ fn corpus_over_http() {
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
     let server = Server::start(files);
     for (name, path) in names.into_iter().zip(&paths) {
-        let local = fingerprint(&File::open(path, ReadOptions::new()).expect("local"), 50);
+        let local = fingerprint(
+            &File::open(path, ReadOptions::new().deep_threads(true)).expect("local"),
+            50,
+        );
         let remote = fingerprint(
             &open(ReadCache::new(Coalesce::new(
                 HttpSource::new(

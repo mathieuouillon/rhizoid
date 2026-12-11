@@ -1598,7 +1598,7 @@ pub(crate) fn decode_list(
 /// The schema rules of a `StreamerInfo` list: the strings of the `TList`
 /// ROOT puts after the class descriptions (`listOfRules`), one rule each,
 /// as `#pragma read` gives it (`sourceClass="…" … code="{…}"`).
-pub(crate) fn decode_rules(data: &[u8], origin: u32) -> Result<Vec<String>> {
+pub(crate) fn decode_rules(data: &[u8], origin: u32, deep: super::Deep) -> Result<Vec<String>> {
     let mut r = RBuffer::new(data, origin);
     let h = read_header(&mut r)?;
     read_tobject(&mut r)?;
@@ -1612,7 +1612,8 @@ pub(crate) fn decode_rules(data: &[u8], origin: u32) -> Result<Vec<String>> {
             Tag::Object { class, end, .. } if class == "TList" => {
                 let none = StreamerSet::default();
                 let mut d =
-                    super::decode::Decoder::new(&none, super::builtin(), OnMismatch::Reposition);
+                    super::decode::Decoder::new(&none, super::builtin(), OnMismatch::Reposition)
+                        .deep(deep);
                 let list = d.object(&mut r, "TList")?;
                 if list.str("fName").ok() != Some("listOfRules") {
                     if let Some(end) = end {

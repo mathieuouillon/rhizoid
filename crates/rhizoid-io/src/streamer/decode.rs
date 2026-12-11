@@ -2660,25 +2660,37 @@ impl<'t> CppType<'t> {
     }
 
     fn nested(name: &'t str, depth: u32) -> Self {
-        let t = name.trim().trim_start_matches("std::");
+        // A pointer to a class of a template (`BaseHolder<reco::Track>*`)
+        // is a pointer; one to a collection (`vector<Foo>*`, kSTLp) is
+        // streamed as the collection, and so is one to a pointer to it. The
+        // `*`s are taken off in a loop: a name may have 100 000 of them.
+        let mut t = name.trim().trim_start_matches("std::");
+        let mut stars = false;
+        while let Some(pointee) = t.strip_suffix('*') {
+            t = pointee.trim().trim_start_matches("std::");
+            stars = true;
+        }
+        let named = Self::named(t, depth);
+        if !stars {
+            return named;
+        }
+        match named {
+            Self::Template(tpl) if tpl.is_collection_kind() && tpl.container != "pair" => {
+                Self::Template(tpl)
+            }
+            _ => Self::Pointer,
+        }
+    }
+
+    /// [`nested`](Self::nested), of a name that does not end with `*`.
+    fn named(t: &'t str, depth: u32) -> Self {
         if let Some(s) = Scalar::from_type_name(t) {
             return Self::Scalar(s);
         }
         if matches!(t, "string" | "TString") {
             return Self::Text(t == "string");
         }
-        // A pointer to a class of a template (`BaseHolder<reco::Track>*`)
-        // is a pointer; one to a collection (`vector<Foo>*`, kSTLp) is
-        // streamed as the collection. A class in a template (`A<B>::C`) is
-        // a class.
-        if let Some(pointee) = t.strip_suffix('*') {
-            return match Self::nested(pointee, depth) {
-                Self::Template(tpl) if tpl.is_collection_kind() && tpl.container != "pair" => {
-                    Self::Template(tpl)
-                }
-                _ => Self::Pointer,
-            };
-        }
+        // A class in a template (`A<B>::C`) is a class.
         match split_template(t) {
             Some(_) if !t.ends_with('>') => Self::Class(t),
             Some(_) if depth >= MAX_DEPTH => Self::TooDeep,
@@ -3524,6 +3536,30 @@ mod tests {
         let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &name, true);
         assert_eq!(v.expect("empty").as_list().map(<[Value]>::len), Some(0));
         assert!(d.spent >= 1000, "{}", d.spent);
+    }
+
+    /// A name of 100 000 `*`s, on a small stack: taken off in a loop, not
+    /// one call each. A pointer to a pointer is read as the pointer.
+    #[test]
+    fn a_name_of_many_stars_is_parsed_on_a_small_stack() {
+        let (many, collection, class, spaced) = crate::streamer::stack::on_small_stack(|| {
+            let stars = "*".repeat(100_000);
+            let is = |t: CppType<'_>| match t {
+                CppType::Pointer => "pointer",
+                CppType::Template(t) if t.container == "vector" => "vector",
+                _ => "other",
+            };
+            (
+                is(CppType::parse(&format!("TObject{stars}"))),
+                is(CppType::parse(&format!("vector<int>{stars}"))),
+                is(CppType::parse("TObject")),
+                is(CppType::parse("std::vector<int> * *")),
+            )
+        });
+        assert_eq!(
+            (many, collection, class, spaced),
+            ("pointer", "vector", "other", "vector")
+        );
     }
 
     /// A pointer to a template is a pointer, and a class in a template a

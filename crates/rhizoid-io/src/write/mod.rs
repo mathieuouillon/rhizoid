@@ -231,11 +231,13 @@ impl WriteOptions {
     /// geometry's volumes and nodes, hundreds deep) are written on threads
     /// of rhizoid's own. The default is `false`.
     ///
-    /// Off, writing an object takes at most 256 KiB of the stack of the
-    /// thread that calls it, for objects inside objects: past that, it
-    /// fails with [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded)
-    /// and a message that names this option, and starts no thread. A thread
-    /// of less than 512 KiB should set this option.
+    /// Off, writing objects inside objects goes 256 KiB below where it
+    /// starts on the stack of the thread that calls it, and one level more:
+    /// past that, it fails with
+    /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded) and a
+    /// message that names this option, and starts no thread. A thread of
+    /// less than 512 KiB should set this option. Whether objects fit can
+    /// depend on the build: frames are larger in a debug build.
     ///
     /// On, past 64 KiB of the caller's stack, the write goes on on a thread
     /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
@@ -249,9 +251,9 @@ impl WriteOptions {
         self
     }
 
-    /// The same options, writing as `deep` says: a merge or a compaction
-    /// writes as its reads say ([`ReadOptions::deep_threads`](crate::ReadOptions::deep_threads)).
-    pub(crate) fn deep(mut self, deep: streamer::Deep) -> Self {
+    /// The same options, writing as `deep` says: an update's, a merge's, a
+    /// compaction's, whose errors name their own option.
+    pub(crate) fn with_deep(mut self, deep: streamer::Deep) -> Self {
         self.deep = deep;
         self
     }

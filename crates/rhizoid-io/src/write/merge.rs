@@ -197,7 +197,7 @@ pub fn merge<P: AsRef<Path>>(
     if from.is_empty() {
         return Err(Error::invalid_input("no files to merge"));
     }
-    let read = options.read.clone();
+    let read = (options.read.clone()).with_deep(Deep::merge(options.read.deep().threads()));
     let mut again = sets_written_again(&from, &read);
     super::replace(to, |create| {
         let mut merge: Option<Merge> = None;
@@ -509,7 +509,7 @@ impl Merge {
         let write = WriteOptions::new()
             .title(first.title())
             .compression(Compression::try_from(setting).unwrap_or_default())
-            .deep(options.read.deep());
+            .with_deep(Deep::merge(options.read.deep().threads()));
         Ok(Self {
             out: create(write)?,
             options,
@@ -603,7 +603,11 @@ impl Merge {
             let tree = self.tree(mover, dir, key, at)?;
             match found {
                 Some(Item::Tree(mut all)) => {
-                    join_trees(&mut all, &tree, self.options.read.deep())?;
+                    join_trees(
+                        &mut all,
+                        &tree,
+                        Deep::merge(self.options.read.deep().threads()),
+                    )?;
                     Item::Tree(all)
                 }
                 _ => Item::Tree(Box::new(tree)),

@@ -124,7 +124,8 @@ pub fn compact(
             "a file is compacted into another file, not into itself",
         ));
     }
-    let file = File::open(from, options.read)?;
+    let deep = Deep::compact(options.read.deep().threads());
+    let file = File::open(from, options.read.with_deep(deep))?;
     let in_file = |e: Error| e.with_context(Context::file(from));
     super::replace(to, |create| copy(&file, create).map_err(in_file))
 }
@@ -139,7 +140,7 @@ pub(crate) fn copy(
     let options = WriteOptions::new()
         .title(file.title())
         .compression(Compression::try_from(header.compression_setting()).unwrap_or_default())
-        .deep(file.deep());
+        .with_deep(file.deep());
     let mut mover = Mover::new(file)?;
     let mut out = create(options)?;
     // Every class description of the file goes with its records: which of
