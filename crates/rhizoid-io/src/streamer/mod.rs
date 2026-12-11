@@ -33,6 +33,8 @@ pub(crate) use info::{
     Fallback, Said, Scalar, StreamerSet, append_to_list, decode_list, decode_rules, encode_list,
     read_with, where_they_differ,
 };
+#[cfg(all(test, feature = "_fuzz", not(target_arch = "wasm32")))]
+pub(crate) use stack::counting_steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use stack::on_small_stack;
 pub(crate) use stack::{Deep, deeper};
@@ -241,7 +243,11 @@ pub(crate) fn fuzz_decode(data: &[u8]) {
     let Some((&mode, rest)) = data.split_first() else {
         return;
     };
-    let deep = Deep::read(mode & 0x80 != 0);
+    // An eighth of the threads an untrusted file's object may start: up
+    // to 8 classes are decoded, each a recursion of its own, and the whole
+    // input should take no more than one such object.
+    let most = crate::ReadLimits::untrusted().max_deep_threads / 8;
+    let deep = Deep::read(mode & 0x80 != 0).at_most(most);
     let decode = |set: &StreamerSet, class: &str| {
         let mut d = Decoder::new(set, builtin(), OnMismatch::Reposition).deep(deep);
         let _ = d.object(&mut crate::core::buffer::RBuffer::new(rest, 0), class);
@@ -480,15 +486,18 @@ fn fuzz_chain(c: &mut crate::__fuzz::Choices<'_>) -> Vec<u8> {
 
 /// Generated classes and objects, for the fuzz targets: whatever they are,
 /// they decode to no more than the budget. Objects nested deep go on on
-/// threads of their own, or stop with an error, as the data chooses.
+/// threads of their own, or stop with an error, as the data chooses. What
+/// the read of the objects ended in, for tests.
 #[cfg(feature = "_fuzz")]
-pub(crate) fn fuzz_nested(data: &[u8]) {
+pub(crate) fn fuzz_nested(data: &[u8]) -> Result<()> {
     let mut c = crate::__fuzz::Choices(data);
     // Threads or not, by the last byte, which the choices also read: drawn
     // as a choice, it would shift every input found before it (as
     // `tests/data/fuzz/nested-a-thread-per-value.bin`, which ends with a
     // byte below 0x80, and reads on threads as when it was found).
-    let deep = Deep::read(data.last().is_none_or(|b| b & 0x80 == 0));
+    // On threads, as many as an untrusted file's object may start.
+    let deep = Deep::read(data.last().is_none_or(|b| b & 0x80 == 0))
+        .at_most(crate::ReadLimits::untrusted().max_deep_threads);
     let (classes, set) = fuzz_classes(&mut c);
     let decoder = || {
         Decoder::new(&set, builtin(), OnMismatch::Reposition)
@@ -550,14 +559,15 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
             (bytes.len(), v.map(|o| Value::Object(Box::new(o))))
         }
     };
-    if let Ok(v) = value {
+    let read = value.map(|v| {
         // Arrays and strings hold the bytes they were read from, up to
         // eight bytes a value.
         let most = usize::try_from(FUZZ_BUDGET).unwrap_or(0) + 16 * bytes + (1 << 16);
         let takes = weight(&v).bytes;
         assert!(takes <= most, "{bytes} bytes decoded to {takes}");
-    }
+    });
     crate::tree::fuzz_build(&set, &classes[0], FUZZ_BUDGET);
+    read
 }
 
 #[cfg(test)]

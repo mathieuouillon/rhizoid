@@ -1373,10 +1373,15 @@ impl Tree {
         // counts it, a branch to its tree's leaves).
         let index = obj.index();
         let mut seen = HashSet::new();
-        let mut branches = stored::resolved(tree, "fBranches", &index)
-            .map(|b| Branch::from_dyn(b, &index, file.deep(), &mut seen, 0, ""))
-            .collect::<Result<Vec<_>>>()
-            .context(Context::Key(path.clone()))?;
+        // One recursion for all the branches, so that the threads building
+        // them start count against one limit, the tree's.
+        let deep = file.deep();
+        let mut branches = deeper(deep, || {
+            stored::resolved(tree, "fBranches", &index)
+                .map(|b| Branch::from_dyn(b, &index, deep, &mut seen, 0, ""))
+                .collect::<Result<Vec<_>>>()
+        })
+        .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
         let sets = [&*set, streamer::builtin()];
         let infos = |class: &str, version: i32, said: Said| {

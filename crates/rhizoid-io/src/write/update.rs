@@ -106,7 +106,10 @@ impl UpdateOptions {
     /// message that names this option, and starts no thread. Whether a file
     /// fits can depend on the build: frames are larger in a debug build. On, it
     /// starts threads as [`ReadOptions::deep_threads`](crate::ReadOptions::deep_threads)
-    /// says. On `wasm32`, which has no threads, this does nothing.
+    /// says; reading one object of the file starts at most as many as the
+    /// default [`ReadLimits::max_deep_threads`](crate::ReadLimits::max_deep_threads)
+    /// allows, and writing one any number. On `wasm32`, which has no
+    /// threads, this does nothing.
     #[must_use]
     pub fn deep_threads(mut self, yes: bool) -> Self {
         self.deep_threads = yes;

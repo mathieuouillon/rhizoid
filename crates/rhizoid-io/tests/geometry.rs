@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use rhizoid_io::{
-    DynObject, ErrorKind, File, FileWriter, ObjectIndex, ReadOptions, Value, WriteOptions,
+    DynObject, ErrorKind, File, FileWriter, ObjectIndex, ReadLimits, ReadOptions, Value,
+    WriteOptions,
 };
 
 #[path = "support/corpus.rs"]
@@ -257,6 +258,23 @@ fn geometry(name: &str) -> Option<File> {
     corpus::file(name, &["geometries"]).map(|p| File::open(p, options).expect("open"))
 }
 
+/// Threads enough to read the geometries of the corpus: nEXO's take 56
+/// in a debug build and `EDepSim`'s 119 (12 and 223 in a release build;
+/// Apple M4 Pro, 2026-12-11), far below the default limit of 131 072, and
+/// below `ReadLimits::untrusted()`'s 4096.
+const ENOUGH: u32 = 1 << 10;
+
+/// Reads `key` of the corpus's `name` again, with threads, under a limit
+/// of [`ENOUGH`] threads, which is below `ReadLimits::untrusted()`'s.
+fn reads_under_the_thread_limits(name: &str, key: &str) {
+    let path = corpus::file(name, &["geometries"]).expect("in the corpus");
+    let limits = ReadLimits::new().max_deep_threads(ENOUGH);
+    let options = ReadOptions::new().deep_threads(true).limits(limits);
+    let file = File::open(&path, options).expect("open");
+    let read = file.get_dyn(key);
+    assert!(read.is_ok(), "{name}: {:?}", read.err());
+}
+
 /// nEXO's geometry (`uproot-issue475.root`, `uproot-issue475b.root`):
 /// 72 objects deep, read as ROOT reads it, and written back as ROOT wrote
 /// it.
@@ -267,6 +285,7 @@ fn nexo_geometries_are_read() {
             continue;
         };
         let geometry = file.get_dyn("nEXOGeometry").expect("geometry");
+        reads_under_the_thread_limits(name, "nEXOGeometry");
         let facts = facts(&geometry);
         assert_eq!(facts.lists, [47, 154, 842, 28, 28], "{name}");
         assert_eq!(
@@ -308,6 +327,7 @@ fn an_edepsim_geometry_is_read() {
         return;
     };
     let geometry = file.get_dyn("EDepSimGeometry").expect("geometry");
+    reads_under_the_thread_limits("uproot-issue510b.root", "EDepSimGeometry");
     let facts = facts(&geometry);
     assert_eq!(facts.lists, [10_504, 10_538, 10_605, 14, 14]);
     assert_eq!((facts.top.as_str(), facts.placed), ("volWorld_PV", 10_503));

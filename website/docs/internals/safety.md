@@ -34,6 +34,7 @@ file's size does not justify.
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
 | Nested objects and collections | 256 deep (64 on `wasm32`); past 256 KiB of the caller's stack, `LimitExceeded`; with `deep_threads`, past 64 KiB of it, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, merging trees |
+| Threads started to read one object, with `deep_threads` | 131 072, or 4096 with `ReadLimits::untrusted()`; settable (writes have none) | `ReadLimits` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
@@ -102,11 +103,48 @@ an update. The error names the option of the operation the caller called:
   files) should set the option.
 - **On**, past 64 KiB of the caller's stack, a recursion goes on on a
   scoped thread of 16 MiB, named `rhizoid-deep`, and on another past
-  12 MiB of that one: one thread for each 12 MiB of depth, each ended
+  12 MiB of that one. A thread is started for each step that crosses that
+  depth (each value of a collection there starts one), and each ends
   before the operation returns. If no thread can be started (the process
-  is out of threads or memory), it goes on where it is, and a stack too
-  small for it overflows. A reader's own `Decoders` may run on such a
+  is out of threads or memory), it goes on where it is, tries again at
+  each step deeper, and a stack too small for it overflows; only threads
+  started count against the limit below. A reader's own `Decoders` may run on such a
   thread, so they should keep no state in thread-locals.
+
+A thread is started for a step, not for a depth: each value of a
+collection at the depth where threads start starts one, and ends it. A
+file has as many values as its bytes allow: 14 bytes of the fuzz target
+`nested` made 60 000 such values, 120 000 threads, 6.3 s under
+AddressSanitizer (Apple M4 Pro, 2026-12-11), and natively each takes about
+20 µs. So reading one object starts at most
+`ReadLimits::max_deep_threads` threads, including those its threads start:
+131 072 by default, 4096 with `ReadLimits::untrusted()`; at 0, a read that
+would go on on a thread fails. Past that, the read stops with
+`LimitExceeded`: "reading this object would start more than 4096
+`rhizoid-deep` threads, one for each value of a collection nested past
+where they start: set `ReadLimits::max_deep_threads` higher to read it".
+A merge and a compaction read under the limits of the `ReadOptions` they
+are given, an update under the default ones. What is written, and the
+walks of merges and compactions over what was read, have no limit: what
+they handle is in memory already, the caller's or read under the limit.
+
+The limit is for one object (one tree's branches are one). A basket or a
+page of many small objects, each nested to where threads start, may start
+up to the limit for each of them: such a read is slower per byte than
+others, about 20 µs a thread. An application that reads untrusted files
+should leave `deep_threads` off unless it needs it.
+
+A debug build, whose frames are larger, starts many more threads: one for
+each branch of some trees. The most in scikit-hep-testdata, in a debug
+build, is 20 540, for an ATLAS `MetaData` tree (12 757 for another
+experiment's `Event` tree, 6465 for a Delphes tree); in a release build,
+no tree starts one. Geometries nest deeper than trees, and start threads in
+both builds: nEXO's 56 in a debug build and 12 in a release build,
+`EDepSim`'s 119 and 223 (Apple M4 Pro, 2026-12-11). `EDepSim`'s starts
+more in a release build: its smaller frames cross 64 KiB further down,
+where the lists of nodes are longer. The default limit is 6 times the
+most that was measured; the corpus tests read those geometries under a
+limit of 1024.
 
 On `wasm32`, which has no threads, objects nest at most 64 deep, which its
 stack holds, and the option does nothing. `expanded` and
