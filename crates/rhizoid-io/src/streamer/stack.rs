@@ -583,6 +583,22 @@ mod tests {
         assert_eq!(deepest, OWN / OWN_STEP + 1);
     }
 
+    /// Not asked for threads, a step exactly `OWN` below the one around it
+    /// is measured, as a real stack's: only one further below is proof of a
+    /// fake stack.
+    #[test]
+    fn without_threads_a_step_of_own_is_measured() {
+        use super::native::deeper_at;
+
+        let outer = 64 << 20;
+        let counted = on_small_stack(move || {
+            deeper_at(outer, OFF, || {
+                deeper_at(outer - OWN, OFF, || Ok(STACK.get().counted))
+            })
+        });
+        assert!(!counted.expect("room"));
+    }
+
     /// Not asked for threads, frames of more than `OWN` each, one inside
     /// the other: the first is taken as proof of a fake stack, and the
     /// recursion is counted from there, `OWN_STEP` a step; it stops, as
