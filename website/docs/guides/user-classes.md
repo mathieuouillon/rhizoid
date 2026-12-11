@@ -130,9 +130,9 @@ let f = FileWriter::create("hits.root", WriteOptions::new())?;
 f.put("old", &Hit { id: 1 })?;
 f.finish()?;
 
-let f = FileWriter::update("hits.root", UpdateOptions::new()).expect("open");
+let f = FileWriter::update("hits.root", UpdateOptions::new())?;
 let e = f.put("new", &Forgot { id: 2, e: 0.5 }).unwrap_err();
-f.abort().expect("abort");
+f.abort()?;
 assert_eq!(e.kind(), ErrorKind::Unsupported);
 println!("{e}");      // … has two layouts, with no such member in one and `e: float` in the other …
 

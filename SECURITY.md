@@ -10,8 +10,10 @@ For any input bytes, reading with `rhizoid-io`:
 
 - never panics and never aborts, with the two exceptions
   `website/docs/internals/safety.md` gives: a codec's panic in a program
-  built with `panic = "abort"`, and deep recursion when no thread can be
-  started;
+  built with `panic = "abort"`, and, with `deep_threads` on, deep
+  recursion when no thread can be started (with it off, the default,
+  objects nested past 256 KiB of the caller's stack are a `LimitExceeded`
+  error, on a thread of 512 KiB or more);
 - uses no `unsafe` code of its own (`unsafe_code = "forbid"` in the
   workspace's lints, which every crate takes); a panic inside a codec,
   another crate's, is returned as an error;
@@ -25,7 +27,7 @@ For any input bytes, reading with `rhizoid-io`:
 The same holds for what a server sends (HTTP, XRootD, a GSI login, dcap):
 it is checked and bounded as a file is.
 
-These hold for every decoder, which are fuzzed (`fuzz/`, most targets every
+These hold for every decoder, which are fuzzed (`fuzz/`, every target every
 night); each input that ever broke one is replayed on every CI run
 (`crates/rhizoid-io/tests/fuzz_regressions.rs`).
 

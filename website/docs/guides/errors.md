@@ -107,7 +107,7 @@ assert_eq!(
 | `UnsupportedVersion` | a structure newer than this release | update, or report it |
 | `UnknownCompression`, `Decompress` | damaged data; or, when the message says a codec panicked, a bug in the codec | get the file again; report a panic, with the file |
 | `Compress` | a codec's error or bug, caught while writing | report it, with the data |
-| `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow, or than the format can hold | raise the limit if you trust the file; write smaller |
+| `LimitExceeded` | larger than [`ReadLimits`](untrusted-files.md) allow, or than the format can hold; objects nested past 256 KiB of the caller's stack, or needing more than `ReadLimits::max_deep_threads` threads | raise the limit if you trust the file; write smaller; `deep_threads(true)` or a higher `max_deep_threads`, whichever the message names |
 | `NotFound`, `InvalidPath` | a name, a cycle, a path; a file, URL or credential that is not there | list the keys; check the path or the URL |
 | `PermissionDenied` | a server refused the login or the file; a proxy, token or key others can read; a grid certificate that does not check (GSI) | the message says which; fix the credential, or ask the site |
 | `Unsupported` | a feature or type not handled; two layouts of a class; a base written as members, or as a `base` field where the file has the base's members as the class's own; a class of ROOT's in another layout; a file not closed, to write from; a login the server asks for that rhizoid has not (Kerberos); TLS on a processor graviola does not run on ([compatibility](../reference/compatibility.md#remote)) | see the message |

@@ -31,8 +31,9 @@ for key in file.keys() {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Its types are `object_store`'s, so it makes a breaking release with each
-`object_store` major.
+Its types are `object_store`'s, so a new `object_store` version that
+breaks its API (0.14 to 0.15 is one) makes a new breaking release of this
+crate.
 
 Like every rhizoid crate it is Rust alone, with every feature: no C
 compiler is needed. Its `aws`, `gcp`, `azure` and `http` features turn on

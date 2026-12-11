@@ -2,10 +2,10 @@
 sidebar_position: 3
 ---
 
-# Method, and mistakes
+# Method
 
 Benchmarks of I/O libraries are easy to get wrong in one's own favour. This is how the
-numbers here are made, and what went wrong on the way.
+numbers here are made, and the rules that keep them right.
 
 ## What is measured
 
@@ -18,6 +18,7 @@ RNTuple.
 | `open/*` | open the file and count its keys |
 | `read/f32/*`, `read/i32/*` | read one branch of a million numbers into a `Vec` |
 | `read/jagged_f32/*` | read one branch of a million variable arrays (4 million values) |
+| `read/value_f32/*`, `read/value_jagged_f32/*` | the same two branches of the LZ4 tree, read one entry at a time as `Value`s, as objects are read |
 | `write/tree/*`, `write/rntuple/*` | write 100,000 events to a new file |
 
 Each reads into memory in the form its library gives users: a `Vec`, a NumPy or awkward
@@ -35,43 +36,41 @@ decompression and decoding, not the disk.
   API and implicit multithreading would be faster than what is shown, on several cores.
 - rhizoid is measured on **one thread**. With `par_batches` it scales with clusters.
 
-## Mistakes made here
+## Rules
 
-**Two versions, one program.** The first regression gate built the old and the new version
-in one target directory. Cargo found the packages unchanged (same names, older file dates)
-and ran the same program twice: "no regression", always. It was found by adding a
-millisecond of sleep to the new version and seeing nothing. Now each version has its own
-directory, and the script stops if the programs are identical.
+**Each version builds in its own directory.** In one target directory, Cargo finds the
+packages of the second checkout unchanged (the same names, older file dates) and runs the
+same program twice, which always shows no regression. `tools/bench-compare.sh` gives each
+version its own directory, and stops if the two programs are identical.
 
-**Two machines.** Nightly runs on shared runners differ by 30 % between machines. A
-comparison with last night's numbers mostly measured which machine it was given.
+**Both versions run on one machine, alternately.** Shared runners differ by 30 % between
+machines, so a comparison with numbers of another night mostly measures which machine it
+was given. The nightly builds the last tag and the new commit and runs them in turn, each
+first in every other round.
 
-**The allocator's history.** glibc serves a large buffer either from its heap or from a
-fresh `mmap`, whose pages must be zeroed, and it changes its mind depending on what was
-freed before. An unrelated change could move a benchmark by 20 %. The thresholds are now
-fixed by environment variables while benchmarking.
+**The allocator's thresholds are fixed.** glibc serves a large buffer either from its heap
+or from a fresh `mmap`, whose pages must be zeroed, and it chooses by what was freed
+before: an unrelated change can move a benchmark by 20 %. While benchmarking, environment
+variables (`MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`) fix the thresholds.
 
-**The wrong cause.** Page faults seen in a profile were blamed on reading the file. They
-came from growing the output array. The fix was to reserve it once, and the first
-explanation was corrected in the history.
+**A cost is placed by measuring it.** Page faults seen in a profile can come from growing
+the output array rather than from reading the file; an explanation is checked before it is
+written down.
 
-**One run.** A claim of "10 to 15 % faster" was noise that did not survive alternating
-runs, and was withdrawn.
+**One run proves nothing.** A difference of 10 to 15 % can be noise; it counts only if it
+survives alternating runs.
 
-**A build that failed.** A script built the new version, then timed it. When the build
-failed, it timed the old one left from before, and reported "no change". It now removes the
-program before it builds.
+**A failed build stops the comparison.** A program left from before would otherwise be
+timed as the new one, and report no change. The script builds into a new directory and
+stops on any error.
 
-**Our own benchmarks.** Fifteen operations, all of whole columns in data that compresses
-well, showed nothing wrong with batches that end inside pages, which took eight times too
-long, nor with a `put` that looked at every key. Both were found by timing seventy other
-things.
+**Other operations are timed too.** The benchmarks above read whole columns of data that
+compresses well; they do not show batches that end inside pages, or a `put` that looks at
+every key. Changes are also timed on the operations they touch.
 
-**Fast and wrong.** The change that made those batches ten times faster passed every test,
-and gave wrong values in files of ROOT, whose equal pages are stored once. The tests read
-only files written here. An independent comparison of the two versions, on files of ROOT,
-found it: a faster answer is first compared with the slower one.
+**A faster answer is first compared with the slower one.** Tests of files written here do
+not cover ROOT's files, whose equal pages are stored once: a change can pass every test
+and give wrong values there. Each version's results, on ROOT's files, are compared.
 
-The rule that came out of it: a measurement counts when the two programs are known to
-differ, they ran alternately on one machine, and the difference is larger than what
-separates runs of the same program.
+A measurement counts when the two programs are known to differ, they ran alternately on
+one machine, and the difference is larger than what separates runs of the same program.

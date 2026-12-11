@@ -30,22 +30,22 @@ flowchart TB
 
 | Layer | What it checks | How many | Runs |
 |---|---|---|---|
-| [Unit tests](unit.md) | one module at a time | about 550 | every push, 3 systems |
+| [Unit tests](unit.md) | one module at a time | about 580 | every push, 3 systems |
 | [Property tests](unit.md#property-tests) | laws, on random input | 11 groups | every push |
-| [Integration tests](integration.md) | the public API, end to end | about 640, in 65 files (63 of `rhizoid-io`) | every push |
+| [Integration tests](integration.md) | the public API, end to end | about 660, in 65 files (63 of `rhizoid-io`) | every push |
 | Documentation examples | each Rust example of this site, the READMEs and the API docs | about 190 | every push |
 | Compile-fail tests | mistakes the compiler must refuse | 18 | every push |
-| [Data-driven cases](integration.md#cases) | a table of files and answers, through every source | 4 tables | every push |
+| [Data-driven cases](integration.md#cases) | a table of files and answers, through every source | 9 tables | every push |
 | [Cross-checks with ROOT](cross-checks.md) | both directions, every value | 6 ROOT versions | every push (6.42), every night (all six) |
 | [Cross-checks with uproot](cross-checks.md) | both directions | | every push |
 | [Corpus](cross-checks.md#the-corpus) | thousands of branches of real files | 58 files | every push; every file of scikit-hep-testdata every night |
 | [Fuzzing](fuzzing.md) | no input breaks a decoder | 20 targets | every night, every push (findings) |
 | [Crash harness](crash.md) | every crash of an update | every subset of writes | every push |
-| [Mutation testing](mutation-and-coverage.md) | that a test notices a change | the lines a pull request changes; on `main`, those changed since the last night that passed, and weekly since the last release | every pull request, night and week |
+| [Mutation testing](mutation-and-coverage.md) | that a test notices a change | the lines a pull request changes; on `main`, those changed since the last nightly run that finished, and weekly since the last release | every pull request, night and week |
 | [Coverage](mutation-and-coverage.md#coverage) | that lines run | floor of 88 % | every push |
 | WASM | the same values as native, and its depth limit | 4 tests, under Node | every push |
 | [Real servers](continuous-integration.md#every-week) | dCache's dcap, GSI dcap and xrootd doors; XRootD's GSI | 2 jobs | every week |
-| [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 15 operations | every night |
+| [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 17 operations | every night |
 
 ## Principles
 

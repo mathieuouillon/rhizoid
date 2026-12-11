@@ -5,7 +5,7 @@ sidebar_position: 4
 # Integration tests
 
 Each file of `crates/rhizoid-io/tests` is a program using the public API only: 63
-files, about 620 tests. By subject, with the main tests of some:
+files, about 640 tests. By subject, with the main tests of some:
 
 ## Reading
 
@@ -231,7 +231,7 @@ directory handle of one file refused by another.
   of each line checked; doors whose certificates are for another host, untrusted
   or expired are refused, as is a door that refuses the proxy. Its
   `served::dcache` tests read files from a real dCache when `RHIZOID_DCAP_URL`
-  names a directory of one (the `dcache` job of
+  names a directory of one (the `dcap` job of
   [continuous integration](continuous-integration.md#every-week), which also sets
   `RHIZOID_DCAP_SHRINK`), and through its GSI door when `RHIZOID_GSIDCAP_URL`
   and `RHIZOID_DCACHE_PKI` are set: the fixtures, a missing file, and proxies it
@@ -249,7 +249,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | Crate | Tests |
 |---|---|
 | `rhizoid-cli` | 15: each command's output and exit code, directories inside themselves |
-| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 32: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; errors classed for retries as `object_store` classes them; URLs and their errors |
+| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 36: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; errors classed for retries as `object_store` classes them; URLs and their errors |
 
 ## Fixtures
 

@@ -442,11 +442,13 @@ stores have [their own sink](object-stores.md).
 A sink of your own implements `WriteAt` (crate `rhizoid-source`): `write_all_at`
 and `flush`. A new file's `finish` calls `sync` (a sink without it is `Unsupported`,
 which a new file allows and an update does not), then `close`, once, last, as an
-update's commit does: a sink that holds a
-file open on a server closes it there and reports the server's error. An update
-(`FileWriter::update_in`) also needs `set_len`, to give the file its size back
-when it is aborted; a sink without it, such as one that sends whole files, is refused
-when the update opens, before anything is written.
+update's commit does: a sink that holds a file open on a server closes it there and
+reports the server's error. `close` is also called, once, last, when the writing is
+aborted: by `FileWriter::abort`, or by a `finish` that fails (a new file is then left
+"not closed", an update undone). An update (`FileWriter::update_in`) also needs
+`set_len`, to give the file its size back when it is aborted; a sink without it,
+such as one that sends whole files, is refused when the update opens, before
+anything is written.
 
 ## Coalescing
 

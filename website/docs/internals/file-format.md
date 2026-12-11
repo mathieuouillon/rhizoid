@@ -94,7 +94,7 @@ Compressed data is a sequence of blocks of at most 16,777,215 bytes:
 | `ZL` | zlib | |
 | `XZ` | LZMA, as an `.xz` stream | CRC32 check |
 | `L4` | LZ4 block | preceded by an xxHash64 of the block |
-| `ZS` | Zstandard frame | level L written as the library's level 2 L, as ROOT asks for it |
+| `ZS` | Zstandard frame | level L written as the library's level 2 × L, as ROOT asks for it |
 | `CS` | raw deflate | ROOT's old algorithm |
 
 Sizes are little-endian, the only such numbers outside RNTuples. A block that gives

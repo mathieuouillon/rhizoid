@@ -79,11 +79,11 @@ impl ReadLimits {
     /// [`ReadOptions::deep_threads`]: 131 072 by default, 4096 for
     /// [`untrusted`](Self::untrusted). Past it, the read fails with
     /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded), whose
-    /// message names this limit; at 0, so does any read that would go on on
-    /// a thread of its own. Without `deep_threads`, no thread is started,
+    /// message names this limit; at 0, so does any read that would continue
+    /// on a thread of its own. Without `deep_threads`, no thread is started,
     /// and this does nothing.
     ///
-    /// A read goes on on a thread of its own when a step crosses 64 KiB
+    /// A read continues on a thread of its own when a step crosses 64 KiB
     /// below where it started: each value of a collection there starts one.
     /// The values of a file are as many as its bytes allow, so a small file
     /// could start a thread for each of thousands (about 20 µs each); this
@@ -201,11 +201,13 @@ impl ReadOptions {
     /// build, a small geometry 136 KiB (8 KiB and 27 KiB in a release
     /// build).
     ///
-    /// Whether a file fits can depend on the build: frames are larger in a
-    /// debug build. An application that reads files it does not know (a
-    /// geometry, a file of any user's) should set this option.
+    /// Set it to read deeply nested objects (geometries): whether a file
+    /// fits without it can depend on the build, as frames are larger in a
+    /// debug build. For untrusted files, leave it off unless such objects
+    /// must be read: a file nested too deep then fails with an error and
+    /// starts no thread.
     ///
-    /// On, past 64 KiB of the caller's stack, the read goes on on a thread
+    /// On, past 64 KiB of the caller's stack, the read continues on a thread
     /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
     /// another one past 12 MiB of that one. A thread is started for each
     /// step that crosses that depth (each value of a collection there
@@ -213,7 +215,7 @@ impl ReadOptions {
     /// for it). Reading one object starts at most
     /// [`ReadLimits::max_deep_threads`], past which the read fails with
     /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded). If no
-    /// thread can be had, the read goes on where it is, and tries again at
+    /// thread can be had, the read continues where it is, and tries again at
     /// each step deeper; only threads started count. The
     /// [`decoders`](Self::decoders) registered for the classes of those
     /// objects run on those threads. The files a tree's baskets and friends

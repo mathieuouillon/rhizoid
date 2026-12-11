@@ -1,8 +1,9 @@
 # rhizoid-cli
 
 `rhizoid`, a command to inspect and check CERN ROOT files, built on
-[`rhizoid-io`](https://crates.io/crates/rhizoid-io). Every command takes a
-local path or a URL: `http(s)://`, `root(s)://` (XRootD, with a bearer token
+[`rhizoid-io`](https://crates.io/crates/rhizoid-io). Every command but
+`new`, `compact` and `merge`, which take local paths, takes a local path or
+a URL: `http(s)://`, `root(s)://` (XRootD, with a bearer token
 or GSI), `dcap://` or `gsidcap://` (dCache). Its TLS is graviola's, in Rust, on
 x86_64 and aarch64 processors that have the instructions it needs; on other
 processors, `https://`, `roots://` and `gsidcap://` are refused with an error

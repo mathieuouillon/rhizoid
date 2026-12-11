@@ -129,8 +129,8 @@ assert_eq!(entries, 1001);
 | `par_batches()` | a rayon parallel iterator (feature `rayon`) |
 | `par_rows::<R>()`, `par_rows_of` | the same, of typed rows |
 
-Mistakes (an unknown branch, entries outside the tree) are reported by the
-builder method that receives them, before anything is read.
+Mistakes (an unknown branch, entries outside the tree) are reported when the
+reader is built (`build`, `rows`, `par_batches`), before anything is read.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

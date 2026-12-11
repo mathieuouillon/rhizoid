@@ -11,7 +11,7 @@
 //! depending on `rhizoid-io`. A sink that files are updated in needs
 //! [`WriteAt::sync`] and [`WriteAt::set_len`], which are `Unsupported` by
 //! default; [`WriteAt::close`] is called once, last, when a file is
-//! finished.
+//! finished or its writing is aborted.
 //!
 //! # Usage
 //!

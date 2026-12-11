@@ -44,9 +44,9 @@ When two rules disagree, the earlier one wins.
 ## 2. Nothing out of sight
 
 - **Work that can fail is a method that returns `Result`, never a `Drop`.**
-  Writing, flushing, finishing a tree, closing a file and committing an
-  update are explicit calls (`finish`, `close`, `commit`). They take `self`,
-  so the borrow checker refuses any use afterwards.
+  Writing, flushing, finishing a tree, closing a file and committing or
+  undoing an update are explicit calls (`finish`, `abort`). They take
+  `self`, so the borrow checker refuses any use afterwards.
 - **`Drop` only releases what the value holds**: memory, a lock, a
   connection. It does no I/O on the user's data and never silently
   discards or completes work. A value that must be finished is

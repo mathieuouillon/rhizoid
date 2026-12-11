@@ -33,7 +33,7 @@ file's size does not justify.
 | What | Limit | Where |
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
-| Nested objects and collections | 256 deep (64 on `wasm32`); past 256 KiB of the caller's stack, `LimitExceeded`; with `deep_threads`, past 64 KiB of it, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, merging trees |
+| Nested objects and collections | 256 deep (64 on `wasm32`); past 256 KiB of the caller's stack, `LimitExceeded`; with `deep_threads`, past 64 KiB of it, recursion continues on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, merging trees |
 | Threads started to read one object, with `deep_threads` | 131 072, or 4096 with `ReadLimits::untrusted()`; settable (writes have none) | `ReadLimits` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
@@ -98,18 +98,19 @@ an update. The error names the option of the operation the caller called:
   for threads. A tree's branches and leaves take 70 KiB of it in a debug
   build, and a small geometry 136 KiB (8 KiB and 27 KiB in a release
   build); 64 KiB, where threads start when asked for, would refuse plain
-  trees in a debug build. Whether a file fits can depend on the build, so
-  an application that reads files it does not know (geometries, a user's
-  files) should set the option.
-- **On**, past 64 KiB of the caller's stack, a recursion goes on on a
+  trees in a debug build. Set the option to read deeply nested objects
+  (geometries): whether a file fits without it can depend on the build.
+  For untrusted files, leave it off unless such objects must be read: a
+  file nested too deep then fails with an error and starts no thread.
+- **On**, past 64 KiB of the caller's stack, a recursion continues on a
   scoped thread of 16 MiB, named `rhizoid-deep`, and on another past
   12 MiB of that one. A thread is started for each step that crosses that
   depth (each value of a collection there starts one), and each ends
   before the operation returns. If no thread can be started (the process
-  is out of threads or memory), it goes on where it is, tries again at
+  is out of threads or memory), it continues where it is, tries again at
   each step deeper, and a stack too small for it overflows; only threads
-  started count against the limit below. A reader's own `Decoders` may run on such a
-  thread, so they should keep no state in thread-locals.
+  started count against the limit below. A reader's own `Decoders` may
+  run on such a thread, so they should keep no state in thread-locals.
 
 A thread is started for a step, not for a depth: each value of a
 collection at the depth where threads start starts one, and ends it. A
@@ -119,7 +120,7 @@ AddressSanitizer (Apple M4 Pro, 2026-12-11), and natively each takes about
 20 µs. So reading one object starts at most
 `ReadLimits::max_deep_threads` threads, including those its threads start:
 131 072 by default, 4096 with `ReadLimits::untrusted()`; at 0, a read that
-would go on on a thread fails. Past that, the read stops with
+would continue on a thread fails. Past that, the read stops with
 `LimitExceeded`: "reading this object would start more than 4096
 `rhizoid-deep` threads, one for each value of a collection nested past
 where they start: set `ReadLimits::max_deep_threads` higher to read it".
@@ -132,7 +133,8 @@ The limit is for one object (one tree's branches are one). A basket or a
 page of many small objects, each nested to where threads start, may start
 up to the limit for each of them: such a read is slower per byte than
 others, about 20 µs a thread. An application that reads untrusted files
-should leave `deep_threads` off unless it needs it.
+should leave `deep_threads` off unless it must read deeply nested objects:
+a file nested too deep then fails with an error and starts no thread.
 
 A debug build, whose frames are larger, starts many more threads: one for
 each branch of some trees. The most in scikit-hep-testdata, in a debug
@@ -158,7 +160,7 @@ Linux), locals live on a "fake stack" on the heap, whose addresses do not
 measure the depth. A real stack never shows a step more than 64 KiB above
 the one around it, nor two steps of one step more than 64 KiB apart: once
 a thread shows either, it counts steps instead. With threads, each is taken
-as 2 KiB: it goes on on a thread of its own after 32 steps, and after 6144
+as 2 KiB: it continues on a thread of its own after 32 steps, and after 6144
 on that one. Without threads, each is taken as 8 KiB, about what a step of
 the decoder takes in a debug build (9 KiB), so that the count stops where
 the stack would: after 32 steps. A step far below the one around it is
@@ -225,9 +227,8 @@ Not of hostile files, but as bad, data lost without an error:
 | the ROOT I/O reference (`docs/`) | an update kept only the first key of an `RNTuple` blob in several, and could write over the others; extending an `RNTuple` dropped its attribute sets | 1.7.0 |
 
 Fuzzers find faults in single structures, and seldom build a *chain* of consistent
-ones, which is what recursion needs: most of the bounds above were found by review.
-Since then, every recursive function has been reviewed for its bound, and a fuzz target
-(`nested`) builds such chains on purpose.
+ones, which is what recursion needs. So every recursive function is reviewed for its
+bound, and a fuzz target (`nested`) builds such chains on purpose.
 
 ## Checksums
 

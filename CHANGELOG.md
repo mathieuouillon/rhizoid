@@ -14,8 +14,10 @@ All notable changes, per release.
   failed", or comments on the open one; a night that passes closes it.
 - **Project:** mutation testing has its own workflow (`mutants.yml`): a pull
   request's changed lines, each night the lines changed since the last
-  night that passed (a week at most), each week those since the last
-  release. `.cargo/mutants.toml` builds the mutants with every feature.
+  nightly run that finished (passed or failed; without one, since a day
+  ago), each week those since the last release, in parts of about 80
+  mutants, 4 to 20 of them. `.cargo/mutants.toml` builds the mutants with
+  every feature.
 - **Project:** the fuzz corpora are kept as 90-day artifacts of the nights
   on `main` (the Actions cache evicted them within a day); only `main`
   saves Rust caches.

@@ -16,8 +16,8 @@ polars = { version = "0.55", default-features = false, features = ["lazy"] }
 
 ```rust,ignore
 use polars::prelude::*;
-use rhizoid_io::File;
 use rhizoid_io::columnar::Jagged;
+use rhizoid_io::{File, ReadOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;

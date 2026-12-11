@@ -415,5 +415,9 @@ to an object written after it, or not at all, is refused: write the object
 first (where it was read, it is).
 
 Objects can nest hundreds deep: a geometry's levels of volumes take four
-objects each. rhizoid reads up to 256 (64 on `wasm32`, where a thread's
-stack is smaller).
+objects each. rhizoid reads up to 256. By default a native read uses at
+most 256 KiB of the caller's stack, past which it fails with
+`LimitExceeded`, naming `ReadOptions::deep_threads(true)`: with it, the
+read continues on threads of rhizoid's own, as the geometry above is read.
+On `wasm32`, which has no threads, the limit is 64 deep instead, and the
+option does nothing.

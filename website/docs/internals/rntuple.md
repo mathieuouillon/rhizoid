@@ -94,8 +94,8 @@ on its pool, a few per thread at a time.
 
 What was kept is found again by the whole description of the page, its length included.
 ROOT stores equal pages of a cluster **once**, and pages of 64 and of 61 bits that are all
-zero are equal: their place in the file says nothing of which is meant. The first version
-of this compared places, and a review found it giving values of the wrong page.
+zero are equal: their place in the file says nothing of which is meant, and a page found
+again by its place alone would give the values of the wrong page.
 
 ## Page encodings
 
