@@ -104,7 +104,7 @@ and scoped threads for `HttpPool`'s parallel reads. The runtime of two threads t
 (`Runtime::start`).
 
 **No work in `Drop`.** Work that can fail is a call that returns a `Result`:
-`finish`, `close`, `commit`, `abort`. `Drop` releases what a value holds (memory, a
+`finish`, `abort`, `WriteAt::close`. `Drop` releases what a value holds (memory, a
 lock, a connection) and writes none of the user's data. Over XRootD, dropping a file
 sends no `kXR_close`: the connection ends, and the server closes the file with it;
 the one thing sent is TLS's `close_notify`, which ends a TLS connection. A

@@ -156,7 +156,7 @@
 //!   Celeron or Atom; AMD's since 2017) and on `aarch64` ones with neon,
 //!   aes, pmull and sha2 (not the Raspberry Pi 4's). On other processors TLS
 //!   is an `Unsupported` error that says so, and what needs no TLS is read
-//!   as before; on other architectures, rhizoid's HTTP client has no TLS
+//!   on any processor; on other architectures, rhizoid's HTTP client has no TLS
 //!   (`https://` then needs a reqwest client of yours, given to
 //!   `io::HttpPool::with_client`).
 //! - `xrootd-gsi`: XRootD logins by GSI with an X.509 proxy or a

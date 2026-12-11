@@ -159,7 +159,7 @@ graviola runs on x86_64 processors with adx, aes, avx, avx2, bmi1 and pclmulqdq,
 and on aarch64 ones with neon, aes, pmull and sha2. On another processor it would stop
 the program, so the processor is checked first (`io/tls.rs`), and TLS is an
 `Unsupported` error that says why and what to use instead. Connections without TLS
-(`http://`, `root://`, `dcap://`) work as before, and the XRootD client does not tell
+(`http://`, `root://`, `dcap://`) work on any processor, and the XRootD client does not tell
 servers it can do TLS. On architectures other than x86_64 and aarch64, graviola is not
 built and reqwest is built without TLS: rhizoid's HTTP sources read `http://`, and
 an `https://` request fails, saying to give a client of the caller's. Any client

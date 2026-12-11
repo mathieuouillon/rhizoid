@@ -115,10 +115,10 @@ Deep structures do not overflow the stack. A read of objects inside objects goes
 256 KiB below where it starts on the calling thread's stack, and one level more:
 past that, it fails with `LimitExceeded`, whose message names
 `ReadOptions::deep_threads`, and starts no thread. A thread of less than 512 KiB
-should set that option. Whether a file fits can depend on the build (frames are
-larger in a debug build), so an application that reads files it does not know
-should set it too. With
-`ReadOptions::deep_threads(true)`, decoding goes on past 64 KiB of the calling
+should set that option, and so should an application that must read deeply nested
+objects (geometries): whether a file fits without it can depend on the build
+(frames are larger in a debug build). With
+`ReadOptions::deep_threads(true)`, decoding continues past 64 KiB of the calling
 thread's stack on a thread of its own, named `rhizoid-deep`, which the read waits
 for: a read of a deeply nested object (a geometry, a damaged file) may start one,
 and starts one for each value of a collection at the depth where they start. One
@@ -128,10 +128,11 @@ build starts many more than a release build (an ATLAS `MetaData` tree needs 20 5
 a debug build, none in release): with `untrusted()`, a debug build refuses such trees
 unless `max_deep_threads` is raised. The limit is for one object: a basket or page of
 many small objects, each nested to where threads start, may start up to the limit for
-each, so such a read is slower per byte than others (about 20 µs a thread). Leave
-`deep_threads` off for untrusted files unless you need it. Your
-[decoders](dynamic-objects.md#classes-with-hand-written-streamers) may run on it, so
-they should keep no state in thread-locals.
+each, so such a read is slower per byte than others (about 20 µs a thread). For
+untrusted files, leave `deep_threads` off unless you must read deeply nested
+objects: a file nested too deep then fails with an error and starts no thread. Your
+[decoders](dynamic-objects.md#classes-with-hand-written-streamers) may run on a
+`rhizoid-deep` thread, so they should keep no state in thread-locals.
 
 [Safety](../internals/safety.md) lists each limit, and
 [fuzzing](../testing/fuzzing.md) how they are tested.

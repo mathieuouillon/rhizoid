@@ -11,8 +11,9 @@ wrong: [cargo-mutants](https://mutants.rs) changes the code (a `<` becomes `<=`,
 returns a default, a match arm disappears), and some test must fail.
 
 On a pull request, each changed line of library code is mutated. A surviving mutant fails
-the job. Every night, the lines changed on `main` since the last night that passed (a week
-of them at most) are mutated, and every week those changed since the last release
+the job. Every night, the lines changed on `main` since the last nightly run of it that
+finished (passed or failed: a failure is already in an issue; without one, since a day ago)
+are mutated, and every week those changed since the last release
 (`.github/workflows/mutants.yml`; a failed scheduled run opens an issue). The mutants are
 built with every feature, as `.cargo/mutants.toml` says. Locally:
 
@@ -37,9 +38,8 @@ some that were bugs: code that no file in the tests reached, because ROOT had ne
 asked to write that kind of member. `root_members.root` and `root_ntuple_packed.root` exist
 for that reason.
 
-The limits of 1.2.2 went through it afterwards: some fifty mutants of the code that counts
-what a read decodes to survived, because the tests checked that *a* limit held and not how
-much was counted. They now check it to the byte.
+The tests of the limits check what a read decodes to, counted to the byte, not only that
+*a* limit held: a test that checks only that lets mutants of the code that counts survive.
 
 ## Coverage {#coverage}
 

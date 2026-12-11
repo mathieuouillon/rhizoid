@@ -15,9 +15,8 @@ second way to do something. What rhizoid supports today is in
    client delegates already (`kXGS_pxyreq`).
 3. **Updating files in place on EOS.** `FileWriter::update_xrootd` is
    tested against XRootD 6.2.1, not EOS.
-4. **XRootD third-party copy** (`root://` to `root://`), so that
-   `rhizoid copy` between two sites does not route the data through the
-   client.
+4. **XRootD third-party copy** (`root://` to `root://`), so that a copy
+   between two sites does not route the data through the client.
 5. **Retries and failover across a list of replicas**, for a file whose
    copies are at several sites.
 
@@ -51,8 +50,8 @@ second way to do something. What rhizoid supports today is in
 8. **Writing `std::tuple`** for the ROOT versions that read it: ROOT does
    not read one on Linux (see the compatibility page). Which versions and
    platforms do is to be checked before this is planned.
-9. **RNTuple attributes and what ROOT 6.38 and 6.40 add to RNTuple**,
-   now that the nightly reads with 6.36 and 6.38.
+9. **What ROOT 6.38 and 6.40 add to RNTuple** (attribute sets are read
+   and written already), now that the nightly reads with 6.36 and 6.38.
 
 ## Reading: classes the file does not describe
 

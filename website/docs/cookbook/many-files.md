@@ -6,6 +6,9 @@ sidebar_position: 3
 
 ## Read a list of files
 
+This reads each file on its own; to read their trees as one, use a
+[chain](../guides/reading-trees.md#chains).
+
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
@@ -66,6 +69,9 @@ assert_eq!(sum, 135.0);
 ```
 
 ## Merge trees
+
+[`merge`](merge-files.md) copies trees as they are stored. Reading the rows and
+writing them again, as here, is for changing them on the way:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

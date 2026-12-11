@@ -54,7 +54,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # The last scheduled run that passed.
+      # The last nightly run that finished.
       actions: read
     outputs:
       changed: ${{ steps.plan.outputs.changed }}

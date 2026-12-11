@@ -38,13 +38,13 @@ sidebar_position: 9
 | `surveys` | the shares' reports in one summary; on `main`, uproot's new answers saved in the cache |
 | `measure` | every key, branch and RNTuple field of every scikit-hep-testdata file, and the references of the first 100 entries of each tree with a table of references, each file in a process of its own (`examples/measure.rs`): nothing refused or undecoded beyond what `tools/measure-allow.tsv` lists, no panic, no crash |
 | `report` | a failed or timed-out night opens an issue "nightly failed", or comments on the open one, naming the jobs; a night that passes closes it |
-| `mutants` (workflow `mutants.yml`) | the lines changed on `main` since the last night it passed (a week at most), mutated, in four parts; its own issue "mutants failed (nightly)" (and "(weekly)" for the weekly run) |
+| `mutants` (workflow `mutants.yml`) | the lines changed on `main` since the last nightly run of it that finished, passed or failed (without one, since a day ago), mutated, in parts of about 80 mutants (4 to 20 parts); its own issue "mutants failed (nightly)" (and "(weekly)" for the weekly run) |
 
 ## Every week
 
 | Job | What |
 |---|---|
-| `mutants` (workflow `mutants.yml`) | the lines changed since the last release, mutated, in eight parts; also by hand, since a commit or tag given |
+| `mutants` (workflow `mutants.yml`) | on Saturdays, the lines changed since the last release, mutated, in parts sized as at night; also by hand, since a commit or tag given |
 | `dcap` (workflow `dcache.yml`) | dCache 12.1.1 in its official image, with PostgreSQL and a test PKI made in the job: the test files put in through WebDAV and read back over `dcap://`, `gsidcap://` and `root://` logging in by GSI over TLS, refused logins (an untrusted authority, an unmapped user) checked (`tests/dcache/`). Also by hand, and on pull requests that change the dcap or XRootD clients or this setup |
 | `gsi` (workflow `xrootd-gsi.yml`) | Homebrew's newest XRootD on macOS, taking only GSI: `tests/data/gsi/xrootd-6.2.1/signed.sh` logs in at each `sec.level` with a delegated proxy, then with a certificate and key, reads every fixture and writes a file; fails if the test did not run, or a server did not require its signing level, refused a signature or holds no delegated proxy, and prints the servers' logs. Also by hand, and on pull requests that change the XRootD, GSI or TLS client or this setup |
 

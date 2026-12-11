@@ -239,14 +239,14 @@ impl WriteOptions {
     /// less than 512 KiB should set this option. Whether objects fit can
     /// depend on the build: frames are larger in a debug build.
     ///
-    /// On, past 64 KiB of the caller's stack, the write goes on on a thread
-    /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
-    /// another one past 12 MiB of that one. A thread is started for each
+    /// On, past 64 KiB of the caller's stack, the write continues on a
+    /// thread it starts, named `rhizoid-deep`, with a stack of 16 MiB, and
+    /// on another one past 12 MiB of that one. A thread is started for each
     /// step that crosses that depth (each value of a collection there
     /// starts one), with no limit: the objects are the caller's. Each ends
-    /// before the write returns. If no thread can be had, the write goes
-    /// on where it is. On
-    /// `wasm32`, which has no threads, this does nothing.
+    /// before the write returns. If no thread can be had, the write
+    /// continues where it is. On `wasm32`, which has no threads, this does
+    /// nothing.
     #[must_use]
     pub fn deep_threads(mut self, yes: bool) -> Self {
         self.deep = streamer::Deep::write(yes);

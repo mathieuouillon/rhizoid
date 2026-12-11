@@ -82,17 +82,17 @@ Details that only real files teach:
 
 ### Straight into columns
 
-Values are big-endian on disk. Earlier versions decoded each basket to a vector and
-concatenated; now selected entries are decoded **straight into the final column**,
-reserved once from the number of entries and the compressed size (never more than 16
-times what is stored, since the entry count is the file's word). What a read decodes
-to is counted against a budget ([safety](safety.md)). The time and memory this saved are on
-[the benchmarks page](../benchmarks/results.mdx#memory). Baskets are decoded a window at a time: one without `rayon`; with
-it, two per thread of the pool, decompressed in parallel, and no more together than
-the largest basket allowed. Their values are taken in order and their bytes released,
-so memory follows the output and not the tree. A window of baskets that are not
-compressed is decoded on the calling thread: each is read where it was fetched, and
-nothing is copied before its values are.
+Values are big-endian on disk. Selected entries are decoded **straight into the final
+column**, reserved once from the number of entries and the compressed size (never more
+than 16 times what is stored, since the entry count is the file's word), not into a
+vector for each basket then concatenated. What a read decodes to is counted against a
+budget ([safety](safety.md)). What this saves in time and memory, against a vector for
+each basket, is on [the benchmarks page](../benchmarks/results.mdx#memory). Baskets are
+decoded a window at a time: one without `rayon`; with it, two per thread of the pool,
+decompressed in parallel, and no more together than the largest basket allowed. Their
+values are taken in order and their bytes released, so memory follows the output and
+not the tree. A window of baskets that are not compressed is decoded on the calling
+thread: each is read where it was fetched, and nothing is copied before its values are.
 
 Offsets are checked **together**, then converted: they are in order, and the last is in
 the basket, which says it of all. Only when that fails are they looked at one by one, to

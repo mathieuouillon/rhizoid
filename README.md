@@ -60,19 +60,19 @@ on every push and every night, against what ROOT and uproot read and write.
 
 ## Install
 
-rhizoid is not on crates.io yet. Use the latest release from this
-repository:
+rhizoid is not on crates.io yet. Depend on `main`, which holds the API
+this README and the docs describe:
 
 ```toml
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.7.0" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", branch = "main" }
 ```
 
-or `branch = "main"` for what the [changelog](CHANGELOG.md) lists as
-unreleased. The command line:
+To stay on a fixed version, pin a commit with `rev = "…"` instead. The
+command line:
 
 ```text
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.7.0 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --branch main rhizoid-cli
 ```
 
 Features of `rhizoid-io`, all Rust, no C. TLS (`https://`, `roots://`,
@@ -336,7 +336,7 @@ Counts of December 2026:
 - **Files written by uproot** are kept with their expected values.
 
 Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
-every night adds the other ROOT versions, the whole test corpus, 18 fuzz
+every night adds the other ROOT versions, the whole test corpus, 20 fuzz
 targets, a crash harness for updates and benchmarks.
 
 ## Contributing

@@ -9,16 +9,16 @@ buffers, files and shared pointers implement them already.
   several ranges, where the source can).
 - `AsyncReadAt` and `LocalAsyncReadAt` (not `Send`, for the browser).
 - `WriteAt`: positioned writes and `flush`; `sync`, a durability barrier,
-  which update mode requires; `close`, called once when a file is complete
-  (a sink that holds a file open on a server closes it there); and
+  which update mode requires; `close`, called once, last, when a file is complete
+  or its writing is aborted (a sink that holds a file open on a server
+  closes it there); and
   `set_len`, which update mode requires to undo an update.
 
 ```rust
 use std::io;
 use std::ops::Range;
 
-use bytes::Bytes;
-use rhizoid_source::{FileOffset, ReadAt};
+use rhizoid_source::{Bytes, FileOffset, ReadAt};
 
 /// A source that serves a fixed buffer, counting the bytes it hands out.
 struct Counting {

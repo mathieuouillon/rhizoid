@@ -9,7 +9,7 @@ sidebar_position: 1
 | `rhizoid-io` | read and write ROOT files | [rhizoid_io](pathname:///rhizoid/api/rhizoid_io/index.html) |
 | `rhizoid-object-store` | S3, GCS, Azure | [rhizoid_object_store](pathname:///rhizoid/api/rhizoid_object_store/index.html) |
 | `rhizoid-source` | byte-source traits | [rhizoid_source](pathname:///rhizoid/api/rhizoid_source/index.html) |
-| `rhizoid-derive` | the derive macros | [rhizoid_derive](pathname:///rhizoid/api/rhizoid_derive/index.html) |
+| `rhizoid-derive` | the derive macro, `#[derive(Root)]` | [rhizoid_derive](pathname:///rhizoid/api/rhizoid_derive/index.html) |
 | `rhizoid-cli` | the `rhizoid` command | [the command line](../guides/command-line.md) |
 
 The API documentation is generated from the `main` branch with every feature enabled.

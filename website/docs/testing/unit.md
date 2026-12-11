@@ -10,22 +10,23 @@ provoke.
 
 | Module | Tests | Mostly about |
 |---|---:|---|
-| `streamer::decode` | 47 | references, depth, opaque members, copies without bound, tags, process IDs |
+| `streamer::decode` | 50 | references, depth, opaque members, copies without bound, tags, process IDs |
 | `streamer::custom` | 35 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
-| `tree` | 31 | branches: names and paths, twins, counts by reference, baskets in the tree object, depth |
+| `tree` | 32 | branches: names and paths, twins, counts by reference, baskets in the tree object, depth |
 | `streamer::info`, `compress` | 22 each | classification of elements, checksums, odd type names; each codec, block limits, damaged blocks, a codec's panic |
 | `io::xrootd_gsi` | 18 | GSI: the wire layout, a recorded server's answer, chains, revocation lists, hosts, Diffie-Hellman, against OpenSSL |
 | `objects::function` | 17 | `TF1`s built from formulas and points, written as ROOT writes them; what ROOT would expand wrongly, refused |
 | `ntuple::format` | 16 | envelopes, frames, schema extensions, what is refused |
+| `streamer::stack` | 15 | deep recursion: the caller's stack, threads of rhizoid's own and their limit, a sanitizer's fake stack |
 | `io::xrootd_proto` | 14 | parsing every answer, URLs, limits |
 | `write::update`, `ntuple` | 13 each | commit order, free space, sinks refused; budgets, blobs in several keys, feature flags |
-| `rhizoid-source` | 11 | sources and sinks, inverted ranges, shared sources |
+| `rhizoid-source` | 12 | sources and sinks, inverted ranges, shared sources |
 | `streamer`, `tree::objects`, `ntuple::write` | 10 each | the embedded descriptions; split objects; pages and metadata as ROOT writes them |
 | `tree::basket`, `streamer::frame`, `write::merge`, `read`, `io::xrootd`, `core::error`, `class` | 8 or 9 each | baskets; frames; attribute sets merged; selections; demultiplexing; messages; record descriptions as ROOT's |
-| `io::dcap` | 7 | URLs, door lines, plans, ids as libdcap gives them |
+| `io::dcap`, `file`, `columnar` | 7 each | URLs, door lines, plans, ids as libdcap gives them; cycles, limits, `file://` URLs; column types |
 | others | 1 to 6 each | |
 
-The other crates have theirs: `rhizoid-object-store` 32 (signatures against published
+The other crates have theirs: `rhizoid-object-store` 36 (signatures against published
 vectors, client options), `rhizoid-cli` 5, and `examples/measure.rs` 3.
 
 A taste of what they check:

@@ -43,7 +43,7 @@ else
     echo "$corpus_note"
 fi
 step "WASM tests (Node)"
-cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async --test wasm  # no -q: the runner refuses --quiet
+cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async,http --test wasm  # no -q: the runner refuses --quiet
 step "docs"
 RUSTDOCFLAGS="-D warnings" cargo doc -q --workspace --no-deps --all-features
 step "MSRV"

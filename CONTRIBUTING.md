@@ -30,10 +30,10 @@ CI also runs, on every pull request:
 
 Nightly, it adds ROOT 6.26 to 6.38, the coverage against ROOT 6.42, the
 crash harness, fuzzing, the mutants of the lines changed since the last
-night that passed (a week of them at most), benchmarks, every key,
-branch and field of every scikit-hep-testdata file, and every branch of
-the files of `tools/real-files.txt`; a failed night opens an issue
-(`website/docs/testing/continuous-integration.md`).
+nightly run of it that finished (without one, since a day ago),
+benchmarks, every key, branch and field of every scikit-hep-testdata
+file, and every branch of the files of `tools/real-files.txt`; a failed
+night opens an issue (`website/docs/testing/continuous-integration.md`).
 
 ### The cross-checks
 
@@ -66,7 +66,7 @@ Under Node, with the `wasm-bindgen-cli` of the version in `Cargo.lock`:
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
-  cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async --test wasm
+  cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async,http --test wasm
 ```
 
 ### Fuzzing
@@ -89,11 +89,13 @@ target (a line in `replay_target` for each target).
 ### Mutation testing
 
 `cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates
-the lines a pull request changes and, every night, those changed on `main`
-since the last night that passed, in four parallel jobs; every week, those
-changed since the last release, in eight (or by hand on a branch, since a
-commit or tag given). It fails on a mutant no test catches. `.cargo/mutants.toml`
-builds them with every feature. Locally, for one file:
+the lines a pull request changes; every night, those changed on `main`
+since the last nightly run of it that finished (without one, since a day
+ago); every week, those changed since the last release (or by hand on a
+branch, since a commit or tag given). Each run splits its mutants into
+parts of about 80, run as 4 to 20 parallel jobs. It fails on a mutant no
+test catches. `.cargo/mutants.toml` builds them with every feature.
+Locally, for one file:
 
 ```text
 cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs
@@ -163,8 +165,10 @@ yanked, not replaced):
 3. `cargo login`, then `cargo publish --workspace`: cargo publishes the crates
    in the order they need each other.
 4. Add the `CARGO_REGISTRY_TOKEN` secret, put `push: branches: [main]` back in
-   `release-plz.yml`, and replace the `git` dependencies of the READMEs and of
-   `installation.md` by `rhizoid-io = "X.Y"`.
+   `release-plz.yml`, and replace the `git` dependencies and the
+   `cargo install --git` lines of `README.md` and of the website
+   (`installation.md`, `wasm.md`, `command-line.md`) by `rhizoid-io = "X.Y"`
+   and `cargo install rhizoid-cli`.
 
 By contributing you agree that your contribution is licensed under the
 project's MIT license. The [code of conduct](CODE_OF_CONDUCT.md) applies to

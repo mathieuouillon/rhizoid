@@ -34,8 +34,8 @@ Any bytes must give a value or an error, within 10 seconds and 2 GiB.
 | `nested` | choices, from which it *builds* classes that are their own bases or members, collections of collections, lists that refer to each other, long names, RNTuple fields in chains and loops, pages that overlap |
 
 Random bytes rarely make a chain of consistent structures, which is what recursion and
-expansion need: most of the bugs fixed in 1.2.2 were found by reading. This target
-checks that what it builds decodes within its budget. It was checked in turn by
+expansion need, so fuzzing on random bytes misses their bugs. This target builds such
+chains, and checks that what it builds decodes within its budget. It was checked in turn by
 disabling eight limits, one at a time: it noticed each within 90 seconds.
 
 | Target | Input is |

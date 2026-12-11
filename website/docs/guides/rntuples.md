@@ -53,6 +53,7 @@ assert_eq!(nt.len(), 1000);
 | `description` | empty | stored with the RNTuple |
 | `cluster_bytes` | 64 MiB | uncompressed size of a cluster; also the memory used while writing |
 | `page_bytes` | 1 MiB | largest uncompressed page |
+| `compression` | the file's | how the pages are compressed |
 | `float_precision` | none | a `float` field in fewer bits: half precision, truncated or quantized (`FloatPrecision`), as ROOT's `SetHalfPrecision`, `SetTruncated` and `SetQuantized`; a quantized range's bounds are finite floats, the first below the second |
 | `max_key_size` | 1 GiB | most bytes a key holds; larger blobs are in several keys |
 

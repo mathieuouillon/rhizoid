@@ -6,11 +6,13 @@ sidebar_position: 1
 
 ## The library
 
-rhizoid is not on crates.io yet. Depend on a tag of the repository:
+rhizoid is not on crates.io yet. Depend on its `main` branch, which holds the API
+these docs describe; a project that wants a fixed version can pin a commit with
+`rev = "…"` instead:
 
 ```toml title="Cargo.toml"
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.7.0" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", branch = "main" }
 ```
 
 It needs **Rust 1.92** or later, and nothing else: no ROOT, no C or C++
@@ -46,7 +48,7 @@ reqwest's `rustls` feature and given to `HttpPool::with_client`.
 ```toml title="Cargo.toml"
 [dependencies.rhizoid-io]
 git = "https://github.com/mathieuouillon/rhizoid"
-tag = "v1.7.0"
+branch = "main"
 features = ["http", "xrootd", "rayon"]
 ```
 
@@ -58,11 +60,12 @@ would make a file unreadable.
 ```toml title="Cargo.toml"
 [dependencies]
 # Files in S3, GCS and Azure.
-rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v1.7.0", features = ["aws"] }
+rhizoid-object-store = { git = "https://github.com/mathieuouillon/rhizoid", branch = "main", features = ["aws"] }
 ```
 
-Keep every rhizoid crate on the same tag. `rhizoid-object-store` exposes the
-types of `object_store` 0.14, so its own version number follows that crate.
+Keep every rhizoid crate on the same branch or commit. `rhizoid-object-store` exposes the
+types of `object_store` 0.14, so a new `object_store` version that breaks its API
+(0.14 to 0.15 is one) makes a new breaking release of `rhizoid-object-store`.
 Its `aws`, `gcp`, `azure` and `http` features are all Rust, as every rhizoid
 crate is: they turn on `object_store`'s `*-base` features, without the aws-lc-rs
 (C) of its `aws`, `gcp`, `azure` and `http`, and the stores
@@ -73,7 +76,7 @@ Stores you build yourself get the same with `with_rhizoid`; see
 ## The command
 
 ```bash
-cargo install --git https://github.com/mathieuouillon/rhizoid --tag v1.7.0 rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --branch main rhizoid-cli
 rhizoid --help
 ```
 

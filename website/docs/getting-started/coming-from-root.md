@@ -30,7 +30,7 @@ files are unchanged (`TH1D`, `fEntries`).
 | RNTuple | `RNTupleReader::Open` | `f["nt"]` | `f.rntuple("nt")?` |
 | Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…", ReadOptions::new())?` |
 | RNTuples of several files | `RNTupleProcessor::CreateChain` | – | `RNTupleChain::glob("*.root", "nt", ReadOptions::new())?` |
-| A branch's type | `b->GetLeaf("x")->GetTypeName()` | `t["x"].interpretation` | `t.find_branch("x")?.field_type()?` |
+| A branch's type | `b->GetLeaf("x")->GetTypeName()` | `t["x"].interpretation` | `t.find_branch("x")` (an `Option`), then `.field_type()?` |
 | A branch whose name repeats | `t->FindBranch("b.fX")` | `t["b/fX"]` | `t.column::<i32>("b/fX")?` |
 | Describe a tree | `t->Print()` | `t.show()` | `println!("{t}")`, or `rhizoid tree a.root:t` |
 
