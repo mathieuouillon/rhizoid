@@ -39,7 +39,8 @@ fn main() -> Result<()> {
     let path = std::env::args_os().nth(1).unwrap_or_else(|| {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root").into()
     });
-    let file = File::open(path, ReadOptions::new())?;
+    // Any file: objects that nest deep are read on threads of rhizoid's own.
+    let file = File::open(path, ReadOptions::new().deep_threads(true))?;
     for d in file.diagnostics() {
         println!("warning: {}", d.message());
     }

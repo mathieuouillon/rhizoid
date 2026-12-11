@@ -109,8 +109,15 @@ a service that shows errors to the people who send it files shows them these too
   reading, `Compress` when writing), not a crash, unless the program is built with
   `panic = "abort"`.
 
-Deep structures do not overflow the stack. Past 64 KiB of the calling thread's stack,
-decoding goes on on a thread of its own, named `rhizoid-deep`, which the read waits
+Deep structures do not overflow the stack. A read of objects inside objects goes
+256 KiB below where it starts on the calling thread's stack, and one level more:
+past that, it fails with `LimitExceeded`, whose message names
+`ReadOptions::deep_threads`, and starts no thread. A thread of less than 512 KiB
+should set that option. Whether a file fits can depend on the build (frames are
+larger in a debug build), so an application that reads files it does not know
+should set it too. With
+`ReadOptions::deep_threads(true)`, decoding goes on past 64 KiB of the calling
+thread's stack on a thread of its own, named `rhizoid-deep`, which the read waits
 for: a read of a deeply nested object (a geometry, a damaged file) may start one. Your
 [decoders](dynamic-objects.md#classes-with-hand-written-streamers) may run on it, so
 they should keep no state in thread-locals.

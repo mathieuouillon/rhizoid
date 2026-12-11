@@ -75,7 +75,7 @@ fn facts(geometry: &DynObject) -> Facts {
 
 fn open() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_geometry.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path, ReadOptions::new().deep_threads(true)).expect("open")
 }
 
 fn volume(name: &str, shape: &str, nodes: usize) -> (String, String, String, usize) {
@@ -146,12 +146,12 @@ fn a_geometry_is_written_back() {
     let path = std::env::temp_dir().join(format!("rhizoid-geometry-{}.root", std::process::id()));
     let mut renamed = file.get_dyn("geometry").expect("geometry");
     assert!(rename(&mut renamed, "Ball", "Marble"));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("write");
     f.put("geometry", &file.get_dyn("geometry").expect("write"))
         .expect("write");
     f.put("renamed", &renamed).expect("write");
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
     let raw = |f: &File| f.root().read_raw("geometry").expect("raw");
     assert_eq!(raw(&back), raw(&file));
     let read = back.get_dyn("renamed").expect("renamed");
@@ -250,9 +250,11 @@ fn entries_refer_to_their_own_object() {
 
 /// A geometry of the corpus: in its `geometries` folder (as
 /// `tests/cross/fetch_corpus.py` puts them), or in it. With
-/// `RHIZOID_CORPUS_REQUIRED`, one missing is an error.
+/// `RHIZOID_CORPUS_REQUIRED`, one missing is an error. Its volumes and
+/// nodes nest deep: read on threads of rhizoid's own.
 fn geometry(name: &str) -> Option<File> {
-    corpus::file(name, &["geometries"]).map(|p| File::open(p, ReadOptions::new()).expect("open"))
+    let options = ReadOptions::new().deep_threads(true);
+    corpus::file(name, &["geometries"]).map(|p| File::open(p, options).expect("open"))
 }
 
 /// nEXO's geometry (`uproot-issue475.root`, `uproot-issue475b.root`):
@@ -287,10 +289,10 @@ fn nexo_geometries_are_read() {
             file.diagnostics()
         );
         let path = std::env::temp_dir().join(format!("rhizoid-nexo-{}.root", std::process::id()));
-        let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+        let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("write");
         f.put("nEXOGeometry", &geometry).expect("write");
         f.finish().expect("write");
-        let back = File::open(&path, ReadOptions::new()).expect("open");
+        let back = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
         let raw = |f: &File| f.root().read_raw("nEXOGeometry").expect("raw");
         assert_eq!(raw(&back), raw(&file), "{name}");
         std::fs::remove_file(&path).ok();
@@ -324,10 +326,10 @@ fn an_edepsim_geometry_is_read() {
     assert_eq!(facts.first[2].3, 6);
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     let path = std::env::temp_dir().join(format!("rhizoid-edepsim-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("write");
     f.put("EDepSimGeometry", &geometry).expect("write");
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
     let raw = |f: &File| f.root().read_raw("EDepSimGeometry").expect("raw");
     assert!(raw(&back) == raw(&file), "not as ROOT wrote it");
     std::fs::remove_file(&path).ok();
@@ -407,7 +409,7 @@ fn moved_entries_count_from_where_they_were_written() {
 #[test]
 fn pointers_to_the_holder_of_a_member_are_null() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_holders.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path, ReadOptions::new().deep_threads(true)).expect("open");
     let tree = file.tree("holders").expect("tree");
     let branch = tree
         .branches()

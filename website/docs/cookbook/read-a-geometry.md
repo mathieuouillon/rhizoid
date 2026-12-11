@@ -8,7 +8,9 @@ A `TGeoManager` is a web of objects: a volume holds nodes, each node points to
 the volume it places and to the volume it is in, and a volume placed twice is
 pointed to twice. rhizoid reads each object once, the other pointers as
 [references](../guides/dynamic-objects.md#objects-referred-to-more-than-once) to
-it, which an `ObjectIndex` follows.
+it, which an `ObjectIndex` follows. A detector's volumes and nodes nest deeper
+than the caller's thread holds: `ReadOptions::deep_threads(true)` reads them on
+threads of rhizoid's own ([deep recursion](../internals/safety.md#deep-recursion)).
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -28,7 +30,7 @@ fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()>
     Ok(())
 }
 
-let file = File::open("geometry.root", ReadOptions::new())?;
+let file = File::open("geometry.root", ReadOptions::new().deep_threads(true))?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::decode::{MAX_DEPTH, object_weight, weight};
-use super::deeper;
 use super::value::{DynObject, Value};
 use crate::core::error::{Context, Error, Result};
 
@@ -271,11 +270,9 @@ impl DynObject {
     /// added) are equal so, if all else is.
     #[must_use]
     pub fn with_canonical_ids(&self) -> DynObject {
-        let named = named_ids(Item::Object(self));
+        let new = renumbered(&named_ids(Item::Object(self)), Item::Object(self));
         let mut out = self.clone();
-        let mut ids = Renumbered::new(&named);
-        ids.object(&mut out);
-        ids.refs_in_object(&mut out);
+        renumber(&new, ItemMut::Object(&mut out));
         out
     }
 }
@@ -285,11 +282,9 @@ impl Value {
     /// [`DynObject::with_canonical_ids`].
     #[must_use]
     pub fn with_canonical_ids(&self) -> Value {
-        let named = named_ids(Item::Value(self));
+        let new = renumbered(&named_ids(Item::Value(self)), Item::Value(self));
         let mut out = self.clone();
-        let mut ids = Renumbered::new(&named);
-        ids.value(&mut out);
-        ids.refs(&mut out);
+        renumber(&new, ItemMut::Value(&mut out));
         out
     }
 
@@ -357,71 +352,60 @@ fn named_ids(item: Item<'_>) -> HashSet<u32> {
     named
 }
 
-/// Ids given anew, in the order objects come.
-struct Renumbered<'n> {
-    named: &'n HashSet<u32>,
-    new: HashMap<u32, u32>,
-    next: u32,
+/// The new ids of the objects references name, in the order objects
+/// come: an object, then its bases, then its members, each walked whole
+/// before the next. Walked iteratively: objects nest hundreds deep.
+fn renumbered(named: &HashSet<u32>, item: Item<'_>) -> HashMap<u32, u32> {
+    let mut new = HashMap::new();
+    let mut stack = vec![item];
+    while let Some(item) = stack.pop() {
+        match item {
+            Item::Object(o) => {
+                if let Some(id) = o.id().filter(|id| named.contains(id)) {
+                    let next = u32::try_from(new.len()).unwrap_or(u32::MAX);
+                    new.entry(id).or_insert(next);
+                }
+                // Last first, so that they come off the stack in order.
+                stack.extend(o.own_members().iter().rev().map(|(_, v)| Item::Value(v)));
+                stack.extend(o.bases().iter().rev().map(Item::Object));
+            }
+            Item::Value(Value::Object(o)) => stack.push(Item::Object(o)),
+            Item::Value(Value::List(items)) => stack.extend(items.iter().rev().map(Item::Value)),
+            Item::Value(_) => {}
+        }
+    }
+    new
 }
 
-impl<'n> Renumbered<'n> {
-    fn new(named: &'n HashSet<u32>) -> Self {
-        Self {
-            named,
-            new: HashMap::new(),
-            next: 0,
-        }
-    }
+/// A part of a value to change.
+enum ItemMut<'v> {
+    Object(&'v mut DynObject),
+    Value(&'v mut Value),
+}
 
-    /// Gives the objects their new ids, or none.
-    fn object(&mut self, o: &mut DynObject) {
-        let id = o.id().filter(|id| self.named.contains(id)).map(|id| {
-            *self.new.entry(id).or_insert_with(|| {
-                self.next += 1;
-                self.next - 1
-            })
-        });
-        o.set_id(id);
-        deeper(|| {
-            for b in o.bases_mut() {
-                self.object(b);
+/// Gives the objects their new ids, or none, and makes the references
+/// name them. Walked iteratively.
+fn renumber(new: &HashMap<u32, u32>, item: ItemMut<'_>) {
+    let mut stack = vec![item];
+    while let Some(item) = stack.pop() {
+        match item {
+            ItemMut::Object(o) => {
+                let id = o.id().and_then(|id| new.get(&id).copied());
+                o.set_id(id);
+                let (bases, members) = o.parts_mut();
+                stack.extend(bases.iter_mut().map(ItemMut::Object));
+                stack.extend(members.iter_mut().map(|(_, v)| ItemMut::Value(v)));
             }
-            for (_, v) in o.members_mut() {
-                self.value(v);
-            }
-        });
-    }
-
-    fn value(&mut self, v: &mut Value) {
-        match v {
-            Value::Object(o) => self.object(o),
-            Value::List(items) => deeper(|| items.iter_mut().for_each(|i| self.value(i))),
-            _ => {}
-        }
-    }
-
-    /// Makes the references name the new ids.
-    fn refs_in_object(&self, o: &mut DynObject) {
-        deeper(|| {
-            for b in o.bases_mut() {
-                self.refs_in_object(b);
-            }
-            for (_, v) in o.members_mut() {
-                self.refs(v);
-            }
-        });
-    }
-
-    fn refs(&self, v: &mut Value) {
-        match v {
-            Value::Ref(r) => {
-                if let Some(&id) = self.new.get(&r.id) {
+            ItemMut::Value(Value::Ref(r)) => {
+                if let Some(&id) = new.get(&r.id) {
                     r.id = id;
                 }
             }
-            Value::Object(o) => self.refs_in_object(o),
-            Value::List(items) => deeper(|| items.iter_mut().for_each(|i| self.refs(i))),
-            _ => {}
+            ItemMut::Value(Value::Object(o)) => stack.push(ItemMut::Object(o)),
+            ItemMut::Value(Value::List(items)) => {
+                stack.extend(items.iter_mut().map(ItemMut::Value));
+            }
+            ItemMut::Value(_) => {}
         }
     }
 }
@@ -452,6 +436,68 @@ fn refers_in(item: Item<'_>) -> bool {
     false
 }
 
+/// A part of a value to copy.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    /// An object: a base, or one to copy whole.
+    Base(&'a DynObject),
+    /// A member, by name.
+    Member(&'a str, &'a Value),
+    /// An item of a list, or a value to copy whole.
+    Item(&'a Value),
+}
+
+/// A copy being made, part by part.
+enum Copying<'a> {
+    /// Of an object: its bases, then its members; `parts` of them copied.
+    Object {
+        from: &'a DynObject,
+        out: DynObject,
+        parts: usize,
+    },
+    List {
+        from: &'a [Value],
+        out: Vec<Value>,
+    },
+}
+
+impl<'a> Copying<'a> {
+    /// The next part to copy, if there is one.
+    fn next(&self) -> Option<Part<'a>> {
+        match self {
+            Self::Object { from, parts, .. } => {
+                let bases = from.bases();
+                match bases.get(*parts) {
+                    Some(b) => Some(Part::Base(b)),
+                    None => from
+                        .own_members()
+                        .get(parts - bases.len())
+                        .map(|(name, v)| Part::Member(name, v)),
+                }
+            }
+            Self::List { from, out } => from.get(out.len()).map(Part::Item),
+        }
+    }
+
+    /// Takes the copy of the part [`next`](Self::next) gave.
+    fn take(&mut self, copy: Value) {
+        match self {
+            Self::Object { from, out, parts } => {
+                let bases = from.bases().len();
+                if *parts < bases {
+                    if let Value::Object(b) = copy {
+                        out.push_base(*b);
+                    }
+                } else if let Some((name, _)) = from.own_members().get(*parts - bases) {
+                    out.push_member(Arc::clone(name), copy);
+                }
+                *parts += 1;
+            }
+            Self::List { out, .. } => out.push(copy),
+        }
+    }
+}
+
 /// Copies objects in place of references.
 struct Expander<'i, 'v> {
     index: &'i ObjectIndex<'v>,
@@ -477,7 +523,98 @@ impl<'i, 'v> Expander<'i, 'v> {
         }
     }
 
+    /// The copy of `o`.
     fn object(&mut self, o: &DynObject) -> Result<DynObject> {
+        match self.copy(Part::Base(o))? {
+            Value::Object(o) => Ok(*o),
+            _ => Err(Error::invalid_input(
+                "an object copied to another kind of value",
+            )),
+        }
+    }
+
+    /// The copy of `v`.
+    fn value(&mut self, v: &Value) -> Result<Value> {
+        self.copy(Part::Item(v))
+    }
+
+    /// The copy of `first`, walked iteratively: objects nest hundreds
+    /// deep, and so may their copies.
+    fn copy<'a>(&mut self, first: Part<'a>) -> Result<Value>
+    where
+        'v: 'a,
+    {
+        let mut open: Vec<Copying<'a>> = Vec::new();
+        let mut done = self.start(first, &mut open)?;
+        loop {
+            if let Some(copy) = done.take() {
+                match open.last_mut() {
+                    Some(top) => top.take(copy),
+                    None => return Ok(copy),
+                }
+            }
+            done = match open.last().map(Copying::next) {
+                Some(Some(part)) => self.start(part, &mut open)?,
+                Some(None) => open.pop().map(|ended| self.end(ended)),
+                // Every start opens a copy or gives one: not reached.
+                None => return Err(Error::invalid_input("a copy of nothing")),
+            };
+        }
+    }
+
+    /// Starts the copy of `part`: the copy, or `None` once a copy that
+    /// has parts of its own is open.
+    fn start<'a>(&mut self, part: Part<'a>, open: &mut Vec<Copying<'a>>) -> Result<Option<Value>>
+    where
+        'v: 'a,
+    {
+        let v = match part {
+            Part::Base(o) => {
+                open.push(self.open_object(o)?);
+                return Ok(None);
+            }
+            Part::Member(name, v) => {
+                self.spend(size_of::<(String, Value)>() + name.len())?;
+                v
+            }
+            Part::Item(v) => v,
+        };
+        Ok(match v {
+            Value::Ref(r) => {
+                let target: &'a DynObject = self.index.object(v).map_err(|e| {
+                    if e.kind() == crate::ErrorKind::NotFound {
+                        unresolved(r.id, None, r.class())
+                    } else {
+                        e
+                    }
+                })?;
+                if self.cycles_null && self.open.contains(&(ptr::from_ref(target) as usize)) {
+                    return Ok(Some(Value::Null));
+                }
+                open.push(self.open_object(target)?);
+                None
+            }
+            Value::Object(o) => {
+                open.push(self.open_object(o)?);
+                None
+            }
+            Value::List(items) => {
+                open.push(Copying::List {
+                    from: items,
+                    out: Vec::with_capacity(items.len()),
+                });
+                None
+            }
+            other => {
+                self.spend(weight(other).bytes)?;
+                Some(other.clone())
+            }
+        })
+    }
+
+    /// Opens the copy of `o`, unless it is one being copied (a cycle) or
+    /// one too deep.
+    fn open_object<'a>(&mut self, o: &'a DynObject) -> Result<Copying<'a>> {
         let at = ptr::from_ref(o) as usize;
         if !self.open.insert(at) {
             return Err(Error::unsupported(format!(
@@ -494,53 +631,25 @@ impl<'i, 'v> Expander<'i, 'v> {
         }
         self.spend(size_of::<DynObject>() + o.class().len())?;
         self.depth += 1;
-        let out = deeper(|| self.parts(o));
-        self.depth -= 1;
-        self.open.remove(&at);
-        out
-    }
-
-    fn parts(&mut self, o: &DynObject) -> Result<DynObject> {
         let mut out = o.clone_shallow();
         out.set_id(None);
-        for b in o.bases() {
-            out.push_base(self.object(b)?);
-        }
-        for (name, v) in o.own_members() {
-            self.spend(size_of::<(String, Value)>() + name.len())?;
-            out.push_member(name.clone(), self.value(v)?);
-        }
-        Ok(out)
+        Ok(Copying::Object {
+            from: o,
+            out,
+            parts: 0,
+        })
     }
 
-    fn value(&mut self, v: &Value) -> Result<Value> {
-        Ok(match v {
-            Value::Ref(r) => {
-                let target = self.index.object(v).map_err(|e| {
-                    if e.kind() == crate::ErrorKind::NotFound {
-                        unresolved(r.id, None, r.class())
-                    } else {
-                        e
-                    }
-                })?;
-                if self.cycles_null && self.open.contains(&(ptr::from_ref(target) as usize)) {
-                    return Ok(Value::Null);
-                }
-                Value::Object(Box::new(self.object(target)?))
+    /// The copy of a part whose own parts are all copied.
+    fn end(&mut self, ended: Copying<'_>) -> Value {
+        match ended {
+            Copying::Object { from, out, .. } => {
+                self.depth -= 1;
+                self.open.remove(&(ptr::from_ref(from) as usize));
+                Value::Object(Box::new(out))
             }
-            Value::Object(o) => Value::Object(Box::new(self.object(o)?)),
-            Value::List(items) => {
-                let mut out = Vec::with_capacity(items.len());
-                for i in items {
-                    out.push(self.value(i)?);
-                }
-                Value::List(out)
-            }
-            other => {
-                self.spend(weight(other).bytes)?;
-                other.clone()
-            }
-        })
+            Copying::List { out, .. } => Value::List(out),
+        }
     }
 
     fn spend(&mut self, bytes: usize) -> Result<()> {
@@ -582,6 +691,35 @@ mod tests {
         let items = copies.get("refs").and_then(Value::as_list).expect("refs");
         assert_eq!(items.len(), 200);
         assert!(items.iter().all(|i| i.as_object().is_some()));
+    }
+
+    /// More objects side by side than copies may nest deep, each a
+    /// member of one object, and items of a list: each copy ends before
+    /// the next starts, and none is too deep. One more level than
+    /// `MAX_DEPTH`, one inside the other, is.
+    #[test]
+    fn objects_side_by_side_are_not_deep() {
+        let n = usize::try_from(MAX_DEPTH).expect("small") + 10;
+        let mut wide = DynObject::new("Wide");
+        for i in 0..n {
+            wide.set(format!("m{i}"), DynObject::new("Leaf"));
+        }
+        let items = (0..n).map(|_| DynObject::new("Leaf").into()).collect();
+        wide.set("items", Value::List(items));
+        let index = wide.index();
+        let mut x = Expander::new(&index, usize::MAX / 64);
+        let copy = x.object(&wide).expect("side by side");
+        assert_eq!(copy.members().count(), n + 1);
+        assert_eq!(x.depth, 0);
+        let mut deep = DynObject::new("Leaf");
+        for _ in 0..MAX_DEPTH {
+            deep = DynObject::new("Node").with("in", deep);
+        }
+        let index = deep.index();
+        let e = Expander::new(&index, usize::MAX / 64)
+            .object(&deep)
+            .expect_err("too deep");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
     }
 
     /// Copies are charged their objects, their members' names and values,

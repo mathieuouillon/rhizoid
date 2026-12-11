@@ -402,8 +402,10 @@ fn misread_since(file: &File, before: usize) -> bool {
         .any(|d| d.message().contains("byte count"))
 }
 
-/// Opens a file, with patience for XRootD servers.
+/// Opens a file, with patience for XRootD servers. Its objects may nest
+/// deep (geometries): read as deep as they go, on threads of rhizoid's own.
 fn open(url: &str) -> rhizoid_io::Result<File> {
+    let read = ReadOptions::new().deep_threads(true);
     if url.starts_with("root://") {
         let options = XrootdOptions::new()
             .retries(6)
@@ -412,10 +414,10 @@ fn open(url: &str) -> rhizoid_io::Result<File> {
         let source = XrootdSource::new(url, options)?;
         File::from_source(
             ReadCache::new(Coalesce::new(source, CoalesceOptions::new())),
-            ReadOptions::new(),
+            read,
         )
     } else {
-        File::open_url(url, ReadOptions::new())
+        File::open_url(url, read)
     }
 }
 

@@ -1069,7 +1069,7 @@ impl TreeState {
                 continue;
             };
             if let Layout::Split(node, set) = &mut branch.layout {
-                node.fill(column, set)
+                node.fill(column, set, file.deep())
                     .map_err(|e| e.with_context(Context::Column(branch.name.clone())))?;
                 let compression = branch.compression.or(self.options.compression);
                 let how = (

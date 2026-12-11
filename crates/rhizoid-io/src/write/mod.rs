@@ -177,11 +177,23 @@ pub enum IfExists {
 
 /// Options for writing a new file: [`FileWriter::create`] and
 /// [`FileWriter::create_in`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct WriteOptions {
     compression: Compression,
     reproducible: bool,
     title: String,
+    deep: streamer::Deep,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self {
+            compression: Compression::default(),
+            reproducible: false,
+            title: String::new(),
+            deep: streamer::Deep::write(false),
+        }
+    }
 }
 
 impl WriteOptions {
@@ -212,6 +224,37 @@ impl WriteOptions {
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
+        self
+    }
+
+    /// Whether objects that nest deeper than the caller's thread holds (a
+    /// geometry's volumes and nodes, hundreds deep) are written on threads
+    /// of rhizoid's own. The default is `false`.
+    ///
+    /// Off, writing objects inside objects goes 256 KiB below where it
+    /// starts on the stack of the thread that calls it, and one level more:
+    /// past that, it fails with
+    /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded) and a
+    /// message that names this option, and starts no thread. A thread of
+    /// less than 512 KiB should set this option. Whether objects fit can
+    /// depend on the build: frames are larger in a debug build.
+    ///
+    /// On, past 64 KiB of the caller's stack, the write goes on on a thread
+    /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
+    /// another one past 12 MiB of that one: one thread for each 12 MiB of
+    /// depth, each started for one object and ended before the write
+    /// returns. If no thread can be had, the write goes on where it is. On
+    /// `wasm32`, which has no threads, this does nothing.
+    #[must_use]
+    pub fn deep_threads(mut self, yes: bool) -> Self {
+        self.deep = streamer::Deep::write(yes);
+        self
+    }
+
+    /// The same options, writing as `deep` says: an update's, a merge's, a
+    /// compaction's, whose errors name their own option.
+    pub(crate) fn with_deep(mut self, deep: streamer::Deep) -> Self {
+        self.deep = deep;
         self
     }
 }
@@ -449,6 +492,12 @@ fn replace(
 }
 
 impl WritableFile {
+    /// Whether objects nested deep are written on threads of rhizoid's
+    /// own: the `deep_threads` of the write, the update, the merge.
+    pub(crate) fn deep(&self) -> streamer::Deep {
+        self.options.deep
+    }
+
     /// Creates (or truncates) a file.
     pub(crate) fn create(path: &Path, options: WriteOptions) -> Result<Self> {
         let lock = update::LockGuard(create_locked(path)?);
@@ -1609,7 +1658,7 @@ impl WritableFile {
         key_len: u32,
     ) -> Result<Vec<u8>> {
         let mut w = WBuffer::with_origin(key_len);
-        let mut encoder = Encoder::new(streamer::builtin());
+        let mut encoder = Encoder::new(streamer::builtin()).deep(self.options.deep);
         encoder
             .top(&mut w, object)
             .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;

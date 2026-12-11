@@ -94,9 +94,10 @@ its kind through `File` (`NotFound`, `PermissionDenied`, `Unsupported`,
 copying, and reads take `&self`. `rhizoid-io` has no global state: no current directory, no
 registry, no thread pool of its own (with `rayon`, work goes to the pool the call
 runs in), and it reads no environment variable unless called for it
-(`XrootdOptions::from_env`, `DcapOptions::from_env`). Some threads are started
-without being asked for, and their documentation says so: the
-[`rhizoid-deep` thread](safety.md#deep-recursion) of deep recursion, a reader thread
+(`XrootdOptions::from_env`, `DcapOptions::from_env`). The
+[`rhizoid-deep` threads](safety.md#deep-recursion) of deep recursion start only when
+an option asks for them (`ReadOptions::deep_threads`). Some threads are started
+without being asked for, and their documentation says so: a reader thread
 for each XRootD connection (`rhizoid-xrootd`) and one for each async XRootD open,
 and scoped threads for `HttpPool`'s parallel reads. The runtime of two threads that
 `rhizoid-object-store`'s sync API runs on is started by the caller

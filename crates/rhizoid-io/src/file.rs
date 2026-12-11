@@ -133,6 +133,7 @@ pub struct ReadOptions {
     ))]
     coalesce: crate::io::CoalesceOptions,
     other_files: OtherFiles,
+    deep: streamer::Deep,
 }
 
 impl ReadOptions {
@@ -154,6 +155,58 @@ impl ReadOptions {
     pub fn limits(mut self, l: ReadLimits) -> Self {
         self.limits = l;
         self
+    }
+
+    /// Whether objects that nest deeper than the caller's thread holds (a
+    /// geometry's volumes and nodes, hundreds deep) are read on threads of
+    /// rhizoid's own. The default is `false`.
+    ///
+    /// Off, a read of objects inside objects goes 256 KiB below where it
+    /// starts on the stack of the thread that calls it, and one level more:
+    /// past that, it fails with
+    /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded) and a
+    /// message that names this option, and starts no thread. A thread of
+    /// 512 KiB holds that (Rust's threads have 2 MiB); one of less should
+    /// set this option. A tree's branches take 70 KiB of it in a debug
+    /// build, a small geometry 136 KiB (8 KiB and 27 KiB in a release
+    /// build).
+    ///
+    /// Whether a file fits can depend on the build: frames are larger in a
+    /// debug build. An application that reads files it does not know (a
+    /// geometry, a file of any user's) should set this option.
+    ///
+    /// On, past 64 KiB of the caller's stack, the read goes on on a thread
+    /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
+    /// another one past 12 MiB of that one: one thread for each 12 MiB of
+    /// depth, each started for one object and ended before the read returns
+    /// (the read waits for it). If no thread can be had, the read goes on
+    /// where it is. The
+    /// [`decoders`](Self::decoders) registered for the classes of those
+    /// objects run on those threads. The files a tree's baskets and friends
+    /// are in are read with this setting too, and so are the trees and
+    /// objects that [`merge`](crate::merge) and [`compact`](crate::compact)
+    /// read ([`MergeOptions::read`](crate::MergeOptions::read),
+    /// [`CompactOptions::read`](crate::CompactOptions::read)).
+    ///
+    /// On `wasm32`, which has no threads, this does nothing: objects nest
+    /// at most 64 deep there, which its stack holds.
+    #[must_use]
+    pub fn deep_threads(mut self, yes: bool) -> Self {
+        self.deep = streamer::Deep::read(yes);
+        self
+    }
+
+    /// The same options, objects nested deep read as `deep` says: an
+    /// update's, a merge's, a compaction's, whose errors name their own
+    /// option.
+    pub(crate) fn with_deep(mut self, deep: streamer::Deep) -> Self {
+        self.deep = deep;
+        self
+    }
+
+    /// Whether objects nested deep are read on threads of rhizoid's own.
+    pub(crate) fn deep(&self) -> streamer::Deep {
+        self.deep
     }
 
     /// Decodes the objects of the classes `decoders` names with them,
@@ -872,7 +925,7 @@ impl File {
         let rec = fetch(&*self.source, at, u64::from(h.nbytes_info), self.inner.len)?;
         let key = KeyHeader::decode(&mut RBuffer::new(&rec, 0).at(at))?;
         let data = self.read_object(&key, "StreamerInfo")?;
-        streamer::decode_rules(&data, u32::from(key.key_len))
+        streamer::decode_rules(&data, u32::from(key.key_len), self.deep())
             .context(Context::Key("StreamerInfo".to_owned()))
     }
 
@@ -901,6 +954,12 @@ impl File {
     /// The decoders the reader registered.
     pub(crate) fn decoders(&self) -> Arc<streamer::Decoders> {
         Arc::clone(&self.inner.options.decoders)
+    }
+
+    /// Whether objects nested deep are read on threads of rhizoid's own
+    /// ([`ReadOptions::deep_threads`]).
+    pub(crate) fn deep(&self) -> streamer::Deep {
+        self.inner.options.deep
     }
 
     pub(crate) fn on_mismatch(&self) -> OnMismatch {
@@ -1460,6 +1519,7 @@ impl Directory {
         let set = file.streamer_set()?;
         let registered = file.decoders();
         let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
+            .deep(file.deep())
             .decoders(&registered)
             .using_decoders(decoders)
             .within(file.read_budget())

@@ -55,8 +55,8 @@ use crate::core::names::instead;
 use crate::file::File;
 use crate::read::EntrySelection;
 use crate::streamer::{
-    self, Decoder, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar, Scalars,
-    StreamerInfo, StreamerSet, Value, deeper,
+    self, Decoder, Deep, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar,
+    Scalars, StreamerInfo, StreamerSet, Value, deeper,
 };
 
 /// A `TTree`: its branches, basket tables and clusters.
@@ -377,8 +377,8 @@ pub(crate) const PRINTED_DEPTH: usize = 64;
 /// How deep branches nest: far deeper than the members of any class ROOT
 /// splits, and shallow enough that the walks over a tree's branches
 /// (resolving, naming, dropping them) fit in a small thread's stack.
-/// Building them takes more (8 KiB a level in a debug build): past a small
-/// stack, it goes on on a thread of its own.
+/// Building them takes more (8 KiB a level in a debug build): as deep as
+/// objects are read (`ReadOptions::deep_threads`).
 pub(crate) const MAX_BRANCH_DEPTH: usize = 64;
 
 /// The tree's branches and the types to ask for to read them.
@@ -737,11 +737,13 @@ impl Branch {
     /// another branch's `fBranchCount2` points to); a damaged one may refer
     /// to a branch that contains it, or to one already listed, which would
     /// recurse forever, or build a branch many times over. Each branch is
-    /// built once, and no deeper than [`MAX_BRANCH_DEPTH`]; past a small
-    /// stack, on a thread of its own ([`deeper`]).
+    /// built once, and no deeper than [`MAX_BRANCH_DEPTH`]; past the room
+    /// of the caller's thread, on a thread of its own if `deep` says so,
+    /// else not at all ([`deeper`]).
     fn from_dyn<'o>(
         obj: &'o DynObject,
         index: &ObjectIndex<'o>,
+        deep: Deep,
         seen: &mut HashSet<u32>,
         depth: usize,
         parent: &str,
@@ -775,7 +777,11 @@ impl Branch {
                 .map(|l| Leaf::from_dyn(l, index))
                 .collect::<Result<Vec<_>>>()?;
             let branches = stored::resolved(obj, "fBranches", index)
-                .map(|b| deeper(|| Branch::from_dyn(b, index, seen, depth + 1, &path)))
+                .map(|b| {
+                    deeper(deep, || {
+                        Branch::from_dyn(b, index, deep, seen, depth + 1, &path)
+                    })
+                })
                 .collect::<Result<Vec<_>>>()?;
             // A branch made after its tree was filled starts at its first
             // entry, and ends where the tree does.
@@ -1368,7 +1374,7 @@ impl Tree {
         let index = obj.index();
         let mut seen = HashSet::new();
         let mut branches = stored::resolved(tree, "fBranches", &index)
-            .map(|b| Branch::from_dyn(b, &index, &mut seen, 0, ""))
+            .map(|b| Branch::from_dyn(b, &index, file.deep(), &mut seen, 0, ""))
             .collect::<Result<Vec<_>>>()
             .context(Context::Key(path.clone()))?;
         let set = file.streamer_set()?;
@@ -1382,7 +1388,7 @@ impl Tree {
         let mut said = Vec::new();
         name_branches(&mut branches, &mut said);
         file.add_diagnostics(said);
-        let refs = ref_table::RefTable::of(tree, &index, &branches);
+        let refs = ref_table::RefTable::of(tree, &index, file.deep(), &branches);
         let clusters = clusters(tree, entries, &branches)?;
         let named = |o: &DynObject| o.base("TNamed").unwrap_or(o).clone();
         let aliases = stored::resolved(tree, "fAliases", &index)
@@ -1850,6 +1856,7 @@ impl Tree {
                 },
                 decoders: self.file.decoders(),
                 on_mismatch: self.file.on_mismatch(),
+                deep: self.file.deep(),
                 diagnostics: Vec::new(),
                 counts: VecDeque::new(),
                 outside: HashMap::new(),
@@ -2310,6 +2317,8 @@ struct DecodeCx {
     /// The decoders the reader registered.
     decoders: Arc<streamer::Decoders>,
     on_mismatch: OnMismatch,
+    /// Whether objects nested deep are read on threads of rhizoid's own.
+    deep: Deep,
     diagnostics: Vec<Diagnostic>,
     /// Per-element counts for `Codec::NestedVar`, one entry at a time.
     counts: VecDeque<Vec<usize>>,
@@ -3055,6 +3064,7 @@ fn decode_entry(
     let origin = basket.entry_origin(e)?;
     let mut reader = RBuffer::new(bytes, origin);
     let mut decoder = Decoder::new(&cx.set, streamer::builtin(), cx.on_mismatch)
+        .deep(cx.deep)
         .decoders(&cx.decoders)
         .within(cx.left)
         .sharing_names(&mut cx.names);
@@ -4310,6 +4320,7 @@ mod tests {
             set: Arc::default(),
             decoders: Arc::default(),
             on_mismatch: OnMismatch::Fail,
+            deep: Deep::read(false),
             diagnostics: Vec::new(),
             counts: VecDeque::new(),
             outside: HashMap::new(),
@@ -4821,7 +4832,14 @@ mod tests {
     }
 
     fn build(obj: &DynObject) -> Result<Branch> {
-        Branch::from_dyn(obj, &obj.index(), &mut HashSet::new(), 0, "")
+        Branch::from_dyn(
+            obj,
+            &obj.index(),
+            Deep::read(true),
+            &mut HashSet::new(),
+            0,
+            "",
+        )
     }
 
     /// Branches as deep as the limit are built (past a small stack, on a

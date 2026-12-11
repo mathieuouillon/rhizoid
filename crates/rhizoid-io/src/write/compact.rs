@@ -16,7 +16,7 @@ use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result};
 use crate::core::key::KeyHeader;
 use crate::file::{Directory, File, ReadOptions};
 use crate::ntuple::format;
-use crate::streamer::{self, Decoder, DynObject, Scalar, Scalars, Value};
+use crate::streamer::{self, Decoder, Deep, DynObject, Scalar, Scalars, Value};
 use crate::tree::basket::Basket;
 use crate::tree::stored::{
     StoredBasket, basket_tables, check_not_more, int, ints, items, stored_baskets, text, whole,
@@ -43,9 +43,11 @@ impl CompactOptions {
         Self::default()
     }
 
-    /// How the file is read: its limits, and the places that the files its
+    /// How the file is read: its limits, the places that the files its
     /// trees' branches keep baskets in may be read from
-    /// ([`ReadOptions::other_files`]); the default ones by default. Those
+    /// ([`ReadOptions::other_files`]), and whether objects nested deep are
+    /// read, walked and written on threads of rhizoid's own
+    /// ([`ReadOptions::deep_threads`]); the default ones by default. Those
     /// baskets are copied into the new file.
     #[must_use]
     pub fn read(mut self, options: ReadOptions) -> Self {
@@ -122,7 +124,8 @@ pub fn compact(
             "a file is compacted into another file, not into itself",
         ));
     }
-    let file = File::open(from, options.read)?;
+    let deep = Deep::compact(options.read.deep().threads());
+    let file = File::open(from, options.read.with_deep(deep))?;
     let in_file = |e: Error| e.with_context(Context::file(from));
     super::replace(to, |create| copy(&file, create).map_err(in_file))
 }
@@ -136,7 +139,8 @@ pub(crate) fn copy(
     let header = file.header();
     let options = WriteOptions::new()
         .title(file.title())
-        .compression(Compression::try_from(header.compression_setting()).unwrap_or_default());
+        .compression(Compression::try_from(header.compression_setting()).unwrap_or_default())
+        .with_deep(file.deep());
     let mut mover = Mover::new(file)?;
     let mut out = create(options)?;
     // Every class description of the file goes with its records: which of
@@ -352,14 +356,15 @@ impl Mover {
         };
         let mut object = self.file.read_object(key, &key.name)?;
         let set = self.file.streamer_set()?;
-        let mut decoder =
-            Decoder::new(&set, streamer::builtin(), self.file.on_mismatch()).watching(BASKET_SEEKS);
+        let mut decoder = Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
+            .deep(self.file.deep())
+            .watching(BASKET_SEEKS);
         let mut read = decoder.object(
             &mut RBuffer::new(&object, u32::from(key.key_len)),
             &key.class_name,
         )?;
         let compression = self.compression_of(key, out)?;
-        if names_another_file(&mut read)? {
+        if names_another_file(&mut read, self.file.deep())? {
             let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
             let entries = tree_entries(&tree)?;
             self.tree_baskets(out, at, &mut tree, entries)?;
@@ -508,7 +513,8 @@ impl Mover {
         let all = u64::try_from(entries)
             .map_err(|_| Error::malformed(format!("a tree of {entries} entries")))?;
         let mut plans = Vec::new();
-        each_branch(tree, &mut |branch| {
+        let deep = self.file.deep();
+        each_branch(tree, deep, &mut |branch| {
             plans.push(Plan::of(branch, entries, all)?);
             Ok(())
         })?;
@@ -585,7 +591,7 @@ impl Mover {
             lists.push(list);
         }
         let mut lists = lists.into_iter();
-        each_branch(tree, &mut |branch| {
+        each_branch(tree, deep, &mut |branch| {
             let list = lists
                 .next()
                 .ok_or_else(|| Error::malformed("a branch that was not read"))?;
@@ -1111,9 +1117,9 @@ fn write_kept(
 
 /// Whether a branch of a tree, read whole, keeps its baskets in another
 /// file.
-fn names_another_file(tree: &mut DynObject) -> Result<bool> {
+fn names_another_file(tree: &mut DynObject, deep: Deep) -> Result<bool> {
     let mut found = false;
-    each_branch(tree, &mut |branch| {
+    each_branch(tree, deep, &mut |branch| {
         found |= !text(branch, "fFileName").is_empty();
         Ok(())
     })?;
@@ -1200,7 +1206,7 @@ mod tests {
                 continue;
             };
             let mut found = None;
-            each_branch(&mut tree, &mut |branch| {
+            each_branch(&mut tree, Deep::read(true), &mut |branch| {
                 for item in items(branch, "fBaskets") {
                     if let (None, Value::Opaque { bytes, .. }) = (&found, item) {
                         let basket = crate::tree::basket::decode_embedded(bytes)?;

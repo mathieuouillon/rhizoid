@@ -33,7 +33,7 @@ file's size does not justify.
 | What | Limit | Where |
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
-| Nested objects and collections | 256 deep (64 on `wasm32`); past 64 KiB of a thread's stack, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, `expanded`, merging trees |
+| Nested objects and collections | 256 deep (64 on `wasm32`); past 256 KiB of the caller's stack, `LimitExceeded`; with `deep_threads`, past 64 KiB of it, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, merging trees |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
@@ -45,7 +45,7 @@ file's size does not justify.
 | RNTuple fields | 256 deep | schema |
 | RNTuple types (nested templates) | 64 deep | schema |
 | Bases of a class, when assembling split objects | 64 deep, 4096 parts | split reader |
-| Branches of a tree | 64 deep (deeper is `LimitExceeded`), each built once (a list that refers to a branch already built, or to one that contains it, is `Malformed`); built, past 64 KiB of a thread's stack, on a thread of its own | tree reader |
+| Branches of a tree | 64 deep (deeper is `LimitExceeded`), each built once (a list that refers to a branch already built, or to one that contains it, is `Malformed`); built as objects are (above) | tree reader |
 | Objects of a split collection | as many as its members have values | split reader |
 | Records of an RNTuple without members | counted as values | RNTuple reader |
 | Room reserved for a column | 16 × the stored bytes (it grows if needed) | tree reader |
@@ -75,23 +75,59 @@ any object is made.
 
 ## Deep recursion
 
-Objects nest deeper than a small thread's stack holds. Past 64 KiB of the
-stack of the thread a recursion starts on, it goes on on a scoped thread of
-16 MiB, named `rhizoid-deep`, and on another past 12 MiB of that one. If no
-thread can be started (the process is out of threads or memory), it goes
-on where it is, and a stack too small for it overflows. A reader's own
-`Decoders` may run on such a thread, so they should keep no state in
-thread-locals.
+Objects nest deeper than a small thread's stack holds. The decoder, the
+encoder, the walks that build a tree's branches and those that merge and
+compact trees recurse, and no thread is started unless the caller asks for
+it, with the `deep_threads` option of the operation:
+`ReadOptions::deep_threads` for reads (and for `merge` and `compact`,
+through the `ReadOptions` they are given), `WriteOptions::deep_threads`
+for writes, and `UpdateOptions::deep_threads` for the reads and writes of
+an update. The error names the option of the operation the caller called:
+`MergeOptions::read(ReadOptions::new().deep_threads(true))` for a merge,
+`UpdateOptions::deep_threads(true)` for an update.
+
+- **Off** (the default), a recursion goes 256 KiB below where it starts on
+  the stack of the caller's thread, and one level more. Past that, it stops
+  with `LimitExceeded`: "objects nest deeper than rhizoid reads on the
+  caller's thread (256 KiB of its stack): set
+  `ReadOptions::deep_threads(true)` to read them on threads of 16 MiB of
+  rhizoid's own", with the class and the key it was in. A thread
+  of 512 KiB holds that, with its caller: Rust's threads have 2 MiB, a main
+  thread 1 MiB on Windows and 8 MiB elsewhere. A thread of less should ask
+  for threads. A tree's branches and leaves take 70 KiB of it in a debug
+  build, and a small geometry 136 KiB (8 KiB and 27 KiB in a release
+  build); 64 KiB, where threads start when asked for, would refuse plain
+  trees in a debug build. Whether a file fits can depend on the build, so
+  an application that reads files it does not know (geometries, a user's
+  files) should set the option.
+- **On**, past 64 KiB of the caller's stack, a recursion goes on on a
+  scoped thread of 16 MiB, named `rhizoid-deep`, and on another past
+  12 MiB of that one: one thread for each 12 MiB of depth, each ended
+  before the operation returns. If no thread can be started (the process
+  is out of threads or memory), it goes on where it is, and a stack too
+  small for it overflows. A reader's own `Decoders` may run on such a
+  thread, so they should keep no state in thread-locals.
+
+On `wasm32`, which has no threads, objects nest at most 64 deep, which its
+stack holds, and the option does nothing. `expanded` and
+`ObjectIndex::expand` walk values iteratively, and need neither, and so does
+the renumbering of `with_canonical_ids`; the copy it starts from is a
+`clone`, which recurses.
 
 What a recursion has taken is measured by the address of a local. Under
 AddressSanitizer with `detect_stack_use_after_return` (its default on
 Linux), locals live on a "fake stack" on the heap, whose addresses do not
 measure the depth. A real stack never shows a step more than 64 KiB above
 the one around it, nor two steps of one step more than 64 KiB apart: once
-a thread shows either, it counts steps instead, as if each took 2 KiB,
-and goes on on a thread of its own after 32 steps, and after 6144 on that
-one. A step far below the one around it is measured, as a frame may be
-large.
+a thread shows either, it counts steps instead. With threads, each is taken
+as 2 KiB: it goes on on a thread of its own after 32 steps, and after 6144
+on that one. Without threads, each is taken as 8 KiB, about what a step of
+the decoder takes in a debug build (9 KiB), so that the count stops where
+the stack would: after 32 steps. A step far below the one around it is
+measured, as a frame may be large; but without threads, a step more than
+256 KiB below it is taken as proof too, as the fake stack keeps frames of
+each size in a region of its own, a region away from the others, and no
+frame of rhizoid's is that large.
 
 ## Cycles
 

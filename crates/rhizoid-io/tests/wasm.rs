@@ -50,11 +50,14 @@ fn lists_deep(list: &rhizoid_io::DynObject) -> usize {
 }
 
 /// Objects nest 64 deep at most on wasm32 (256 natively): lists 63 deep
-/// read, 65 deep are refused there.
+/// read, 65 deep are refused there. Natively, they nest deeper than the
+/// caller's thread holds in a debug build, and are read on threads of
+/// rhizoid's own; on wasm32, which has no threads, the option does nothing.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn lists_nest_as_deep_as_the_target_reads() {
-    let file = File::from_source(DEEP_LISTS.to_vec(), ReadOptions::new()).expect("open");
+    let options = ReadOptions::new().deep_threads(true);
+    let file = File::from_source(DEEP_LISTS.to_vec(), options).expect("open");
     let list = file.get_dyn("deep63").expect("63 deep");
     assert_eq!(lists_deep(&list), 63);
     let deeper = file.get_dyn("deep65");
@@ -133,7 +136,8 @@ fn native_digests_match_the_record() {
     use std::fmt::Write as _;
     let mut record = String::new();
     for (name, bytes) in FIXTURES {
-        let file = File::from_source(bytes.to_vec(), ReadOptions::new()).expect("open");
+        let file =
+            File::from_source(bytes.to_vec(), ReadOptions::new().deep_threads(true)).expect("open");
         let d = digest(&fingerprint(&file));
         writeln!(record, "{name} {d}").expect("write");
         if std::env::var_os("RHIZOID_BLESS").is_none() {

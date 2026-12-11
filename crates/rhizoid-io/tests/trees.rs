@@ -348,7 +348,7 @@ fn uproot_cross_check_trees() {
 mod small_stack;
 
 mod corrupted {
-    use super::small_stack::on_small_stack;
+    use super::small_stack::{self, on_small_stack};
     use super::*;
     use proptest::prelude::*;
 
@@ -371,7 +371,7 @@ mod corrupted {
     fn read_all(flips: &[(usize, u8)]) -> Result<Reads, rhizoid_io::Error> {
         let bytes = corrupted(flips);
         on_small_stack(format!("corrupted tree, flips {flips:x?}"), move || {
-            let tree = File::from_source(bytes, ReadOptions::new())?.tree("events")?;
+            let tree = File::from_source(bytes, small_stack::options())?.tree("events")?;
             let names: Vec<String> = tree
                 .branches()
                 .iter()

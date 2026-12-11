@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ObjectIndex;
 use crate::columnar::{Column, Interpretation, Scalar, Scalars};
 use crate::core::error::{Context, Error, Result};
-use crate::streamer::{DynObject, Value};
+use crate::streamer::{Deep, DynObject, Value};
 
 use super::{Branch, Codec, Tree, stored};
 
@@ -78,6 +78,7 @@ impl RefTable {
     pub(super) fn of(
         tree: &DynObject,
         index: &ObjectIndex<'_>,
+        deep: Deep,
         branches: &[Branch],
     ) -> Option<Result<Self>> {
         let bref = tree.get("fBranchRef").filter(|v| !v.is_null())?;
@@ -90,11 +91,19 @@ impl RefTable {
             .with_context(Context::Column("TRefTable".to_owned()))));
         };
         let name = bref.str("fName").unwrap_or("TRefTable").to_owned();
-        Some(Self::build(bref, index, branches).map_err(|e| e.with_context(Context::Column(name))))
+        Some(
+            Self::build(bref, index, deep, branches)
+                .map_err(|e| e.with_context(Context::Column(name))),
+        )
     }
 
-    fn build(bref: &DynObject, index: &ObjectIndex<'_>, branches: &[Branch]) -> Result<Self> {
-        let mut branch = Branch::from_dyn(bref, index, &mut HashSet::new(), 0, "")?;
+    fn build(
+        bref: &DynObject,
+        index: &ObjectIndex<'_>,
+        deep: Deep,
+        branches: &[Branch],
+    ) -> Result<Self> {
+        let mut branch = Branch::from_dyn(bref, index, deep, &mut HashSet::new(), 0, "")?;
         branch.path.clone_from(&branch.name);
         branch.interpretation = Ok(Interpretation::Jagged {
             scalar: Scalar::I32,
