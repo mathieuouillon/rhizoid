@@ -548,8 +548,9 @@ fn objects_nested_deep_are_read_on_threads_only_when_asked() {
 
 /// Each string of a list where the read goes on on threads of rhizoid's
 /// own starts one, wherever that is (frames are larger in a debug build):
-/// lists 200 deep of 100 strings each read under the default limit, and
-/// stop with an error that names it under a limit of 50.
+/// lists 250 deep of 100 strings each, deeper than 64 KiB in either build,
+/// read under the default limit, and stop with an error that names it
+/// under a limit of 50.
 #[test]
 fn objects_nested_deep_start_at_most_the_threads_of_the_limit() {
     use rhizoid_io::ReadLimits;
@@ -557,7 +558,7 @@ fn objects_nested_deep_start_at_most_the_threads_of_the_limit() {
     let dir = TempDir::new("deep-thread-limit");
     let path = dir.path("wide.root");
     let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("create");
-    f.put("wide", &wide_deep_lists(200, 100))
+    f.put("wide", &wide_deep_lists(250, 100))
         .expect("written on threads of its own");
     f.finish().expect("finish");
     let read = |limits: ReadLimits| {
@@ -570,8 +571,8 @@ fn objects_nested_deep_start_at_most_the_threads_of_the_limit() {
     let message = e.to_string();
     assert!(
         message.contains(
-            "an object would take more than 50 threads of rhizoid's own to read, one for each \
-             value of a collection nested as deep as they start: set \
+            "reading this object would start more than 50 `rhizoid-deep` threads, one for \
+             each value of a collection nested past where they start: set \
              `ReadLimits::max_deep_threads` higher to read it"
         ) && message.contains("in key `wide`"),
         "{message}"

@@ -72,8 +72,8 @@ impl MergeOptions {
     /// read, walked and written on threads of rhizoid's own
     /// ([`ReadOptions::deep_threads`]), as many as their
     /// [`ReadLimits::max_deep_threads`](crate::ReadLimits::max_deep_threads)
-    /// allows for reading one object and any number for writing it; the
-    /// default ones by default. Those
+    /// allows for reading one object, and any number for walking and
+    /// writing what was read; the default ones by default. Those
     /// baskets are copied into the merged file.
     #[must_use]
     pub fn read(mut self, options: ReadOptions) -> Self {

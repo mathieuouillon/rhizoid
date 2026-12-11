@@ -41,7 +41,8 @@ impl Choices<'_> {
 /// Objects of generated classes: their own bases and members, collections
 /// of collections, long names; lists that refer to each other.
 pub fn nested_objects(data: &[u8]) {
-    crate::streamer::fuzz_nested(data);
+    // Errors are fine: the target looks for panics, aborts and hangs.
+    let _ = crate::streamer::fuzz_nested(data);
 }
 
 /// An `RNTuple` of generated fields, columns and pages, read in full.
@@ -180,6 +181,56 @@ mod tests {
         super::nested_objects(empty_maps);
         let took = start.elapsed();
         assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
+    /// What the fuzzer found slow (6.3 s under `AddressSanitizer`, past
+    /// 10 s on a slower runner): 14 bytes that make a collection of 60 000
+    /// values nested where threads start, under `AddressSanitizer`, whose
+    /// steps are counted; each value starts one. With threads on, the read
+    /// stops at the limit of an untrusted file's object.
+    #[test]
+    fn a_thread_for_each_value_stops_at_the_limit() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/fuzz/nested-a-thread-per-value-of-a-deep-collection.bin"
+        );
+        let data = std::fs::read(path).expect("read");
+        let Some((0..128, rest)) = data.split_first() else {
+            unreachable!("an input of `nested_objects`")
+        };
+        let start = std::time::Instant::now();
+        let read = crate::streamer::counting_steps(|| crate::streamer::fuzz_nested(rest));
+        let took = start.elapsed();
+        let e = read.expect_err("past the limit");
+        assert_eq!(e.kind(), crate::ErrorKind::LimitExceeded, "{e}");
+        assert!(
+            e.to_string()
+                .contains("would start more than 4096 `rhizoid-deep` threads"),
+            "{e}"
+        );
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
+    /// The input that timed out on the nightly's runner, its last byte now
+    /// asking for no threads: under `AddressSanitizer`, its steps counted,
+    /// the read stops where the caller's thread would, and starts none.
+    #[test]
+    fn a_deep_collection_without_threads_stops_on_the_callers_thread() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/fuzz/nested-a-deep-collection-without-threads.bin"
+        );
+        let data = std::fs::read(path).expect("read");
+        let Some((0..128, rest)) = data.split_first() else {
+            unreachable!("an input of `nested_objects`")
+        };
+        let read = crate::streamer::counting_steps(|| crate::streamer::fuzz_nested(rest));
+        let e = read.expect_err("too deep");
+        assert_eq!(e.kind(), crate::ErrorKind::LimitExceeded, "{e}");
+        assert!(
+            e.to_string().contains("`ReadOptions::deep_threads(true)`"),
+            "{e}"
+        );
     }
 
     /// The Zstandard encoder's target, on every run: bytes of little and of

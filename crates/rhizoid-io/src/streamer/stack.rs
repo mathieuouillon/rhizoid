@@ -17,9 +17,10 @@
 //! runner, 2026-12-11; about 20 µs a thread natively). So a recursion of a
 //! read, one object, may start at most
 //! [`ReadLimits::max_deep_threads`](crate::ReadLimits::max_deep_threads)
-//! threads, those that its threads start included, and past that stops
-//! with an error that names the limit. A write has no limit: what it writes
-//! is the caller's.
+//! threads, including those its threads start, and past that stops with
+//! an error that names the limit. Only threads started count: with none to
+//! be had, a step goes on where it is. Writes, and walks of what was read,
+//! have no limit: what they handle is in memory already.
 //!
 //! What a recursion has taken is measured by the address of a local. Under
 //! `AddressSanitizer` with `detect_stack_use_after_return` (the default on
@@ -47,7 +48,7 @@ use crate::core::error::Result;
 /// Whether a recursion that has taken the room of the caller's thread
 /// goes on on threads of rhizoid's own: the `deep_threads` option of the
 /// operation it is part of, and which option that is, for the error that
-/// stops it when it is off; and how many threads it may start.
+/// stops it when it is off; and, for a read, how many threads it may start.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
     target_arch = "wasm32",
@@ -62,11 +63,12 @@ pub(crate) struct Deep {
     option: &'static str,
     /// What the operation does to objects: "read", "write", "handle".
     verb: &'static str,
-    /// The most threads one recursion may start: no bound but `u32::MAX`
-    /// until [`at_most`](Self::at_most) sets the limit of a read.
-    most: u32,
-    /// What to do past `most`, for the error that says so.
-    raise: &'static str,
+    /// For an operation that reads, how to raise the limit, for the error
+    /// past it: `None` for one that only writes, which has no limit.
+    raise: Option<&'static str>,
+    /// The most threads one recursion may start, and how to raise it: set
+    /// by [`at_most`](Self::at_most) for a read; `None`, no limit.
+    limit: Option<(u32, &'static str)>,
 }
 
 impl Deep {
@@ -75,13 +77,13 @@ impl Deep {
         Self::of(
             threads,
             ("ReadOptions::deep_threads(true)", "read"),
-            "set `ReadLimits::max_deep_threads` higher to read it",
+            Some("set `ReadLimits::max_deep_threads` higher to read it"),
         )
     }
 
     /// Of a new file: [`WriteOptions::deep_threads`](crate::WriteOptions::deep_threads).
     pub(crate) const fn write(threads: bool) -> Self {
-        Self::of(threads, ("WriteOptions::deep_threads(true)", "write"), "")
+        Self::of(threads, ("WriteOptions::deep_threads(true)", "write"), None)
     }
 
     /// Of the reads of an update:
@@ -90,17 +92,24 @@ impl Deep {
         Self::of(
             threads,
             ("UpdateOptions::deep_threads(true)", "read"),
-            "an update reads with the default `ReadLimits`: to go past it, read the file with \
-             `File::open` and a higher `ReadLimits::max_deep_threads`, and write it anew",
+            Some(
+                "an update reads with the default `ReadLimits`, which it cannot change: to go \
+                 past it, read the file with `File::open` and a higher \
+                 `ReadLimits::max_deep_threads`, and write a new file from what it reads",
+            ),
         )
     }
 
     /// Of the writes of an update.
     pub(crate) const fn update_write(threads: bool) -> Self {
-        Self::of(threads, ("UpdateOptions::deep_threads(true)", "write"), "")
+        Self::of(
+            threads,
+            ("UpdateOptions::deep_threads(true)", "write"),
+            None,
+        )
     }
 
-    /// Of a merge, its reads and writes:
+    /// Of a merge, its reads, walks and writes:
     /// [`MergeOptions::read`](crate::MergeOptions::read).
     pub(crate) const fn merge(threads: bool) -> Self {
         Self::of(
@@ -109,11 +118,14 @@ impl Deep {
                 "MergeOptions::read(ReadOptions::new().deep_threads(true))",
                 "handle",
             ),
-            "set `ReadLimits::max_deep_threads` of `MergeOptions::read` higher to read it",
+            Some(
+                "set `ReadLimits::max_deep_threads` higher in the `ReadOptions` given to \
+                 `MergeOptions::read`",
+            ),
         )
     }
 
-    /// Of a compaction, its reads and writes:
+    /// Of a compaction, its reads, walks and writes:
     /// [`CompactOptions::read`](crate::CompactOptions::read).
     pub(crate) const fn compact(threads: bool) -> Self {
         Self::of(
@@ -122,29 +134,46 @@ impl Deep {
                 "CompactOptions::read(ReadOptions::new().deep_threads(true))",
                 "handle",
             ),
-            "set `ReadLimits::max_deep_threads` of `CompactOptions::read` higher to read it",
+            Some(
+                "set `ReadLimits::max_deep_threads` higher in the `ReadOptions` given to \
+                 `CompactOptions::read`",
+            ),
         )
     }
 
     const fn of(
         threads: bool,
         (option, verb): (&'static str, &'static str),
-        raise: &'static str,
+        raise: Option<&'static str>,
     ) -> Self {
         Self {
             threads,
             option,
             verb,
-            most: u32::MAX,
             raise,
+            limit: None,
         }
     }
 
-    /// The same, a recursion starting at most `most` threads: the limit of
-    /// the read ([`ReadLimits::max_deep_threads`](crate::ReadLimits::max_deep_threads)).
-    /// Writes have none: what they write is the caller's.
+    /// The same, a recursion of a read starting at most `most` threads:
+    /// the limit of the read
+    /// ([`ReadLimits::max_deep_threads`](crate::ReadLimits::max_deep_threads)).
+    /// An operation that only writes has none, whatever `most` is.
     pub(crate) const fn at_most(self, most: u32) -> Self {
-        Self { most, ..self }
+        let limit = match self.raise {
+            Some(raise) => Some((most, raise)),
+            None => None,
+        };
+        Self { limit, ..self }
+    }
+
+    /// The same, with no limit on the threads: for writing what was read,
+    /// and walking it, which reads nothing more from the file.
+    pub(crate) const fn unlimited(self) -> Self {
+        Self {
+            limit: None,
+            ..self
+        }
     }
 
     /// Whether the option is on.
@@ -165,16 +194,17 @@ impl Deep {
         ))
     }
 
-    /// The error of a recursion that would start more threads than `most`.
+    /// Whether a recursion that has started `hops` threads may start one
+    /// more, else the error that says how to raise the limit.
     #[cfg(not(target_arch = "wasm32"))]
-    fn too_many_threads(self) -> Error {
-        let Self {
-            verb, most, raise, ..
-        } = self;
-        Error::limit_exceeded(format!(
-            "an object would take more than {most} threads of rhizoid's own to {verb}, \
-             one for each value of a collection nested as deep as they start: {raise}"
-        ))
+    fn may_start(self, hops: u32) -> Result<()> {
+        match self.limit {
+            Some((most, raise)) if hops >= most => Err(Error::limit_exceeded(format!(
+                "reading this object would start more than {most} `rhizoid-deep` threads, \
+                 one for each value of a collection nested past where they start: {raise}"
+            ))),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -404,19 +434,12 @@ mod native {
                 STACK.set(kept);
                 Err(deep.too_deep())
             }
-            // Each value of a collection where a recursion goes on on a
-            // thread of its own starts one: as many as the file has values,
-            // unless they are counted.
-            Err(kept) if kept.hops >= deep.most => {
-                STACK.set(kept);
-                Err(deep.too_many_threads())
-            }
             Err(kept) => {
-                let kept = State {
-                    hops: kept.hops.saturating_add(1),
-                    ..kept
-                };
                 STACK.set(kept);
+                // Each value of a collection where a recursion goes on on
+                // a thread of its own starts one: as many as the file has
+                // values, unless they are counted.
+                deep.may_start(kept.hops)?;
                 let (out, counted, hops) = hop(kept.counted, kept.hops, f);
                 // What the other thread found of the addresses holds here:
                 // the same sanitizer runs on both. And the threads it
@@ -432,9 +455,9 @@ mod native {
     }
 
     /// Runs `f` on a thread of a stack of its own, which counts steps if
-    /// this one does and goes on from the `hops` threads the recursion has
-    /// started; whether it counted them in the end, and the threads the
-    /// recursion has started then.
+    /// this one does, and counts itself among the threads the recursion
+    /// has started, `hops` before it; whether it counted steps in the end,
+    /// and the threads the recursion has started then.
     #[cold]
     fn hop<R: Send>(counted: bool, hops: u32, f: impl FnOnce() -> R + Send) -> (R, bool, u32) {
         let slot = Mutex::new(Some(f));
@@ -443,7 +466,7 @@ mod native {
                 .name("rhizoid-deep".to_owned())
                 .stack_size(HOP_STACK)
                 .spawn_scoped(s, || {
-                    STACK.set(State::hopped(counted, hops));
+                    STACK.set(State::hopped(counted, hops.saturating_add(1)));
                     let f = slot.lock().ok().and_then(|mut f| f.take());
                     f.map(|f| {
                         let out = f();
@@ -457,7 +480,9 @@ mod native {
             }
         });
         // No thread to be had (out of threads or memory): here, then, as
-        // deep as the stack goes; a stack too small overflows.
+        // deep as the stack goes; a stack too small overflows. No thread
+        // was started, so none is counted: each step deeper tries again,
+        // and counts the thread if it gets one.
         ran.unwrap_or_else(|| {
             let f = slot.into_inner().ok().flatten();
             f.map_or_else(
@@ -498,6 +523,19 @@ pub(crate) fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + '
         .unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
+/// Runs `f` on this thread as under `AddressSanitizer`'s fake stack: its
+/// steps counted, not measured. Then the thread measures them again. For
+/// the tests of the fuzz targets' inputs.
+#[cfg(all(test, feature = "_fuzz", not(target_arch = "wasm32")))]
+pub(crate) fn counting_steps<R>(f: impl FnOnce() -> R) -> R {
+    use native::{STACK, State};
+
+    STACK.set(State::new(FIRST, true));
+    let out = f();
+    STACK.set(State::new(FIRST, false));
+    out
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::native::{OWN_STEP, STACK, STEP, State};
@@ -519,8 +557,10 @@ mod tests {
             let mark = 0_u8;
             return Ok((0, core::ptr::from_ref(&mark) as usize));
         }
-        // A frame of some size, as the decoder's are.
+        // A frame of some size, as the decoder's are: kept in memory, or a
+        // release build keeps none of it.
         let pad = [n; 512];
+        std::hint::black_box(&pad);
         let (deepest, at) = deeper(deep, || down(n - 1, deep, threads))?;
         Ok((deepest.max(pad[usize::try_from(n).unwrap_or(0) % 512]), at))
     }
@@ -795,18 +835,27 @@ mod tests {
     #[test]
     #[expect(clippy::large_stack_arrays, reason = "a frame larger than `FIRST`")]
     fn a_large_frame_goes_on_on_a_thread_of_its_own() {
+        /// A step, in a frame of its own.
+        #[inline(never)]
+        fn step() -> Result<(std::thread::ThreadId, bool)> {
+            deeper(ON, || {
+                Ok((std::thread::current().id(), STACK.get().counted))
+            })
+        }
+        /// A frame of 80 KiB, then a step: neither inlined, so that the
+        /// frame is between the two steps in a release build too.
+        #[inline(never)]
+        fn padded() -> Result<(std::thread::ThreadId, bool)> {
+            let pad = [0_u8; 80 << 10];
+            std::hint::black_box(&pad);
+            let inner = step();
+            std::hint::black_box(&pad);
+            inner
+        }
+
         on_small_stack(|| {
             let here = std::thread::current().id();
-            let (inner, counted) = deeper(ON, || {
-                let pad = [0_u8; 80 << 10];
-                std::hint::black_box(&pad);
-                let inner = deeper(ON, || {
-                    Ok((std::thread::current().id(), STACK.get().counted))
-                });
-                std::hint::black_box(&pad);
-                inner
-            })
-            .expect("ran");
+            let (inner, counted) = deeper(ON, padded).expect("ran");
             assert_ne!(inner, here);
             assert!(!counted);
             assert!(!STACK.get().counted);
@@ -896,19 +945,24 @@ mod tests {
         assert!(kept.counted);
     }
 
+    /// Where the collection of [`values`] is, and its values: past
+    /// [`FIRST`] below it. (Constants, so that no mutant of the sum is
+    /// left that moves them as far.)
+    const TOP: usize = 1 << 30;
+    const VALUE_AT: usize = TOP - FIRST - 1;
+    /// Where the steps of [`the_threads_of_threads_of_their_own_add_up`]
+    /// that go on on a thread of their own are: past [`HOP_BUDGET`] below
+    /// the step around them, at [`TOP`].
+    const INSIDE_AT: usize = TOP - HOP_BUDGET - 1;
+
     /// A collection of `values` values below `top`, each past [`FIRST`]
     /// of it: each goes on on a thread of its own, and runs `value` there.
-    fn values(
-        top: usize,
-        deep: Deep,
-        values: usize,
-        value: impl Fn() -> Result<()> + Sync,
-    ) -> Result<()> {
+    fn values(deep: Deep, values: usize, value: impl Fn() -> Result<()> + Sync) -> Result<()> {
         use super::native::deeper_at;
 
-        deeper_at(top, deep, || {
+        deeper_at(TOP, deep, || {
             for _ in 0..values {
-                deeper_at(top - FIRST - 1, deep, &value)?;
+                deeper_at(VALUE_AT, deep, &value)?;
             }
             Ok(())
         })
@@ -919,11 +973,10 @@ mod tests {
     /// count is the recursion's: kept once it ends, until the next starts.
     #[test]
     fn a_recursion_starts_at_most_the_threads_of_its_limit() {
-        let top = 1 << 30;
         let deep = ON.at_most(3);
         let (at, past, hops) = on_small_stack(move || {
-            let at = values(top, deep, 3, || Ok(())).map(|()| STACK.get().hops);
-            let past = values(top, deep, 4, || Ok(()));
+            let at = values(deep, 3, || Ok(())).map(|()| STACK.get().hops);
+            let past = values(deep, 4, || Ok(()));
             (at, past, STACK.get().hops)
         });
         assert_eq!(at.expect("at the limit"), 3);
@@ -931,14 +984,14 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::LimitExceeded);
         assert_eq!(
             e.to_string(),
-            "an object would take more than 3 threads of rhizoid's own to read, one for each \
-             value of a collection nested as deep as they start: set \
+            "reading this object would start more than 3 `rhizoid-deep` threads, one for \
+             each value of a collection nested past where they start: set \
              `ReadLimits::max_deep_threads` higher to read it"
         );
         // The three started, and the one refused not counted.
         assert_eq!(hops, 3);
         // No thread at all, with a limit of 0.
-        let none = on_small_stack(move || values(top, ON.at_most(0), 1, || Ok(())));
+        let none = on_small_stack(move || values(ON.at_most(0), 1, || Ok(())));
         assert_eq!(
             none.expect_err("no thread").kind(),
             ErrorKind::LimitExceeded
@@ -949,11 +1002,10 @@ mod tests {
     /// threads as the limit: the second starts its count from 0.
     #[test]
     fn each_recursion_counts_its_own_threads() {
-        let top = 1 << 30;
         let deep = ON.at_most(5);
         let counts = on_small_stack(move || {
             (0..3)
-                .map(|_| values(top, deep, 5, || Ok(())).map(|()| STACK.get().hops))
+                .map(|_| values(deep, 5, || Ok(())).map(|()| STACK.get().hops))
                 .collect::<Result<Vec<_>>>()
         });
         assert_eq!(counts.expect("each at the limit"), [5, 5, 5]);
@@ -972,18 +1024,16 @@ mod tests {
             if n == 0 {
                 return Ok(());
             }
-            let top = 1 << 30;
-            deeper_at(top, deep, || {
-                deeper_at(top - HOP_BUDGET - 1, deep, || inside(n - 1, deep))
+            deeper_at(TOP, deep, || {
+                deeper_at(INSIDE_AT, deep, || inside(n - 1, deep))
             })
         }
-        let top = 1 << 30;
         // Three values, each 1 thread and 2 inside it: 9 threads.
         let run = |most: u32| {
             on_small_stack(move || {
                 let deep = ON.at_most(most);
                 let seen = std::sync::Mutex::new(Vec::new());
-                let read = values(top, deep, 3, || {
+                let read = values(deep, 3, || {
                     seen.lock().expect("lock").push(STACK.get().hops);
                     inside(2, deep)
                 });
@@ -997,44 +1047,48 @@ mod tests {
         assert_eq!(seen, [1, 4, 7]);
         let e = run(8).expect_err("past the limit");
         assert_eq!(e.kind(), ErrorKind::LimitExceeded);
-        assert!(e.to_string().contains("more than 8 threads"), "{e}");
+        assert!(
+            e.to_string().contains("more than 8 `rhizoid-deep` threads"),
+            "{e}"
+        );
     }
 
     /// The limit and what to do past it, as each operation names them;
-    /// writes have none.
+    /// writes have none, nor does what is walked once read.
     #[test]
     fn the_limit_says_how_to_raise_it() {
-        for (deep, words) in [
+        let past = |deep: Deep| deep.may_start(7).expect_err("past").to_string();
+        let start = "reading this object would start more than 7 `rhizoid-deep` threads, one \
+                     for each value of a collection nested past where they start: ";
+        for (deep, raise) in [
+            (
+                Deep::read(true),
+                "set `ReadLimits::max_deep_threads` higher to read it",
+            ),
             (
                 Deep::merge(true),
-                "to handle, one for each value of a collection nested as deep as they \
-                 start: set `ReadLimits::max_deep_threads` of `MergeOptions::read` higher",
+                "set `ReadLimits::max_deep_threads` higher in the `ReadOptions` given to \
+                 `MergeOptions::read`",
             ),
             (
                 Deep::compact(true),
-                "set `ReadLimits::max_deep_threads` of `CompactOptions::read` higher",
+                "set `ReadLimits::max_deep_threads` higher in the `ReadOptions` given to \
+                 `CompactOptions::read`",
             ),
             (
                 Deep::update_read(true),
-                "to read, one for each value of a collection nested as deep as they start: \
-                 an update reads with the default `ReadLimits`",
+                "an update reads with the default `ReadLimits`, which it cannot change: to go \
+                 past it, read the file with `File::open` and a higher \
+                 `ReadLimits::max_deep_threads`, and write a new file from what it reads",
             ),
         ] {
-            let message = deep.at_most(7).too_many_threads().to_string();
-            assert!(
-                message.starts_with("an object would take more than 7 threads")
-                    && message.contains(words),
-                "{message}"
-            );
+            assert_eq!(past(deep.at_most(7)), format!("{start}{raise}"));
+            assert!(deep.at_most(7).may_start(6).is_ok());
+            assert!(deep.at_most(7).unlimited().may_start(7).is_ok());
+            assert!(deep.may_start(u32::MAX).is_ok());
         }
-        for deep in [
-            Deep::read(true),
-            Deep::write(true),
-            Deep::update_write(true),
-            Deep::merge(true),
-            Deep::compact(true),
-        ] {
-            assert_eq!(deep.most, u32::MAX);
+        for deep in [Deep::write(true), Deep::update_write(true)] {
+            assert!(deep.at_most(0).may_start(u32::MAX).is_ok());
         }
     }
 }

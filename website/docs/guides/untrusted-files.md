@@ -33,7 +33,7 @@ match File::open("upload.root", options) {
 |---|---|---|
 | largest decompressed object | 1 GiB | 64 MiB |
 | what one read may decode to | 8 GiB, plus 64 times the file | 512 MiB, plus 64 times the file |
-| threads reading one object starts, with `deep_threads` | 131 072 | 4096 |
+| Threads started to read one object, with `deep_threads` | 131 072 | 4096 |
 
 `max_object_bytes` sets the first to anything else; the second is 8 times it. A read
 that goes past it fails with `LimitExceeded`: read fewer entries at a time.
@@ -124,8 +124,12 @@ for: a read of a deeply nested object (a geometry, a damaged file) may start one
 and starts one for each value of a collection at the depth where they start. One
 object starts at most `ReadLimits::max_deep_threads` of them (4096 with
 `ReadLimits::untrusted()`), past which the read fails with `LimitExceeded`. A debug
-build starts many more than a release build (one for each branch of a tree, often),
-and may need it raised. Your
+build starts many more than a release build (an ATLAS `MetaData` tree needs 20 540 in
+a debug build, none in release): with `untrusted()`, a debug build refuses such trees
+unless `max_deep_threads` is raised. The limit is for one object: a basket or page of
+many small objects, each nested to where threads start, may start up to the limit for
+each, so such a read is slower per byte than others (about 20 µs a thread). Leave
+`deep_threads` off for untrusted files unless you need it. Your
 [decoders](dynamic-objects.md#classes-with-hand-written-streamers) may run on it, so
 they should keep no state in thread-locals.
 

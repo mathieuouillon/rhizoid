@@ -42,7 +42,8 @@ pub enum Strictness {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ReadLimits {
     max_object_bytes: u64,
-    max_deep_threads: u32,
+    /// Read where the fuzz targets make their decoders themselves.
+    pub(crate) max_deep_threads: u32,
 }
 
 impl ReadLimits {
@@ -78,30 +79,24 @@ impl ReadLimits {
     /// [`ReadOptions::deep_threads`]: 131 072 by default, 4096 for
     /// [`untrusted`](Self::untrusted). Past it, the read fails with
     /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded), whose
-    /// message names this limit. Without `deep_threads`, no thread is
-    /// started, and this does nothing.
+    /// message names this limit; at 0, so does any read that would go on on
+    /// a thread of its own. Without `deep_threads`, no thread is started,
+    /// and this does nothing.
     ///
-    /// A read goes on on a thread of its own once it is 64 KiB below where
-    /// it started, and each step past that depth starts one: each value of
-    /// a collection at that depth. The values of a file are as many as its
-    /// bytes allow, so a small file could start a thread for each of
-    /// thousands (about 20 µs each, natively); this bounds them. A debug
-    /// build, whose frames are larger, gets there sooner and starts more:
-    /// reading a tree's branches can start one for each, 20 540 for the
-    /// largest tree of scikit-hep-testdata (an ATLAS `MetaData` tree), and
-    /// a geometry 119 (`EDepSim`'s); in a release build, those start none
-    /// and 223 (Apple M4 Pro, 2026-12-11).
+    /// A read goes on on a thread of its own when a step crosses 64 KiB
+    /// below where it started: each value of a collection there starts one.
+    /// The values of a file are as many as its bytes allow, so a small file
+    /// could start a thread for each of thousands (about 20 µs each); this
+    /// bounds them. The limit is for one object: a read of many objects (a
+    /// basket or page of them) may start up to this many for each.
+    ///
+    /// A debug build starts far more than a release build (one for each
+    /// branch of some trees, 20 540 at most in scikit-hep-testdata): with
+    /// [`untrusted`](Self::untrusted), raise it in debug builds.
     #[must_use]
     pub const fn max_deep_threads(mut self, threads: u32) -> Self {
         self.max_deep_threads = threads;
         self
-    }
-
-    /// The most threads reading one object may start: for the fuzz
-    /// targets, which make their decoders themselves.
-    #[cfg(feature = "_fuzz")]
-    pub(crate) const fn deep_thread_limit(self) -> u32 {
-        self.max_deep_threads
     }
 }
 
@@ -212,13 +207,14 @@ impl ReadOptions {
     ///
     /// On, past 64 KiB of the caller's stack, the read goes on on a thread
     /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
-    /// another one past 12 MiB of that one: one thread for each 12 MiB of
-    /// depth, each started for one object and ended before the read returns
-    /// (the read waits for it). Each value of a collection at the depth
-    /// where threads start starts one: one object may start at most
+    /// another one past 12 MiB of that one. A thread is started for each
+    /// step that crosses that depth (each value of a collection there
+    /// starts one), and each ends before the read returns (the read waits
+    /// for it). Reading one object starts at most
     /// [`ReadLimits::max_deep_threads`], past which the read fails with
     /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded). If no
-    /// thread can be had, the read goes on where it is. The
+    /// thread can be had, the read goes on where it is, and tries again at
+    /// each step deeper; only threads started count. The
     /// [`decoders`](Self::decoders) registered for the classes of those
     /// objects run on those threads. The files a tree's baskets and friends
     /// are in are read with this setting too, and so are the trees and
@@ -1926,6 +1922,21 @@ mod tests {
             split_cycle("h;x").expect_err("nan").kind(),
             ErrorKind::InvalidPath
         );
+    }
+
+    /// The limits for untrusted input are tighter than the default ones,
+    /// in each of them.
+    #[test]
+    fn untrusted_limits_are_tighter() {
+        assert_eq!(
+            ReadLimits::untrusted(),
+            ReadLimits::new()
+                .max_object_bytes(64 << 20)
+                .max_deep_threads(4096)
+        );
+        assert_eq!(ReadLimits::new().max_object_bytes, 1 << 30);
+        assert_eq!(ReadLimits::new().max_deep_threads, 1 << 17);
+        assert_eq!(ReadLimits::default(), ReadLimits::new());
     }
 
     /// A key list obeys the read limits: the size it claims is the file's.

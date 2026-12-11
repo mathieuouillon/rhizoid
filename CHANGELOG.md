@@ -6,6 +6,8 @@ All notable changes, per release.
 
 ### Added
 
+- `ReadLimits::max_deep_threads` bounds the threads reading one object
+  starts with `deep_threads`.
 - **Project:** the nightly cross-checks ROOT 6.36.14 and 6.38.06 too, and
   6.34 at 6.34.10 (root.cern's builds; Docker Hub has only the `.00`
   releases). A failed or timed-out scheduled night opens an issue, "nightly
@@ -156,8 +158,7 @@ All notable changes, per release.
   threads** with `ReadOptions::deep_threads(true)`: 131 072 by default,
   4096 with `ReadLimits::untrusted()`. Each value of a collection at the
   depth where threads start starts one, and a file of 14 bytes made
-  120 000 (6.3 s under AddressSanitizer, past the fuzzer's 10 s on the
-  nightly's runner, #135). Past the limit, the read fails with
+  120 000 (#135). Past the limit, the read fails with
   `LimitExceeded`, whose message names it. Merges and compactions read
   under the limits of their `ReadOptions`, updates under the default
   ones; writes have none.
