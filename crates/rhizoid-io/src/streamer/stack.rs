@@ -946,14 +946,17 @@ mod tests {
     }
 
     /// Where the collection of [`values`] is, and its values: past
-    /// [`FIRST`] below it. (Constants, so that no mutant of the sum is
-    /// left that moves them as far.)
-    const TOP: usize = 1 << 30;
-    const VALUE_AT: usize = TOP - FIRST - 1;
+    /// [`FIRST`] below it. (Written out, so that no mutant of a sum moves
+    /// them; the assertions below, which a mutant fails to compile, say
+    /// what they are.)
+    const TOP: usize = 0x4000_0000;
+    const VALUE_AT: usize = 0x3FFE_FFFF;
+    const _: () = assert!(VALUE_AT == TOP - FIRST - 1);
     /// Where the steps of [`the_threads_of_threads_of_their_own_add_up`]
     /// that go on on a thread of their own are: past [`HOP_BUDGET`] below
     /// the step around them, at [`TOP`].
-    const INSIDE_AT: usize = TOP - HOP_BUDGET - 1;
+    const INSIDE_AT: usize = 0x3F3F_FFFF;
+    const _: () = assert!(INSIDE_AT == TOP - HOP_BUDGET - 1);
 
     /// A collection of `values` values below `top`, each past [`FIRST`]
     /// of it: each goes on on a thread of its own, and runs `value` there.
