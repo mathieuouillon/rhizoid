@@ -33,9 +33,11 @@ match File::open("upload.root", options) {
 |---|---|---|
 | largest decompressed object | 1 GiB | 64 MiB |
 | what one read may decode to | 8 GiB, plus 64 times the file | 512 MiB, plus 64 times the file |
+| threads reading one object starts, with `deep_threads` | 131 072 | 4096 |
 
 `max_object_bytes` sets the first to anything else; the second is 8 times it. A read
 that goes past it fails with `LimitExceeded`: read fewer entries at a time.
+`max_deep_threads` sets the third (see below).
 
 ## What you still have to bound
 
@@ -118,7 +120,12 @@ larger in a debug build), so an application that reads files it does not know
 should set it too. With
 `ReadOptions::deep_threads(true)`, decoding goes on past 64 KiB of the calling
 thread's stack on a thread of its own, named `rhizoid-deep`, which the read waits
-for: a read of a deeply nested object (a geometry, a damaged file) may start one. Your
+for: a read of a deeply nested object (a geometry, a damaged file) may start one,
+and starts one for each value of a collection at the depth where they start. One
+object starts at most `ReadLimits::max_deep_threads` of them (4096 with
+`ReadLimits::untrusted()`), past which the read fails with `LimitExceeded`. A debug
+build starts many more than a release build (one for each branch of a tree, often),
+and may need it raised. Your
 [decoders](dynamic-objects.md#classes-with-hand-written-streamers) may run on it, so
 they should keep no state in thread-locals.
 

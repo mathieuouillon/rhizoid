@@ -34,6 +34,7 @@ file's size does not justify.
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
 | Nested objects and collections | 256 deep (64 on `wasm32`); past 256 KiB of the caller's stack, `LimitExceeded`; with `deep_threads`, past 64 KiB of it, recursion goes on on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, merging trees |
+| Threads reading one object starts, with `deep_threads` | 131 072, or 4096 with `ReadLimits::untrusted()`; settable (writes have none) | `ReadLimits` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
@@ -107,6 +108,26 @@ an update. The error names the option of the operation the caller called:
   is out of threads or memory), it goes on where it is, and a stack too
   small for it overflows. A reader's own `Decoders` may run on such a
   thread, so they should keep no state in thread-locals.
+
+A thread is started for a step, not for a depth: each value of a
+collection at the depth where threads start starts one, and ends it. A
+file has as many values as its bytes allow: 14 bytes of the fuzz target
+`nested` made 60 000 such values, 120 000 threads, 6.3 s under
+AddressSanitizer (Apple M4 Pro, 2026-12-11), and natively each takes about
+20 µs. So reading one object starts at most
+`ReadLimits::max_deep_threads` threads, those its threads start included:
+131 072 by default, 4096 with `ReadLimits::untrusted()`. Past that, the
+read stops with `LimitExceeded`: "an object would take more than 4096
+threads of rhizoid's own to read, one for each value of a collection
+nested as deep as they start: set `ReadLimits::max_deep_threads` higher to
+read it". A merge and a compaction read under the limits of their
+`ReadOptions`, an update under the default ones; what is written has no
+limit, as it is the caller's. A debug build, whose frames are larger,
+starts more threads: one for each branch of a tree, often. Of
+scikit-hep-testdata, the most, in a debug build, is 20 540, for an ATLAS
+`MetaData` tree; nEXO's geometry starts 56, `EDepSim`'s 119. In a release
+build, no tree starts one, and those geometries 12 and 223 (Apple M4 Pro,
+2026-12-11). The tests of the corpus print how many their geometries start.
 
 On `wasm32`, which has no threads, objects nest at most 64 deep, which its
 stack holds, and the option does nothing. `expanded` and

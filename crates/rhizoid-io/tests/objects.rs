@@ -433,12 +433,19 @@ fn uproot_cross_check_objects() {
 /// Lists in lists, `levels` deep, each holding a string (a `TObjString`)
 /// before the list inside it.
 fn deep_lists(levels: usize) -> DynObject {
+    wide_deep_lists(levels, 1)
+}
+
+/// Lists in lists, `levels` deep, each holding `strings` strings before
+/// the list inside it.
+fn wide_deep_lists(levels: usize, strings: usize) -> DynObject {
     use rhizoid_io::ToDyn;
 
     let mut list = DynObject::new("TList").with("fObjects", Value::List(Vec::new()));
     for _ in 1..levels {
         let note = Value::Object(Box::new(StringObject::new("level").to_dyn()));
-        let items = vec![note, Value::Object(Box::new(list))];
+        let mut items = vec![note; strings];
+        items.push(Value::Object(Box::new(list)));
         list = DynObject::new("TList").with("fObjects", Value::List(items));
     }
     list
@@ -536,6 +543,47 @@ fn objects_nested_deep_are_read_on_threads_only_when_asked() {
     assert!(
         seen.iter()
             .all(|(id, name)| *id == caller || name.as_deref() == Some("rhizoid-deep"))
+    );
+}
+
+/// Each string of a list where the read goes on on threads of rhizoid's
+/// own starts one, wherever that is (frames are larger in a debug build):
+/// lists 200 deep of 100 strings each read under the default limit, and
+/// stop with an error that names it under a limit of 50.
+#[test]
+fn objects_nested_deep_start_at_most_the_threads_of_the_limit() {
+    use rhizoid_io::ReadLimits;
+
+    let dir = TempDir::new("deep-thread-limit");
+    let path = dir.path("wide.root");
+    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("create");
+    f.put("wide", &wide_deep_lists(200, 100))
+        .expect("written on threads of its own");
+    f.finish().expect("finish");
+    let read = |limits: ReadLimits| {
+        let options = ReadOptions::new().deep_threads(true).limits(limits);
+        File::open(&path, options).expect("open").get_dyn("wide")
+    };
+    assert_eq!(read(ReadLimits::new()).expect("default").class(), "TList");
+    let e = read(ReadLimits::new().max_deep_threads(50)).expect_err("50 threads");
+    assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+    let message = e.to_string();
+    assert!(
+        message.contains(
+            "an object would take more than 50 threads of rhizoid's own to read, one for each \
+             value of a collection nested as deep as they start: set \
+             `ReadLimits::max_deep_threads` higher to read it"
+        ) && message.contains("in key `wide`"),
+        "{message}"
+    );
+    // The limit set before the option, or after: the same.
+    let options = ReadOptions::new()
+        .limits(ReadLimits::new().max_deep_threads(50))
+        .deep_threads(true);
+    let file = File::open(&path, options).expect("open");
+    assert_eq!(
+        file.get_dyn("wide").expect_err("50 threads").kind(),
+        ErrorKind::LimitExceeded
     );
 }
 

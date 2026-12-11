@@ -47,7 +47,10 @@ impl CompactOptions {
     /// trees' branches keep baskets in may be read from
     /// ([`ReadOptions::other_files`]), and whether objects nested deep are
     /// read, walked and written on threads of rhizoid's own
-    /// ([`ReadOptions::deep_threads`]); the default ones by default. Those
+    /// ([`ReadOptions::deep_threads`]), as many as their
+    /// [`ReadLimits::max_deep_threads`](crate::ReadLimits::max_deep_threads)
+    /// allows for reading one object and any number for writing it; the
+    /// default ones by default. Those
     /// baskets are copied into the new file.
     #[must_use]
     pub fn read(mut self, options: ReadOptions) -> Self {
@@ -140,7 +143,9 @@ pub(crate) fn copy(
     let options = WriteOptions::new()
         .title(file.title())
         .compression(Compression::try_from(header.compression_setting()).unwrap_or_default())
-        .with_deep(file.deep());
+        // What is written was read under the limit on threads of the read;
+        // writes have none.
+        .with_deep(file.deep().at_most(u32::MAX));
     let mut mover = Mover::new(file)?;
     let mut out = create(options)?;
     // Every class description of the file goes with its records: which of

@@ -243,7 +243,9 @@ impl WriteOptions {
     /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
     /// another one past 12 MiB of that one: one thread for each 12 MiB of
     /// depth, each started for one object and ended before the write
-    /// returns. If no thread can be had, the write goes on where it is. On
+    /// returns. Each value of a collection at the depth where threads
+    /// start starts one, with no limit: the objects are the caller's. If
+    /// no thread can be had, the write goes on where it is. On
     /// `wasm32`, which has no threads, this does nothing.
     #[must_use]
     pub fn deep_threads(mut self, yes: bool) -> Self {

@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use rhizoid_io::{
-    DynObject, ErrorKind, File, FileWriter, ObjectIndex, ReadOptions, Value, WriteOptions,
+    DynObject, ErrorKind, File, FileWriter, ObjectIndex, ReadLimits, ReadOptions, Value,
+    WriteOptions,
 };
 
 #[path = "support/corpus.rs"]
@@ -257,6 +258,47 @@ fn geometry(name: &str) -> Option<File> {
     corpus::file(name, &["geometries"]).map(|p| File::open(p, options).expect("open"))
 }
 
+/// The threads reading `key` of the corpus's `name` starts: the fewest
+/// [`ReadLimits::max_deep_threads`] it reads under. Printed, and far below
+/// the default limit (131 072), which the read is under.
+#[expect(
+    clippy::print_stderr,
+    reason = "says how many threads a geometry takes"
+)]
+fn threads_to_read(name: &str, key: &str) {
+    let path = corpus::file(name, &["geometries"]).expect("in the corpus");
+    let reads = |most: u32| {
+        let options = ReadOptions::new()
+            .deep_threads(true)
+            .limits(ReadLimits::new().max_deep_threads(most));
+        let read = File::open(&path, options).expect("open").get_dyn(key);
+        if let Err(e) = &read {
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        }
+        read.is_ok()
+    };
+    // Doubled until it reads, then halved between what does not and what
+    // does.
+    let (mut no, mut yes) = (0, 0);
+    if !reads(0) {
+        yes = 1;
+        while !reads(yes) {
+            no = yes;
+            yes *= 2;
+        }
+        while yes - no > 1 {
+            let mid = no + (yes - no) / 2;
+            if reads(mid) {
+                yes = mid;
+            } else {
+                no = mid;
+            }
+        }
+    }
+    eprintln!("{name}: `{key}` read on {yes} threads of rhizoid's own");
+    assert!(yes <= (1 << 17) / 16, "{name}: {yes} threads");
+}
+
 /// nEXO's geometry (`uproot-issue475.root`, `uproot-issue475b.root`):
 /// 72 objects deep, read as ROOT reads it, and written back as ROOT wrote
 /// it.
@@ -267,6 +309,7 @@ fn nexo_geometries_are_read() {
             continue;
         };
         let geometry = file.get_dyn("nEXOGeometry").expect("geometry");
+        threads_to_read(name, "nEXOGeometry");
         let facts = facts(&geometry);
         assert_eq!(facts.lists, [47, 154, 842, 28, 28], "{name}");
         assert_eq!(
@@ -308,6 +351,7 @@ fn an_edepsim_geometry_is_read() {
         return;
     };
     let geometry = file.get_dyn("EDepSimGeometry").expect("geometry");
+    threads_to_read("uproot-issue510b.root", "EDepSimGeometry");
     let facts = facts(&geometry);
     assert_eq!(facts.lists, [10_504, 10_538, 10_605, 14, 14]);
     assert_eq!((facts.top.as_str(), facts.placed), ("volWorld_PV", 10_503));

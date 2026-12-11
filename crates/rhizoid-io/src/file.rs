@@ -42,21 +42,26 @@ pub enum Strictness {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ReadLimits {
     max_object_bytes: u64,
+    max_deep_threads: u32,
 }
 
 impl ReadLimits {
-    /// The default limits: 1 GiB per object.
+    /// The default limits: 1 GiB per object, and 131 072 threads to read
+    /// one with [`ReadOptions::deep_threads`].
     #[must_use]
     pub const fn new() -> Self {
         Self {
             max_object_bytes: 1 << 30,
+            max_deep_threads: 1 << 17,
         }
     }
 
-    /// Tight limits for untrusted input (64 MiB per object).
+    /// Tight limits for untrusted input: 64 MiB per object, and 4096
+    /// threads to read one with [`ReadOptions::deep_threads`].
     pub const fn untrusted() -> Self {
         Self {
             max_object_bytes: 64 << 20,
+            max_deep_threads: 4096,
         }
     }
 
@@ -67,6 +72,36 @@ impl ReadLimits {
     pub const fn max_object_bytes(mut self, bytes: u64) -> Self {
         self.max_object_bytes = bytes;
         self
+    }
+
+    /// Sets the most threads reading one object may start with
+    /// [`ReadOptions::deep_threads`]: 131 072 by default, 4096 for
+    /// [`untrusted`](Self::untrusted). Past it, the read fails with
+    /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded), whose
+    /// message names this limit. Without `deep_threads`, no thread is
+    /// started, and this does nothing.
+    ///
+    /// A read goes on on a thread of its own once it is 64 KiB below where
+    /// it started, and each step past that depth starts one: each value of
+    /// a collection at that depth. The values of a file are as many as its
+    /// bytes allow, so a small file could start a thread for each of
+    /// thousands (about 20 µs each, natively); this bounds them. A debug
+    /// build, whose frames are larger, gets there sooner and starts more:
+    /// reading a tree's branches can start one for each, 20 540 for the
+    /// largest tree of scikit-hep-testdata (an ATLAS `MetaData` tree), and
+    /// a geometry 119 (`EDepSim`'s); in a release build, those start none
+    /// and 223 (Apple M4 Pro, 2026-12-11).
+    #[must_use]
+    pub const fn max_deep_threads(mut self, threads: u32) -> Self {
+        self.max_deep_threads = threads;
+        self
+    }
+
+    /// The most threads reading one object may start: for the fuzz
+    /// targets, which make their decoders themselves.
+    #[cfg(feature = "_fuzz")]
+    pub(crate) const fn deep_thread_limit(self) -> u32 {
+        self.max_deep_threads
     }
 }
 
@@ -179,8 +214,11 @@ impl ReadOptions {
     /// it starts, named `rhizoid-deep`, with a stack of 16 MiB, and on
     /// another one past 12 MiB of that one: one thread for each 12 MiB of
     /// depth, each started for one object and ended before the read returns
-    /// (the read waits for it). If no thread can be had, the read goes on
-    /// where it is. The
+    /// (the read waits for it). Each value of a collection at the depth
+    /// where threads start starts one: one object may start at most
+    /// [`ReadLimits::max_deep_threads`], past which the read fails with
+    /// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded). If no
+    /// thread can be had, the read goes on where it is. The
     /// [`decoders`](Self::decoders) registered for the classes of those
     /// objects run on those threads. The files a tree's baskets and friends
     /// are in are read with this setting too, and so are the trees and
@@ -204,9 +242,10 @@ impl ReadOptions {
         self
     }
 
-    /// Whether objects nested deep are read on threads of rhizoid's own.
+    /// Whether objects nested deep are read on threads of rhizoid's own,
+    /// and how many one object may start.
     pub(crate) fn deep(&self) -> streamer::Deep {
-        self.deep
+        self.deep.at_most(self.limits.max_deep_threads)
     }
 
     /// Decodes the objects of the classes `decoders` names with them,
@@ -957,9 +996,10 @@ impl File {
     }
 
     /// Whether objects nested deep are read on threads of rhizoid's own
-    /// ([`ReadOptions::deep_threads`]).
+    /// ([`ReadOptions::deep_threads`]), and how many one object may start
+    /// ([`ReadLimits::max_deep_threads`]).
     pub(crate) fn deep(&self) -> streamer::Deep {
-        self.inner.options.deep
+        self.inner.options.deep()
     }
 
     pub(crate) fn on_mismatch(&self) -> OnMismatch {

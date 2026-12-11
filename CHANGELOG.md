@@ -152,6 +152,15 @@ All notable changes, per release.
 
 ### Fixed
 
+- **Reading one object starts at most `ReadLimits::max_deep_threads`
+  threads** with `ReadOptions::deep_threads(true)`: 131 072 by default,
+  4096 with `ReadLimits::untrusted()`. Each value of a collection at the
+  depth where threads start starts one, and a file of 14 bytes made
+  120 000 (6.3 s under AddressSanitizer, past the fuzzer's 10 s on the
+  nightly's runner, #135). Past the limit, the read fails with
+  `LimitExceeded`, whose message names it. Merges and compactions read
+  under the limits of their `ReadOptions`, updates under the default
+  ones; writes have none.
 - An XRootD read that reconnects to another data server no longer stops
   with "changed on the server while it was read" when only the
   modification time differs: replicas of one file on EOS give each their
