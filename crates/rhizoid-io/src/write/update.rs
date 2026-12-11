@@ -36,7 +36,7 @@ use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::walk::{Step, walk};
 use crate::file::{ReadOptions, Strictness};
-use crate::streamer::{self, StreamerInfo};
+use crate::streamer::{self, Deep, StreamerInfo};
 
 /// The size of a sector written atomically: each commit write must lie
 /// inside one.
@@ -50,6 +50,7 @@ pub struct UpdateOptions {
     copy_on_write: bool,
     compression: Option<Compression>,
     reproducible: bool,
+    deep_threads: bool,
 }
 
 impl UpdateOptions {
@@ -90,6 +91,23 @@ impl UpdateOptions {
     #[must_use]
     pub fn reproducible(mut self, yes: bool) -> Self {
         self.reproducible = yes;
+        self
+    }
+
+    /// Whether objects that nest deeper than the caller's thread holds (a
+    /// geometry's volumes and nodes, hundreds deep) are read and written on
+    /// threads of rhizoid's own: those of the file as it was, and those
+    /// this update writes. The default is `false`.
+    ///
+    /// Off, reading or writing an object takes at most 256 KiB of the stack
+    /// of the thread that calls it, for objects inside objects: past that,
+    /// it fails with [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded)
+    /// and a message that names this option, and starts no thread. On, it
+    /// starts threads as [`ReadOptions::deep_threads`](crate::ReadOptions::deep_threads)
+    /// says. On `wasm32`, which has no threads, this does nothing.
+    #[must_use]
+    pub fn deep_threads(mut self, yes: bool) -> Self {
+        self.deep_threads = yes;
         self
     }
 }
@@ -283,7 +301,7 @@ pub(super) fn open_in(
     options: UpdateOptions,
 ) -> Result<WritableFile> {
     let len = source.len()?;
-    let reader = reader(source)?;
+    let reader = reader(source, options.deep_threads)?;
     // Of the length the file has: nothing changes, unless the sink cannot
     // write into a file there is.
     sink.set_len(len).map_err(|e| {
@@ -329,7 +347,7 @@ pub(super) fn open_xrootd(
         source,
         crate::io::CoalesceOptions::new(),
     ));
-    let mut file = reader(source)
+    let mut file = reader(source, options.deep_threads)
         .and_then(|reader| open_sink(reader, Box::new(sink), options, false))
         .map_err(in_file)?;
     file.file = Some(Context::File(url.to_owned()));
@@ -356,7 +374,7 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
             let mut sink = create_copy(&copy, &original.0)?;
             let len = std::io::copy(&mut &original.0, &mut sink)?;
             sink.sync_all()?;
-            let reader = reader(std::fs::File::open(&copy)?)?;
+            let reader = reader(std::fs::File::open(&copy)?, options.deep_threads)?;
             open_sink(reader, Box::new(sink), options, true).map(|file| (file, len))
         })();
         let (mut file, len) = match prepared.map_err(in_file) {
@@ -378,7 +396,7 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
     // every other handle out.
     let len = original.0.metadata()?.len();
     let sink = original.0.try_clone()?;
-    let mut file = reader(original.0.try_clone()?)
+    let mut file = reader(original.0.try_clone()?, options.deep_threads)
         .and_then(|reader| open_sink(reader, Box::new(sink), options, false))
         .map_err(in_file)?;
     file.file = Some(Context::file(path));
@@ -407,9 +425,13 @@ fn strict() -> ReadOptions {
     ReadOptions::default().strictness(Strictness::Strict)
 }
 
-/// Reads a file that is to be updated: nothing of it is made up for.
-pub(super) fn reader(source: impl rhizoid_source::ReadAt + 'static) -> Result<crate::File> {
-    crate::File::from_source(source, strict()).map_err(|e| {
+/// Reads a file that is to be updated: nothing of it is made up for. Its
+/// objects nested deep are read as `deep_threads` says.
+pub(super) fn reader(
+    source: impl rhizoid_source::ReadAt + 'static,
+    deep_threads: bool,
+) -> Result<crate::File> {
+    crate::File::from_source(source, strict().deep_of_update(deep_threads)).map_err(|e| {
         if e.kind() == ErrorKind::Strict {
             return super::not_closed().with_source(e);
         }
@@ -522,6 +544,7 @@ pub(crate) fn open_sink(
         compression,
         reproducible: options.reproducible,
         title: reader.title().to_owned(),
+        deep: Deep::update(options.deep_threads),
     };
     let root = DirState {
         name: reader.name().to_owned(),

@@ -236,7 +236,11 @@ fn objects_reading_past_their_byte_counts_are_not_read_over_and_over() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/fuzz/tree-objects-reading-past-their-byte-counts.bin");
     let data = std::fs::read(path).expect("read");
-    let options = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(8 << 20));
+    // Its objects nest deep: read as deep as they go, to the bytes read
+    // again.
+    let options = ReadOptions::default()
+        .limits(ReadLimits::untrusted().max_object_bytes(8 << 20))
+        .deep_threads(true);
     let file = File::from_source(data, options).expect("opens");
     let start = std::time::Instant::now();
     for _ in 0..20 {

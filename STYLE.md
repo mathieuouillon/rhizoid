@@ -66,12 +66,6 @@ When two rules disagree, the earlier one wins.
 - **No hidden cost.** A call that reads the network, spawns a thread or
   holds a large buffer says so in its documentation.
 
-Code that does not follow these rules yet, and should be changed:
-
-- Deep recursion spawns a `rhizoid-deep` thread without the caller asking
-  for it. That is documented in `safety.md`; keep it documented wherever a
-  reader's `Decoders` can run.
-
 ## 3. Clear errors
 
 - Every error has an `ErrorKind` that a program can match: `Malformed`,

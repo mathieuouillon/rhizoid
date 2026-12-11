@@ -17,6 +17,7 @@ use super::info::{
     read_with,
 };
 use super::refs::ObjectRef;
+use super::stack::Deep;
 use super::value::{DynObject, Scalars, Value};
 
 /// Objects and collections nested deeper than this are refused (untrusted
@@ -226,6 +227,9 @@ pub(crate) struct Decoder<'s> {
     /// ([`ObjectReader::keep`](super::custom::ObjectReader::keep)), for
     /// the objects read after them that refer to them.
     kept: HashMap<u32, Arc<dyn Any + Send + Sync>>,
+    /// Whether objects nested past the room of the caller's thread are
+    /// read on threads of rhizoid's own: the read's `deep_threads`.
+    deep: Deep,
 }
 
 /// What a pointer to the object ROOT maps first, at 1, refers to.
@@ -349,7 +353,15 @@ impl<'s> Decoder<'s> {
             use_decoders: true,
             kept_layout: false,
             kept: HashMap::new(),
+            deep: Deep::default(),
         }
+    }
+
+    /// The same decoder, going on on threads of rhizoid's own past the
+    /// room of the caller's thread if `deep` says so (by default not).
+    pub(crate) fn deep(mut self, deep: Deep) -> Self {
+        self.deep = deep;
+        self
     }
 
     /// Whether an object of one of two layouts of its class at its version
@@ -764,7 +776,7 @@ impl<'s> Decoder<'s> {
         }
         self.spend_object(r, class)?;
         self.depth += 1;
-        let out = super::deeper(|| self.object_inner(r, class));
+        let out = super::deeper(self.deep, || self.object_inner(r, class));
         self.depth -= 1;
         out.map_err(|e| {
             if e.context().any(|c| matches!(c, Context::Class(_))) {
@@ -1555,7 +1567,7 @@ impl<'s> Decoder<'s> {
             return Err(too_deep("collections"));
         }
         self.depth += 1;
-        let read = super::deeper(|| -> Result<_> {
+        let read = super::deeper(self.deep, || -> Result<_> {
             let h = read_header(r)?;
             let mut pair = DynObject::with_version(class.as_str(), h.version);
             for (name, t) in [("first", first), ("second", second)] {
@@ -1692,7 +1704,7 @@ impl<'s> Decoder<'s> {
             })
             .collect();
         self.depth += 1;
-        let read = super::deeper(|| {
+        let read = super::deeper(self.deep, || {
             info.elements()
                 .iter()
                 .try_for_each(|el| self.member_of_all(r, el, &mut objects))
@@ -1910,7 +1922,7 @@ impl<'s> Decoder<'s> {
             (None, 0)
         };
         self.depth += 1;
-        let body = super::deeper(|| self.stl_body(r, t, version));
+        let body = super::deeper(self.deep, || self.stl_body(r, t, version));
         self.depth -= 1;
         match body {
             Ok(v) => {
@@ -3818,7 +3830,8 @@ mod tests {
             let dir = file.root();
             let key_len = dir.key(name, None).expect(name).header().key_len;
             let bytes = dir.read_raw(name).expect("bytes");
-            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail)
+                .deep(Deep::read(true));
             d.depth = MAX_DEPTH - 64;
             d.key(&mut RBuffer::new(&bytes, u32::from(key_len)), "TList")
         };
@@ -4029,7 +4042,8 @@ mod tests {
         let none = StreamerSet::default();
         let one_each = |levels: usize| {
             let t = format!("{}int{}", "vector<".repeat(levels), ">".repeat(levels));
-            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail)
+                .deep(Deep::read(true));
             let bytes: Vec<u8> = (0..=levels).flat_map(|_| 1_i32.to_be_bytes()).collect();
             d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false)
         };

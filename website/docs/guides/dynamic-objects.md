@@ -220,8 +220,9 @@ descriptions say, and the key's process-ID offset (`pid_offset`), which a
 streamer that reads a process-ID index adds, as `TRef`'s does. Where the
 object's end is known, the reader ends there. Where an object is expected
 (a base, an `RNTuple` field, `read_object`), a decoder must return
-`Value::Object`. An `Arc<Decoders>` can be shared by several options. A
-decoder may run on the `rhizoid-deep` thread a deep read starts
+`Value::Object`. An `Arc<Decoders>` can be shared by several options. With
+`ReadOptions::deep_threads(true)`, a decoder may run on a `rhizoid-deep`
+thread that a deep read starts
 ([untrusted files](untrusted-files.md#what-is-checked)): keep no state in
 thread-locals.
 
@@ -361,7 +362,7 @@ node points to the volume it is in, a `TPieSlice` to its `TPie`. An
 ```rust,no_run
 use rhizoid_io::{File, ReadOptions};
 
-let file = File::open("geometry.root", ReadOptions::new())?;
+let file = File::open("geometry.root", ReadOptions::new().deep_threads(true))?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

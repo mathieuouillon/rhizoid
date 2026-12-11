@@ -25,8 +25,8 @@ use crate::compress::Compression;
 use crate::core::buffer::WBuffer;
 use crate::core::error::{Error, Result};
 use crate::streamer::{
-    self, DynObject, ElementKind, Encoder, Scalars, StreamerElement, StreamerInfo, StreamerSet,
-    Value,
+    self, Deep, DynObject, ElementKind, Encoder, Scalars, StreamerElement, StreamerInfo,
+    StreamerSet, Value,
 };
 use crate::write::WritableFile;
 
@@ -369,10 +369,16 @@ impl Node {
     }
 
     /// Appends the entries of a column: records, or lists of them.
-    pub(crate) fn fill(&mut self, column: &Column, set: &Arc<StreamerSet>) -> Result<()> {
+    /// Objects nested deep are written as `deep` says.
+    pub(crate) fn fill(
+        &mut self,
+        column: &Column,
+        set: &Arc<StreamerSet>,
+        deep: Deep,
+    ) -> Result<()> {
         if let Fill::Whole(element) = &self.fill {
             let before = self.data.len();
-            let (bytes, starts) = streamed(element, column, column, set)?;
+            let (bytes, starts) = streamed(element, column, column, (set, deep))?;
             self.data.extend_from_slice(&bytes);
             if let Starts::At(starts) = starts {
                 self.starts.extend(starts.iter().map(|at| before + at));
@@ -380,8 +386,8 @@ impl Node {
             return Ok(());
         }
         match column {
-            Column::List { offsets, items } => self.fill_from(items, Some(offsets), set),
-            records => self.fill_from(records, None, set),
+            Column::List { offsets, items } => self.fill_from(items, Some(offsets), (set, deep)),
+            records => self.fill_from(records, None, (set, deep)),
         }
     }
 
@@ -390,7 +396,7 @@ impl Node {
         &mut self,
         records: &Column,
         offsets: Option<&[usize]>,
-        set: &Arc<StreamerSet>,
+        set: (&Arc<StreamerSet>, Deep),
     ) -> Result<()> {
         match (&self.fill, offsets) {
             // Filled whole.
@@ -751,7 +757,7 @@ fn streamed(
     el: &StreamerElement,
     owner: &Column,
     column: &Column,
-    set: &Arc<StreamerSet>,
+    (set, deep): (&Arc<StreamerSet>, Deep),
 ) -> Result<(Vec<u8>, Starts)> {
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     match (el.kind(), column) {
@@ -831,7 +837,9 @@ fn streamed(
             for start in (0..column.len()).step_by(VALUES_AT_A_TIME) {
                 let end = column.len().min(start + VALUES_AT_A_TIME);
                 for value in column.slice(start..end).values() {
-                    let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
+                    let mut encoder = Encoder::new(streamer::builtin())
+                        .described_by(set)
+                        .deep(deep);
                     let object = DynObject::new("").with(el.name(), value);
                     let mut w = WBuffer::new();
                     encoder.member(&mut w, el, &[&object])?;
@@ -859,7 +867,7 @@ fn streamed_items(
     el: &StreamerElement,
     column: &Column,
     offsets: &[usize],
-    set: &Arc<StreamerSet>,
+    (set, deep): (&Arc<StreamerSet>, Deep),
 ) -> Result<(Vec<u8>, Starts)> {
     let too_long = || Error::limit_exceeded(format!("member {}: too long an entry", el.name()));
     let headed = *el.kind() != ElementKind::TString;
@@ -871,7 +879,9 @@ fn streamed_items(
         starts.push(start);
         if !is_whole(column) {
             // A buffer of its own, of its own classes and objects.
-            let mut encoder = Encoder::new(streamer::builtin()).described_by(set);
+            let mut encoder = Encoder::new(streamer::builtin())
+                .described_by(set)
+                .deep(deep);
             let mut w = WBuffer::new();
             encoder.member_of_items(&mut w, el, &column.slice(own).values())?;
             data.extend_from_slice(&entry_bytes(el, w)?);
@@ -1145,7 +1155,7 @@ mod tests {
         let column = Column::Objects(vec![Value::from(list)]);
         let el = StreamerElement::new_object("list", "TList", 8, true);
         let set = Arc::new(streamer::StreamerSet::default());
-        let e = streamed(&el, &column, &column, &set)
+        let e = streamed(&el, &column, &column, (&set, streamer::Deep::write(false)))
             .map(|_| ())
             .expect_err("a second TNamed");
         assert_eq!(e.kind(), ErrorKind::Unsupported);

@@ -131,6 +131,17 @@ All notable changes, per release.
   as their first argument. No runtime is started on first
   use any more. A sync call works from any thread, `spawn_blocking`
   included.
+- **Threads for deep recursion start only when asked.** Objects that nest
+  deeper than 256 KiB of the caller's stack (a geometry's volumes and
+  nodes, in a debug build) are refused with `LimitExceeded`, whose message
+  names the option, unless `ReadOptions::deep_threads(true)` (or
+  `WriteOptions::deep_threads`, `UpdateOptions::deep_threads`) asks for
+  threads of rhizoid's own: then, as before, a scoped `rhizoid-deep`
+  thread of 16 MiB past 64 KiB of the caller's stack, and another past
+  12 MiB of that one. `merge` and `compact` follow the `ReadOptions` they
+  are given. The `rhizoid` CLI asks for them. `DynObject::expanded`,
+  `Value::expanded`, `ObjectIndex::expand` and `with_canonical_ids` no
+  longer recurse: they start no thread, and need no option.
 - **`AsyncObjectStoreSource` reads from async code** (`AsyncReadAt`), with
   `new` and `from_url` as async functions: what
   `ObjectStoreSource::new_async` and `from_url_async` did.

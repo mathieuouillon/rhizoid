@@ -33,9 +33,9 @@ pub(crate) use info::{
     Fallback, Said, Scalar, StreamerSet, append_to_list, decode_list, decode_rules, encode_list,
     read_with, where_they_differ,
 };
-pub(crate) use stack::deeper;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use stack::on_small_stack;
+pub(crate) use stack::{Deep, deeper};
 
 pub(crate) use value::{DynObject, Scalars, Value};
 
@@ -219,7 +219,9 @@ pub(crate) fn closure(
 
 /// The class-description list and objects decoded with it, for the fuzz
 /// targets. The first byte chooses: a list (its descriptions then decode
-/// the same bytes as objects), or an object of a built-in class.
+/// the same bytes as objects), or an object of a built-in class; and, by
+/// its top bit, whether objects nested deep go on on threads of their own
+/// or stop with an error (both are fuzzed; neither overflows).
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_decode(data: &[u8]) {
     const CLASSES: [&str; 12] = [
@@ -239,8 +241,9 @@ pub(crate) fn fuzz_decode(data: &[u8]) {
     let Some((&mode, rest)) = data.split_first() else {
         return;
     };
+    let deep = Deep::read(mode & 0x80 != 0);
     let decode = |set: &StreamerSet, class: &str| {
-        let mut d = Decoder::new(set, builtin(), OnMismatch::Reposition);
+        let mut d = Decoder::new(set, builtin(), OnMismatch::Reposition).deep(deep);
         let _ = d.object(&mut crate::core::buffer::RBuffer::new(rest, 0), class);
     };
     if mode & 1 == 0 {
@@ -476,12 +479,18 @@ fn fuzz_chain(c: &mut crate::__fuzz::Choices<'_>) -> Vec<u8> {
 }
 
 /// Generated classes and objects, for the fuzz targets: whatever they are,
-/// they decode to no more than the budget.
+/// they decode to no more than the budget. Objects nested deep go on on
+/// threads of their own, or stop with an error, as the data chooses.
 #[cfg(feature = "_fuzz")]
 pub(crate) fn fuzz_nested(data: &[u8]) {
     let mut c = crate::__fuzz::Choices(data);
     let (classes, set) = fuzz_classes(&mut c);
-    let decoder = || Decoder::new(&set, builtin(), OnMismatch::Reposition).within(FUZZ_BUDGET);
+    let deep = Deep::read(c.one_of(&[false, true]));
+    let decoder = || {
+        Decoder::new(&set, builtin(), OnMismatch::Reposition)
+            .deep(deep)
+            .within(FUZZ_BUDGET)
+    };
     let (bytes, value) = match c.below(5) {
         0 => {
             let bytes = fuzz_bytes(&mut c);
@@ -617,7 +626,9 @@ mod tests {
 
         fn encode(obj: &DynObject) -> Result<Vec<u8>> {
             let mut w = WBuffer::with_origin(100);
-            Encoder::new(builtin()).top(&mut w, obj)?;
+            Encoder::new(builtin())
+                .deep(Deep::write(true))
+                .top(&mut w, obj)?;
             Ok(w.into_inner())
         }
 
@@ -658,7 +669,7 @@ mod tests {
 
         fn read_key(bytes: &[u8]) -> Result<Value> {
             let set = StreamerSet::default();
-            let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail);
+            let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).deep(Deep::read(true));
             d.key(&mut RBuffer::new(bytes, 100), "TList")
         }
 

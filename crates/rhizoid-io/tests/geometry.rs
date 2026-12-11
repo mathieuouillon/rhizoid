@@ -250,9 +250,11 @@ fn entries_refer_to_their_own_object() {
 
 /// A geometry of the corpus: in its `geometries` folder (as
 /// `tests/cross/fetch_corpus.py` puts them), or in it. With
-/// `RHIZOID_CORPUS_REQUIRED`, one missing is an error.
+/// `RHIZOID_CORPUS_REQUIRED`, one missing is an error. Its volumes and
+/// nodes nest deep: read on threads of rhizoid's own.
 fn geometry(name: &str) -> Option<File> {
-    corpus::file(name, &["geometries"]).map(|p| File::open(p, ReadOptions::new()).expect("open"))
+    let options = ReadOptions::new().deep_threads(true);
+    corpus::file(name, &["geometries"]).map(|p| File::open(p, options).expect("open"))
 }
 
 /// nEXO's geometry (`uproot-issue475.root`, `uproot-issue475b.root`):

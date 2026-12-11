@@ -1,10 +1,13 @@
 //! Room on the stack for objects nested hundreds deep (a geometry's
 //! volumes, nodes, volumes, …), without `unsafe` and without a C
-//! toolchain: once a recursion has taken [`FIRST`] of the stack of the
-//! thread it started on, it goes on on a thread of its own, with a stack of
+//! toolchain. Unless the caller asked for threads ([`Deep`], an
+//! operation's `deep_threads` option), a recursion may take [`OWN`] of the
+//! stack of the thread it started on, the caller's, and past that stops
+//! with an error. If the caller asked, once it has taken [`FIRST`] of that
+//! stack, it goes on on a thread of its own, with a stack of
 //! [`HOP_STACK`]; and so on, past [`HOP_BUDGET`] of that one. Stacks grow
 //! down on every target this runs on. On `wasm32`, which has no threads,
-//! the depth limit is lower instead.
+//! the depth limit is lower instead, and the option does nothing.
 //!
 //! What a recursion has taken is measured by the address of a local. Under
 //! `AddressSanitizer` with `detect_stack_use_after_return` (the default on
@@ -23,18 +26,113 @@
 //! no proof, as a frame may be large: it is measured.
 
 #[cfg(not(target_arch = "wasm32"))]
+use crate::core::error::Error;
+use crate::core::error::Result;
+
+/// Whether a recursion that has taken the room of the caller's thread
+/// goes on on threads of rhizoid's own: the `deep_threads` option of the
+/// operation it is part of, and which option that is, for the error that
+/// stops it when it is off.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        dead_code,
+        reason = "`wasm32` has no threads: the option does nothing there"
+    )
+)]
+pub(crate) struct Deep {
+    threads: bool,
+    /// The option, as `ReadOptions::deep_threads`.
+    option: &'static str,
+    /// What the operation does to objects: "read", "write".
+    verb: &'static str,
+}
+
+impl Deep {
+    /// Of a read: [`ReadOptions::deep_threads`](crate::ReadOptions::deep_threads).
+    pub(crate) const fn read(threads: bool) -> Self {
+        Self {
+            threads,
+            option: "ReadOptions::deep_threads",
+            verb: "read",
+        }
+    }
+
+    /// Of a new file: [`WriteOptions::deep_threads`](crate::WriteOptions::deep_threads).
+    pub(crate) const fn write(threads: bool) -> Self {
+        Self {
+            threads,
+            option: "WriteOptions::deep_threads",
+            verb: "write",
+        }
+    }
+
+    /// Of an update: [`UpdateOptions::deep_threads`](crate::UpdateOptions::deep_threads).
+    pub(crate) const fn update(threads: bool) -> Self {
+        Self {
+            threads,
+            option: "UpdateOptions::deep_threads",
+            verb: "write",
+        }
+    }
+
+    /// Whether the option is on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn threads(self) -> bool {
+        self.threads
+    }
+
+    /// The error of a recursion past [`OWN`] of the caller's thread, the
+    /// option off.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn too_deep(self) -> Error {
+        let Self { option, verb, .. } = self;
+        Error::limit_exceeded(format!(
+            "objects nest deeper than rhizoid {verb}s on the caller's thread ({} KiB of its \
+             stack): set `{option}(true)` to {verb} them on threads of {} MiB of rhizoid's \
+             own",
+            OWN >> 10,
+            HOP_STACK >> 20,
+        ))
+    }
+}
+
+impl Default for Deep {
+    fn default() -> Self {
+        Self::read(false)
+    }
+}
+
+/// What a recursion may take of the stack of the thread it starts on
+/// before it goes on on a thread of its own, when the caller asked for
+/// threads: a thread of 256 KiB holds it, with its caller and a level past
+/// it in a debug build on Windows, whose frames are large.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const FIRST: usize = 64 << 10;
+/// What a recursion may take of the stack of the thread it starts on when
+/// the caller did not ask for threads: all it gets. A thread of 512 KiB
+/// holds it, with its caller: Rust's threads have 2 MiB, a main thread
+/// 1 MiB on Windows and 8 MiB elsewhere. [`FIRST`] would not do: a tree's
+/// branches and leaves (a `TTree`, its `TObjArray`s, its `TBranch`es,
+/// their `TObjArray`s, their `TLeaf`s, their bases) take 70 KiB of it in a
+/// debug build, and a small geometry 136 KiB (Apple M4 Pro, 2026-12-11); in
+/// a release build, 8 KiB and 27 KiB.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const OWN: usize = 256 << 10;
+/// The stack of a thread a recursion goes on on.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const HOP_STACK: usize = 16 << 20;
+/// What it may take of it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const HOP_BUDGET: usize = 12 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::cell::Cell;
     use std::sync::Mutex;
 
-    /// What a recursion may take of the stack of the thread it starts on:
-    /// a thread of 256 KiB holds it, with its caller and a level past it in
-    /// a debug build on Windows, whose frames are large.
-    pub(super) const FIRST: usize = 64 << 10;
-    /// The stack of a thread a recursion goes on on.
-    pub(super) const HOP_STACK: usize = 16 << 20;
-    /// What it may take of it.
-    pub(super) const HOP_BUDGET: usize = 12 << 20;
+    use super::{Deep, FIRST, HOP_BUDGET, HOP_STACK, OWN, Result};
     /// What a step is taken to take of the stack where addresses do not
     /// measure it: 32 steps of the first thread, 6144 of a thread of its
     /// own.
@@ -145,19 +243,41 @@ mod native {
         }
     }
 
-    pub(crate) fn deeper<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    /// Runs `f`, a step of a recursion: where it is, or, past the room
+    /// of this thread, on a thread of its own if `deep` says so, else not
+    /// at all (the error of [`Deep`]).
+    pub(crate) fn deeper<R: Send>(deep: Deep, f: impl FnOnce() -> Result<R> + Send) -> Result<R> {
         let mark = 0_u8;
-        deeper_at(core::ptr::from_ref(&mark) as usize, f)
+        deeper_at(core::ptr::from_ref(&mark) as usize, deep, f)
     }
 
     /// [`deeper`], at the address `here`: what tests make up.
-    pub(super) fn deeper_at<R: Send>(here: usize, f: impl FnOnce() -> R + Send) -> R {
+    pub(super) fn deeper_at<R: Send>(
+        here: usize,
+        deep: Deep,
+        f: impl FnOnce() -> Result<R> + Send,
+    ) -> Result<R> {
         let before = STACK.get();
-        match before.step(here) {
+        // Not asked for threads, a recursion has all the room it may take
+        // of the caller's thread; asked, it leaves it early. (A thread of
+        // rhizoid's own has more: never less.)
+        let budget = if deep.threads() {
+            before.budget
+        } else {
+            before.budget.max(OWN)
+        };
+        let measured = State { budget, ..before };
+        match measured.step(here) {
             Ok(inner) => {
                 STACK.set(inner);
                 let _step = Step(before);
                 f()
+            }
+            // On the caller's thread, the room it has is all a recursion
+            // gets: a thread is started only when the caller asked.
+            Err(kept) if !deep.threads() => {
+                STACK.set(kept);
+                Err(deep.too_deep())
             }
             Err(kept) => {
                 STACK.set(kept);
@@ -204,10 +324,11 @@ mod native {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::deeper;
 
-/// Runs `f`, which recurses: on `wasm32`, as it is.
+/// Runs `f`, which recurses: on `wasm32`, which has no threads, as it is,
+/// whatever `deep` says (the depth limit is lower instead).
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn deeper<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+pub(crate) fn deeper<R: Send>(_deep: Deep, f: impl FnOnce() -> Result<R> + Send) -> Result<R> {
     f()
 }
 
@@ -229,36 +350,97 @@ pub(crate) fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + '
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::native::{FIRST, HOP_BUDGET, STACK, STEP, State};
+    use super::native::{STACK, STEP, State};
     use super::*;
+    use crate::core::error::ErrorKind;
 
-    fn down(n: u32) -> (u32, usize) {
+    /// Threads asked for, and not.
+    const ON: Deep = Deep::read(true);
+    const OFF: Deep = Deep::read(false);
+
+    /// `n` levels deep, each step with `deep`; the deepest level, where its
+    /// last frame is, and the threads the levels ran on.
+    fn down(n: u32, deep: Deep, threads: &mut Vec<std::thread::ThreadId>) -> Result<(u32, usize)> {
+        let id = std::thread::current().id();
+        if threads.last() != Some(&id) {
+            threads.push(id);
+        }
         if n == 0 {
             let mark = 0_u8;
-            return (0, core::ptr::from_ref(&mark) as usize);
+            return Ok((0, core::ptr::from_ref(&mark) as usize));
         }
         // A frame of some size, as the decoder's are.
         let pad = [n; 512];
-        let (deepest, at) = deeper(|| down(n - 1));
-        (deepest.max(pad[usize::try_from(n).unwrap_or(0) % 512]), at)
+        let (deepest, at) = deeper(deep, || down(n - 1, deep, threads))?;
+        Ok((deepest.max(pad[usize::try_from(n).unwrap_or(0) % 512]), at))
     }
 
-    /// A recursion far deeper than a small thread's stack goes on on
-    /// threads of their own; one that is not stays where it is.
+    /// Asked for, a recursion far deeper than a small thread's stack goes
+    /// on on threads of their own; one that is not stays where it is.
     #[test]
     fn deep_recursions_hop_to_threads_of_their_own() {
-        let run = on_small_stack(|| {
+        let (run, threads) = on_small_stack(|| {
             let here = std::thread::current().id();
-            let shallow = deeper(|| std::thread::current().id());
+            let shallow = deeper(ON, || Ok(std::thread::current().id())).expect("shallow");
             assert_eq!(shallow, here);
-            let deepest = down(20_000).0;
+            let mut threads = Vec::new();
+            let deepest = down(20_000, ON, &mut threads).expect("deep").0;
             // A real stack is measured by its addresses (under
             // `AddressSanitizer`'s fake stack, it is counted instead).
             assert!(!STACK.get().counted);
-            deepest
+            (deepest, threads)
         });
         assert_eq!(run, 20_000);
-        const { assert!(FIRST < HOP_BUDGET) };
+        assert!(threads.len() > 1, "{threads:?}");
+        const { assert!(FIRST < OWN && OWN < HOP_BUDGET) };
+    }
+
+    /// Not asked for, a recursion deeper than the room of the caller's
+    /// thread stops there, with an error that names the option, and no
+    /// thread is started; it goes past [`FIRST`] first, on a thread of
+    /// 1 MiB, which holds [`OWN`]. The thread then goes on as before.
+    #[test]
+    fn without_threads_a_deep_recursion_stops_on_the_callers_thread() {
+        let (e, threads, after) = std::thread::Builder::new()
+            .name("rhizoid-test-1-mib".to_owned())
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let mut threads = Vec::new();
+                let e = down(20_000, OFF, &mut threads).expect_err("too deep");
+                assert_eq!(STACK.get().open, 0);
+                assert_eq!(STACK.get().budget, FIRST);
+                let (n, at) = down(40, OFF, &mut Vec::new()).expect("past `FIRST`");
+                let mark = 0_u8;
+                let past = (core::ptr::from_ref(&mark) as usize).saturating_sub(at);
+                (e, threads, (n, past))
+            })
+            .expect("spawn")
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+        let message = e.to_string();
+        assert!(
+            message.contains("rhizoid reads on the caller's thread (256 KiB of its stack)")
+                && message.contains("`ReadOptions::deep_threads(true)`")
+                && message.contains("16 MiB"),
+            "{message}"
+        );
+        // Every level on the one thread the recursion started on.
+        assert_eq!(threads.len(), 1);
+        // 40 levels of 2 KiB and more: past `FIRST`, where it stayed.
+        assert_eq!(after.0, 40);
+        assert!(after.1 > FIRST, "{}", after.1);
+        let write = Deep::write(false).too_deep().to_string();
+        assert!(
+            write.contains("rhizoid writes")
+                && write.contains("`WriteOptions::deep_threads(true)`"),
+            "{write}"
+        );
+        let update = Deep::update(false).too_deep().to_string();
+        assert!(
+            update.contains("`UpdateOptions::deep_threads(true)`"),
+            "{update}"
+        );
     }
 
     /// Goes down the stack without [`deeper`], from `start`, past `FIRST`
@@ -280,11 +462,11 @@ mod tests {
     fn recursions_that_ended_are_forgotten() {
         on_small_stack(|| {
             let here = std::thread::current().id();
-            deeper(|| ());
+            deeper(ON, || Ok(())).expect("shallow");
             let mark = 0_u8;
             let start = core::ptr::from_ref(&mark) as usize;
-            let below = plain_down(start, || deeper(|| std::thread::current().id()));
-            assert_eq!(below, here);
+            let below = plain_down(start, || deeper(ON, || Ok(std::thread::current().id())));
+            assert_eq!(below.expect("on the thread"), here);
         });
     }
 
@@ -308,14 +490,17 @@ mod tests {
         let threads = Mutex::new(HashSet::new());
         let start = Instant::now();
         let (n, counted) = on_small_stack(move || {
-            deeper_at(outer, || {
+            deeper_at(outer, ON, || {
                 for i in 0..2000_usize {
-                    deeper_at(outer - (1400 << 10) + i * 1024, || {
+                    deeper_at(outer - (1400 << 10) + i * 1024, ON, || {
                         let id = std::thread::current().id();
                         threads.lock().expect("lock").insert(id);
-                    });
+                        Ok(())
+                    })?;
                 }
-            });
+                Ok(())
+            })
+            .expect("ran");
             (
                 threads.into_inner().expect("lock").len(),
                 STACK.get().counted,
@@ -379,13 +564,16 @@ mod tests {
     fn a_large_frame_goes_on_on_a_thread_of_its_own() {
         on_small_stack(|| {
             let here = std::thread::current().id();
-            let (inner, counted) = deeper(|| {
+            let (inner, counted) = deeper(ON, || {
                 let pad = [0_u8; 80 << 10];
                 std::hint::black_box(&pad);
-                let inner = deeper(|| (std::thread::current().id(), STACK.get().counted));
+                let inner = deeper(ON, || {
+                    Ok((std::thread::current().id(), STACK.get().counted))
+                });
                 std::hint::black_box(&pad);
                 inner
-            });
+            })
+            .expect("ran");
             assert_ne!(inner, here);
             assert!(!counted);
             assert!(!STACK.get().counted);
@@ -406,17 +594,19 @@ mod tests {
         let region = 8 << 20;
         let threads = Mutex::new(HashSet::new());
         let (n, counted) = on_small_stack(move || {
-            deeper_at(5 * region, || {
+            deeper_at(5 * region, ON, || {
                 for _ in 0..50 {
-                    deeper_at(region, || {
+                    deeper_at(region, ON, || {
                         threads
                             .lock()
                             .expect("lock")
                             .insert(std::thread::current().id());
-                        deeper_at(2 * region, || deeper_at(3 * region, || ()));
-                    });
+                        deeper_at(2 * region, ON, || deeper_at(3 * region, ON, || Ok(())))
+                    })?;
                 }
-            });
+                Ok(())
+            })
+            .expect("ran");
             (
                 threads.into_inner().expect("lock").len(),
                 STACK.get().counted,

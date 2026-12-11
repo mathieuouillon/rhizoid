@@ -47,7 +47,10 @@ impl Cli {
                 places.directory(place)
             };
         }
-        let mut read = ReadOptions::new().other_files(places);
+        // An application reading any file: objects nested deep (a
+        // geometry's volumes and nodes) are read on threads of rhizoid's
+        // own, not refused.
+        let mut read = ReadOptions::new().other_files(places).deep_threads(true);
         if xrootd {
             read = read.xrootd(xrootd_options()?);
         }

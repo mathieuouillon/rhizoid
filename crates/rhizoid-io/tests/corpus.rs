@@ -940,13 +940,16 @@ fn render(rows: &[String], total: &Tally) -> String {
     report
 }
 
-/// A file of the corpus: on disk, or where a URL says.
+/// A file of the corpus: on disk, or where a URL says. Its objects may
+/// nest deep (geometries): read as deep as they go, on threads of
+/// rhizoid's own.
 fn open(path: &str) -> rhizoid_io::Result<File> {
+    let options = ReadOptions::new().deep_threads(true);
     #[cfg(all(feature = "http", feature = "xrootd"))]
     if path.contains("://") {
-        return File::open_url(path, ReadOptions::new());
+        return File::open_url(path, options);
     }
-    File::open(path, ReadOptions::new())
+    File::open(path, options)
 }
 
 /// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`

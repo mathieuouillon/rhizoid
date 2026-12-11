@@ -668,7 +668,7 @@ fn rows_match_the_sync_ones() {
 mod small_stack;
 
 mod broken {
-    use super::small_stack::on_small_stack;
+    use super::small_stack::{self, on_small_stack};
     use super::*;
     use proptest::prelude::*;
 
@@ -695,9 +695,9 @@ mod broken {
             bytes.truncate(bytes.len().saturating_sub(cut));
             let name = format!("broken file, cut {cut}, flips {flips:x?}");
             let (r#async, sync) = on_small_stack(name, move || {
-                let sync = File::from_source(bytes.clone(), ReadOptions::new())
+                let sync = File::from_source(bytes.clone(), small_stack::options())
                     .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
-                let r#async = block_on(File::open_async(bytes, ReadOptions::new()))
+                let r#async = block_on(File::open_async(bytes, small_stack::options()))
                     .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
                 (summary(r#async), summary(sync))
             });

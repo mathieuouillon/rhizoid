@@ -84,7 +84,9 @@ fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()>
 }
 
 fn main() -> Result<()> {
-    let file = File::open(PATH, ReadOptions::new())?;
+    // A geometry's volumes and nodes nest deeper than a thread's stack
+    // may hold: read them on threads of rhizoid's own.
+    let file = File::open(PATH, ReadOptions::new().deep_threads(true))?;
     let geometry = file.get_dyn("geometry")?;
     let index = geometry.index();
 

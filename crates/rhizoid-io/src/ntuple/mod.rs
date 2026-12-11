@@ -1927,6 +1927,7 @@ impl Reading<'_> {
         let decoders = self.file.decoders();
         let mut decoder =
             streamer::Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
+                .deep(self.file.deep())
                 .decoders(&decoders)
                 .within(self.left.get());
         let mut out = Vec::with_capacity(ends.len().min(1 << 16));

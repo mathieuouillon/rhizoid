@@ -430,11 +430,107 @@ fn uproot_cross_check_objects() {
     assert_eq!(field(&seen, "s;1", "string"), "from rhizoid");
 }
 
+/// Lists in lists, `levels` deep, each holding a string (a `TObjString`)
+/// before the list inside it.
+fn deep_lists(levels: usize) -> DynObject {
+    use rhizoid_io::ToDyn;
+
+    let mut list = DynObject::new("TList").with("fObjects", Value::List(Vec::new()));
+    for _ in 1..levels {
+        let note = Value::Object(Box::new(StringObject::new("level").to_dyn()));
+        let items = vec![note, Value::Object(Box::new(list))];
+        list = DynObject::new("TList").with("fObjects", Value::List(items));
+    }
+    list
+}
+
+/// Objects nested deeper than the caller's thread holds (in a debug
+/// build; a release build's frames are smaller): without `deep_threads`,
+/// writing and reading them stop with an error that names the option, on
+/// the caller's thread, which is the only one the read runs on; with it,
+/// they are written and read on threads of rhizoid's own, which the
+/// reader's decoders run on too.
+#[test]
+fn objects_nested_deep_are_read_on_threads_only_when_asked() {
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, ThreadId};
+
+    use rhizoid_io::streamer::Decoders;
+
+    /// The threads each string is read on, and their names.
+    type Seen = Arc<Mutex<Vec<(ThreadId, Option<String>)>>>;
+
+    let dir = TempDir::new("deep-threads");
+    let path = dir.path("deep.root");
+    let deep = deep_lists(250);
+    let refused = |e: rhizoid_io::Error, option: &str| {
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        let message = e.to_string();
+        assert!(
+            message.contains("on the caller's thread (256 KiB of its stack)")
+                && message.contains(&format!("`{option}(true)`"))
+                && message.contains("in key `deep`"),
+            "{message}"
+        );
+    };
+    // In a debug build, refused; in a release build, perhaps not.
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let put = f.put("deep", &deep);
+    if cfg!(debug_assertions) || put.is_err() {
+        refused(put.expect_err("refused"), "WriteOptions::deep_threads");
+    }
+    f.abort().expect("abort");
+    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("create");
+    f.put("deep", &deep).expect("written on threads of its own");
+    f.finish().expect("finish");
+
+    let read = |options: ReadOptions| {
+        let seen: Seen = Arc::default();
+        let on = Arc::clone(&seen);
+        let decoders = Decoders::new().register("TObjString", move |r| {
+            let h = r.read_header()?;
+            r.skip_to_end(h)?;
+            let here = thread::current();
+            let name = here.name().map(str::to_owned);
+            on.lock().expect("lock").push((here.id(), name));
+            Ok(Value::Null)
+        });
+        let file = File::open(&path, options.decoders(decoders)).expect("open");
+        let read = file.get_dyn("deep");
+        let seen = seen.lock().expect("lock").clone();
+        (read, seen)
+    };
+    let caller = thread::current().id();
+    let (off, seen) = read(ReadOptions::new());
+    if cfg!(debug_assertions) || off.is_err() {
+        refused(off.expect_err("refused"), "ReadOptions::deep_threads");
+    }
+    assert_ne!(seen.len(), 0);
+    assert!(seen.iter().all(|(id, _)| *id == caller), "{seen:?}");
+
+    let (on, seen) = read(ReadOptions::new().deep_threads(true));
+    let list = on.expect("read on threads of its own");
+    assert_eq!(list.class(), "TList");
+    assert_eq!(seen.len(), 249);
+    let deep = seen
+        .iter()
+        .filter(|(_, name)| name.as_deref() == Some("rhizoid-deep"))
+        .count();
+    if cfg!(debug_assertions) {
+        assert!(deep > 0, "{seen:?}");
+    }
+    // The others, on the caller's thread.
+    assert!(
+        seen.iter()
+            .all(|(id, name)| *id == caller || name.as_deref() == Some("rhizoid-deep"))
+    );
+}
+
 #[path = "support/small_stack.rs"]
 mod small_stack;
 
 mod corrupted {
-    use super::small_stack::on_small_stack;
+    use super::small_stack::{self, on_small_stack};
     use super::*;
     use proptest::prelude::*;
 
@@ -454,7 +550,7 @@ mod corrupted {
                 }
             }
             on_small_stack(format!("corrupted objects, flips {flips:x?}"), move || {
-                let Ok(file) = File::from_source(bytes, ReadOptions::new()) else {
+                let Ok(file) = File::from_source(bytes, small_stack::options()) else {
                     return;
                 };
                 let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();

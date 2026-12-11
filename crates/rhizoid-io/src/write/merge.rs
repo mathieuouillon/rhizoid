@@ -23,7 +23,7 @@ use crate::ntuple::pages::kind;
 use crate::ntuple::write::MAX_KEY_SIZE;
 use crate::ntuple::write::SetState;
 use crate::streamer::Scalar;
-use crate::streamer::{DynObject, Scalars, Value, deeper};
+use crate::streamer::{Deep, DynObject, Scalars, Value, deeper};
 use crate::tree::stored::{
     StoredBasket, basket_tables, cluster_ranges, int, items, stored_baskets, stored_ranges, text,
 };
@@ -66,9 +66,11 @@ impl MergeOptions {
         self
     }
 
-    /// How the files are read: their limits, and the places that the files
+    /// How the files are read: their limits, the places that the files
     /// their trees' branches keep baskets in may be read from
-    /// ([`ReadOptions::other_files`]); the default ones by default. Those
+    /// ([`ReadOptions::other_files`]), and whether objects nested deep are
+    /// read, walked and written on threads of rhizoid's own
+    /// ([`ReadOptions::deep_threads`]); the default ones by default. Those
     /// baskets are copied into the merged file.
     #[must_use]
     pub fn read(mut self, options: ReadOptions) -> Self {
@@ -506,7 +508,8 @@ impl Merge {
         let setting = first.header().compression_setting();
         let write = WriteOptions::new()
             .title(first.title())
-            .compression(Compression::try_from(setting).unwrap_or_default());
+            .compression(Compression::try_from(setting).unwrap_or_default())
+            .deep(options.read.deep());
         Ok(Self {
             out: create(write)?,
             options,
@@ -600,7 +603,7 @@ impl Merge {
             let tree = self.tree(mover, dir, key, at)?;
             match found {
                 Some(Item::Tree(mut all)) => {
-                    join_trees(&mut all, &tree)?;
+                    join_trees(&mut all, &tree, self.options.read.deep())?;
                     Item::Tree(all)
                 }
                 _ => Item::Tree(Box::new(tree)),
@@ -1399,28 +1402,29 @@ const HOLDERS: [&str; 7] = [
 /// Calls `f` with every branch (the part of it that has baskets) in an
 /// object, where it is read first: references to it are left as they are.
 /// Objects nest as deep as the decoder reads them (a damaged tree's
-/// branches, hundreds deep): past a small stack, the walk goes on on a
-/// thread of its own.
+/// branches, hundreds deep): past the room of the caller's thread, the
+/// walk goes on on a thread of its own if `deep` says so, else stops.
 pub(super) fn each_branch(
     o: &mut DynObject,
+    deep: Deep,
     f: &mut (dyn FnMut(&mut DynObject) -> Result<()> + Send),
 ) -> Result<()> {
     if has(o, "fBasketSeek") {
         f(o)?;
     }
     for base in o.bases_mut() {
-        deeper(|| each_branch(base, f))?;
+        deeper(deep, || each_branch(base, deep, f))?;
     }
     for (name, value) in o.members_mut() {
         if !HOLDERS.contains(&&**name) {
             continue;
         }
         match value {
-            Value::Object(o) => deeper(|| each_branch(o, f))?,
+            Value::Object(o) => deeper(deep, || each_branch(o, deep, f))?,
             Value::List(items) => {
                 for item in items {
                     if let Value::Object(o) = item {
-                        deeper(|| each_branch(o, f))?;
+                        deeper(deep, || each_branch(o, deep, f))?;
                     }
                 }
             }
@@ -1431,7 +1435,7 @@ pub(super) fn each_branch(
 }
 
 /// Adds the entries of the tree `b` after those of `a`.
-fn join_trees(a: &mut DynObject, b: &DynObject) -> Result<()> {
+fn join_trees(a: &mut DynObject, b: &DynObject, deep: Deep) -> Result<()> {
     let entries = int(a, "fEntries");
     let table = |t: &DynObject| t.get("fBranchRef").is_some_and(|v| !v.is_null());
     // A tree without a table after one with is merged: its references, as
@@ -1463,7 +1467,7 @@ fn join_trees(a: &mut DynObject, b: &DynObject) -> Result<()> {
              Merge the files whose trees have no table last"
         )));
     }
-    if adds && let Some((name, own)) = short_branch(a, entries)? {
+    if adds && let Some((name, own)) = short_branch(a, entries, deep)? {
         return Err(Error::unsupported(format!(
             "branch `{name}` has {own} entries of the tree's {entries} in the files before, \
              and this file adds more: ROOT reads an entry from the basket that starts \
@@ -1475,14 +1479,14 @@ fn join_trees(a: &mut DynObject, b: &DynObject) -> Result<()> {
     // A branch or a leaf of `b` may be read first elsewhere than in `a`: a
     // reference here, the object there.
     let index = b.index();
-    join(a, b, (entries, &index))
+    join(a, b, (entries, &index, deep))
 }
 
 /// The first branch of `o` (the part of it that has baskets) with fewer
 /// entries than its tree's `entries`, and how many it has. A branch that
 /// only holds others, and has no baskets, may say what it will. The table
 /// of references (`fBranchRef`) is not one: [`join_trees`] checks it.
-fn short_branch(o: &DynObject, entries: i64) -> Result<Option<(String, i64)>> {
+fn short_branch(o: &DynObject, entries: i64, deep: Deep) -> Result<Option<(String, i64)>> {
     if has(o, "fBasketSeek") {
         let holds = items(o, "fBranches").iter().any(|b| !b.is_null());
         let baskets =
@@ -1493,7 +1497,7 @@ fn short_branch(o: &DynObject, entries: i64) -> Result<Option<(String, i64)>> {
         }
     }
     for base in o.bases() {
-        if let Some(short) = deeper(|| short_branch(base, entries))? {
+        if let Some(short) = deeper(deep, || short_branch(base, entries, deep))? {
             return Ok(Some(short));
         }
     }
@@ -1507,7 +1511,7 @@ fn short_branch(o: &DynObject, entries: i64) -> Result<Option<(String, i64)>> {
         };
         for item in inside {
             if let Value::Object(o) = item
-                && let Some(short) = deeper(|| short_branch(o, entries))?
+                && let Some(short) = deeper(deep, || short_branch(o, entries, deep))?
             {
                 return Ok(Some(short));
             }
@@ -1518,8 +1522,12 @@ fn short_branch(o: &DynObject, entries: i64) -> Result<Option<(String, i64)>> {
 
 /// Adds, in every branch and leaf of `b`, what it has to that of `a`, whose
 /// entries are so many. The walk follows `a`, as deep as its objects nest
-/// (past a small stack, on a thread of its own, as [`each_branch`]).
-fn join(a: &mut DynObject, b: &DynObject, (entries, index): (i64, &ObjectIndex<'_>)) -> Result<()> {
+/// (past the room of the caller's thread, as [`each_branch`]).
+fn join(
+    a: &mut DynObject,
+    b: &DynObject,
+    (entries, index, deep): (i64, &ObjectIndex<'_>, Deep),
+) -> Result<()> {
     let named = |o: &DynObject| format!("`{}` ({})", text(o, "fName"), o.class());
     let (kind, other) = (a.class().to_owned(), b.class().to_owned());
     let is_branch = kind.starts_with("TBranch");
@@ -1544,14 +1552,14 @@ fn join(a: &mut DynObject, b: &DynObject, (entries, index): (i64, &ObjectIndex<'
             )));
         }
     }
-    join_parts(a, b, (entries, index), &kind)
+    join_parts(a, b, (entries, index, deep), &kind)
 }
 
 /// The same, of a part of an object of a class.
 fn join_parts(
     a: &mut DynObject,
     b: &DynObject,
-    (entries, index): (i64, &ObjectIndex<'_>),
+    (entries, index, deep): (i64, &ObjectIndex<'_>, Deep),
     class: &str,
 ) -> Result<()> {
     if has(a, "fBasketSeek") {
@@ -1585,7 +1593,9 @@ fn join_parts(
     let mut bases = b.bases().iter();
     for base in a.bases_mut() {
         if let Some(other) = bases.next() {
-            deeper(|| join_parts(base, other, (entries, index), class))?;
+            deeper(deep, || {
+                join_parts(base, other, (entries, index, deep), class)
+            })?;
         }
     }
     let mismatch = |a: usize, b: usize| {
@@ -1601,7 +1611,7 @@ fn join_parts(
         // An object of `a` is joined where it is; a reference of `a`, where
         // its object is.
         let both = |a: &mut Value, b: &Value| match (a, index.resolve(b)) {
-            (Value::Object(a), Some(b)) => deeper(|| join(a, b, (entries, index))),
+            (Value::Object(a), Some(b)) => deeper(deep, || join(a, b, (entries, index, deep))),
             _ => Ok(()),
         };
         match (value, other.map(|(_, v)| v)) {
@@ -2138,19 +2148,19 @@ mod tests {
 
     /// Objects nested far deeper than a small thread's stack holds walked
     /// as it is (a damaged tree's, as deep as the decoder reads) are walked
-    /// and joined there: past it, on threads of their own.
+    /// and joined there: past it, on threads of their own, asked for.
     #[test]
     fn deep_objects_are_walked_and_joined_on_a_small_stack() {
         let found = crate::streamer::on_small_stack(|| {
             let mut found = 0;
-            each_branch(&mut nested_lists(4000, true), &mut |_| {
+            each_branch(&mut nested_lists(4000, true), Deep::read(true), &mut |_| {
                 found += 1;
                 Ok(())
             })
             .expect("walked");
             let (mut a, b) = (nested_lists(4000, false), nested_lists(4000, false));
             let index = b.index();
-            join(&mut a, &b, (0, &index)).expect("joined");
+            join(&mut a, &b, (0, &index, Deep::read(true))).expect("joined");
             found
         });
         assert_eq!(found, 1);

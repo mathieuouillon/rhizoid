@@ -376,7 +376,7 @@ fn rntuples_match_uproot() {
 mod small_stack;
 
 mod corrupted {
-    use super::small_stack::on_small_stack;
+    use super::small_stack::{self, on_small_stack};
     use super::*;
     use proptest::prelude::*;
 
@@ -396,7 +396,7 @@ mod corrupted {
                 }
             }
             on_small_stack(format!("corrupted rntuple, flips {flips:x?}"), move || {
-                let Ok(file) = File::from_source(bytes, ReadOptions::new()) else {
+                let Ok(file) = File::from_source(bytes, small_stack::options()) else {
                     return;
                 };
                 let Ok(nt) = file.rntuple("events") else { return };

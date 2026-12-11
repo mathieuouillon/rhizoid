@@ -24,6 +24,7 @@ use super::frame::{
 use super::info::{
     ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet, pair_checksum,
 };
+use super::stack::Deep;
 use super::value::{DynObject, Scalars, Value, for_each_array};
 
 /// The version in the header of an STL member: what ROOT 6.42 writes
@@ -89,6 +90,9 @@ pub(crate) struct Encoder<'s> {
     ids: HashMap<u32, Option<(u32, usize)>>,
     /// How deep the objects being written nest.
     depth: u32,
+    /// Whether objects nested past the room of the caller's thread are
+    /// written on threads of rhizoid's own: the write's `deep_threads`.
+    deep: Deep,
 }
 
 impl HasClassTags for Encoder<'_> {
@@ -111,7 +115,15 @@ impl<'s> Encoder<'s> {
             positions: HashMap::new(),
             ids: HashMap::new(),
             depth: 0,
+            deep: Deep::write(false),
         }
+    }
+
+    /// The same encoder, going on on threads of rhizoid's own past the
+    /// room of the caller's thread if `deep` says so (by default not).
+    pub(crate) fn deep(mut self, deep: Deep) -> Self {
+        self.deep = deep;
+        self
     }
 
     /// The classes written, in first-use order; the descriptions they were
@@ -316,7 +328,7 @@ impl<'s> Encoder<'s> {
             )));
         }
         self.depth += 1;
-        let out = super::deeper(|| self.object_inner(w, obj, &chain));
+        let out = super::deeper(self.deep, || self.object_inner(w, obj, &chain));
         self.depth -= 1;
         out.map_err(|e| {
             if e.context()
