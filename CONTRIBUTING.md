@@ -153,8 +153,9 @@ repository has a `CARGO_REGISTRY_TOKEN` secret.
 Nothing is on crates.io yet, and release-plz needs a published version to
 compare with, so for now it runs only by hand and releases are tagged by
 hand: date the `CHANGELOG.md` section, set the version in `Cargo.toml`,
-`CITATION.cff` and the READMEs, commit, then an annotated
-`git tag -a vX.Y.Z`.
+`CITATION.cff`, `SECURITY.md` and the READMEs, and the tag in the `git`
+install lines of `README.md` and the website (`installation.md`, `wasm.md`,
+`command-line.md`), commit, then an annotated `git tag -a vX.Y.Z`.
 
 The first publication, which cannot be taken back (a version of a crate can be
 yanked, not replaced):
