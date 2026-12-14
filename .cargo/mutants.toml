@@ -10,7 +10,7 @@ all_features = true
 # test can catch them (see CONTRIBUTING.md, "Mutation testing").
 exclude_re = [
     # Debug output.
-    "impl fmt::Debug for",
+    "impl (std::)?fmt::Debug for",
     "impl Debug for",
     # Fast paths for arrays of the element type: the general path writes
     # the same bytes.
@@ -32,6 +32,8 @@ exclude_re = [
     "replace \\| with \\^ in check_protocol",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
+    "replace \\| with \\^ in tlv",
+    "replace \\| with \\^ in base64_(en|de)code",
     # With the `rayon` feature, how many baskets are decoded at once and
     # whether threads are woken for them: the speed, not the values (a
     # window of 0 panics in `chunks`, and is caught).
@@ -161,6 +163,15 @@ exclude_re = [
     # A test's padding, all of one value, indexed with any number below its
     # length: the same.
     "stack\\.rs:\\d+:\\d+: replace % with / in tests::down",
+    # der 0.8 has no tag for a UniversalString (28): it refuses one, so no
+    # tag is universal of number 28, constructed or not.
+    "delete ! in string_value",
+    # Whether the door's TLS end, before any data, counts as heard from:
+    # a read that ends gives 0 bytes either way, and every later read too.
+    "replace > with >= in <impl Read for Tunnel>::read",
+    # TLS is never given an empty read, which is how it learns of an end:
+    # its plaintext reader fails with `WouldBlock` only.
+    "replace match guard e.kind\\(\\) == io::ErrorKind::WouldBlock with true in <impl Read for Tunnel>::read",
     # In a valid file, keys of one name have different cycles: a cycle equal
     # to the last one seen is that key itself.
     "references\\.rs:\\d+:\\d+: replace > with >= in File::references",

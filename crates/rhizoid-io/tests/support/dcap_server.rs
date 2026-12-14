@@ -89,6 +89,20 @@ pub(crate) enum Fault {
     /// The GSI door sends an empty token before each answer, and the
     /// answer's records cut across two tokens.
     GsiFragmented,
+    /// The GSI door speaks TLS 1.2 only, where the client's certificate
+    /// goes before the handshake ends.
+    GsiTls12,
+    /// The GSI door takes keys on the curve P-384 only, which the client
+    /// offers without a key: it asks for a second hello.
+    GsiSecondHello,
+    /// The GSI door's line ends after the first TLS record it sends, its
+    /// hello, the client's answer to it read.
+    GsiHelloOnly,
+    /// The GSI door closes the line once it has read the client's n-th
+    /// token, without answering it.
+    GsiHangUp(usize),
+    /// The same, after half a token line.
+    GsiCut(usize),
 }
 
 /// What the server does and saw.
@@ -119,9 +133,10 @@ pub(crate) struct Behaviour {
     pub(crate) raw_answer: Mutex<Option<Vec<u8>>>,
     /// The URL scheme the door serves: `dcap`, or `gsidcap`.
     scheme: &'static str,
-    /// The GSI door's TLS (feature `dcap-gsi`).
+    /// The GSI door's TLS (feature `dcap-gsi`): 1.3, 1.2 for
+    /// [`Fault::GsiTls12`], and 1.3 for [`Fault::GsiSecondHello`].
     #[cfg(feature = "dcap-gsi")]
-    gsi: Option<Arc<rustls::ServerConfig>>,
+    gsi: Option<[Arc<rustls::ServerConfig>; 3]>,
     /// The GSI door refuses the client's certificate.
     pub(crate) refuse_client: Arc<std::sync::atomic::AtomicBool>,
     /// The certificates each GSI client showed, in DER, the first first.
@@ -191,7 +206,16 @@ impl Server {
             Behaviour {
                 block: AtomicUsize::new(1000),
                 scheme: "gsidcap",
-                gsi: Some(gsi::config(cert_pem, key_pem, Arc::clone(&refuse))),
+                gsi: Some(
+                    [
+                        (&rustls::version::TLS13, false),
+                        (&rustls::version::TLS12, false),
+                        (&rustls::version::TLS13, true),
+                    ]
+                    .map(|(version, p384)| {
+                        gsi::config(cert_pem, key_pem, Arc::clone(&refuse), version, p384)
+                    }),
+                ),
                 refuse_client: refuse,
                 ..Behaviour::default()
             },
@@ -252,7 +276,14 @@ fn decode(path: &str) -> Option<String> {
 fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Arc<Behaviour>) {
     b.sessions.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "dcap-gsi")]
-    if let Some(config) = &b.gsi {
+    if let Some([tls13, tls12, p384]) = &b.gsi {
+        let config = if b.now(Fault::GsiTls12) {
+            tls12
+        } else if b.now(Fault::GsiSecondHello) {
+            p384
+        } else {
+            tls13
+        };
         if let Some((lines, out)) = gsi::accept(stream, config, b) {
             talk(lines, out, files, b);
         }
@@ -745,18 +776,31 @@ pub(crate) mod gsi {
         cert_pem: &str,
         key_pem: &str,
         refuse: Arc<AtomicBool>,
+        version: &'static rustls::SupportedProtocolVersion,
+        p384: bool,
     ) -> Arc<ServerConfig> {
-        let provider = Arc::new(rustls_graviola::default_provider());
+        let mut provider = rustls_graviola::default_provider();
+        if p384 {
+            provider
+                .kx_groups
+                .retain(|g| g.name() == rustls::NamedGroup::secp384r1);
+        }
+        let provider = Arc::new(provider);
         let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
             .collect::<Result<Vec<_>, _>>()
             .expect("certificate");
         let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).expect("key");
-        let config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
+        let mut config = ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_protocol_versions(&[version])
             .expect("versions")
             .with_client_cert_verifier(Arc::new(AnyClient(provider, refuse)))
             .with_single_cert(certs, key)
             .expect("server config");
+        // In TLS 1.2 the door's hello and its certificate go in one record:
+        // in short ones, the first holds the hello and not all the rest.
+        if version.version == rustls::ProtocolVersion::TLSv1_2 {
+            config.max_fragment_size = Some(256);
+        }
         Arc::new(config)
     }
 
@@ -883,6 +927,26 @@ pub(crate) mod gsi {
         let _ = io::copy(lines, &mut io::sink());
     }
 
+    /// Whether the door hangs up on the client's `n`-th token, as
+    /// [`Fault::GsiHangUp`] and [`Fault::GsiCut`] say: it closes the line,
+    /// gently, after half a token line or not.
+    fn hangs_up(
+        n: usize,
+        out: &mut TcpStream,
+        lines: &mut BufReader<TcpStream>,
+        b: &Behaviour,
+    ) -> bool {
+        let cut = b.now(Fault::GsiCut(n));
+        if !cut && !b.now(Fault::GsiHangUp(n)) {
+            return false;
+        }
+        if cut {
+            let _ = out.write_all(b"enc AAAA");
+        }
+        close_gently(out, lines);
+        true
+    }
+
     /// The handshake, then the delegation byte; the two ends of the
     /// tunnel, or `None` if the client went or broke the framing.
     pub(super) fn accept(
@@ -898,8 +962,13 @@ pub(crate) mod gsi {
             return None;
         }
         let mut conn = ServerConnection::new(Arc::clone(config)).expect("TLS");
+        let mut read = 0;
         while conn.is_handshaking() {
             let token = token(&mut lines, b)?;
+            read += 1;
+            if hangs_up(read, &mut out, &mut lines, b) {
+                return None;
+            }
             if b.now(Fault::GsiBadBase64) {
                 let _ = out.write_all(b"enc @@@@\n");
                 close_gently(&out, &mut lines);
@@ -924,6 +993,18 @@ pub(crate) mod gsi {
                 }
                 return None;
             }
+            if b.now(Fault::GsiHelloOnly) {
+                let mut records = Vec::new();
+                while conn.wants_write() {
+                    conn.write_tls(&mut records).expect("records");
+                }
+                // A record: its type, version and length, then its bytes.
+                let len = 5 + usize::from(u16::from_be_bytes([records[3], records[4]]));
+                let hello = format!("enc {}\n", encode(&records[..len]));
+                let _ = out.write_all(hello.as_bytes());
+                close_gently(&out, &mut lines);
+                return None;
+            }
             // An alert to the client, or the next flight.
             flush(&mut conn, &mut out).ok()?;
             if processed.is_err() {
@@ -939,6 +1020,9 @@ pub(crate) mod gsi {
         }
         // The delegation byte, in a record of its own.
         let token = token(&mut lines, b)?;
+        if hangs_up(read + 1, &mut out, &mut lines, b) {
+            return None;
+        }
         conn.read_tls(&mut token.as_slice()).ok()?;
         conn.process_new_packets().ok()?;
         let mut delegation = Vec::new();
