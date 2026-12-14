@@ -195,7 +195,10 @@ impl<H: AsyncReadable> BatchStream<H> {
                         return Poll::Ready(Ok(None));
                     };
                     let sync = self.handle.parts().0;
-                    let plan = self.columns.iter().flat_map(|c| sync.plan(&c.name, &runs));
+                    let plan = self
+                        .columns
+                        .iter()
+                        .flat_map(|c| sync.plan(&c.name, c.wanted, &runs));
                     let ranges = normalize(within(plan.collect(), sync.file_len()));
                     let store = Arc::new(Prefetched::new(sync.file_len()));
                     if ranges.is_empty() {

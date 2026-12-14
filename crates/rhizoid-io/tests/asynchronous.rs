@@ -23,11 +23,17 @@ use rhizoid_io::{
 #[path = "support/corpus.rs"]
 mod corpus;
 
-const FIXTURES: [&str; 4] = [
+const FIXTURES: [&str; 8] = [
     "uproot_trees.root",
     "uproot_hists.root",
     "uproot_rntuple.root",
     "root_twin_names.root",
+    // Split objects, collections of them and of pointers (`TBranchSTL`),
+    // and leaves that another branch counts.
+    "root_user_tree.root",
+    "root_unread.root",
+    "root_outside_count.root",
+    "root_outside_lists.root",
 ];
 
 fn data(name: &str) -> PathBuf {
@@ -298,6 +304,7 @@ fn recovery_takes_few_requests() {
 /// (none when every basket is inside the tree object).
 #[test]
 fn a_column_is_one_request() {
+    let mut more = Vec::new();
     for path in files() {
         let source = Counted::new(std::fs::read(&path).expect("read"));
         let stats = source.stats_handle();
@@ -320,7 +327,21 @@ fn a_column_is_one_request() {
                     let n = b.len().min(ENTRIES);
                     if block_on(tree.read(b.name(), 0..n)).is_ok() {
                         let calls = stats().calls - before;
-                        assert!(calls <= 1, "{name}: {} took {calls} requests", b.name());
+                        if calls > 1 {
+                            more.push(format!("{name}: {} took {calls}", b.name()));
+                        }
+                    }
+                    // As values, the objects of a split collection put
+                    // together.
+                    let before = stats().calls;
+                    let Ok(column) = tree.column::<Value>(b.unique_name()) else {
+                        continue;
+                    };
+                    if block_on(column.read(0..n)).is_ok() {
+                        let calls = stats().calls - before;
+                        if calls > 1 {
+                            more.push(format!("{name}: {} as values took {calls}", b.name()));
+                        }
                     }
                 }
             } else if k.0 == "ROOT::RNTuple" {
@@ -330,12 +351,19 @@ fn a_column_is_one_request() {
                     let n = nt.len().min(ENTRIES);
                     if block_on(nt.read(f.name(), 0..n)).is_ok() {
                         let calls = stats().calls - before;
-                        assert!(calls <= 1, "{name}: {} took {calls} requests", f.name());
+                        if calls > 1 {
+                            more.push(format!("{name}: {} took {calls}", f.name()));
+                        }
                     }
                 }
             }
         }
     }
+    assert!(
+        more.is_empty(),
+        "more than one request:\n{}",
+        more.join("\n")
+    );
 }
 
 /// Streams give the sync reader's batches, and so do the cluster readers.

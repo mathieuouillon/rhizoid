@@ -15,6 +15,15 @@ All notable changes, per release.
 
 ### Fixed
 
+- Read asynchronously, a split object, a collection of pointers
+  (`TBranchSTL`), the objects of a split collection as values, and a leaf
+  list that another branch counts take one request, as the other columns
+  do: each branch they are made of was fetched on its own, 17 requests for
+  an object of 31 members.
+- `StreamerInfo::compute_checksum` gives the checksum ROOT does for members
+  described by ROOT's names of C++ types (`Int_t`, hashed as `int`), and by
+  `long long` outside a collection (hashed as `Long64_t`); and takes the
+  checksum of a base that it is not given from the description.
 - A `gsidcap://` door that closes the connection during the TLS 1.3
   handshake, before the client has shown its proxy, is tried again: the
   login stopped, saying that the door refused the proxy, when the door had

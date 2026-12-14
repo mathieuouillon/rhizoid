@@ -50,33 +50,25 @@ fn checksums_are_root_s() {
     /// - `TF1`: members held by `std::unique_ptr`;
     /// - `TObjArray`, `TRefTable`: abstract bases whose dictionary
     ///   checksums no file stores;
-    /// - ATLAS `xAOD` templates: names the dictionary resolves through
-    ///   typedefs.
+    /// - the others: a member that is a `std::array<T, N>`, which the
+    ///   dictionary hashes as `array<T,N>` and the description gives as
+    ///   `T[N]`.
     const EXCEPTIONS: [&str; 6] = [
         "TF1",
         "TObjArray",
         "TRefTable",
-        "DataVector<xAOD::TriggerMenuJson_v1>",
-        "DataVector<xAOD::TruthMetaData_v1>",
-        "xAOD::CutBookkeeperContainer_v1",
+        "mu2e::CrvHitInfoReco",
+        "AnalysisTree::EventHeader",
+        "ExampleFail",
     ];
-    /// Collections are checksummed through ROOT's collection proxy, not
-    /// from members; this crate never writes their descriptions. ROOT
-    /// stores one checksum for every `pair` (of a map's entries).
-    fn is_collection(class: &str) -> bool {
-        [
-            "pair<",
-            "vector<",
-            "list<",
-            "deque<",
-            "set<",
-            "multiset<",
-            "map<",
-            "multimap<",
-            "unordered_",
-        ]
-        .iter()
-        .any(|p| class.trim_start_matches("std::").starts_with(p))
+    /// Classes ROOT reads as collections, described by one element, `This`:
+    /// it checksums them by their names (and, for some of ATLAS's
+    /// `DataVector`s, bases the description does not give), not from that
+    /// element; this crate never writes their descriptions. ROOT stores one
+    /// checksum for every `pair` (of a map's entries).
+    fn is_collection(info: &StreamerInfo) -> bool {
+        info.class_name().starts_with("pair<")
+            || matches!(info.elements(), [only] if only.name() == "This")
     }
     let (mut checked, mut differ) = (0, Vec::new());
     let files: Vec<(PathBuf, Vec<StreamerInfo>)> = files()
@@ -110,7 +102,7 @@ fn checksums_are_root_s() {
             if info.checksum() == 0
                 || info.class_version() <= 0
                 || EXCEPTIONS.contains(&info.class_name())
-                || is_collection(info.class_name())
+                || is_collection(info)
             {
                 continue;
             }

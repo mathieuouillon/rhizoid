@@ -1497,40 +1497,76 @@ impl Tree {
         &self.file
     }
 
-    /// The byte ranges reading `branch` over `runs` fetches: its baskets
-    /// that some run touches, and those of the branches its decoding reads
-    /// (element counts, the counter of a jagged leaf).
-    pub(crate) fn plan(&self, branch: &Branch, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        let mut out = Vec::new();
-        let mut add = |b: &Branch| {
+    /// The byte ranges reading `branch` over `runs` fetches: the baskets
+    /// that some run touches, its own and those of the branches its reading
+    /// reads. With `whole`, it is read as the objects its sub-branches make.
+    pub(crate) fn plan(
+        &self,
+        branch: &Branch,
+        whole: bool,
+        runs: &[Range<u64>],
+    ) -> Vec<Range<FileOffset>> {
+        self.reads(branch, whole)
+            .into_iter()
             // Those in another file are read from it, when they are.
-            if b.file_name.is_some() {
-                return;
+            .filter(|b| b.file_name.is_none())
+            .flat_map(|b| &b.baskets)
+            .filter(|k| {
+                runs.iter()
+                    .any(|r| r.start < k.entries.end && r.end > k.entries.start)
+            })
+            .filter_map(|k| match k.loc {
+                Loc::Disk { seek, bytes } => Some(seek..seek.checked_add(u64::from(bytes))?),
+                Loc::Embedded(_) => None,
+            })
+            .collect()
+    }
+
+    /// The branches reading `branch` reads: itself, those that count its
+    /// values, and, of one read `whole`, its members, as
+    /// [`read_objects`](Self::read_objects) puts them together.
+    fn reads<'t>(&'t self, branch: &'t Branch, whole: bool) -> Vec<&'t Branch> {
+        let mut out = Vec::new();
+        // Each once: several are counted by one, and those of a damaged
+        // file may count one another.
+        let mut seen = HashSet::new();
+        let mut left = vec![(branch, whole)];
+        while let Some((branch, whole)) = left.pop() {
+            if !seen.insert((core::ptr::from_ref(branch), whole)) {
+                continue;
             }
-            for bk in &b.baskets {
-                if let Loc::Disk { seek, bytes } = bk.loc
-                    && runs
-                        .iter()
-                        .any(|r| r.start < bk.entries.end && r.end > bk.entries.start)
-                    && let Some(end) = seek.checked_add(u64::from(bytes))
-                {
-                    out.push(seek..end);
+            out.push(branch);
+            let collection = branch
+                .element
+                .as_ref()
+                .is_some_and(|e| matches!(e.kind, 3 | 4));
+            if branch.class == "TBranchSTL" {
+                left.extend(branch.branches.iter().map(|b| (b, true)));
+            } else if whole && (collection || branch.is_group()) {
+                // Those of a collection's objects are read as they are.
+                left.extend(branch.branches.iter().map(|b| (b, !collection)));
+            }
+            match &branch.codec {
+                Codec::NestedVar { counts, .. }
+                | Codec::NestedLoop { counts, .. }
+                | Codec::NestedBase { counts, .. } => {
+                    left.extend(self.find_branch(counts).map(|b| (b, false)));
                 }
+                Codec::Plain { header: 0 } => {
+                    let count = branch.leaves.first().and_then(|l| l.count.as_deref());
+                    let counter = count.and_then(|c| self.counter(branch, c, |b| b.has_leaf(c)));
+                    left.extend(counter.map(|b| (b, false)));
+                }
+                Codec::LeafList(fields) => {
+                    left.extend(fields.iter().filter_map(|f| match f {
+                        LeafField::Outside { counter, .. } => {
+                            Some((self.outside_counter(branch, counter)?, false))
+                        }
+                        _ => None,
+                    }));
+                }
+                _ => {}
             }
-        };
-        add(branch);
-        if let Codec::NestedVar { counts, .. }
-        | Codec::NestedLoop { counts, .. }
-        | Codec::NestedBase { counts, .. } = &branch.codec
-            && let Some(c) = self.find_branch(counts)
-        {
-            add(c);
-        }
-        if matches!(branch.codec, Codec::Plain { header: 0 })
-            && let Some(count) = branch.leaves.first().and_then(|l| l.count.as_deref())
-            && let Some(c) = self.counter(branch, count, |b| b.has_leaf(count))
-        {
-            add(c);
         }
         out
     }
@@ -1966,25 +2002,28 @@ impl Tree {
         Ok(())
     }
 
-    /// What leaf `name` holds over `runs`, as counts: the leaf that counts
-    /// `reading`'s (see [`Tree::counter`]), of a branch other than
-    /// `reading` whose own leaves are not counted from outside. `None` if
-    /// there is none.
+    /// The branch of the leaf `name` that counts `reading`'s (see
+    /// [`Tree::counter`]), a branch other than `reading` whose own leaves
+    /// are not counted from outside.
+    fn outside_counter(&self, reading: &Branch, name: &str) -> Option<&Branch> {
+        self.counter(reading, name, |b| {
+            let counted_outside = matches!(&b.codec, Codec::LeafList(fields)
+                if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })));
+            !core::ptr::eq(b, reading) && !counted_outside && b.has_leaf(name)
+        })
+    }
+
+    /// What leaf `name` holds over `runs`, as counts: those of the branch
+    /// [`outside_counter`](Self::outside_counter) finds. `None` if there is
+    /// none.
     fn leaf_counts(
         &self,
         reading: &Branch,
         name: &str,
         runs: &[Range<u64>],
     ) -> Result<Option<VecDeque<usize>>> {
-        let holds = |b: &Branch| {
-            let counted_outside = matches!(&b.codec, Codec::LeafList(fields)
-                if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })));
-            !core::ptr::eq(b, reading)
-                && !counted_outside
-                && b.leaves.iter().any(|l| l.name == name)
-        };
         let bad = || Error::malformed(format!("bad count in `{name}`"));
-        let Some(owner) = self.counter(reading, name, holds) else {
+        let Some(owner) = self.outside_counter(reading, name) else {
             return Ok(None);
         };
         let count = |v: Option<i64>| v.and_then(|n| usize::try_from(n).ok()).ok_or_else(bad);

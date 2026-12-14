@@ -146,7 +146,7 @@ fn per_item(column: Column, offsets: &[usize], kind: Option<&ElementKind>) -> Op
 
 impl Tree {
     /// The branch a typed row's object field reads: `name`, or `name.`.
-    fn objects_branch(&self, name: &str) -> Result<&Branch> {
+    pub(crate) fn objects_branch(&self, name: &str) -> Result<&Branch> {
         self.find_branch(name)
             .or_else(|| self.find_branch(&format!("{name}.")))
             .ok_or_else(|| self.no_branch(name))
