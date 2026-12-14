@@ -49,10 +49,20 @@ second way to do something. What rhizoid supports today is in
 
 8. **What ROOT 6.38 and 6.40 add to RNTuple** (attribute sets are read
    and written already), now that the nightly reads with 6.36 and 6.38.
+9. **The formulas `Function1::new` takes and ROOT does not**, and two it
+    names differently (ROOT 6.42.00, December 2026). Parentheses that do
+    not match (`gaus)`, `)x)^2`) crash ROOT or make it loop, also when it
+    reads the file, and `2^^^3` does not compile in it. Nor does a power
+    beside a comma: ROOT makes `max(pow(x,2,3))` of `max(x^2,3)`, as a
+    comma does not end what it raises. Each is to be refused, saying why
+    (the last is read with the power in parentheses: `max((x^3),3.)`).
+    And ROOT names the parameters of `gaus[x,x]` and
+    `bigaus[x,x]` alone (`Constant`, `MeanX`, `SigmaX`, `MeanY`, `SigmaY`,
+    and `Rho`), where rhizoid leaves them `p0`, `p1`, ….
 
 ## Reading: classes the file does not describe
 
-9. **Decoders for the classes of the test corpus that do not read.**
+10. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
@@ -65,13 +75,13 @@ second way to do something. What rhizoid supports today is in
 
 ## Testing
 
-10. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
-   formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
-   GSI and 15 in `merge`.
+11. **The mutants that survive**, about 120 on 2026-12-09 once those of the
+   formula parser, the X.509 code and dcap's GSI were killed or excluded:
+   23 in `compact` and 15 in `merge`.
 
 ## A viewer
 
-11. **A GUI to explore ROOT files and look at what they hold**, in its own
+12. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and
