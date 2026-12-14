@@ -11,7 +11,7 @@ provoke.
 | Module | Tests | Mostly about |
 |---|---:|---|
 | `streamer::decode` | 55 | references, depth, opaque members, copies without bound, tags, process IDs |
-| `streamer::custom` | 35 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
+| `streamer::custom` | 39 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
 | `tree` | 32 | branches: names and paths, twins, counts by reference, baskets in the tree object, depth |
 | `streamer::info` | 24 | classification of elements, checksums, odd type names, two layouts of a class |
 | `compress` | 22 | each codec, block limits, damaged blocks, a codec's panic |

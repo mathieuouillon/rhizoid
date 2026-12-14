@@ -920,17 +920,54 @@ where
     }
 }
 
-/// The members of a pair or a tuple read as a value: an object's, whatever
-/// they are named, or a list's.
-fn members(value: &Value) -> Result<Vec<Value>> {
-    match value.as_object() {
-        Some(object) => Ok(object
-            .own_members()
-            .iter()
-            .map(|(_, member)| member.clone())
-            .collect()),
-        None => items(value),
+/// Where member `i` of a pair or a tuple is among these: the one named
+/// `_i`, and the one at `i` where not all are named `_0`, `_1`, … (`first`
+/// and `second`, the members of a class). ROOT on Linux lists those of a
+/// `std::tuple` last first, as libstdc++ lays it out.
+pub(crate) fn tuple_at<N: AsRef<str>, T>(members: &[(N, T)], i: usize) -> Option<usize> {
+    let index = |(name, _): &(N, T)| tuple_index(name.as_ref());
+    let at = members.get(i)?;
+    if index(at) == Some(i) || members.iter().any(|m| index(m).is_none()) {
+        return Some(i);
     }
+    members.iter().position(|m| index(m) == Some(i))
+}
+
+/// The position `i` a tuple's member named `_i` is at.
+pub(crate) fn tuple_index(name: &str) -> Option<usize> {
+    name.strip_prefix('_')?.parse().ok()
+}
+
+/// Says which members a tuple has, when it has no member `i`.
+fn no_member<N: AsRef<str>, T>(members: &[(N, T)], i: usize) -> Error {
+    let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
+    Error::type_mismatch(format!(
+        "a tuple without a member `_{i}`: its members are [{}]",
+        names.join(", ")
+    ))
+}
+
+/// Takes the column of member `i` of a tuple's records ([`tuple_at`]).
+fn take_member(fields: &mut [(String, Column)], i: usize) -> Result<Column> {
+    match tuple_at(fields, i).and_then(|at| fields.get_mut(at)) {
+        Some((_, column)) => Ok(core::mem::replace(column, Column::Objects(Vec::new()))),
+        None => Err(no_member(fields, i)),
+    }
+}
+
+/// Member `i` of a pair or a tuple read as an object ([`tuple_at`]), or
+/// as a list of these `items`.
+fn tuple_member<'v>(value: &'v Value, items: &'v [Value], i: usize) -> Result<&'v Value> {
+    let Some(object) = value.as_object() else {
+        return items
+            .get(i)
+            .ok_or_else(|| mismatch("a longer tuple", value));
+    };
+    let members = object.own_members();
+    tuple_at(members, i)
+        .and_then(|at| members.get(at))
+        .map(|(_, member)| member)
+        .ok_or_else(|| no_member(members, i))
 }
 
 macro_rules! set_elements {
@@ -1457,20 +1494,15 @@ macro_rules! tuple_elements {
             #[allow(non_snake_case, reason = "one iterator per type parameter")]
             fn from_column(column: Column) -> Result<Vec<Self>> {
                 // A pair is of any type that has its members.
-                let (len, fields) = match column {
+                let (len, mut fields) = match column {
                     Column::Objects(values) => {
                         return from_entries::<Self>(&values);
                     }
                     Column::Struct { len, fields, .. } => (len, fields),
                     other => return Err(other_kind(&other, "tuples")),
                 };
-                let mut fields = fields.into_iter();
                 $(
-                    let (_, column) = fields.next().ok_or_else(|| {
-                        Error::type_mismatch(concat!("a tuple without a member ", stringify!($i)),
-                        )
-                    })?;
-                    let mut $t = $t::from_column(column)?.into_iter();
+                    let mut $t = $t::from_column(take_member(&mut fields, $i)?)?.into_iter();
                 )+
                 let mut out = Vec::with_capacity(len);
                 while let ($(Some($t),)+) = ($($t.next(),)+) {
@@ -1485,10 +1517,11 @@ macro_rules! tuple_elements {
                 ))
             }
             fn from_value(value: &Value) -> Result<Self> {
-                let members = members(value)?;
-                Ok(($(
-                    $t::from_value(members.get($i).ok_or_else(|| mismatch("a longer tuple", value))?)?,
-                )+))
+                let items = match value.as_object() {
+                    Some(_) => Vec::new(),
+                    None => items(value)?,
+                };
+                Ok(($($t::from_value(tuple_member(value, &items, $i)?)?,)+))
             }
             fn missing() -> Self {
                 ($($t::missing(),)+)
@@ -1998,7 +2031,7 @@ pub mod __private {
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, DynObject, Element, Scalars, Value, records};
+    use super::{Column, DynObject, Element, Scalars, Value, records, tuple_at};
 
     #[test]
     fn only_lists_of_objects_are_read_as_their_items() {
@@ -2052,6 +2085,65 @@ mod tests {
         let pair = (named.clone(), to.clone());
         let pairs = <(Value, Value)>::from_column(objects(pair.to_value()));
         assert_eq!(pairs.expect("pairs"), [pair]);
+    }
+
+    /// A tuple's members go by the names `_0`, `_1`, …, and by their places
+    /// where one has another name.
+    #[test]
+    fn tuple_members_go_by_name() {
+        let at = |names: &[&str]| -> Vec<Option<usize>> {
+            let members: Vec<(&str, ())> = names.iter().map(|n| (*n, ())).collect();
+            (0..names.len()).map(|i| tuple_at(&members, i)).collect()
+        };
+        assert_eq!(at(&["_0", "_1", "_2"]), [Some(0), Some(1), Some(2)]);
+        assert_eq!(at(&["_2", "_1", "_0"]), [Some(2), Some(1), Some(0)]);
+        assert_eq!(at(&["first", "second"]), [Some(0), Some(1)]);
+        assert_eq!(at(&["_1", "x"]), [Some(0), Some(1)]);
+        assert_eq!(at(&["_1", "_"]), [Some(0), Some(1)]);
+        assert_eq!(at(&["_1", "_2"]), [None, Some(0)]);
+        assert_eq!(at(&["_0", "_0"]), [Some(0), None]);
+        assert_eq!(tuple_at::<&str, ()>(&[("_0", ())], 1), None);
+        let many: Vec<(String, ())> = (0..11).rev().map(|i| (format!("_{i}"), ())).collect();
+        assert_eq!(tuple_at(&many, 10), Some(0));
+    }
+
+    /// A member that is missing is said, and no other is read for it.
+    #[test]
+    fn a_tuple_without_a_member_is_refused() {
+        let both = |names: [&str; 2]| {
+            let object = names
+                .iter()
+                .zip([1, 2])
+                .fold(DynObject::new("tuple<int,int>"), |o, (name, v)| {
+                    o.with(*name, Value::I32(v))
+                });
+            let columns = Column::Struct {
+                name: "tuple<int,int>".to_owned(),
+                len: 1,
+                fields: names
+                    .iter()
+                    .zip([1, 2])
+                    .map(|(name, v)| ((*name).to_owned(), Column::Values(Scalars::I32(vec![v]))))
+                    .collect(),
+            };
+            let value = <(i32, i32)>::from_value(&Value::Object(Box::new(object)));
+            let column = <(i32, i32)>::from_column(columns).map(|v| v[0]);
+            [value, column]
+        };
+        for read in both(["_1", "_0"]) {
+            assert_eq!(read.expect("by name"), (2, 1));
+        }
+        for (names, missing) in [(["_0", "_2"], "`_1`"), (["_1", "_2"], "`_0`")] {
+            for read in both(names) {
+                let e = read.expect_err("a member is missing");
+                assert_eq!(e.kind(), crate::ErrorKind::TypeMismatch, "{e}");
+                let said = format!(
+                    "a tuple without a member {missing}: its members are [{}]",
+                    names.join(", ")
+                );
+                assert!(e.to_string().contains(&said), "{e}");
+            }
+        }
     }
 
     #[test]

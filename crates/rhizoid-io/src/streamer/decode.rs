@@ -1,7 +1,7 @@
 //! The dynamic decoder: any class, interpreted from its description.
 
 use core::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::core::buffer::RBuffer;
@@ -201,8 +201,12 @@ pub(crate) struct Decoder<'s> {
     decoders: &'s Decoders,
     classes: ClassMap,
     /// The objects read behind a pointer (being read, or read), by
-    /// position, for references to them.
-    mapped: HashMap<u32, Mapped>,
+    /// position, for references to them: in order, so that those in some
+    /// bytes are found without going through the others.
+    mapped: BTreeMap<u32, Mapped>,
+    /// The id and the position of each, in the order of the ids: those a
+    /// decoder read are found without going through all of `mapped`.
+    placed: Vec<(u32, u32)>,
     /// The id of the next object read behind a pointer.
     next_id: u32,
     /// The bytes decoded to, and the most allowed.
@@ -298,25 +302,25 @@ fn holds_ids(v: &Value) -> bool {
     !v.index().is_empty()
 }
 
-/// Makes the references to `id` in `v` null; how many there were.
-fn null_references(v: &mut Value, id: u32) -> usize {
-    fn object(o: &mut DynObject, id: u32) -> usize {
+/// Makes the references in `v` to the ids that are `gone` null; how many there were.
+fn null_references(v: &mut Value, gone: &dyn Fn(u32) -> bool) -> usize {
+    fn object(o: &mut DynObject, gone: &dyn Fn(u32) -> bool) -> usize {
         let mut n = 0;
         for b in o.bases_mut() {
-            n += object(b, id);
+            n += object(b, gone);
         }
         for (_, v) in o.members_mut() {
-            n += null_references(v, id);
+            n += null_references(v, gone);
         }
         n
     }
     match v {
-        Value::Ref(r) if r.id() == id => {
+        Value::Ref(r) if gone(r.id()) => {
             *v = Value::Null;
             1
         }
-        Value::Object(o) => object(o, id),
-        Value::List(items) => items.iter_mut().map(|i| null_references(i, id)).sum(),
+        Value::Object(o) => object(o, gone),
+        Value::List(items) => items.iter_mut().map(|i| null_references(i, gone)).sum(),
         _ => 0,
     }
 }
@@ -349,7 +353,8 @@ impl<'s> Decoder<'s> {
             builtin,
             decoders: no_decoders(),
             classes: ClassMap::default(),
-            mapped: HashMap::new(),
+            mapped: BTreeMap::new(),
+            placed: Vec::new(),
             next_id: 1,
             spent: 0,
             budget: usize::MAX,
@@ -430,6 +435,7 @@ impl<'s> Decoder<'s> {
     pub(crate) fn reset_map(&mut self) {
         self.classes = ClassMap::default();
         self.mapped.clear();
+        self.placed.clear();
         self.kept.clear();
         self.next_id = 1;
         self.own = Own::None;
@@ -698,6 +704,7 @@ impl<'s> Decoder<'s> {
             return Err(too_deep("objects"));
         }
         let (start, spent, first_id) = (r.position(), self.spent, self.next_id);
+        let deep = self.deep;
         self.depth += 1;
         let mut reader = ObjectReader {
             r: end.map_or_else(|| r.clone(), |end| r.until(end)),
@@ -707,7 +714,9 @@ impl<'s> Decoder<'s> {
             first: None,
             closed: false,
         };
-        let mut out = read(&mut reader);
+        // A step of the recursion, as an object read as described is: a
+        // decoder that reads another object nests as deep as the file says.
+        let mut out = super::deeper(deep, || read(&mut reader));
         // The byte count of the header the object starts with, unchecked.
         if out.is_ok()
             && let Some(end) = reader.first
@@ -763,16 +772,20 @@ impl<'s> Decoder<'s> {
                 .collect()
         };
         let gone = |id: u32| id >= first && !kept.contains(&id);
-        let before = self.mapped.len();
-        self.mapped
-            .retain(|_, m| !matches!(m, Mapped::Object(to) if gone(to.id())));
-        if self.mapped.len() == before {
+        let from = self.placed.partition_point(|&(id, _)| id < first);
+        let mut forgotten = false;
+        for &(id, at) in self.placed.get(from..).unwrap_or_default() {
+            // Its place may hold another since, where bytes are read again.
+            if gone(id) && matches!(self.mapped.get(&at), Some(Mapped::Object(to)) if to.id() == id)
+            {
+                self.mapped.remove(&at);
+                forgotten = true;
+            }
+        }
+        if !forgotten {
             return;
         }
-        let n: usize = (first..self.next_id)
-            .filter(|&id| gone(id))
-            .map(|id| null_references(v, id))
-            .sum();
+        let n = null_references(v, &gone);
         if n > 0 {
             self.note(
                 r,
@@ -922,8 +935,9 @@ impl<'s> Decoder<'s> {
             return Ok(());
         };
         let from = to.saturating_sub(u32::try_from(read).unwrap_or(u32::MAX));
-        if self.mapped.keys().any(|at| (from..=to).contains(at)) {
-            self.mapped.retain(|at, _| !(from..=to).contains(at));
+        // The last first: each is gone before the next is looked for.
+        while let Some(at) = self.mapped.range(from..=to).next_back().map(|(&at, _)| at) {
+            self.mapped.remove(&at);
         }
         Ok(())
     }
@@ -1224,6 +1238,7 @@ impl<'s> Decoder<'s> {
                 self.next_id = id.saturating_add(1);
                 let to = ObjectRef::new(id, class.as_str());
                 self.mapped.insert(position, Mapped::Object(to));
+                self.placed.push((id, position));
                 let decoded = self.whole_within(r, &class, end);
                 let v = match (decoded, end) {
                     (Ok(Value::Object(mut o)), _) => {
@@ -1511,7 +1526,7 @@ impl<'s> Decoder<'s> {
     /// hand-written streamer), or kept undecoded: the pointers to it from
     /// inside it are null, said so, and it is no longer the one at 1.
     fn not_an_object(&mut self, r: &RBuffer<'_>, v: &mut Value, id: u32) {
-        let n = null_references(v, id);
+        let n = null_references(v, &|to| to == id);
         if n > 0 {
             self.note(
                 r,
@@ -4513,7 +4528,7 @@ mod tests {
             ))
         };
         let mut v = holder(to(3), to(3), to(3));
-        assert_eq!(null_references(&mut v, 3), 3);
+        assert_eq!(null_references(&mut v, &|to| to == 3), 3);
         assert_eq!(v, holder(Value::Null, Value::Null, Value::Null));
         assert!(!holds_ids(&v));
         assert!(holds_ids(&Value::Object(Box::new(

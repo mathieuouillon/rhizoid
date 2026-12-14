@@ -713,6 +713,46 @@ fn what_hadd_merges_is_merged() {
     }
 }
 
+/// An `RNTuple` ROOT wrote on macOS merges with one of rhizoid's, in either
+/// order: ROOT describes its anchor with `unsigned long long` members there,
+/// and with `unsigned long` on Linux, which rhizoid writes. The merged file
+/// has one description, and ROOT reads it.
+#[test]
+fn rntuples_of_macos_and_linux_merge() {
+    let dir = Dir::new("platforms");
+    let ours = dir.path("ours.root");
+    let f = FileWriter::create(&ours, WriteOptions::new()).expect("write");
+    let options = RNTupleOptions::new().column_names(["x"]);
+    let mut w = f.rntuple::<(i32,)>("t", options).expect("write");
+    w.extend([(1,), (2,)].iter()).expect("write");
+    w.finish().expect("write");
+    f.finish().expect("write");
+    let theirs = data("root_ntuple_empty.root");
+    let anchors = |path: &Path| -> Vec<u32> {
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let infos = file.streamer_infos().expect("descriptions");
+        let anchors = infos.iter().filter(|i| i.class_name() == "ROOT::RNTuple");
+        anchors
+            .map(rhizoid_io::streamer::StreamerInfo::checksum)
+            .collect()
+    };
+    let (macos, linux) = (vec![0x4ba2_1bf5], vec![0x28e6_32ec]);
+    assert_eq!((anchors(&theirs), anchors(&ours)), (macos, linux));
+    for (name, from) in [("a.root", [&theirs, &ours]), ("b.root", [&ours, &theirs])] {
+        let to = dir.path(name);
+        rhizoid_io::merge(from, &to, MergeOptions::new()).expect(name);
+        assert_eq!(anchors(&to), anchors(from[0]), "{name}");
+        let file = File::open(&to, ReadOptions::new()).expect("open");
+        assert!(file.check().expect("check").is_ok(), "{name}");
+        let nt = file.rntuple("t").expect("t");
+        let x = nt.column::<i32>("x").expect("x");
+        assert_eq!(x.read(..).expect("x"), [1, 2], "{name}");
+        if let Some(sums) = root_sums(&dir, &to) {
+            assert_eq!(sums, ["t 2 x 2 3"], "{name}");
+        }
+    }
+}
+
 /// `RNTuple`s whose blobs are in keys of other sizes merge, in either
 /// order, into keys of ROOT's default size, as `hadd` writes them: a blob
 /// that was in several keys is in one.

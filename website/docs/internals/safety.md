@@ -219,6 +219,8 @@ All of these were real, in this code, and each has a test:
 | review | a type's name of millions of brackets or commas, parsed into about a hundred times its size | Unreleased |
 | review | a collection nested thousands deep, by its type and its value, overflowed the stack when written | Unreleased |
 | fuzzing (`update_ops`) | on Linux, a signal that interrupts the copy of a `copy_on_write` update failed the update (the file was left as it was) | Unreleased |
+| review | objects read by decoders, each behind a pointer of the one around it, whose stack was not counted: 250 deep overflowed a thread of 512 KiB | Unreleased |
+| review | many objects whose decoders read pointers, each going through all the objects read before it | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 

@@ -4,8 +4,73 @@ All notable changes, per release.
 
 ## Unreleased
 
+### Added
+
+- **RNTuple fields ROOT 6.40 and later write.** Collections stored from a
+  struct of arrays (SoA fields, format 1.0.2) read as the `std::vector` of
+  their record type that is on disk, and sub-fields a schema extension adds
+  to a record of the header read as zeros and empty before they were added:
+  both are now tested against files ROOT 6.42 wrote. The internals page
+  lists what each format version since 1.0.0.1 adds.
+- Built-in decoders of MGDO's `MGTEvent` (version 9), `MGTWaveform` (5),
+  `MGTClonesArray` (2) and `MGTVDigitizerData` (1), after LEGEND's reader
+  (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
+  tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
+  where the branch was refused. Other versions of these are refused.
+
+### Changed
+
+- Writing a `std::tuple` in an object or in a collection kept whole stays
+  refused, now for a measured reason the error gives: without a
+  dictionary, ROOT 6.26 to 6.38 on Linux read only the backwards layout
+  and ROOT 6.42 on macOS only the forwards one, so no file is read right
+  by both (the compatibility page has the table). It moves from the
+  roadmap's items to its "Not planned" list.
+- An `RNTuple` of no entry is written without a cluster group, as ROOT
+  writes it: format 1.1.0.1 forbids a group of no cluster.
+- An RNTuple field of an array of no item (`[T; 0]`) is refused when the
+  writer is made, as `Bitset<0>` was: format 1.1.0.2 forbids both, and the
+  field would have read as its item.
+- The error for an `RNTuple` with an unknown feature flag names the flag
+  and says what to do.
+
 ### Fixed
 
+- A `gsidcap://` door that closes the connection during the TLS 1.3
+  handshake, before the client has shown its proxy, is tried again: the
+  login stopped, saying that the door refused the proxy, when the door had
+  asked for a second hello or sent its own hello alone.
+- A `std::tuple` in an object or a split branch that ROOT wrote on Linux
+  is read right: libstdc++ lays it out backwards, and its members are now
+  taken by name (`_0`, `_1`, …), not by position, where they were read
+  last first. A tuple without one of the members asked for is an error.
+- Columns of such tuples are written to an RNTuple by the members' names:
+  they were refused, or, of members of one type, written last first.
+- An object read from a file is no longer written with the `std::tuple` it
+  holds, in the layout of the ROOT that wrote it: it is refused as a tuple
+  of a Rust type is. `copy_from` copies its key as it is.
+- An RNTuple field of an array or a bitset of no item (`std::array<T, 0>`,
+  `std::bitset<0>`), which ROOT before 6.42 and rhizoid 2.0.0 wrote and
+  format 1.1.0.2 forbids, is refused, naming the field, instead of read as
+  its item. The fields after one, in a record inside a collection, read in
+  every cluster: those after the first said "offsets go backwards".
+- `merge`, and an update that adds entries to an `RNTuple`, leave out the
+  cluster groups of no cluster that rhizoid 2.0.0 and the `hadd` of ROOT
+  before 6.42 wrote for no entry, which format 1.1.0.1 forbids.
+- `merge` refuses an `RNTuple` whose cluster group lists another number of
+  clusters than it says, as reading it does: it was copied as it is.
+- `merge` and `copy_from` take `RNTuple`s of ROOT on macOS and on Linux, or of
+  rhizoid, together. ROOT describes the anchor's 64-bit members as `unsigned
+  long long` on the one and `unsigned long` on the other, which was refused
+  as another class layout.
+- Objects that decoders read, each behind a pointer of the one around it
+  (RooFit's `RooLinkedList`, or a class of your own `Decoders`), count
+  against the 256 KiB of the caller's stack a read may take, as others do:
+  past it, `LimitExceeded`, or threads with `deep_threads`. Nested 250
+  deep, they overflowed a thread of 512 KiB.
+- Reading many objects whose decoders read pointers, or that are kept as
+  their bytes, no longer takes time that grows as the square of their
+  number.
 - A type that nests deep is parsed in one pass over its name. Each level
   read the rest of the name twice, up to 256 levels, and the type of a
   member is parsed for each object: 1400 small objects of a class with one
