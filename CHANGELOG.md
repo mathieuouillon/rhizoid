@@ -2,7 +2,15 @@
 
 All notable changes, per release.
 
-## Unreleased
+## 2.0.0 — 2026-12-11
+
+One way per task: every open, create and update takes its options as an
+argument and ends in `finish` or `abort`, and nothing is done in `Drop`.
+Nothing starts a thread unasked: `rhizoid-object-store`'s runtime starts
+when asked, and objects nested past 256 KiB of the caller's stack fail
+with an error unless `deep_threads` is set, which reads them on rhizoid's
+own threads, at most `ReadLimits::max_deep_threads` for one object.
+`rhizoid-object-store` is 0.2.0.
 
 ### Added
 
