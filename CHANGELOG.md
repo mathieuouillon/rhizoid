@@ -15,6 +15,12 @@ All notable changes, per release.
 
 ### Changed
 
+- Writing a `std::tuple` in an object or in a collection kept whole stays
+  refused, now for a measured reason the error gives: without a
+  dictionary, ROOT 6.26 to 6.38 on Linux read only the backwards layout
+  and ROOT 6.42 on macOS only the forwards one, so no file is read right
+  by both (the compatibility page has the table). It moves from the
+  roadmap's items to its "Not planned" list.
 - An `RNTuple` of no entry is written without a cluster group, as ROOT
   writes it: format 1.1.0.1 forbids a group of no cluster.
 - An RNTuple field of an array of no item (`[T; 0]`) is refused when the
@@ -25,6 +31,19 @@ All notable changes, per release.
 
 ### Fixed
 
+- A `gsidcap://` door that closes the connection during the TLS 1.3
+  handshake, before the client has shown its proxy, is tried again: the
+  login stopped, saying that the door refused the proxy, when the door had
+  asked for a second hello or sent its own hello alone.
+- A `std::tuple` in an object or a split branch that ROOT wrote on Linux
+  is read right: libstdc++ lays it out backwards, and its members are now
+  taken by name (`_0`, `_1`, …), not by position, where they were read
+  last first. A tuple without one of the members asked for is an error.
+- Columns of such tuples are written to an RNTuple by the members' names:
+  they were refused, or, of members of one type, written last first.
+- An object read from a file is no longer written with the `std::tuple` it
+  holds, in the layout of the ROOT that wrote it: it is refused as a tuple
+  of a Rust type is. `copy_from` copies its key as it is.
 - An RNTuple field of an array or a bitset of no item (`std::array<T, 0>`,
   `std::bitset<0>`), which ROOT before 6.42 and rhizoid 2.0.0 wrote and
   format 1.1.0.2 forbids, is refused, naming the field, instead of read as

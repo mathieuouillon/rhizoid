@@ -1446,6 +1446,132 @@ mod gsi {
         server.behaviour.fail(Fault::GsiFragmented, usize::MAX);
         let src = DcapSource::new(&server.url(NAME), options(&pki)).expect("fragmented");
         assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
+        server.behaviour.fail(Fault::GsiFragmented, 0);
+
+        // A token longer than TLS takes at once (4096 bytes): a comment of
+        // the door as long as a line may be.
+        server.behaviour.chatter.store(1, Ordering::Relaxed);
+        server.behaviour.chatter_len.store(4096, Ordering::Relaxed);
+        DcapSource::new(&server.url(NAME), options(&pki).retries(0)).expect("a long token");
+        server.check();
+    }
+
+    /// A door that hangs up before the client showed its certificate is
+    /// tried again; after, it refused the proxy, for good: in TLS 1.2,
+    /// whose handshake goes on after the client's certificate, or once
+    /// the login is done, before the door's first answer. After that
+    /// answer, a lost line is tried again.
+    #[test]
+    fn doors_that_hang_up_refuse_the_proxy_once_it_is_shown() {
+        let pki = Pki::new("dcap-hang-up", ServerCert::CommonName, false);
+        let server = door(&pki);
+        let door = format!("127.0.0.1:{}", server.port);
+        let url = server.url(NAME);
+        let refused = "it closed the connection after the TLS handshake, before answering: it \
+                       refused the login; check that the proxy is valid (voms-proxy-info) and \
+                       that the door trusts its authority";
+        let login = format!("GSI login to the dcap door {door}");
+        let lost = || {
+            format!(
+                "{login}: the door closed the connection during the TLS handshake (after 0 \
+                 retries) for {url}"
+            )
+        };
+        let cases = [
+            // After the door's hello alone: in TLS 1.3 the client answers
+            // it with a `ChangeCipherSpec`, its second token; in TLS 1.2,
+            // with nothing.
+            (vec![Fault::GsiHelloOnly], ErrorKind::UnexpectedEof, lost()),
+            (
+                vec![Fault::GsiTls12, Fault::GsiHelloOnly],
+                ErrorKind::UnexpectedEof,
+                lost(),
+            ),
+            // On the client's second hello, its second token, which does
+            // not show the certificate either.
+            (
+                vec![Fault::GsiSecondHello, Fault::GsiHangUp(2)],
+                ErrorKind::UnexpectedEof,
+                lost(),
+            ),
+            (
+                vec![Fault::GsiSecondHello, Fault::GsiCut(2)],
+                ErrorKind::UnexpectedEof,
+                format!(
+                    "{login}: the door closed the connection inside a GSI token (after 0 \
+                     retries) for {url}"
+                ),
+            ),
+            // On the client's hello.
+            (vec![Fault::GsiHangUp(1)], ErrorKind::UnexpectedEof, lost()),
+            (
+                vec![Fault::GsiCut(1)],
+                ErrorKind::UnexpectedEof,
+                format!(
+                    "{login}: the door closed the connection inside a GSI token (after 0 \
+                     retries) for {url}"
+                ),
+            ),
+            // On its certificate, in TLS 1.2.
+            (
+                vec![Fault::GsiTls12, Fault::GsiHangUp(2)],
+                ErrorKind::PermissionDenied,
+                format!("{login}: {refused}"),
+            ),
+            (
+                vec![Fault::GsiTls12, Fault::GsiCut(2)],
+                ErrorKind::PermissionDenied,
+                format!("{login}: {refused}"),
+            ),
+            // On the byte that says no delegation, in TLS 1.3.
+            (
+                vec![Fault::GsiHangUp(3)],
+                ErrorKind::PermissionDenied,
+                format!("the dcap door {door}: {refused}"),
+            ),
+            (
+                vec![Fault::GsiCut(3)],
+                ErrorKind::PermissionDenied,
+                format!("the dcap door {door}: {refused}"),
+            ),
+        ];
+        for (faults, kind, says) in cases {
+            for fault in &faults {
+                server.behaviour.fail(*fault, 1);
+            }
+            let before = server.behaviour.sessions.load(Ordering::Relaxed);
+            let e = DcapSource::new(&url, options(&pki).retries(0)).expect_err("hung up");
+            assert_eq!((e.kind(), e.to_string()), (kind, says), "{faults:?}");
+            assert_eq!(
+                server.behaviour.sessions.load(Ordering::Relaxed),
+                before + 1,
+                "{faults:?}"
+            );
+        }
+
+        // Lost before the certificate was shown, the login is tried again;
+        // a door that asks for a second hello is then logged in to.
+        server.behaviour.fail(Fault::GsiSecondHello, 2);
+        server.behaviour.fail(Fault::GsiHangUp(2), 1);
+        let before = server.behaviour.sessions.load(Ordering::Relaxed);
+        let src = DcapSource::new(&url, options(&pki).retries(1)).expect("tried again");
+        assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
+        assert_eq!(
+            server.behaviour.sessions.load(Ordering::Relaxed),
+            before + 2
+        );
+        drop(src);
+
+        // The door welcomes the client, then hangs up on its `open`.
+        *server.behaviour.open_answer.lock().expect("answer") = Some(String::new());
+        let e = DcapSource::new(&url, options(&pki).retries(0)).expect_err("lost");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::UnexpectedEof,
+                format!("the dcap door {door} closed the connection (after 0 retries) for {url}")
+            )
+        );
         server.check();
     }
 

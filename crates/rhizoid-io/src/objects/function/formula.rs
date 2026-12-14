@@ -681,7 +681,8 @@ impl Steps {
                 let close = f.find(b')', pol);
                 // The new form, `pol2(x, 0)` (or a call with commas after a
                 // `pol` before it, which ROOT reads as one).
-                if f.sub(open + 1, close - open - 1).contains(&b',') {
+                let inside = f.sub(open + 1, close - open - 1);
+                if inside.contains(&b',') {
                     return Err(cannot_expand(&token, "pol"));
                 }
                 sdegree = f.sub(pol + 3, open - pol - 3);
@@ -694,7 +695,8 @@ impl Steps {
                 while end < f.len() && f.at(end).is_ascii_digit() {
                     end += 1;
                 }
-                (atoi(&f.sub(pol + 3, end - pol - 3))?, 0, end == pol + 3)
+                let digits = f.sub(pol + 3, end - pol - 3);
+                (atoi(&digits)?, 0, end == pol + 3)
             } else {
                 let close = f.find(b')', pol);
                 (
@@ -982,9 +984,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
                 }
                 temp -= 1;
             }
-            if depth == 0 {
-                temp += 1;
-            }
+            temp += isize::from(depth == 0);
         }
         loop {
             temp -= 1;
@@ -1002,7 +1002,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
         if temp >= f.len() {
             return Err("ends with `^`: give the power".into());
         }
-        if f.at(temp) == b'(' {
+        let end = if f.at(temp) == b'(' {
             let mut depth = 1;
             temp += 1;
             while depth != 0 && temp < f.len() {
@@ -1014,15 +1014,13 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
                 }
                 temp += 1;
             }
-            temp -= 1;
+            temp - 1
         } else {
-            if matches!(f.at(temp), b'-' | b'+') {
-                temp += 1;
-            }
+            temp += isize::from(matches!(f.at(temp), b'-' | b'+'));
             let mut depth = 0;
             while temp < f.len() && (depth > 0 || !is_operator(f.at(temp))) {
                 temp += 1;
-                if temp >= 2 && f.is_scientific(temp) {
+                if f.is_scientific(temp) {
                     temp += 2;
                 }
                 if temp < f.len() && f.at(temp) == b'(' {
@@ -1036,8 +1034,9 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
                     }
                 }
             }
-        }
-        let right = f.sub(caret + 1, (temp - 1) - caret);
+            temp
+        };
+        let right = f.sub(caret + 1, (end - 1) - caret);
         let pattern_len = left.len() + 1 + right.len();
         let (l, r) = (
             String::from_utf8_lossy(&left),
@@ -1345,4 +1344,139 @@ fn predefined_names(
         }
     }
     Ok((formula, names))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(s: &str) -> Text {
+        Text(s.as_bytes().to_vec())
+    }
+
+    /// The formula ROOT stores for an expression, with `count` values.
+    fn stored(expression: &str, count: usize) -> String {
+        parse(expression, count).expect(expression).text
+    }
+
+    #[test]
+    fn the_exponent_of_a_number_is_told_from_an_operator() {
+        assert!(text("1e-3").is_scientific(1));
+        assert!(text("2E+3").is_scientific(1));
+        assert!(text("1.e5").is_scientific(2));
+        // Not an `e`, not after a digit or a point, not before a digit or
+        // a sign.
+        assert!(!text("12-3").is_scientific(1));
+        assert!(!text("ae-3").is_scientific(1));
+        assert!(!text("2e*3").is_scientific(1));
+        assert!(!text("e-3").is_scientific(0));
+        assert!(!text("2e").is_scientific(1));
+    }
+
+    #[test]
+    fn a_parameter_name_is_inside_closed_brackets() {
+        assert!(text("[gaus]").is_a_parameter_name(1));
+        // A `[` after it, or one never closed, does not make it one.
+        assert!(!text("x^[0]").is_a_parameter_name(1));
+        assert!(!text("[a+x^2").is_a_parameter_name(4));
+        assert!(!text("[a]+gaus").is_a_parameter_name(4));
+    }
+
+    #[test]
+    fn numbers_are_read_with_their_sign() {
+        assert_eq!(atoi(b"-12)"), Ok(-12));
+        assert_eq!(atoi(b"+7"), Ok(7));
+        assert_eq!(atoi(b"42x"), Ok(42));
+        assert_eq!(atoi(b"x"), Ok(0));
+    }
+
+    #[test]
+    fn an_old_name_stands_alone_between_operators_and_parentheses() {
+        assert!(alone(&text("xgaus+1"), 0, 5));
+        assert!(alone(&text("(xgaus)"), 1, 5));
+        assert!(alone(&text("2*xgaus"), 2, 5));
+        assert!(!alone(&text("axgaus"), 1, 5));
+        assert!(!alone(&text("xgausa"), 0, 5));
+        // Each one is checked, not the first only.
+        assert_eq!(
+            parse("xgaus+axgaus", 3),
+            Err(cannot_expand("axgaus", "gaus"))
+        );
+    }
+
+    #[test]
+    fn the_variable_before_a_polynomial_is_x_alone() {
+        assert_eq!(pol_variable(&text("xpol2"), 1, "xpol2"), Ok(true));
+        assert_eq!(pol_variable(&text("x+pol1"), 2, "pol1"), Ok(false));
+        assert_eq!(pol_variable(&text("a:pol1"), 2, "pol1"), Ok(false));
+        assert_eq!(
+            pol_variable(&text("abc::pol1"), 5, "pol1"),
+            Err(cannot_expand("pol1", "pol"))
+        );
+        assert_eq!(
+            pol_variable(&text("ypol1"), 1, "ypol1"),
+            Err(not_x("ypol1"))
+        );
+    }
+
+    #[test]
+    fn powers_are_rewritten_as_root_rewrites_them() {
+        // The power in parentheses, then more.
+        assert_eq!(stored("x^(1+2)*x", 0), "pow(x,(1+2))*x");
+        // What is raised: a number with its exponent, several bytes, or
+        // in nested parentheses.
+        assert_eq!(stored("1e-3^2", 0), "TMath::Sq(1e-3)");
+        assert_eq!(stored("1.e-3^2", 0), "TMath::Sq(1.e-3)");
+        assert_eq!(stored("x*x*x*x*1e-3^2", 0), "x*x*x*x*TMath::Sq(1e-3)");
+        assert_eq!(stored("x*12^2", 0), "x*TMath::Sq(12)");
+        assert_eq!(stored("2*((x+1)*x)^2", 0), "2*TMath::Sq(((x+1)*x))");
+        // The power ends at an operator, also one after a number's digits.
+        assert_eq!(stored("x^12-3", 0), "pow(x,12)-3");
+        assert_eq!(stored("x^1e-3*x", 0), "pow(x,1e-3)*x");
+        assert_eq!(stored("x*x^1e-3*x+1", 0), "x*pow(x,1e-3)*x+1");
+        // But not at its sign, nor inside the parentheses it opens.
+        assert_eq!(stored("x^-2*x", 0), "pow(x,-2)*x");
+        assert_eq!(stored("x^((1+2)*x)*x", 0), "pow(x,((1+2)*x))*x");
+        assert_eq!(stored("x^sin(exp(x)+1)*x", 0), "pow(x,sin(exp(x)+1))*x");
+    }
+
+    #[test]
+    fn polynomials_are_found_where_root_finds_them() {
+        assert_eq!(stored("pol*x", 1), "[p0]*x");
+        // The sign after a `pol` without a degree is not its degree's.
+        assert_eq!(stored("pol+1", 1), "[p0]+1");
+        assert_eq!(stored("2*pol+1", 1), "2*[p0]+1");
+        assert_eq!(parse("pol10", 11).map(|f| f.number), Ok(310));
+        assert_eq!(stored("pol1(12)", 14), "([p12]+[p13]*x)");
+        assert_eq!(stored("max(pol1(0),x)", 2), "max(([p0]+[p1]*x),x)");
+        // A call with commas after a `pol`: ROOT reads them as one.
+        for expression in ["pol1*f(x,0)", "pol1*f(x,)"] {
+            assert_eq!(parse(expression, 2), Err(cannot_expand("pol1", "pol")));
+        }
+        // A parenthesis never closed holds no number.
+        assert_eq!(parse("pol1(12", 2), Err(cannot_expand("pol1", "pol")));
+    }
+
+    #[test]
+    fn shortcuts_are_numbered_by_name_and_dimension() {
+        // Only the numbers: ROOT also names the parameters of these two
+        // (`Constant`, `MeanX`, `SigmaX`, …), which rhizoid leaves `p0`,
+        // `p1`, … (ROADMAP.md).
+        assert_eq!(parse("bigaus[x,x]", 6).map(|f| f.number), Ok(112));
+        assert_eq!(parse("gaus[x,x]", 5).map(|f| f.number), Ok(110));
+        // A dimension the shortcut does not have.
+        assert_eq!(
+            parse("breitwigner[x,x]", 3),
+            Err(cannot_expand("breitwigner[x", "breitwigner"))
+        );
+    }
+
+    #[test]
+    fn many_shortcuts_are_all_expanded() {
+        // Each expansion passes the names the ones before it brought
+        // (`bigaussian_pdf`): hundreds of turns, within the bound.
+        let expression = vec!["bigaus[x,x](0)"; 28].join("+");
+        let formula = parse(&expression, 6).expect("bigaus");
+        assert_eq!(formula.text.matches("bigaussian_pdf").count(), 28);
+    }
 }

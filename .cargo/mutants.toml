@@ -10,7 +10,7 @@ all_features = true
 # test can catch them (see CONTRIBUTING.md, "Mutation testing").
 exclude_re = [
     # Debug output.
-    "impl fmt::Debug for",
+    "impl (std::)?fmt::Debug for",
     "impl Debug for",
     # Fast paths for arrays of the element type: the general path writes
     # the same bytes.
@@ -32,6 +32,8 @@ exclude_re = [
     "replace \\| with \\^ in check_protocol",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
+    "replace \\| with \\^ in tlv",
+    "replace \\| with \\^ in base64_(en|de)code",
     # With the `rayon` feature, how many baskets are decoded at once and
     # whether threads are woken for them: the speed, not the values (a
     # window of 0 panics in `chunks`, and is caught).
@@ -161,7 +163,65 @@ exclude_re = [
     # A test's padding, all of one value, indexed with any number below its
     # length: the same.
     "stack\\.rs:\\d+:\\d+: replace % with / in tests::down",
+    # der 0.8 has no tag for a UniversalString (28): it refuses one, so no
+    # tag is universal of number 28, constructed or not.
+    "delete ! in string_value",
+    # Whether the door's TLS end, before any data, counts as heard from:
+    # a read that ends gives 0 bytes either way, and every later read too.
+    "replace > with >= in <impl Read for Tunnel>::read",
+    # TLS is never given an empty read, which is how it learns of an end:
+    # its plaintext reader fails with `WouldBlock` only.
+    "replace match guard e.kind\\(\\) == io::ErrorKind::WouldBlock with true in <impl Read for Tunnel>::read",
     # In a valid file, keys of one name have different cycles: a cycle equal
     # to the last one seen is that key itself.
     "references\\.rs:\\d+:\\d+: replace > with >= in File::references",
+    # The formula parser's checks of positions that the slicing after them
+    # makes again: a start off the text or a negative length is empty, a
+    # search from the `]` it skips finds the same `[`, the byte at the end
+    # is 0 (not an `e`, a digit or a `]`, a name to `token`, which cuts at
+    # the end), and the bytes at a name's own start are not brackets.
+    "replace \\|\\| with && in Text::sub",
+    "formula\\.rs:\\d+:52: replace < with (<=|==) in Text::sub",
+    "replace (\\|\\| with &&|< with <=) in Text::replace_all",
+    "replace < with <= in Text::token",
+    "formula\\.rs:\\d+:30: replace \\+ with \\* in check_brackets",
+    "replace (> with >=|< with <=) in Text::is_scientific",
+    "formula\\.rs:\\d+:31: replace - with (\\+|/) in Text::is_scientific",
+    "replace (\\|\\| with &&|\\+ with (\\*|-)) in Text::is_a_parameter_name",
+    "formula\\.rs:\\d+:17: replace < with <= in Text::is_a_parameter_name",
+    "formula\\.rs:\\d+:(42: replace - with (\\+|/)|25: replace - with /) in Text::is_a_parameter_name",
+    "formula\\.rs:\\d+:25: replace - with (\\+|/) in pol_variable",
+    # The byte at the end of the text is 0, not a digit of a degree nor the
+    # `n` of a shortcut; and the `)` after the arguments is not a comma.
+    "formula\\.rs:\\d+:27: replace < with <= in Steps::pol_n",
+    "formula\\.rs:\\d+:59: replace - with / in Steps::pol_n",
+    "formula\\.rs:\\d+:25: replace < with <= in Steps::parametrized",
+    # The bounds on the turns of `polN` and of the other shortcuts, which no
+    # formula reaches (each turn expands one or passes a name), and the one
+    # on powers past the last `^`, where it is spent; a bound that never
+    # falls loops for ever on `)^2`, whose `^` no turn takes out.
+    "replace -= with (\\+=|/=) in Steps::(pol_n|parametrized)",
+    "formula\\.rs:\\d+:22: replace < with (<=|==) in Steps::pol_n",
+    "formula\\.rs:\\d+:26: replace < with (<=|==) in Steps::parametrized",
+    "formula\\.rs:\\d+:(29: replace / with \\*|33: replace \\+ with \\*) in Steps::parametrized",
+    "formula\\.rs:\\d+:15: replace -= with (\\+=|/=) in exponentiation",
+    "formula\\.rs:\\d+:25: replace && with \\|\\| in exponentiation",
+    # The scans over parentheses around a `^` with `||`: on unbalanced ones
+    # (`x^(`, which the proptest makes) they loop for ever, a timeout,
+    # where a test catches the wrong result.
+    "formula\\.rs:\\d+:30: replace && with \\|\\| in exponentiation",
+    # A step of a scan or of a search that stays where it is: it loops for
+    # ever, a timeout.
+    "formula\\.rs:\\d+:22: replace \\+= with \\*= in exponentiation",
+    "formula\\.rs:\\d+:32: replace \\+ with \\* in old_names",
+    # The ends of the scans after a `^`: the byte at the end of the text is 0,
+    # not an operator nor a parenthesis, and the power is cut there.
+    "formula\\.rs:\\d+:2[45]: replace < with <= in exponentiation",
+    # What only a formula that is none tells apart (`)x)^2`, `x^(1`, `2^^^3`,
+    # `gaus)`). ROOT crashes on these, loops or does not compile them, so no
+    # test says what they become: they are to be refused (ROADMAP.md).
+    "formula\\.rs:\\d+:38: replace (> with >=|< with <=) in exponentiation",
+    "formula\\.rs:\\d+:18: replace - with / in exponentiation",
+    "formula\\.rs:\\d+:29: replace == with != in exponentiation",
+    "formula\\.rs:\\d+:71: replace \\+ with \\* in Steps::parametrized",
 ]

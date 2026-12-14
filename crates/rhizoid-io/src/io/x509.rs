@@ -1267,3 +1267,424 @@ pub(super) fn authorities(given: Option<&Path>, options: &'static str) -> io::Re
         options,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv6Addr};
+
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertificateRevocationListParams, CertifiedIssuer,
+        CustomExtension, DistinguishedName, DnType, IsCa, Issuer, KeyIdMethod, KeyPair,
+        PKCS_RSA_SHA256, SanType, SerialNumber, SigningKey as _,
+    };
+    use x509_cert::der::asn1::{BitString, OctetString};
+    use x509_cert::ext::Extension;
+
+    use super::*;
+
+    const ROOT: [(DnType, &str); 3] = [
+        (DnType::CountryName, "CH"),
+        (DnType::OrganizationName, "rhizoid tests"),
+        (DnType::CommonName, "rhizoid test CA"),
+    ];
+    const USER: [(DnType, &str); 3] = [
+        (DnType::CountryName, "CH"),
+        (DnType::OrganizationName, "rhizoid tests"),
+        (DnType::CommonName, "Test User"),
+    ];
+    const HOST: [(DnType, &str); 3] = [
+        (DnType::CountryName, "CH"),
+        (DnType::OrganizationName, "rhizoid tests"),
+        (DnType::CommonName, "localhost"),
+    ];
+
+    /// A time within every certificate made here (rcgen's are valid from
+    /// 1975 to 4096): 2027-01-15.
+    fn now() -> Duration {
+        Duration::from_hours(500_000)
+    }
+
+    /// A directory removed when the test ends, passed or not.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("rhizoid-x509-unit-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("dir");
+            Self(dir)
+        }
+
+        fn authorities(&self) -> Authorities {
+            Authorities {
+                dir: self.0.clone(),
+                options: "XrootdOptions",
+            }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A 2048-bit RSA key of `tests/data/gsi`, in PEM.
+    fn key_pem(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/gsi")
+                .join(format!("{name}.pem")),
+        )
+        .expect("a test key")
+    }
+
+    fn key(name: &str) -> KeyPair {
+        KeyPair::from_pem_and_sign_algo(&key_pem(name), &PKCS_RSA_SHA256).expect("an RSA key")
+    }
+
+    fn params(name: &[(DnType, &str)]) -> CertificateParams {
+        let mut p = CertificateParams::new(Vec::<String>::new()).expect("params");
+        let mut dn = DistinguishedName::new();
+        for (t, v) in name {
+            dn.push(t.clone(), *v);
+        }
+        p.distinguished_name = dn;
+        p
+    }
+
+    fn cert(c: &rcgen::Certificate) -> Cert {
+        Cert::from_der(c.der().to_vec()).expect("cert")
+    }
+
+    fn root(constraint: BasicConstraints) -> CertifiedIssuer<'static, KeyPair> {
+        let mut p = params(&ROOT);
+        p.is_ca = IsCa::Ca(constraint);
+        CertifiedIssuer::self_signed(p, key("ca")).expect("root")
+    }
+
+    /// A proxy file of a user (`user`, of the key `user`): the proxy (RFC
+    /// 3820), its key, the user's certificate.
+    fn proxy_file(user: &rcgen::Certificate, user_params: CertificateParams) -> String {
+        let mut name = USER.to_vec();
+        name.push((DnType::CustomDnType(vec![2, 5, 4, 3]), "1234567890"));
+        let mut p = params(&name);
+        let mut info = CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 5, 5, 7, 1, 14],
+            vec![
+                0x30, 0x0c, 0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x15, 0x01,
+            ],
+        );
+        info.set_criticality(true);
+        p.custom_extensions = vec![info];
+        let issuer = Issuer::new(user_params, key("user"));
+        let proxy = p.signed_by(&key("proxy"), &issuer).expect("proxy");
+        format!("{}{}{}", proxy.pem(), key_pem("proxy"), user.pem())
+    }
+
+    #[test]
+    fn legacy_proxies_are_named_as_their_issuer_and_one_more_common_name() {
+        let user = Issuer::new(params(&USER), key("user"));
+        let is_proxy = |name: &[(DnType, &str)]| {
+            cert(&params(name).signed_by(&key("proxy"), &user).expect("cert")).is_proxy()
+        };
+        let cn = DnType::CustomDnType(vec![2, 5, 4, 3]);
+        let with = |last: (DnType, &'static str)| {
+            let mut name = USER.to_vec();
+            name.push(last);
+            name
+        };
+        assert!(is_proxy(&with((cn.clone(), "proxy"))));
+        assert!(is_proxy(&with((cn.clone(), "limited proxy"))));
+        assert!(!is_proxy(&with((cn.clone(), "1234567890"))));
+        assert!(!is_proxy(&with((DnType::OrganizationalUnitName, "proxy"))));
+        // Under another name than its issuer's.
+        let mut elsewhere = with((cn, "proxy"));
+        elsewhere[1].1 = "elsewhere";
+        assert!(!is_proxy(&elsewhere));
+    }
+
+    #[test]
+    fn certificates_are_valid_from_their_first_second_to_their_last() {
+        let mut p = params(&USER);
+        p.not_before = rcgen::date_time_ymd(2026, 1, 1);
+        p.not_after = rcgen::date_time_ymd(2027, 1, 1);
+        let c = cert(&p.self_signed(&key("user")).expect("cert"));
+        let validity = c.cert.tbs_certificate().validity();
+        let from = validity.not_before.to_unix_duration();
+        let to = validity.not_after.to_unix_duration();
+        let second = Duration::from_secs(1);
+        assert!(c.check_time(from, "it").is_ok());
+        assert!(c.check_time(to, "it").is_ok());
+        let said = |now| c.check_time(now, "it").expect_err("outside").to_string();
+        assert_eq!(
+            said(from.saturating_sub(second)),
+            "it (C=CH, O=rhizoid tests, CN=Test User) is valid from 2026-01-01T00:00:00Z only"
+        );
+        assert_eq!(
+            said(to + second),
+            "it (C=CH, O=rhizoid tests, CN=Test User) expired on 2027-01-01T00:00:00Z"
+        );
+    }
+
+    /// The dashes that end a block are not those that begin the next one,
+    /// as where two files were joined without a line end.
+    #[test]
+    fn pem_blocks_start_after_the_one_before() {
+        let joined = "-----BEGIN X-----\nAAAA\n-----END X-----BEGIN Y-----\n";
+        let x = || ("X".to_owned(), vec![0; 3]);
+        assert_eq!(pem_blocks(joined.as_bytes()).expect("joined"), [x()]);
+        let apart = joined.replace("X-----BEGIN", "X-----\n-----BEGIN") + "AAEC\n-----END Y-----";
+        assert_eq!(
+            pem_blocks(apart.as_bytes()).expect("apart"),
+            [x(), ("Y".to_owned(), vec![0, 1, 2])]
+        );
+    }
+
+    #[test]
+    fn small_files_are_read_up_to_their_limit() {
+        let dir = TempDir::new("small");
+        let path = dir.0.join("four");
+        std::fs::write(&path, b"abcd").expect("write");
+        assert_eq!(
+            read_small(&path, "the file", 4).expect("read"),
+            Some(b"abcd".to_vec())
+        );
+        let e = read_small(&path, "the file", 3).expect_err("too large");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the file {} is larger than 3 bytes: is it the right file?",
+                path.display()
+            )
+        );
+        assert_eq!(
+            read_small(&dir.0.join("none"), "the file", 4).expect("missing"),
+            None
+        );
+    }
+
+    #[test]
+    fn der_lengths_are_short_below_128_bytes() {
+        for len in [0, 0x7F, 0x80, 0xFF, 0x100, 0x1_0000] {
+            let content = vec![7; len];
+            let der = OctetString::new(content.clone())
+                .expect("octets")
+                .to_der()
+                .expect("der");
+            assert_eq!(tlv(0x04, &content), der, "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn proxy_files_hold_at_most_16_certificates() {
+        let user = params(&USER)
+            .signed_by(&key("user"), &root(BasicConstraints::Unconstrained))
+            .expect("user");
+        let file = proxy_file(&user, params(&USER));
+        let other = params(&[(DnType::CommonName, "unrelated")])
+            .self_signed(&key("server"))
+            .expect("other")
+            .pem();
+        let with = |n: usize| format!("{file}{}", other.repeat(n));
+        let proxy = Proxy::parse(Path::new("p"), with(14).as_bytes(), now()).expect("16");
+        assert_eq!(proxy.chain.len(), 2);
+        let e = Proxy::parse(Path::new("p"), with(15).as_bytes(), now()).expect_err("17");
+        assert_eq!(
+            e.to_string(),
+            "more than 16 certificates: is it the right file?"
+        );
+    }
+
+    #[test]
+    fn users_certificates_are_not_authorities() {
+        let ca = root(BasicConstraints::Unconstrained);
+        // The user's certificate an authority's, issued by another, or its
+        // own issuer.
+        let authority_params = || {
+            let mut p = params(&USER);
+            p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            p
+        };
+        let authority = authority_params()
+            .signed_by(&key("user"), &ca)
+            .expect("authority");
+        let own = params(&USER).self_signed(&key("user")).expect("own");
+        for (user, user_params) in [(&authority, authority_params()), (&own, params(&USER))] {
+            let e = Proxy::parse(
+                Path::new("p"),
+                proxy_file(user, user_params).as_bytes(),
+                now(),
+            )
+            .expect_err("a proxy of an authority");
+            assert_eq!(
+                e.to_string(),
+                "the file holds the proxy without the user's certificate, which issued it: \
+                 make a new proxy with voms-proxy-init or grid-proxy-init"
+            );
+            let e = Proxy::parse_as(
+                Path::new("c"),
+                format!("{}{}", key_pem("user"), user.pem()).as_bytes(),
+                now(),
+                false,
+            )
+            .expect_err("an authority as a user");
+            assert_eq!(
+                e.to_string(),
+                "the key's certificate (C=CH, O=rhizoid tests, CN=Test User) is not a user's: \
+                 it is an authority's"
+            );
+        }
+        // Issued by an authority, it is one.
+        let user = params(&USER).signed_by(&key("user"), &ca).expect("user");
+        let proxy = Proxy::parse(
+            Path::new("p"),
+            proxy_file(&user, params(&USER)).as_bytes(),
+            now(),
+        )
+        .expect("a proxy");
+        assert_eq!(proxy.chain.len(), 2);
+        let certificate = Proxy::parse_as(
+            Path::new("c"),
+            format!("{}{}", key_pem("user"), user.pem()).as_bytes(),
+            now(),
+            false,
+        )
+        .expect("a user's certificate");
+        assert_eq!(certificate.chain.len(), 1);
+    }
+
+    #[test]
+    fn authorities_allowing_no_authority_below_issue_hosts() {
+        let dir = TempDir::new("path-len");
+        let ca = root(BasicConstraints::Constrained(0));
+        let ca_cert = cert(ca.as_ref());
+        let hash = name_hash(ca_cert.subject()).expect("hash");
+        std::fs::write(dir.0.join(format!("{hash}.0")), ca.pem()).expect("write");
+        let host = cert(&params(&HOST).signed_by(&key("server"), &ca).expect("host"));
+        let key = dir.authorities().verify(&host, now()).expect("a host");
+        assert_eq!(key, host.public_key().expect("key"));
+    }
+
+    #[test]
+    fn hosts_are_named_by_their_ipv6_address() {
+        let mut p = params(&[(DnType::CommonName, "server")]);
+        p.subject_alt_names = vec![SanType::IpAddress(IpAddr::V6(Ipv6Addr::LOCALHOST))];
+        let host = cert(&p.self_signed(&key("server")).expect("host"));
+        check_host(&host, "[::1]").expect("::1");
+        assert_eq!(
+            check_host(&host, "::2").expect_err("::2").to_string(),
+            "the server's certificate (CN=server) is not for ::2: it names ::1; open the file \
+             by a name the certificate holds"
+        );
+    }
+
+    #[test]
+    fn servers_showing_their_own_issuer_are_refused() {
+        let dir = TempDir::new("self-issued");
+        let mut p = params(&HOST);
+        p.subject_alt_names = vec![SanType::DnsName("localhost".try_into().expect("dns"))];
+        let host = cert(&p.self_signed(&key("server")).expect("host"));
+        let e = check_server(&host, "localhost", &dir.authorities(), now()).expect_err("own");
+        assert_eq!(
+            e.to_string(),
+            "the server's certificate (C=CH, O=rhizoid tests, CN=localhost) is an \
+             authority's, not a host's"
+        );
+    }
+
+    /// What checking a host's certificate against a revocation list of
+    /// its authority says at `now`, the list given extensions and dates.
+    fn revocation(extension: Option<(bool, &str)>, now: Duration) -> String {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = TempDir::new(&format!("crl-{n}"));
+        let ca = root(BasicConstraints::Unconstrained);
+        let ca_cert = cert(ca.as_ref());
+        let host = cert(&params(&HOST).signed_by(&key("server"), &ca).expect("host"));
+        let list = CertificateRevocationListParams {
+            this_update: rcgen::date_time_ymd(2026, 1, 1),
+            next_update: rcgen::date_time_ymd(2027, 1, 1),
+            crl_number: SerialNumber::from_slice(&[1]),
+            issuing_distribution_point: None,
+            revoked_certs: Vec::new(),
+            key_identifier_method: KeyIdMethod::Sha256,
+        }
+        .signed_by(&ca)
+        .expect("list");
+        let mut list = decode_crl(list.der()).expect("decode");
+        if let Some((critical, oid)) = extension {
+            list.tbs_cert_list
+                .crl_extensions
+                .get_or_insert_default()
+                .push(Extension {
+                    extn_id: ObjectIdentifier::new_unwrap(oid),
+                    critical,
+                    extn_value: OctetString::new(vec![5, 0]).expect("value"),
+                });
+            let tbs = list.tbs_cert_list.to_der().expect("tbs");
+            let signature = key("ca").sign(&tbs).expect("sign");
+            list.signature = BitString::from_bytes(&signature).expect("signature");
+        }
+        let hash = name_hash(ca_cert.subject()).expect("hash");
+        std::fs::write(
+            dir.0.join(format!("{hash}.r0")),
+            list.to_der().expect("der"),
+        )
+        .expect("write");
+        let ca_key = ca_cert.public_key().expect("key");
+        match dir
+            .authorities()
+            .check_revoked(&ca_cert, &ca_key, &host, now)
+        {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e
+                .to_string()
+                .replace(&dir.0.display().to_string(), "DIR")
+                .replace("DIR\\", "DIR/"),
+        }
+    }
+
+    #[test]
+    fn revocation_lists_hold_from_their_update_to_their_next() {
+        // 2026-01-01 and 2027-01-01, the list's dates.
+        let from = Duration::from_hours(490_896);
+        let to = Duration::from_hours(499_656);
+        let second = Duration::from_secs(1);
+        let hash = name_hash(cert(root(BasicConstraints::Unconstrained).as_ref()).subject())
+            .expect("hash");
+        assert_eq!(revocation(None, from), "ok");
+        assert_eq!(revocation(None, to), "ok");
+        assert_eq!(
+            revocation(None, from.saturating_sub(second)),
+            format!(
+                "the revocation list DIR/{hash}.r0 is valid from 2026-01-01T00:00:00Z only: \
+                 check the clock, or update it (fetch-crl)"
+            )
+        );
+        assert_eq!(
+            revocation(None, to + second),
+            format!(
+                "the revocation list DIR/{hash}.r0 is out of date (its next update was due on \
+                 2027-01-01T00:00:00Z): refresh it (fetch-crl)"
+            )
+        );
+    }
+
+    #[test]
+    fn revocation_lists_with_critical_extensions_not_understood_are_refused() {
+        let hash = name_hash(cert(root(BasicConstraints::Unconstrained).as_ref()).subject())
+            .expect("hash");
+        // 2026-06-01, within the list's dates.
+        let at = Duration::from_hours(494_520);
+        assert_eq!(revocation(Some((false, "1.2.3.4")), at), "ok");
+        assert_eq!(
+            revocation(Some((true, "1.2.3.4")), at),
+            format!(
+                "the revocation list DIR/{hash}.r0 has a critical extension that is not \
+                 understood here (1.2.3.4): update it (fetch-crl), or remove it"
+            )
+        );
+    }
+}
