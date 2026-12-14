@@ -102,6 +102,7 @@ fn contents(file: &File) -> String {
 /// tree, the first and last entries of every `RNTuple`. `None` without
 /// `RHIZOID_ROOT`; `None` for a file ROOT gives up on, as it does on some
 /// of the fixtures, whose classes it has no dictionary for.
+#[expect(clippy::print_stderr, reason = "says why ROOT gave up on a file")]
 fn root_reads(dir: &Path, files: &[PathBuf]) -> Option<Vec<Option<String>>> {
     let root = std::env::var("RHIZOID_ROOT").ok()?;
     let script = dir.join("read_all.C");
@@ -158,6 +159,8 @@ void read_all(const char *path) {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() || stderr.contains("Fatal in <") {
+            // Shown if the test fails: ROOT is to give up on an original only.
+            eprintln!("ROOT, of {}: {}\n{stderr}", file.display(), out.status);
             all.push(None);
             continue;
         }

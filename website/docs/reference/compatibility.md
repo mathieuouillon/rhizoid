@@ -10,10 +10,11 @@ sidebar_position: 3
 |---|---|---|
 | Objects, histograms | ROOT 5 and 6 (tested from 5.23) | ROOT 6.26 and later |
 | Trees | ROOT 5 and 6 | ROOT 6.26 and later |
-| RNTuples | format 1.x: ROOT 6.34 and later | ROOT 6.34 and later |
+| RNTuples | format 1.x: ROOT 6.34 and later, to 1.1.0.2 (ROOT 6.42) | ROOT 6.34 and later, as format 1.1.0.2 |
 | `TH1L`, `TH2L`, `TH3L` | 6.32 and later | 6.32 and later |
 
-Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
+Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused, and so is an
+RNTuple whose feature flags name a feature rhizoid does not know, as the format asks.
 
 ## Reading
 
@@ -47,6 +48,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | yes, as none or one value an entry |
+| RNTuple: collections ROOT stores from a struct of arrays (its SoA fields, format 1.0.2; ROOT 6.40 and later) | yes, as the `std::vector` of their record type that is on disk, named for the SoA class |
+| RNTuple: arrays and bitsets of no item (`std::array<T, 0>`, `std::bitset<0>`), which ROOT before 6.42 wrote and format 1.1.0.2 forbids | refused, naming the field, as ROOT 6.42 refuses them; the other fields read |
 | `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys (`File::references`), and of a tree's entry, in the branches its `TBranchRef` names for that entry (`Tree::references`), or in values read (`References::from_values`); within the entry only, as ROOT's `TBranchRef` (no object from another entry, where ROOT may give one still in memory); then in the tables of the tree's friends, as ROOT's `TBranchRef` searches them (rhizoid always starts from the tree's table, where ROOT starts from the table it read last); a referenced object's split `fBits` reads |
 | RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
 | RNTuple: merged parts of other column representations (feature flag 0) | yes |
@@ -83,6 +86,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Owned<T>` |
 | RNTuples: floats in fewer bits (half precision, truncated, quantized) | yes: `RNTupleOptions::float_precision` |
 | RNTuples: attribute sets | yes: `RNTupleWriter::attribute_set` and `attribute`, as ROOT 6.42 writes them (schema version 1.0; ROOT marks its API a prototype). `compact` and `copy_from` copy them. `merge` makes one set of each name, as `hadd` does: copied if its fields and columns are the same in every file, else written again of all their fields, a field a file lacks taking its default value (not of a class or a `std::variant`); a set that a file lacks still counts that file's entries, which ROOT 6.42 does not. An update keeps them, and does not extend an RNTuple that has some |
+| RNTuples: arrays and bitsets of no item (`[T; 0]`, `Bitset<0>`) | no: format 1.1.0.2 forbids them; refused, naming the column |
+| RNTuples: cluster groups | none of no cluster, which format 1.1.0.1 forbids: an `RNTuple` of no entry has none, as ROOT writes it. `merge`, and an update that adds entries, leave out those of older files; `compact` copies an RNTuple with the groups it has |
 | RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `compact` writes them again in as many keys, `merge` in keys of ROOT's default size (1 GiB), as `hadd` does |
 | Updates: objects, directories, trees, RNTuples | yes, of files of ROOT and uproot too |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |

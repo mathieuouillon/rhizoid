@@ -47,8 +47,14 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading and writing
 
-8. **What ROOT 6.38 and 6.40 add to RNTuple** (attribute sets are read
-   and written already), now that the nightly reads with 6.36 and 6.38.
+8. **Merging classes with 64-bit members written on Linux and on macOS.**
+   ROOT describes a `std::uint64_t` member as `unsigned long` on Linux and
+   `unsigned long long` on macOS (`std::int64_t` likewise), so one class has
+   two checksums at one version, and `merge` and `copy_from` refuse the second
+   file ("described otherwise here already") though the bytes are the same.
+   `ROOT::RNTuple`, the anchor of every `RNTuple`, is taken already. For
+   other classes, which description objects find (by version, or by the
+   checksum they say) must be checked with ROOT on both.
 9. **The formulas `Function1::new` takes and ROOT does not**, and two it
     names differently (ROOT 6.42.00, December 2026). Parentheses that do
     not match (`gaus)`, `)x)^2`) crash ROOT or make it loop, also when it
@@ -99,6 +105,10 @@ second way to do something. What rhizoid supports today is in
   xrootd door, its own GSI over TLS, is tested by the `dcache` job.
 - ROOT 3 and 4 split `TClonesArray`s (`TBranchClones`).
 - RNTuples of ROOT's experimental releases (format 0.x).
+- Writing collections as SoA fields (format 1.0.2's field flag 0x08, ROOT
+  6.40): the flag names the in-memory layout of a C++ class, which a Rust
+  type does not have. rhizoid writes the `std::vector` of the record type,
+  which is the same on disk, and reads SoA fields as that vector.
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.
 - Class versions for records with members ROOT 6.42 makes no dictionary

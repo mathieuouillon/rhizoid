@@ -269,6 +269,14 @@ impl Schema<'_> {
                 }
             }
             FieldType::Array { len, item } => {
+                // An array of none would have no repetition: it would read
+                // as its item. Format 1.1.0.2 forbids it.
+                if *len == 0 {
+                    return Err(Error::unsupported(format!(
+                        "a `{cpp}`, of no item, which an RNTuple has no field for: leave the \
+                         field out"
+                    )));
+                }
                 let id = self.add(parent, LEAF, name, cpp)?;
                 if let Some(field) = self.fields.last_mut() {
                     field.repetition = *len as u64;

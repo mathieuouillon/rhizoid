@@ -244,19 +244,28 @@ const KNOWN_FLAGS: u64 = 1;
 /// follows. The first word's flags.
 fn feature_flags(le: &mut Le<'_>) -> Result<u64> {
     let mut flags = None;
-    loop {
+    // Each word ends the list or is followed by another: the list ends
+    // with the bytes.
+    for words in 0_u64.. {
         let word = le.u64()?;
         let known = if flags.is_none() { KNOWN_FLAGS } else { 0 };
         flags.get_or_insert(word & !(1 << 63));
-        if word & !(1 << 63) & !known != 0 {
+        let unknown = word & !(1 << 63) & !known;
+        if unknown != 0 {
+            let first = words
+                .saturating_mul(63)
+                .saturating_add(u64::from(unknown.trailing_zeros()));
             return Err(Error::unsupported(format!(
-                "RNTuple uses features this version does not know (flags {word:#x})"
+                "the RNTuple uses a format feature this version of rhizoid does not read \
+                 (feature flag {first}; it reads flag 0, nested deferred columns, and none \
+                 other): it was written by a newer ROOT, and a newer rhizoid may read it"
             )));
         }
         if word & (1 << 63) == 0 {
-            return Ok(flags.unwrap_or(0));
+            break;
         }
     }
+    Ok(flags.unwrap_or(0))
 }
 
 /// How many keys a blob of `nbytes` takes when no key holds more than `max`
@@ -410,11 +419,26 @@ pub(crate) struct FieldRecord {
     pub(crate) type_name: String,
     pub(crate) type_alias: String,
     pub(crate) description: String,
+    /// Whether the field is repetitive (flag 0x01), a fixed-size array or
+    /// a bitset, and of how many items: more than none, which format 1.1.0.2
+    /// forbids, for a field that is.
+    pub(crate) repetitive: bool,
     pub(crate) repetition: u64,
     pub(crate) source: Option<u32>,
     /// The type's version, and the class's checksum ROOT stores with it.
     pub(crate) type_version: u32,
     pub(crate) checksum: Option<u32>,
+}
+
+impl FieldRecord {
+    /// Whether it is an array or a bitset of no item, which format 1.1.0.2
+    /// forbids. ROOT before 6.42 and rhizoid 2.0.0 stored one without the
+    /// repetitive flag: only its type's name says that it is no scalar and
+    /// no wrapper of its sub-field.
+    pub(crate) fn has_no_item(&self) -> bool {
+        let named = |class: &str| self.role == LEAF && self.type_name.starts_with(class);
+        self.repetition == 0 && (self.repetitive || named("std::array<") || named("std::bitset<"))
+    }
 }
 
 fn field_record(le: &mut Le<'_>) -> Result<FieldRecord> {
@@ -425,7 +449,8 @@ fn field_record(le: &mut Le<'_>) -> Result<FieldRecord> {
     let flags = le.u16()?;
     let (name, type_name, type_alias, description) =
         (le.string()?, le.string()?, le.string()?, le.string()?);
-    let repetition = if flags & 0x01 != 0 { le.u64()? } else { 0 };
+    let repetitive = flags & 0x01 != 0;
+    let repetition = if repetitive { le.u64()? } else { 0 };
     let source = if flags & 0x02 != 0 {
         Some(le.u32()?)
     } else {
@@ -443,6 +468,7 @@ fn field_record(le: &mut Le<'_>) -> Result<FieldRecord> {
         type_name,
         type_alias,
         description,
+        repetitive,
         repetition,
         source,
         type_version,
@@ -853,6 +879,21 @@ mod tests {
         second.extend_from_slice(&1_u64.to_le_bytes());
         let e = feature_flags(&mut Le::new(&second)).expect_err("flag 63");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
+        // The message names the first flag not read.
+        let message = |flag: u64| {
+            format!(
+                "the RNTuple uses a format feature this version of rhizoid does not read \
+                 (feature flag {flag}; it reads flag 0, nested deferred columns, and none \
+                 other): it was written by a newer ROOT, and a newer rhizoid may read it"
+            )
+        };
+        assert_eq!(e.to_string(), message(63));
+        let e = feature_flags(&mut Le::new(&(1_u64 << 5 | 1).to_le_bytes())).expect_err("5");
+        assert_eq!(e.to_string(), message(5));
+        // A list that does not end is cut short by the bytes.
+        let endless = [(1_u64 << 63).to_le_bytes(), (1_u64 << 63).to_le_bytes()].concat();
+        let e = feature_flags(&mut Le::new(&endless)).expect_err("no end");
+        assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
     }
 
     #[test]
