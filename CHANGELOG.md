@@ -63,6 +63,16 @@ All notable changes, per release.
   rhizoid, together. ROOT describes the anchor's 64-bit members as `unsigned
   long long` on the one and `unsigned long` on the other, which was refused
   as another class layout.
+- `merge` joins branches whose titles alone differ (`TBranch::SetTitle`),
+  and keeps the first file's, as `hadd` does. It refused them
+  (`InvalidInput`). Where branches or leaves do differ, the error says in
+  which member.
+- `merge` compares the largest and smallest values of integer leaves
+  (`fMaximum`, `fMinimum`) as integers. Past 2^53, where two integers can
+  be one `f64`, it could keep the wrong one.
+- `compact` and `merge` take a class that derives from `TTree` through
+  more than eight bases for a tree. They copied its object alone, without
+  its baskets.
 - Objects that decoders read, each behind a pointer of the one around it
   (RooFit's `RooLinkedList`, or a class of your own `Decoders`), count
   against the 256 KiB of the caller's stack a read may take, as others do:

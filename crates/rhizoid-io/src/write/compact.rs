@@ -272,28 +272,37 @@ impl Mover {
         }
     }
 
-    /// Whether `class` is `TTree` or derives from it, by its description.
+    /// Whether `class` is `TTree` or derives from it, through any number of
+    /// bases, by the descriptions of the file and of ROOT.
     pub(super) fn is_tree(&self, class: &str) -> bool {
-        fn derives(set: &streamer::StreamerSet, class: &str, depth: u32) -> bool {
-            if class == "TTree" {
-                return true;
-            }
-            let sets = [set, streamer::builtin()];
-            depth < 8
-                && sets.iter().any(|s| {
-                    s.iter().filter(|i| i.class_name() == class).any(|info| {
-                        info.elements().iter().any(|e| {
-                            matches!(e.kind(), streamer::ElementKind::Base { .. })
-                                && derives(set, e.name(), depth + 1)
-                        })
-                    })
-                })
+        if matches!(class, "TTree" | "TNtuple" | "TNtupleD") {
+            return true;
         }
-        matches!(class, "TTree" | "TNtuple" | "TNtupleD")
-            || self
-                .file
-                .streamer_set()
-                .is_ok_and(|set| derives(&set, class, 0))
+        // Read before anything is copied: an error here was returned then.
+        let Ok(set) = self.file.streamer_set() else {
+            return false;
+        };
+        // Each class is looked into once: damaged descriptions may make one
+        // a base of itself.
+        let mut seen = HashSet::from([class]);
+        let mut left = vec![class];
+        while let Some(class) = left.pop() {
+            let described = set.of_class(class);
+            for info in described.chain(streamer::builtin().of_class(class)) {
+                for element in info.elements() {
+                    if !matches!(element.kind(), streamer::ElementKind::Base { .. }) {
+                        continue;
+                    }
+                    if element.name() == "TTree" {
+                        return true;
+                    }
+                    if seen.insert(element.name()) {
+                        left.push(element.name());
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Copies the record holding the byte at `offset` of the old file, if
@@ -1178,6 +1187,16 @@ mod tests {
     use super::*;
     use crate::core::error::ErrorKind;
 
+    /// A file to write to, in memory.
+    fn in_memory() -> WritableFile {
+        WritableFile::to_sink(
+            Box::new(crate::io::MemorySink::new()),
+            "out.root",
+            WriteOptions::default(),
+        )
+        .expect("out")
+    }
+
     /// An envelope as large as the limits allow is read, and one byte more
     /// is refused before anything is.
     #[test]
@@ -1235,12 +1254,7 @@ mod tests {
     #[test]
     fn kept_baskets_rhizoid_cannot_write_are_refused() {
         let (branch, basket) = kept_basket().expect("a basket kept in a tree's object");
-        let mut out = WritableFile::to_sink(
-            Box::new(crate::io::MemorySink::new()),
-            "out.root",
-            WriteOptions::default(),
-        )
-        .expect("out");
+        let mut out = in_memory();
         let mut message = |basket: &Basket| {
             write_kept(&mut out, 0, &branch, basket)
                 .map(drop)
@@ -1342,6 +1356,263 @@ mod tests {
             e.to_string(),
             "branch `x` has baskets for 3 of its 5 entries: the others are in no basket, \
              and would be lost. Read the tree with ROOT and write it again"
+        );
+    }
+
+    /// A class that derives from `TTree` is a tree, however many bases are
+    /// between them and whichever of its bases it is. One of other bases is
+    /// not, nor one that a damaged file makes a base of itself.
+    #[test]
+    fn classes_derived_from_trees_are_trees() {
+        use crate::streamer::{StreamerElement, StreamerInfo};
+        let dir = std::env::temp_dir().join(format!("rhizoid-is-tree-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("derived.root");
+        let of = |name: &str, bases: &[&str]| {
+            let base = |b: &&str| StreamerElement::new_base(b, 1, "");
+            let elements = bases.iter().map(base).collect();
+            std::sync::Arc::new(StreamerInfo::new_class(9, name, 1, elements, |_, _| None))
+        };
+        let class = |name: &str, base: &str| of(name, &[base]);
+        // `C0` derives from `TTree`, `C1` from `C0`, and so on.
+        let mut infos = vec![class("C0", "TTree"), class("Named", "TNamed")];
+        infos.push(of("Second", &["TNamed", "C1"]));
+        infos.extend([class("Round", "Trip"), class("Trip", "Round")]);
+        infos.extend((1..40).map(|i| class(&format!("C{i}"), &format!("C{}", i - 1))));
+        let mut out = WritableFile::create(&path, WriteOptions::default()).expect("create");
+        out.register_infos(&infos);
+        out.close().expect("close");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let mover = Mover::new(&file).expect("mover");
+        for tree in ["TTree", "TNtuple", "C0", "C1", "C8", "C39", "Second"] {
+            assert!(mover.is_tree(tree), "{tree}");
+        }
+        for other in ["Named", "TNamed", "Unknown", "Round"] {
+            assert!(!mover.is_tree(other), "{other}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An offset is in the record that starts at or before it if it is
+    /// before that record's end: one past the last record is in none.
+    #[test]
+    fn offsets_past_a_record_are_in_none() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let mut mover = Mover::new(&file).expect("mover");
+        let (start, nbytes) = *mover.records.last().expect("a record");
+        let end = start + u64::from(nbytes);
+        let mut out = in_memory();
+        let e = mover.record(&mut out, 0, end, None).expect_err("past it");
+        assert_eq!(e.to_string(), format!("offset {end} is in no record"));
+        let (to, key) = mover
+            .record(&mut out, 0, end - 1, None)
+            .expect("its last byte");
+        let key = key.expect("copied");
+        assert_eq!(to, key.seek_key.get() + u64::from(nbytes) - 1);
+    }
+
+    /// A page as large as the limits allow, unpacked and stored, is read;
+    /// one byte more of either is refused before anything is.
+    #[test]
+    fn pages_are_read_up_to_the_limit() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let most = 4096;
+        let limits = crate::ReadLimits::new().max_object_bytes(most);
+        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let mover = Mover::new(&file).expect("mover");
+        let page = |nbytes, len| {
+            let page = format::Page {
+                elements: 1,
+                checksum: false,
+                locator: format::Locator::new(100, nbytes),
+            };
+            mover.page(&page, len)
+        };
+        assert_eq!(page(most, most).expect("the limit").len(), 4096);
+        for (nbytes, len) in [(10, most + 1), (most + 1, 10)] {
+            let e = page(nbytes, len).expect_err("past the limit");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        }
+    }
+
+    /// An attribute set's anchor as large as the limits allow is tried, and
+    /// one byte more is refused.
+    #[test]
+    fn attribute_anchors_are_read_up_to_the_limit() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_ntuple_attributes.root"
+        );
+        let most = 1 << 20;
+        let limits = crate::ReadLimits::new().max_object_bytes(most);
+        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let mut mover = Mover::new(&file).expect("mover");
+        let mut out = in_memory();
+        // `nt`'s own anchor, which is the object of a key, and is not
+        // compressed: of another length, it cannot be decompressed.
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let mut message = |len: u64| {
+            let set = format::AttributeSet {
+                version: (1, 0),
+                anchor_len: u32::try_from(len).expect("small"),
+                locator: format::Locator::new(
+                    key.seek_key.get() + u64::from(key.key_len),
+                    u64::from(key.nbytes - u32::from(key.key_len)),
+                ),
+                name: "runs".to_owned(),
+            };
+            let e = mover.attribute_set(&mut out, 0, &set).expect_err("refused");
+            (e.kind() == ErrorKind::LimitExceeded, e.to_string())
+        };
+        assert!(!message(most).0);
+        assert_eq!(
+            message(most + 1),
+            (true, format!("an attribute anchor of {} bytes", most + 1))
+        );
+    }
+
+    /// A page of no bytes is nowhere: a list that has one is copied, and
+    /// says so still.
+    #[test]
+    fn pages_of_no_bytes_are_nowhere() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_ntuple_attributes.root"
+        );
+        let dir = std::env::temp_dir().join(format!("rhizoid-no-bytes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let to = dir.join("empty_page.root");
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let root = file.root();
+        let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
+        let object = file.read_object(key, "nt").expect("anchor");
+        let anchor = format::Anchor::decode(&object).expect("anchor");
+        let mut mover = Mover::new(&file).expect("mover");
+        mover.max_key = anchor.max_key_size;
+        let header = mover
+            .envelope(anchor.seek_header, anchor.nbytes_header, anchor.len_header)
+            .expect("header");
+        let (_, checksum) = format::envelope(&header, format::HEADER).expect("header");
+        let footer = mover
+            .envelope(anchor.seek_footer, anchor.nbytes_footer, anchor.len_footer)
+            .expect("footer");
+        let footer = format::Footer::decode(&footer, checksum).expect("footer");
+        let link = footer.groups.first().expect("a group").page_list;
+        let mut list = mover
+            .envelope(link.locator.offset, link.locator.nbytes, link.len)
+            .expect("list");
+        let clusters = format::page_list(&list, checksum).expect("list");
+        let page = &clusters[0].columns[0].pages[0];
+        page.locator.rewrite(&mut list, 0, 0).expect("rewrite");
+        format::reseal(&mut list).expect("reseal");
+        let mut bytes = std::fs::read(path).expect("read");
+        let (at, len) = (bytes.len() as u64, list.len() as u64);
+        bytes.extend_from_slice(&list);
+        std::fs::write(&to, bytes).expect("write");
+
+        let file = File::open(&to, ReadOptions::new()).expect("open");
+        let mut mover = Mover::new(&file).expect("mover");
+        mover.max_key = anchor.max_key_size;
+        let link = format::EnvLink {
+            len,
+            locator: format::Locator::new(at, len),
+        };
+        let (mut copied, _) = mover
+            .page_list(&mut in_memory(), 0, (link, checksum), None, u64::MAX)
+            .expect("copied");
+        format::reseal(&mut copied).expect("reseal");
+        let clusters = format::page_list(&copied, checksum).expect("the copy");
+        let locator = clusters[0].columns[0].pages[0].locator;
+        assert_eq!((locator.offset, locator.nbytes), (0, 0));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A branch of `entries`, with one basket on disk of three.
+    fn one_basket(entries: i64) -> DynObject {
+        DynObject::new("TBranch")
+            .with("fName", "x")
+            .with("fFileName", "")
+            .with("fEntries", entries)
+            .with("fWriteBasket", 1_i32)
+            .with("fBasketBytes", Scalars::I32(vec![10, 0]))
+            .with("fBasketEntry", Scalars::I64(vec![0, 3]))
+            .with("fBasketSeek", Scalars::I64(vec![100, 0]))
+    }
+
+    /// Only where its baskets are changes in a branch whose baskets are all
+    /// on disk, in this file: empty slots of its list are no baskets kept.
+    /// A branch that holds others is refused too if its own baskets are of
+    /// more entries than the tree has.
+    #[test]
+    fn branches_list_their_baskets_again_only_if_they_must() {
+        use crate::tree::stored::obj_array;
+        let slots = obj_array(0, vec![Value::Null, Value::Null]);
+        let branch = one_basket(3).with("fBaskets", slots);
+        assert!(matches!(
+            Plan::of(&branch, 3, 3).expect("plan"),
+            Plan::Places(seeks) if seeks == [100]
+        ));
+        let held = obj_array(0, vec![DynObject::new("TBranch").into()]);
+        for file in ["", "other.root"] {
+            let branch = one_basket(7)
+                .with("fFileName", file)
+                .with("fBranches", held.clone());
+            let e = Plan::of(&branch, 5, 5).map(drop).expect_err("more");
+            assert_eq!(e.to_string(), "branch `x` has 7 entries of the tree's 5");
+        }
+    }
+
+    /// A branch listed again has a slot for each basket and one more, and
+    /// its table ends at its entries; one of no baskets has none, and no
+    /// end, whatever entries it says it has.
+    #[test]
+    fn branches_listed_again_have_a_slot_more_than_baskets() {
+        use crate::tree::stored::obj_array;
+        let rewritten = |baskets: Vec<StoredBasket>| {
+            let mut branch = one_basket(6).with("fBaskets", obj_array(0, vec![Value::Null; 7]));
+            Listing::Listed(baskets, (0, 0))
+                .rewrite(&mut branch)
+                .expect("rewritten");
+            let starts = ints(&branch, "fBasketEntry").into_iter().take(3);
+            (
+                int(&branch, "fWriteBasket"),
+                starts.collect::<Vec<_>>(),
+                items(&branch, "fBaskets").len(),
+            )
+        };
+        let basket = |entry| StoredBasket {
+            nbytes: 10,
+            entry,
+            seek: 200,
+        };
+        assert_eq!(rewritten(Vec::new()), (0, vec![0, 0, 0], 0));
+        assert_eq!(rewritten(vec![basket(0)]), (1, vec![0, 6, 0], 2));
+        assert_eq!(rewritten(vec![basket(0), basket(3)]), (2, vec![0, 3, 6], 3));
+    }
+
+    /// The bytes of baskets written are added to what an object counts of
+    /// them, which it may not.
+    #[test]
+    fn bytes_written_are_added_where_they_are_counted() {
+        let mut branch = DynObject::new("TBranch").with("fTotBytes", 100_i64);
+        add_bytes(&mut branch, (20, 10));
+        assert_eq!(branch.get("fTotBytes"), Some(&Value::I64(120)));
+        assert_eq!(branch.get("fZipBytes"), None);
+    }
+
+    /// A basket kept in a tree's object counts, once written, for its key
+    /// and its data unpacked.
+    #[test]
+    fn kept_baskets_count_their_keys() {
+        let (branch, basket) = kept_basket().expect("a basket kept in a tree's object");
+        let (record, unpacked) =
+            write_kept(&mut in_memory(), 0, &branch, &basket).expect("written");
+        assert!(record.obj_len > 1 && basket.key_len > 2);
+        assert_eq!(
+            unpacked,
+            i64::try_from(basket.key_len).expect("small") + i64::from(record.obj_len)
         );
     }
 }

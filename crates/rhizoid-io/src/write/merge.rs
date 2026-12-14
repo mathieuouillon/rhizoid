@@ -3,7 +3,9 @@
 //! stored, as [`compact`](super::compact) copies them; what lists them is
 //! written again, for all of them.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -87,7 +89,8 @@ impl MergeOptions {
 /// `RNTuple`s of one path become one, the entries of each file after those
 /// of the files before it. Other objects are copied; one that several files
 /// have is refused, unless it is the same in all of them
-/// ([`MergeOptions::repeated`] says otherwise). Returns the length of `to`.
+/// ([`MergeOptions::repeated`] says otherwise). The title of a tree or of a
+/// branch is the first file's. Returns the length of `to`.
 ///
 /// Nothing is decompressed but the objects that list baskets and pages, so
 /// this is fast, and what is stored keeps its bytes, except the
@@ -241,7 +244,8 @@ struct Ntuple {
     schema: Vec<u8>,
     groups: Vec<format::ClusterGroup>,
     entries: u64,
-    /// How many elements each column has.
+    /// How many elements each column has in the pages of the files so far:
+    /// where those of the next file start, but of a `deferred` column.
     elements: Vec<u64>,
     /// The most bytes a key of the merged one holds: ROOT's default, as
     /// `hadd` writes it, whatever the files' are.
@@ -927,17 +931,6 @@ fn append_clusters(
                 }
             }
         }
-        // Of a column added after the first entries, those of a cluster in
-        // no page are still counted.
-        for &(column, per) in &all.deferred {
-            let elements = all.entries.checked_mul(per).ok_or_else(too_many)?;
-            if all.elements.len() <= column {
-                all.elements.resize(column + 1, 0);
-            }
-            if let Some(total) = all.elements.get_mut(column) {
-                *total = (*total).max(elements);
-            }
-        }
         format::reseal(&mut list)?;
         let written = out.append_envelope(at, &list, all.max_key)?;
         all.groups.push(format::ClusterGroup {
@@ -1568,17 +1561,31 @@ fn join(
         )));
     }
     if is_branch || kind.starts_with("TLeaf") {
-        let alike = ["fName", "fTitle", "fClassName"];
-        let equal = ["fType", "fID", "fStreamerType", "fClassVersion", "fLenType"];
-        if alike.iter().any(|m| text(a, m) != text(b, m))
-            || equal.iter().any(|m| int(a, m) != int(b, m))
-        {
-            return Err(Error::invalid_input(format!(
-                "{} is `{}` here, and `{}` in the files before",
-                named(b),
-                text(b, "fTitle"),
-                text(a, "fTitle")
-            )));
+        let differs = |member: &str, here: &dyn Display, before: &dyn Display| {
+            Error::invalid_input(format!(
+                "{} has the `{member}` `{here}` here, and `{before}` in the files before",
+                named(b)
+            ))
+        };
+        // A leaf's title says its dimensions (`x[3]`). A branch's is its
+        // user's to set (`TBranch::SetTitle`): the first is kept, as by
+        // `hadd`.
+        let alike: &[&str] = if is_branch {
+            &["fName", "fClassName"]
+        } else {
+            &["fName", "fTitle"]
+        };
+        for member in alike {
+            let (before, here) = (text(a, member), text(b, member));
+            if before != here {
+                return Err(differs(member, &here, &before));
+            }
+        }
+        for member in ["fType", "fID", "fStreamerType", "fClassVersion", "fLenType"] {
+            let (before, here) = (int(a, member), int(b, member));
+            if before != here {
+                return Err(differs(member, &here, &before));
+            }
         }
     }
     join_parts(a, b, (entries, index, deep), &kind)
@@ -1611,10 +1618,18 @@ fn join_parts(
         let (Some(x), Some(value)) = (a.get(member), b.get(member)) else {
             continue;
         };
-        let (Some(x), Some(y)) = (x.as_f64(), value.as_f64()) else {
-            continue;
+        // Integers as they are: past 2^53, some are one `f64`.
+        let order = match (value.as_i64(), x.as_i64()) {
+            (Some(here), Some(before)) => Some(here.cmp(&before)),
+            _ => (value.as_f64().zip(x.as_f64()))
+                .and_then(|(here, before)| here.partial_cmp(&before)),
         };
-        if (largest && y > x) || (!largest && y < x) {
+        let wider = if largest {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        if order == Some(wider) {
             let value = value.clone();
             a.set(member, value);
         }
@@ -2140,6 +2155,19 @@ mod tests {
             )
         );
 
+        // At the object of a key, but not all of it.
+        let cut = |sets: &[format::AttributeSet], _| {
+            let set = sets.first().expect("runs");
+            vec![format::AttributeSet {
+                locator: format::Locator::new(set.locator.offset, set.locator.nbytes - 1),
+                ..set.clone()
+            }]
+        };
+        with_sets(&from, cut, none);
+        let e = crate::compact(&from, dir.join("out.root"), crate::CompactOptions::new())
+            .expect_err("not all of a key's object");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+
         // A locator of a type of ROOT's object stores, which a file does
         // not have.
         let unknown = |footer: &mut Vec<u8>, checksum| {
@@ -2249,5 +2277,383 @@ mod tests {
         assert_eq!(int(&joined, "fWriteBasket"), 0);
         assert!(ints(&joined, "fBasketEntry").iter().all(|&e| e == 0));
         assert_eq!(items(&joined, "fBaskets").len(), 0);
+    }
+
+    /// The attribute set "runs" of the fixture, opened, and what copies it;
+    /// its first page of `_rangeStart` of no bytes if `empty`.
+    fn opened_runs(tag: &str, empty: bool) -> (Opened, Mover) {
+        let runs = with_runs();
+        let open = |path: &Path| {
+            let file = File::open(path, ReadOptions::new()).expect("open");
+            let mut mover = Mover::new(&file).expect("mover");
+            mover.max_key = MAX_KEY_SIZE;
+            let len = u64::from(runs.anchor_len);
+            let object = mover
+                .envelope(runs.locator.offset, runs.locator.nbytes, len)
+                .expect("anchor");
+            (Opened::new(&mut mover, object).expect("runs"), mover)
+        };
+        let (mut read, mover) = open(&attributes_fixture());
+        if !empty {
+            return (read, mover);
+        }
+        let link = read.footer.groups.first().expect("a group").page_list;
+        let mut list = mover
+            .envelope(link.locator.offset, link.locator.nbytes, link.len)
+            .expect("list");
+        let (column, _) = range_start(&read.header).expect("_rangeStart");
+        let clusters = format::page_list(&list, read.checksum).expect("list");
+        let page = &clusters[0].columns[column].pages[0];
+        page.locator.rewrite(&mut list, 0, 0).expect("rewrite");
+        format::reseal(&mut list).expect("reseal");
+        let mut bytes = std::fs::read(attributes_fixture()).expect("read");
+        let (at, len) = (bytes.len() as u64, list.len() as u64);
+        bytes.extend_from_slice(&list);
+        let path =
+            std::env::temp_dir().join(format!("rhizoid-runs-{tag}-{}.root", std::process::id()));
+        std::fs::write(&path, bytes).expect("write");
+        let (_, mover) = open(&path);
+        read.footer.groups[0].page_list = format::EnvLink {
+            len,
+            locator: format::Locator::new(at, len),
+        };
+        (read, mover)
+    }
+
+    /// Adds the clusters of `read` to those of none, `shift` applied.
+    fn appended(
+        (read, mut mover): (Opened, Mover),
+        shift: Option<(usize, u16, u64)>,
+    ) -> Result<u64> {
+        let mut out = WritableFile::to_sink(
+            Box::new(crate::io::MemorySink::new()),
+            "out.root",
+            WriteOptions::default(),
+        )?;
+        let mut all = read.start(&mut out, &mut mover, 0)?;
+        append_clusters(&mut out, &mut mover, 0, &mut all, &read, shift)?;
+        Ok(all.entries)
+    }
+
+    /// An attribute set whose fields are not those of the same set before
+    /// is not copied after it. Which sets are of other fields is known
+    /// before anything is merged: here none is said to be, as when a file
+    /// changes after that.
+    #[test]
+    fn attribute_sets_that_changed_are_refused() {
+        let open = |name: &str| {
+            let path = attributes_fixture().with_file_name(name);
+            File::open(path, ReadOptions::new()).expect("open")
+        };
+        let first = open("root_ntuple_attributes.root");
+        let sink = |options| {
+            let sink = Box::new(crate::io::MemorySink::new());
+            WritableFile::to_sink(sink, "out.root", options)
+        };
+        let none = (MergeOptions::new(), HashSet::new());
+        let mut merge = Merge::new(&first, none, sink).expect("merge");
+        merge.add(&first).expect("the first");
+        merge.add(&first).expect("of the same fields");
+        let e = merge
+            .add(&open("root_ntuple_attributes_other.root"))
+            .expect_err("of others");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            "an attribute set whose fields or columns changed while it was merged \
+             (in key `nt/runs`)"
+        );
+    }
+
+    /// Entry numbers made no larger are copied as they are stored, without
+    /// a look at them: only those made larger are written again, which a
+    /// column of another type cannot be.
+    #[test]
+    fn entry_numbers_made_no_larger_are_copied() {
+        let runs = || opened_runs("same", false);
+        let (column, kind) = range_start(&runs().0.header).expect("_rangeStart");
+        assert_eq!(appended(runs(), Some((column, 0, 0))).expect("copied"), 2);
+        let e = appended(runs(), Some((column, 0, 1))).expect_err("another type");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            appended(runs(), Some((column, kind, 1))).expect("larger"),
+            2
+        );
+    }
+
+    /// A page of no bytes is nowhere, and has no entry numbers to write
+    /// again.
+    #[test]
+    fn pages_of_no_bytes_are_not_written_again() {
+        let runs = opened_runs("empty", true);
+        let (column, kind) = range_start(&runs.0.header).expect("_rangeStart");
+        assert_eq!(appended(runs, Some((column, kind, 5))).expect("skipped"), 2);
+        let name = format!("rhizoid-runs-empty-{}.root", std::process::id());
+        std::fs::remove_file(std::env::temp_dir().join(name)).ok();
+    }
+
+    /// What an attribute set's fields are is told from its `_userData` at
+    /// the top, not from a field of that name in it.
+    #[test]
+    fn user_fields_may_be_named_as_the_one_that_holds_them() {
+        let fields = [
+            ("_userData".to_owned(), FieldType::of::<i32>()),
+            ("run".to_owned(), FieldType::of::<i32>()),
+        ];
+        let header = crate::ntuple::write::set_header("s", &fields).expect("header");
+        let header = format::Header::decode(&header).expect("header");
+        let said = user_fields(&header.schema, &format::Schema::default()).expect("fields");
+        let names: Vec<&str> = said
+            .iter()
+            .map(|s| s.split(' ').next().unwrap_or_default())
+            .collect();
+        assert_eq!(names, ["`_userData`", "`run`"]);
+    }
+
+    /// An empty collection of variants is the default value of one, though
+    /// a variant has none that rhizoid knows.
+    #[test]
+    fn empty_collections_of_variants_are_default_values() {
+        let variant = FieldType::Variant(vec![FieldType::of::<i32>(), FieldType::of::<f64>()]);
+        let many = FieldType::Vec(Box::new(variant));
+        let column = default_column("v", &many, 2).expect("empty");
+        let empty = |items: &Column| {
+            matches!(items, Column::Union { tags, alternatives }
+                if tags.is_empty() && alternatives.len() == 2)
+        };
+        assert!(
+            matches!(&column, Column::List { offsets, items }
+                if *offsets == [0, 0, 0] && empty(items)),
+            "{column:?}"
+        );
+    }
+
+    /// A sink that keeps nothing: what would be written past 2 GiB.
+    struct Nowhere;
+
+    impl crate::io::WriteAt for Nowhere {
+        fn write_all_at(&mut self, _: rhizoid_source::FileOffset, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The processes (`TProcessID`s) written past 2 GiB have long keys.
+    #[test]
+    fn processes_past_2_gib_have_long_keys() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_branch_ref.root");
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let mover = Mover::new(&file).expect("mover");
+        for (end, version) in [
+            (1_u64 << 20, KEY_VERSION),
+            (3 << 30, KEY_VERSION + LARGE_KEY),
+        ] {
+            let mut merge = Merge::new(&file, (MergeOptions::new(), HashSet::new()), |options| {
+                WritableFile::to_sink(Box::new(Nowhere), "out.root", options)
+            })
+            .expect("merge");
+            merge.out.end = rhizoid_source::FileOffset::new(end);
+            assert_eq!(merge.processes(&mover).expect("written"), 0);
+            let keys = &merge.out.dirs[0].keys;
+            assert_eq!(keys.len(), 1, "{keys:?}");
+            let key = &keys[0];
+            assert_eq!((key.name.as_str(), key.version), ("ProcessID0", version));
+            assert_eq!(key.seek_key.get(), end);
+            let len = KeyHeader::encoded_len(&key.class_name, &key.name, &key.title, end > 1 << 30);
+            assert_eq!(usize::from(key.key_len), len);
+        }
+    }
+
+    /// The branch `own` of 2 entries, as [`short_branch`] takes it.
+    fn short_of(holds: Value, written: i32, kept: Value) -> Option<(String, i64)> {
+        use crate::tree::stored::obj_array;
+        let branch = DynObject::new("TBranch")
+            .with("fName", "b")
+            .with("fEntries", 2_i64)
+            .with("fWriteBasket", written)
+            .with("fBasketSeek", Scalars::I64(Vec::new()))
+            .with("fBaskets", obj_array(0, vec![kept]))
+            .with("fBranches", obj_array(0, vec![holds]));
+        short_branch(&branch, 5, Deep::read(true)).expect("walked")
+    }
+
+    /// A branch with fewer entries than its tree is short, unless it only
+    /// holds others: it has no basket, on disk or in the tree's object.
+    #[test]
+    fn branches_that_only_hold_others_are_not_short() {
+        let inner = || Value::from(DynObject::new("TBranch"));
+        let basket = || Value::from(DynObject::new("TBasket"));
+        let short = Some(("b".to_owned(), 2));
+        assert_eq!(short_of(Value::Null, 0, Value::Null), short);
+        assert_eq!(short_of(inner(), 0, Value::Null), None);
+        assert_eq!(short_of(inner(), 1, Value::Null), short);
+        assert_eq!(short_of(inner(), 2, Value::Null), short);
+        assert_eq!(short_of(inner(), 0, basket()), short);
+    }
+
+    /// A tree of no entries adds none: it follows one with a short branch,
+    /// which a tree of one entry does not.
+    #[test]
+    fn trees_of_no_entries_follow_short_branches() {
+        use crate::tree::stored::obj_array;
+        let tree = |entries: i64, own: i64| {
+            let branch = DynObject::new("TBranch")
+                .with("fName", "b")
+                .with("fEntries", own)
+                .with("fWriteBasket", 0_i32)
+                .with("fBasketSeek", Scalars::I64(Vec::new()));
+            DynObject::new("TTree")
+                .with("fName", "t")
+                .with("fEntries", entries)
+                .with("fBranches", obj_array(0, vec![branch.into()]))
+        };
+        let mut all = tree(5, 2);
+        join_trees(&mut all, &tree(0, 0), Deep::read(true)).expect("nothing added");
+        assert_eq!(int(&all, "fEntries"), 5);
+        let e = join_trees(&mut all, &tree(1, 1), Deep::read(true)).expect_err("short");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
+    /// Joins `b` to `a`.
+    fn joined(a: &DynObject, b: &DynObject) -> Result<DynObject> {
+        let mut a = a.clone();
+        join(&mut a, b, (0, &b.index(), Deep::read(true)))?;
+        Ok(a)
+    }
+
+    /// Branches and leaves that differ in a number that says their type
+    /// alone are not joined, nor leaves that differ in their title alone
+    /// (their dimensions). A branch's title is its user's: the first is
+    /// kept, as ROOT's `hadd` keeps it.
+    #[test]
+    fn branches_and_leaves_of_other_types_are_refused() {
+        for class in ["TBranchElement", "TLeafI"] {
+            let one = |title: &str, id: i32| {
+                DynObject::new(class)
+                    .with("fName", "x")
+                    .with("fTitle", title)
+                    .with("fID", id)
+            };
+            joined(&one("x/I", 1), &one("x/I", 1)).expect("alike");
+            let e = joined(&one("x/I", 1), &one("x/I", 2)).expect_err("unlike");
+            assert_eq!(e.kind(), ErrorKind::InvalidInput);
+            assert_eq!(
+                e.to_string(),
+                format!("`x` ({class}) has the `fID` `2` here, and `1` in the files before")
+            );
+        }
+        let titled = |class: &str, title: &str| {
+            DynObject::new(class)
+                .with("fName", "x")
+                .with("fTitle", title)
+        };
+        let e = joined(&titled("TLeafI", "x[2]"), &titled("TLeafI", "x[3]")).expect_err("unlike");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            e.to_string(),
+            "`x` (TLeafI) has the `fTitle` `x[3]` here, and `x[2]` in the files before"
+        );
+        for class in ["TBranch", "TBranchElement"] {
+            let all = joined(&titled(class, "energy"), &titled(class, "energy in MeV"));
+            assert_eq!(text(&all.expect("joined"), "fTitle"), "energy");
+        }
+        // What is neither may say what it will.
+        let list = |title: &str| DynObject::new("TObjArray").with("fTitle", title);
+        joined(&list("a"), &list("b")).expect("not a branch");
+    }
+
+    /// The largest and the smallest value of a leaf, the longest string of
+    /// a leaf of strings and the longest collection of a branch are those
+    /// of both files; the length of another leaf is its own.
+    #[test]
+    fn leaves_keep_the_largest_and_the_smallest() {
+        let one = |class: &str, (max, min, len): (i32, i32, i32)| {
+            DynObject::new(class)
+                .with("fMaximum", max)
+                .with("fMinimum", min)
+                .with("fLen", len)
+        };
+        let of = |class: &str, a, b| {
+            let all = joined(&one(class, a), &one(class, b)).expect("joined");
+            ["fMaximum", "fMinimum", "fLen"].map(|m| int(&all, m))
+        };
+        let (wide, narrow) = ((9, -9, 7), (5, -5, 3));
+        assert_eq!(of("TLeafC", narrow, wide), [9, -9, 7]);
+        assert_eq!(of("TLeafC", wide, narrow), [9, -9, 7]);
+        assert_eq!(of("TLeafI", narrow, wide), [9, -9, 3]);
+        assert_eq!(of("TLeafI", wide, narrow), [9, -9, 7]);
+        assert_eq!(of("TBranchElement", narrow, wide), [9, -5, 3]);
+        assert_eq!(of("TBranch", narrow, wide), [5, -5, 3]);
+        // Integers past 2^53 that are one `f64` are told apart, and floats
+        // are compared as they are.
+        let values = |class: &str, max: Value, min: Value| {
+            DynObject::new(class)
+                .with("fMaximum", max)
+                .with("fMinimum", min)
+        };
+        let big = 1_i64 << 53;
+        let widest = values("TLeafL", Value::I64(big + 1), Value::I64(-big - 1));
+        let narrowest = values("TLeafL", Value::I64(big), Value::I64(-big));
+        let floats = [
+            values("TLeafF", Value::F32(0.5), Value::F32(0.25)),
+            values("TLeafF", Value::F32(0.75), Value::F32(0.125)),
+        ];
+        for (narrow, wide) in [(&narrowest, &widest), (&floats[0], &floats[1])] {
+            for (a, b) in [(narrow, wide), (wide, narrow)] {
+                let all = joined(a, b).expect("joined");
+                for member in ["fMaximum", "fMinimum"] {
+                    assert_eq!(all.get(member), wide.get(member), "{member}");
+                }
+            }
+        }
+        // One that has no such member is given none.
+        let all = joined(&DynObject::new("TLeafI"), &one("TLeafI", wide)).expect("joined");
+        assert_eq!(all.get("fMaximum"), None);
+    }
+
+    /// The clusters of a tree after its ranges, of no size of their own,
+    /// are one more range; ranges that end at its entries have none after.
+    #[test]
+    fn clusters_after_the_ranges_are_one_more() {
+        let tree = |ends: Vec<i64>, sizes: Vec<i64>| {
+            DynObject::new("TTree")
+                .with("fEntries", 10_i64)
+                .with("fAutoFlush", 0_i64)
+                .with("fNClusterRange", i32::try_from(ends.len()).expect("small"))
+                .with("fClusterRangeEnd", Scalars::I64(ends))
+                .with("fClusterSize", Scalars::I64(sizes))
+        };
+        let ranges = |b: &DynObject| {
+            let mut all = tree(vec![9], vec![5]);
+            join_clusters(&mut all, b, 10).expect("joined");
+            (
+                int(&all, "fNClusterRange"),
+                ints(&all, "fClusterRangeEnd"),
+                ints(&all, "fClusterSize"),
+            )
+        };
+        let same = ranges(&tree(vec![9], vec![2]));
+        assert_eq!(same, (2, vec![9, 19], vec![5, 2]));
+        let after = ranges(&tree(Vec::new(), Vec::new()));
+        assert_eq!(after, (2, vec![9, 19], vec![5, 10]));
+    }
+
+    /// A tree's index, emptied, is of the types it was.
+    #[test]
+    fn emptied_arrays_keep_their_type() {
+        let tree = |values: Scalars| {
+            let array = DynObject::new("TArray").with("fArray", values);
+            DynObject::new("TTree").with("fIndexValues", array)
+        };
+        for (values, empty) in [
+            (Scalars::F64(vec![1.0]), Scalars::F64(Vec::new())),
+            (Scalars::I32(vec![1]), Scalars::I32(Vec::new())),
+        ] {
+            let array = empty_like(&tree(values), "fIndexValues");
+            let array = array.as_object().expect("an array");
+            assert_eq!(array.get("fArray"), Some(&Value::Array(empty)));
+        }
     }
 }
