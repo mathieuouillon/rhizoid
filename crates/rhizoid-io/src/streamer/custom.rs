@@ -302,7 +302,9 @@ impl ObjectHeader {
 }
 
 /// What a decoder asks of the decoder it runs in.
-pub(crate) trait Nested {
+///
+/// `Send`, as a decoder may go on on a thread of its own.
+pub(crate) trait Nested: Send {
     fn object(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject>;
     fn whole(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value>;
     fn pointer(&mut self, r: &mut RBuffer<'_>) -> Result<Value>;
@@ -1131,12 +1133,36 @@ mod tests {
         let doubles = waveform(1, &1.5_f64.to_be_bytes(), 1);
         let wf = builtin_read(&set, &doubles, "MGTWaveform");
         assert_eq!(samples(&wf), Some(vec![1.5]));
+        // -2e9, then 2e9: a difference of 33 bits, written modulo 2^32.
+        let far = [0xff, 0xcf, 0xac, 0xf3, 0x0e, 0xff, 0xdf, 0xa6, 0x99, 0x02];
+        let wf = builtin_read(&set, &waveform(3, &far, 2), "MGTWaveform");
+        assert_eq!(samples(&wf), Some(vec![-2e9, 2e9]));
         // An unknown encoding, more samples than bytes, a varint past 32
         // bits: errors, not values.
-        for bad in [
-            waveform(9, &[0], 1),
-            waveform(2, &[0, 1], 2),
-            waveform(3, &[0xff, 0xff, 0xff, 0xff, 0x7f], 1),
+        for (bad, kind, said) in [
+            (
+                waveform(9, &[0], 1),
+                ErrorKind::Unsupported,
+                "an MGTWaveform's samples are encoded by scheme 9, which rhizoid does not know \
+                 (0 to 4 are)",
+            ),
+            // 6 bytes are left: the samples', and `fID`'s.
+            (
+                waveform(2, &[0, 1], 4),
+                ErrorKind::Malformed,
+                "an MGTWaveform says 4 samples of at least 2 bytes each, but 6 bytes are left",
+            ),
+            (
+                waveform(1, &[0; 8], u64::MAX),
+                ErrorKind::Malformed,
+                "an MGTWaveform says 18446744073709551615 samples of at least 8 bytes each, but \
+                 12 bytes are left",
+            ),
+            (
+                waveform(3, &[0xff, 0xff, 0xff, 0xff, 0x7f], 1),
+                ErrorKind::Malformed,
+                "an MGTWaveform's sample is a variable-length integer past 32 bits",
+            ),
         ] {
             let (v, _, _) = read(
                 &Decoders::new(),
@@ -1145,7 +1171,9 @@ mod tests {
                 &bad,
                 "MGTWaveform",
             );
-            assert!(v.is_err(), "{v:?}");
+            let e = v.expect_err(said);
+            assert_eq!(e.kind(), kind, "{e}");
+            assert!(e.to_string().contains(said), "{e}");
         }
         // TClonesArray: TObject, name, class, count, lower bound, items
         // each behind a byte; then MGTClonesArray's own byte.
@@ -1209,12 +1237,31 @@ mod tests {
         );
         assert_eq!(e.get("fUseAuxWaveformArray"), Some(&Value::Bool(true)));
         assert_eq!(e.get("fEventNumber").and_then(Value::as_i64), Some(42));
-        // A count of items past the vector's byte count: an error.
-        let mut bad = event.clone();
-        let at = bad.len() - 4 - 4 - 1 - 3 - 4;
-        bad[at..at + 4].copy_from_slice(&2_i32.to_be_bytes());
-        let (v, _, _) = read(&Decoders::new(), &set, OnMismatch::Fail, &bad, "MGTEvent");
-        assert!(v.is_err(), "{v:?}");
+        // A count of items that is not that of the vector's byte count, is
+        // negative, or is of more than the 12 bytes left: errors.
+        let at = event.len() - 4 - 4 - 1 - 3 - 4;
+        let ends = format!(
+            "an MGTEvent's fActiveID ends at {}, not where its byte count (24) says",
+            at + 4 + 2
+        );
+        for (n, said) in [
+            (2_i32, ends.as_str()),
+            (
+                -1,
+                "an MGTEvent's fActiveID says -1 items, but 12 bytes are left",
+            ),
+            (
+                13,
+                "an MGTEvent's fActiveID says 13 items, but 12 bytes are left",
+            ),
+        ] {
+            let mut bad = event.clone();
+            bad[at..at + 4].copy_from_slice(&n.to_be_bytes());
+            let (v, _, _) = read(&Decoders::new(), &set, OnMismatch::Fail, &bad, "MGTEvent");
+            let e = v.expect_err(said);
+            assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
+            assert!(e.to_string().contains(said), "{e}");
+        }
         // Another version: refused, though the class were described.
         for class in [
             "MGTEvent",
@@ -1246,6 +1293,109 @@ mod tests {
             Some(1_440_608_785)
         );
         assert_eq!(d.get("fID").and_then(Value::as_i64), Some(2));
+    }
+
+    /// Objects that decoders read, each behind a pointer of the one around
+    /// it, take no more of the caller's stack than others: past it, an
+    /// error, or threads where asked for. A thread of 512 KiB holds the
+    /// first, as `safety.md` says.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn decoders_nest_within_the_callers_stack() {
+        use crate::streamer::Deep;
+
+        const LEVELS: usize = 250;
+        let tobject = [0, 1, 0, 0, 0, 0, 3, 0, 0, 0];
+        let behind = |class: &str, object: &[u8]| {
+            counted(&be(&[&[0xff; 4], class.as_bytes(), &[0], object]))
+        };
+        let data_object = framed(2, &framed(1, &be(&[&tobject, &[0, 0]])));
+        let event = |waveforms: &[u8]| {
+            framed(
+                9,
+                &be(&[&data_object, &[0; 20], waveforms, &[0; 4 + 4 + 1 + 4 + 4]]),
+            )
+        };
+        let list = |item: &[u8]| be(&[&[0, 1], &tobject, &1_i32.to_be_bytes(), item]);
+        let chain = |class: &str, around: &dyn Fn(&[u8]) -> Vec<u8>| {
+            let mut bytes = around(&[0; 4]);
+            for _ in 1..LEVELS {
+                bytes = around(&behind(class, &bytes));
+            }
+            bytes
+        };
+        for (class, bytes) in [
+            ("MGTEvent", chain("MGTEvent", &event)),
+            ("RooLinkedList", chain("RooLinkedList", &list)),
+        ] {
+            let read = move |threads| {
+                let bytes = bytes.clone();
+                std::thread::Builder::new()
+                    .stack_size(512 << 10)
+                    .spawn(move || {
+                        let set = mgdo_set();
+                        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail)
+                            .deep(Deep::read(threads));
+                        let mut r = RBuffer::new(&bytes, 0);
+                        d.whole(&mut r, class).map(|_| r.remaining())
+                    })
+                    .expect("spawn")
+                    .join()
+                    .expect("no panic")
+            };
+            assert_eq!(read(true).expect(class), 0);
+            // A release build's frames are smaller, and may all fit.
+            match read(false) {
+                Ok(left) => assert!(!cfg!(debug_assertions) && left == 0, "{class}"),
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+                    assert!(e.to_string().contains("deep_threads(true)"), "{e}");
+                }
+            }
+        }
+    }
+
+    /// Of the objects read behind pointers, by a decoder and before it, only
+    /// those it leaves out of its value are forgotten: a pointer to one is
+    /// null, in its value and after it; pointers to the others are kept.
+    #[test]
+    fn only_objects_a_decoder_leaves_out_are_forgotten() {
+        // Reads two objects, and a pointer to each; leaves out the second.
+        let s = Decoders::new()
+            .register("Pair", |r| {
+                let first = r.read_pointer()?;
+                r.read_pointer()?;
+                let to = Value::List(vec![r.read_pointer()?, r.read_pointer()?]);
+                Ok(DynObject::new("Pair")
+                    .with("first", first)
+                    .with("to", to)
+                    .into())
+            })
+            .register("Point", point);
+        let object = counted(&be(&[&[0xff; 4], b"Point\0", &point_bytes(1, 1.0, 2.0)]));
+        // An object's tag is the place of its byte count, plus 2.
+        let tag = |i: usize| u32::try_from(i * object.len() + 2).expect("small");
+        let (first, second) = (tag(1).to_be_bytes(), tag(2).to_be_bytes());
+        let before = tag(0).to_be_bytes();
+        let bytes = be(&[
+            &object, &object, &object, &first, &second, &before, &first, &second,
+        ]);
+        let set = none();
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let mut r = RBuffer::new(&bytes, 0);
+        d.object_any(&mut r).expect("an object before");
+        let pair = d.object(&mut r, "Pair").expect("a pair");
+        let id = |v: &Value| match v {
+            Value::Ref(to) => Some(to.id()),
+            _ => None,
+        };
+        let to = pair.get("to").and_then(Value::as_list).expect("to");
+        assert_eq!([id(&to[0]), id(&to[1])], [Some(2), None]);
+        assert_eq!(to[1], Value::Null);
+        let mut after = || id(&d.object_any(&mut r).expect("a pointer"));
+        assert_eq!([after(), after(), after()], [Some(1), Some(2), None]);
+        // The pointer in the pair, and the one after it.
+        assert_eq!(d.into_diagnostics().len(), 2);
     }
 
     // ---- STAR's trees and ROOT 5's tables ----------------------------------

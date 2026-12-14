@@ -12,6 +12,16 @@ All notable changes, per release.
   tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
   where the branch was refused. Other versions of these are refused.
 
+### Fixed
+
+- Objects that decoders read, each behind a pointer of the one around it
+  (RooFit's `RooLinkedList`, or a class of your own `Decoders`), count
+  against the 256 KiB of the caller's stack a read may take, as others do:
+  past it, `LimitExceeded`, or threads with `deep_threads`. Nested 250
+  deep, they overflowed a thread of 512 KiB.
+- Reading many objects whose decoders read pointers no longer takes time
+  that grows as the square of their number.
+
 ## 2.0.0 — 2026-12-11
 
 One way per task: every open, create and update takes its options as an

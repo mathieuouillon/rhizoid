@@ -1140,9 +1140,9 @@ fn waveform_samples(r: &mut ObjectReader<'_>, n: u64, scheme: i32) -> Result<Vec
         WF_DIFF_VAR_INT => {
             let mut x = 0_i32;
             for _ in 0..n {
-                x = x.checked_add(zigzag_var_int(r)?).ok_or_else(|| {
-                    Error::malformed("an MGTWaveform's samples run past a 32-bit integer")
-                })?;
+                // Modulo 2^32, as LEGEND's reader sums them: the difference
+                // of two 32-bit samples may take 33 bits.
+                x = x.wrapping_add(zigzag_var_int(r)?);
                 data.push(f64::from(x));
             }
         }
