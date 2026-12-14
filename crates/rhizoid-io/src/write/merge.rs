@@ -878,10 +878,15 @@ fn append_clusters(
         let skip = shift.map(|(column, ..)| column);
         let (mut list, clusters) =
             mover.page_list(out, at, (group.page_list, read.checksum), skip, all.max_key)?;
+        if clusters.len() != usize::try_from(group.num_clusters).unwrap_or(usize::MAX) {
+            return Err(Error::malformed(
+                "an RNTuple cluster group lists a different number of clusters",
+            ));
+        }
         // A group of no cluster, as rhizoid 2.0.0 and the `hadd` of ROOT
         // before 6.42 wrote for no entry, holds nothing, and format 1.1.0.1
         // forbids it.
-        if clusters.is_empty() && group.num_clusters == 0 {
+        if clusters.is_empty() {
             continue;
         }
         // The header it belongs to, then each cluster's first entry and

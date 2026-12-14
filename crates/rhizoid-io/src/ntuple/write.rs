@@ -2170,6 +2170,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Writes an `RNTuple` `t` of no entry, whose footer has one group that
+    /// says it has `num_clusters`: its page list has none.
+    fn write_with_group(path: &std::path::Path, num_clusters: u32) {
+        let mut file = WritableFile::create(path, crate::WriteOptions::new()).expect("create");
+        let fields = [("x".to_owned(), FieldType::Scalar(Scalar::I32))];
+        let state = NTupleState::new(&mut file, "t", RNTupleOptions::new(), &fields, 0);
+        let state = state.expect("state");
+        let group = ClusterGroup {
+            num_clusters,
+            ..state.page_list(&mut file).expect("page list")
+        };
+        let max_key = state.options.max_key_size;
+        let links = footer(state.header_checksum, &[group], &[], &[]).expect("footer");
+        let links = file.append_envelope(0, &links, max_key).expect("footer");
+        file.put_anchor(0, "t", &anchor(state.header, links, max_key))
+            .expect("anchor");
+        file.close_name(0, "t");
+        file.close().expect("close");
+    }
+
     /// No cluster group of no cluster is written (format 1.1.0.1 forbids
     /// them): an `RNTuple` of no entry has none, as ROOT 6.42 writes it
     /// (`tests/cross/root_ntuple_empty.C`), and reads as one of no entry;
@@ -2220,19 +2240,18 @@ mod tests {
         assert_eq!(groups(&none), [0_u32; 0]);
         // As rhizoid 2.0.0 wrote one of no entry: with a group of no cluster.
         let old = dir.join("old.root");
-        let mut file = WritableFile::create(&old, crate::WriteOptions::new()).expect("create");
-        let fields = [("x".to_owned(), FieldType::Scalar(Scalar::I32))];
-        let state = NTupleState::new(&mut file, "t", RNTupleOptions::new(), &fields, 0);
-        let state = state.expect("state");
-        let group = state.page_list(&mut file).expect("page list");
-        let max_key = state.options.max_key_size;
-        let links = footer(state.header_checksum, &[group], &[], &[]).expect("footer");
-        let links = file.append_envelope(0, &links, max_key).expect("footer");
-        file.put_anchor(0, "t", &anchor(state.header, links, max_key))
-            .expect("anchor");
-        file.close_name(0, "t");
-        file.close().expect("close");
+        write_with_group(&old, 0);
         assert_eq!(groups(&old), [0]);
+        // One that says it has clusters its page list does not is damaged.
+        let damaged = dir.join("damaged.root");
+        write_with_group(&damaged, 3);
+        let e = crate::merge(
+            [&some, &damaged],
+            dir.join("no.root"),
+            crate::MergeOptions::new(),
+        )
+        .expect_err("damaged");
+        assert_eq!(e.kind(), crate::ErrorKind::Malformed, "{e}");
         let around = dir.join("around.root");
         crate::merge(
             [&old, &some, &old, &some, &old],

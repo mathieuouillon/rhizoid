@@ -2095,6 +2095,40 @@ mod tests {
         .expect("key")
     }
 
+    /// The anchors of ROOT on Linux and on macOS are one; another version
+    /// of it, another layout, and another class of the same members are not.
+    #[test]
+    fn anchors_are_the_same_by_their_bytes() {
+        let of = |set: &StreamerSet| {
+            let anchor = set.iter().find(|i| i.class_name() == "ROOT::RNTuple");
+            StreamerInfo::clone(anchor.expect("the anchor's"))
+        };
+        let linux = of(streamer::builtin());
+        // Written by ROOT on macOS.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_empty.root");
+        let file = crate::File::open(path, crate::ReadOptions::new()).expect("open");
+        let infos = file.streamer_infos().expect("descriptions");
+        let macos = of(&StreamerSet::new(infos));
+        assert_ne!(linux.checksum(), macos.checksum());
+        assert!(is_same_anchor(&linux, &macos));
+        let like = |class: &str, version, members: usize| {
+            let members = linux.elements()[..members].to_vec();
+            StreamerInfo::new_class(9, class, version, members, |_, _| None)
+        };
+        let (version, all) = (linux.class_version(), linux.elements().len());
+        assert!(is_same_anchor(&linux, &like("ROOT::RNTuple", version, all)));
+        for other in [
+            like("ROOT::RNTuple", version + 1, all),
+            like("ROOT::RNTuple", version, all - 1),
+            like("Hit", version, all),
+        ] {
+            assert!(!is_same_anchor(&linux, &other), "{other:?}");
+            assert!(!is_same_anchor(&other, &linux), "{other:?}");
+        }
+        let hit = like("Hit", version, all);
+        assert!(!is_same_anchor(&hit, &hit));
+    }
+
     fn listed(keys: &[(&str, i16)]) -> Vec<String> {
         let at = FileOffset::new(100);
         let record = DirectoryRecord::new(Datime::REPRODUCIBLE, 0, at, at, Uuid::NIL);

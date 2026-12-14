@@ -33,6 +33,8 @@ All notable changes, per release.
 - `merge`, and an update that adds entries to an `RNTuple`, leave out the
   cluster groups of no cluster that rhizoid 2.0.0 and the `hadd` of ROOT
   before 6.42 wrote for no entry, which format 1.1.0.1 forbids.
+- `merge` refuses an `RNTuple` whose cluster group lists another number of
+  clusters than it says, as reading it does: it was copied as it is.
 - `merge` and `copy_from` take `RNTuple`s of ROOT on macOS and on Linux, or of
   rhizoid, together. ROOT describes the anchor's 64-bit members as `unsigned
   long long` on the one and `unsigned long` on the other, which was refused
