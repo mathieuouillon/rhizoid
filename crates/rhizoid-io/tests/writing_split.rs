@@ -273,6 +273,9 @@ fn tuples_are_split_or_refused() {
     ] {
         let e = e.expect_err("a tuple in an object");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        let message = e.to_string();
+        assert!(message.contains("is not written"), "{message}");
+        assert!(message.contains("backwards on Linux"), "{message}");
     }
     // Split, in a pair, a map, or an object that is.
     file.tree::<(Split,)>("t", options())

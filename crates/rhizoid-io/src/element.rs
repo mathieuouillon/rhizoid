@@ -920,17 +920,41 @@ where
     }
 }
 
-/// The members of a pair or a tuple read as a value: an object's, whatever
-/// they are named, or a list's.
-fn members(value: &Value) -> Result<Vec<Value>> {
-    match value.as_object() {
-        Some(object) => Ok(object
-            .own_members()
-            .iter()
-            .map(|(_, member)| member.clone())
-            .collect()),
-        None => items(value),
+/// The members of a pair or a tuple read as a value, in order: an
+/// object's, whatever they are named, or a list's. Those named `_0`, `_1`,
+/// … go by their names: ROOT on Linux lists those of a `std::tuple` last
+/// first, as libstdc++ lays it out.
+fn tuple_members(value: &Value) -> Result<Vec<Value>> {
+    let Some(object) = value.as_object() else {
+        return items(value);
+    };
+    let mut own: Vec<(Option<usize>, &Value)> = object
+        .own_members()
+        .iter()
+        .map(|(name, member)| (tuple_index(name), member))
+        .collect();
+    if own.iter().all(|(i, _)| i.is_some()) {
+        own.sort_by_key(|(i, _)| *i);
     }
+    Ok(own.into_iter().map(|(_, member)| member.clone()).collect())
+}
+
+/// The fields of a tuple's records, in order: by their names `_0`, `_1`, …
+/// where each has one ([`tuple_members`]).
+fn in_tuple_order(mut fields: Vec<(String, Column)>) -> Vec<(String, Column)> {
+    if fields.iter().all(|(name, _)| tuple_index(name).is_some()) {
+        fields.sort_by_key(|(name, _)| tuple_index(name));
+    }
+    fields
+}
+
+/// The position `i` a tuple's member named `_i` is at.
+fn tuple_index(name: &str) -> Option<usize> {
+    let digits = name.strip_prefix('_')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 macro_rules! set_elements {
@@ -1464,7 +1488,7 @@ macro_rules! tuple_elements {
                     Column::Struct { len, fields, .. } => (len, fields),
                     other => return Err(other_kind(&other, "tuples")),
                 };
-                let mut fields = fields.into_iter();
+                let mut fields = in_tuple_order(fields).into_iter();
                 $(
                     let (_, column) = fields.next().ok_or_else(|| {
                         Error::type_mismatch(concat!("a tuple without a member ", stringify!($i)),
@@ -1485,7 +1509,7 @@ macro_rules! tuple_elements {
                 ))
             }
             fn from_value(value: &Value) -> Result<Self> {
-                let members = members(value)?;
+                let members = tuple_members(value)?;
                 Ok(($(
                     $t::from_value(members.get($i).ok_or_else(|| mismatch("a longer tuple", value))?)?,
                 )+))

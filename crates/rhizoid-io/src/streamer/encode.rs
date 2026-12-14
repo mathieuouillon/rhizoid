@@ -843,11 +843,13 @@ impl<'s> Encoder<'s> {
 
     /// A pair of the class, as an object.
     fn tuple(&mut self, w: &mut WBuffer, class: &str, value: &Value) -> Result<()> {
-        // ROOT does not find the description of a tuple in an object where
-        // the C++ library lays it out backwards.
+        // Without a dictionary, ROOT reads a tuple in an object only as its
+        // C++ library lays it out: no description is read by every ROOT
+        // (`website/docs/reference/compatibility.md`).
         if !class.starts_with("pair<") {
             return Err(Error::unsupported(format!(
-                "writing a {class} in an object is not supported"
+                "a {class} in an object is not written: {}",
+                crate::class::TUPLES
             )));
         }
         let pair = value.as_object().ok_or_else(|| {

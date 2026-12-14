@@ -624,7 +624,11 @@ fn layout(name: &str, ty: &FieldType) -> Result<Layout> {
         ty => class::splits_tuples(ty),
     };
     if !split {
-        return unsupported("a tree has no branch for a std::tuple in a collection or an object");
+        return Err(Error::unsupported(format!(
+            "a std::tuple in a collection or an object that is not split is not written in a \
+             tree: {}",
+            class::TUPLES
+        )));
     }
     Ok(match ty {
         FieldType::Scalar(scalar) => Layout::One(*scalar),

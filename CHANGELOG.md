@@ -2,6 +2,24 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Fixed
+
+- A `std::tuple` in an object or a split branch that ROOT wrote on Linux
+  is read right: libstdc++ lays it out backwards, and its members are now
+  taken by name (`_0`, `_1`, …), not by position, where they were read
+  last first.
+
+### Changed
+
+- Writing a `std::tuple` in an object or in a collection kept whole stays
+  refused, now for a measured reason the error gives: without a
+  dictionary, ROOT 6.26 to 6.38 on Linux read only the backwards layout
+  and ROOT 6.42 on macOS only the forwards one, so no file is read right
+  by both (the compatibility page has the table). Roadmap item 8 is
+  settled as not planned.
+
 ## 2.0.0 — 2026-12-11
 
 One way per task: every open, create and update takes its options as an
