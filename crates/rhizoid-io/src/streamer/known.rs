@@ -994,10 +994,6 @@ fn mgt_event(r: &mut ObjectReader<'_>) -> Result<Value> {
     Ok(object(o))
 }
 
-/// The tag of a pointer to an object of a class not seen before in the
-/// buffer (`kNewClassTag`).
-const NEW_CLASS_TAG: u32 = 0xffff_ffff;
-
 /// An `MGTEvent`'s `fActiveID`, a `vector<bool>` behind a pointer, which
 /// its streamer writes as no class does: after the tag, an `int` count and
 /// a byte each, without the header a collection's class is read with. A
@@ -1006,17 +1002,19 @@ const NEW_CLASS_TAG: u32 = 0xffff_ffff;
 /// else in an event points to a `vector<bool>`, and a pointer that did
 /// would fail to read, not misread.
 fn active_ids(r: &mut ObjectReader<'_>) -> Result<Value> {
-    const CLASS: &[u8] = b"vector<bool>\0";
+    // The tag of a class not seen before in the buffer (`kNewClassTag`),
+    // and its name, after the byte count.
+    const TAG: &[u8] = b"\xff\xff\xff\xffvector<bool>\0";
     let mut peek = r.r.clone();
-    let tagged = peek.read_u32().is_ok_and(|count| count & 0x4000_0000 != 0)
-        && peek.read_u32().is_ok_and(|tag| tag == NEW_CLASS_TAG)
-        && peek.take(CLASS.len()).is_ok_and(|name| name == CLASS);
+    let tagged = peek
+        .take(4 + TAG.len())
+        .is_ok_and(|bytes| bytes.ends_with(TAG));
     if !tagged {
         return r.read_pointer();
     }
     let count = r.read_u32()? & !0x4000_0000;
     let start = r.r.position();
-    r.skip(4 + CLASS.len())?;
+    r.skip(TAG.len())?;
     let n = r.read_i32()?;
     let len = usize::try_from(n)
         .ok()

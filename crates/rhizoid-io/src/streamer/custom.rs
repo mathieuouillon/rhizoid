@@ -1137,6 +1137,10 @@ mod tests {
         let far = [0xff, 0xcf, 0xac, 0xf3, 0x0e, 0xff, 0xdf, 0xa6, 0x99, 0x02];
         let wf = builtin_read(&set, &waveform(3, &far, 2), "MGTWaveform");
         assert_eq!(samples(&wf), Some(vec![-2e9, 2e9]));
+        // The least sample: every bit of the variable-length integer.
+        let least = waveform(3, &[0xff, 0xff, 0xff, 0xff, 0x0f], 1);
+        let wf = builtin_read(&set, &least, "MGTWaveform");
+        assert_eq!(samples(&wf), Some(vec![f64::from(i32::MIN)]));
         // An unknown encoding, more samples than bytes, a varint past 32
         // bits: errors, not values.
         for (bad, kind, said) in [
@@ -1236,6 +1240,12 @@ mod tests {
             Some(&Value::Array(Scalars::Bool(vec![true, false, true])))
         );
         assert_eq!(e.get("fUseAuxWaveformArray"), Some(&Value::Bool(true)));
+        assert_eq!(e.get("fEventNumber").and_then(Value::as_i64), Some(42));
+        // Its pointer to the vector null: read as any pointer.
+        let before = event.len() - 4 - 4 - 1 - active.len();
+        let body = be(&[&event[6..before], &[0; 4], &event[before + active.len()..]]);
+        let e = builtin_read(&set, &framed(9, &body), "MGTEvent");
+        assert_eq!(e.get("fActiveID"), Some(&Value::Null));
         assert_eq!(e.get("fEventNumber").and_then(Value::as_i64), Some(42));
         // A count of items that is not that of the vector's byte count, is
         // negative, or is of more than the 12 bytes left: errors.
@@ -1395,6 +1405,24 @@ mod tests {
         let mut after = || id(&d.object_any(&mut r).expect("a pointer"));
         assert_eq!([after(), after(), after()], [Some(1), Some(2), None]);
         // The pointer in the pair, and the one after it.
+        assert_eq!(d.into_diagnostics().len(), 2);
+
+        // With none read before it, the first and the last left out.
+        let s = Decoders::new()
+            .register("Middle", |r| {
+                r.read_pointer()?;
+                let middle = r.read_pointer()?;
+                r.read_pointer()?;
+                Ok(DynObject::new("Middle").with("middle", middle).into())
+            })
+            .register("Point", point);
+        let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail).decoders(&s);
+        let mut r = RBuffer::new(&bytes[..3 * object.len() + 12], 0);
+        d.object(&mut r, "Middle").expect("the middle one");
+        // To the second, the third and the first.
+        let mut after = || id(&d.object_any(&mut r).expect("a pointer"));
+        assert_eq!([after(), after(), after()], [Some(2), None, None]);
+        // Those two are said; the decoder's value has no pointer to say.
         assert_eq!(d.into_diagnostics().len(), 2);
     }
 
