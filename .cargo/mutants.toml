@@ -199,6 +199,10 @@ exclude_re = [
     # (`x^(`, which the proptest makes) they loop for ever, a timeout,
     # where a test catches the wrong result.
     "formula\\.rs:\\d+:30: replace && with \\|\\| in exponentiation",
+    # A step of a scan or of a search that stays where it is: it loops for
+    # ever, a timeout.
+    "formula\\.rs:\\d+:22: replace \\+= with \\*= in exponentiation",
+    "formula\\.rs:\\d+:32: replace \\+ with \\* in old_names",
     # The ends of the scans after a `^`: the byte at the end of the text is 0,
     # not an operator nor a parenthesis, and the power is cut there.
     "formula\\.rs:\\d+:2[45]: replace < with <= in exponentiation",

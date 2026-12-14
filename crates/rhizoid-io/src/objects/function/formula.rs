@@ -984,9 +984,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
                 }
                 temp -= 1;
             }
-            if depth == 0 {
-                temp += 1;
-            }
+            temp += isize::from(depth == 0);
         }
         loop {
             temp -= 1;
@@ -1018,9 +1016,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
             }
             temp - 1
         } else {
-            if matches!(f.at(temp), b'-' | b'+') {
-                temp += 1;
-            }
+            temp += isize::from(matches!(f.at(temp), b'-' | b'+'));
             let mut depth = 0;
             while temp < f.len() && (depth > 0 || !is_operator(f.at(temp))) {
                 temp += 1;
