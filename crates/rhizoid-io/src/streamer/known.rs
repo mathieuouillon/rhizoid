@@ -1,13 +1,14 @@
 //! The built-in decoders ([`Decoders::builtin`]): classes whose
 //! hand-written streamers write what the file's descriptions do not say,
 //! or that files do not describe, each as its own source documents it, at
-//! the versions it documents.
+//! the versions it documents; or, where no source is public, as an
+//! experiment's own reader reads it (MGDO's), at the versions seen.
 
 use std::sync::Arc;
 
 use crate::core::error::{Error, Result};
 
-use super::custom::{Decoders, ObjectReader};
+use super::custom::{Decoders, ObjectHeader, ObjectReader};
 use super::value::{DynObject, Value};
 
 /// The most items room is made for at once, before they are read.
@@ -38,7 +39,13 @@ pub(super) fn decoders() -> Decoders {
         .register_versions("TTableMap", 1..=1, ttable_map)
         // Its streamer writes no version.
         .register("nEXO::SmartRef", smart_ref)
-        .register("JM::SmartRef", smart_ref);
+        .register("JM::SmartRef", smart_ref)
+        // Every version: they refuse those they do not know, which the
+        // descriptions would misread.
+        .register("MGTEvent", mgt_event)
+        .register("MGTClonesArray", mgt_clones_array)
+        .register("MGTVDigitizerData", mgtv_digitizer_data)
+        .register("MGTWaveform", mgt_waveform);
     // KM3NeT's classes are named with their namespace, and without it
     // (older files). Their streamers write no version.
     for (class, read) in [
@@ -926,4 +933,244 @@ fn smart_ref(r: &mut ObjectReader<'_>) -> Result<Value> {
     o.push_member("fPID", Value::U16(pid));
     o.push_member("m_entry", Value::I64(entry));
     Ok(object(o))
+}
+
+// ---- MGDO (GERDA, MAJORANA) ----------------------------------------------------
+//
+// MGDO, the data objects of GERDA and MAJORANA, whose source is in a private
+// repository: as LEGEND's own reader of its files reads them,
+// `LegendUpROOTIO.jl` (github.com/legend-exp/LegendUpROOTIO.jl, `src/mgdo.jl`
+// at 405230b), and as the trees of scikit-hep-testdata's
+// `uproot-issue-607.root` hold them. The files describe `MGTDataObject`
+// and GERDA's digitizer data as they are written; not `MGTClonesArray`;
+// and `MGTEvent`, `MGTVDigitizerData` and `MGTWaveform` otherwise than
+// they are written: their bases `MGVMemoryCheckable`, `MGVDigitizerData`
+// and `MGWaveform`, of version -1 in the descriptions, are written without
+// a header (`MGVMemoryCheckable`, nothing at all).
+
+/// The header of an object of an MGDO class, whose layout is known at
+/// `version` alone. Another is an error, not left to the file's
+/// description, which is not what MGDO's streamers write.
+fn mgdo_header(r: &mut ObjectReader<'_>, version: i16) -> Result<ObjectHeader> {
+    let h = r.read_header()?;
+    if h.version != version {
+        return Err(Error::unsupported(format!(
+            "{} version {}: its layout is known at version {version} only",
+            r.class(),
+            h.version
+        )));
+    }
+    Ok(h)
+}
+
+/// The encodings of a waveform's samples (`MGTWaveform::EWFEncScheme`).
+const WF_UNDEFINED: i32 = 0;
+const WF_DOUBLE: i32 = 1;
+const WF_SHORT: i32 = 2;
+const WF_DIFF_VAR_INT: i32 = 3;
+const WF_USHORT: i32 = 4;
+
+/// `MGTEvent`, version 9, as the file describes it but for its base
+/// `MGVMemoryCheckable`, of which nothing is written: a header; its
+/// `MGTDataObject`; `MGEventType::EventType fEventType` (an `int`); `double
+/// fETotal`, `fTime`; `fWaveforms` and `fDigitizerData`, each an
+/// `MGTClonesArray` behind a pointer; `vector<bool>* fActiveID`; `bool
+/// fUseAuxWaveformArray`; `fAuxWaveforms`, an `MGTClonesArray` behind a
+/// pointer; `int fEventNumber`.
+fn mgt_event(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = mgdo_header(r, 9)?;
+    let base = r.read_object("MGTDataObject")?;
+    let mut o = named(r, h.version).with_base(base);
+    o.push_member("fEventType", Value::I32(r.read_i32()?));
+    o.push_member("fETotal", Value::F64(r.read_f64()?));
+    o.push_member("fTime", Value::F64(r.read_f64()?));
+    o.push_member("fWaveforms", r.read_pointer()?);
+    o.push_member("fDigitizerData", r.read_pointer()?);
+    o.push_member("fActiveID", active_ids(r)?);
+    o.push_member("fUseAuxWaveformArray", Value::Bool(r.read_bool()?));
+    o.push_member("fAuxWaveforms", r.read_pointer()?);
+    o.push_member("fEventNumber", Value::I32(r.read_i32()?));
+    r.finish(h)?;
+    Ok(object(o))
+}
+
+/// An `MGTEvent`'s `fActiveID`, a `vector<bool>` behind a pointer, which
+/// its streamer writes as no class does: after the tag, an `int` count and
+/// a byte each, without the header a collection's class is read with. A
+/// pointer of a new tag of `vector<bool>` is read so; any other (null, a
+/// reference) is read as pointers are. The tag is not remembered: nothing
+/// else in an event points to a `vector<bool>`, and a pointer that did
+/// would fail to read, not misread.
+fn active_ids(r: &mut ObjectReader<'_>) -> Result<Value> {
+    // The tag of a class not seen before in the buffer (`kNewClassTag`),
+    // and its name, after the byte count.
+    const TAG: &[u8] = b"\xff\xff\xff\xffvector<bool>\0";
+    let mut peek = r.r.clone();
+    let tagged = peek
+        .take(4 + TAG.len())
+        .is_ok_and(|bytes| bytes.ends_with(TAG));
+    if !tagged {
+        return r.read_pointer();
+    }
+    let count = r.read_u32()? & !0x4000_0000;
+    let start = r.r.position();
+    r.skip(TAG.len())?;
+    let n = r.read_i32()?;
+    let len = usize::try_from(n)
+        .ok()
+        .filter(|&k| k <= r.remaining())
+        .ok_or_else(|| {
+            Error::malformed(format!(
+                "an MGTEvent's fActiveID says {n} items, but {} bytes are left",
+                r.remaining()
+            ))
+        })?;
+    let items = r.read_array("bool", len)?;
+    let end = usize::try_from(count)
+        .ok()
+        .and_then(|c| start.checked_add(c));
+    if end != Some(r.r.position()) {
+        return Err(Error::malformed(format!(
+            "an MGTEvent's fActiveID ends at {}, not where its byte count ({count}) says",
+            r.r.position()
+        )));
+    }
+    Ok(items)
+}
+
+/// `MGTVDigitizerData`, version 1, the base of digitizers' data, as the
+/// file describes it but for its base `MGVDigitizerData`, whose members
+/// are written without a header: a header; its `MGTDataObject`; then
+/// `MGVDigitizerData`'s `double fEnergy`, `unsigned long fTimeStamp` (8
+/// bytes), `unsigned int fID`, `unsigned long fIndex`.
+fn mgtv_digitizer_data(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = mgdo_header(r, 1)?;
+    let base = r.read_object("MGTDataObject")?;
+    let mut data = DynObject::with_version("MGVDigitizerData", 1);
+    data.push_member("fEnergy", Value::F64(r.read_f64()?));
+    data.push_member("fTimeStamp", Value::U64(r.read_u64()?));
+    data.push_member("fID", Value::U32(r.read_u32()?));
+    data.push_member("fIndex", Value::U64(r.read_u64()?));
+    r.finish(h)?;
+    Ok(object(named(r, h.version).with_base(base).with_base(data)))
+}
+
+/// `MGTClonesArray`, version 2, which the files do not describe: a header,
+/// its `TClonesArray`, then one byte, which rhizoid keeps as `tail` (`u8`):
+/// 1 in every object of the corpus. What it means is not documented.
+fn mgt_clones_array(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = mgdo_header(r, 2)?;
+    let clones = r.read_object("TClonesArray")?;
+    let tail = r.read_u8()?;
+    r.finish(h)?;
+    let mut o = named(r, h.version).with_base(clones);
+    o.push_member("tail", Value::U8(tail));
+    Ok(object(o))
+}
+
+/// `MGTWaveform`, version 5, whose streamer writes its samples encoded,
+/// and not its `TF1*`, though the file describes it with them: a header;
+/// its `MGTDataObject`; `double fSampFreq` (GHz), `fTOffset` (ns); `int
+/// fWFType`; the number of samples (`u64`); `int fWFEncScheme`; the
+/// samples; `int fID`. Samples are `double`s (encodings 0 and 1), `short`s
+/// (2), `unsigned short`s (4), or each the difference from the one
+/// before, zigzag-encoded in a variable-length integer of 7 bits a byte,
+/// low bits first (3, the one the corpus holds; the others are as LEGEND's
+/// reader has them). They are read into `fData`, `double`s, as
+/// `MGWaveform` holds them.
+fn mgt_waveform(r: &mut ObjectReader<'_>) -> Result<Value> {
+    let h = mgdo_header(r, 5)?;
+    let base = r.read_object("MGTDataObject")?;
+    let freq = r.read_f64()?;
+    let offset = r.read_f64()?;
+    let kind = r.read_i32()?;
+    let n = r.read_u64()?;
+    let scheme = r.read_i32()?;
+    let data = waveform_samples(r, n, scheme)?;
+    let id = r.read_i32()?;
+    r.finish(h)?;
+    let mut o = named(r, h.version).with_base(base);
+    o.push_member("fSampFreq", Value::F64(freq));
+    o.push_member("fTOffset", Value::F64(offset));
+    o.push_member("fWFType", Value::I32(kind));
+    o.push_member("fWFEncScheme", Value::I32(scheme));
+    o.push_member("fData", Value::from(data));
+    o.push_member("fID", Value::I32(id));
+    Ok(object(o))
+}
+
+/// The `n` samples of a waveform, encoded by `scheme`.
+fn waveform_samples(r: &mut ObjectReader<'_>, n: u64, scheme: i32) -> Result<Vec<f64>> {
+    let least = match scheme {
+        WF_UNDEFINED | WF_DOUBLE => 8,
+        WF_SHORT | WF_USHORT => 2,
+        WF_DIFF_VAR_INT => 1,
+        other => {
+            return Err(Error::unsupported(format!(
+                "an MGTWaveform's samples are encoded by scheme {other}, which rhizoid does not \
+                 know (0 to 4 are)"
+            )));
+        }
+    };
+    let n = usize::try_from(n)
+        .ok()
+        .filter(|&k| k.saturating_mul(least) <= r.remaining())
+        .ok_or_else(|| {
+            Error::malformed(format!(
+                "an MGTWaveform says {n} samples of at least {least} bytes each, but {} bytes \
+                 are left",
+                r.remaining()
+            ))
+        })?;
+    r.spend(n.saturating_mul(size_of::<f64>()))?;
+    let mut data = Vec::with_capacity(n);
+    match scheme {
+        WF_SHORT => {
+            for _ in 0..n {
+                data.push(f64::from(r.read_i16()?));
+            }
+        }
+        WF_USHORT => {
+            for _ in 0..n {
+                data.push(f64::from(r.read_u16()?));
+            }
+        }
+        WF_DIFF_VAR_INT => {
+            let mut x = 0_i32;
+            for _ in 0..n {
+                // Modulo 2^32, as LEGEND's reader sums them: the difference
+                // of two 32-bit samples may take 33 bits.
+                x = x.wrapping_add(zigzag_var_int(r)?);
+                data.push(f64::from(x));
+            }
+        }
+        _ => {
+            for _ in 0..n {
+                data.push(r.read_f64()?);
+            }
+        }
+    }
+    Ok(data)
+}
+
+/// A zigzag-encoded `i32` in a variable-length integer: 7 bits a byte, low
+/// bits first, the high bit set on every byte but the last; at most five
+/// bytes.
+fn zigzag_var_int(r: &mut ObjectReader<'_>) -> Result<i32> {
+    let mut x = 0_u32;
+    for shift in [0, 7, 14, 21, 28] {
+        let b = r.read_u8()?;
+        let bits = u32::from(b & 0x7f);
+        if shift == 28 && bits > 0x0f {
+            break;
+        }
+        x |= bits << shift;
+        if b & 0x80 == 0 {
+            let half = i32::try_from(x >> 1).unwrap_or(i32::MAX);
+            return Ok(if x & 1 == 0 { half } else { -half - 1 });
+        }
+    }
+    Err(Error::malformed(
+        "an MGTWaveform's sample is a variable-length integer past 32 bits",
+    ))
 }

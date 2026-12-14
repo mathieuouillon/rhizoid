@@ -12,6 +12,11 @@ All notable changes, per release.
   to a record of the header read as zeros and empty before they were added:
   both are now tested against files ROOT 6.42 wrote. The internals page
   lists what each format version since 1.0.0.1 adds.
+- Built-in decoders of MGDO's `MGTEvent` (version 9), `MGTWaveform` (5),
+  `MGTClonesArray` (2) and `MGTVDigitizerData` (1), after LEGEND's reader
+  (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
+  tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
+  where the branch was refused. Other versions of these are refused.
 
 ### Changed
 
@@ -58,6 +63,14 @@ All notable changes, per release.
   rhizoid, together. ROOT describes the anchor's 64-bit members as `unsigned
   long long` on the one and `unsigned long` on the other, which was refused
   as another class layout.
+- Objects that decoders read, each behind a pointer of the one around it
+  (RooFit's `RooLinkedList`, or a class of your own `Decoders`), count
+  against the 256 KiB of the caller's stack a read may take, as others do:
+  past it, `LimitExceeded`, or threads with `deep_threads`. Nested 250
+  deep, they overflowed a thread of 512 KiB.
+- Reading many objects whose decoders read pointers, or that are kept as
+  their bytes, no longer takes time that grows as the square of their
+  number.
 
 ## 2.0.0 — 2026-12-11
 
