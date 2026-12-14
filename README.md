@@ -60,19 +60,17 @@ on every push and every night, against what ROOT and uproot read and write.
 
 ## Install
 
-rhizoid is not on crates.io yet. Depend on `main`, which holds the API
-this README and the docs describe:
+rhizoid is not on crates.io yet. Depend on the tag of a release:
 
 ```toml
 [dependencies]
-rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", branch = "main" }
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v2.0.0" }
 ```
 
-To stay on a fixed version, pin a commit with `rev = "…"` instead. The
-command line:
+The command line:
 
 ```text
-cargo install --git https://github.com/mathieuouillon/rhizoid --branch main rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v2.0.0 rhizoid-cli
 ```
 
 Features of `rhizoid-io`, all Rust, no C. TLS (`https://`, `roots://`,

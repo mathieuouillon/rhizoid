@@ -2,7 +2,7 @@
 name = "rhizoid-object-store"
 description = "Read ROOT files from object stores (S3, GCS, Azure, HTTP, local) with rhizoid."
 # Its own version: a breaking release with each object_store major.
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

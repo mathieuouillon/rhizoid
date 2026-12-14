@@ -58,7 +58,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rhizoid-io = "1.7"
+//! rhizoid-io = "2.0"
 //! ```
 //!
 //! # Examples
