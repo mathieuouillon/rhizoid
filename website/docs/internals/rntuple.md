@@ -49,6 +49,34 @@ parts whose collections took other representations (feature flag 0, format 1.1).
 A page or an envelope larger than a key (ROOT's `MaxKeySize`, 1 GiB by default) is
 stored in several keys, the first naming the others at its end.
 
+## Format versions
+
+The anchor gives the format's version, epoch.major.minor.patch. Only the epoch says
+whether a reader can read the file: rhizoid reads epoch 1 and refuses others. A feature
+an older reader cannot read sets a **feature flag** in the header and footer, and a
+flag rhizoid does not know is refused, as the specification asks. Minor versions add
+what an older reader may skip: frames carry their size, and what follows the fields
+rhizoid knows is skipped. What each version since 1.0.0.1 (ROOT 6.36.00) adds, the first
+ROOT release of that version, and what rhizoid does with it:
+
+| Version | ROOT | What it adds | rhizoid |
+|---|---|---|---|
+| 1.0.0.2 | later 6.36 patches (6.36.14) | nothing on disk: how ROOT's typedefs are named in types (`Double32_t` a `double` with the alias) | type names are not needed to read |
+| 1.0.1.0 | 6.38.00 | attribute sets, linked from the footer; "plain" for role 0, a leaf or a wrapper (an enum, an atomic) | read and written ([below](#attribute-sets)) |
+| 1.0.1.1 | later 6.38 patches (6.38.06) | the typedefs of 1.0.0.2 | as 1.0.0.2 |
+| 1.0.1.2 | in 6.40.00, as 1.0.2.0 | subfields of the header's fields in the schema extension; no deferred column under a collection or a variant | extension fields join their parents wherever these are |
+| 1.0.2.0 | 6.40.00 | field flag 0x08: a collection stored from a struct of arrays (SoA), on disk a `std::vector` of its record type, named for the SoA class | read as that vector; the flag changes nothing on disk |
+| 1.1.0.0 | in 6.42.00, as 1.1.0.2 | feature flag 0: deferred columns inside collections, which `hadd` writes when a collection's items change representation | read |
+| 1.1.0.1 | in 6.42.00, as 1.1.0.2 | no cluster, and no cluster group, of nothing | none is written; those of older files are read, and `merge` and an update that adds entries leave out the empty groups they find |
+| 1.1.0.2 | 6.42.00 | no array or bitset of no item | none is written; one in an older file is refused, naming it, rather than read as its item |
+
+ROOT before 6.42 stores an array of no item without the repetitive flag: only the name of its
+type (`std::array<T,0>`, `std::bitset<0>`) tells it from a wrapper of its item. ROOT 6.42
+refuses to read one too.
+
+rhizoid writes 1.1.0.2, and needs no feature flag for what it writes; `compact` copies an
+`RNTuple` as it is, with the version, the flags and the cluster groups it has.
+
 ## Attribute sets
 
 From format 1.0.1, an `RNTuple` may have **attribute sets**: each an `RNTuple` of its

@@ -6,7 +6,7 @@ use core::fmt;
 use super::WritableFile;
 use crate::columnar::{Batch, Column, FieldType, Scalar, Scalars, decoded};
 use crate::core::error::{Context, Error, Result};
-use crate::element::RowField;
+use crate::element::{RowField, tuple_at, tuple_index};
 use crate::ntuple::RNTupleOptions;
 use crate::ntuple::write::NTupleState;
 use crate::tree::write::{Target, TreeOptions, TreeState};
@@ -106,7 +106,8 @@ impl State {
     }
 }
 
-/// Whether a column holds what a field of this type does, to any depth.
+/// Whether a column holds what a field of this type does, to any depth. The
+/// members of a tuple go by their names, in any order ([`tuples_in_order`]).
 fn holds(ty: &FieldType, column: &Column) -> bool {
     let number = |ty: &FieldType, values: &Scalars| matches!(ty, FieldType::Scalar(s) | FieldType::Atomic(s) if decoded(*s) == values.scalar());
     // An optional value is none or one.
@@ -154,14 +155,11 @@ fn holds(ty: &FieldType, column: &Column) -> bool {
             Column::List { items, .. },
         ) => holds(item, items),
         (FieldType::Map { key, value, .. }, Column::List { items, .. }) => match &**items {
-            Column::Struct { fields, .. } => match fields.as_slice() {
-                [(_, keys), (_, values)] => holds(key, keys) && holds(value, values),
-                _ => false,
-            },
+            Column::Struct { fields, .. } => holds_members(&[key, value], fields),
             _ => false,
         },
         (FieldType::Tuple(items), Column::Struct { fields, .. }) => {
-            items.len() == fields.len() && items.iter().zip(fields).all(|(ty, (_, c))| holds(ty, c))
+            holds_members(&items.iter().collect::<Vec<_>>(), fields)
         }
         (FieldType::Record(record), Column::Struct { fields, .. }) => {
             record.members().count() == fields.len()
@@ -175,6 +173,61 @@ fn holds(ty: &FieldType, column: &Column) -> bool {
                 && items.iter().zip(alternatives).all(|(ty, c)| holds(ty, c))
         }
         _ => false,
+    }
+}
+
+/// Whether the columns of a tuple's members hold what these types do.
+fn holds_members(types: &[&FieldType], fields: &[(String, Column)]) -> bool {
+    types.len() == fields.len()
+        && types.iter().enumerate().all(|(i, ty)| {
+            tuple_at(fields, i)
+                .and_then(|at| fields.get(at))
+                .is_some_and(|(_, c)| holds(ty, c))
+        })
+}
+
+/// Puts the members of the tuples in a column that [`holds`] this type in
+/// order: those read from a file of ROOT on Linux are last first, and
+/// columns are joined and written by position.
+fn tuples_in_order(ty: &FieldType, column: &mut Column) {
+    match (ty, column) {
+        (
+            FieldType::Vec(item)
+            | FieldType::Optional(item)
+            | FieldType::Owned(item)
+            | FieldType::Array { item, .. }
+            | FieldType::Set { item, .. },
+            Column::List { items, .. } | Column::Array { items, .. },
+        ) => tuples_in_order(item, items),
+        (FieldType::Map { key, value, .. }, Column::List { items, .. }) => {
+            if let Column::Struct { fields, .. } = &mut **items {
+                members_in_order(&[key, value], fields);
+            }
+        }
+        (FieldType::Tuple(items), Column::Struct { fields, .. }) => {
+            members_in_order(&items.iter().collect::<Vec<_>>(), fields);
+        }
+        (FieldType::Record(record), Column::Struct { fields, .. }) => {
+            for ((_, ty), (_, c)) in record.members().zip(fields) {
+                tuples_in_order(ty, c);
+            }
+        }
+        (FieldType::Variant(items), Column::Union { alternatives, .. }) => {
+            for (ty, c) in items.iter().zip(alternatives) {
+                tuples_in_order(ty, c);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// [`tuples_in_order`], of a tuple's members and what they hold.
+fn members_in_order(types: &[&FieldType], fields: &mut [(String, Column)]) {
+    if fields.iter().all(|(name, _)| tuple_index(name).is_some()) {
+        fields.sort_by_key(|(name, _)| tuple_index(name));
+    }
+    for (ty, (_, c)) in types.iter().zip(fields) {
+        tuples_in_order(ty, c);
     }
 }
 
@@ -319,11 +372,16 @@ impl<'a> ColumnWriter<'a> {
         let Some(state) = self.state.as_mut() else {
             return Err(Error::invalid_input("the writer is finished"));
         };
+        let columns = columns.iter().zip(&self.types).map(|(column, ty)| {
+            let mut column = (*column).clone();
+            tuples_in_order(ty, &mut column);
+            column
+        });
         if self.buffered.is_empty() {
-            self.buffered = columns.iter().map(|c| (*c).clone()).collect();
+            self.buffered = columns.collect();
         } else {
             for (buffered, column) in self.buffered.iter_mut().zip(columns) {
-                buffered.append((*column).clone())?;
+                buffered.append(column)?;
             }
         }
         // Whole clusters out of what is buffered, the rest kept.

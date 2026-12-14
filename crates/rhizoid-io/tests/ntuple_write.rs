@@ -473,8 +473,8 @@ fn root_reads_our_ntuple_as_its_own() {
     }
 }
 
-/// An empty `RNTuple`, long strings, and a tree in the same file: ROOT
-/// reads them all.
+/// An empty `RNTuple`, which has no cluster group, long strings, and a tree
+/// in the same file: ROOT reads them all, the empty one with its fields.
 #[test]
 fn root_reads_edge_cases() {
     let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
@@ -519,6 +519,12 @@ void root_edge(const char *p) {
   auto v = s->GetView<std::string>("s");
   auto f = TFile::Open(p);
   auto t = f->Get<TTree>("tree");
+  const auto &d = e->GetDescriptor();
+  printf("FIELDS");
+  for (const auto &field : d.GetTopLevelFields())
+    printf(" %s:%s", field.GetFieldName().c_str(), field.GetTypeName().c_str());
+  printf(" CLUSTERS %llu GROUPS %llu\n", (unsigned long long)d.GetNClusters(),
+         (unsigned long long)d.GetNClusterGroups());
   printf("EMPTY %llu STRINGS %llu %zu %zu TREE %lld\n", (unsigned long long)e->GetNEntries(),
          (unsigned long long)s->GetNEntries(), v(0).size(), v(1).size(), t->GetEntries());
 }
@@ -537,10 +543,12 @@ void root_edge(const char *p) {
         !stderr.contains("Error") && !stderr.contains("Warning"),
         "{stderr}"
     );
-    assert!(
-        stdout.contains("EMPTY 0 STRINGS 2 300 0 TREE 1"),
-        "{stdout}{stderr}"
-    );
+    for want in [
+        "FIELDS x:float CLUSTERS 0 GROUPS 0\n",
+        "EMPTY 0 STRINGS 2 300 0 TREE 1",
+    ] {
+        assert!(stdout.contains(want), "{stdout}{stderr}");
+    }
 }
 
 /// Many clusters and pages, and parallel compression with `rayon`: ROOT
@@ -1612,8 +1620,8 @@ fn std_fields_are_written_from_columns() {
     );
 }
 
-/// What a `std::bitset`, a `std::atomic` and a `std::unique_ptr` cannot
-/// hold is refused, saying what.
+/// What a `std::bitset`, a `std::array`, a `std::atomic` and a
+/// `std::unique_ptr` cannot hold is refused, saying what.
 #[test]
 fn std_fields_refuse_what_they_cannot_hold() {
     let path = out("std_refused.root");
@@ -1625,6 +1633,19 @@ fn std_fields_refuse_what_they_cannot_hold() {
     assert_eq!(
         e.to_string(),
         "a `std::bitset<0>`, which an RNTuple has no field for: leave the field out (in column `b`, in key `t`)"
+    );
+    // Nor an array: format 1.1.0.2 forbids both.
+    let none = FieldType::Array {
+        len: 0,
+        item: Box::new(FieldType::Scalar(Scalar::F32)),
+    };
+    let e = f
+        .rntuple_columns("t", &[("a", none)], RNTupleOptions::new())
+        .expect_err("no items");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        e.to_string(),
+        "a `std::array<float,0>`, of no item, which an RNTuple has no field for: leave the field out (in column `a`, in key `t`)"
     );
     let pointer = FieldType::Owned(Box::new(FieldType::Scalar(Scalar::I32)));
     let mut w = f

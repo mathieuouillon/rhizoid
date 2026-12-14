@@ -110,6 +110,9 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 - `chain.rs`, `reading.rs`, `tolerant.rs`, `bounds.rs`: chains of files; patterns,
   messages and paths; rows read from files that differ from them; what a crafted file
   costs to open.
+- `tuples.rs`: `std::tuple`s as ROOT on Linux writes them, their members last first: read
+  by name, in an object and in branches; their columns written to an RNTuple by name; an
+  object that holds one refused, and its key copied.
 
 ## Writing
 
@@ -287,6 +290,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_switched_off.root` | ROOT, `root_switched_off.C` | a tree copied with branches switched off |
 | `root_short_branch*.root` | ROOT, `root_short_branch.C` | a branch with fewer entries than its tree |
 | `paths/trees/root_paths.root` | ROOT, `root_paths.C` | a branch whose baskets are in a file of a sibling directory, named with `..` |
+| `root_tuples.root` | ROOT 6.38 on Linux, `root_tuples.C` (ACLiC) | a class with a `std::tuple` and a vector of them, under a key and in a tree, split and kept whole: their members last first, as libstdc++ lays them out |
 | `root_references.root`, `root_tree_references.root`, `root_stl_references.root`, `root_referenced.root` | ROOT, macros of the same names | `TRef`s and `TRefArray`s in keys, trees and STL collections; a tree's table of references; referenced split objects |
 | `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees |
 | `root_member_wise_arrays.root`, `root_object_arrays.root` | ROOT, macros of the same names | fixed arrays of member-wise collections; fixed arrays of objects in a split `TClonesArray` |

@@ -47,11 +47,24 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading and writing
 
-8. **Writing `std::tuple`** for the ROOT versions that read it: ROOT does
-   not read one on Linux (see the compatibility page). Which versions and
-   platforms do is to be checked before this is planned.
-9. **What ROOT 6.38 and 6.40 add to RNTuple** (attribute sets are read
-   and written already), now that the nightly reads with 6.36 and 6.38.
+8. **Merging classes with 64-bit members written on Linux and on macOS.**
+   ROOT describes a `std::uint64_t` member as `unsigned long` on Linux and
+   `unsigned long long` on macOS (`std::int64_t` likewise), so one class has
+   two checksums at one version, and `merge` and `copy_from` refuse the second
+   file ("described otherwise here already") though the bytes are the same.
+   `ROOT::RNTuple`, the anchor of every `RNTuple`, is taken already. For
+   other classes, which description objects find (by version, or by the
+   checksum they say) must be checked with ROOT on both.
+9. **The formulas `Function1::new` takes and ROOT does not**, and two it
+    names differently (ROOT 6.42.00, December 2026). Parentheses that do
+    not match (`gaus)`, `)x)^2`) crash ROOT or make it loop, also when it
+    reads the file, and `2^^^3` does not compile in it. Nor does a power
+    beside a comma: ROOT makes `max(pow(x,2,3))` of `max(x^2,3)`, as a
+    comma does not end what it raises. Each is to be refused, saying why
+    (the last is read with the power in parentheses: `max((x^3),3.)`).
+    And ROOT names the parameters of `gaus[x,x]` and
+    `bigaus[x,x]` alone (`Constant`, `MeanX`, `SigmaX`, `MeanY`, `SigmaY`,
+    and `Rho`), where rhizoid leaves them `p0`, `p1`, ….
 
 ## Reading: classes the file does not describe
 
@@ -72,9 +85,9 @@ second way to do something. What rhizoid supports today is in
 
 ## Testing
 
-11. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
-   formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
-   GSI and 15 in `merge`.
+11. **The mutants that survive**, about 120 on 2026-12-09 once those of the
+   formula parser, the X.509 code and dcap's GSI were killed or excluded:
+   23 in `compact` and 15 in `merge`.
 
 ## A viewer
 
@@ -96,6 +109,10 @@ second way to do something. What rhizoid supports today is in
   xrootd door, its own GSI over TLS, is tested by the `dcache` job.
 - ROOT 3 and 4 split `TClonesArray`s (`TBranchClones`).
 - RNTuples of ROOT's experimental releases (format 0.x).
+- Writing collections as SoA fields (format 1.0.2's field flag 0x08, ROOT
+  6.40): the flag names the in-memory layout of a C++ class, which a Rust
+  type does not have. rhizoid writes the `std::vector` of the record type,
+  which is the same on disk, and reads SoA fields as that vector.
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.
 - Class versions for records with members ROOT 6.42 makes no dictionary
@@ -109,5 +126,10 @@ second way to do something. What rhizoid supports today is in
 - Building a `TF1` defined in C++ code: ROOT needs the code to evaluate
   it, and a file holds only its parameters and saved values. Read, it is
   written back; `Function1::sampled` writes values alone.
+- A `std::tuple` in an object, or in a collection kept whole: ROOT
+  without a dictionary reads one only as its own C++ library lays it out
+  (backwards on Linux, forwards on macOS), so no layout is read right by
+  every ROOT (measured with 6.26 to 6.42; see the compatibility page).
+  Tuples are written split into branches, and in RNTuples.
 - Building an `NSUM` `TF1`: ROOT stores the integral of each term over the
   range, which only evaluating the terms gives.
