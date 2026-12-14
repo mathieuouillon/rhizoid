@@ -169,6 +169,13 @@ measured, as a frame may be large; but without threads, a step more than
 each size in a region of its own, a region away from the others, and no
 frame of rhizoid's is that large.
 
+That proof shows at one read or another, by where the sanitizer puts the locals: before
+it, objects nested deep read, and after it, the same ones are refused. So the nightly
+fuzzes with `ASAN_OPTIONS=detect_stack_use_after_return=0`, on a stack as programs have
+it, and so should a fuzzer run by hand on Linux. rhizoid has no unsafe code of its own;
+what the option would find, a local of a dependency used after its function returned,
+is not looked for. The other checks of AddressSanitizer are.
+
 ## Cycles
 
 Structures can point to themselves: a class that is its own base, a directory whose
@@ -203,8 +210,10 @@ All of these were real, in this code, and each has a test:
 | fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | 1.7.0 |
 | review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | 1.7.0 |
 | review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | 1.7.0 |
-| fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes on the nightly's runner | Unreleased |
-| fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of a file of 97 KB whose objects' buffer is 15 KB, seconds under the fuzzer | Unreleased |
+| fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes on the nightly's runner | 2.0.0 |
+| fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of a file of 97 KB whose objects' buffer is 15 KB, seconds under the fuzzer | 2.0.0 |
+| fuzzing (`nested`) | a member's type that nests thousands deep, its name read again at each level, for every object: 25 s for 22 KB of objects and a name of 48 KB | Unreleased |
+| fuzzing (`update_ops`) | on Linux, a signal that interrupts the copy of a `copy_on_write` update failed the update (the file was left as it was) | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:
 

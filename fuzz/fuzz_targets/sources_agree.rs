@@ -2,6 +2,11 @@
 //! plain buffer, the read cache, the coalescing source, and the async API
 //! (whose reads go through fetch-and-retry rounds). A difference is a bug
 //! in one of them.
+//!
+//! On Linux, run it with `ASAN_OPTIONS=detect_stack_use_after_return=0`, as
+//! the nightly does. With it on, the default there, locals live on the heap,
+//! and how deep a read is, which rhizoid measures by their addresses, seems
+//! to change from one read to the next.
 #![no_main]
 
 use std::fmt::Write as _;

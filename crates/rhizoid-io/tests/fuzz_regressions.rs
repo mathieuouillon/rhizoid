@@ -88,9 +88,10 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
 }
 
 /// The targets whose input is raw bytes, by the prefix of the names of
-/// their inputs here (`<target>-…`). `rntuple_pages` takes structured
-/// input (`Arbitrary`), which is not replayed.
-const TARGETS: [&str; 11] = [
+/// their inputs here (`<target>-…`). `rntuple_pages` and `update_ops` take
+/// structured input (`Arbitrary`), which is not replayed here: the nightly
+/// gives `update_ops` its input first.
+const TARGETS: [&str; 12] = [
     "basket",
     "compact",
     "dcap_replies",
@@ -100,6 +101,7 @@ const TARGETS: [&str; 11] = [
     "records",
     "rntuple_envelopes",
     "streamer_infos",
+    "update_ops",
     "xrootd_responses",
     "zstd_levels",
 ];
@@ -164,6 +166,80 @@ fn every_fuzz_finding_reads_without_crashing() {
         n += 1;
     }
     assert!(n > 0, "no fuzz findings in {}", dir.display());
+}
+
+/// What `sources_agree` found (2026-12-13): lists in lists, 63 and 65 deep,
+/// read without threads, were read through one source and refused through
+/// the next. `AddressSanitizer` kept the locals on the heap, where their
+/// addresses do not tell how deep a read is (the nightly now turns that
+/// off, `detect_stack_use_after_return=0`). On a stack, the answer is the
+/// same through every source, however often it is asked, and however deep
+/// the caller is.
+#[test]
+fn deep_lists_read_the_same_every_time() {
+    use rhizoid_io::ReadAt;
+    use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
+
+    /// Runs `f` about `kib` KiB further down the stack.
+    fn below(kib: usize, f: &dyn Fn() -> Vec<String>) -> Vec<String> {
+        let frame = std::hint::black_box([0_u8; 1024]);
+        let out = match kib {
+            0 => f(),
+            n => below(n - 1, f),
+        };
+        std::hint::black_box(&frame);
+        out
+    }
+    fn read(source: impl ReadAt + 'static) -> Vec<String> {
+        let options = ReadOptions::default().limits(ReadLimits::untrusted());
+        let file = File::from_source(source, options).expect("opens");
+        let lists = ["deep63", "deep65"].map(|name| {
+            file.get_dyn(name)
+                .map(|o| o.class().to_owned())
+                .map_err(|e| e.kind())
+        });
+        lists.iter().map(|list| format!("{list:?}")).collect()
+    }
+
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    for name in ["root_deep_lists.root", "fuzz/sources_agree-deep-lists.bin"] {
+        let data = std::fs::read(data.join(name)).expect("read");
+        let reads = move || {
+            let all = || {
+                let mut answers = read(data.clone());
+                answers.extend(read(ReadCache::new(data.clone())));
+                answers.extend(read(Coalesce::new(data.clone(), CoalesceOptions::new())));
+                answers
+            };
+            let first = all();
+            // Two lists through each source.
+            assert_eq!(first[..2], first[2..4], "{name}: through the read cache");
+            assert_eq!(
+                first[..2],
+                first[4..],
+                "{name}: through the coalescing source"
+            );
+            for kib in [0, 300, 0, 1000] {
+                for _ in 0..10 {
+                    assert_eq!(below(kib, &all), first, "{name}: {kib} KiB further down");
+                }
+            }
+            first
+        };
+        let spawned = std::thread::Builder::new()
+            .name("rhizoid-test-deep-lists".to_owned())
+            .stack_size(16 << 20)
+            .spawn(reads)
+            .expect("spawn");
+        let answers = spawned.join().expect("the same answers");
+        // A debug build's frames are larger, and may not fit.
+        for answer in answers {
+            assert!(
+                matches!(answer.as_str(), r#"Ok("TList")"# | "Err(LimitExceeded)"),
+                "{name}: {answer}"
+            );
+        }
+    }
 }
 
 /// Every branch of every tree, read synchronously and through the async

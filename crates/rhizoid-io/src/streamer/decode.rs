@@ -1770,7 +1770,7 @@ impl<'s> Decoder<'s> {
                 value_type,
             } => {
                 self.spend(r, value_type.len())?;
-                let t = CppType::Template(Template::parse(container, value_type, 0));
+                let t = CppType::Template(Template::parse(container, value_type));
                 self.column(r, &t, n)?
             }
             _ => {
@@ -1831,10 +1831,10 @@ impl<'s> Decoder<'s> {
         // it has: that costs as long as the name is long, empty or not.
         self.spend(r, t.args.len())?;
         let item = if t.is_map() {
-            CppType::Template(Template::parse("pair", t.map_args(), 0))
+            CppType::Template(Template::parse("pair", t.map_args()))
         } else {
             match t.parts.as_slice() {
-                [_] => CppType::nested(t.args, 1),
+                [_] => CppType::nested(t.args, 1, &Commas::of(t.args)),
                 _ => {
                     return Err(Error::unsupported(format!(
                         "member-wise std::{}<{}>",
@@ -1905,7 +1905,7 @@ impl<'s> Decoder<'s> {
         args: &str,
         header: bool,
     ) -> Result<Value> {
-        self.template(r, &Template::parse(container, args, 0), header)
+        self.template(r, &Template::parse(container, args), header)
     }
 
     fn template(&mut self, r: &mut RBuffer<'_>, t: &Template<'_>, header: bool) -> Result<Value> {
@@ -2150,7 +2150,7 @@ impl<'s> Decoder<'s> {
             return Ok(None);
         }
         self.spend(r, value_type.len())?;
-        let t = Template::parse(container, value_type, 0);
+        let t = Template::parse(container, value_type);
         self.items_class(r, &t, version).map(Some)
     }
 
@@ -2656,10 +2656,12 @@ impl<'t> CppType<'t> {
     }
 
     pub(crate) fn parse(name: &'t str) -> Self {
-        Self::nested(name, 0)
+        Self::nested(name, 0, &Commas::of(name))
     }
 
-    fn nested(name: &'t str, depth: u32) -> Self {
+    /// The type of a part of a name, `depth` collections deep; `commas` are
+    /// those of the whole name.
+    fn nested(name: &'t str, depth: u32, commas: &Commas) -> Self {
         // A pointer to a class of a template (`BaseHolder<reco::Track>*`)
         // is a pointer; one to a collection (`vector<Foo>*`, kSTLp) is
         // streamed as the collection, and so is one to a pointer to it. The
@@ -2670,7 +2672,7 @@ impl<'t> CppType<'t> {
             t = pointee.trim().trim_start_matches("std::");
             stars = true;
         }
-        let named = Self::named(t, depth);
+        let named = Self::named(t, depth, commas);
         if !stars {
             return named;
         }
@@ -2683,7 +2685,7 @@ impl<'t> CppType<'t> {
     }
 
     /// [`nested`](Self::nested), of a name that does not end with `*`.
-    fn named(t: &'t str, depth: u32) -> Self {
+    fn named(t: &'t str, depth: u32, commas: &Commas) -> Self {
         if let Some(s) = Scalar::from_type_name(t) {
             return Self::Scalar(s);
         }
@@ -2696,7 +2698,7 @@ impl<'t> CppType<'t> {
             Some(_) if depth >= MAX_DEPTH => Self::TooDeep,
             // A tuple is described in the file, as classes are.
             Some((container, args)) if container != "tuple" => {
-                Self::Template(Template::parse(container, args, depth))
+                Self::Template(Template::nested(container, args, depth, commas))
             }
             _ => Self::Class(t),
         }
@@ -2849,16 +2851,29 @@ impl<'t> Template<'t> {
         }
     }
 
-    fn parse(container: &'t str, args: &'t str, depth: u32) -> Self {
-        let (container, args) = sequence_of(container, args);
-        let parts = split_args(args)
-            .into_iter()
-            .map(|part| CppType::nested(part, depth + 1))
-            .collect();
+    fn parse(container: &'t str, args: &'t str) -> Self {
+        Self::nested(container, args, 0, &Commas::of(args))
+    }
+
+    /// The same, of a part of a name, `depth` collections deep; `commas`
+    /// are those of the whole name.
+    fn nested(container: &'t str, args: &'t str, depth: u32, commas: &Commas) -> Self {
+        let (container, is_sequence) = streamed_container(container);
+        let mut parts = commas.split(args);
+        let args = match parts.as_slice() {
+            [first, _, ..] if is_sequence => *first,
+            _ => args,
+        };
+        if is_sequence {
+            parts.truncate(1);
+        }
         Self {
             container,
             args,
-            parts,
+            parts: parts
+                .into_iter()
+                .map(|part| CppType::nested(part, depth + 1, commas))
+                .collect(),
         }
     }
 }
@@ -2869,11 +2884,21 @@ impl<'t> Template<'t> {
 /// as `ROOT::Detail::VecOps::RAdoptAllocator<T>`, a comparator) change
 /// nothing on disk. uproot's `_parse_ignore_extra_arguments` does the same.
 pub(crate) fn sequence_of<'t>(container: &'t str, args: &'t str) -> (&'t str, &'t str) {
+    let (container, is_sequence) = streamed_container(container);
+    match split_args(args).as_slice() {
+        [first, _, ..] if is_sequence => (container, *first),
+        _ => (container, args),
+    }
+}
+
+/// The container a collection is streamed as, and whether it is a sequence,
+/// of which only the first argument counts ([`sequence_of`]).
+fn streamed_container(container: &str) -> (&str, bool) {
     let container = match container.trim_start_matches("ROOT::") {
         "VecOps::RVec" | "RVec" => "vector",
         _ => container,
     };
-    let sequence = matches!(
+    let is_sequence = matches!(
         container,
         "vector"
             | "list"
@@ -2884,10 +2909,7 @@ pub(crate) fn sequence_of<'t>(container: &'t str, args: &'t str) -> (&'t str, &'
             | "unordered_set"
             | "unordered_multiset"
     );
-    match split_args(args).as_slice() {
-        [first, _, ..] if sequence => (container, *first),
-        _ => (container, args),
-    }
+    (container, is_sequence)
 }
 
 /// `vector<int>` → `("vector", "int")`.
@@ -2919,6 +2941,68 @@ pub(crate) fn split_args(args: &str) -> Vec<&str> {
     }
     out.push(args.get(from..).unwrap_or_default().trim());
     out
+}
+
+/// The commas of a type's name, found in one pass over it: the arguments of
+/// each template in it are then split without reading them again.
+/// [`split_args`] at each level reads the innermost name once a level, up to
+/// [`MAX_DEPTH`] times.
+struct Commas {
+    /// The address the name starts at.
+    start: usize,
+    /// Where each `<` and `>` is, and how deep the name is after it.
+    brackets: Vec<(usize, i64)>,
+    /// How deep each comma is, and where: in this order, those of one
+    /// depth together.
+    by_depth: Vec<(i64, usize)>,
+}
+
+impl Commas {
+    fn of(name: &str) -> Self {
+        let (mut brackets, mut by_depth) = (Vec::new(), Vec::new());
+        let mut depth = 0_i64;
+        for (i, c) in name.bytes().enumerate() {
+            match c {
+                b'<' => depth += 1,
+                b'>' => depth -= 1,
+                b',' => {
+                    by_depth.push((depth, i));
+                    continue;
+                }
+                _ => continue,
+            }
+            brackets.push((i, depth));
+        }
+        by_depth.sort_unstable();
+        Self {
+            start: name.as_ptr().addr(),
+            brackets,
+            by_depth,
+        }
+    }
+
+    /// [`split_args`] of `args`, a part of the name.
+    fn split<'t>(&self, args: &'t str) -> Vec<&'t str> {
+        let at = args.as_ptr().addr().saturating_sub(self.start);
+        let before = self.brackets.partition_point(|&(i, _)| i < at);
+        let depth = before
+            .checked_sub(1)
+            .and_then(|last| self.brackets.get(last))
+            .map_or(0, |&(_, depth)| depth);
+        let first = self.by_depth.partition_point(|&comma| comma < (depth, at));
+        let mut out = Vec::new();
+        let mut from = 0;
+        for &(d, i) in self.by_depth.get(first..).unwrap_or_default() {
+            let i = i.saturating_sub(at);
+            if d != depth || i >= args.len() {
+                break;
+            }
+            out.push(args.get(from..i).unwrap_or_default().trim());
+            from = i + 1;
+        }
+        out.push(args.get(from..).unwrap_or_default().trim());
+        out
+    }
 }
 
 /// How many elements the upper triangle of an `n` by `n` matrix has.
@@ -4001,38 +4085,120 @@ mod tests {
         assert_eq!(kept[0].message(), "note 0");
     }
 
-    /// A type is parsed once, not for each element: a long name and many
-    /// elements take time for the one or the other, not both.
-    #[test]
-    fn long_types_are_parsed_once() {
-        // In a thread, waited for 20 s at most: 40 GB of names otherwise,
-        // which would take minutes to fail.
-        let (sent, read) = std::sync::mpsc::channel();
+    /// What `read` returns, waited for 20 s at most: a name parsed over and
+    /// over would take minutes to fail.
+    fn within_20_s<T: Send + 'static>(what: &str, read: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sent, out) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("rhizoid-test-long-types".to_owned());
         let _reader = spawned
             .spawn(move || {
-                let none = StreamerSet::default();
-                let long = "int,".repeat(50_000);
-                let t = format!("vector<vector<map<{long}int>>>");
-                let n = 200_000_u32;
-                let mut bytes = n.to_be_bytes().to_vec();
-                bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
-                let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
-                let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
-                let _ = sent.send(v.map(|v| v.as_list().map(<[Value]>::len)));
+                let _ = sent.send(read());
             })
             .expect("spawn");
         // A thread left parsing would take the memory of the tests after it.
-        let v = read.recv_timeout(std::time::Duration::from_secs(20));
-        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = v {
+        let out = out.recv_timeout(std::time::Duration::from_secs(20));
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = out {
             #[expect(clippy::print_stderr, reason = "why the tests stop")]
             {
-                eprintln!("long_types_are_parsed_once: not read within 20 s");
+                eprintln!("{what}: not read within 20 s");
             }
             std::process::abort();
         }
-        let v = v.expect("the reading thread panicked");
+        out.expect("the reading thread panicked")
+    }
+
+    /// A type is parsed once, not for each element: a long name and many
+    /// elements take time for the one or the other, not both (40 GB of
+    /// names).
+    #[test]
+    fn long_types_are_parsed_once() {
+        let v = within_20_s("long_types_are_parsed_once", || {
+            let none = StreamerSet::default();
+            let long = "int,".repeat(50_000);
+            let t = format!("vector<vector<map<{long}int>>>");
+            let n = 200_000_u32;
+            let mut bytes = n.to_be_bytes().to_vec();
+            bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), &t, false);
+            v.map(|v| v.as_list().map(<[Value]>::len))
+        });
         assert_eq!(v.expect("read"), Some(200_000));
+    }
+
+    /// A type is parsed in one pass over its name, however deep it nests:
+    /// the type of a member is parsed for each object, and its name is all
+    /// the budget counts. Each level read the rest of the name twice: 22 s
+    /// and 25 s in a release build for these objects of 16 bytes, each an
+    /// empty collection (Apple M4 Pro, 2026-12-14).
+    #[test]
+    fn nested_types_are_parsed_in_one_pass() {
+        // 250 levels around a long name, and far more than are read.
+        for (levels, long, n) in [(250, 60_000, 1000_u32), (6000, 0, 1400)] {
+            let v = within_20_s("nested_types_are_parsed_in_one_pass", move || {
+                let t = format!(
+                    "{}int{}{}",
+                    "vector<".repeat(levels),
+                    "x".repeat(long),
+                    ">".repeat(levels)
+                );
+                let member = StreamerElement::new_stl("f", &t, 24, (1, 61));
+                let info = StreamerInfo::new_class(9, "C", 1, vec![member], |_, _| None);
+                let set = StreamerSet::new(vec![info]);
+                let mut bytes = n.to_be_bytes().to_vec();
+                for _ in 0..n {
+                    bytes.extend_from_slice(&[0x40, 0, 0, 12, 0, 1]); // a C
+                    bytes.extend_from_slice(&[0x40, 0, 0, 6, 0, 9, 0, 0, 0, 0]); // its f
+                }
+                let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+                let v = d.value_of_type(&mut RBuffer::new(&bytes, 0), "vector<C>", false);
+                v.map(|v| v.as_list().map(<[Value]>::len))
+            });
+            assert_eq!(v.expect("read"), usize::try_from(n).ok());
+        }
+    }
+
+    /// The arguments of every template in a name, split from its commas
+    /// found in one pass, are those [`split_args`] finds reading them:
+    /// names of types, and the same pieces in any order.
+    #[test]
+    fn commas_found_in_one_pass_split_as_read_at_each_level() {
+        /// Splits `args` both ways, then what is in each of its parts; how
+        /// many splits there were.
+        fn check(args: &str, commas: &Commas, name: &str) -> usize {
+            let parts = split_args(args);
+            assert_eq!(commas.split(args), parts, "{args:?} of {name:?}");
+            let inner = parts.iter().filter_map(|part| split_template(part));
+            1 + inner
+                .map(|(_, args)| check(args, commas, name))
+                .sum::<usize>()
+        }
+        const PIECES: [&str; 15] = [
+            "vector<", "map<", "pair<", "T<", "int", "C", "é", ",", ",", ">", ">", ">::X", " ",
+            "*", "std::",
+        ];
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            usize::from(x.to_le_bytes()[3]) % n
+        };
+        let mut splits = 0;
+        for _ in 0..20_000 {
+            let name: String = (0..=below(24)).map(|_| PIECES[below(15)]).collect();
+            splits += check(&name, &Commas::of(&name), &name);
+        }
+        assert!(splits > 40_000, "few names nest: {splits} splits");
+        for name in [
+            "",
+            ",",
+            " map<int , pair<short,vector<A<B,C>::D> > >, float ",
+            "a>,b<c,d>,e",
+            ">A<>B<x,y>,z",
+        ] {
+            check(name, &Commas::of(name), name);
+        }
     }
 
     /// Objects take their class's name each: a file that makes it long,

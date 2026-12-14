@@ -2,6 +2,26 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Fixed
+
+- A type that nests deep is parsed in one pass over its name. Each level
+  read the rest of the name twice, up to 256 levels, and the type of a
+  member is parsed for each object: 1400 small objects of a class with one
+  empty collection, whose type has a name of 48 KB, took 25 s in a release
+  build (Apple M4 Pro, 2026-12-14). What reads, what is refused and the
+  limits are the same.
+- On Linux, a `copy_on_write` update goes on when a signal interrupts the
+  copy of the file. It failed with "Interrupted system call", and left the
+  file as it was: `std::io::copy` does not call Linux's `copy_file_range`
+  again, against its documentation.
+- **Project:** the nightly fuzzes with AddressSanitizer's
+  `detect_stack_use_after_return` off. With it, locals live on the heap,
+  rhizoid cannot measure how deep a read is, and `sources_agree` saw lists
+  65 deep read through one source and refused through the next. The `crash`
+  job also runs an update whose copy is interrupted (`strace`).
+
 ## 2.0.0 — 2026-12-11
 
 One way per task: every open, create and update takes its options as an

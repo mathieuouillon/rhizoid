@@ -1005,6 +1005,25 @@ fn many_updates_reuse_the_space_they_free() {
     }
 }
 
+/// A `copy_on_write` update of a file made here, whose only copy of a file
+/// is the update's own: the nightly's `crash` job runs this test alone on
+/// Linux, under `strace`, which answers the first `copy_file_range` as if a
+/// signal had interrupted it.
+#[test]
+fn copy_on_write_copies_a_file_made_here() {
+    let path = out("made_cow.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("a", &Named::new("a", "before")).expect("put");
+    f.finish().expect("finish");
+    let options = UpdateOptions::default().copy_on_write(true);
+    let f = FileWriter::update(&path, options).expect("open");
+    f.put("b", &Named::new("b", "after")).expect("put");
+    f.finish().expect("finish");
+    let held = dump(&path);
+    assert!(held.contains("NAMED a before"), "{held}");
+    assert!(held.contains("NAMED b after"), "{held}");
+}
+
 /// A failed `copy_on_write` update leaves no copy behind, and a successful
 /// one leaves the file as private as it was.
 #[test]

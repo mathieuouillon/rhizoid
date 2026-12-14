@@ -82,6 +82,10 @@ cargo install cargo-fuzz
 cargo +nightly fuzz run open_file -- -max_total_time=300
 ```
 
+On Linux, set `ASAN_OPTIONS=detect_stack_use_after_return=0`, as the nightly does: with
+that check, rhizoid cannot measure how much of the stack it has taken
+([safety](../internals/safety.md)).
+
 Seeded from the fixtures:
 
 ```bash

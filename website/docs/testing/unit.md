@@ -10,7 +10,7 @@ provoke.
 
 | Module | Tests | Mostly about |
 |---|---:|---|
-| `streamer::decode` | 50 | references, depth, opaque members, copies without bound, tags, process IDs |
+| `streamer::decode` | 52 | references, depth, opaque members, copies without bound, tags, process IDs |
 | `streamer::custom` | 35 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
 | `tree` | 32 | branches: names and paths, twins, counts by reference, baskets in the tree object, depth |
 | `streamer::info`, `compress` | 22 each | classification of elements, checksums, odd type names; each codec, block limits, damaged blocks, a codec's panic |
@@ -19,7 +19,8 @@ provoke.
 | `ntuple::format` | 16 | envelopes, frames, schema extensions, what is refused |
 | `streamer::stack` | 15 | deep recursion: the caller's stack, threads of rhizoid's own and their limit, a sanitizer's fake stack |
 | `io::xrootd_proto` | 14 | parsing every answer, URLs, limits |
-| `write::update`, `ntuple` | 13 each | commit order, free space, sinks refused; budgets, blobs in several keys, feature flags |
+| `write::update` | 15 | commit order, free space, sinks refused, interrupted copies |
+| `ntuple` | 13 | budgets, blobs in several keys, feature flags |
 | `rhizoid-source` | 12 | sources and sinks, inverted ranges, shared sources |
 | `streamer`, `tree::objects`, `ntuple::write` | 10 each | the embedded descriptions; split objects; pages and metadata as ROOT writes them |
 | `tree::basket`, `streamer::frame`, `write::merge`, `read`, `io::xrootd`, `core::error`, `class` | 8 or 9 each | baskets; frames; attribute sets merged; selections; demultiplexing; messages; record descriptions as ROOT's |
