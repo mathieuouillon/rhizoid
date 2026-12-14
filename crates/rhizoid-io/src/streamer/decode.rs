@@ -1,7 +1,7 @@
 //! The dynamic decoder: any class, interpreted from its description.
 
 use core::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::core::buffer::RBuffer;
@@ -188,8 +188,9 @@ pub(crate) struct Decoder<'s> {
     decoders: &'s Decoders,
     classes: ClassMap,
     /// The objects read behind a pointer (being read, or read), by
-    /// position, for references to them.
-    mapped: HashMap<u32, Mapped>,
+    /// position, for references to them: in order, so that those in some
+    /// bytes are found without going through the others.
+    mapped: BTreeMap<u32, Mapped>,
     /// The id and the position of each, in the order of the ids: those a
     /// decoder read are found without going through all of `mapped`.
     placed: Vec<(u32, u32)>,
@@ -339,7 +340,7 @@ impl<'s> Decoder<'s> {
             builtin,
             decoders: no_decoders(),
             classes: ClassMap::default(),
-            mapped: HashMap::new(),
+            mapped: BTreeMap::new(),
             placed: Vec::new(),
             next_id: 1,
             spent: 0,
@@ -921,8 +922,9 @@ impl<'s> Decoder<'s> {
             return Ok(());
         };
         let from = to.saturating_sub(u32::try_from(read).unwrap_or(u32::MAX));
-        if self.mapped.keys().any(|at| (from..=to).contains(at)) {
-            self.mapped.retain(|at, _| !(from..=to).contains(at));
+        // The last first: each is gone before the next is looked for.
+        while let Some(at) = self.mapped.range(from..=to).next_back().map(|(&at, _)| at) {
+            self.mapped.remove(&at);
         }
         Ok(())
     }

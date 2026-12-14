@@ -19,8 +19,9 @@ All notable changes, per release.
   against the 256 KiB of the caller's stack a read may take, as others do:
   past it, `LimitExceeded`, or threads with `deep_threads`. Nested 250
   deep, they overflowed a thread of 512 KiB.
-- Reading many objects whose decoders read pointers no longer takes time
-  that grows as the square of their number.
+- Reading many objects whose decoders read pointers, or that are kept as
+  their bytes, no longer takes time that grows as the square of their
+  number.
 
 ## 2.0.0 — 2026-12-11
 
